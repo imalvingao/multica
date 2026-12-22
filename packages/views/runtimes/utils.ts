@@ -330,14 +330,18 @@ const MODEL_PRICING: Record<
   // The English sheet supplies USD; the Chinese sheet lists CNY. The official
   // Flash name and retired v4 aliases serve V4.1-Flash-1017. Preserve the
   // existing Flash routing for chat/reasoner. Only known spellings and the
-  // 1017 snapshot resolve. Use peak USD rates because rollups lack each
-  // request's pricing window; off-peak costs half as much and reseller prices
-  // can differ. Cache writes bill as ordinary input. Mirror pricing.go.
+  // 1017 and 1214 snapshots resolve. Use peak USD rates because rollups lack
+  // each request's pricing window; off-peak costs half as much and reseller
+  // prices can differ. Cache writes bill as ordinary input. DeepSeek reports
+  // mixed-case prefixed ids (`deepseek-ai/DeepSeek-V4.1-Flash-1214`); the
+  // backend lowercases every id before matching, so lowercase this family in
+  // canonicalCandidates. Mirror pricing.go.
   "deepseek-flash":              { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4-flash":           { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4-flash-vision-exp": { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4.1-flash":          { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4.1-flash-1017":     { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
+  "deepseek-v4.1-flash-1214":     { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-chat":               { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-reasoner":           { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 },
   "deepseek-v4-pro":    { input: 1.74, output: 3.48, cacheRead: 0.0145, cacheWrite: 1.74 },
@@ -788,6 +792,11 @@ function canonicalCandidates(model: string): string[] {
   // matching, so lowercase this family to price the same rows.
   const canonMinimax = (s: string) =>
     /^minimax-/i.test(s) ? s.toLowerCase() : s;
+  // DeepSeek reports mixed-case prefixed ids (`deepseek-ai/DeepSeek-V4.1-Flash-1214`);
+  // the backend lowercases every id before matching, so lowercase this family
+  // to price the same rows. Only table keys and known snapshots still resolve.
+  const canonDeepseek = (s: string) =>
+    /^deepseek-/i.test(s) ? s.toLowerCase() : s;
   // Amazon Bedrock prefixes Anthropic ids with a region family (`us.`, `eu.`,
   // `apac.`, `global.`) and the vendor (`anthropic.`), and appends the
   // inference-profile version to snapshot ids (`...-20250929-v1:0`). A Bedrock
@@ -840,6 +849,7 @@ function canonicalCandidates(model: string): string[] {
   push(canonGemini(noTag));
   push(canonGemini(stripDate(noTag)));
   push(canonMinimax(noTag));
+  push(canonDeepseek(noTag));
   canonicalCandidatesCache.set(model, out);
   return out;
 }
