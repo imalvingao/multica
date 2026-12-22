@@ -149,6 +149,54 @@ func writeDshFixture(t *testing.T, body string) string {
 	return path
 }
 
+func TestDshUsageModelKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		model    string
+		want     string
+	}{
+		{name: "bare model", provider: "deepseek-official", model: "deepseek-v4-flash", want: "deepseek-official/deepseek-v4-flash"},
+		{name: "prefixed model", provider: "deepseek-ai", model: "deepseek-ai/DeepSeek-V4.1-Flash-1214", want: "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		{name: "repeated prefix", provider: "deepseek-ai", model: "deepseek-ai/deepseek-ai/DeepSeek-V4.1-Flash-1214", want: "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		{name: "case-insensitive prefix", provider: "deepseek-ai", model: "DeepSeek-AI/DeepSeek-V4.1-Flash-1214", want: "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		{name: "empty provider keeps prefixed model", provider: "", model: "deepseek-ai/DeepSeek-V4.1-Flash-1214", want: "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		{name: "empty provider keeps bare model", provider: "", model: "deepseek-v4-flash", want: "deepseek-v4-flash"},
+		{name: "empty model", provider: "deepseek-ai", model: "", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dshUsageModelKey(tc.provider, tc.model); got != tc.want {
+				t.Fatalf("dshUsageModelKey(%q, %q) = %q, want %q", tc.provider, tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHandleDshFrameUsageModelKeys(t *testing.T) {
+	state := &dshRunState{usage: make(map[string]TokenUsage)}
+	ch := make(chan Message, 1)
+	handleDshFrame(dshFrame{
+		Version: DshProtocolVersion, Type: "usage", Provider: "deepseek-ai", Model: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+		InputTokens: 10, OutputTokens: 2,
+	}, "task-usage", ch, state)
+	handleDshFrame(dshFrame{
+		Version: DshProtocolVersion, Type: "usage", Provider: "deepseek-ai", Model: "DeepSeek-V4.1-Flash-1214",
+		InputTokens: 3, OutputTokens: 1,
+	}, "task-usage", ch, state)
+	handleDshFrame(dshFrame{
+		Version: DshProtocolVersion, Type: "usage", Model: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+		InputTokens: 5, OutputTokens: 4,
+	}, "task-usage", ch, state)
+
+	want := map[string]TokenUsage{
+		"deepseek-ai/DeepSeek-V4.1-Flash-1214": {InputTokens: 18, OutputTokens: 7},
+	}
+	if !reflect.DeepEqual(state.usage, want) {
+		t.Fatalf("usage = %#v, want %#v", state.usage, want)
+	}
+}
+
 func TestDshBackendReportsOnUsageSnapshots(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
@@ -197,6 +245,36 @@ printf '%s\n' '{"v":1,"type":"result","request_id":"task-live","status":"complet
 	}
 	if !reflect.DeepEqual(result.Usage, want[len(want)-1]) {
 		t.Fatalf("terminal usage = %#v, want last live snapshot %#v", result.Usage, want[len(want)-1])
+	}
+}
+
+func TestDshBackendUsageKeyDeduplicatesProviderPrefix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := writeDshFixture(t, `
+printf '%s\n' '{"v":1,"type":"ready","runtime":"dsh","plugin_version":"test","capabilities":{}}'
+IFS= read -r command
+printf '%s\n' '{"v":1,"type":"session","request_id":"task-prefix","session_id":"session-prefix","resumed":false}'
+printf '%s\n' '{"v":1,"type":"usage","request_id":"task-prefix","provider":"deepseek-ai","model":"deepseek-ai/DeepSeek-V4.1-Flash-1214","input_tokens":12,"output_tokens":3,"cache_read_tokens":2}'
+printf '%s\n' '{"v":1,"type":"result","request_id":"task-prefix","status":"completed","session_id":"session-prefix","output":"done","resume_rejected":false}'
+`)
+	b, err := New("dsh", Config{ExecutablePath: bin, TaskID: "task-prefix", Logger: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.Execute(context.Background(), "say done", ExecOptions{Cwd: t.TempDir(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	want := map[string]TokenUsage{
+		"deepseek-ai/DeepSeek-V4.1-Flash-1214": {InputTokens: 12, OutputTokens: 3, CacheReadTokens: 2},
+	}
+	if !reflect.DeepEqual(result.Usage, want) {
+		t.Fatalf("usage = %#v, want %#v", result.Usage, want)
 	}
 }
 
