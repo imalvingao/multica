@@ -260,6 +260,11 @@ func TestTaskFailureClassifiers(t *testing.T) {
 		wantRetry    bool
 	}{
 		{reason: "timeout", wantType: "timeout", wantResumeOK: true, wantRetry: true},
+		// Hard platform guards added for runaway-run protection: shown as a
+		// timeout, resume-safe, and deliberately never auto-retried.
+		{reason: "wall_clock_exceeded", wantType: "timeout", wantResumeOK: true, wantRetry: false},
+		{reason: "token_budget_exceeded", wantType: "timeout", wantResumeOK: true, wantRetry: false},
+		{reason: "no_progress_timeout", wantType: "timeout", wantResumeOK: true, wantRetry: false},
 		{reason: "codex_semantic_inactivity", wantType: "timeout", wantResumeOK: false, wantRetry: true},
 		// Transient mid-stream provider disconnect (MUL-4910): retryable, and
 		// resume-safe so the retry continues the truncated conversation.

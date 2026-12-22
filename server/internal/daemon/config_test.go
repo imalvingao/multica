@@ -1927,3 +1927,75 @@ func TestLoadConfig_CodexInheritUserHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfig_AgentRunLimits(t *testing.T) {
+	stageFakeAgent(t)
+	for _, key := range []string{
+		"MULTICA_AGENT_TIMEOUT",
+		"MULTICA_AGENT_MAX_TURNS",
+		"MULTICA_AGENT_TOKEN_BUDGET",
+		"MULTICA_AGENT_PROGRESS_GRACE",
+	} {
+		t.Setenv(key, "")
+	}
+
+	load := func(t *testing.T) Config {
+		t.Helper()
+		cfg, err := LoadConfig(Overrides{
+			ServerURL:      "http://localhost:8080",
+			WorkspacesRoot: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		return cfg
+	}
+
+	cfg := load(t)
+	if cfg.AgentTimeout != 2*time.Hour {
+		t.Fatalf("AgentTimeout = %s, want %s", cfg.AgentTimeout, 2*time.Hour)
+	}
+	if cfg.AgentMaxTurns != 400 {
+		t.Fatalf("AgentMaxTurns = %d, want 400", cfg.AgentMaxTurns)
+	}
+	if cfg.AgentTokenBudget != 30_000_000 {
+		t.Fatalf("AgentTokenBudget = %d, want 30000000", cfg.AgentTokenBudget)
+	}
+	if cfg.AgentProgressGrace != 15*time.Minute {
+		t.Fatalf("AgentProgressGrace = %s, want 15m", cfg.AgentProgressGrace)
+	}
+
+	t.Setenv("MULTICA_AGENT_TIMEOUT", "45m")
+	t.Setenv("MULTICA_AGENT_MAX_TURNS", "120")
+	t.Setenv("MULTICA_AGENT_TOKEN_BUDGET", "12345678")
+	t.Setenv("MULTICA_AGENT_PROGRESS_GRACE", "10m")
+	cfg = load(t)
+	if cfg.AgentTimeout != 45*time.Minute {
+		t.Fatalf("AgentTimeout = %s, want 45m from env", cfg.AgentTimeout)
+	}
+	if cfg.AgentMaxTurns != 120 {
+		t.Fatalf("AgentMaxTurns = %d, want 120 from env", cfg.AgentMaxTurns)
+	}
+	if cfg.AgentTokenBudget != 12345678 {
+		t.Fatalf("AgentTokenBudget = %d, want 12345678 from env", cfg.AgentTokenBudget)
+	}
+	if cfg.AgentProgressGrace != 10*time.Minute {
+		t.Fatalf("AgentProgressGrace = %s, want 10m from env", cfg.AgentProgressGrace)
+	}
+
+	// 0 disables the wall-clock cap and the progress guard, as before.
+	t.Setenv("MULTICA_AGENT_TIMEOUT", "0")
+	t.Setenv("MULTICA_AGENT_PROGRESS_GRACE", "0")
+	cfg = load(t)
+	if cfg.AgentTimeout != 0 {
+		t.Fatalf("AgentTimeout = %s, want 0 to disable the cap", cfg.AgentTimeout)
+	}
+	if cfg.AgentProgressGrace != 0 {
+		t.Fatalf("AgentProgressGrace = %s, want 0 to disable the guard", cfg.AgentProgressGrace)
+	}
+
+	t.Setenv("MULTICA_AGENT_MAX_TURNS", "many")
+	if _, err := LoadConfig(Overrides{ServerURL: "http://localhost:8080", WorkspacesRoot: t.TempDir()}); err == nil {
+		t.Fatal("LoadConfig accepted a non-numeric MULTICA_AGENT_MAX_TURNS")
+	}
+}

@@ -6530,6 +6530,15 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		// cumulative snapshot into RecordLLMUsage would bill the same tokens
 		// once per flush.
 		Snapshot bool `json:"snapshot"`
+		// LastProgressAt is the daemon's last observed file-write progress for
+		// this run. It moves only when a file-writing tool completes, so it
+		// stays old while a loop burns tokens without changing the worktree.
+		LastProgressAt *time.Time `json:"last_progress_at,omitempty"`
+		// Compactions and TotalCompactions report context compaction
+		// boundaries seen by the daemon: the most recent window and the run
+		// total. A burst inside a 30-minute window indicates a compaction loop.
+		Compactions      int `json:"compactions,omitempty"`
+		TotalCompactions int `json:"total_compactions,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -6642,7 +6651,90 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// Usage observability: log cumulative counters with the derived cache hit
+	// ratio, token rate, compaction counts and failure reason, and warn on
+	// thresholds that look like a runaway or compaction loop. Both snapshot
+	// and terminal reports carry cumulative counters that replace earlier rows.
+	if len(req.Usage) > 0 || req.LastProgressAt != nil || req.Compactions > 0 || req.TotalCompactions > 0 {
+		now := time.Now().UTC()
+		failureReason := ""
+		if task.FailureReason.Valid {
+			failureReason = task.FailureReason.String
+		}
+		summary := buildTaskUsageSummary(
+			taskTokenTotalsFromPayloads(req.Usage),
+			taskUsageStartedAt(task),
+			now,
+			req.Compactions,
+			req.TotalCompactions,
+			req.LastProgressAt,
+			failureReason,
+		)
+		alerts := evaluateTaskUsageAlerts(summary, taskDiffLinesApproximation(req.LastProgressAt, now))
+		logTaskUsageReport(taskID, req.Snapshot, summary, alerts)
+	}
+
+	// Server-side run guards. Both terminal and snapshot reports carry
+	// cumulative per-model counters that replace earlier rows, so the task's
+	// current spend is the sum of its stored task_usage rows, and a snapshot
+	// can cross a threshold mid-run. Stop at most once per report: the first
+	// guard that cancels the task wins.
+	if h.TaskService != nil {
+		stopped := false
+		if h.cfg.AgentTokenBudget > 0 {
+			stopped = h.enforceTaskTokenBudget(r.Context(), task, taskID)
+		}
+		if !stopped && h.cfg.AgentProgressGrace > 0 && req.LastProgressAt != nil {
+			h.enforceTaskNoProgress(r.Context(), task, taskID, req.LastProgressAt, time.Now().UTC())
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// enforceTaskTokenBudget cancels a task once its cumulative reported token
+// usage exceeds the configured per-task budget. Failures are logged and never
+// fail the usage report: the counters are already persisted and the daemon
+// will pick up the cancellation through its status poll.
+func (h *Handler) enforceTaskTokenBudget(ctx context.Context, task db.AgentTaskQueue, taskID string) bool {
+	rows, err := h.Queries.GetTaskUsage(ctx, task.ID)
+	if err != nil {
+		slog.Warn("load task usage for token budget check failed", "task_id", taskID, "error", err)
+		return false
+	}
+	total := taskTokenUsageTotal(rows)
+	if total <= h.cfg.AgentTokenBudget || !taskTokenBudgetStopEligible(task.Status) {
+		return false
+	}
+	msg := fmt.Sprintf("task stopped: token usage %d exceeded the per-task budget of %d tokens", total, h.cfg.AgentTokenBudget)
+	slog.Warn("task token budget exceeded; cancelling",
+		"task_id", taskID,
+		"total_tokens", total,
+		"token_budget", h.cfg.AgentTokenBudget,
+	)
+	if _, err := h.TaskService.CancelTaskWithReason(ctx, task.ID, msg, taskfailure.ReasonTokenBudgetExceeded.String()); err != nil {
+		slog.Warn("cancel task after token budget exceeded failed", "task_id", taskID, "error", err)
+		return false
+	}
+	return true
+}
+
+// taskTokenUsageTotal sums every token counter across all stored usage rows of
+// one task. Rows are keyed by (provider, model), and each report replaces its
+// own row, so the sum is the task's current cumulative token spend.
+func taskTokenUsageTotal(rows []db.TaskUsage) int64 {
+	return taskTokenTotalsFromRows(rows).total()
+}
+
+// taskTokenBudgetStopEligible reports whether a task in status can still be
+// cancelled by the server-side token budget check.
+func taskTokenBudgetStopEligible(status string) bool {
+	switch status {
+	case "queued", "dispatched", "running", "waiting_local_directory", "deferred":
+		return true
+	default:
+		return false
+	}
 }
 
 // GetTaskStatus returns the current status of a task.

@@ -328,7 +328,8 @@ const (
 	MessageStatus     MessageType = "status"
 	MessageError      MessageType = "error"
 	MessageLog        MessageType = "log"
-	MessageNotice     MessageType = "notice" // Transcript guidance, never model output.
+	MessageNotice     MessageType = "notice"    // Transcript guidance, never model output.
+	MessageCompacted  MessageType = "compacted" // Main-thread context compaction boundary observed.
 )
 
 // Message is a unified event emitted by an agent during execution.

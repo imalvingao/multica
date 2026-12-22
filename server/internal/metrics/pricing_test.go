@@ -937,6 +937,10 @@ func TestPriceForModelAliasDeepSeekV41Flash(t *testing.T) {
 		"deepseek/deepseek-v4.1-flash",
 		"deepseek/deepseek-v4.1-flash-1017",
 		"deepseek-v4.1-flash-1017",
+		"deepseek/deepseek-v4.1-flash-1214",
+		"deepseek-v4.1-flash-1214",
+		"deepseek-ai/DeepSeek-V4.1-Flash-1214",
+		"deepseek-ai/DeepSeek-V4.1-Flash-1017",
 	} {
 		got, ok := PriceForModelAlias(model)
 		if !ok {
@@ -948,7 +952,7 @@ func TestPriceForModelAliasDeepSeekV41Flash(t *testing.T) {
 		}
 	}
 
-	// Only documented Flash aliases and the known 1017 snapshot are priced.
+	// Only documented Flash aliases and the known 1017/1214 snapshots are priced.
 	for _, model := range []string{
 		"deepseek-v4.1-pro", "deepseek-v4.1-flash-preview",
 		"deepseek-v4-1-flash", "deepseek-v4.1-flash-1020",

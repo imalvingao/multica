@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -631,5 +633,81 @@ func TestClaudeExecuteResumesWithWrapperManagedConfigDir(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result.Usage, want) {
 		t.Fatalf("usage = %#v, want %#v", result.Usage, want)
+	}
+}
+
+// TestClaudeExecuteReportsOnUsageSnapshots verifies the mid-run usage hook:
+// cumulative per-model snapshots after streaming assistant turns, with each
+// callback receiving an isolated copy that cannot mutate later snapshots or
+// the turn's final Result.Usage.
+func TestClaudeExecuteReportsOnUsageSnapshots(t *testing.T) {
+	t.Parallel()
+	const model = "claude-sonnet-4-6"
+	assistant := func(id string, input, cacheRead, cacheWrite int64) json.RawMessage {
+		return mustMarshal(t, map[string]any{
+			"type": "assistant",
+			"message": map[string]any{
+				"id": id, "role": "assistant", "model": model,
+				"usage": &claudeUsage{InputTokens: input, OutputTokens: 1, CacheReadInputTokens: cacheRead, CacheCreationInputTokens: cacheWrite},
+				"content": []any{
+					map[string]any{"type": "text", "text": "visible text"},
+					map[string]any{"type": "tool_use", "id": "tool_" + id, "name": "Read", "input": map[string]string{"file_path": "fixture.txt"}},
+				},
+			},
+		})
+	}
+	result := mustMarshal(t, map[string]any{
+		"type": "result", "subtype": "success", "is_error": false, "result": "fixture result", "model": model,
+		"modelUsage": map[string]claudeResultModelUsage{
+			model: {InputTokens: 150, OutputTokens: 50, CacheReadInputTokens: 300, CacheCreationInputTokens: 15},
+		},
+	})
+	backend := claudeUsageFixtureBackend(t, []json.RawMessage{
+		assistant("msg_a", 100, 200, 10),
+		assistant("msg_b", 30, 60, 5),
+		// A repeated response id must not add usage a second time.
+		assistant("msg_a", 100, 200, 10),
+	}, result, false)
+
+	var mu sync.Mutex
+	var snapshots []map[string]TokenUsage
+	opts := ExecOptions{
+		Timeout: 5 * time.Second,
+		OnUsage: func(usage map[string]TokenUsage) {
+			mu.Lock()
+			snapshots = append(snapshots, maps.Clone(usage))
+			mu.Unlock()
+			// Mutating the callback's copy must not affect the turn.
+			usage[model] = TokenUsage{InputTokens: -1}
+		},
+	}
+	got := executeClaudeUsageFixtureWithOptions(t, backend, 3, opts)
+	if got.Status != "completed" {
+		t.Fatalf("status = %q, want completed: %s", got.Status, got.Error)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantFirst := TokenUsage{InputTokens: 100, CacheReadTokens: 200, CacheWriteTokens: 10}
+	wantSecond := TokenUsage{InputTokens: 130, CacheReadTokens: 260, CacheWriteTokens: 15}
+	if len(snapshots) < 3 {
+		t.Fatalf("OnUsage snapshots = %d, want at least 3 (one per assistant turn plus result)", len(snapshots))
+	}
+	if snapshots[0][model] != wantFirst {
+		t.Fatalf("first snapshot = %#v, want %#v", snapshots[0][model], wantFirst)
+	}
+	if snapshots[1][model] != wantSecond {
+		t.Fatalf("second snapshot = %#v, want %#v", snapshots[1][model], wantSecond)
+	}
+	if snapshots[2][model] != wantSecond {
+		t.Fatalf("third snapshot = %#v, want %#v (duplicate response id must not double count)", snapshots[2][model], wantSecond)
+	}
+	last := snapshots[len(snapshots)-1][model]
+	wantFinal := TokenUsage{InputTokens: 150, OutputTokens: 50, CacheReadTokens: 300, CacheWriteTokens: 15}
+	if last != wantFinal {
+		t.Fatalf("final snapshot = %#v, want %#v", last, wantFinal)
+	}
+	if got.Usage[model] != wantFinal {
+		t.Fatalf("result usage = %#v, want %#v", got.Usage[model], wantFinal)
 	}
 }

@@ -65,7 +65,7 @@ func TestTaskRunFailureReasonKeepsPrimaryCauseOverFinalization(t *testing.T) {
 
 	// Structural sentinels on the primary side still win.
 	err = errors.Join(errTaskPrepareTimeout, finalizeRefusal("/Users/u/w/worktree"))
-	if got := taskRunFailureReason(err); got != taskfailure.ReasonTimeout.String() {
-		t.Fatalf("taskRunFailureReason = %q, want %q", got, taskfailure.ReasonTimeout)
+	if got := taskRunFailureReason(err); got != taskfailure.ReasonWallClockExceeded.String() {
+		t.Fatalf("taskRunFailureReason = %q, want %q", got, taskfailure.ReasonWallClockExceeded)
 	}
 }

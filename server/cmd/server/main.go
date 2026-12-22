@@ -296,6 +296,38 @@ func envPositiveInt64(name string, def int64) int64 {
 	return v
 }
 
+// envNonNegativeInt64 reads an int64 setting where 0 is a meaningful value
+// (for example "disabled"). Invalid input falls back to def.
+func envNonNegativeInt64(name string, def int64) int64 {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		slog.Warn("invalid env var, using default", "name", name, "value", raw, "default", def, "error", err)
+		return def
+	}
+	return v
+}
+
+// Default per-run guard limits mirrored by the daemon
+// (internal/daemon/config.go). Each is overridable through the environment
+// variable named beside it.
+const (
+	// defaultAgentTokenBudget caps the total tokens one agent task may consume
+	// before the server cancels it (MULTICA_AGENT_TOKEN_BUDGET overrides; 0
+	// disables the cap).
+	defaultAgentTokenBudget int64 = 30_000_000
+	// defaultAgentMaxTurns caps model turns per run (MULTICA_AGENT_MAX_TURNS).
+	defaultAgentMaxTurns int64 = 400
+	// defaultAgentWallClock caps wall-clock run time (MULTICA_AGENT_TIMEOUT).
+	defaultAgentWallClock = 2 * time.Hour
+	// defaultAgentProgressGrace is the no-progress grace period
+	// (MULTICA_AGENT_PROGRESS_GRACE).
+	defaultAgentProgressGrace = 15 * time.Minute
+)
+
 func envDuration(name string, def time.Duration) time.Duration {
 	raw := os.Getenv(name)
 	if raw == "" {

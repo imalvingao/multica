@@ -100,7 +100,7 @@ func TestTaskRunFailureReasonPrefersSpecificPreparationSentinels(t *testing.T) {
 		},
 		"prepare budget exhausted": {
 			err:  fmt.Errorf("%w after 5m0s", errTaskPrepareTimeout),
-			want: taskfailure.ReasonTimeout.String(),
+			want: taskfailure.ReasonWallClockExceeded.String(),
 		},
 	}
 
