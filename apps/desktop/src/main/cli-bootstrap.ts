@@ -16,6 +16,9 @@ import { selectPlatformReleaseAssetName } from "./cli-release-asset";
 
 const GITHUB_LATEST_BASE =
   "https://github.com/multica-ai/multica/releases/latest/download";
+// SELF-HOSTED BUILD: the official GitHub release feed above is no longer
+// used. installFresh() is hard-disabled below; the bundled CLI shipped in
+// resources/bin/multica is the only supported binary.
 
 function binaryName(): string {
   return process.platform === "win32" ? "multica.exe" : "multica";
@@ -91,6 +94,14 @@ async function extractArchive(archive: string, dest: string): Promise<void> {
 }
 
 async function installFresh(): Promise<string> {
+  // SELF-HOSTED BUILD: downloading a CLI from the official GitHub release
+  // feed is hard-disabled so this build can never fetch binaries from the
+  // internet. The bundled CLI (resources/bin/multica) must be present; if it
+  // is missing or unusable we fail loudly instead of downloading a replace-
+  // ment from github.com.
+  throw new Error(
+    "CLI auto-install from the official release feed is disabled in this self-contained build",
+  );
   const target = managedCliPath();
   const checksums = await fetchChecksums();
   const assetName = selectPlatformReleaseAssetName(checksums.keys());

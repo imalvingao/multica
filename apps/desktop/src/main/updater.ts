@@ -224,6 +224,26 @@ export function setupAutoUpdater(
   getMainWindows: () => readonly BrowserWindow[],
   options: SetupAutoUpdaterOptions = {},
 ): AutoUpdaterController {
+  // SELF-HOSTED BUILD: auto-update is hard-disabled at the code level. This
+  // build is served from the self-hosted artifacts server and there is no
+  // official update feed, so we never create check timers, never download
+  // anything, and report a stable disabled result for manual checks. The
+  // rest of the original implementation below is intentionally unreachable.
+  void getMainWindows;
+  void options;
+  return {
+    checkForUpdates: async () => ({
+      ok: false,
+      error: "Auto-update is disabled in this self-contained build",
+      reason: "unavailable",
+    }),
+    installUpdate: async () => {
+      throw new Error(
+        "Auto-update is disabled in this self-contained build",
+      );
+    },
+    getDownloadState: () => ({ status: "idle" }),
+  };
   // Every main window mounts the update banner, so each one hears progress.
   const broadcast = (channel: RendererChannel, payload: unknown) => {
     for (const win of getMainWindows()) sendToLiveRenderer(win, channel, payload);

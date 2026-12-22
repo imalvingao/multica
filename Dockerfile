@@ -1,7 +1,9 @@
 # --- Build stage ---
 FROM golang:1.27.4-alpine AS builder
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=off
 
-RUN apk add --no-cache git
+RUN sed -i "s|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g" /etc/apk/repositories && apk add --no-cache git
 
 WORKDIR /src
 
@@ -25,8 +27,7 @@ COPY server/ ./server/
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    cd server && CGO_ENABLED=0 go build \
+RUN cd server && CGO_ENABLED=0 go build \
       -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
       -o bin/ \
       ./cmd/server ./cmd/multica ./cmd/migrate ./cmd/maintenance \
@@ -36,7 +37,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # --- Runtime stage ---
 FROM alpine:3.24
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN sed -i "s|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g" /etc/apk/repositories && apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 
