@@ -41,7 +41,7 @@ export interface LatestRelease {
 // ship roughly daily, so that is days of head room — while staying one
 // cheap request.
 const GITHUB_RELEASES_URL =
-  "https://api.github.com/repos/multica-ai/multica/releases?per_page=5";
+  "http://alvin-ai-thoru:3001/releases.json";
 
 const REVALIDATE_SECONDS = 300;
 

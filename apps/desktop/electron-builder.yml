@@ -134,13 +134,11 @@ win:
     - nsis
   artifactName: multica-desktop-${version}-windows-${arch}.${ext}
 publish:
-  provider: github
-  owner: multica-ai
-  repo: multica
-  # Align with our CLI release flow which pre-creates a *published* GitHub
-  # Release via `gh release create`. The electron-builder default of
-  # `releaseType: draft` conflicts with `existingType=release` and causes
-  # uploads of the DMG/ZIP/blockmaps/latest-mac.yml to be silently skipped,
-  # which breaks electron-updater auto-update on installed clients.
-  releaseType: release
+  # SELF-HOSTED BUILD: the official GitHub publish target is removed. The
+  # in-app auto-updater is hard-disabled in src/main/updater.ts and builds
+  # run with --publish never, so this is only a safety net in case someone
+  # builds with publishing enabled: it points at the self-hosted artifacts
+  # server instead of github.com.
+  provider: generic
+  url: http://alvin-ai-thoru:3001/
 npmRebuild: false

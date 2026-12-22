@@ -45,7 +45,12 @@ func releaseAPIBaseURL() string {
 	if value := strings.TrimRight(strings.TrimSpace(os.Getenv(releaseAPIBaseURLEnv)), "/"); value != "" {
 		return value
 	}
-	return defaultReleaseAPIBaseURL
+	// SELF-HOSTED BUILD (local patch): this build ships no official release
+	// feed, so the CLI must not phone home to api.github.com. Return "" and let
+	// callers report that release checks are disabled. Set
+	// MULTICA_RELEASE_API_BASE_URL to re-enable updates against a GitHub
+	// Releases API-compatible mirror.
+	return ""
 }
 
 func releaseDownloadBaseURL() string {
@@ -253,8 +258,12 @@ func verifyAssetSHA256(data []byte, expectedHex, assetName string) error {
 }
 
 func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
+	base := releaseAPIBaseURL()
+	if base == "" {
+		return nil, fmt.Errorf("release checks are disabled in this self-hosted build; set MULTICA_RELEASE_API_BASE_URL to enable them")
+	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: DefaultTransport()}
-	req, err := http.NewRequest(http.MethodGet, releaseAPIBaseURL()+"/repos/multica-ai/multica/releases/tags/"+url.PathEscape(tag), nil)
+	req, err := http.NewRequest(http.MethodGet, base+"/repos/multica-ai/multica/releases/tags/"+url.PathEscape(tag), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -279,8 +288,12 @@ func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
 
 // FetchLatestRelease fetches the latest release tag from the multica GitHub repo.
 func FetchLatestRelease() (*GitHubRelease, error) {
+	base := releaseAPIBaseURL()
+	if base == "" {
+		return nil, fmt.Errorf("release checks are disabled in this self-hosted build; set MULTICA_RELEASE_API_BASE_URL to enable them")
+	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: DefaultTransport()}
-	req, err := http.NewRequest(http.MethodGet, releaseAPIBaseURL()+"/repos/multica-ai/multica/releases/latest", nil)
+	req, err := http.NewRequest(http.MethodGet, base+"/repos/multica-ai/multica/releases/latest", nil)
 	if err != nil {
 		return nil, err
 	}
