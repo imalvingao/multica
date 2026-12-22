@@ -12139,7 +12139,9 @@ const liveUsageFlushEvery = 30 * time.Second
 // twice. It is sent as a snapshot so the server keeps its additive metrics
 // counter on the terminal report (see Client.ReportTaskUsageSnapshot). That
 // report stays the authoritative final value, so the caller stops this flush
-// before the terminal report is made.
+// before the terminal report is made; the server also drops provider model
+// rows missing from that terminal payload, folding a live fallback key into
+// the resolved model.
 func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomic.Value, taskLog *slog.Logger) (stop func()) {
 	done := make(chan struct{})
 	stopped := make(chan struct{})
