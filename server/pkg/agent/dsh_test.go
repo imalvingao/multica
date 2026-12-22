@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -145,4 +147,85 @@ func writeDshFixture(t *testing.T, body string) string {
 	path := filepath.Join(t.TempDir(), "dsh")
 	writeTestExecutable(t, path, []byte("#!/bin/sh\nset -eu\n"+body))
 	return path
+}
+
+func TestDshBackendReportsOnUsageSnapshots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := writeDshFixture(t, `
+printf '%s\n' '{"v":1,"type":"ready","runtime":"dsh","plugin_version":"test","capabilities":{}}'
+IFS= read -r command
+printf '%s\n' '{"v":1,"type":"session","request_id":"task-live","session_id":"session-live","resumed":false}'
+printf '%s\n' '{"v":1,"type":"usage","request_id":"task-live","provider":"deepseek-official","model":"deepseek-v4-flash","input_tokens":12,"output_tokens":3,"cache_read_tokens":2}'
+printf '%s\n' '{"v":1,"type":"usage","request_id":"task-live","provider":"deepseek-official","model":"deepseek-v4-flash","input_tokens":5,"output_tokens":2,"cache_read_tokens":1}'
+printf '%s\n' '{"v":1,"type":"result","request_id":"task-live","status":"completed","session_id":"session-live","output":"done","resume_rejected":false}'
+`)
+	b, err := New("dsh", Config{ExecutablePath: bin, TaskID: "task-live", Logger: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var snapshots []map[string]TokenUsage
+	session, err := b.Execute(context.Background(), "say done", ExecOptions{
+		Cwd: t.TempDir(), Timeout: 5 * time.Second,
+		OnUsage: func(usage map[string]TokenUsage) {
+			mu.Lock()
+			defer mu.Unlock()
+			copied := make(map[string]TokenUsage, len(usage))
+			for key, value := range usage {
+				copied[key] = value
+			}
+			snapshots = append(snapshots, copied)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	const key = "deepseek-official/deepseek-v4-flash"
+	want := []map[string]TokenUsage{
+		{key: {InputTokens: 12, OutputTokens: 3, CacheReadTokens: 2}},
+		{key: {InputTokens: 17, OutputTokens: 5, CacheReadTokens: 3}},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(snapshots, want) {
+		t.Fatalf("live usage snapshots = %#v, want %#v", snapshots, want)
+	}
+	if !reflect.DeepEqual(result.Usage, want[len(want)-1]) {
+		t.Fatalf("terminal usage = %#v, want last live snapshot %#v", result.Usage, want[len(want)-1])
+	}
+}
+
+func TestDshBackendIgnoresMaxTurnsWithoutProtocolField(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := writeDshFixture(t, `
+if [ "$1" != "--profile" ] || [ "$2" != "multica" ] || [ "$3" != "--stdio" ] || [ "$#" -ne 3 ]; then exit 9; fi
+printf '%s\n' '{"v":1,"type":"ready","runtime":"dsh","plugin_version":"test","capabilities":{}}'
+IFS= read -r command
+case "$command" in *max_turns*|*maxTurns*|*--max-turns*) exit 7;; esac
+printf '%s\n' '{"v":1,"type":"session","request_id":"task-turns","session_id":"session-turns","resumed":false}'
+printf '%s\n' '{"v":1,"type":"result","request_id":"task-turns","status":"completed","session_id":"session-turns","output":"done","resume_rejected":false}'
+`)
+	b, err := New("dsh", Config{ExecutablePath: bin, TaskID: "task-turns", Logger: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.Execute(context.Background(), "say done", ExecOptions{
+		Cwd: t.TempDir(), Timeout: 5 * time.Second, MaxTurns: 25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range session.Messages {
+	}
+	result := <-session.Result
+	if result.Status != "completed" || result.Output != "done" {
+		t.Fatalf("result = %#v, want completed despite MaxTurns", result)
+	}
 }

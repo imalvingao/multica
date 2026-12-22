@@ -411,6 +411,12 @@ func TestClassifyResumeUnsafeTimeout(t *testing.T) {
 			wantOK:   false,
 		},
 		{
+			name:     "codex reconnect timeout remains resumable",
+			provider: "codex",
+			errMsg:   agent.CodexFirstTurnNoProgressMarker + " after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network)",
+			wantOK:   false,
+		},
+		{
 			name:     "other provider same text is not classified",
 			provider: "claude",
 			errMsg:   agent.CodexSemanticInactivityMarker + " after 10m0s without agent progress",
@@ -432,6 +438,36 @@ func TestClassifyResumeUnsafeTimeout(t *testing.T) {
 			}
 			if ok && reason != tc.wantReason {
 				t.Fatalf("classifyResumeUnsafeTimeout(%q, %q) reason=%q, want %q", tc.provider, tc.errMsg, reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestTimeoutFailureReason(t *testing.T) {
+	reconnect := agent.CodexFirstTurnNoProgressMarker + " after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network)"
+	semanticReconnect := agent.CodexSemanticInactivityMarker + " after 10m0s: Codex kept reconnecting to the model service without agent progress (last reconnect: Reconnecting... waiting for network)"
+	semantic := agent.CodexSemanticInactivityMarker + " after 10m0s without agent progress (last activity: tool-result:exec_command)"
+	firstTurn := agent.CodexFirstTurnNoProgressMarker + " after 30s: received turn start but no item, turn/completed, or error event"
+
+	cases := []struct {
+		name     string
+		provider string
+		errMsg   string
+		want     string
+	}{
+		{"codex reconnect first turn", "codex", reconnect, taskfailure.ReasonAgentProviderNetwork.String()},
+		{"codex reconnect semantic", "codex", semanticReconnect, taskfailure.ReasonAgentProviderNetwork.String()},
+		{"codex semantic inactivity", "codex", semantic, "codex_semantic_inactivity"},
+		{"codex first turn no progress", "codex", firstTurn, "codex_semantic_inactivity"},
+		{"codex ordinary wall clock", "codex", "codex timed out after 2h0m0s", taskfailure.ReasonWallClockExceeded.String()},
+		{"codebuddy wall clock", "codebuddy", "codebuddy timed out after 2h0m0s", taskfailure.ReasonWallClockExceeded.String()},
+		{"dsh wall clock", "dsh", "dsh timed out after 2h0m0s", taskfailure.ReasonWallClockExceeded.String()},
+		{"other provider reconnect phrase", "dsh", reconnect, taskfailure.ReasonWallClockExceeded.String()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := timeoutFailureReason(tc.provider, tc.errMsg); got != tc.want {
+				t.Fatalf("timeoutFailureReason(%q, %q) = %q, want %q", tc.provider, tc.errMsg, got, tc.want)
 			}
 		})
 	}

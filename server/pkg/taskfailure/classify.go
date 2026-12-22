@@ -314,6 +314,10 @@ func classifyAgentErrorText(lower string) Reason {
 		strings.Contains(lower, "missing") && strings.Contains(lower, "api_key"),
 		strings.Contains(lower, "api key") && strings.Contains(lower, "required"),
 		strings.Contains(lower, providerUnconfiguredPhrase),
+		// DeepSeek Harness reports a provider whose model list lacks the selected
+		// model as a missing runtime configuration entry, e.g.
+		// DSH_RUNTIME_ERROR: pi-ai provider "deepseek-ai" has no configured model "..." .
+		strings.Contains(lower, "has no configured model"),
 		strings.Contains(lower, "no provider configured"):
 		return ReasonAgentMissingConfig
 
@@ -445,6 +449,7 @@ func classifyAgentErrorText(lower string) Reason {
 	//    process_failure with the exit wrapper). See isBunFetchTransportFailure.
 	case isPiProviderNetworkError(lower), isCursorProviderNetworkError(lower),
 		isBunFetchTransportFailure(lower), isAntigravityEligibilityEOF(lower),
+		isDshProviderNetworkError(lower),
 		// The Antigravity adapter's tag for a provider round trip agy gave up
 		// on partway through a turn: a transport cut, or the generic upstream
 		// NOT_FOUND (code 404) after a tool already finished (#12700). agy
@@ -454,6 +459,7 @@ func classifyAgentErrorText(lower string) Reason {
 		// error. Sitting in rule 7 keeps auth / quota / capacity and 5xx
 		// evidence ahead of it.
 		strings.HasPrefix(lower, AntigravityTransientFailurePrefix),
+		CodexReconnectTimeout(lower),
 		containsAny(lower,
 			"stream disconnected",
 			opencodeStreamEndedPrefix,
@@ -845,6 +851,45 @@ func isAntigravityEligibilityEOF(lower string) bool {
 // verbatim.
 const AntigravityTransientFailurePrefix = "agy provider request failed mid-turn"
 
+// CodexReconnectWitness is the phrase the Codex driver appends when a turn
+// fails because its app-server kept retrying the model-service connection
+// instead of making progress. It identifies a provider connectivity failure,
+// not a poisoned session: the session can be resumed once the network recovers.
+const CodexReconnectWitness = "kept reconnecting to the model service"
+
+// CodexReconnectTimeout reports whether errText is a Codex timeout produced
+// while the app-server was actively reconnecting to the model service.
+func CodexReconnectTimeout(errText string) bool {
+	if errText == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(errText), CodexReconnectWitness)
+}
+
+// isDshProviderNetworkError recognizes DeepSeek Harness provider transport
+// failures. DSH labels them with a TRANSPORT: or DSH_RUNTIME_ERROR: wire code
+// and a pi-ai/undici transport message, e.g.
+// "TRANSPORT: Connection error.: read ECONNRESET". Scope the match to those
+// prefixes so a local tool printing a similar phrase is not treated as a
+// retryable provider cut.
+func isDshProviderNetworkError(lower string) bool {
+	trimmed := strings.TrimSpace(lower)
+	witnesses := []string{
+		"connection error", "econnreset", "etimedout", "econnrefused",
+		"enotfound", "ehostunreach", "enetunreach", "socket hang up",
+		"fetch failed", "network error", "connect timeout", "timed out",
+		"und_err_",
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "transport:"):
+		return containsAny(trimmed, witnesses...)
+	case strings.HasPrefix(trimmed, "dsh_runtime_error:"):
+		return strings.Contains(trimmed, "pi-ai provider") && containsAny(trimmed, witnesses...)
+	default:
+		return false
+	}
+}
+
 func isPiProviderNetworkError(lower string) bool {
 	for _, message := range []string{"connection error.", "request timed out."} {
 		if lower == message ||
@@ -888,6 +933,32 @@ var legacyTransportReasons = map[string]bool{
 	string(ReasonAgentProcessFailure): true,
 	string(ReasonAgentUnknown):        true,
 	"agent_error":                     true,
+}
+
+// legacyDshProviderErrorReasons extends the transport buckets with the timeout
+// reasons an older daemon could attach to a DSH transport failure or a missing
+// provider model.
+var legacyDshProviderErrorReasons = map[string]bool{
+	string(ReasonAgentProcessFailure): true,
+	string(ReasonAgentUnknown):        true,
+	string(ReasonAgentTimeout):        true,
+	string(ReasonWallClockExceeded):   true,
+	string(ReasonTimeout):             true,
+	"agent_error":                     true,
+}
+
+// legacyCodexReconnectReasons are the buckets a daemon predating the reconnect
+// witness files a Codex reconnect timeout under: codex_semantic_inactivity
+// (which also retired the resumable session), wall_clock_exceeded, the
+// agent-timeout reason, or the catchalls.
+var legacyCodexReconnectReasons = map[string]bool{
+	string(ReasonAgentUnknown):        true,
+	string(ReasonAgentProcessFailure): true,
+	string(ReasonAgentTimeout):        true,
+	string(ReasonWallClockExceeded):   true,
+	string(ReasonTimeout):             true,
+	"agent_error":                     true,
+	"codex_semantic_inactivity":       true,
 }
 
 // legacyConcurrentRequestLimitReasons are the stale buckets emitted by daemons
@@ -1054,6 +1125,22 @@ func NormalizeDaemonReason(reason, rawError string) Reason {
 		if refined := classifyTraePromptStreamFailure(lowerError); refined != "" {
 			return refined
 		}
+	}
+	// Mixed-version upgrades for the Codex reconnect timeout and DSH provider
+	// errors: older daemons either retired the Codex session as
+	// codex_semantic_inactivity or left DSH transport/config failures in the
+	// catchall. The raw witness keeps the upgrade narrow.
+	if legacyCodexReconnectReasons[reason] && CodexReconnectTimeout(rawError) &&
+		Classify(rawError) == ReasonAgentProviderNetwork {
+		return ReasonAgentProviderNetwork
+	}
+	if legacyDshProviderErrorReasons[reason] && isDshProviderNetworkError(lowerError) &&
+		Classify(rawError) == ReasonAgentProviderNetwork {
+		return ReasonAgentProviderNetwork
+	}
+	if legacyDshProviderErrorReasons[reason] && strings.Contains(lowerError, "has no configured model") &&
+		Classify(rawError) == ReasonAgentMissingConfig {
+		return ReasonAgentMissingConfig
 	}
 	// Normalize before retry eligibility is evaluated so installed daemons
 	// receive the same bounded, resume-safe recovery as current ones. Retain

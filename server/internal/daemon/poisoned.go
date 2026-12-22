@@ -168,10 +168,30 @@ func classifyResumeUnsafeTimeout(provider, errMsg string) (string, bool) {
 	if strings.ToLower(strings.TrimSpace(provider)) != "codex" || errMsg == "" {
 		return "", false
 	}
+	// A timeout caused by a reconnect loop is provider connectivity, not a stuck
+	// session: the app-server never received model output to poison the thread,
+	// so keep the session resumable and let the network classification retry.
+	if taskfailure.CodexReconnectTimeout(errMsg) {
+		return "", false
+	}
 	lowered := strings.ToLower(errMsg)
 	if strings.Contains(lowered, strings.ToLower(agent.CodexSemanticInactivityMarker)) ||
 		strings.Contains(lowered, strings.ToLower(agent.CodexFirstTurnNoProgressMarker)) {
 		return FailureReasonCodexSemanticInactivity, true
 	}
 	return "", false
+}
+
+// timeoutFailureReason maps an agent timeout to the failure_reason reported for
+// the task. Ordinary timeouts stay wall_clock_exceeded; Codex timeouts with
+// resume-unsafe markers retire the session; a Codex timeout while reconnecting
+// to the model service is provider_network (retryable and resume-safe).
+func timeoutFailureReason(provider, errMsg string) string {
+	if reason, ok := classifyResumeUnsafeTimeout(provider, errMsg); ok {
+		return reason
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "codex") && taskfailure.CodexReconnectTimeout(errMsg) {
+		return taskfailure.ReasonAgentProviderNetwork.String()
+	}
+	return taskfailure.ReasonWallClockExceeded.String()
 }

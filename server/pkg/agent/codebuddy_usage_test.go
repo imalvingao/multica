@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -258,4 +259,58 @@ func executeCodebuddyUsageFixtureWithOptions(t *testing.T, backend Backend, even
 		t.Fatalf("forwarded text/tool events = %d/%d, want %d each", texts, tools, eventCount)
 	}
 	return result
+}
+
+// TestCodebuddyExecuteReportsOnUsageSnapshots verifies the stream-json adapter
+// feeds live cumulative snapshots without mutating earlier ones.
+func TestCodebuddyExecuteReportsOnUsageSnapshots(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fixture is POSIX-only")
+	}
+
+	const model = "claude-sonnet-4-20250514"
+	const otherModel = "claude-haiku-4-5"
+	events := []json.RawMessage{
+		json.RawMessage(`{"type":"assistant","message":{"id":"msg_a","role":"assistant","model":"` + model + `","usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":200,"cache_creation_input_tokens":10},"content":[{"type":"text","text":"first"},{"type":"tool_use","id":"tool_1","name":"Write","input":{"file_path":"fixture.txt"}}]}}`),
+		json.RawMessage(`{"type":"assistant","message":{"id":"msg_b","role":"assistant","model":"` + model + `","usage":{"input_tokens":30,"output_tokens":1,"cache_read_input_tokens":60,"cache_creation_input_tokens":5},"content":[{"type":"text","text":"second"},{"type":"tool_use","id":"tool_2","name":"Edit","input":{"file_path":"fixture.txt"}}]}}`),
+		json.RawMessage(`{"type":"assistant","message":{"id":"msg_a","role":"assistant","model":"` + model + `","usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":200,"cache_creation_input_tokens":10},"content":[{"type":"text","text":"duplicate"},{"type":"tool_use","id":"tool_3","name":"Read","input":{"file_path":"fixture.txt"}}]}}`),
+		json.RawMessage(`{"type":"result","subtype":"success","is_error":false,"result":"done","model":"` + model + `","modelUsage":{"` + model + `":{"inputTokens":150,"outputTokens":50,"cacheReadInputTokens":300,"cacheCreationInputTokens":15},"` + otherModel + `":{"inputTokens":20,"outputTokens":10,"cacheReadInputTokens":40,"cacheCreationInputTokens":2}}}`),
+	}
+
+	backend := codebuddyUsageFixtureBackend(t, events, nil, false)
+	var mu sync.Mutex
+	var snapshots []map[string]TokenUsage
+	result := executeCodebuddyUsageFixtureWithOptions(t, backend, len(events)-1, ExecOptions{
+		Timeout: 5 * time.Second,
+		OnUsage: func(usage map[string]TokenUsage) {
+			mu.Lock()
+			defer mu.Unlock()
+			copied := make(map[string]TokenUsage, len(usage))
+			for key, value := range usage {
+				copied[key] = value
+			}
+			snapshots = append(snapshots, copied)
+		},
+	})
+	if result.Status != "completed" {
+		t.Fatalf("status = %q, want completed: %s", result.Status, result.Error)
+	}
+
+	want := []map[string]TokenUsage{
+		{model: {InputTokens: 100, CacheReadTokens: 200, CacheWriteTokens: 10}},
+		{model: {InputTokens: 130, CacheReadTokens: 260, CacheWriteTokens: 15}},
+		{
+			model:      {InputTokens: 150, OutputTokens: 50, CacheReadTokens: 300, CacheWriteTokens: 15},
+			otherModel: {InputTokens: 20, OutputTokens: 10, CacheReadTokens: 40, CacheWriteTokens: 2},
+		},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(snapshots, want) {
+		t.Fatalf("live usage snapshots = %#v, want %#v", snapshots, want)
+	}
+	if !reflect.DeepEqual(snapshots[len(snapshots)-1], result.Usage) {
+		t.Fatalf("last live snapshot = %#v, want terminal usage %#v", snapshots[len(snapshots)-1], result.Usage)
+	}
 }

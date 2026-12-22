@@ -22,6 +22,7 @@ import (
 
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
 	"github.com/multica-ai/multica/server/pkg/redact"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // codexBlockedArgs are flags hardcoded by the daemon that must not be
@@ -1185,6 +1186,13 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		})
 	}
 	codexArgs := buildCodexArgs(opts, b.cfg.Logger)
+	if opts.MaxTurns > 0 {
+		// Codex app-server has no turn-limit parameter on thread/start or
+		// turn/start. The wall-clock timeout, token budget, and no-progress
+		// guards remain the bounds on a runaway turn.
+		b.cfg.Logger.Debug("codex app-server has no max_turns parameter; ignoring ExecOptions.MaxTurns",
+			"max_turns", opts.MaxTurns, "task_id", b.cfg.TaskID, "runtime_id", b.cfg.RuntimeID)
+	}
 
 	// Getting a process is the only step that depends on the warm pool.
 	pooled := b.cfg.WarmPool != nil
@@ -1307,6 +1315,8 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		acceptNotification:       turnNotificationGate.accept,
 		guardianRateLimitCircuit: &codexGuardianRateLimitCircuit{},
 		rateLimits:               newRateLimitTracker(opts.OnRateLimits),
+		onUsage:                  opts.OnUsage,
+		usageModel:               opts.Model,
 		// A reused thread keeps its cumulative usage total so this turn's
 		// usage is the delta since the previous turn.
 		preserveUsageBaseline: warmHit,
@@ -1643,9 +1653,12 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		}
 
 		lastSemanticActivity := time.Now()
+		turnStartedAt := lastSemanticActivity
 		lastSemanticActivityDescription := "turn/start"
 		// lastReconnect is the latest reconnect reason since the last progress.
-		// Reconnects never postpone a watchdog; they only explain its timeout.
+		// Reconnects never reset a watchdog; a bounded reconnect grace extends the
+		// first-turn deadline once from turn start while the app-server is actively
+		// trying to reach the model service, and only explains a timeout after that.
 		lastReconnect := ""
 		semanticTimer := time.NewTimer(semanticInactivityTimeout)
 		defer semanticTimer.Stop()
@@ -1654,6 +1667,7 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		// from turn/started, so an app-server that never reports the turn as
 		// started still fails fast instead of waiting out the semantic timer.
 		firstTurnNoProgressTimeout := codexFirstTurnNoProgressTimeout(semanticInactivityTimeout, opts.FirstTurnNoProgressTimeout)
+		reconnectGrace := codexReconnectGrace(semanticInactivityTimeout, firstTurnNoProgressTimeout, opts.ReconnectGrace)
 		var firstTurnNoProgressTimer *time.Timer
 		var firstTurnNoProgressTimerC <-chan time.Time
 		firstTurnProgressObserved := false
@@ -1685,6 +1699,13 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			case event := <-semanticActivityCh:
 				if event.reconnect != "" {
 					lastReconnect = event.reconnect
+					if reconnectGrace > 0 && !firstTurnProgressObserved && firstTurnNoProgressTimerC != nil {
+						// A single fixed extension from turn start: repeated
+						// reconnects cannot keep the first turn alive forever.
+						if remaining := time.Until(turnStartedAt.Add(firstTurnNoProgressTimeout + reconnectGrace)); remaining > 0 {
+							resetTimer(firstTurnNoProgressTimer, remaining)
+						}
+					}
 					break
 				}
 				activity := event.activity
@@ -1710,9 +1731,13 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 				finishFirstItemWait("no_progress_timeout")
 				finalStatus = "timeout"
 				turnID := c.activeTurnID()
+				firstTurnTimeout := firstTurnNoProgressTimeout
+				if lastReconnect != "" {
+					firstTurnTimeout += reconnectGrace
+				}
 				timeoutDiagnostic = codexTimeoutDiagnostic{
 					Kind:          codexTimeoutFirstTurnNoProgress,
-					Timeout:       firstTurnNoProgressTimeout,
+					Timeout:       firstTurnTimeout,
 					LastActivity:  lastSemanticActivityDescription,
 					LastReconnect: lastReconnect,
 					ThreadID:      threadID,
@@ -1723,7 +1748,8 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 					"pid", proc.cmd.Process.Pid,
 					"thread_id", threadID,
 					"turn_id", turnID,
-					"timeout", firstTurnNoProgressTimeout.String(),
+					"timeout", firstTurnTimeout.String(),
+					"reconnect_grace", reconnectGrace.String(),
 					"last_activity", lastSemanticActivityDescription,
 					"last_reconnect", lastReconnect,
 				)
@@ -2281,6 +2307,28 @@ func codexFirstTurnNoProgressTimeout(semanticInactivityTimeout, configured time.
 	return scaled
 }
 
+// codexReconnectGrace resolves how much extra time an actively reconnecting
+// first turn gets before the first-turn watchdog fires. The extension is capped
+// so the first-turn deadline stays strictly inside the semantic-inactivity
+// backstop (the same 4/5 margin codexFirstTurnNoProgressTimeout uses), keeping
+// the reconnect-aware timeout a first-turn failure rather than letting the
+// semantic timer win the race.
+func codexReconnectGrace(semanticInactivityTimeout, firstTurnNoProgressTimeout, configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return 0
+	}
+	if semanticInactivityTimeout > 0 {
+		room := semanticInactivityTimeout*4/5 - firstTurnNoProgressTimeout
+		if room <= 0 {
+			return 0
+		}
+		if configured > room {
+			return room
+		}
+	}
+	return configured
+}
+
 func isCodexFirstTurnProgressActivity(activity string) bool {
 	return activity != "" && activity != "status:running"
 }
@@ -2291,9 +2339,10 @@ func buildCodexTimeoutDiagnosticError(diag codexTimeoutDiagnostic, stderrTail st
 	switch diag.Kind {
 	case codexTimeoutFirstTurnNoProgress:
 		if diag.LastReconnect != "" {
-			msg = fmt.Sprintf("%s after %s: Codex kept reconnecting to the model service and made no progress (last reconnect: %s; %s)",
+			msg = fmt.Sprintf("%s after %s: Codex %s and made no progress (last reconnect: %s; %s)",
 				CodexFirstTurnNoProgressMarker,
 				diag.Timeout,
+				taskfailure.CodexReconnectWitness,
 				diag.LastReconnect,
 				formatCodexDiagnosticFields(diag),
 			)
@@ -2313,9 +2362,10 @@ func buildCodexTimeoutDiagnosticError(diag codexTimeoutDiagnostic, stderrTail st
 				formatCodexDiagnosticFields(diag),
 			)
 		} else if diag.LastReconnect != "" {
-			msg = fmt.Sprintf("%s after %s: Codex kept reconnecting to the model service without agent progress (last reconnect: %s; last activity: %s; %s)",
+			msg = fmt.Sprintf("%s after %s: Codex %s without agent progress (last reconnect: %s; last activity: %s; %s)",
 				CodexSemanticInactivityMarker,
 				diag.Timeout,
+				taskfailure.CodexReconnectWitness,
 				diag.LastReconnect,
 				nonEmptyCodexDiagnosticValue(diag.LastActivity),
 				formatCodexDiagnosticFields(diag),
@@ -2706,6 +2756,10 @@ type codexClient struct {
 
 	usageMu sync.Mutex
 	usage   TokenUsage // accumulated from turn events
+	// usageModel keys the live usage snapshot and usageModel/onUsage are set
+	// with attachTurnHooks for the duration of one turn.
+	usageModel string
+	onUsage    func(map[string]TokenUsage)
 	// usageTotal is the last accepted cumulative v2 usage snapshot for the
 	// active turn. Comparing later snapshots against it makes replay and
 	// duplicate delivery idempotent while retaining multi-response turns.
@@ -4468,11 +4522,15 @@ func (c *codexClient) updateThreadTokenUsage(params map[string]any) {
 	c.usageTotal = total
 	c.usageTotalSet = true
 	u := codexTokenUsage(delta)
+	changed := u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0
 	c.usage.InputTokens += u.InputTokens
 	c.usage.OutputTokens += u.OutputTokens
 	c.usage.CacheReadTokens += u.CacheReadTokens
 	c.usage.CacheWriteTokens += u.CacheWriteTokens
 	c.usageMu.Unlock()
+	if changed {
+		c.notifyLiveUsage()
+	}
 }
 
 func codexRawTokenUsageFromV2(usage map[string]any) codexRawTokenUsage {
@@ -4638,17 +4696,27 @@ func (c *codexClient) extractUsageFromMap(data map[string]any) {
 	}
 
 	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
 
 	// Codex reports cached input as a prompt-token detail: cached_input_tokens
 	// are included in input_tokens. Persist mutually-exclusive buckets so
 	// dashboard cost math does not charge cached input twice.
 	inputTokens := codexInt64(usageMap, "input_tokens", "input", "prompt_tokens")
 	cacheReadTokens := codexInt64(usageMap, "cached_input_tokens", "cache_read_tokens", "cache_read_input_tokens")
-	c.usage.InputTokens += codexUncachedInputTokens(inputTokens, cacheReadTokens)
-	c.usage.OutputTokens += codexInt64(usageMap, "output_tokens", "output", "completion_tokens")
-	c.usage.CacheReadTokens += cacheReadTokens
-	c.usage.CacheWriteTokens += codexInt64(usageMap, "cache_write_tokens", "cache_creation_input_tokens")
+	added := TokenUsage{
+		InputTokens:      codexUncachedInputTokens(inputTokens, cacheReadTokens),
+		OutputTokens:     codexInt64(usageMap, "output_tokens", "output", "completion_tokens"),
+		CacheReadTokens:  cacheReadTokens,
+		CacheWriteTokens: codexInt64(usageMap, "cache_write_tokens", "cache_creation_input_tokens"),
+	}
+	c.usage.InputTokens += added.InputTokens
+	c.usage.OutputTokens += added.OutputTokens
+	c.usage.CacheReadTokens += added.CacheReadTokens
+	c.usage.CacheWriteTokens += added.CacheWriteTokens
+	c.usageMu.Unlock()
+
+	if added.InputTokens > 0 || added.OutputTokens > 0 || added.CacheReadTokens > 0 || added.CacheWriteTokens > 0 {
+		c.notifyLiveUsage()
+	}
 }
 
 func codexUncachedInputTokens(inputTokens, cachedInputTokens int64) int64 {

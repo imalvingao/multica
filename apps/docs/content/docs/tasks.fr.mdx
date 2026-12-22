@@ -113,6 +113,9 @@ Les motifs d'échec affichés dans le journal d'exécution et dans les [Statisti
 | `local_directory_missing` | Le dossier local lié au projet n'existe plus sur l'ordinateur qui exécute l'agent — il a été supprimé ou déplacé après avoir été lié | Restaurez le dossier au même chemin, puis réessayez. Pour utiliser un nouvel emplacement, retirez l'ancien dossier dans **Ressources** (menu **⋯** de sa ligne → **Retirer**) et liez le nouveau depuis l'application de bureau sur cet ordinateur — les navigateurs ne peuvent pas sélectionner de dossiers ; voir [Ressources du projet](/project-resources) |
 | `cancelled` | Arrêtée manuellement, ou annulée avec un archivage ou une suppression | Rien à faire |
 | `timeout` | Dépassement de la limite de durée d'exécution configurée pour le daemon | Réduisez le périmètre de la tâche, ou ajustez `agent_timeout` du daemon |
+| `wall_clock_exceeded` | L'exécution a atteint la limite de temps réel configurée pour le daemon et a été arrêtée | Réduisez le périmètre de la tâche, ou ajustez `agent_timeout` du daemon |
+| `token_budget_exceeded` | L'utilisation cumulée de jetons a dépassé le budget de jetons par tâche | Réduisez le périmètre de la tâche ou démarrez une nouvelle exécution |
+| `no_progress_timeout` | L'exécution n'a fait aucun progrès d'écriture de fichier pendant plusieurs fenêtres de grâce (ou le filet de sécurité côté serveur a expiré) et a été arrêtée | Vérifiez le journal d'exécution et la connectivité réseau, puis réessayez avec un périmètre plus étroit |
 | `iteration_limit` | Plafond d'itérations d'une exécution atteint | Réduisez le périmètre de la tâche |
 | `agent_blocked` | L'agent a signalé qu'il ne peut pas continuer | Fournissez ce que son commentaire demande |
 | `api_invalid_request` | L'API du modèle a refusé cette conversation : la requête a été jugée invalide (par exemple une image illisible), ou le modèle a refusé de répondre | La prochaine exécution démarre automatiquement une nouvelle session. Si la même demande est refusée à chaque fois, reformulez-la ou changez de modèle |
@@ -129,7 +132,7 @@ Le préfixe `agent_error.` est omis dans ce tableau.
 | `provider_quota_limit` | Quota ou solde épuisé | Rechargez le compte ou changez de compte |
 | `provider_capacity_or_rate_limit` | Limite de débit atteinte ou capacité insuffisante | Réessayez plus tard |
 | `provider_server_error` | Erreur serveur du fournisseur du modèle (5xx) | Réessayez plus tard |
-| `provider_network` | Échec réseau lors de la connexion au fournisseur du modèle | Relance automatique ; vérifiez le réseau de la machine d'exécution si le problème persiste |
+| `provider_network` | Échec réseau lors de la connexion au fournisseur du modèle, y compris les délais de reconnexion de Codex au service de modèles et les erreurs de transport DSH | Relance automatique ; vérifiez le réseau de la machine d'exécution si le problème persiste |
 | `provider_content_filter` | Le filtre de contenu du fournisseur du modèle a bloqué la requête ou la réponse | Pas de relance automatique ; reformulez la requête ou vérifiez les paramètres de filtrage du fournisseur |
 | `model_not_found_or_unavailable` | Le modèle n'existe pas ou est actuellement indisponible | Choisissez un modèle disponible dans les paramètres de l'agent |
 | `context_overflow` | Le contexte a dépassé la fenêtre du modèle | Réduisez le périmètre de la tâche ou le volume d'entrée |

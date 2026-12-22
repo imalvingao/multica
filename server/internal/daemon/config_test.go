@@ -776,6 +776,54 @@ func TestLoadConfig_CodexFirstTurnNoProgressTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_CodexReconnectGrace(t *testing.T) {
+	stageFakeAgent(t)
+	t.Setenv("MULTICA_CODEX_RECONNECT_GRACE", "")
+
+	load := func(t *testing.T) Config {
+		t.Helper()
+		cfg, err := LoadConfig(Overrides{
+			ServerURL:      "http://localhost:8080",
+			WorkspacesRoot: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		return cfg
+	}
+
+	cfg := load(t)
+	if DefaultCodexReconnectGrace != 5*time.Minute {
+		t.Fatalf("DefaultCodexReconnectGrace = %s, want 5m", DefaultCodexReconnectGrace)
+	}
+	if cfg.CodexReconnectGrace != DefaultCodexReconnectGrace {
+		t.Fatalf("CodexReconnectGrace = %s, want default %s", cfg.CodexReconnectGrace, DefaultCodexReconnectGrace)
+	}
+
+	t.Setenv("MULTICA_CODEX_RECONNECT_GRACE", "90s")
+	cfg = load(t)
+	if cfg.CodexReconnectGrace != 90*time.Second {
+		t.Fatalf("CodexReconnectGrace = %s, want 90s from env", cfg.CodexReconnectGrace)
+	}
+
+	t.Setenv("MULTICA_CODEX_RECONNECT_GRACE", "0")
+	cfg = load(t)
+	if cfg.CodexReconnectGrace != 0 {
+		t.Fatalf("CodexReconnectGrace = %s, want 0 to disable the extension", cfg.CodexReconnectGrace)
+	}
+
+	t.Setenv("MULTICA_CODEX_RECONNECT_GRACE", "-5s")
+	cfg = load(t)
+	if cfg.CodexReconnectGrace != 0 {
+		t.Fatalf("CodexReconnectGrace = %s, want negative value clamped to 0", cfg.CodexReconnectGrace)
+	}
+
+	t.Setenv("MULTICA_CODEX_RECONNECT_GRACE", "soon")
+	if _, err := LoadConfig(Overrides{ServerURL: "http://localhost:8080", WorkspacesRoot: t.TempDir()}); err == nil {
+		t.Fatal("LoadConfig accepted a non-duration MULTICA_CODEX_RECONNECT_GRACE")
+	}
+}
+
 // TestLoadConfig_CodexFirstTurnTimeoutEqualToSemanticWarns pins the equality
 // edge (multica-eve review on #6753): because the semantic-inactivity timer is
 // armed before the first-turn timer, equal durations still let the semantic

@@ -223,6 +223,13 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 
 	runCtx, cancel := runContext(ctx, opts.Timeout)
 	args := dshLaunchArgs()
+	if opts.MaxTurns > 0 {
+		// DSH protocol v1 has no turn-limit field on execute. The wall-clock
+		// timeout, token budget, and no-progress guards remain the bounds on a
+		// runaway turn.
+		b.cfg.Logger.Debug("dsh protocol v1 has no max_turns field; ignoring ExecOptions.MaxTurns",
+			"max_turns", opts.MaxTurns, "task_id", b.cfg.TaskID, "runtime_id", b.cfg.RuntimeID)
+	}
 	cmd := b.cfg.commandAt(execPath).exec(runCtx, args...)
 	hideAgentWindow(cmd)
 	cmd.Cancel = func() error { return nil }
@@ -304,7 +311,7 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 		defer close(resCh)
 		defer func() { _ = stdin.Close() }()
 		started := time.Now()
-		state := dshRunState{usage: make(map[string]TokenUsage)}
+		state := dshRunState{usage: make(map[string]TokenUsage), onUsage: opts.OnUsage}
 		scanner := newAgentStreamScanner(stdout)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
@@ -368,6 +375,7 @@ type dshRunState struct {
 	frameCount    int
 	invalidFrames int
 	usage         map[string]TokenUsage
+	onUsage       func(map[string]TokenUsage)
 	result        *Result
 }
 
@@ -413,6 +421,7 @@ func handleDshFrame(frame dshFrame, requestID string, ch chan<- Message, state *
 			usage.CacheReadTokens += frame.CacheReadTokens
 			usage.CacheWriteTokens += frame.CacheWriteTokens
 			state.usage[key] = usage
+			notifyLiveUsage(state.onUsage, state.usage)
 		}
 	case "protocol_error":
 		state.protocolError = strings.TrimSpace(frame.Code + ": " + frame.Message)

@@ -11194,6 +11194,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		MaxTurns:                   d.cfg.AgentMaxTurns,
 		SemanticInactivityTimeout:  d.cfg.CodexSemanticInactivityTimeout,
 		FirstTurnNoProgressTimeout: d.cfg.CodexFirstTurnNoProgressTimeout,
+		ReconnectGrace:             d.cfg.CodexReconnectGrace,
 		IdleWatchdogTimeout:        idleWatchdogTimeout,
 		HandshakeTimeout:           d.cfg.CodexHandshakeTimeout,
 		TurnInterruptTimeout:       d.cfg.CodexTurnInterruptTimeout,
@@ -11679,7 +11680,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if comment == "" {
 			comment = fmt.Sprintf("%s timed out after %s", provider, d.cfg.AgentTimeout)
 		}
-		failureReason := taskfailure.ReasonWallClockExceeded.String()
+		failureReason := timeoutFailureReason(provider, comment)
 		if reason, ok := classifyResumeUnsafeTimeout(provider, comment); ok {
 			taskLog.Warn("agent timed out with resume-unsafe session, classifying as blocked",
 				"failure_reason", reason,
