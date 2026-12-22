@@ -609,3 +609,60 @@ func TestProbeBuiltinRuntime_DshLegacyProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeDshMulticaProfile_BridgeLinkReadability(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	linkManifest := func(target string) string {
+		return `{"dependencies":{"@multica-ai/dsh-runtime":"link:` + target + `"},"dsh":{"profile":{"bundles":["@multica-ai/dsh-runtime"]}}}` + "\n"
+	}
+
+	t.Run("missing target names the link path", func(t *testing.T) {
+		path := dshProbeFixture(t, dshProbeOKFrame, true)
+		missing := filepath.Join(t.TempDir(), "missing-bridge")
+		writeDshProfileManifest(t, os.Getenv("DSH_HOME"), linkManifest(missing))
+		result := probeDshMulticaProfile(context.Background(), path)
+		if result.verdict != dshProbeUnavailable {
+			t.Fatalf("verdict = %v, want unavailable", result.verdict)
+		}
+		if !strings.Contains(result.detail, "not readable") || !strings.Contains(result.detail, missing) {
+			t.Fatalf("detail = %q, want the unreadable link path named", result.detail)
+		}
+	})
+
+	t.Run("unbuilt target names the missing build", func(t *testing.T) {
+		path := dshProbeFixture(t, dshProbeOKFrame, true)
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "package.json"), []byte(`{"name":"@multica-ai/dsh-runtime"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeDshProfileManifest(t, os.Getenv("DSH_HOME"), linkManifest(target))
+		result := probeDshMulticaProfile(context.Background(), path)
+		if result.verdict != dshProbeUnavailable {
+			t.Fatalf("verdict = %v, want unavailable", result.verdict)
+		}
+		if !strings.Contains(result.detail, "dist/index.js") || !strings.Contains(result.detail, target) {
+			t.Fatalf("detail = %q, want the unbuilt target named", result.detail)
+		}
+	})
+
+	t.Run("built target proceeds to probe", func(t *testing.T) {
+		path := dshProbeFixture(t, dshProbeOKFrame, true)
+		target := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(target, "dist"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(target, "package.json"), []byte(`{"name":"@multica-ai/dsh-runtime"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(target, "dist", "index.js"), []byte("export {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeDshProfileManifest(t, os.Getenv("DSH_HOME"), linkManifest(target))
+		result := probeDshMulticaProfile(context.Background(), path)
+		if result.verdict != dshProbeOK {
+			t.Fatalf("verdict = %v, want ok (detail %q)", result.verdict, result.detail)
+		}
+	})
+}

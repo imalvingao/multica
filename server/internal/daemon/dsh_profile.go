@@ -128,6 +128,51 @@ func dshMulticaProfileManifestPath() string {
 	return filepath.Join(dshHome, "profiles", dshMulticaProfileName, "package.json")
 }
 
+// dshMulticaRuntimeLinkProblem reports why a profile that links the Multica
+// runtime to a local directory cannot be loaded, or "" when there is nothing
+// to check. A link into an unreadable directory (for example a macOS
+// Documents path the daemon lacks TCC access to) makes DSH boot hang with no
+// output, which otherwise surfaces only as a probe timeout. Catching it here
+// names the actual path and error instead.
+func dshMulticaRuntimeLinkProblem() string {
+	manifestPath := dshMulticaProfileManifestPath()
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return ""
+	}
+	var manifest dshProfileManifest
+	if json.Unmarshal(data, &manifest) != nil {
+		return ""
+	}
+	raw, ok := manifest.Dependencies[dshMulticaRuntimePackage]
+	if !ok {
+		return ""
+	}
+	var spec string
+	if json.Unmarshal(raw, &spec) != nil {
+		return ""
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(spec), "link:")
+	if !ok || strings.TrimSpace(target) == "" {
+		return ""
+	}
+	target = strings.TrimSpace(target)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(manifestPath), target)
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return fmt.Sprintf("Multica runtime bridge link %q is not readable: %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(resolved, "package.json")); err != nil {
+		return fmt.Sprintf("Multica runtime bridge link %q has no readable package.json: %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(resolved, "dist", "index.js")); err != nil {
+		return fmt.Sprintf("Multica runtime bridge link %q has no built dist/index.js: %v", target, err)
+	}
+	return ""
+}
+
 // dshProfileNamesRuntime reports whether the manifest lists the Multica runtime
 // as a loaded profile bundle, without the legacy bridge.
 func dshProfileNamesRuntime(manifest dshProfileManifest) bool {

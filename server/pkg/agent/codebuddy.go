@@ -251,6 +251,9 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 				if !turn.understood {
 					unreadableAssistantCount++
 				}
+				if turn.usageChanged {
+					notifyLiveUsage(opts.OnUsage, usage)
+				}
 				lastAssistantText = turn.resolveFallback(lastAssistantText)
 			case "user":
 				sawStartedEvent = true
@@ -280,6 +283,7 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 				sessionID = msg.SessionID
 				if resultUsage := codebuddyResultUsage(msg, opts.Model, opts.ResumeSessionID != ""); len(resultUsage) > 0 {
 					usage = resultUsage
+					notifyLiveUsage(opts.OnUsage, usage)
 				}
 				closeStdin()
 			case "error":
@@ -446,6 +450,7 @@ func (b *codebuddyBackend) handleAssistant(msg codebuddySDKMessage, ch chan<- Me
 		u.CacheReadTokens += content.Usage.CacheReadInputTokens
 		u.CacheWriteTokens += content.Usage.CacheCreationInputTokens
 		usage[content.Model] = u
+		turn.usageChanged = true
 	}
 
 	for _, block := range content.Content {

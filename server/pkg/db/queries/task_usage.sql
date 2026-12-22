@@ -33,6 +33,17 @@ SELECT $1, $2, $3, 0, 0, 0, 0, 0
 WHERE EXISTS (SELECT 1 FROM agent_task_queue WHERE agent_task_queue.id = $1 FOR KEY SHARE)
 ON CONFLICT (task_id, provider, model) DO NOTHING;
 
+-- name: DeleteTaskUsageStaleModels :execrows
+-- A terminal report is authoritative for the providers it includes. Earlier
+-- live snapshots may have stored the same spend under a different model key
+-- (for example Codex's default-model fallback "unknown" before the rollout
+-- resolves the real model). Drop rows the final payload no longer carries so
+-- task totals, budgets, and rollups count the run once.
+DELETE FROM task_usage
+WHERE task_id = @task_id
+  AND provider = @provider
+  AND NOT (model = ANY(@keep_models::text[]));
+
 -- name: GetTaskUsage :many
 SELECT * FROM task_usage
 WHERE task_id = $1

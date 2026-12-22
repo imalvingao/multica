@@ -98,6 +98,60 @@ func TestReportTaskUsageSnapshotsReplaceRowsAndOnlyMeterTerminal(t *testing.T) {
 	}
 }
 
+func TestReportTaskUsageTerminalReportReconcilesUnknownSnapshotModel(t *testing.T) {
+	issueID := dbfx.Issue(t, "codex default model usage")
+	agentID := dbfx.Agent(t, "codex default model usage agent", testRuntimeID)
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running",
+	})
+	h := *testHandler
+	h.Bus = events.New()
+	h.TaskService = service.NewTaskService(h.Queries, testPool, h.Hub, h.Bus)
+	h.cfg.AgentTokenBudget = 1000
+	path := "/api/daemon/tasks/" + taskID + "/usage"
+	report := func(snapshot bool, model string, inputTokens int64) {
+		t.Helper()
+		body := map[string]any{
+			"usage": []TaskUsagePayload{{Provider: "codex", Model: model, InputTokens: inputTokens}},
+		}
+		if snapshot {
+			body["snapshot"] = true
+		}
+		req := withURLParam(newOwnerDaemonRequest(http.MethodPost, path, body), "taskId", taskID)
+		testutil.Call(t, h.ReportTaskUsage, req).Want(http.StatusOK)
+	}
+
+	// Codex default-model runs report a live fallback key until the rollout
+	// resolves the model.
+	report(true, "unknown", 600)
+	rows, err := h.Queries.GetTaskUsage(context.Background(), parseUUID(taskID))
+	if err != nil || len(rows) != 1 || rows[0].Model != "unknown" || rows[0].InputTokens != 600 {
+		t.Fatalf("live snapshot rows = %+v, err=%v; want one unknown row with 600 input tokens", rows, err)
+	}
+
+	// The terminal report carries the same cumulative total under the resolved
+	// model. Leaving the stale row would make the task total 1200 and cross the
+	// 1000-token budget, cancelling a run that actually stayed under budget.
+	report(false, "gpt-5.6-sol", 600)
+	rows, err = h.Queries.GetTaskUsage(context.Background(), parseUUID(taskID))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("terminal report rows = %+v, err=%v; want the stale unknown row removed", rows, err)
+	}
+	if rows[0].Model != "gpt-5.6-sol" || rows[0].Provider != "codex" || rows[0].InputTokens != 600 {
+		t.Fatalf("terminal row = %+v, want codex/gpt-5.6-sol with 600 input tokens", rows[0])
+	}
+	if total := taskTokenUsageTotal(rows); total != 600 {
+		t.Fatalf("task token total = %d, want 600 without double counting", total)
+	}
+	got, err := h.Queries.GetAgentTask(context.Background(), parseUUID(taskID))
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if got.Status != "running" || got.FailureReason.Valid {
+		t.Fatalf("token budget double-triggered: status=%q reason=%q", got.Status, got.FailureReason.String)
+	}
+}
+
 func TestReportTaskUsageEventCarriesChatScope(t *testing.T) {
 	agentID := dbfx.Agent(t, "chat usage agent", testRuntimeID)
 	sessionID := dbfx.ChatSession(t, agentID)

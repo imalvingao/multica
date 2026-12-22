@@ -6523,12 +6523,14 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Usage []TaskUsagePayload `json:"usage"`
 		// Snapshot marks a mid-run cumulative report from a daemon that meters
-		// while its agent works (STOE-30). The rows are upserted identically —
-		// UpsertTaskUsage overwrites per (task_id, provider, model), so a
-		// snapshot can never add up twice — but the additive metrics counter and
-		// the per-run cache-ratio log stay on the terminal report: summing each
-		// cumulative snapshot into RecordLLMUsage would bill the same tokens
-		// once per flush.
+		// while its agent works (STOE-30). Rows are upserted per (task_id,
+		// provider, model), so repeated snapshots for the same model do not
+		// accumulate. A terminal report is authoritative for every provider it
+		// includes and removes that provider's model rows missing from its
+		// payload, which folds a live fallback key (such as Codex's "unknown")
+		// into the resolved model. The additive metrics counter and per-run
+		// cache-ratio log stay on the terminal report: summing each cumulative
+		// snapshot into RecordLLMUsage would bill the same tokens once per flush.
 		Snapshot bool `json:"snapshot"`
 		// LastProgressAt is the daemon's last observed file-write progress for
 		// this run. It moves only when a file-writing tool completes, so it
@@ -6552,6 +6554,12 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	var runtimeProvider string
 	runtimeProviderLoaded := false
 	updated := false
+	// A terminal payload is authoritative for the providers it carries. Track
+	// every payload model — including quota-refusal attestations — as kept, and
+	// only reconcile providers with real counters.
+	terminalModels := make(map[string]map[string]struct{})
+	terminalProviders := make(map[string]struct{})
+	terminalWriteFailed := make(map[string]struct{})
 	for _, u := range req.Usage {
 		provider := normalizeProvider(u.Provider)
 		if provider == "" {
@@ -6565,6 +6573,14 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 				runtimeProviderLoaded = true
 			}
 			provider = runtimeProvider
+		}
+		if !req.Snapshot {
+			models := terminalModels[provider]
+			if models == nil {
+				models = make(map[string]struct{})
+				terminalModels[provider] = models
+			}
+			models[u.Model] = struct{}{}
 		}
 		// Only terminal, empty reports can attest to a refusal. Actual
 		// counters always take the normal path, even with a stray flag.
@@ -6583,6 +6599,9 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		if !req.Snapshot {
+			terminalProviders[provider] = struct{}{}
+		}
 		stored, err := h.Queries.UpsertTaskUsage(r.Context(), db.UpsertTaskUsageParams{
 			TaskID:           task.ID,
 			Provider:         provider,
@@ -6595,12 +6614,18 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			CreditsMicros:    reportedCredits(u.CreditsMicros),
 		})
 		if err != nil {
+			if !req.Snapshot {
+				terminalWriteFailed[provider] = struct{}{}
+			}
 			slog.Warn("upsert task usage failed", "task_id", taskID, "model", u.Model, "error", err)
 			continue
 		}
 		if stored == 0 {
 			// The task was deleted after it was loaded above; there is nothing
 			// left to record the usage against.
+			if !req.Snapshot {
+				terminalWriteFailed[provider] = struct{}{}
+			}
 			slog.Warn("upsert task usage skipped: task deleted", "task_id", taskID, "model", u.Model)
 			continue
 		}
@@ -6633,6 +6658,52 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A terminal report replaces each included provider's stored model set.
+	// Live snapshots can have reported the same spend under another key (for
+	// example Codex's default-model fallback "unknown" before the rollout
+	// resolves the real model); leaving that row behind would double-count the
+	// task's tokens and could make the token-budget guard cancel a run that is
+	// actually under budget. Reconcile before the refresh event and the guards.
+	terminalCleanupFailed := false
+	if !req.Snapshot && len(terminalProviders) > 0 {
+		providers := make([]string, 0, len(terminalProviders))
+		for provider := range terminalProviders {
+			providers = append(providers, provider)
+		}
+		sort.Strings(providers)
+		for _, provider := range providers {
+			if _, failed := terminalWriteFailed[provider]; failed {
+				// A partial terminal write cannot establish the provider's
+				// authoritative model set; keep its existing rows and skip the
+				// budget decision below.
+				terminalCleanupFailed = true
+				continue
+			}
+			keepSet := terminalModels[provider]
+			keepModels := make([]string, 0, len(keepSet))
+			for model := range keepSet {
+				keepModels = append(keepModels, model)
+			}
+			sort.Strings(keepModels)
+			deleted, err := h.Queries.DeleteTaskUsageStaleModels(r.Context(), db.DeleteTaskUsageStaleModelsParams{
+				TaskID:     task.ID,
+				Provider:   provider,
+				KeepModels: keepModels,
+			})
+			if err != nil {
+				terminalCleanupFailed = true
+				slog.Warn("delete stale task usage models failed",
+					"task_id", taskID, "provider", provider, "keep_models", keepModels, "error", err)
+				continue
+			}
+			if deleted > 0 {
+				updated = true
+				slog.Info("replaced stale task usage models",
+					"task_id", taskID, "provider", provider, "deleted", deleted, "keep_models", keepModels)
+			}
+		}
+	}
+
 	if updated {
 		// This invalidates the existing task and issue-usage queries without
 		// broadcasting token counts or changing task progress/status.
@@ -6653,8 +6724,9 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 
 	// Usage observability: log cumulative counters with the derived cache hit
 	// ratio, token rate, compaction counts and failure reason, and warn on
-	// thresholds that look like a runaway or compaction loop. Both snapshot
-	// and terminal reports carry cumulative counters that replace earlier rows.
+	// thresholds that look like a runaway or compaction loop. Snapshots replace
+	// matching per-model rows; terminal reports also drop stale rows for the
+	// providers they include.
 	if len(req.Usage) > 0 || req.LastProgressAt != nil || req.Compactions > 0 || req.TotalCompactions > 0 {
 		now := time.Now().UTC()
 		failureReason := ""
@@ -6675,13 +6747,16 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Server-side run guards. Both terminal and snapshot reports carry
-	// cumulative per-model counters that replace earlier rows, so the task's
-	// current spend is the sum of its stored task_usage rows, and a snapshot
-	// can cross a threshold mid-run. Stop at most once per report: the first
-	// guard that cancels the task wins.
+	// cumulative per-model counters; terminal reports reconcile each included
+	// provider to its payload's model set first, so the task's current spend is
+	// the sum of its stored task_usage rows and a snapshot can cross a
+	// threshold mid-run. Stop at most once per report: the first guard that
+	// cancels the task wins.
 	if h.TaskService != nil {
 		stopped := false
-		if h.cfg.AgentTokenBudget > 0 {
+		// A failed terminal reconciliation can leave duplicate live rows behind;
+		// skip the budget decision rather than cancel from double-counted totals.
+		if h.cfg.AgentTokenBudget > 0 && !terminalCleanupFailed {
 			stopped = h.enforceTaskTokenBudget(r.Context(), task, taskID)
 		}
 		if !stopped && h.cfg.AgentProgressGrace > 0 && req.LastProgressAt != nil {
@@ -6720,8 +6795,9 @@ func (h *Handler) enforceTaskTokenBudget(ctx context.Context, task db.AgentTaskQ
 }
 
 // taskTokenUsageTotal sums every token counter across all stored usage rows of
-// one task. Rows are keyed by (provider, model), and each report replaces its
-// own row, so the sum is the task's current cumulative token spend.
+// one task. Rows are keyed by (provider, model); terminal reports replace the
+// included provider's model set, so the sum is the task's current cumulative
+// token spend.
 func taskTokenUsageTotal(rows []db.TaskUsage) int64 {
 	return taskTokenTotalsFromRows(rows).total()
 }

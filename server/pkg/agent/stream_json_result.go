@@ -21,6 +21,9 @@ type assistantTurn struct {
 	// the backend cannot tell whether the model delivered its answer inside
 	// that event, so an earlier fallback must not outlive it.
 	understood bool
+	// usageChanged reports whether this assistant event added token usage, so
+	// backends with a live metering sink can report a fresh snapshot.
+	usageChanged bool
 }
 
 // resolveFallback returns the empty-result fallback after this turn, given the

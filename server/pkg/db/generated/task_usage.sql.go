@@ -11,6 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteTaskUsageStaleModels = `-- name: DeleteTaskUsageStaleModels :execrows
+DELETE FROM task_usage
+WHERE task_id = $1
+  AND provider = $2
+  AND NOT (model = ANY($3::text[]))
+`
+
+type DeleteTaskUsageStaleModelsParams struct {
+	TaskID     pgtype.UUID `json:"task_id"`
+	Provider   string      `json:"provider"`
+	KeepModels []string    `json:"keep_models"`
+}
+
+// A terminal report is authoritative for the providers it includes. Earlier
+// live snapshots may have stored the same spend under a different model key
+// (for example Codex's default-model fallback "unknown" before the rollout
+// resolves the real model). Drop rows the final payload no longer carries so
+// task totals, budgets, and rollups count the run once.
+func (q *Queries) DeleteTaskUsageStaleModels(ctx context.Context, arg DeleteTaskUsageStaleModelsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTaskUsageStaleModels, arg.TaskID, arg.Provider, arg.KeepModels)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getIssueUsageSummary = `-- name: GetIssueUsageSummary :one
 WITH usage AS (
     SELECT

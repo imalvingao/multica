@@ -53,6 +53,8 @@ type codexTurnHooks struct {
 	rateLimits               *rateLimitTracker
 	mcpLoginNotice           func(server string) string
 	preserveUsageBaseline    bool
+	onUsage                  func(map[string]TokenUsage)
+	usageModel               string
 }
 
 func (c *codexClient) attachTurnHooks(h codexTurnHooks) {
@@ -94,6 +96,8 @@ func (c *codexClient) attachTurnHooks(h codexTurnHooks) {
 
 	c.usageMu.Lock()
 	c.usage = TokenUsage{}
+	c.usageModel = h.usageModel
+	c.onUsage = h.onUsage
 	if !h.preserveUsageBaseline {
 		c.usageTotal = codexRawTokenUsage{}
 		c.usageTotalSet = false
@@ -124,6 +128,11 @@ func (c *codexClient) detachTurnHooks() {
 	c.agentMessageStreams = nil
 	c.agentMessageOrder = nil
 	c.setActiveTurnID("")
+
+	// Drop the previous turn's live metering sink before a pooled process parks.
+	c.usageMu.Lock()
+	c.onUsage = nil
+	c.usageMu.Unlock()
 }
 
 func (c *codexClient) flushAgentMessageDeltasLocked() {
@@ -136,6 +145,22 @@ func (c *codexClient) turnUsage() TokenUsage {
 	c.usageMu.Lock()
 	defer c.usageMu.Unlock()
 	return c.usage
+}
+
+// notifyLiveUsage reports the current cumulative turn usage to OnUsage. The
+// snapshot is a fresh map and the callback runs without usageMu held; it runs
+// on the stdout reader goroutine, so it must stay non-blocking.
+func (c *codexClient) notifyLiveUsage() {
+	c.usageMu.Lock()
+	usage, model, onUsage := c.usage, c.usageModel, c.onUsage
+	c.usageMu.Unlock()
+	if onUsage == nil {
+		return
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	notifyLiveUsage(onUsage, map[string]TokenUsage{model: usage})
 }
 
 // codexProcess is one Codex app-server process. A run either spawns one or,

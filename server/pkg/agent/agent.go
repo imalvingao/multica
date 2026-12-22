@@ -66,6 +66,13 @@ type ExecOptions struct {
 	// a running turn gone quiet?"), so the two move independently. Currently
 	// honoured by the codex backend (GH #3262).
 	FirstTurnNoProgressTimeout time.Duration
+	// ReconnectGrace extends the Codex first-turn no-progress watchdog by at most
+	// this much when the app-server is actively reconnecting to the model service
+	// (retrying error notifications) rather than stalled silently. The extension
+	// is fixed from turn start, never reset by later reconnects, and capped so
+	// the first-turn deadline stays short of SemanticInactivityTimeout. Zero
+	// disables the extension and keeps the old fail-fast behaviour.
+	ReconnectGrace time.Duration
 	// IdleWatchdogTimeout optionally narrows the daemon's generic no-message
 	// watchdog for this execution. Zero keeps the daemon-wide window, and a
 	// value above that window cannot extend the global safety bound. The

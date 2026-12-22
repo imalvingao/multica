@@ -806,7 +806,10 @@ func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []Tas
 // of what the agent has spent so far (STOE-30). UpsertTaskUsage overwrites per
 // (task_id, provider, model), so snapshots cannot accumulate; the flag is what
 // keeps the server's additive metrics counter and per-run log on the terminal
-// report, where they would otherwise bill each flush against the last.
+// report, where they would otherwise bill each flush against the last. The
+// terminal report is authoritative for each included provider and removes
+// model rows missing from its payload (for example a live "unknown" fallback
+// once the real model is known).
 // TaskEnvironmentReport is one entry of a task's environment snapshot.
 type TaskEnvironmentReport struct {
 	Key       string     `json:"key"`

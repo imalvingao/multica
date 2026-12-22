@@ -11200,6 +11200,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		MaxTurns:                   d.cfg.AgentMaxTurns,
 		SemanticInactivityTimeout:  d.cfg.CodexSemanticInactivityTimeout,
 		FirstTurnNoProgressTimeout: d.cfg.CodexFirstTurnNoProgressTimeout,
+		ReconnectGrace:             d.cfg.CodexReconnectGrace,
 		IdleWatchdogTimeout:        idleWatchdogTimeout,
 		HandshakeTimeout:           d.cfg.CodexHandshakeTimeout,
 		TurnInterruptTimeout:       d.cfg.CodexTurnInterruptTimeout,
@@ -11698,7 +11699,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if comment == "" {
 			comment = fmt.Sprintf("%s timed out after %s", provider, d.cfg.AgentTimeout)
 		}
-		failureReason := taskfailure.ReasonWallClockExceeded.String()
+		failureReason := timeoutFailureReason(provider, comment)
 		if reason, ok := classifyResumeUnsafeTimeout(provider, comment); ok {
 			taskLog.Warn("agent timed out with resume-unsafe session, classifying as blocked",
 				"failure_reason", reason,
@@ -12157,7 +12158,9 @@ const liveUsageFlushEvery = 30 * time.Second
 // twice. It is sent as a snapshot so the server keeps its additive metrics
 // counter on the terminal report (see Client.ReportTaskUsageSnapshot). That
 // report stays the authoritative final value, so the caller stops this flush
-// before the terminal report is made.
+// before the terminal report is made; the server also drops provider model
+// rows missing from that terminal payload, folding a live fallback key into
+// the resolved model.
 func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomic.Value, taskLog *slog.Logger) (stop func()) {
 	done := make(chan struct{})
 	stopped := make(chan struct{})

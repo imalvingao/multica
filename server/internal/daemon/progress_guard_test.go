@@ -141,10 +141,10 @@ func TestProgressGuardDisabledWithZeroGrace(t *testing.T) {
 
 func TestIsFileWriteTool(t *testing.T) {
 	writes := []string{
-		"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch",
+		"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "patch_apply",
 		"str_replace_editor", "STR_REPLACE_BASED_EDIT_TOOL", "create_file",
 		"write_file", "edit_file", "delete_file", "patch",
-		"mcp__filesystem__write_file", "functions__edit",
+		"mcp__filesystem__write_file", "functions__edit", "mcp__codex__patch_apply",
 	}
 	for _, tool := range writes {
 		if !isFileWriteTool(tool) {

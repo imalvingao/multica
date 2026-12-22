@@ -59,7 +59,7 @@ func isFileWriteTool(tool string) bool {
 		name = name[i+2:]
 	}
 	switch name {
-	case "edit", "write", "multiedit", "notebookedit", "apply_patch",
+	case "edit", "write", "multiedit", "notebookedit", "apply_patch", "patch_apply",
 		"str_replace_editor", "str_replace_based_edit_tool", "create_file",
 		"write_file", "edit_file", "delete_file", "patch":
 		return true

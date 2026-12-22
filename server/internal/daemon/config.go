@@ -43,9 +43,13 @@ const (
 	// before the daemon's no-progress guard intervenes.
 	DefaultAgentProgressGrace             = 15 * time.Minute
 	DefaultCodexSemanticInactivityTimeout = 10 * time.Minute
-	DefaultCodexHandshakeTimeout          = 30 * time.Second
-	DefaultCodexTurnInterruptTimeout      = 2 * time.Second
-	DefaultCodexThreadHandshakeTimeout    = 60 * time.Second
+	// DefaultCodexReconnectGrace bounds how long the Codex first-turn watchdog
+	// waits for an app-server that is actively reconnecting to the model service
+	// before failing the turn. Set MULTICA_CODEX_RECONNECT_GRACE=0 to disable.
+	DefaultCodexReconnectGrace         = 5 * time.Minute
+	DefaultCodexHandshakeTimeout       = 30 * time.Second
+	DefaultCodexTurnInterruptTimeout   = 2 * time.Second
+	DefaultCodexThreadHandshakeTimeout = 60 * time.Second
 	// DefaultOpenCodeIdleWatchdog shortens the no-message budget for OpenCode
 	// runs while they are not executing a tool. OpenCode streams text and tool
 	// events incrementally, so a completely silent interval here covers both a
@@ -195,9 +199,13 @@ type Config struct {
 	// can only shrink. A positive value raises (or lowers) that ceiling outright,
 	// for app-servers that are legitimately slow to their first event (GH #3262).
 	CodexFirstTurnNoProgressTimeout time.Duration
-	CodexHandshakeTimeout           time.Duration
-	CodexInheritUserHooks           bool
-	CodexHooksEnvOverride           bool
+	// CodexReconnectGrace is how much extra time an actively reconnecting Codex
+	// first turn gets before the first-turn no-progress watchdog fails it
+	// (MULTICA_CODEX_RECONNECT_GRACE). 0 disables the extension.
+	CodexReconnectGrace   time.Duration
+	CodexHandshakeTimeout time.Duration
+	CodexInheritUserHooks bool
+	CodexHooksEnvOverride bool
 	// CodexTurnInterruptTimeout is the bounded grace period after cancellation
 	// for app-server to acknowledge turn/interrupt and emit turn/completed.
 	// Operators can tune it with MULTICA_CODEX_TURN_INTERRUPT_TIMEOUT using the
@@ -526,6 +534,14 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		}
 	}
 
+	codexReconnectGrace, err := durationFromEnv("MULTICA_CODEX_RECONNECT_GRACE", DefaultCodexReconnectGrace)
+	if err != nil {
+		return Config{}, err
+	}
+	if codexReconnectGrace < 0 {
+		codexReconnectGrace = 0
+	}
+
 	codexHandshakeTimeout, err := durationFromEnv("MULTICA_CODEX_HANDSHAKE_TIMEOUT", DefaultCodexHandshakeTimeout)
 	if err != nil {
 		return Config{}, err
@@ -788,6 +804,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		AgentProgressGrace:              agentProgressGrace,
 		CodexSemanticInactivityTimeout:  codexSemanticInactivityTimeout,
 		CodexFirstTurnNoProgressTimeout: codexFirstTurnNoProgressTimeout,
+		CodexReconnectGrace:             codexReconnectGrace,
 		CodexHandshakeTimeout:           codexHandshakeTimeout,
 		CodexTurnInterruptTimeout:       codexTurnInterruptTimeout,
 		CodexThreadHandshakeTimeout:     codexThreadHandshakeTimeout,
