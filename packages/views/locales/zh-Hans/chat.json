@@ -91,6 +91,9 @@
     "failure": {
       "agent_error": "智能体运行时出错，没能完成回复。请重试。",
       "timeout": "智能体处理超时，未能完成。可以重试，或把需求拆得更小一些。",
+      "wall_clock_exceeded": "本次运行超出最长运行时长，未能完成。可以拆分需求后分步执行，或新开一个对话继续。",
+      "token_budget_exceeded": "本次运行超出 Token 用量上限，未能完成。请缩小需求范围后再试。",
+      "no_progress_timeout": "本次运行长时间没有进展，已自动停止。可以重试，或把需求拆得更小一些。",
       "codex_semantic_inactivity": "智能体长时间无响应，已停止。请重试。",
       "runtime_offline": "智能体当前离线，暂时无法回复。等它恢复在线后再试。",
       "runtime_access_denied": "无法访问该智能体的私有运行时。请将该运行时设为公开，或将智能体绑定到可用的运行时。",
@@ -168,6 +171,9 @@
     "failure_title": {
       "agent_error": "智能体运行出错",
       "timeout": "处理超时",
+      "wall_clock_exceeded": "超出运行时长上限",
+      "token_budget_exceeded": "超出 Token 用量上限",
+      "no_progress_timeout": "长时间无进展，运行已停止",
       "codex_semantic_inactivity": "长时间无响应",
       "runtime_offline": "智能体离线",
       "runtime_reconnect_timeout": "重连超时",

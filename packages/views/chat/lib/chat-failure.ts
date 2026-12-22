@@ -22,6 +22,9 @@ export type ChatFailureRecoveryKind = "agent_settings" | "new_chat" | "retry" | 
 export type ChatFailureCopyKey =
   | "agent_error"
   | "timeout"
+  | "wall_clock_exceeded"
+  | "token_budget_exceeded"
+  | "no_progress_timeout"
   | "codex_semantic_inactivity"
   | "runtime_offline"
   | "runtime_reconnect_timeout"
@@ -73,6 +76,9 @@ const REASON_TO_COPY_KEY: Record<string, ChatFailureCopyKey> = {
   // Coarse & platform-side reasons.
   agent_error: "agent_error",
   timeout: "timeout",
+  wall_clock_exceeded: "wall_clock_exceeded",
+  token_budget_exceeded: "token_budget_exceeded",
+  no_progress_timeout: "no_progress_timeout",
   codex_semantic_inactivity: "codex_semantic_inactivity",
   runtime_offline: "runtime_offline",
   runtime_reconnect_timeout: "runtime_reconnect_timeout",

@@ -91,6 +91,9 @@
     "failure": {
       "agent_error": "AI 代理執行時出錯，沒能完成回覆。請重試。",
       "timeout": "AI 代理處理超時，未能完成。可以重試，或把需求拆得更小一些。",
+      "wall_clock_exceeded": "本次執行超出最長執行時長，未能完成。可以拆分需求後分步執行，或新開一個對話繼續。",
+      "token_budget_exceeded": "本次執行超出 Token 用量上限，未能完成。請縮小需求範圍後再試。",
+      "no_progress_timeout": "本次執行長時間沒有進展，已自動停止。可以重試，或把需求拆得更小一些。",
       "codex_semantic_inactivity": "AI 代理長時間無響應，已停止。請重試。",
       "runtime_offline": "AI 代理當前離線，暫時無法回覆。等它恢復線上後再試。",
       "runtime_access_denied": "無法存取此 AI 代理的私有執行時。請將該執行時設為公開，或將 AI 代理綁定到可存取的執行時。",
@@ -168,6 +171,9 @@
     "failure_title": {
       "agent_error": "AI 代理執行出錯",
       "timeout": "處理逾時",
+      "wall_clock_exceeded": "超出執行時長上限",
+      "token_budget_exceeded": "超出 Token 用量上限",
+      "no_progress_timeout": "長時間無進展，執行已停止",
       "codex_semantic_inactivity": "長時間無回應",
       "runtime_offline": "AI 代理離線",
       "runtime_reconnect_timeout": "重連逾時",

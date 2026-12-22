@@ -94,6 +94,9 @@
     "failure": {
       "agent_error": "O agente encontrou um erro e não conseguiu concluir a resposta. Tente novamente.",
       "timeout": "O agente demorou demais e parou antes de terminar. Tente novamente ou divida seu pedido em etapas menores.",
+      "wall_clock_exceeded": "Esta execução excedeu o tempo máximo e parou antes de terminar. Divida seu pedido em etapas menores ou inicie um novo chat para continuar.",
+      "token_budget_exceeded": "Esta execução excedeu o limite de tokens e parou antes de terminar. Reduza o pedido antes de tentar novamente.",
+      "no_progress_timeout": "Esta execução ficou muito tempo sem progresso e foi interrompida. Tente novamente ou divida seu pedido em etapas menores.",
       "codex_semantic_inactivity": "O agente ficou inativo e parou antes de terminar. Tente novamente.",
       "runtime_offline": "O agente está offline no momento, então não conseguiu responder. Tente novamente quando ele voltar a ficar online.",
       "runtime_access_denied": "O runtime privado deste agente não está acessível. Torne o runtime público ou vincule o agente a um runtime acessível.",
@@ -176,6 +179,9 @@
     "failure_title": {
       "agent_error": "Erro do agente",
       "timeout": "Tempo esgotado",
+      "wall_clock_exceeded": "Tempo máximo de execução excedido",
+      "token_budget_exceeded": "Limite de tokens excedido",
+      "no_progress_timeout": "Execução interrompida por falta de progresso",
       "codex_semantic_inactivity": "Agente parou de responder",
       "runtime_offline": "Agente offline",
       "runtime_reconnect_timeout": "Reconexão expirada",

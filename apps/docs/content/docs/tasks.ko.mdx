@@ -113,9 +113,9 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 | `local_directory_missing` | 프로젝트에 연결된 로컬 폴더가 에이전트를 실행하는 컴퓨터에 더 이상 없음 — 연결한 뒤 삭제되거나 이동됨 | 폴더를 원래 경로로 복원한 뒤 재시도. 새 위치를 쓰려면 **리소스**에서 기존 폴더의 **⋯** 메뉴로 **제거**하고 해당 컴퓨터의 Desktop에서 새 위치를 연결(브라우저에서는 폴더를 선택할 수 없음). [프로젝트 리소스](/project-resources) 참고 |
 | `cancelled` | 수동으로 중지되었거나 보관 또는 삭제와 함께 취소됨 | 별도 처리 불필요 |
 | `timeout` | 데몬에 설정된 실행 시간 상한을 초과함 | 태스크 범위를 줄이거나 데몬의 `agent_timeout` 조정 |
-| `wall_clock_exceeded` | 실행이 데몬의 벽시계 실행 시간 상한에 도달해 중지됨 | 태스크 범위를 줄이거나 데몬의 `agent_timeout` 조정 |
-| `token_budget_exceeded` | 누적 토큰 사용량이 태스크별 토큰 예산을 초과함 | 태스크 범위를 줄이거나 새 실행 시작 |
-| `no_progress_timeout` | 실행이 여러 유예 기간 동안 파일 쓰기 진행이 없어(또는 서버의 무진행 백스톱이 만료되어) 중지됨 | 실행 로그와 네트워크 연결을 확인한 뒤 범위를 좁혀 재시도 |
+| `wall_clock_exceeded` | 실행(준비 단계 포함)이 실제 경과 시간 상한(`MULTICA_AGENT_TIMEOUT`)을 초과함 | 태스크를 더 작은 단계로 나누거나 `MULTICA_AGENT_TIMEOUT` 조정 |
+| `token_budget_exceeded` | 태스크 누적 토큰 사용량이 설정된 태스크별 토큰 예산을 초과해 서버가 중지함 | 태스크 범위를 줄이거나 `MULTICA_AGENT_TOKEN_BUDGET` 조정 |
+| `no_progress_timeout` | 실행이 여러 유예 기간 동안 파일을 쓰지 않아 정체로 판단되어 중지됨 | 재시도하거나 태스크를 더 작은 단계로 나누기. 파일을 쓰지 않는 시간이 긴 것이 정상이라면 `MULTICA_AGENT_PROGRESS_GRACE` 조정 |
 | `iteration_limit` | 실행 반복 횟수 상한에 도달함 | 태스크 범위 축소 |
 | `agent_blocked` | 에이전트가 계속 진행할 수 없다고 직접 보고함 | 댓글의 설명에 따라 정보 보충 |
 | `api_invalid_request` | 모델 API가 이 대화를 거부함. 요청이 유효하지 않다고 판단되었거나(예: 읽을 수 없는 이미지) 모델이 응답을 거부함 | 다음 실행은 자동으로 새 세션에서 시작됨. 같은 요청이 계속 거부되면 표현을 바꾸거나 모델을 변경 |

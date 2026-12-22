@@ -94,6 +94,9 @@
     "failure": {
       "agent_error": "L'agent a rencontré une erreur et n'a pas pu terminer sa réponse. Veuillez réessayer.",
       "timeout": "L'agent a mis trop de temps et s'est arrêté avant de terminer. Réessayez, ou découpez votre demande en étapes plus courtes.",
+      "wall_clock_exceeded": "Cette exécution a dépassé sa durée maximale et s'est arrêtée avant de terminer. Découpez votre demande en étapes plus courtes, ou démarrez une nouvelle conversation pour continuer.",
+      "token_budget_exceeded": "Cette exécution a dépassé son budget de tokens et s'est arrêtée avant de terminer. Réduisez votre demande avant de réessayer.",
+      "no_progress_timeout": "Cette exécution n'a fait aucun progrès pendant trop longtemps et s'est arrêtée. Réessayez, ou découpez votre demande en étapes plus courtes.",
       "codex_semantic_inactivity": "L'agent est resté inactif et s'est arrêté avant de terminer. Veuillez réessayer.",
       "runtime_offline": "L'agent est actuellement hors ligne et n'a donc pas pu répondre. Veuillez réessayer dès son retour en ligne.",
       "runtime_access_denied": "Le runtime privé de cet agent n'est pas accessible. Rendez le runtime public ou associez l'agent à un runtime accessible.",
@@ -176,6 +179,9 @@
     "failure_title": {
       "agent_error": "Erreur de l'agent",
       "timeout": "Délai dépassé",
+      "wall_clock_exceeded": "Durée d'exécution maximale dépassée",
+      "token_budget_exceeded": "Budget de tokens dépassé",
+      "no_progress_timeout": "Exécution arrêtée faute de progrès",
       "codex_semantic_inactivity": "L'agent ne répond plus",
       "runtime_offline": "Agent hors ligne",
       "runtime_reconnect_timeout": "Reconnexion expirée",

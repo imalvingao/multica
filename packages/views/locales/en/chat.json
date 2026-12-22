@@ -94,6 +94,9 @@
     "failure": {
       "agent_error": "The agent ran into an error and couldn't finish replying. Please try again.",
       "timeout": "The agent took too long and stopped before finishing. Try again, or break your request into smaller steps.",
+      "wall_clock_exceeded": "This run hit its time limit and stopped before finishing. Break your request into smaller steps, or start a new chat to continue.",
+      "token_budget_exceeded": "This run exceeded its token budget and stopped before finishing. Narrow your request before trying again.",
+      "no_progress_timeout": "This run made no progress for too long and stopped. Try again, or break your request into smaller steps.",
       "codex_semantic_inactivity": "The agent went idle and stopped before finishing. Please try again.",
       "runtime_offline": "The agent is offline right now, so it couldn't reply. Please try again once it's back online.",
       "runtime_access_denied": "This agent's private runtime isn't accessible. Make the runtime public, or bind the agent to an accessible runtime.",
@@ -176,6 +179,9 @@
     "failure_title": {
       "agent_error": "Agent error",
       "timeout": "Reply timed out",
+      "wall_clock_exceeded": "Run exceeded the time limit",
+      "token_budget_exceeded": "Run exceeded the token budget",
+      "no_progress_timeout": "Run stopped after no progress",
       "codex_semantic_inactivity": "Agent stopped responding",
       "runtime_offline": "Agent offline",
       "runtime_reconnect_timeout": "Reconnect timed out",
