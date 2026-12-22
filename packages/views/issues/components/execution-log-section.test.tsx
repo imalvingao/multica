@@ -474,6 +474,33 @@ describe("execution log failure reasons", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["wall_clock_exceeded", "超出运行时长上限"],
+    ["token_budget_exceeded", "超出 Token 用量上限"],
+    ["no_progress_timeout", "长时间无进展，运行已停止"],
+  ])("renders the %s guard reason in the active locale", (reason, label) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(issueKeys.tasks("issue-1"), [
+      makeTask({
+        status: "failed",
+        completed_at: "2026-06-08T08:04:00Z",
+        error: "task stopped by platform guard",
+        failure_reason: reason,
+      }),
+    ]);
+    renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <ExecutionLogSection issueId="issue-1" />
+      </QueryClientProvider>,
+      { locale: "zh-Hans" },
+    );
+
+    expect(screen.getByTitle(label)).toBeInTheDocument();
+    expect(screen.queryByTitle(reason)).not.toBeInTheDocument();
+  });
+
   // #7411: the raw `task.error` is English prose the server writes for logs
   // and classification. It used to be concatenated into the status tooltip,
   // which put untranslated text — and absolute worktree paths — in front of

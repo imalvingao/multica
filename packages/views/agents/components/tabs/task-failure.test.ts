@@ -207,6 +207,29 @@ describe("failureReasonLabel", () => {
     expect(label).not.toBe("Task identity mismatch");
   });
 
+  it("labels the wall-clock, token-budget, and no-progress guard reasons", () => {
+    expect(failureReasonLabel("wall_clock_exceeded", enT)).toBe(
+      "Run exceeded the time limit",
+    );
+    expect(failureReasonLabel("token_budget_exceeded", enT)).toBe(
+      "Run exceeded the token budget",
+    );
+    expect(failureReasonLabel("no_progress_timeout", enT)).toBe(
+      "Run stopped after no progress",
+    );
+
+    const zh = fixedT("zh-Hans");
+    expect(failureReasonLabel("wall_clock_exceeded", zh)).toBe(
+      "超出运行时长上限",
+    );
+    expect(failureReasonLabel("token_budget_exceeded", zh)).toBe(
+      "超出 Token 用量上限",
+    );
+    expect(failureReasonLabel("no_progress_timeout", zh)).toBe(
+      "长时间无进展，运行已停止",
+    );
+  });
+
   it("covers operational reasons emitted outside the canonical taxonomy", () => {
     expect(failureReasonLabel("agent_fallback_message", enT)).toBe(
       "Agent couldn't produce a valid reply",

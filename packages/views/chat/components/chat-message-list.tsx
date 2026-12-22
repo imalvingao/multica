@@ -1898,6 +1898,9 @@ function FailureBubble({
   const chatFailureCopy: Record<string, string> = {
     agent_error: t(($) => $.message_list.failure.agent_error),
     timeout: t(($) => $.message_list.failure.timeout),
+    wall_clock_exceeded: t(($) => $.message_list.failure.wall_clock_exceeded),
+    token_budget_exceeded: t(($) => $.message_list.failure.token_budget_exceeded),
+    no_progress_timeout: t(($) => $.message_list.failure.no_progress_timeout),
     codex_semantic_inactivity: t(($) => $.message_list.failure.codex_semantic_inactivity),
     runtime_offline: t(($) => $.message_list.failure.runtime_offline),
     runtime_access_denied: t(($) => $.message_list.failure.runtime_access_denied),

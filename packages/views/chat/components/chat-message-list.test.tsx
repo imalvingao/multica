@@ -1814,6 +1814,16 @@ describe("ChatMessageList failure copy (MUL-5370 regression)", () => {
     expect(screen.queryByText(FALLBACK)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["wall_clock_exceeded", enChat.message_list.failure.wall_clock_exceeded],
+    ["token_budget_exceeded", enChat.message_list.failure.token_budget_exceeded],
+    ["no_progress_timeout", enChat.message_list.failure.no_progress_timeout],
+  ])("renders dedicated copy for the %s guard reason", async (reason, copy) => {
+    renderFailure(reason);
+    expect(await screen.findByText(copy)).toBeInTheDocument();
+    expect(screen.queryByText(FALLBACK)).not.toBeInTheDocument();
+  });
+
   it("renders dedicated recovery copy for persisted runtime access denial", async () => {
     renderFailure("runtime_access_denied");
     expect(

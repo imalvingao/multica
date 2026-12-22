@@ -113,6 +113,9 @@ AI 代理自身返回的錯誤通常不會自動重試。鑑權失效、額度�
 | `local_directory_missing` | 專案關聯的本地資料夾在執行 AI 代理的那臺電腦上已不存在——關聯之後被刪除或移走了 | 把資料夾恢復到原路徑後重試。要換到新位置，在 **資源** 中透過舊資料夾的 **⋯** 選單 **移除** 它，再在那臺電腦的 Desktop 中關聯新位置（瀏覽器無法選擇資料夾）；參見 [專案資源](/project-resources) |
 | `cancelled` | 被手動停止，或隨歸檔、刪除一併取消 | 無需處理 |
 | `timeout` | 超過守護程序配置的執行時長上限 | 縮小任務範圍，或調整守護程序的 `agent_timeout` |
+| `wall_clock_exceeded` | 執行（包含準備階段）超過實際耗時的時長上限（`MULTICA_AGENT_TIMEOUT`） | 把任務拆成更小的步驟，或調整 `MULTICA_AGENT_TIMEOUT` |
+| `token_budget_exceeded` | 任務累計 Token 用量超過設定的單任務 Token 預算，伺服器已停止該任務 | 縮小任務範圍，或調整 `MULTICA_AGENT_TOKEN_BUDGET` |
+| `no_progress_timeout` | 執行連續多個寬限期內沒有檔案寫入，被判定為停滯而停止 | 重試或把任務拆成更小的步驟；如果確實需要長時間不寫檔案，可調整 `MULTICA_AGENT_PROGRESS_GRACE` |
 | `iteration_limit` | 達到執行輪次上限 | 縮小任務範圍 |
 | `agent_blocked` | AI 代理主動報告無法繼續 | 按它在評論中的說明補充資訊 |
 | `api_invalid_request` | 模型 API 拒絕了這段對話：請求被判為無效（例如圖片無法讀取），或模型拒絕回答 | 下一次執行會自動開啟新會話。如果同樣的請求一直被拒，換個說法或換個模型 |

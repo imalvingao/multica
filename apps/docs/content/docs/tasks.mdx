@@ -113,6 +113,9 @@ The failure reasons shown in the execution log and [Analytics](/analytics#errors
 | `local_directory_missing` | The local folder linked to the project no longer exists on the computer running the agent — it was deleted or moved after it was linked | Restore the folder at the same path, then retry. To use a new location, remove the old folder from **Resources** (its **⋯** menu → **Remove**) and link the new one from Desktop on that computer — browsers cannot pick folders; see [Project resources](/project-resources) |
 | `cancelled` | Stopped manually, or cancelled along with an archive or delete | Nothing to do |
 | `timeout` | Exceeded the daemon's configured execution time limit | Narrow the issue scope, or adjust the daemon's `agent_timeout` |
+| `wall_clock_exceeded` | The run exceeded its wall-clock time limit (`MULTICA_AGENT_TIMEOUT`) during preparation or execution | Break the task into smaller steps, or adjust `MULTICA_AGENT_TIMEOUT` |
+| `token_budget_exceeded` | The task's cumulative token usage exceeded the configured per-task token budget, so the server stopped it | Narrow the task scope, or adjust `MULTICA_AGENT_TOKEN_BUDGET` |
+| `no_progress_timeout` | The run wrote no files across consecutive grace periods and was stopped as stalled | Retry, or break the task into smaller steps; adjust `MULTICA_AGENT_PROGRESS_GRACE` if long stretches without file writes are expected |
 | `iteration_limit` | Hit the iteration cap for a run | Narrow the issue scope |
 | `agent_blocked` | The agent reported it cannot proceed | Provide what its comment asked for |
 | `api_invalid_request` | The model API refused this conversation: the request was rejected as invalid (for example an unreadable image), or the model declined to answer | The next run starts a fresh session automatically. If the same request keeps being refused, rephrase it or switch models |
