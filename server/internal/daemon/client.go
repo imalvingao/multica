@@ -771,13 +771,35 @@ func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, taskID, outp
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/complete", taskID), body, nil, schedule)
 }
 
-func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []TaskUsageEntry) error {
+// taskUsageTelemetry is optional run-level metadata attached to usage reports.
+// LastProgressAt is the wall-clock time of the last file write (or run start),
+// Compactions counts main-thread compaction boundaries inside the rolling
+// 30-minute window, and TotalCompactions is the run's cumulative count.
+type taskUsageTelemetry struct {
+	LastProgressAt   *time.Time
+	Compactions      int
+	TotalCompactions int
+}
+
+func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
+	if telemetry.LastProgressAt != nil && !telemetry.LastProgressAt.IsZero() {
+		body["last_progress_at"] = telemetry.LastProgressAt.UTC().Format(time.RFC3339Nano)
+	}
+	if telemetry.Compactions > 0 {
+		body["compactions"] = telemetry.Compactions
+	}
+	if telemetry.TotalCompactions > 0 {
+		body["total_compactions"] = telemetry.TotalCompactions
+	}
+}
+
+func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []TaskUsageEntry, telemetry taskUsageTelemetry) error {
 	if len(usage) == 0 {
 		return nil
 	}
-	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
-		"usage": usage,
-	}, nil)
+	body := map[string]any{"usage": usage}
+	addTaskUsageTelemetry(body, telemetry)
+	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), body, nil)
 }
 
 // ReportTaskUsageSnapshot posts the same rows mid-run, as a cumulative snapshot
@@ -898,14 +920,16 @@ func (c *Client) ReportEnvironmentCommandResult(ctx context.Context, runtimeID, 
 	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/runtimes/%s/environment-commands/%s/result", runtimeID, commandID), result, nil)
 }
 
-func (c *Client) ReportTaskUsageSnapshot(ctx context.Context, taskID string, usage []TaskUsageEntry) error {
+func (c *Client) ReportTaskUsageSnapshot(ctx context.Context, taskID string, usage []TaskUsageEntry, telemetry taskUsageTelemetry) error {
 	if len(usage) == 0 {
 		return nil
 	}
-	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
+	body := map[string]any{
 		"usage":    usage,
 		"snapshot": true,
-	}, nil)
+	}
+	addTaskUsageTelemetry(body, telemetry)
+	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), body, nil)
 }
 
 func (c *Client) FailTask(ctx context.Context, taskID, errMsg, sessionID, workDir, branchName, failureReason string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) error {

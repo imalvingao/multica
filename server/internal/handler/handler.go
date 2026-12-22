@@ -182,6 +182,21 @@ type Config struct {
 	// handed to daemons with the workspace repos so their git can reach a
 	// repository host the backend already trusts. Empty when none are set.
 	GitExtraCACerts []byte
+	// AgentTokenBudget caps the total tokens (input + output + cache read +
+	// cache write) one task may consume across all models before the server
+	// cancels it with failure_reason=token_budget_exceeded. Zero or negative
+	// disables the cap.
+	AgentTokenBudget int64
+	// AgentMaxTurns and AgentWallClock are the per-run limits the daemon
+	// applies. The server echoes them on task detail responses so a stopped
+	// run can be diagnosed after the fact.
+	AgentMaxTurns  int
+	AgentWallClock time.Duration
+	// AgentProgressGrace is the no-progress grace period. The daemon runs the
+	// primary progress guard; the server reuses the same value as a backstop
+	// when a usage snapshot reports last_progress_at older than three grace
+	// periods. Zero or negative disables the server backstop.
+	AgentProgressGrace time.Duration
 }
 
 type cloudProxy interface {

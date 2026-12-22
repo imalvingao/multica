@@ -28,12 +28,20 @@ const (
 	// poller applies downward-only jitter before each sleep.
 	DefaultWSClaimPollInterval = 3 * time.Minute
 	DefaultHeartbeatInterval   = 15 * time.Second
-	// DefaultAgentTimeout is the optional absolute wall-clock cap on a single
-	// agent run. 0 = no cap: a run is bounded only by the inactivity watchdog
-	// (DefaultAgentIdleWatchdog), so a session that keeps emitting events is
-	// never killed merely for running long (MUL-3064). Operators who want a
-	// hard ceiling for cost/resource control can set MULTICA_AGENT_TIMEOUT.
-	DefaultAgentTimeout                   = 0
+	// DefaultAgentTimeout is the absolute wall-clock cap on a single agent
+	// run. A run that keeps emitting events is still bounded by this ceiling
+	// for cost/resource control; operators can tune or disable it with
+	// MULTICA_AGENT_TIMEOUT (0 = no cap).
+	DefaultAgentTimeout = 2 * time.Hour
+	// DefaultAgentMaxTurns bounds a single agent run's assistant turns and is
+	// forwarded to backends that support a turn cap (e.g. Claude --max-turns).
+	DefaultAgentMaxTurns = 400
+	// DefaultAgentTokenBudget bounds the cumulative tokens a single task may
+	// consume across retries; the server cancels over-budget tasks.
+	DefaultAgentTokenBudget = 30_000_000
+	// DefaultAgentProgressGrace is how long a run may go without a file write
+	// before the daemon's no-progress guard intervenes.
+	DefaultAgentProgressGrace             = 15 * time.Minute
 	DefaultCodexSemanticInactivityTimeout = 10 * time.Minute
 	DefaultCodexHandshakeTimeout          = 30 * time.Second
 	DefaultCodexTurnInterruptTimeout      = 2 * time.Second
@@ -48,9 +56,9 @@ const (
 	// run when the backend has emitted no message for this long AND its
 	// message queue is empty. Backends like Claude Code can hang indefinitely
 	// on a stuck child process (e.g. `docker ps` against a frozen dockerd),
-	// in which case `cmd.Wait()` never returns. With no wall-clock cap
-	// (DefaultAgentTimeout = 0) such a run would otherwise sit at "running"
-	// forever, so this watchdog is its sole liveness net.
+	// in which case `cmd.Wait()` never returns. Even with the default
+	// wall-clock cap (DefaultAgentTimeout = 2h) such a run could sit at
+	// "running" until that ceiling, so this watchdog is its first liveness net.
 	//
 	// The budget answers one question: how long may the LONGEST legitimate
 	// silent step take? Not "how fast do we want to notice a hang". Those
@@ -86,8 +94,8 @@ const (
 	DefaultRepoCachePartialClone                = true                    // enable `--filter=blob:none` partial bare clones with automatic fallback when unsupported
 	// DefaultGCTaskTempLegacyTTL is 0 — disabled. Per-task temp dirs left by a
 	// daemon predating the temp dir execution lock carry no liveness signal at
-	// all, and age cannot supply one: a task may legitimately run for weeks
-	// (DefaultAgentTimeout is 0), a pre-lock daemon on another profile can
+	// all, and age cannot supply one: a task may legitimately run for a long
+	// time (or forever when MULTICA_AGENT_TIMEOUT=0), a pre-lock daemon on another profile can
 	// still be running one, and every daemon on the machine shares the temp
 	// base. Reclaiming those is therefore an operator's explicit call, made
 	// when no pre-lock daemon is running here. Dirs that DO carry the lock are
@@ -177,6 +185,9 @@ type Config struct {
 	WSClaimPollInterval            time.Duration // upper bound for healthy WS batch-claim safety polls; actual sleeps use downward-only jitter
 	HeartbeatInterval              time.Duration
 	AgentTimeout                   time.Duration
+	AgentMaxTurns                  int
+	AgentTokenBudget               int64
+	AgentProgressGrace             time.Duration // no-progress guard grace before the first course-correction prompt (0 = guard disabled)
 	CodexSemanticInactivityTimeout time.Duration
 	// CodexFirstTurnNoProgressTimeout is an explicit override for the Codex
 	// first-turn no-progress ceiling (MULTICA_CODEX_FIRST_TURN_TIMEOUT). 0 means
@@ -387,6 +398,21 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		agentTimeout = *overrides.AgentTimeout
 	}
 
+	agentMaxTurns, err := intFromEnv("MULTICA_AGENT_MAX_TURNS", DefaultAgentMaxTurns)
+	if err != nil {
+		return Config{}, err
+	}
+
+	agentTokenBudget, err := int64FromEnv("MULTICA_AGENT_TOKEN_BUDGET", DefaultAgentTokenBudget)
+	if err != nil {
+		return Config{}, err
+	}
+
+	agentProgressGrace, err := durationFromEnv("MULTICA_AGENT_PROGRESS_GRACE", DefaultAgentProgressGrace)
+	if err != nil {
+		return Config{}, err
+	}
+
 	// MULTICA_AGENT_IDLE_WATCHDOG=0 disables the per-task idle watchdog. We
 	// route 0 through durationFromEnv so the operator can opt out without
 	// patching the binary; any positive duration overrides DefaultAgentIdleWatchdog.
@@ -429,8 +455,8 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	// what keeps a legitimate long background job on the tool budget instead of
 	// the shorter idle one. The consequence at 0 is the same one a foreground
 	// tool that never returns already has: such a run is bounded only by
-	// MULTICA_AGENT_TIMEOUT, which is itself 0 by default. Operators who want a
-	// stalled background shell bounded must leave this non-zero.
+	// MULTICA_AGENT_TIMEOUT (2h by default). Operators who want a stalled
+	// background shell bounded sooner must leave this non-zero.
 	agentToolWatchdog, err := durationFromEnv("MULTICA_AGENT_TOOL_WATCHDOG", agentIdleWatchdog)
 	if err != nil {
 		return Config{}, err
@@ -757,6 +783,9 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		WSClaimPollInterval:             wsClaimPollInterval,
 		HeartbeatInterval:               heartbeatInterval,
 		AgentTimeout:                    agentTimeout,
+		AgentMaxTurns:                   agentMaxTurns,
+		AgentTokenBudget:                agentTokenBudget,
+		AgentProgressGrace:              agentProgressGrace,
 		CodexSemanticInactivityTimeout:  codexSemanticInactivityTimeout,
 		CodexFirstTurnNoProgressTimeout: codexFirstTurnNoProgressTimeout,
 		CodexHandshakeTimeout:           codexHandshakeTimeout,

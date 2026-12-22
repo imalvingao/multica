@@ -1638,3 +1638,18 @@ func TestClaudeExecuteReportsRateLimits(t *testing.T) {
 		t.Fatal("rate_limit_event did not reach OnRateLimits")
 	}
 }
+
+func TestBuildClaudeArgsMaxTurns(t *testing.T) {
+	t.Parallel()
+
+	args := buildClaudeArgs(ExecOptions{MaxTurns: 400}, slog.Default())
+	idx := slices.Index(args, "--max-turns")
+	if idx == -1 || idx+1 >= len(args) || args[idx+1] != "400" {
+		t.Fatalf("expected --max-turns 400 in args: %v", args)
+	}
+	// Zero/negative leaves the CLI default in place.
+	args = buildClaudeArgs(ExecOptions{}, slog.Default())
+	if slices.Contains(args, "--max-turns") {
+		t.Fatalf("expected no --max-turns when MaxTurns is zero: %v", args)
+	}
+}
