@@ -1192,7 +1192,7 @@ func TestListIssuesPropertyFilterAndSort(t *testing.T) {
 	// on one page — the 50-row default would hide numLow behind windowing.
 	noValueQuery := func(values ...string) string {
 		buf, _ := json.Marshal(map[string][]string{box.ID: values})
-		return "?limit=200&properties=" + url.QueryEscape(string(buf))
+		return "?limit=200&sort=created_at&direction=desc&properties=" + url.QueryEscape(string(buf))
 	}
 	noneGot := ids(listIssues(noValueQuery("__none__")))
 	if _, present := noneGot[target]; present {
