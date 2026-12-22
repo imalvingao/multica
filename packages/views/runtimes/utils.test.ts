@@ -1020,7 +1020,7 @@ describe("estimateCost", () => {
     ).toBeCloseTo(flash, 5);
   });
 
-  it("prices documented Flash aliases and the 1017 snapshot at the official peak rate", () => {
+  it("prices documented Flash aliases and the 1017/1214 snapshots at the official peak rate", () => {
     const want = { input: 0.30, output: 1.20, cacheRead: 0.006, cacheWrite: 0.30 };
     for (const model of [
       "deepseek-flash",
@@ -1035,6 +1035,9 @@ describe("estimateCost", () => {
       "deepseek/deepseek-v4.1-flash",
       "deepseek/deepseek-v4.1-flash-1017",
       "deepseek-v4.1-flash-1017",
+      "deepseek-v4.1-flash-1214",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     ]) {
       const usage = {
         ...zeroUsage,
@@ -1050,12 +1053,33 @@ describe("estimateCost", () => {
     }
   });
 
+  it("prices deepseek-v4.1-flash-1214 the same as deepseek-v4.1-flash", () => {
+    const usage = {
+      ...zeroUsage,
+      input_tokens: 1_000_000,
+      output_tokens: 1_000_000,
+      cache_read_tokens: 1_000_000,
+      cache_write_tokens: 1_000_000,
+    };
+    const base = estimateCostBreakdown({ ...usage, model: "deepseek-v4.1-flash" });
+    const snapshot = estimateCostBreakdown({ ...usage, model: "deepseek-v4.1-flash-1214" });
+    expect(snapshot).toEqual(base);
+    expect(estimateCost({ ...usage, model: "deepseek-v4.1-flash-1214" })).toBeCloseTo(
+      estimateCost({ ...usage, model: "deepseek-v4.1-flash" }),
+      10,
+    );
+    expect(
+      estimateCostBreakdown({ ...usage, model: "deepseek-ai/DeepSeek-V4.1-Flash-1214" }),
+    ).toEqual(base);
+  });
+
   it("leaves unknown Flash variants unpriced", () => {
     for (const model of [
       "deepseek-v4.1-pro", "deepseek-v4.1-flash-preview",
       "deepseek-v4-1-flash", "deepseek-v4.1-flash-1020",
       "deepseek-v4.1-flash-1017-preview", "deepseek-flash-preview",
       "deepseek-v4-flash-preview", "deepseek-v4-flash-vision-exp-extra",
+      "DeepSeek-V4.1-Flash-1020",
     ]) {
       expect(isModelPriced(model), model).toBe(false);
       expect(estimateCost({ ...zeroUsage, model, input_tokens: 1_000_000 }), model).toBe(0);
