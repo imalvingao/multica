@@ -6898,6 +6898,8 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// deleted (404).
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	progress := newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
+	runCtx = withRunProgress(runCtx, progress)
 
 	// Poll interval is d.cancelPollInterval (5s in production, reduced in tests
 	// via direct field override; watchTaskCancellation stretches it while the
@@ -6953,7 +6955,13 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// runCtx is cancelled, so dropping this on the cancelled path silently
 	// under-reports billing.
 	if len(result.Usage) > 0 {
-		if usageErr := d.client.ReportTaskUsage(finalCtx, task.ID, result.Usage); usageErr != nil {
+		var telemetry taskUsageTelemetry
+		if last, recent, total := progress.telemetry(awakeclock.Now()); !last.IsZero() {
+			telemetry.LastProgressAt = &last
+			telemetry.Compactions = recent
+			telemetry.TotalCompactions = total
+		}
+		if usageErr := d.client.ReportTaskUsage(finalCtx, task.ID, result.Usage, telemetry); usageErr != nil {
 			taskLog.Warn("report task usage failed", "error", usageErr)
 		}
 	}
@@ -7149,8 +7157,12 @@ func taskRunFailureReason(err error) string {
 		return taskfailure.ReasonInvalidTaskIdentity.String()
 	}
 	if errors.Is(err, errTaskPrepareTimeout) {
-		return taskfailure.ReasonTimeout.String()
+		return taskfailure.ReasonWallClockExceeded.String()
 	}
+	// Note: a bare context.DeadlineExceeded is deliberately NOT mapped here.
+	// Backend timeout results follow the "timeout" status path below (mapped
+	// to wall_clock_exceeded), while provider-side deadline text must stay
+	// in agent_error.provider_network per Classify.
 	// Checked after the prepare deadline: when the whole prepare budget ran
 	// out, runTask has already collapsed the error into errTaskPrepareTimeout
 	// and that classification is the more accurate one. This branch is for the
@@ -11179,6 +11191,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		Model:                      model,
 		ThreadName:                 deriveTaskThreadName(task),
 		Timeout:                    d.cfg.AgentTimeout,
+		MaxTurns:                   d.cfg.AgentMaxTurns,
 		SemanticInactivityTimeout:  d.cfg.CodexSemanticInactivityTimeout,
 		FirstTurnNoProgressTimeout: d.cfg.CodexFirstTurnNoProgressTimeout,
 		IdleWatchdogTimeout:        idleWatchdogTimeout,
@@ -11666,7 +11679,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		if comment == "" {
 			comment = fmt.Sprintf("%s timed out after %s", provider, d.cfg.AgentTimeout)
 		}
-		failureReason := "timeout"
+		failureReason := taskfailure.ReasonWallClockExceeded.String()
 		if reason, ok := classifyResumeUnsafeTimeout(provider, comment); ok {
 			taskLog.Warn("agent timed out with resume-unsafe session, classifying as blocked",
 				"failure_reason", reason,
@@ -11699,6 +11712,23 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			WorkDir:       env.WorkDir,
 			EnvRoot:       env.RootDir,
 			FailureReason: "idle_watchdog",
+			Usage:         usageEntries,
+		}, nil
+	case "no_progress_timeout":
+		// The no-progress guard stopped the run after repeated grace periods
+		// without a file write, or after a compaction storm. Route through the
+		// blocked path with a dedicated failure_reason.
+		comment := result.Error
+		if comment == "" {
+			comment = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
+		}
+		return TaskResult{
+			Status:        "blocked",
+			Comment:       comment,
+			SessionID:     result.SessionID,
+			WorkDir:       env.WorkDir,
+			EnvRoot:       env.RootDir,
+			FailureReason: taskfailure.ReasonNoProgressTimeout.String(),
 			Usage:         usageEntries,
 		}, nil
 	case "cancelled":
@@ -12141,9 +12171,15 @@ func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomi
 				if key == reported {
 					continue
 				}
+				var telemetry taskUsageTelemetry
+				if last, recent, total := runProgressFromContext(ctx).telemetry(awakeclock.Now()); !last.IsZero() {
+					telemetry.LastProgressAt = &last
+					telemetry.Compactions = recent
+					telemetry.TotalCompactions = total
+				}
 				// Preserve ordering with the terminal report even when the run is
 				// cancelled. The HTTP timeout still bounds an in-flight request.
-				if err := d.client.ReportTaskUsageSnapshot(context.WithoutCancel(ctx), taskID, entries); err != nil {
+				if err := d.client.ReportTaskUsageSnapshot(context.WithoutCancel(ctx), taskID, entries, telemetry); err != nil {
 					// Not fatal — the terminal report carries the run's usage
 					// again if a flush is lost.
 					taskLog.Warn("live usage flush failed", "error", err)
@@ -12308,6 +12344,33 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	if idleWindow > 0 {
 		taskLog.Debug("idle watchdog armed", "window", idleWindow)
 		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, session.SleepActivity, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, agentCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
+	}
+
+	// No-progress guard: stop runs that keep reading/thinking/compacting
+	// without writing files. The tracker comes from handleTask so usage
+	// snapshots can report last_progress_at; unit tests that call
+	// executeAndDrain directly get a local tracker.
+	progress := runProgressFromContext(ctx)
+	if progress == nil {
+		progress = newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
+	}
+	var noProgressFired atomic.Bool
+	progressCtx, stopProgressGuard := context.WithCancel(agentCtx)
+	defer stopProgressGuard()
+	if grace := d.cfg.AgentProgressGrace; grace > 0 {
+		var nudge func(context.Context, string) error
+		if opts.EnableTaskSupplement && session.Supplement != nil {
+			supplement := session.Supplement
+			ready := session.SupplementReady
+			nudge = func(nctx context.Context, text string) error {
+				if ready != nil && !ready() {
+					return errProgressSupplementNotReady
+				}
+				return supplement(nctx, text)
+			}
+		}
+		taskLog.Debug("no-progress guard armed", "grace", grace.String())
+		go d.runProgressGuard(progressCtx, grace, progress, nudge, agentCancel, &noProgressFired, taskLog)
 	}
 
 	// drainFinished closes after the drain goroutine has flushed the last
@@ -12494,7 +12557,8 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				// slow downstream call (mu.Lock contention, batch resize)
 				// can't be misattributed to backend silence.
 				observedAt := time.Now().UTC()
-				lastActivityAt.Store(int64(awakeclock.Now()))
+				awakeNow := awakeclock.Now()
+				lastActivityAt.Store(int64(awakeNow))
 				switch msg.Type {
 				case agent.MessageStatus:
 					// Persist the session/work_dir as soon as the backend
@@ -12532,6 +12596,9 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				case agent.MessageToolUse:
 					n := toolCount.Add(1)
 					inFlightTools.Add(1)
+					if progress.recordToolUse(msg.Tool, awakeNow, observedAt) {
+						taskLog.Debug("file-write progress recorded", "tool", msg.Tool)
+					}
 					taskLog.Info(fmt.Sprintf("tool #%d: %s", n, msg.Tool))
 					mu.Lock()
 					sealPendingLocked()
@@ -12597,6 +12664,9 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					})
 					mu.Unlock()
 					flushFirstVisible()
+				case agent.MessageCompacted:
+					progress.recordCompaction(awakeNow)
+					taskLog.Debug("context compacted")
 				case agent.MessageThinking:
 					appendPending("thinking", msg.Content, observedAt)
 					if msg.Content != "" {
@@ -12737,6 +12807,11 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			if result.Error == "" {
 				result.Error = idleWatchdogReason(time.Duration(idleWatchdogThreshold.Load()))
 			}
+		} else if noProgressFired.Load() && !terminalObserved() && result.Status != "cleanup_unconfirmed" {
+			result.Status = "no_progress_timeout"
+			if result.Error == "" {
+				result.Error = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
+			}
 		}
 		return result, toolCount.Load(), nil
 	case <-drainCtx.Done():
@@ -12786,6 +12861,27 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			return agent.Result{
 				Status: "idle_watchdog",
 				Error:  idleWatchdogReason(time.Duration(idleWatchdogThreshold.Load())),
+			}, toolCount.Load(), nil
+		}
+		if noProgressFired.Load() {
+			if result, delivered, authoritative := awaitTerminalResult("no_progress_timeout"); authoritative {
+				return result, toolCount.Load(), nil
+			} else if delivered {
+				if result.Status == "cleanup_unconfirmed" {
+					return result, toolCount.Load(), nil
+				}
+				result.Status = "no_progress_timeout"
+				if result.Error == "" {
+					result.Error = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
+				}
+				return result, toolCount.Load(), nil
+			}
+			if session.CleanupRequired {
+				return cleanupUnconfirmed()
+			}
+			return agent.Result{
+				Status: "no_progress_timeout",
+				Error:  noProgressTimeoutReason(d.cfg.AgentProgressGrace),
 			}, toolCount.Load(), nil
 		}
 		// Distinguish external cancellation (e.g. server-initiated cancel

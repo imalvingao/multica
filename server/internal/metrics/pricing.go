@@ -89,7 +89,7 @@ var modelPrices = map[string]ModelPrice{
 	// underestimated. Cache writes mirror input for newly cached input tokens,
 	// not an additional write fee (https://platform.minimax.io/docs/api-reference/text-prompt-caching).
 	// MiniMax rows mirror packages/views/runtimes/utils.ts.
-	"minimax:m3":             {Provider: "minimax", Model: "m3", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.30, OutputPerM: 1.20},
+	"minimax:m3": {Provider: "minimax", Model: "m3", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.30, OutputPerM: 1.20},
 	// MiniMax-M3.1-Flash flat list rate (https://platform.minimax.io/docs/pricing/overview).
 	"minimax:m3.1-flash":     {Provider: "minimax", Model: "m3.1-flash", InputPerM: 0.15, CacheReadPerM: 0.015, CacheWritePerM: 0.15, OutputPerM: 0.60},
 	"minimax:m2.7":           {Provider: "minimax", Model: "m2.7", InputPerM: 0.30, CacheReadPerM: 0.06, CacheWritePerM: 0.375, OutputPerM: 1.20},
@@ -265,10 +265,11 @@ var modelAliasRules = []struct {
 	{regexp.MustCompile(`claude-sonnet-4[-.]6|claude-4[-.]6-sonnet`), "anthropic:claude-sonnet-4.6"},
 	{regexp.MustCompile(`claude-sonnet-4[-.]5|claude-4[-.]5-sonnet`), "anthropic:claude-sonnet-4.5"},
 	{regexp.MustCompile(`claude-haiku-4[-.]5`), "anthropic:claude-haiku-4.5"},
-	// The official Flash name and retired v4 aliases serve V4.1-Flash-1017.
-	// Preserve chat/reasoner's existing Flash routing. Only known spellings
-	// and the 1017 snapshot resolve, matching the frontend's exact keys.
-	{regexp.MustCompile(`(^|/|:)deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-1017)?|chat|reasoner)$`), "deepseek:v4.1-flash"},
+	// The official Flash name and retired v4 aliases serve V4.1-Flash, and
+	// the dated 1017 and 1214 snapshots are the same SKU. Preserve
+	// chat/reasoner's existing Flash routing. Only known spellings and those
+	// snapshots resolve, matching the frontend's exact keys.
+	{regexp.MustCompile(`(^|/|:)deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-(?:1017|1214))?|chat|reasoner)$`), "deepseek:v4.1-flash"},
 	{regexp.MustCompile(`deepseek-v4-pro`), "deepseek:v4-pro"},
 	{regexp.MustCompile(`(^|/|:)minimax-m4$`), "minimax:m4"},
 	{regexp.MustCompile(`(^|/|:)minimax-m3\.1-flash$`), "minimax:m3.1-flash"},

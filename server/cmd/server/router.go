@@ -515,6 +515,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		LLMDisableThinking:             opts.LLMDisableThinking,
 		ServerVersion:                  normalizeServerVersion(version),
 		GitExtraCACerts:                gitca.Load(slog.Default()),
+		AgentTokenBudget:               envNonNegativeInt64("MULTICA_AGENT_TOKEN_BUDGET", defaultAgentTokenBudget),
+		AgentMaxTurns:                  int(envNonNegativeInt64("MULTICA_AGENT_MAX_TURNS", defaultAgentMaxTurns)),
+		AgentWallClock:                 envNonNegativeDuration("MULTICA_AGENT_TIMEOUT", defaultAgentWallClock),
+		AgentProgressGrace:             envNonNegativeDuration("MULTICA_AGENT_PROGRESS_GRACE", defaultAgentProgressGrace),
 	}
 	h := handler.New(queries, pool, hub, bus, emailSvc, store, cfSigner, analyticsClient, signupConfig, daemonHub)
 	invitationRateLimits := handler.DefaultInvitationRateLimits()

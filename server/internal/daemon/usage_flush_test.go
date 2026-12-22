@@ -75,7 +75,7 @@ func TestUsageFlushStopWaitsForInFlightSnapshot(t *testing.T) {
 		close(release)
 		<-stopped
 		synctest.Wait()
-		if err := d.client.ReportTaskUsage(context.Background(), "task", []TaskUsageEntry{{Provider: "hermes", Model: "m", InputTokens: 100}}); err != nil {
+		if err := d.client.ReportTaskUsage(context.Background(), "task", []TaskUsageEntry{{Provider: "hermes", Model: "m", InputTokens: 100}}, taskUsageTelemetry{}); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * liveUsageFlushEvery)

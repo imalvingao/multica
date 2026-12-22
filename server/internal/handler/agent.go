@@ -458,27 +458,33 @@ type AgentTaskResponse struct {
 	ParkedStatusKeys *[]string `json:"parked_status_keys,omitempty"`
 	// ProjectWorkflow is the issue's project workflow, when it has one other
 	// than the Default (MUL-7420). Absent keeps the brief unchanged.
-	ProjectWorkflow       *TaskProjectWorkflowData `json:"project_workflow,omitempty"`
-	ThreadName            string                   `json:"thread_name,omitempty"` // semantic title for provider-native session/thread history
-	Status                string                   `json:"status"`
-	Priority              int32                    `json:"priority"`
-	DispatchedAt          *string                  `json:"dispatched_at"`
-	StartedAt             *string                  `json:"started_at"`
-	CompletedAt           *string                  `json:"completed_at"`
-	TranscriptPurgedAt    *string                  `json:"transcript_purged_at,omitempty"`
-	TranscriptPurgedBy    string                   `json:"transcript_purged_by,omitempty"`
-	Result                any                      `json:"result"`
-	Error                 *string                  `json:"error"`
-	FailureReason         string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
-	Attempt               int32                    `json:"attempt"`
-	MaxAttempts           int32                    `json:"max_attempts"`
-	ParentTaskID          *string                  `json:"parent_task_id,omitempty"`
-	IsLeaderTask          bool                     `json:"is_leader_task,omitempty"`
-	LeaderRoleResolved    bool                     `json:"leader_role_resolved,omitempty"`    // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
-	DocsEnabled           bool                     `json:"docs_enabled,omitempty"`            // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
-	AgentQuestionsEnabled bool                     `json:"agent_questions_enabled,omitempty"` // always true: the agent can ask a structured question with `multica issue question ask` (MUL-7067). The daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
-	Agent                 *TaskAgentData           `json:"agent,omitempty"`
-	ConnectedApps         []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
+	ProjectWorkflow    *TaskProjectWorkflowData `json:"project_workflow,omitempty"`
+	ThreadName         string                   `json:"thread_name,omitempty"` // semantic title for provider-native session/thread history
+	Status             string                   `json:"status"`
+	Priority           int32                    `json:"priority"`
+	DispatchedAt       *string                  `json:"dispatched_at"`
+	StartedAt          *string                  `json:"started_at"`
+	CompletedAt        *string                  `json:"completed_at"`
+	TranscriptPurgedAt *string                  `json:"transcript_purged_at,omitempty"`
+	TranscriptPurgedBy string                   `json:"transcript_purged_by,omitempty"`
+	Result             any                      `json:"result"`
+	Error              *string                  `json:"error"`
+	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	Attempt            int32                    `json:"attempt"`
+	MaxAttempts        int32                    `json:"max_attempts"`
+	// Run guard limits in effect for new runs (see handler.Config). They are
+	// echoed on task detail responses so a stopped run can be diagnosed after
+	// the fact; the daemon owns enforcement of max_turns and wall_clock.
+	MaxTurns              int                `json:"max_turns,omitempty"`
+	TokenBudget           int64              `json:"token_budget,omitempty"`
+	WallClock             int64              `json:"wall_clock,omitempty"` // seconds
+	ParentTaskID          *string            `json:"parent_task_id,omitempty"`
+	IsLeaderTask          bool               `json:"is_leader_task,omitempty"`
+	LeaderRoleResolved    bool               `json:"leader_role_resolved,omitempty"`    // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
+	DocsEnabled           bool               `json:"docs_enabled,omitempty"`            // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
+	AgentQuestionsEnabled bool               `json:"agent_questions_enabled,omitempty"` // always true: the agent can ask a structured question with `multica issue question ask` (MUL-7067). The daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
+	Agent                 *TaskAgentData     `json:"agent,omitempty"`
+	ConnectedApps         []ConnectedAppData `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
 	// AppsGatewayToken is minted at claim time only when a connected CLI app
 	// (Provider == "multica_cli") needs a daemon-managed local auth sidecar.
 	AppsGatewayToken   string                `json:"apps_gateway_token,omitempty"`
@@ -961,7 +967,22 @@ func effectiveTaskSquadID(t db.AgentTaskQueue) pgtype.UUID {
 	return t.SquadID
 }
 
-func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
+// taskRunLimits are the effective run-guard limits reported on task detail.
+type taskRunLimits struct {
+	MaxTurns    int
+	TokenBudget int64
+	WallClock   int64 // seconds
+}
+
+func (h *Handler) taskRunLimits() taskRunLimits {
+	return taskRunLimits{
+		MaxTurns:    h.cfg.AgentMaxTurns,
+		TokenBudget: h.cfg.AgentTokenBudget,
+		WallClock:   int64(h.cfg.AgentWallClock / time.Second),
+	}
+}
+
+func taskToResponse(t db.AgentTaskQueue, workspaceID string, limits ...taskRunLimits) AgentTaskResponse {
 	var cancellation struct {
 		TaskID                  string `json:"comment_change_cancelled_task_id"`
 		ReassignedCancelledTask string `json:"reassigned_cancelled_task_id"`
@@ -1002,7 +1023,7 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 	if t.HandoffNote.Valid {
 		handoffNote = t.HandoffNote.String
 	}
-	return AgentTaskResponse{
+	resp := AgentTaskResponse{
 		// Task-scoped provenance must not transfer through copied retry context.
 		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == taskIDStr,
 		ReassignedToTaskID: func() string {
@@ -1065,6 +1086,12 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		// hydrated separately on user-facing surfaces (MUL-4302 §9).
 		Attribution: taskAttributionBase(t),
 	}
+	if len(limits) > 0 {
+		resp.MaxTurns = limits[0].MaxTurns
+		resp.TokenBudget = limits[0].TokenBudget
+		resp.WallClock = limits[0].WallClock
+	}
+	return resp
 }
 
 func taskCancellationActorToResponse(t db.AgentTaskQueue) *TaskCancellationActor {
@@ -3366,8 +3393,9 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	if includeUsage {
 		taskIDs = make([]pgtype.UUID, len(tasks))
 	}
+	limits := h.taskRunLimits()
 	for i, t := range tasks {
-		resp[i] = taskToResponse(t, workspaceID)
+		resp[i] = taskToResponse(t, workspaceID, limits)
 		if includeUsage {
 			taskIDs[i] = t.ID
 		}
@@ -3771,7 +3799,7 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		if _, ok := allowed[uuidToString(t.AgentID)]; !ok {
 			continue
 		}
-		resp = append(resp, taskToResponse(t, workspaceID))
+		resp = append(resp, taskToResponse(t, workspaceID, h.taskRunLimits()))
 		kept = append(kept, t)
 	}
 	if err := h.redactForeignChatTaskContent(r.Context(), h.privateViewerID(r), kept, resp); err != nil {

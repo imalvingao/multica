@@ -1320,7 +1320,7 @@ func taskErrorType(reason string) string {
 	switch reason {
 	case "runtime_offline", "runtime_recovery":
 		return "runtime"
-	case "timeout", "codex_semantic_inactivity":
+	case "timeout", "codex_semantic_inactivity", "wall_clock_exceeded", "token_budget_exceeded", "no_progress_timeout":
 		return "timeout"
 	case "iteration_limit", "agent_fallback_message":
 		return "agent_output"

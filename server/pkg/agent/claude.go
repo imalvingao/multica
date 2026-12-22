@@ -632,6 +632,17 @@ type claudeTurn struct {
 	final *claudeTurnFinal
 }
 
+// notifyUsageLocked reports a cumulative usage snapshot to opts.OnUsage.
+// The caller holds t.mu and passes a deep copy so the callback sees a stable
+// snapshot and cannot alter the turn's own accounting. OnUsage runs on the
+// protocol reader goroutine, so it must not block (ExecOptions.OnUsage).
+func (t *claudeTurn) notifyUsageLocked() {
+	if t.opts.OnUsage == nil || len(t.usage) == 0 {
+		return
+	}
+	t.opts.OnUsage(maps.Clone(t.usage))
+}
+
 // claudeTurnFinal is the part of a turn's outcome that events after done
 // could still change.
 type claudeTurnFinal struct {
@@ -658,6 +669,7 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 			t.unreadableAssistantCount++
 		}
 		t.lastAssistantText = turn.resolveFallback(t.lastAssistantText)
+		t.notifyUsageLocked()
 		t.mu.Unlock()
 	case "user":
 		t.coalescer.flushAll()
@@ -676,6 +688,7 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 			rl.apply(update)
 		}
 	case "system":
+		compacted := false
 		if msg.SessionID != "" {
 			t.sessionID = msg.SessionID
 		}
@@ -706,6 +719,7 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 		case "compact_boundary":
 			if msg.ParentToolUseID == "" {
 				t.contextCompacted = true
+				compacted = true
 			}
 		case "informational":
 			// Only a prompt of this turn: an earlier command's outcome on a
@@ -719,6 +733,12 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 		end, failed := t.endIfDoneLocked()
 		sid := t.sessionID
 		t.mu.Unlock()
+		if compacted {
+			// Forward the main-thread compaction boundary so the daemon's
+			// progress guard can detect repeated compactions without waiting
+			// for the terminal result.
+			trySend(t.msgCh, Message{Type: MessageCompacted, SessionID: sid})
+		}
 		trySend(t.msgCh, Message{Type: MessageStatus, Status: "running", SessionID: sid})
 		if end {
 			t.endTurn(failed)
@@ -796,6 +816,7 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 				t.usage = resultUsage
 			}
 		}
+		t.notifyUsageLocked()
 		end, failed := t.endIfDoneLocked()
 		t.mu.Unlock()
 		if end {

@@ -24,7 +24,8 @@
 //     anything the agent process did:
 //
 //     queued_expired, runtime_offline, runtime_reconnect_timeout,
-//     runtime_recovery, timeout, iteration_limit, agent_blocked,
+//     runtime_recovery, timeout, wall_clock_exceeded, token_budget_exceeded,
+//     no_progress_timeout, iteration_limit, agent_blocked,
 //     api_invalid_request, skill_bundle_unavailable,
 //     runtime_cli_timeout, environment_prepare_failed,
 //     local_directory_missing, invalid_task_identity,
@@ -93,6 +94,23 @@ const (
 	// Written by FailStaleTasks (server) and the daemon's per-task
 	// agent timeout path.
 	ReasonTimeout Reason = "timeout"
+
+	// ReasonWallClockExceeded: the per-task wall-clock deadline expired
+	// (context deadline exceeded) and the daemon or server stopped the
+	// run. Distinct from ReasonTimeout so dashboards can separate a
+	// wall-clock stop from a scheduler stale-task sweep. Not retryable:
+	// an identical retry re-pays the same wall-clock budget.
+	ReasonWallClockExceeded Reason = "wall_clock_exceeded"
+
+	// ReasonTokenBudgetExceeded: accumulated task token usage crossed the
+	// configured per-task token budget and the server cancelled the task.
+	// Not retryable: the budget is a hard platform guard.
+	ReasonTokenBudgetExceeded Reason = "token_budget_exceeded"
+
+	// ReasonNoProgressTimeout: the daemon's progress guard observed no
+	// file writes across repeated grace windows (or a compaction storm)
+	// and stopped the task. Not retryable: the session made no progress.
+	ReasonNoProgressTimeout Reason = "no_progress_timeout"
 
 	// Process cleanup is a separate, non-retryable failure even when the
 	// provider succeeded or the user cancelled. Blocked successors do not
@@ -317,6 +335,9 @@ var allReasons = []Reason{
 	ReasonRuntimeReconnectTimeout,
 	ReasonRuntimeRecovery,
 	ReasonTimeout,
+	ReasonWallClockExceeded,
+	ReasonTokenBudgetExceeded,
+	ReasonNoProgressTimeout,
 	ReasonProcessCleanupUnconfirmed,
 	ReasonProcessCleanupBlocked,
 	ReasonIterationLimit,

@@ -788,8 +788,8 @@ func prepareTimeoutStopsLeaseDuringBlockedStart(t *testing.T, budget time.Durati
 	if stableReads < 3 {
 		t.Fatalf("prepare lease kept extending after timeout: calls %d -> %d", leaseCallsAtReturn, leaseCalls.Load())
 	}
-	if got := taskRunFailureReason(err); got != "timeout" {
-		t.Fatalf("taskRunFailureReason = %q, want retryable platform timeout", got)
+	if got := taskRunFailureReason(err); got != "wall_clock_exceeded" {
+		t.Fatalf("taskRunFailureReason = %q, want wall_clock_exceeded", got)
 	}
 	return true
 }
