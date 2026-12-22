@@ -500,6 +500,9 @@ func probeDshMulticaProfile(ctx context.Context, executablePath string) dshProbe
 	if !dshMulticaProfilePresent() {
 		return dshProbeResult{verdict: dshProbeMissingProfile}
 	}
+	if detail := dshMulticaRuntimeLinkProblem(); detail != "" {
+		return dshProbeResult{verdict: dshProbeUnavailable, detail: detail}
+	}
 
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, dshProbeTimeout)
