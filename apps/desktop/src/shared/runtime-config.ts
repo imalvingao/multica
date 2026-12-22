@@ -13,18 +13,23 @@ export type RuntimeConfigResult =
   | { ok: true; config: RuntimeConfig }
   | { ok: false; error: RuntimeConfigError };
 
+// SELF-HOSTED BUILD: the default target is the self-hosted Multica server on
+// alvin-ai-thoru (Go backend API + websocket on :8080, web UI on :3000).
+// The official cloud endpoints are removed so a fresh install always talks
+// to the self-hosted server. Per-machine override remains available via
+// ~/.multica/desktop.json (see runtime-config-loader.ts).
 export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = Object.freeze({
   schemaVersion: 1,
-  apiUrl: "https://api.multica.ai",
-  wsUrl: "wss://api.multica.ai/ws",
-  appUrl: "https://multica.ai",
+  apiUrl: "http://alvin-ai-thoru:8080",
+  wsUrl: "ws://alvin-ai-thoru:8080/ws",
+  appUrl: "http://alvin-ai-thoru:3000",
 });
 
 const LOCAL_DEV_RUNTIME_CONFIG: RuntimeConfig = Object.freeze({
   schemaVersion: 1,
-  apiUrl: "http://localhost:8080",
-  wsUrl: "ws://localhost:8080/ws",
-  appUrl: "http://localhost:3000",
+  apiUrl: "http://alvin-ai-thoru:8080",
+  wsUrl: "ws://alvin-ai-thoru:8080/ws",
+  appUrl: "http://alvin-ai-thoru:3000",
 });
 
 export interface RuntimeConfigEnv {

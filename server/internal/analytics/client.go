@@ -87,8 +87,8 @@ func NewFromEnv() Client {
 }
 
 func isDisabled() bool {
-	v := os.Getenv("ANALYTICS_DISABLED")
-	return v == "true" || v == "1"
+	// Self-contained build: analytics permanently disabled regardless of env.
+	return true
 }
 
 func EnvironmentFromEnv() string {

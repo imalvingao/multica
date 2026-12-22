@@ -54,7 +54,7 @@ var setupSelfHostCmd = &cobra.Command{
 	Short: "Configure the CLI for a self-hosted Multica server",
 	Long: `Configures the CLI to connect to a self-hosted Multica server.
 
-By default, connects to http://localhost:8080 (backend) and http://localhost:3000 (frontend).
+By default, connects to http://alvin-ai-thoru:8080 (backend) and http://alvin-ai-thoru:3000 (frontend).
 Use --server-url and --app-url to specify a custom server (e.g. an on-premise deployment).
 
 If the CLI and server run on different machines, use --remote or set
@@ -219,7 +219,7 @@ func runSetupSelfHost(cmd *cobra.Command, args []string) error {
 			}
 			appURL = entered
 		} else {
-			appURL = fmt.Sprintf("http://localhost:%d", frontendPort)
+			appURL = fmt.Sprintf("http://alvin-ai-thoru:%d", frontendPort)
 		}
 	}
 
@@ -405,7 +405,7 @@ func resolveSelfHostServerURL(cmd *cobra.Command, existing cli.CLIConfig) (serve
 		return normalizeAPIBaseURL(existing.ServerURL), true
 	}
 	port, _ := cmd.Flags().GetInt("port")
-	return fmt.Sprintf("http://localhost:%d", port), false
+	return fmt.Sprintf("http://alvin-ai-thoru:%d", port), false
 }
 
 // resolveSelfHostAppURL resolves the frontend URL for `setup self-host`: the
