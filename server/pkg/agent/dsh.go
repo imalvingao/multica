@@ -368,6 +368,30 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 	return &Session{Messages: msgCh, Result: resCh}, nil
 }
 
+// dshUsageModelKey builds the map key used for a DSH usage frame. DSH may
+// report frame.Model either bare or already qualified with the provider
+// prefix, so collapse any repeated provider prefix instead of stacking another
+// one on top. The result matches the provider/model form advertised by the
+// model catalog and used by pricing lookups.
+func dshUsageModelKey(provider, model string) string {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ""
+	}
+	if provider == "" {
+		return model
+	}
+	prefix := provider + "/"
+	for len(model) >= len(prefix) && strings.EqualFold(model[:len(prefix)], prefix) {
+		model = strings.TrimSpace(model[len(prefix):])
+	}
+	if model == "" {
+		return ""
+	}
+	return provider + "/" + model
+}
+
 type dshRunState struct {
 	ready         bool
 	sessionID     string
@@ -410,10 +434,7 @@ func handleDshFrame(frame dshFrame, requestID string, ch chan<- Message, state *
 	case "tool_result":
 		trySend(ch, Message{Type: MessageToolResult, Tool: frame.Name, CallID: frame.CallID, Output: frame.Output})
 	case "usage":
-		key := frame.Model
-		if frame.Provider != "" {
-			key = frame.Provider + "/" + frame.Model
-		}
+		key := dshUsageModelKey(frame.Provider, frame.Model)
 		if key != "" {
 			usage := state.usage[key]
 			usage.InputTokens += frame.InputTokens
