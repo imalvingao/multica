@@ -20,6 +20,7 @@ import { ActorAvatar } from "../../common/actor-avatar";
 import { PillButton } from "../../common/pill-button";
 import { PaidFeatureNotice, usePaidFeatureErrorMessage } from "../../billing";
 import { useT } from "../../i18n";
+import { ProjectMembersAccessControl } from "./project-members-access";
 
 const EMPTY_IDS: string[] = [];
 
@@ -125,6 +126,13 @@ function AccessFields({ visibility, onVisibilityChange, members, selected, leadI
 }
 
 export function ProjectAccessControl({ project }: { project: Project }) {
+  if (project.visibility === "members" || project.legacy_access) {
+    return <ProjectMembersAccessControl project={project} />;
+  }
+  return <LegacyProjectAccessControl project={project} />;
+}
+
+function LegacyProjectAccessControl({ project }: { project: Project }) {
   const { t } = useT("projects");
   const [open, setOpen] = useState(false);
   const wsId = useWorkspaceId();

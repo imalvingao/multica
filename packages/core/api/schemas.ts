@@ -1111,6 +1111,21 @@ export interface AppConfigResponse {
    * /api/theme-store. Off when the operator turned it off, and absent on older
    * servers, so the app shows no Browse entry and makes no store requests. */
   theme_store_enabled?: boolean;
+  /** Deployment tenant mode: "legacy" (pre-multi-tenant), "dual" (migration
+   * verification) or "tenant" (full multi-tenant). Absent means legacy. */
+  tenant_mode?: "legacy" | "dual" | "tenant";
+  /** Whether self-service tenant onboarding (/apply) accepts submissions. */
+  onboarding_enabled?: boolean;
+  /** Verification channel delivery modes (no credentials exposed). `mode` is
+   * "log" when codes are only written to server logs (controlled trial). */
+  verification?: {
+    email?: { mode?: string; configured?: boolean; production_log_mode?: boolean };
+    sms?: { mode?: string; configured?: boolean; production_log_mode?: boolean };
+  };
+  /** Workspace join policy. Tenant mode defaults to "invite_or_approval". */
+  join_flow?: string;
+  /** Whether the platform console entry is offered to platform admins. */
+  platform_console_enabled?: boolean;
   server_version?: string;
 }
 
@@ -1474,6 +1489,31 @@ export const AppConfigSchema = z.object({
   issue_auto_title_llm_enabled: BooleanWithDefaultSchema(false),
   comment_delete_keep_replies_supported: BooleanWithDefaultSchema(false),
   theme_store_enabled: BooleanWithDefaultSchema(false),
+  tenant_mode: z.enum(["legacy", "dual", "tenant"]).catch("legacy").optional().default("legacy"),
+  onboarding_enabled: BooleanWithDefaultSchema(true).optional().default(true),
+  verification: z
+    .object({
+      email: z
+        .object({
+          mode: z.string().catch("log").optional().default("log"),
+          configured: BooleanWithDefaultSchema(false).optional().default(false),
+          production_log_mode: BooleanWithDefaultSchema(false).optional().default(false),
+        })
+        .loose()
+        .optional(),
+      sms: z
+        .object({
+          mode: z.string().catch("log").optional().default("log"),
+          configured: BooleanWithDefaultSchema(false).optional().default(false),
+          production_log_mode: BooleanWithDefaultSchema(false).optional().default(false),
+        })
+        .loose()
+        .optional(),
+    })
+    .loose()
+    .optional(),
+  join_flow: z.string().catch("invite_or_approval").optional().default("invite_or_approval"),
+  platform_console_enabled: BooleanWithDefaultSchema(true).optional().default(true),
   server_version: OptionalStringSchema,
 }).loose();
 
@@ -1503,6 +1543,14 @@ export const EMPTY_APP_CONFIG: AppConfigResponse = {
   // Fail closed: old servers delete a comment's replies with it.
   comment_delete_keep_replies_supported: false,
   theme_store_enabled: false,
+  tenant_mode: "legacy",
+  onboarding_enabled: true,
+  join_flow: "invite_or_approval",
+  platform_console_enabled: true,
+  verification: {
+    email: { mode: "log", configured: false, production_log_mode: false },
+    sms: { mode: "log", configured: false, production_log_mode: false },
+  },
   feature_flags: {},
 };
 

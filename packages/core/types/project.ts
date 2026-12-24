@@ -3,7 +3,7 @@ export type ProjectStatus = "planned" | "in_progress" | "paused" | "completed" |
 
 export type ProjectPriority = "urgent" | "high" | "medium" | "low" | "none";
 
-export type ProjectVisibility = "workspace" | "private";
+export type ProjectVisibility = "workspace" | "private" | "members";
 
 export interface ProjectMember {
   project_id: string;
@@ -144,6 +144,12 @@ export interface Project {
   workspace_id: string;
   title: string;
   visibility?: ProjectVisibility;
+  /**
+   * True for projects created before project member enforcement: they keep
+   * their historical workspace/private access until a tenant admin explicitly
+   * converts them to `members`. Absent/false on new projects.
+   */
+  legacy_access?: boolean;
   description: string | null;
   icon: string | null;
   status: ProjectStatus;

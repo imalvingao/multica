@@ -377,6 +377,14 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "sitemap.xml",
   "manifest.json",
   ".well-known",
+
+  // Multi-tenant routes
+  // `/apply` is the self-service tenant onboarding wizard; `/platform/*` is the
+  // platform admin console and `/tenants/*` is the tenant console. Reserve the
+  // prefixes so workspace slugs cannot shadow them.
+  "apply",
+  "platform",
+  "tenants",
 ]);
 
 export function isReservedSlug(slug: string): boolean {

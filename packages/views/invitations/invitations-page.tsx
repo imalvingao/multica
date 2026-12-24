@@ -24,6 +24,8 @@ import { DragStrip } from "../platform";
 import { useT } from "../i18n";
 import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { useInvitationActions } from "./use-invitation-actions";
+import { myTenantInvitationsOptions } from "@multica/core/tenant/queries";
+import { TenantInvitationsInbox } from "../tenant/invitations-inbox";
 import { Button } from "@multica/ui/components/ui/button";
 import { Card, CardContent } from "@multica/ui/components/ui/card";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -61,6 +63,8 @@ export function InvitationsPage({ invitationId, onBack }: InvitationsPageProps) 
   const [error, setError] = useState<string | null>(null);
 
   const { data: pending = [], isLoading } = useQuery(myInvitationListOptions());
+  const tenantInvitations = useQuery(myTenantInvitationsOptions());
+  const hasTenantInvitations = (tenantInvitations.data ?? []).length > 0;
   // Read once on arrival so the notice explains why a linked invitation is
   // missing from the list; declining it here must not turn into "already
   // declined", so this query is never invalidated by the actions.
@@ -119,7 +123,7 @@ export function InvitationsPage({ invitationId, onBack }: InvitationsPageProps) 
     });
   };
 
-  if (rows.length === 0) {
+  if (rows.length === 0 && !hasTenantInvitations) {
     return (
       <InvitationsShell onBack={onBack}>
         <Card className="w-full max-w-md">
@@ -149,6 +153,9 @@ export function InvitationsPage({ invitationId, onBack }: InvitationsPageProps) 
 
   return (
     <InvitationsShell onBack={onBack}>
+      <div className="flex w-full max-w-lg flex-col gap-4">
+        <TenantInvitationsInbox />
+        {rows.length > 0 ? (
       <Card className="w-full max-w-lg">
         <CardContent className="flex flex-col gap-6 py-10">
           <div className="flex flex-col items-center gap-3 text-center">
@@ -197,6 +204,8 @@ export function InvitationsPage({ invitationId, onBack }: InvitationsPageProps) 
           {error && <p className="text-body text-destructive text-center">{error}</p>}
         </CardContent>
       </Card>
+        ) : null}
+      </div>
     </InvitationsShell>
   );
 }

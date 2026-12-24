@@ -4,6 +4,7 @@ import { useEffect, useMemo } from "react";
 import { ApiClient } from "../api/client";
 import { installFreezeWatchdog } from "../diagnostics/freeze-watchdog";
 import { setApiInstance, setSchemaLogger } from "../api";
+import { getCurrentTenantId } from "../tenant/store";
 import { createAuthStore, registerAuthStore } from "../auth";
 import { createChatStore, registerChatStore } from "../chat";
 import {
@@ -99,6 +100,10 @@ function initCore({
       : () => storage.getItem("multica_token"),
     identity,
   });
+  // Hydrate the persisted tenant context so the first requests after a reload
+  // already carry X-Tenant-ID. Switching tenants updates this through the
+  // tenant context store.
+  api.setTenantId(getCurrentTenantId());
   setApiInstance(api);
   setSchemaLogger(createLogger("api-schema"));
 

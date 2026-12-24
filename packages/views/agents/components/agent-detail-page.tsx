@@ -27,7 +27,7 @@ import {
 } from "@multica/core/agents";
 import { api, ApiError } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useFeatureEnabled, useTenantMode } from "@multica/core/config";
 import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { refreshFeaturesOnLockedError } from "@multica/core/billing";
@@ -85,6 +85,7 @@ import { ActorAvatar } from "../../common/actor-avatar";
 import { useT } from "../../i18n";
 import { usePaidFeatureErrorMessage } from "../../billing";
 import { availabilityConfig } from "../presence";
+import { AgentGovernancePanel } from "./agent-governance-panel";
 import {
   AgentAdvancedSettings,
   isAdvancedSection,
@@ -122,6 +123,7 @@ interface AgentDetailPageProps {
 export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
   const { t } = useT("agents");
   const wsId = useWorkspaceId();
+  const tenantMode = useTenantMode();
   const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
@@ -697,6 +699,10 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
             <AgentChannelLinks agent={agent} />
             {notices.length > 0 && <div className="space-y-2">{notices}</div>}
           </div>
+
+          {tenantMode !== "legacy" ? (
+            <AgentGovernancePanel agent={agent} canManage={canEdit.allowed} />
+          ) : null}
 
           <AgentWorkSections
             key={`${wsId}:${agent.id}`}

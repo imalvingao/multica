@@ -6,6 +6,7 @@ import { useGithubStarLocalStore } from "../star-prompt";
 import type { StorageAdapter } from "../types/storage";
 import type { Workspace } from "../types";
 import { workspaceKeys } from "../workspace/queries";
+import { clearTenantContext } from "../tenant/store";
 import { defaultStorage } from "./storage";
 import {
   clearAllWorkspaceStorage,
@@ -58,6 +59,10 @@ export function clearClientSessionData(
       clearWorkspaceStorage(storage, ws.slug);
     }
   }
+
+  // Clear the persisted tenant context so the next user on this device does
+  // not send the previous user's X-Tenant-ID.
+  clearTenantContext();
 
   // Clear the last-workspace-slug cookie. Otherwise on a shared device the
   // next user gets redirected by the proxy to the previous user's last

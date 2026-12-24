@@ -1,6 +1,11 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import type { DaemonConfigStatus, DaemonSetupTarget } from "../runtimes/commands";
+import {
+  EMPTY_TENANT_CONFIG,
+  TenantConfigSchema,
+  type TenantConfig,
+} from "../tenant/schema";
 
 export type AppConfigLoadStatus = "idle" | "loading" | "ready" | "error";
 
@@ -65,6 +70,10 @@ interface ConfigState {
   // servers and off when the operator turned it off: no Browse entry, no
   // store requests.
   themeStoreEnabled: boolean;
+  // Multi-tenant deployment configuration from /api/config: tenant mode,
+  // onboarding availability, verification delivery modes, join policy and
+  // platform console availability. Defaults to legacy/disabled-safe values.
+  tenantConfig: TenantConfig;
   setConfigStatus: (status: AppConfigLoadStatus) => void;
   setCdnConfig: (config: { cdnDomain: string; cdnSigned?: boolean }) => void;
   setAttachmentPublicUrl: (url?: string) => void;
@@ -90,6 +99,7 @@ interface ConfigState {
   setIssueAutoTitleConfig: (config: { supported?: boolean; llmEnabled?: boolean }) => void;
   setCommentDeleteKeepRepliesSupported: (supported?: boolean) => void;
   setThemeStoreEnabled: (enabled?: boolean) => void;
+  setTenantConfig: (config?: Record<string, unknown>) => void;
 }
 
 export const configStore = createStore<ConfigState>((set) => ({
@@ -116,6 +126,7 @@ export const configStore = createStore<ConfigState>((set) => ({
   issueAutoTitleLlmEnabled: false,
   commentDeleteKeepRepliesSupported: false,
   themeStoreEnabled: false,
+  tenantConfig: EMPTY_TENANT_CONFIG,
   setConfigStatus: (configStatus) => set({ configStatus }),
   setCdnConfig: ({ cdnDomain, cdnSigned = false }) => set({ cdnDomain, cdnSigned }),
   setAttachmentPublicUrl: (url = "") => set({ attachmentPublicUrl: url }),
@@ -162,6 +173,21 @@ export const configStore = createStore<ConfigState>((set) => ({
   setCommentDeleteKeepRepliesSupported: (supported = false) =>
     set({ commentDeleteKeepRepliesSupported: supported === true }),
   setThemeStoreEnabled: (enabled = false) => set({ themeStoreEnabled: enabled === true }),
+  setTenantConfig: (config) => {
+    const verification = (config?.verification ?? {}) as {
+      email?: Record<string, unknown>;
+      sms?: Record<string, unknown>;
+    };
+    const parsed = TenantConfigSchema.parse({
+      ...EMPTY_TENANT_CONFIG,
+      ...(config ?? {}),
+      verification: {
+        email: { ...EMPTY_TENANT_CONFIG.verification.email, ...(verification.email ?? {}) },
+        sms: { ...EMPTY_TENANT_CONFIG.verification.sms, ...(verification.sms ?? {}) },
+      },
+    });
+    set({ tenantConfig: parsed });
+  },
 }));
 
 export function useConfigStore(): ConfigState;
@@ -182,4 +208,14 @@ export function useFeatureEnabled(key: string, defaultValue = false): boolean {
   return useConfigStore((state) =>
     featureFlagEnabled(state.featureFlags, key, defaultValue),
   );
+}
+
+/** Access the parsed multi-tenant deployment configuration. */
+export function useTenantConfig(): TenantConfig {
+  return useConfigStore((state) => state.tenantConfig);
+}
+
+/** Whether the deployment runs in full tenant mode. */
+export function useTenantMode(): TenantConfig["tenant_mode"] {
+  return useConfigStore((state) => state.tenantConfig.tenant_mode);
 }

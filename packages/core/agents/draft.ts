@@ -45,6 +45,9 @@ export interface AgentDraft {
   memberIds: Set<string>;
   /** Team grants are not editable in this form yet, but duplicates must preserve them. */
   teamIds: Set<string>;
+  /** Multi-tenant scope selection. Absent keeps the server default (workspace). */
+  scopeType?: "tenant" | "workspace" | "project" | "personal";
+  scopeId?: string;
 }
 
 export const EMPTY_AGENT_DRAFT: AgentDraft = {
@@ -271,6 +274,8 @@ export function buildCreateAgentRequest(options: {
       draft.permissionScope === "private" ? "private" : "public_to",
     invocation_targets: buildInvocationTargets(draft),
     skill_ids: [...draft.skillIds],
+    ...(draft.scopeType ? { scope_type: draft.scopeType } : {}),
+    ...(draft.scopeId?.trim() ? { scope_id: draft.scopeId.trim() } : {}),
     template,
   };
   if (duplicateSource) {
