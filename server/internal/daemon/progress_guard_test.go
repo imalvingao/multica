@@ -973,11 +973,11 @@ func TestProgressGuardReminderTextContract(t *testing.T) {
 	k1 := progressguard.Policy{Grace: 15 * time.Minute, MaxStrikes: 3, MaxCheckpointExtensions: 1}
 	p1 := newTestProgress(t, k1, workDir)
 	first := tickAt(p1, 15*time.Minute)
-	if first.Nudge == nil || !strings.Contains(first.Nudge.Text, "remaining quota: 1") {
-		t.Fatalf("K=1 strike-1 reminder should mention remaining quota:\n%+v", first.Nudge)
+	if first.Nudge == nil || !strings.HasPrefix(first.Nudge.Text, "[PROGRESS CHECK 1/3]") || !strings.Contains(first.Nudge.Text, "remaining quota: 1") {
+		t.Fatalf("K=1 strike-1 reminder should be numbered against the segment cap and mention remaining quota:\n%+v", first.Nudge)
 	}
 	second := tickAt(p1, 30*time.Minute)
-	if second.Nudge == nil || !strings.HasPrefix(second.Nudge.Text, "[PROGRESS CHECK 2/2 — FINAL WARNING]") {
+	if second.Nudge == nil || !strings.HasPrefix(second.Nudge.Text, "[PROGRESS CHECK 2/3 — FINAL WARNING]") {
 		t.Fatalf("K=1 strike-2 reminder = %+v", second.Nudge)
 	}
 	for _, want := range []string{
@@ -1102,7 +1102,7 @@ func TestProgressGuardCheckpointAcceptanceLogsAndTimer(t *testing.T) {
 	workDir := t.TempDir()
 	policy := progressguard.Policy{Grace: 15 * time.Minute, MaxStrikes: 3, MaxCheckpointExtensions: 1}
 	p := newTestProgress(t, policy, workDir)
-	if res := tickAt(p, 15*time.Minute); res.Strike != 1 || res.Nudge == nil {
+	if res := tickAt(p, 15*time.Minute); res.Strike != 1 || res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 1/3]") {
 		t.Fatalf("strike at 15m = %+v", res)
 	}
 	writeCheckpointFile(t, workDir, checkpointJSON(t, checkpointFields()))
@@ -1122,11 +1122,12 @@ func TestProgressGuardCheckpointAcceptanceLogsAndTimer(t *testing.T) {
 	if progressStrikes(p) != 0 {
 		t.Fatalf("strikes after extension = %d, want 0", progressStrikes(p))
 	}
-	// Reminder cap per segment is S+K-1 = 3; the 15m reminder still counts.
-	if res := tickAt(p, 31*time.Minute); res.Strike != 1 || res.Nudge == nil {
+	// Reminder cap per segment is S+K-1 = 3; the 15m reminder still counts,
+	// so post-extension reminders continue as 2/3 and 3/3 FINAL WARNING.
+	if res := tickAt(p, 31*time.Minute); res.Strike != 1 || res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 2/3]") {
 		t.Fatalf("post-extension strike 1 = %+v", res)
 	}
-	if res := tickAt(p, 46*time.Minute); res.Strike != 2 || res.Nudge == nil {
+	if res := tickAt(p, 46*time.Minute); res.Strike != 2 || res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 3/3 — FINAL WARNING]") {
 		t.Fatalf("post-extension strike 2 = %+v", res)
 	}
 	if got := p.remindersSentForTest(); got != 3 {
@@ -1145,18 +1146,18 @@ func TestProgressGuardReminderCapNoSpam(t *testing.T) {
 	// and 46m, checkpoint at 47m (extension 2), reminder at 62m, then the hard
 	// ceiling cancels at 75m. Reminders are capped at S+K-1 = 4 per segment and
 	// the fifth expiry never produces a fifth reminder.
-	if res := tickAt(p, 15*time.Minute); res.Nudge == nil {
-		t.Fatalf("reminder at 15m missing")
+	if res := tickAt(p, 15*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 1/4]") {
+		t.Fatalf("reminder at 15m missing or misnumbered: %+v", res.Nudge)
 	}
 	writeCheckpointFile(t, workDir, checkpointJSON(t, checkpointFields()))
 	if res := tickAt(p, 16*time.Minute); eventAttr(res, "checkpoint_accepted", "extension_granted") != true {
 		t.Fatalf("first extension failed: %v", res.Events)
 	}
-	if res := tickAt(p, 31*time.Minute); res.Nudge == nil {
-		t.Fatalf("reminder at 31m missing")
+	if res := tickAt(p, 31*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 2/4]") {
+		t.Fatalf("reminder at 31m missing or misnumbered: %+v", res.Nudge)
 	}
-	if res := tickAt(p, 46*time.Minute); res.Nudge == nil {
-		t.Fatalf("reminder at 46m missing")
+	if res := tickAt(p, 46*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 3/4 — FINAL WARNING]") {
+		t.Fatalf("reminder at 46m missing or misnumbered: %+v", res.Nudge)
 	}
 	fields := checkpointFields()
 	fields["summary"] = "Second checkpoint consumes remaining extension quota"
@@ -1175,9 +1176,244 @@ func TestProgressGuardReminderCapNoSpam(t *testing.T) {
 	if len(nudges) != 1 {
 		t.Fatalf("nudges after 47m = %d, want 1 (at 62m)", len(nudges))
 	}
+	if !strings.HasPrefix(nudges[0].Text, "[PROGRESS CHECK 4/4 — FINAL WARNING]") {
+		t.Fatalf("reminder at 62m misnumbered: %+v", nudges[0])
+	}
 	if p.remindersSentForTest() != policy.MaxReminders() {
 		t.Fatalf("reminders sent = %d, max = %d", p.remindersSentForTest(), policy.MaxReminders())
 	}
+}
+
+func TestProgressGuardReminderNumberingMatchesPolicyAndSegment(t *testing.T) {
+	t.Run("K=0 no checkpoint", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		first := tickAt(p, 15*time.Minute)
+		if first.Nudge == nil || !strings.HasPrefix(first.Nudge.Text, "[PROGRESS CHECK 1/2]") || strings.Contains(first.Nudge.Text, "FINAL WARNING") {
+			t.Fatalf("15m reminder = %+v", first.Nudge)
+		}
+		second := tickAt(p, 30*time.Minute)
+		if second.Nudge == nil || !strings.HasPrefix(second.Nudge.Text, "[PROGRESS CHECK 2/2 — FINAL WARNING]") {
+			t.Fatalf("30m reminder = %+v", second.Nudge)
+		}
+		cancel := tickAt(p, 45*time.Minute)
+		if !cancel.Cancel || cancel.Trigger != progressguard.TriggerHardCeiling || p.cancelTimeForTest() != 45*time.Minute {
+			t.Fatalf("K=0 cancel = %+v at %s", cancel, p.cancelTimeForTest())
+		}
+	})
+
+	t.Run("K=2 no checkpoint keeps strike-2 final warning and 45m cancel", func(t *testing.T) {
+		workDir := t.TempDir()
+		policy := progressguard.Policy{Grace: 15 * time.Minute, MaxStrikes: 3, MaxCheckpointExtensions: 2}
+		p := newTestProgress(t, policy, workDir)
+		first := tickAt(p, 15*time.Minute)
+		if first.Nudge == nil || !strings.HasPrefix(first.Nudge.Text, "[PROGRESS CHECK 1/4]") {
+			t.Fatalf("15m reminder = %+v", first.Nudge)
+		}
+		second := tickAt(p, 30*time.Minute)
+		if second.Nudge == nil || !strings.HasPrefix(second.Nudge.Text, "[PROGRESS CHECK 2/4 — FINAL WARNING]") {
+			t.Fatalf("30m reminder = %+v", second.Nudge)
+		}
+		cancel := tickAt(p, 45*time.Minute)
+		if !cancel.Cancel || cancel.Trigger != progressguard.TriggerNoProgress || p.cancelTimeForTest() != 45*time.Minute {
+			t.Fatalf("K=2 no-checkpoint cancel = %+v at %s", cancel, p.cancelTimeForTest())
+		}
+	})
+
+	t.Run("K=1 extension continues segment numbering without changing cancel time", func(t *testing.T) {
+		workDir := t.TempDir()
+		policy := progressguard.Policy{Grace: 15 * time.Minute, MaxStrikes: 3, MaxCheckpointExtensions: 1}
+		p := newTestProgress(t, policy, workDir)
+		if res := tickAt(p, 15*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 1/3]") {
+			t.Fatalf("15m reminder = %+v", res.Nudge)
+		}
+		writeCheckpointFile(t, workDir, checkpointJSON(t, checkpointFields()))
+		if res := tickAt(p, 16*time.Minute); eventAttr(res, "checkpoint_accepted", "extension_granted") != true {
+			t.Fatalf("extension not granted: %v", res.Events)
+		}
+		if res := tickAt(p, 31*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 2/3]") {
+			t.Fatalf("31m reminder = %+v", res.Nudge)
+		}
+		if res := tickAt(p, 46*time.Minute); res.Nudge == nil || !strings.HasPrefix(res.Nudge.Text, "[PROGRESS CHECK 3/3 — FINAL WARNING]") {
+			t.Fatalf("46m reminder = %+v", res.Nudge)
+		}
+		cancel := tickAt(p, 60*time.Minute)
+		if !cancel.Cancel || cancel.Trigger != progressguard.TriggerHardCeiling || p.cancelTimeForTest() != 60*time.Minute {
+			t.Fatalf("K=1 cancel = %+v at %s", cancel, p.cancelTimeForTest())
+		}
+	})
+}
+
+func TestProgressGuardCheckpointAliasWriteDoesNotResetTimers(t *testing.T) {
+	t.Run("relative dangling symlink alias reproduces K=0 protection", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		first := tickAt(p, 15*time.Minute)
+		if first.Nudge == nil || !strings.HasPrefix(first.Nudge.Text, "[PROGRESS CHECK 1/2]") {
+			t.Fatalf("15m reminder = %+v", first.Nudge)
+		}
+		alias := filepath.Join(workDir, "notes.txt")
+		if err := os.Symlink(progressguard.CheckpointRelPath, alias); err != nil {
+			t.Fatalf("create dangling symlink alias: %v", err)
+		}
+		at := 20 * time.Minute
+		p.recordToolUse("Write", "alias-write", map[string]any{"file_path": "notes.txt"}, at, testWallBase.Add(at))
+		if err := os.WriteFile(alias, []byte("{not a valid checkpoint"), 0o644); err != nil {
+			t.Fatalf("write through alias: %v", err)
+		}
+		ok, reason := p.recordToolResult("Write", "alias-write", false, "", at, testWallBase.Add(at))
+		if ok || reason != "checkpoint_write_ignored" {
+			t.Fatalf("alias write = (%v,%q), want false/checkpoint_write_ignored", ok, reason)
+		}
+		if progressStrikes(p) != 1 {
+			t.Fatalf("alias write reset strikes to %d, want 1", progressStrikes(p))
+		}
+		if p.acceptedCheckpointForTest() != nil {
+			t.Fatal("invalid checkpoint content written through alias was accepted")
+		}
+		second := tickAt(p, 30*time.Minute)
+		if second.Nudge == nil || !strings.HasPrefix(second.Nudge.Text, "[PROGRESS CHECK 2/2 — FINAL WARNING]") {
+			t.Fatalf("30m reminder = %+v", second.Nudge)
+		}
+		cancel := tickAt(p, 45*time.Minute)
+		if !cancel.Cancel || cancel.Trigger != progressguard.TriggerHardCeiling || p.cancelTimeForTest() != 45*time.Minute {
+			t.Fatalf("cancel = %+v at %s, want hard_ceiling at 45m", cancel, p.cancelTimeForTest())
+		}
+	})
+
+	t.Run("absolute alias path and symlinked parent directory", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		if res := tickAt(p, 15*time.Minute); res.Nudge == nil {
+			t.Fatal("missing 15m reminder")
+		}
+		absAlias := filepath.Join(workDir, "abs-notes.txt")
+		checkpointPath := filepath.Join(workDir, progressguard.CheckpointRelPath)
+		if err := os.Symlink(checkpointPath, absAlias); err != nil {
+			t.Fatalf("create absolute symlink alias: %v", err)
+		}
+		dirAlias := filepath.Join(workDir, "aliasdir")
+		if err := os.Symlink(".", dirAlias); err != nil {
+			t.Fatalf("create parent symlink alias: %v", err)
+		}
+		for i, target := range []string{absAlias, filepath.Join(dirAlias, progressguard.CheckpointRelPath)} {
+			callID := "alias-" + string(rune('a'+i))
+			at := time.Duration(20+i) * time.Minute
+			p.recordToolUse("Write", callID, map[string]any{"file_path": target}, at, testWallBase.Add(at))
+			if err := os.WriteFile(target, []byte("{invalid"), 0o644); err != nil {
+				t.Fatalf("write %s: %v", target, err)
+			}
+			if ok, reason := p.recordToolResult("Write", callID, false, "", at, testWallBase.Add(at)); ok || reason != "checkpoint_write_ignored" {
+				t.Fatalf("alias write %s = (%v,%q), want false/checkpoint_write_ignored", target, ok, reason)
+			}
+			if progressStrikes(p) != 1 {
+				t.Fatalf("alias write %s reset strikes to %d, want 1", target, progressStrikes(p))
+			}
+		}
+		if cancel := tickAt(p, 45*time.Minute); !cancel.Cancel || cancel.Trigger != progressguard.TriggerHardCeiling {
+			t.Fatalf("cancel at 45m = %+v", cancel)
+		}
+	})
+
+	t.Run("hard link alias is ignored", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		if res := tickAt(p, 15*time.Minute); res.Nudge == nil {
+			t.Fatal("missing 15m reminder")
+		}
+		checkpointPath := filepath.Join(workDir, progressguard.CheckpointRelPath)
+		if err := os.WriteFile(checkpointPath, []byte("{invalid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hardLink := filepath.Join(workDir, "hard-notes.txt")
+		if err := os.Link(checkpointPath, hardLink); err != nil {
+			t.Fatalf("create hard link alias: %v", err)
+		}
+		at := 20 * time.Minute
+		p.recordToolUse("Write", "hard-write", map[string]any{"file_path": hardLink}, at, testWallBase.Add(at))
+		if err := os.WriteFile(hardLink, []byte("changed through hard link"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if ok, reason := p.recordToolResult("Write", "hard-write", false, "", at, testWallBase.Add(at)); ok || reason != "checkpoint_write_ignored" {
+			t.Fatalf("hard link write = (%v,%q), want false/checkpoint_write_ignored", ok, reason)
+		}
+		if progressStrikes(p) != 1 {
+			t.Fatalf("hard link write reset strikes to %d, want 1", progressStrikes(p))
+		}
+	})
+
+	t.Run("symlink swapped after tool use is ignored at result time", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		if res := tickAt(p, 15*time.Minute); res.Nudge == nil {
+			t.Fatal("missing 15m reminder")
+		}
+		at := 20 * time.Minute
+		target := filepath.Join(workDir, "late.txt")
+		p.recordToolUse("Write", "late-write", map[string]any{"file_path": target}, at, testWallBase.Add(at))
+		if err := os.Symlink(progressguard.CheckpointRelPath, target); err != nil {
+			t.Fatalf("create late symlink alias: %v", err)
+		}
+		if err := os.WriteFile(target, []byte("{invalid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if ok, reason := p.recordToolResult("Write", "late-write", false, "", at, testWallBase.Add(at)); ok || reason != "checkpoint_write_ignored" {
+			t.Fatalf("late alias write = (%v,%q), want false/checkpoint_write_ignored", ok, reason)
+		}
+		if progressStrikes(p) != 1 {
+			t.Fatalf("late alias write reset strikes to %d, want 1", progressStrikes(p))
+		}
+	})
+
+	t.Run("normal non-checkpoint writes still reset progress", func(t *testing.T) {
+		workDir := t.TempDir()
+		p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+		if res := tickAt(p, 15*time.Minute); res.Nudge == nil {
+			t.Fatal("missing 15m reminder")
+		}
+		if err := os.Symlink(progressguard.CheckpointRelPath, filepath.Join(workDir, "notes.txt")); err != nil {
+			t.Fatalf("create alias: %v", err)
+		}
+		realPath := filepath.Join(workDir, "main.go")
+		if err := os.WriteFile(realPath, []byte("initial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at := 20 * time.Minute
+		p.recordToolUse("MultiEdit", "mixed-write", map[string]any{"files": map[string]any{
+			"notes.txt": map[string]any{"content": "{invalid"},
+			"main.go":   map[string]any{"content": "updated"},
+		}}, at, testWallBase.Add(at))
+		if err := os.WriteFile(filepath.Join(workDir, "notes.txt"), []byte("{invalid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(realPath, []byte("updated"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ok, reason := p.recordToolResult("MultiEdit", "mixed-write", false, "", at, testWallBase.Add(at))
+		if !ok || reason != "progress_recorded" {
+			t.Fatalf("mixed write = (%v,%q), want true/progress_recorded", ok, reason)
+		}
+		if progressStrikes(p) != 0 {
+			t.Fatalf("normal write alongside alias did not reset strikes: %d", progressStrikes(p))
+		}
+		// A subsequent ordinary write keeps the run alive past the original 45m
+		// hard ceiling because the first confirmed write started a fresh segment.
+		more := filepath.Join(workDir, "more.go")
+		if err := os.WriteFile(more, []byte("one"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at = 25 * time.Minute
+		p.recordToolUse("Write", "normal-write", map[string]any{"file_path": more}, at, testWallBase.Add(at))
+		if err := os.WriteFile(more, []byte("two"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if ok, reason := p.recordToolResult("Write", "normal-write", false, "", at, testWallBase.Add(at)); !ok || reason != "progress_recorded" {
+			t.Fatalf("normal write = (%v,%q), want true/progress_recorded", ok, reason)
+		}
+		if _, cancel := tickEveryMinute(t, p, 26*time.Minute, 50*time.Minute); cancel != nil {
+			t.Fatalf("normal writes should not cancel at 45m: %+v", cancel)
+		}
+	})
 }
 
 func TestRunProgressGuardNudgesOnceThenCancels(t *testing.T) {

@@ -535,6 +535,7 @@ func (p *runProgress) tick(awakeNow time.Duration, wallNow time.Time) progressTi
 	}
 	text := buildProgressReminder(
 		p.policy,
+		p.remindersSent,
 		strike,
 		elapsed,
 		p.checkpointPathLocked(),

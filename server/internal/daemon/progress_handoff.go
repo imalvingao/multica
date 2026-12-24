@@ -62,10 +62,10 @@ func cancelDeadlines(policy progressguard.Policy, lastEffective, segmentStart ti
 	return earliest, latest
 }
 
-func extensionGuidance(policy progressguard.Policy, extensionsUsed int, strike int) string {
+func extensionGuidance(policy progressguard.Policy, extensionsUsed int, finalWarning bool) string {
 	remaining := policy.MaxCheckpointExtensions - extensionsUsed
 	if policy.MaxCheckpointExtensions > 0 && remaining > 0 {
-		if strike == 2 {
+		if finalWarning {
 			return fmt.Sprintf("One final extension is still available if a valid new checkpoint is accepted (remaining quota: %d).", remaining)
 		}
 		return fmt.Sprintf("A valid new checkpoint can grant one limited extension (remaining quota: %d).", remaining)
@@ -76,19 +76,36 @@ func extensionGuidance(policy progressguard.Policy, extensionsUsed int, strike i
 	return "No checkpoint extension quota remains; no further extension will be granted."
 }
 
-func buildProgressReminder(policy progressguard.Policy, strike int, graceElapsed time.Duration, checkpointPath, checkpointStatus string, lastEffective, segmentStart, now time.Time, extensionsUsed int) string {
+func buildProgressReminder(policy progressguard.Policy, ordinal, strike int, graceElapsed time.Duration, checkpointPath, checkpointStatus string, lastEffective, segmentStart, now time.Time, extensionsUsed int) string {
 	earliest, latest := cancelDeadlines(policy, lastEffective, segmentStart)
 	facts := fmt.Sprintf("No effective progress has been recorded for %s. Current checkpoint status: %s.", graceElapsed.Round(time.Second), checkpointStatus)
+	maxReminders := policy.MaxReminders()
+	if maxReminders < 1 {
+		maxReminders = 1
+	}
+	if ordinal < 1 {
+		ordinal = 1
+	}
+	if ordinal > maxReminders {
+		ordinal = maxReminders
+	}
+	// A reminder is final when the per-segment cap is reached, or when the next
+	// strike would cancel the run without an accepted checkpoint extension.
+	finalWarning := ordinal >= maxReminders || strike >= policy.MaxStrikes-1
+	header := fmt.Sprintf("[PROGRESS CHECK %d/%d]\n", ordinal, maxReminders)
+	if finalWarning {
+		header = fmt.Sprintf("[PROGRESS CHECK %d/%d — FINAL WARNING]\n", ordinal, maxReminders)
+	}
 
 	var b strings.Builder
-	if strike <= 1 {
-		b.WriteString("[PROGRESS CHECK 1/2]\n")
+	if !finalWarning {
+		b.WriteString(header)
 		b.WriteString(facts + "\n")
 		b.WriteString("If the task is complete or blocked, stop exploring now and report the conclusion, evidence, and next step. Otherwise, within the next 5 minutes write a valid checkpoint to " + checkpointPath + " using this minimal JSON skeleton:\n")
 		b.WriteString(progressCheckpointSkeleton + "\n")
 		b.WriteString("Required fields: version=1; status in_progress/blocked/done; summary 20-2000 characters; evidence with at least one item of 8-500 characters (at least one new item after the first accepted checkpoint); next_step 10-1000 characters for in_progress; blocked_reason for blocked; updated_at as RFC3339. The normalized content must differ from the last accepted checkpoint.\n")
 	} else {
-		b.WriteString("[PROGRESS CHECK 2/2 — FINAL WARNING]\n")
+		b.WriteString(header)
 		b.WriteString(facts + "\n")
 		remaining := earliest.Sub(now)
 		if remaining < 0 {
@@ -97,7 +114,7 @@ func buildProgressReminder(policy progressguard.Policy, strike int, graceElapsed
 		b.WriteString(fmt.Sprintf("Only the final grace period (%s) or the remaining time to the hard ceiling (%s) is left; cancellation is at %s. Stop expanding exploration, write the final checkpoint to %s, and report the conclusion, evidence, and next step.\n", policy.Grace, remaining.Round(time.Second), formatUTC(earliest), checkpointPath))
 		b.WriteString("Checkpoint skeleton:\n" + progressCheckpointSkeleton + "\n")
 	}
-	b.WriteString(extensionGuidance(policy, extensionsUsed, strike) + "\n")
+	b.WriteString(extensionGuidance(policy, extensionsUsed, finalWarning) + "\n")
 	b.WriteString(fmt.Sprintf("Earliest cancellation: %s; latest cancellation: %s (grace=%s, max_strikes=%d, max_checkpoint_extensions=%d, extensions_used=%d).\n", formatUTC(earliest), formatUTC(latest), policy.Grace, policy.MaxStrikes, policy.MaxCheckpointExtensions, extensionsUsed))
 	b.WriteString("Do not continue repeated read-only search or compaction loops without producing a concrete artifact or final report.")
 	return b.String()

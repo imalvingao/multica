@@ -34,6 +34,7 @@ type pendingTarget struct {
 type pendingToolWrite struct {
 	tool             string
 	callID           string
+	workDir          string
 	targets          []pendingTarget
 	checkpointOnly   bool
 	unverifiedReason string
@@ -123,14 +124,110 @@ func resolveWriteTargets(input map[string]any, workDir string) (targets []string
 }
 
 func sameCheckpointPath(path, checkpointPath, workDir string) bool {
+	if path == "" {
+		return false
+	}
+	if checkpointPath == "" {
+		checkpointPath = checkpointPathForWorkDir(workDir)
+	}
 	if workDir != "" {
 		a, errA := filepath.Abs(path)
 		b, errB := filepath.Abs(checkpointPath)
-		if errA == nil && errB == nil {
-			return filepath.Clean(a) == filepath.Clean(b)
+		if errA == nil && errB == nil && filepath.Clean(a) == filepath.Clean(b) {
+			return true
+		}
+	} else if filepath.Clean(path) == filepath.Clean(progressguard.CheckpointRelPath) {
+		return true
+	}
+	// Lexical comparison misses aliases: a symlink (including a dangling one)
+	// created inside the workdir, a symlinked parent directory, or a hard link
+	// to an existing checkpoint all write the same underlying file. Resolve the
+	// real target identity before deciding whether a write is ordinary progress.
+	if workDir != "" || filepath.IsAbs(checkpointPath) {
+		if resolveSymlinksBestEffort(path) == resolveSymlinksBestEffort(checkpointPath) {
+			return true
 		}
 	}
-	return filepath.Clean(path) == filepath.Clean(progressguard.CheckpointRelPath)
+	if pathInfo, err := os.Stat(path); err == nil {
+		if checkpointInfo, err := os.Stat(checkpointPath); err == nil && os.SameFile(pathInfo, checkpointInfo) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveSymlinksBestEffort canonicalizes an absolute path by expanding every
+// symlink component. Unlike filepath.EvalSymlinks it still resolves a dangling
+// final symlink, which is how a write-tool target can point at a checkpoint
+// that does not exist yet.
+func resolveSymlinksBestEffort(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	for i := 0; i < 255; i++ {
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return filepath.Clean(resolved)
+		}
+		if next, changed := expandFirstSymlink(abs); changed {
+			abs = next
+			continue
+		}
+		// The final component may not exist yet; canonicalize the existing
+		// parent so directory junctions and symlinked parents still match.
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			break
+		}
+		resolvedParent, err := filepath.EvalSymlinks(parent)
+		if err != nil {
+			break
+		}
+		candidate := filepath.Join(resolvedParent, filepath.Base(abs))
+		if candidate == abs {
+			break
+		}
+		abs = candidate
+	}
+	return filepath.Clean(abs)
+}
+
+func expandFirstSymlink(path string) (string, bool) {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return clean, false
+	}
+	volume := filepath.VolumeName(clean)
+	current := volume + string(filepath.Separator)
+	rest := strings.TrimPrefix(clean, volume)
+	parts := strings.Split(rest, string(filepath.Separator))
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return clean, false
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(current)
+		if err != nil {
+			return clean, false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+		for _, remainder := range parts[i+1:] {
+			if remainder != "" {
+				target = filepath.Join(target, remainder)
+			}
+		}
+		return filepath.Clean(target), true
+	}
+	return clean, false
 }
 
 func extractWritePaths(input map[string]any) []string {
@@ -299,6 +396,7 @@ func (p *runProgress) recordToolUse(tool, callID string, input map[string]any, a
 	pending := pendingToolWrite{
 		tool:           tool,
 		callID:         callID,
+		workDir:        workDir,
 		checkpointOnly: checkpointOnly && len(paths) == 0,
 	}
 	if len(paths) == 0 && !pending.checkpointOnly {
@@ -397,9 +495,19 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 		}
 		return false, "no_target_paths"
 	}
+	checkpointPath := checkpointPathForWorkDir(pending.workDir)
 	changed := false
 	unverified := false
+	checkpointIgnored := false
+	verifiedTargets := 0
 	for _, target := range pending.targets {
+		// Re-check at result time: a target may have been swapped for a
+		// symlink to the checkpoint after the tool call started.
+		if sameCheckpointPath(target.path, checkpointPath, pending.workDir) {
+			checkpointIgnored = true
+			continue
+		}
+		verifiedTargets++
 		after := snapshotFileFingerprint(target.path)
 		ok, confirmed := target.before.contentChanged(after)
 		if ok {
@@ -416,6 +524,9 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 		}
 		p.mu.Unlock()
 		return true, "progress_recorded"
+	}
+	if verifiedTargets == 0 && checkpointIgnored {
+		return false, "checkpoint_write_ignored"
 	}
 	if unverified {
 		return false, "write_unverified"
