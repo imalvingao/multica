@@ -146,13 +146,25 @@ export const TenantAgentSummarySchema = z
   })
   .loose();
 export type TenantAgentSummary = z.infer<typeof TenantAgentSummarySchema>;
-export const TenantAgentListSchema = z
-  .object({
-    items: listOf(TenantAgentSummarySchema),
-    pending_scope_change_count: numberWithDefault(0),
-    pending_transfer_count: numberWithDefault(0),
-  })
-  .loose();
+export const TenantAgentListSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return {
+      ...obj,
+      pending_scope_change_count:
+        obj.pending_scope_change_count ?? obj.pending_scope_changes ?? 0,
+      pending_transfer_count: obj.pending_transfer_count ?? obj.pending_transfers ?? 0,
+    };
+  },
+  z
+    .object({
+      items: listOf(TenantAgentSummarySchema),
+      pending_scope_change_count: numberWithDefault(0),
+      pending_transfer_count: numberWithDefault(0),
+    })
+    .loose(),
+);
 
 /** One row of `GET /api/tenants` — tenants the caller actively belongs to. */
 export const MyTenantSchema = z
@@ -216,27 +228,54 @@ export const TenantMemberSchema = z
   })
   .loose();
 export type TenantMember = z.infer<typeof TenantMemberSchema>;
-export const TenantMemberListSchema = z
-  .object({ items: listOf(TenantMemberSchema), restricted_items: listOf(TenantMemberSchema) })
-  .loose();
+export const TenantMemberListSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    // §6.2C final contract is `restricted_items`; older dual/tenant builds
+    // returned `restricted_guests`. Normalize both so migrated guests never
+    // silently disappear from the pending-confirmation group.
+    return {
+      ...obj,
+      items: obj.items ?? [],
+      restricted_items: obj.restricted_items ?? obj.restricted_guests ?? [],
+    };
+  },
+  z
+    .object({ items: listOf(TenantMemberSchema), restricted_items: listOf(TenantMemberSchema) })
+    .loose(),
+);
 
-export const TenantInvitationSchema = z
-  .object({
-    id: z.string(),
-    tenant_id: z.string().default(""),
-    tenant_name: optionalString,
-    inviter_id: optionalString,
-    invitee_email: z.string().default(""),
-    role: z.enum(["admin", "member"]).catch("member"),
-    status: z
-      .enum(["pending", "accepted", "declined", "expired", "revoked"])
-      .catch("pending"),
-    expires_at: nullableString,
-    accepted_at: nullableString,
-    accepted_by: nullableString,
-    created_at: z.string().default(""),
-  })
-  .loose();
+export const TenantInvitationSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    // Tenant admin lists mask the address as `email`; the inbox contract uses
+    // `invitee_email`. Accept either spelling.
+    return {
+      ...obj,
+      invitee_email:
+        obj.invitee_email ?? obj.email ?? obj.masked_email ?? "",
+    };
+  },
+  z
+    .object({
+      id: z.string(),
+      tenant_id: z.string().default(""),
+      tenant_name: optionalString,
+      inviter_id: optionalString,
+      invitee_email: z.string().default(""),
+      role: z.enum(["admin", "member"]).catch("member"),
+      status: z
+        .enum(["pending", "accepted", "declined", "expired", "revoked"])
+        .catch("pending"),
+      expires_at: nullableString,
+      accepted_at: nullableString,
+      accepted_by: nullableString,
+      created_at: z.string().default(""),
+    })
+    .loose(),
+);
 export type TenantInvitation = z.infer<typeof TenantInvitationSchema>;
 
 export const TenantInvitationEnvelopeSchema = z.preprocess(
@@ -250,6 +289,27 @@ export const TenantInvitationEnvelopeSchema = z.preprocess(
 export const TenantInvitationListSchema = z
   .object({ items: listOf(TenantInvitationSchema) })
   .loose();
+
+/** Workspace invitation row returned inside the extended `/api/invitations`. */
+export const WorkspaceInvitationSchema = z
+  .object({
+    id: z.string(),
+    workspace_id: z.string().default(""),
+    inviter_id: z.string().default(""),
+    invitee_email: z.string().default(""),
+    invitee_user_id: nullableString,
+    role: z.enum(["owner", "admin", "member", "guest"]).catch("member"),
+    status: z.enum(["pending", "accepted", "declined", "expired"]).catch("pending"),
+    created_at: z.string().default(""),
+    updated_at: z.string().default(""),
+    expires_at: z.string().default(""),
+    inviter_name: optionalString,
+    inviter_email: optionalString,
+    workspace_name: optionalString,
+    project_ids: z.array(z.string()).optional(),
+  })
+  .loose();
+export type WorkspaceInvitation = z.infer<typeof WorkspaceInvitationSchema>;
 
 /**
  * `GET /api/invitations` returns workspace and enterprise invitations in one
@@ -280,7 +340,7 @@ export const MyInvitationsEnvelopeSchema = z.preprocess(
   z
     .object({
       tenant_invitations: listOf(TenantInvitationSchema),
-      workspace_invitations: listOf(z.unknown()),
+      workspace_invitations: listOf(WorkspaceInvitationSchema),
     })
     .loose(),
 );
@@ -444,7 +504,7 @@ export const PlatformAdminInvitationSchema = z
   })
   .loose();
 
-export const PlatformTenantDetailSchema = PlatformTenantSummarySchema.extend({
+const PlatformTenantDetailBase = PlatformTenantSummarySchema.extend({
   admins: listOf(PlatformTenantAdminSchema),
   pending_admin_invitations: listOf(PlatformAdminInvitationSchema),
   application: OnboardingApplicationSchema.nullable().catch(null),
@@ -465,7 +525,50 @@ export const PlatformTenantDetailSchema = PlatformTenantSummarySchema.extend({
     .loose()
     .catch({ ready_for_tenant_mode: false, pending_conflicts: 0 }),
 }).loose();
+
+/**
+ * Detail response may be flat or wrapped as `{ tenant, admins, ... }`.
+ * Admin-list endpoints return `{ items, pending_invitations }`; normalize
+ * both spellings so the platform console can render without downgrading.
+ */
+export const PlatformTenantDetailSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    const tenant =
+      obj.tenant && typeof obj.tenant === "object"
+        ? (obj.tenant as Record<string, unknown>)
+        : {};
+    return {
+      ...tenant,
+      ...obj,
+      admins: obj.admins ?? obj.items ?? [],
+      pending_admin_invitations:
+        obj.pending_admin_invitations ?? obj.pending_invitations ?? [],
+    };
+  },
+  PlatformTenantDetailBase,
+);
 export type PlatformTenantDetail = z.infer<typeof PlatformTenantDetailSchema>;
+
+export const PlatformTenantAdminsSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return {
+      ...obj,
+      admins: obj.admins ?? obj.items ?? [],
+      pending_admin_invitations:
+        obj.pending_admin_invitations ?? obj.pending_invitations ?? [],
+    };
+  },
+  z
+    .object({
+      admins: listOf(PlatformTenantAdminSchema),
+      pending_admin_invitations: listOf(PlatformAdminInvitationSchema),
+    })
+    .loose(),
+);
 
 export const PlatformTenantMutationSchema = z
   .object({
@@ -508,22 +611,127 @@ export const MigrationConflictSchema = z
   .loose();
 export type MigrationConflict = z.infer<typeof MigrationConflictSchema>;
 
-export const MigrationReportSchema = z
-  .object({
-    tenant_id: z.string().default(""),
-    readiness: z
-      .object({
-        ready_for_tenant_mode: boolWithDefault(false),
-        blockers: listOf(z.string()),
-      })
-      .loose()
-      .catch({ ready_for_tenant_mode: false, blockers: [] }),
-    conflicts: listOf(MigrationConflictSchema),
-    pending_project_count: numberWithDefault(0),
-    pending_guest_count: numberWithDefault(0),
-    default_tenant_admin_state: z.string().optional().catch(undefined),
-  })
-  .loose();
+export const MigrationReportSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    const inventory = (obj.inventory ?? {}) as {
+      workspaces?: Array<{
+        id?: string;
+        slug?: string;
+        projects?: Array<{ id?: string; title?: string }>;
+      }>;
+    };
+    const workspaceNames = new Map<string, string>();
+    const projectTitles = new Map<string, string>();
+    for (const ws of inventory.workspaces ?? []) {
+      if (ws.id) workspaceNames.set(ws.id, ws.slug ?? ws.id);
+      for (const project of ws.projects ?? []) {
+        if (project.id) projectTitles.set(project.id, project.title ?? "");
+      }
+    }
+    const conflictSource = obj.conflicts;
+    const rawItems: unknown[] = Array.isArray(conflictSource)
+      ? conflictSource
+      : conflictSource && typeof conflictSource === "object"
+        ? Array.isArray((conflictSource as { items?: unknown }).items)
+          ? ((conflictSource as { items: unknown[] }).items)
+          : []
+        : [];
+    const rawReadinessRaw =
+      conflictSource && typeof conflictSource === "object" && "readiness" in conflictSource
+        ? (conflictSource as { readiness?: unknown }).readiness
+        : obj.readiness;
+    const rawReadiness =
+      rawReadinessRaw && typeof rawReadinessRaw === "object"
+        ? (rawReadinessRaw as Record<string, unknown>)
+        : {};
+    const blockersRaw = Array.isArray(rawReadiness.blockers) ? rawReadiness.blockers : [];
+    const blockers = blockersRaw.map((blocker) => {
+      if (typeof blocker === "string") return blocker;
+      if (blocker && typeof blocker === "object") {
+        const b = blocker as { code?: unknown; message?: unknown };
+        const code = typeof b.code === "string" ? b.code : "";
+        const message = typeof b.message === "string" ? b.message : "";
+        return code && message ? `${code}: ${message}` : code || message || "unknown";
+      }
+      return String(blocker);
+    });
+    const conflicts = rawItems.map((raw) => {
+      const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const objectType = typeof item.object_type === "string" ? item.object_type : "";
+      const objectID = typeof item.object_id === "string" ? item.object_id : "";
+      const workspaceID = typeof item.workspace_id === "string" ? item.workspace_id : null;
+      const projectID =
+        typeof item.project_id === "string"
+          ? item.project_id
+          : objectType === "project" && objectID
+            ? objectID
+            : null;
+      return {
+        ...item,
+        id: item.id ?? "",
+        type: item.type ?? "",
+        status: item.status ?? "pending_confirmation",
+        hash: item.hash ?? item.expected_hash ?? "",
+        summary: item.summary ?? item.impact ?? undefined,
+        workspace_id: workspaceID,
+        workspace_name: item.workspace_name ?? (workspaceID ? workspaceNames.get(workspaceID) : null),
+        project_id: projectID,
+        project_title: item.project_title ?? (projectID ? projectTitles.get(projectID) ?? null : null),
+        user_id: item.user_id ?? null,
+        self_grant_blocked:
+          typeof item.self_grant_blocked === "boolean" ? item.self_grant_blocked : false,
+        items: Array.isArray(item.items) ? item.items : [],
+      };
+    });
+    const pendingProjects =
+      typeof obj.pending_projects === "number"
+        ? obj.pending_projects
+        : typeof obj.pending_project_count === "number"
+          ? obj.pending_project_count
+          : conflicts.filter(
+              (c) =>
+                c.status !== "resolved" &&
+                (c.type === "legacy_project_visibility" || c.type === "legacy_private_project_admin_access"),
+            ).length;
+    const pendingGuests =
+      typeof obj.pending_guests === "number"
+        ? obj.pending_guests
+        : typeof obj.pending_guest_count === "number"
+          ? obj.pending_guest_count
+          : conflicts.filter((c) => c.status !== "resolved" && c.type === "guest_membership").length;
+    return {
+      ...obj,
+      readiness: {
+        ready_for_tenant_mode:
+          typeof rawReadiness.ready_for_tenant_mode === "boolean"
+            ? rawReadiness.ready_for_tenant_mode
+            : false,
+        blockers,
+      },
+      conflicts,
+      pending_project_count: pendingProjects,
+      pending_guest_count: pendingGuests,
+    };
+  },
+  z
+    .object({
+      tenant_id: z.string().default(""),
+      readiness: z
+        .object({
+          ready_for_tenant_mode: boolWithDefault(false),
+          blockers: listOf(z.string()),
+        })
+        .loose()
+        .catch({ ready_for_tenant_mode: false, blockers: [] }),
+      conflicts: listOf(MigrationConflictSchema),
+      pending_project_count: numberWithDefault(0),
+      pending_guest_count: numberWithDefault(0),
+      default_tenant_admin_state: z.string().optional().catch(undefined),
+    })
+    .loose(),
+);
 export type MigrationReport = z.infer<typeof MigrationReportSchema>;
 
 export type ConflictDecision =
@@ -538,91 +746,126 @@ export interface ConflictResolutionItem {
   expected_hash: string;
 }
 
-export const ConflictResolutionResultSchema = z
-  .object({
-    items: listOf(
-      z
-        .object({
-          conflict_id: z.string().default(""),
-          status: z.string().default(""),
-          error: nullableString,
-          code: nullableString,
-        })
-        .loose(),
-    ),
-  })
-  .loose();
+export const ConflictResolutionResultSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return {
+      ...obj,
+      items: obj.items ?? obj.results ?? [],
+    };
+  },
+  z
+    .object({
+      items: listOf(
+        z
+          .object({
+            conflict_id: z.string().default(""),
+            status: z.string().default(""),
+            error: nullableString,
+            code: nullableString,
+          })
+          .loose(),
+      ),
+    })
+    .loose(),
+);
 export type ConflictResolutionResult = z.infer<typeof ConflictResolutionResultSchema>;
 
 // ---------------------------------------------------------------------------
 // Workspace join requests, agent scope changes & transfers (§6.2D)
 // ---------------------------------------------------------------------------
 
-export const JoinRequestSchema = z
-  .object({
-    id: z.string(),
-    tenant_id: z.string().default(""),
-    workspace_id: z.string().default(""),
-    user_id: z.string().default(""),
-    name: z.string().default(""),
-    email: z.string().default(""),
-    message: nullableString,
-    status: z.enum(["pending", "approved", "rejected", "cancelled"]).catch("pending"),
-    decided_by: nullableString,
-    decided_at: nullableString,
-    created_at: z.string().default(""),
-  })
-  .loose();
+export const JoinRequestSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    const inner =
+      obj.request && typeof obj.request === "object"
+        ? (obj.request as Record<string, unknown>)
+        : obj;
+    return inner;
+  },
+  z
+    .object({
+      id: z.string().default(""),
+      tenant_id: z.string().default(""),
+      workspace_id: z.string().default(""),
+      user_id: z.string().default(""),
+      name: z.string().default(""),
+      email: z.string().default(""),
+      message: nullableString,
+      status: z.enum(["pending", "approved", "rejected", "cancelled"]).catch("pending"),
+      decided_by: nullableString,
+      decided_at: nullableString,
+      created_at: z.string().default(""),
+    })
+    .loose(),
+);
 export type JoinRequest = z.infer<typeof JoinRequestSchema>;
 export const JoinRequestListSchema = z.object({ items: listOf(JoinRequestSchema) }).loose();
 
-export const ScopeChangeRequestSchema = z
-  .object({
-    id: z.string(),
-    tenant_id: z.string().default(""),
-    agent_id: z.string().default(""),
-    agent_name: z.string().default(""),
-    from_scope_type: z.string().default("workspace"),
-    from_scope_id: z.string().default(""),
-    to_scope_type: z.string().default("workspace"),
-    to_scope_id: z.string().default(""),
-    requested_by: z.string().default(""),
-    requester_name: z.string().default(""),
-    reason: nullableString,
-    status: z.enum(["pending", "approved", "rejected", "cancelled"]).catch("pending"),
-    decided_by: nullableString,
-    decided_at: nullableString,
-    created_at: z.string().default(""),
-    can_decide: boolWithDefault(false),
-    self_request: boolWithDefault(false),
-  })
-  .loose();
+export const ScopeChangeRequestSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return obj.request && typeof obj.request === "object" ? obj.request : obj;
+  },
+  z
+    .object({
+      id: z.string().default(""),
+      tenant_id: z.string().default(""),
+      agent_id: z.string().default(""),
+      agent_name: z.string().default(""),
+      from_scope_type: z.string().default("workspace"),
+      from_scope_id: z.string().default(""),
+      to_scope_type: z.string().default("workspace"),
+      to_scope_id: z.string().default(""),
+      requested_by: z.string().default(""),
+      requester_name: z.string().default(""),
+      reason: nullableString,
+      status: z.enum(["pending", "approved", "rejected", "cancelled"]).catch("pending"),
+      decided_by: nullableString,
+      decided_at: nullableString,
+      created_at: z.string().default(""),
+      can_decide: z.boolean().optional(),
+      self_request: z.boolean().optional(),
+    })
+    .loose(),
+);
 export type ScopeChangeRequest = z.infer<typeof ScopeChangeRequestSchema>;
 export const ScopeChangeRequestListSchema = z
   .object({ items: listOf(ScopeChangeRequestSchema) })
   .loose();
 
-export const AgentTransferSchema = z
-  .object({
-    id: z.string(),
-    tenant_id: z.string().default(""),
-    agent_id: z.string().default(""),
-    agent_name: z.string().default(""),
-    from_user_id: z.string().default(""),
-    from_user_name: z.string().default(""),
-    to_user_id: z.string().default(""),
-    to_user_name: z.string().default(""),
-    requested_by: z.string().default(""),
-    reason: nullableString,
-    status: z
-      .enum(["pending", "accepted", "rejected", "cancelled"])
-      .catch("pending"),
-    decided_by: nullableString,
-    decided_at: nullableString,
-    created_at: z.string().default(""),
-    can_accept: boolWithDefault(false),
-  })
-  .loose();
+export const AgentTransferSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return obj.transfer && typeof obj.transfer === "object" ? obj.transfer : obj;
+  },
+  z
+    .object({
+      id: z.string().default(""),
+      tenant_id: z.string().default(""),
+      agent_id: z.string().default(""),
+      agent_name: z.string().default(""),
+      from_user_id: z.string().default(""),
+      from_user_name: z.string().default(""),
+      to_user_id: z.string().default(""),
+      to_user_name: z.string().default(""),
+      requested_by: z.string().default(""),
+      reason: nullableString,
+      status: z
+        .enum(["pending", "accepted", "rejected", "cancelled"])
+        .catch("pending"),
+      decided_by: nullableString,
+      decided_at: nullableString,
+      created_at: z.string().default(""),
+      can_accept: boolWithDefault(false),
+    })
+    .loose(),
+);
 export type AgentTransfer = z.infer<typeof AgentTransferSchema>;
 export const AgentTransferListSchema = z.object({ items: listOf(AgentTransferSchema) }).loose();
 
@@ -747,6 +990,20 @@ export const PlatformContentAttachmentSchema = z
   })
   .loose();
 
+export const PlatformContentAutopilotSchema = z
+  .object({
+    id: z.string(),
+    title: z.string().default(""),
+    description: nullableString,
+    status: optionalString,
+    schedule: optionalString,
+    agent_id: nullableString,
+    created_at: z.string().default(""),
+    updated_at: z.string().default(""),
+  })
+  .loose();
+export type PlatformContentAutopilot = z.infer<typeof PlatformContentAutopilotSchema>;
+
 export const PlatformContentSearchResultSchema = z
   .object({
     type: z.string().default(""),
@@ -776,6 +1033,7 @@ export const PlatformContentMessageListSchema = paged(PlatformContentMessageSche
 export const PlatformContentAgentListSchema = paged(PlatformContentAgentSchema);
 export const PlatformContentRunListSchema = paged(PlatformContentRunSchema);
 export const PlatformContentAttachmentListSchema = paged(PlatformContentAttachmentSchema);
+export const PlatformContentAutopilotListSchema = paged(PlatformContentAutopilotSchema);
 export const PlatformContentSearchListSchema = paged(PlatformContentSearchResultSchema);
 
 // ---------------------------------------------------------------------------
@@ -843,23 +1101,73 @@ export const AccessConversionMemberSchema = z
   })
   .loose();
 
-export const AccessConversionPreviewSchema = z
-  .object({
-    project_id: optionalString,
-    expected_hash: optionalString,
-    will_add: listOf(AccessConversionMemberSchema),
-    will_remove: listOf(AccessConversionMemberSchema),
-    self_grant_blocked: boolWithDefault(false),
-  })
-  .loose();
+export const AccessConversionPreviewSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    const planObj =
+      obj.plan && typeof obj.plan === "object"
+        ? (obj.plan as Record<string, unknown>)
+        : obj;
+    const toMembers = (raw: unknown) =>
+      Array.isArray(raw)
+        ? raw.map((member) =>
+            typeof member === "string" ? { user_id: member } : member,
+          )
+        : [];
+    return {
+      project_id: planObj.project_id ?? obj.project_id,
+      expected_hash: planObj.expected_hash ?? obj.expected_hash,
+      will_add: toMembers(planObj.will_add ?? planObj.will_add_members ?? obj.will_add),
+      will_remove: toMembers(
+        planObj.will_remove ?? planObj.will_remove_members ?? obj.will_remove,
+      ),
+      self_grant_blocked:
+        typeof planObj.self_grant_blocked === "boolean"
+          ? planObj.self_grant_blocked
+          : typeof obj.self_grant_blocked === "boolean"
+            ? obj.self_grant_blocked
+            : false,
+    };
+  },
+  z
+    .object({
+      project_id: optionalString,
+      expected_hash: optionalString,
+      will_add: listOf(AccessConversionMemberSchema),
+      will_remove: listOf(AccessConversionMemberSchema),
+      self_grant_blocked: boolWithDefault(false),
+    })
+    .loose(),
+);
 export type AccessConversionPreview = z.infer<typeof AccessConversionPreviewSchema>;
 
-export const AccessConversionResultSchema = z
-  .object({
-    applied: boolWithDefault(false),
-    project_id: optionalString,
-  })
-  .loose();
+export const AccessConversionResultSchema = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    const planObj =
+      obj.plan && typeof obj.plan === "object"
+        ? (obj.plan as Record<string, unknown>)
+        : {};
+    return {
+      ...obj,
+      applied:
+        typeof obj.applied === "boolean"
+          ? obj.applied
+          : typeof obj.mode === "string"
+            ? obj.mode === "apply"
+            : true,
+      project_id: obj.project_id ?? planObj.project_id,
+    };
+  },
+  z
+    .object({
+      applied: boolWithDefault(false),
+      project_id: optionalString,
+    })
+    .loose(),
+);
 export type AccessConversionResult = z.infer<typeof AccessConversionResultSchema>;
 
 export const AgentLifecycleMutationSchema = z

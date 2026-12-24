@@ -276,6 +276,10 @@ export function PlatformTenantDetailPage({ tenantId }: { tenantId: string }) {
   }
 
   if (!data) return null;
+  // The detail contract exposes administrators rather than a precomputed
+  // flag; activate/resume are allowed once at least one active admin exists.
+  const readyToActivate =
+    data.ready_to_activate || data.admins.some((admin) => admin.status === "active");
 
   async function runStatus(action: "activate" | "suspend" | "resume", reason?: string) {
     setActionError(null);
@@ -377,9 +381,9 @@ export function PlatformTenantDetailPage({ tenantId }: { tenantId: string }) {
                   <Button
                     size="sm"
                     onClick={() => void runStatus("resume")}
-                    disabled={statusAction.isPending || !data.ready_to_activate}
+                    disabled={statusAction.isPending || !readyToActivate}
                     title={
-                      data.ready_to_activate
+                      readyToActivate
                         ? undefined
                         : t(($) => $.platform.tenantDetail.activateDesc)
                     }
@@ -393,9 +397,9 @@ export function PlatformTenantDetailPage({ tenantId }: { tenantId: string }) {
                       <Button
                         size="sm"
                         onClick={() => void runStatus("activate")}
-                        disabled={statusAction.isPending || !data.ready_to_activate}
+                        disabled={statusAction.isPending || !readyToActivate}
                         title={
-                          data.ready_to_activate
+                          readyToActivate
                             ? undefined
                             : t(($) => $.platform.tenantDetail.activateDesc)
                         }
@@ -418,7 +422,7 @@ export function PlatformTenantDetailPage({ tenantId }: { tenantId: string }) {
                   </>
                 )}
               </div>
-              {!data.ready_to_activate ? (
+              {!readyToActivate ? (
                 <p className="text-caption text-muted-foreground">
                   {t(($) => $.platform.tenantDetail.activateDesc)}
                 </p>

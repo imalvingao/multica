@@ -258,6 +258,7 @@
       "chatSessions": "Sessões de chat",
       "messages": "Mensagens",
       "agents": "Agentes",
+      "autopilots": "Automações",
       "runs": "Execuções",
       "attachments": "Anexos",
       "tenantAgents": "Agentes da empresa",
@@ -504,6 +505,8 @@
     "manageableLabel": "Gerenciável",
     "membersOnlyLabel": "Somente membros",
     "noCandidates": "Nenhum membro elegível.",
-    "projectAccessTitle": "Acesso ao projeto"
+    "projectAccessTitle": "Acesso ao projeto",
+    "unassignedGroup": "Outros espaços de trabalho",
+    "requestJoinWorkspace": "Solicitar entrada em um espaço de trabalho"
   }
 }

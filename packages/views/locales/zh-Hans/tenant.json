@@ -258,6 +258,7 @@
       "chatSessions": "会话",
       "messages": "消息",
       "agents": "智能体",
+      "autopilots": "自动化",
       "runs": "运行记录",
       "attachments": "附件",
       "tenantAgents": "企业智能体",
@@ -504,6 +505,8 @@
     "manageableLabel": "可管理",
     "membersOnlyLabel": "仅成员",
     "noCandidates": "没有符合条件的成员。",
-    "projectAccessTitle": "项目访问"
+    "projectAccessTitle": "项目访问",
+    "unassignedGroup": "其他工作区",
+    "requestJoinWorkspace": "申请加入工作区"
   }
 }

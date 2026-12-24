@@ -453,3 +453,55 @@ describe("workspaces shown in another window", () => {
     expect(useTabStore.getState().activeWorkspaceSlug).toBe("zebra");
   });
 });
+
+describe("apply and tenant console overlays", () => {
+  it("opens the apply wizard overlay for push and replace", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/apply"));
+    expect(overlay.open).toHaveBeenCalledWith({ type: "apply" });
+
+    overlay.open.mockReset();
+    act(() => adapter().replace("/apply?from=login"));
+    expect(overlay.open).toHaveBeenCalledWith({ type: "apply" });
+  });
+
+  it("opens the tenant console overlay with the full path", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/tenants"));
+    expect(overlay.open).toHaveBeenCalledWith({ type: "tenants", path: "/tenants" });
+
+    overlay.open.mockReset();
+    act(() => adapter().push("/tenants/ten-1/members?tab=pending"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/tenants/ten-1/members?tab=pending",
+    });
+  });
+
+  it("routes modifier-click new-tab links to the overlay instead of dropping them", () => {
+    const adapter = renderProvider();
+    act(() => adapter().openInNewTab!("/apply"));
+    expect(overlay.open).toHaveBeenCalledWith({ type: "apply" });
+
+    overlay.open.mockReset();
+    act(() => adapter().openInNewTab!("/tenants/ten-1/workspaces"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/tenants/ten-1/workspaces",
+    });
+  });
+
+  it("closes the tenant overlay on back-to-app and keeps workspace tabs unchanged", () => {
+    overlay.overlay = { type: "tenants" };
+    const adapter = renderProvider();
+    act(() => adapter().push("/"));
+    expect(overlay.close).toHaveBeenCalledTimes(1);
+    expect(getActiveTab(useTabStore.getState())?.url).toBe("/acme/issues");
+  });
+
+  it("does not route tenant console paths into the workspace tab store", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/tenants"));
+    expect(acmeGroup().tabs.map((tab) => tab.url)).toEqual(["/acme/issues"]);
+  });
+});

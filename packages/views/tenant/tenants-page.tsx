@@ -1,7 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Building2, Mail, Plus } from "@multica/ui/icons";
+import { AlertCircle, Building2, Mail, Plus } from "@multica/ui/icons";
+import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Card,
@@ -34,7 +35,7 @@ export function TenantsHomePage() {
   const tenantConfig = useTenantConfig();
   const { data, isLoading, error, refetch } = useQuery({
     ...myTenantsOptions(),
-    enabled: !!user,
+    enabled: !!user && tenantConfig.tenant_mode !== "legacy",
   });
 
   if (authLoading) {
@@ -67,6 +68,17 @@ export function TenantsHomePage() {
   }
 
   const items = data ?? [];
+  if (tenantConfig.tenant_mode === "legacy") {
+    return (
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 overflow-y-auto px-6 py-8">
+        <PageHeader title={t(($) => $.nav.tenantConsole)} subtitle={t(($) => $.tenant.overviewSubtitle)} />
+        <Alert variant="destructive">
+          <AlertCircle className="size-4" />
+          <AlertDescription>{t(($) => $.errors.tenant_mode_unavailable)}</AlertDescription>
+        </Alert>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 overflow-y-auto px-6 py-8">

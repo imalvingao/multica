@@ -258,6 +258,7 @@
       "chatSessions": "Сессии чата",
       "messages": "Сообщения",
       "agents": "Агенты",
+      "autopilots": "Автоматизации",
       "runs": "Запуски",
       "attachments": "Вложения",
       "tenantAgents": "Агенты организации",
@@ -504,6 +505,8 @@
     "manageableLabel": "Управляемый",
     "membersOnlyLabel": "Только для участников",
     "noCandidates": "Нет подходящих участников.",
-    "projectAccessTitle": "Доступ к проекту"
+    "projectAccessTitle": "Доступ к проекту",
+    "unassignedGroup": "Другие рабочие пространства",
+    "requestJoinWorkspace": "Запросить доступ к рабочему пространству"
   }
 }

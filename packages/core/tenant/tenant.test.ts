@@ -1,15 +1,21 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
+import { setApiInstance } from "../api";
 import { QueryClient } from "@tanstack/react-query";
 import {
+  AccessConversionPreviewSchema,
   AuditEventListSchema,
-  MyInvitationsEnvelopeSchema,
+  ConflictResolutionResultSchema,
   MigrationReportSchema,
+  MyInvitationsEnvelopeSchema,
   PlatformTenantDetailSchema,
   ScopeChangeRequestListSchema,
+  TenantAgentListSchema,
   TenantInvitationListSchema,
+  TenantMemberListSchema,
 } from "./schema";
+import { tenantApi, tenantAgentApi } from "./api";
 import { tenantErrorKey, isSelfGrantCode } from "./errors";
 import {
   getCurrentTenantId,
@@ -46,7 +52,7 @@ describe("multi-tenant schemas", () => {
       conflicts: [{ id: "c1", type: "project_access", status: "new_state" }],
     });
     expect(report.readiness.ready_for_tenant_mode).toBe(true);
-    expect(report.conflicts[0].status).toBe("new_state");
+    expect(report.conflicts[0]?.status).toBe("new_state");
   });
 
   it("parses legacy invitation arrays and the extended two-list envelope", () => {
@@ -79,7 +85,252 @@ describe("multi-tenant schemas", () => {
     expect(TenantInvitationListSchema.parse({ items: [{ id: "x" }] }).items).toHaveLength(1);
     expect(TenantInvitationListSchema.parse({ items: null }).items).toEqual([]);
     expect(ScopeChangeRequestListSchema.parse({ items: "bad" }).items).toEqual([]);
-    expect(AuditEventListSchema.parse({ items: [{ id: "e1", result: "denied" }] }).items[0].result).toBe("denied");
+    expect(AuditEventListSchema.parse({ items: [{ id: "e1", result: "denied" }] }).items[0]?.result).toBe("denied");
+  });
+
+  it("keeps restricted guests from the final restricted_items field and the legacy alias", () => {
+    const guest = {
+      user_id: "g1",
+      name: "Guest",
+      email: "g@example.test",
+      role: "guest",
+      status: "restricted",
+    };
+    expect(
+      TenantMemberListSchema.parse({ items: [], restricted_items: [guest] }).restricted_items,
+    ).toHaveLength(1);
+    expect(
+      TenantMemberListSchema.parse({ items: [], restricted_guests: [guest] }).restricted_items,
+    ).toHaveLength(1);
+    expect(
+      TenantMemberListSchema.parse({
+        items: [],
+        restricted_items: [guest],
+        restricted_guests: [{ ...guest, user_id: "stale" }],
+      }).restricted_items[0]?.user_id,
+    ).toBe("g1");
+  });
+
+  it("normalizes members with masked email and legacy agent count aliases", () => {
+    const invitation = TenantInvitationListSchema.parse({
+      items: [{ id: "i1", email: "a***@example.test", role: "admin", status: "pending" }],
+    }).items[0];
+    expect(invitation?.invitee_email).toBe("a***@example.test");
+    const agents = TenantAgentListSchema.parse({
+      items: [],
+      pending_transfers: 2,
+      pending_scope_changes: 3,
+    });
+    expect(agents.pending_transfer_count).toBe(2);
+    expect(agents.pending_scope_change_count).toBe(3);
+  });
+
+  it("normalizes the server migration report and conflict resolution shapes", () => {
+    const report = MigrationReportSchema.parse({
+      inventory: {
+        workspaces: [
+          {
+            id: "ws1",
+            slug: "hq",
+            projects: [{ id: "p1", title: "Legacy plan" }],
+          },
+        ],
+      },
+      conflicts: {
+        readiness: {
+          ready_for_tenant_mode: false,
+          blockers: [{ code: "constraint_migration_pending", message: "apply 993" }],
+        },
+        items: [
+          {
+            id: "project-workspace:p1",
+            type: "legacy_project_visibility",
+            workspace_id: "ws1",
+            object_type: "project",
+            object_id: "p1",
+            status: "pending_confirmation",
+            expected_hash: "sha256:abc",
+            impact: "members will change",
+          },
+          {
+            id: "guest:g1",
+            type: "guest_membership",
+            workspace_id: "ws1",
+            object_type: "guest",
+            object_id: "g1",
+            user_id: "g1",
+            status: "pending_confirmation",
+            expected_hash: "sha256:def",
+          },
+        ],
+      },
+      pending_projects: 1,
+      pending_guests: 1,
+    });
+    expect(report.readiness.blockers).toEqual(["constraint_migration_pending: apply 993"]);
+    expect(report.conflicts[0]).toMatchObject({
+      id: "project-workspace:p1",
+      hash: "sha256:abc",
+      project_id: "p1",
+      project_title: "Legacy plan",
+      workspace_name: "hq",
+    });
+    expect(report.conflicts[1]).toMatchObject({ project_id: null, user_id: "g1" });
+    expect(report.pending_project_count).toBe(1);
+
+    const resolved = ConflictResolutionResultSchema.parse({
+      results: [{ conflict_id: "c1", status: "resolved" }],
+    });
+    expect(resolved.items[0]?.conflict_id).toBe("c1");
+
+    const preview = AccessConversionPreviewSchema.parse({
+      mode: "preview",
+      plan: {
+        project_id: "p1",
+        expected_hash: "sha256:abc",
+        will_add_members: ["u2", "u3"],
+        self_grant_blocked: true,
+      },
+    });
+    expect(preview.project_id).toBe("p1");
+    expect(preview.will_add.map((m) => m.user_id)).toEqual(["u2", "u3"]);
+    expect(preview.self_grant_blocked).toBe(true);
+  });
+});
+
+describe("tenant API contract normalization", () => {
+  it("accepts both legacy and final member update responses", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [{ user_id: "u2", name: "Bob", email: "b***@x.test", role: "admin", status: "active" }],
+          restricted_guests: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          user_id: "u2",
+          name: "Bob",
+          email: "b***@x.test",
+          role: "admin",
+          status: "active",
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          admins: [{ user_id: "u2", name: "Bob", email: "b***@x.test", status: "active" }],
+          pending_invitations: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          user_id: "u2",
+          name: "Bob",
+          email: "b***@x.test",
+          role: "admin",
+          status: "active",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    setApiInstance(new ApiClient("https://api.example.test"));
+
+    const legacyPatch = await tenantApi.updateMember("t1", "u2", { role: "admin" });
+    expect(legacyPatch).toMatchObject({ user_id: "u2", role: "admin", status: "active" });
+    const finalPatch = await tenantApi.updateMember("t1", "u2", { role: "admin" });
+    expect(finalPatch).toMatchObject({ user_id: "u2", role: "admin" });
+
+    const legacyTransfer = await tenantApi.adminTransfer("t1", { user_id: "u2" });
+    expect(legacyTransfer).toMatchObject({ user_id: "u2", role: "admin" });
+    const finalTransfer = await tenantApi.adminTransfer("t1", { user_id: "u2" });
+    expect(finalTransfer).toMatchObject({ user_id: "u2", role: "admin" });
+  });
+
+  it("parses the extended invitation envelope for both inverters and workspace lists", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          tenant_invitations: [
+            {
+              id: "ti1",
+              tenant_id: "t1",
+              tenant_name: "Acme",
+              invitee_email: "a@example.test",
+              role: "admin",
+              status: "pending",
+            },
+            {
+              id: "ti2",
+              tenant_id: "t1",
+              invitee_email: "b@example.test",
+              role: "member",
+              status: "declined",
+            },
+          ],
+          workspace_invitations: [
+            {
+              id: "wi1",
+              workspace_id: "ws1",
+              invitee_email: "a@example.test",
+              role: "member",
+              status: "pending",
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            id: "wi1",
+            workspace_id: "ws1",
+            inviter_id: "u1",
+            invitee_email: "a@example.test",
+            invitee_user_id: null,
+            role: "member",
+            status: "pending",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            expires_at: "2026-01-08T00:00:00Z",
+          },
+        ]),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("https://api.example.test");
+    setApiInstance(client);
+
+    const tenantInvites = await tenantApi.listMyTenantInvitations();
+    expect(tenantInvites.map((i) => i.id)).toEqual(["ti1"]);
+    expect(tenantInvites[0]?.tenant_name).toBe("Acme");
+
+    const workspaceInvites = await client.listMyInvitations();
+    expect(workspaceInvites.map((i) => i.id)).toEqual(["wi1"]);
+  });
+
+  it("parses transfer list and wrapped create responses", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ items: [{ id: "tr1", status: "pending" }] }))
+      .mockResolvedValueOnce(
+        Response.json({ transfer: { id: "tr2", agent_id: "a1", status: "pending" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    setApiInstance(new ApiClient("https://api.example.test"));
+    const list = await tenantAgentApi.listTransfers("a1");
+    expect(list[0]?.id).toBe("tr1");
+    const created = await tenantAgentApi.createTransfer("a1", { to_user_id: "u2" });
+    expect(created.id).toBe("tr2");
+  });
+
+  it("normalizes platform tenant detail and applications envelopes", () => {
+    const detail = PlatformTenantDetailSchema.parse({
+      tenant: { id: "t1", name: "Acme", status: "active", source: "platform" },
+      admins: [{ user_id: "u1", name: "Admin", status: "active" }],
+      pending_admin_invitations: [],
+      usage: { members: 1, workspaces: 2, projects: 3, agents: 4 },
+    });
+    expect(detail).toMatchObject({ id: "t1", name: "Acme", status: "active" });
+    expect(detail.admins[0]?.user_id).toBe("u1");
   });
 });
 

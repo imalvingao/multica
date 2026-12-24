@@ -19,6 +19,8 @@ import {
   platformContentAgentsOptions,
   platformContentAgentRunsOptions,
   platformContentAttachmentsOptions,
+  platformContentAutopilotRunsOptions,
+  platformContentAutopilotsOptions,
   platformContentChatMessagesOptions,
   platformContentChatSessionsOptions,
   platformContentDocsOptions,
@@ -32,6 +34,8 @@ import {
   platformPersonalAgentRunsOptions,
   platformPersonalAgentSessionsOptions,
   platformPersonalAgentsOptions,
+  platformTenantAgentMessagesOptions,
+  platformTenantAgentSessionsOptions,
   platformTenantContentAgentsOptions,
 } from "@multica/core/tenant/queries";
 import { AppLink } from "../navigation";
@@ -402,11 +406,13 @@ export function PlatformContentWorkspacePage({
   const docs = useQuery(platformContentDocsOptions(tenantId, workspaceId));
   const sessions = useQuery(platformContentChatSessionsOptions(tenantId, workspaceId));
   const agents = useQuery(platformContentAgentsOptions(tenantId, workspaceId));
+  const autopilots = useQuery(platformContentAutopilotsOptions(tenantId, workspaceId));
   const attachments = useQuery(platformContentAttachmentsOptions(tenantId, workspaceId));
 
   const [selectedIssue, setSelectedIssue] = React.useState<string | null>(null);
   const [selectedSession, setSelectedSession] = React.useState<string | null>(null);
   const [selectedAgent, setSelectedAgent] = React.useState<string | null>(null);
+  const [selectedAutopilot, setSelectedAutopilot] = React.useState<string | null>(null);
   const [selectedDoc, setSelectedDoc] = React.useState<string | null>(null);
   const [downloading, setDownloading] = React.useState<string | null>(null);
   const [downloadError, setDownloadError] = React.useState<unknown>(null);
@@ -419,6 +425,9 @@ export function PlatformContentWorkspacePage({
   );
   const runs = useQuery(
     platformContentAgentRunsOptions(tenantId, workspaceId, selectedAgent ?? ""),
+  );
+  const autopilotRuns = useQuery(
+    platformContentAutopilotRunsOptions(tenantId, workspaceId, selectedAutopilot ?? ""),
   );
 
   async function downloadAttachment(attachmentId: string, filename: string) {
@@ -472,6 +481,7 @@ export function PlatformContentWorkspacePage({
             <TabsTrigger value="docs">{t(($) => $.platform.content.docs)}</TabsTrigger>
             <TabsTrigger value="chats">{t(($) => $.platform.content.chatSessions)}</TabsTrigger>
             <TabsTrigger value="agents">{t(($) => $.platform.content.agents)}</TabsTrigger>
+            <TabsTrigger value="autopilots">{t(($) => $.platform.content.autopilots)}</TabsTrigger>
             <TabsTrigger value="attachments">{t(($) => $.platform.content.attachments)}</TabsTrigger>
           </TabsList>
 
@@ -692,6 +702,58 @@ export function PlatformContentWorkspacePage({
             </QuerySection>
           </TabsContent>
 
+          <TabsContent value="autopilots">
+            <QuerySection
+              title={t(($) => $.platform.content.autopilots)}
+              query={autopilots}
+              empty={t(($) => $.platform.content.noItems)}
+            >
+              {(data) =>
+                isNonEmpty(data.items) ? (
+                  <div className="flex flex-col gap-4">
+                    <ListShell>
+                      {data.items.map((autopilot) => (
+                        <ListRow
+                          key={autopilot.id}
+                          title={autopilot.title || autopilot.id}
+                          meta={
+                            <span className="flex items-center gap-2">
+                              {autopilot.status ? (
+                                <Badge variant="neutral">{autopilot.status}</Badge>
+                              ) : null}
+                              {autopilot.schedule || autopilot.description}
+                            </span>
+                          }
+                          selected={selectedAutopilot === autopilot.id}
+                          onClick={() => setSelectedAutopilot(autopilot.id)}
+                        />
+                      ))}
+                    </ListShell>
+                    {selectedAutopilot ? (
+                      <div className="rounded-card border border-border p-3">
+                        <div className="mb-2 text-label font-medium">
+                          {t(($) => $.platform.content.runs)}
+                        </div>
+                        {autopilotRuns.isLoading ? (
+                          <LoadingBlock />
+                        ) : autopilotRuns.error ? (
+                          <ErrorNotice
+                            error={autopilotRuns.error}
+                            onRetry={() => void autopilotRuns.refetch()}
+                          />
+                        ) : (
+                          <RunList runs={autopilotRuns.data?.items ?? []} />
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <EmptyBlock title={t(($) => $.platform.content.noItems)} />
+                )
+              }
+            </QuerySection>
+          </TabsContent>
+
           <TabsContent value="attachments">
             <QuerySection
               title={t(($) => $.platform.content.attachments)}
@@ -753,6 +815,11 @@ export function PlatformContentAgentPage({
     queryFn: () => platformApi.listTenantContentAgentRuns(tenantId, agentId),
     enabled: !!tenantId && !!agentId,
   });
+  const sessions = useQuery(platformTenantAgentSessionsOptions(tenantId, agentId));
+  const [selectedSession, setSelectedSession] = React.useState<string | null>(null);
+  const messages = useQuery(
+    platformTenantAgentMessagesOptions(tenantId, agentId, selectedSession ?? ""),
+  );
 
   return (
     <PlatformGate>
@@ -788,6 +855,45 @@ export function PlatformContentAgentPage({
               <EmptyBlock title={t(($) => $.platform.content.noItems)} />
             ) : (
               <RunList runs={data.items} />
+            )
+          }
+        </QuerySection>
+        <QuerySection
+          title={t(($) => $.platform.content.sessions)}
+          query={sessions}
+          empty={t(($) => $.platform.content.noItems)}
+        >
+          {(data) =>
+            data.items.length === 0 ? (
+              <EmptyBlock title={t(($) => $.platform.content.noItems)} />
+            ) : (
+              <div className="flex flex-col gap-4">
+                <ListShell>
+                  {data.items.map((session) => (
+                    <ListRow
+                      key={session.id}
+                      title={session.title || session.id}
+                      meta={formatDateTime(session.updated_at || session.created_at)}
+                      selected={selectedSession === session.id}
+                      onClick={() => setSelectedSession(session.id)}
+                    />
+                  ))}
+                </ListShell>
+                {selectedSession ? (
+                  <div className="rounded-card border border-border p-3">
+                    <div className="mb-2 text-label font-medium">
+                      {t(($) => $.platform.content.messages)}
+                    </div>
+                    {messages.isLoading ? (
+                      <LoadingBlock />
+                    ) : messages.error ? (
+                      <ErrorNotice error={messages.error} onRetry={() => void messages.refetch()} />
+                    ) : (
+                      <MessageList messages={messages.data?.items ?? []} />
+                    )}
+                  </div>
+                ) : null}
+              </div>
             )
           }
         </QuerySection>

@@ -9,6 +9,7 @@ import { setCurrentWorkspace } from "@multica/core/platform";
 import { useAuthStore } from "@multica/core/auth";
 import { NoAccessPage } from "@multica/views/workspace/no-access-page";
 import { AppShellSkeleton } from "@multica/views/layout";
+import { WorkspaceTenantSync } from "@multica/views/tenant";
 import { useWorkspaceSeen } from "@multica/views/workspace/use-workspace-seen";
 import { workspaceSlugFromPathname } from "@/lib/workspace-slug-from-pathname";
 
@@ -99,6 +100,7 @@ export default function WorkspaceLayout({
 
   return (
     <WorkspaceSlugProvider slug={workspaceSlug}>
+      <WorkspaceTenantSync workspaceId={workspace.id} />
       {children}
     </WorkspaceSlugProvider>
   );

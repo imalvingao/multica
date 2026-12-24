@@ -31,6 +31,7 @@ vi.mock("@multica/core/tenant/api", async (importOriginal) => ({
 }));
 
 import { ApplyPage } from "./apply-page";
+import { configStore } from "@multica/core/config";
 
 const BASE_APP = {
   id: "app1",
@@ -59,6 +60,13 @@ function renderPage() {
 
 beforeEach(() => {
   auth.user = { id: "u1" };
+  configStore.setState({
+    tenantConfig: {
+      ...configStore.getState().tenantConfig,
+      tenant_mode: "tenant",
+      onboarding_enabled: true,
+    },
+  });
   api.getMine.mockResolvedValue(BASE_APP);
   api.sendVerification.mockResolvedValue({
     mode: "log",
@@ -152,11 +160,28 @@ describe("ApplyPage", () => {
   });
 
   it("blocks self-service onboarding in migration verification mode", async () => {
-    const { configStore } = await import("@multica/core/config");
     configStore.getState().setConfigStatus("ready");
     configStore.setState({ tenantConfig: { ...configStore.getState().tenantConfig, onboarding_enabled: false, tenant_mode: "dual" } });
     renderPage();
-    expect(await screen.findByText(/migration verification mode/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/migration verification mode/i)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/not available in migration verification mode/i).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText("Company name")).not.toBeInTheDocument();
+  });
+
+  it("hides self-service onboarding in legacy mode and when the server disables it", async () => {
+    configStore.setState({
+      tenantConfig: { ...configStore.getState().tenantConfig, onboarding_enabled: true, tenant_mode: "legacy" },
+    });
+    const { unmount } = renderPage();
+    expect(await screen.findByText(/not available/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Company name")).not.toBeInTheDocument();
+    unmount();
+
+    configStore.setState({
+      tenantConfig: { ...configStore.getState().tenantConfig, onboarding_enabled: false, tenant_mode: "tenant" },
+    });
+    renderPage();
+    expect(await screen.findByText(/not available/i)).toBeInTheDocument();
     expect(screen.queryByLabelText("Company name")).not.toBeInTheDocument();
   });
 });

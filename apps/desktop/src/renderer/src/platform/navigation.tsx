@@ -41,6 +41,20 @@ function requireRuntimeAppUrl(scope: string): string {
  * null (the zero-workspace flows), and an overlay opened over a still-valid
  * workspace simply covers the mounted tab — no navigation happens at all.
  */
+function tryRouteToTenantOverlay(path: string): boolean {
+  const overlay = useWindowOverlayStore.getState();
+  const pathname = path.split("?")[0].split("#")[0];
+  if (pathname === "/apply") {
+    overlay.open({ type: "apply" });
+    return true;
+  }
+  if (pathname === "/tenants" || pathname.startsWith("/tenants/")) {
+    overlay.open({ type: "tenants", path });
+    return true;
+  }
+  return false;
+}
+
 function tryRouteToOverlay(path: string): boolean {
   const overlay = useWindowOverlayStore.getState();
   if (path === "/workspaces/new") {
@@ -66,6 +80,17 @@ function tryRouteToOverlay(path: string): boolean {
       overlay.open({ type: "invitations", invitationId: id });
       return true;
     }
+  }
+  if (tryRouteToTenantOverlay(path)) return true;
+  const pathname = path.split("?")[0].split("#")[0];
+  // "Back to app" links from the apply wizard / tenant console close the
+  // overlay and leave the current workspace tab untouched.
+  if (
+    pathname === "/" &&
+    (overlay.overlay?.type === "apply" || overlay.overlay?.type === "tenants")
+  ) {
+    overlay.close();
+    return true;
   }
   // Any other navigation cancels a live overlay.
   if (overlay.overlay) overlay.close();
@@ -249,6 +274,10 @@ export function DesktopNavigationProvider({
         title?: string,
         opts?: { activate?: boolean },
       ) => {
+        // Apply / tenant console are full-window overlays, not workspace
+        // tabs; modifier-click links must land there too instead of being
+        // dropped by sanitizeTabPath.
+        if (tryRouteToTenantOverlay(path)) return;
         // Cross-workspace "open in new tab" switches workspace and opens
         // the path there (focus follows the user), REGARDLESS of
         // `opts.activate`. This is a deliberate product exception to the

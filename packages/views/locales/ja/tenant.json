@@ -258,6 +258,7 @@
       "chatSessions": "チャットセッション",
       "messages": "メッセージ",
       "agents": "エージェント",
+      "autopilots": "オートパイロット",
       "runs": "実行",
       "attachments": "添付ファイル",
       "tenantAgents": "企業エージェント",
@@ -504,6 +505,8 @@
     "manageableLabel": "管理権限",
     "membersOnlyLabel": "メンバー限定",
     "noCandidates": "対象となるメンバーがいません。",
-    "projectAccessTitle": "プロジェクトアクセス"
+    "projectAccessTitle": "プロジェクトアクセス",
+    "unassignedGroup": "その他のワークスペース",
+    "requestJoinWorkspace": "ワークスペースへの参加申請"
   }
 }

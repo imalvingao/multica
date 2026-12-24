@@ -8,6 +8,9 @@ type Ws = { id: string; name: string; slug: string; avatar_url: string | null; p
 
 const state = vi.hoisted(() => ({
   workspaces: [] as Ws[],
+  tenants: [] as { id: string; name: string; status: string; role: string | null; workspace_ids: string[]; pending: boolean }[],
+  tenantMode: "legacy" as "legacy" | "dual" | "tenant",
+  guest: false,
   invitations: [] as { id: string; workspace_id: string; workspace_name?: string; inviter_name?: string }[],
   summary: [] as { workspace_id: string; count: number }[],
   setPinned: vi.fn(),
@@ -20,9 +23,22 @@ vi.mock("@multica/core/workspace/mutations", () => ({
   useSetWorkspacePinned: () => ({ mutate: state.setPinned }),
 }));
 
+vi.mock("@multica/core/auth", () => ({
+  useAuthStore: (selector?: (state: { user: { id: string } }) => unknown) => {
+    const state = { user: { id: "u1" } };
+    return selector ? selector(state) : state;
+  },
+}));
+
 vi.mock("@multica/core/config", () => ({
   useConfigStore: (selector: (s: { workspaceCreationDisabled: boolean }) => unknown) =>
     selector({ workspaceCreationDisabled: state.workspaceCreationDisabled }),
+  useTenantMode: () => state.tenantMode,
+}));
+
+vi.mock("@multica/core/permissions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/permissions")>()),
+  useIsGuest: () => state.guest,
 }));
 
 vi.mock("../navigation", () => ({
@@ -68,6 +84,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
     if (queryKey[0] === "workspaces") return { data: state.workspaces };
     if (queryKey[0] === "invitations") return { data: state.invitations };
     if (queryKey[0] === "inbox") return { data: state.summary };
+    if (queryKey[0] === "tenant" && queryKey[1] === "mine") return { data: state.tenants };
     return { data: undefined };
   },
 }));
@@ -85,6 +102,9 @@ const openMenu = async () => {
 
 beforeEach(() => {
   state.workspaces = [ws(1), ws(2)];
+  state.tenants = [];
+  state.tenantMode = "legacy";
+  state.guest = false;
   state.invitations = [];
   state.summary = [];
   state.setPinned.mockClear();
@@ -256,6 +276,64 @@ describe("RailWorkspaces", () => {
       renderWithI18n(<RailWorkspaces />);
       const menu = await openMenu();
       expect(within(menu).queryByRole("button", { name: "Open in new window" })).toBeNull();
+    });
+  });
+
+  describe("multi-tenant workspace grouping", () => {
+    it("groups workspaces under their enterprise and shows enterprise status", async () => {
+      state.tenantMode = "tenant";
+      state.workspaces = [ws(1), ws(2), ws(3)];
+      state.tenants = [
+        {
+          id: "t-acme",
+          name: "Acme",
+          status: "suspended",
+          role: "member",
+          workspace_ids: ["ws-1", "ws-2"],
+          pending: false,
+        },
+        {
+          id: "t-beta",
+          name: "Beta",
+          status: "active",
+          role: "member",
+          workspace_ids: ["ws-3"],
+          pending: false,
+        },
+      ];
+      renderWithI18n(<RailWorkspaces />);
+      const menu = await openMenu();
+      expect(within(menu).getByText("Acme")).toBeInTheDocument();
+      expect(within(menu).getByText("Suspended")).toBeInTheDocument();
+      expect(within(menu).getByText("Beta")).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: /WS 2/ })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: /WS 3/ })).toBeInTheDocument();
+    });
+
+    it("offers the join-workspace entry in tenant mode but not to restricted guests", async () => {
+      state.tenantMode = "dual";
+      state.tenants = [
+        {
+          id: "t-acme",
+          name: "Acme",
+          status: "active",
+          role: "member",
+          workspace_ids: ["ws-1", "ws-2"],
+          pending: false,
+        },
+      ];
+      const { unmount } = renderWithI18n(<RailWorkspaces />);
+      const menu = await openMenu();
+      expect(within(menu).getByRole("menuitem", { name: /Join a workspace/ })).toHaveAttribute(
+        "href",
+        "/tenants",
+      );
+      unmount();
+
+      state.guest = true;
+      renderWithI18n(<RailWorkspaces />);
+      const guestMenu = await openMenu();
+      expect(within(guestMenu).queryByRole("menuitem", { name: /Join a workspace/ })).toBeNull();
     });
   });
 });

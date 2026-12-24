@@ -11,28 +11,49 @@ import pg from "pg";
 const DEFAULT_DEV_JWT_SECRET = "multica-dev-secret-change-in-production";
 const VERIFICATION_CODE_HKDF_INFO = "multica:verification-code-hmac:v1";
 
-function hashVerificationCodeForTest(email: string, code: string): string {
+function hashVerificationCodeWithKey(info: string, target: string, code: string): string {
   const rootSecret =
     process.env.MULTICA_VERIFICATION_CODE_SECRET?.trim() ||
     process.env.JWT_SECRET?.trim() ||
     DEFAULT_DEV_JWT_SECRET;
   const key = Buffer.from(
-    hkdfSync("sha256", Buffer.from(rootSecret, "utf8"), Buffer.alloc(0), Buffer.from(VERIFICATION_CODE_HKDF_INFO, "utf8"), 32),
+    hkdfSync("sha256", Buffer.from(rootSecret, "utf8"), Buffer.alloc(0), Buffer.from(info, "utf8"), 32),
   );
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedTarget = target.trim().toLowerCase();
   const trimmedCode = code.trim();
   return createHmac("sha256", key)
-    .update(normalizedEmail, "utf8")
+    .update(normalizedTarget, "utf8")
     .update(Buffer.from([0]))
     .update(trimmedCode, "utf8")
     .digest("hex");
+}
+
+function hashVerificationCodeForTest(email: string, code: string): string {
+  return hashVerificationCodeWithKey(VERIFICATION_CODE_HKDF_INFO, email, code);
+}
+
+/**
+ * Channel/purpose-bound digest used by onboarding verification
+ * (server/internal/auth/verification_code.go HashVerificationCodeForChannel).
+ */
+export function hashVerificationCodeForChannelForTest(
+  channel: "email" | "phone",
+  purpose: string,
+  target: string,
+  code: string,
+): string {
+  return hashVerificationCodeWithKey(
+    `multica:verification-code-hmac:${channel}:${purpose}:v1`,
+    target,
+    code,
+  );
 }
 
 // `||` (not `??`) so an empty `NEXT_PUBLIC_API_URL=` in .env still falls
 // back to localhost. dotenv sets unset-vs-empty both as "" — treating them
 // the same matches user intent.
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
-const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://multica:multica@localhost:5432/multica?sslmode=disable";
+export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://multica:multica@localhost:5432/multica?sslmode=disable";
 
 interface TestWorkspace {
   id: string;
@@ -71,6 +92,7 @@ export class TestApiClient {
   private workspaceSlug: string | null = null;
   private workspaceId: string | null = null;
   private email: string | null = null;
+  private userId: string | null = null;
   private createdIssueIds: string[] = [];
   private createdProjectIds: string[] = [];
   private createdDocIds: string[] = [];
@@ -132,6 +154,7 @@ export class TestApiClient {
 
       this.token = data.token;
       this.email = email;
+      this.userId = data.user?.id ?? null;
 
       // Update user name if needed
       if (name && data.user?.name !== name) {
@@ -583,6 +606,15 @@ export class TestApiClient {
     this.createdPropertyIds = [];
   }
 
+  /**
+   * Low-level authenticated request for flows that have no dedicated helper
+   * (tenant console, platform administration). Callers assert on the response
+   * status themselves so a contract mismatch surfaces as a test failure.
+   */
+  async request(path: string, init?: RequestInit) {
+    return this.authedFetch(path, init);
+  }
+
   getToken() {
     return this.token;
   }
@@ -592,6 +624,41 @@ export class TestApiClient {
       throw new Error("Test API client is not logged in");
     }
     return this.email;
+  }
+
+  getUserId() {
+    if (!this.userId) {
+      throw new Error("Test API client is not logged in");
+    }
+    return this.userId;
+  }
+
+  /** Grant this (already registered) user platform_admin in an isolated E2E DB. */
+  async grantPlatformAdmin(): Promise<void> {
+    const email = this.getEmail();
+    const client = new pg.Client(DATABASE_URL);
+    await client.connect();
+    try {
+      const result = await client.query(
+        `INSERT INTO platform_admin (user_id, role, created_by_system)
+         SELECT id, 'super_admin', true FROM "user" WHERE lower(email) = lower($1)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [email],
+      );
+      if (result.rowCount !== 1) {
+        // Conflict (already admin) also has rowCount 0; verify membership.
+        const check = await client.query(
+          `SELECT 1 FROM platform_admin pa JOIN "user" u ON u.id = pa.user_id
+           WHERE lower(u.email) = lower($1) AND pa.revoked_at IS NULL`,
+          [email],
+        );
+        if (check.rowCount !== 1) {
+          throw new Error(`Failed to grant platform_admin to ${email}`);
+        }
+      }
+    } finally {
+      await client.end();
+    }
   }
 
   private async authedFetch(path: string, init?: RequestInit) {

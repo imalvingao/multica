@@ -357,6 +357,7 @@ import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug, getCurrentWsId } from "../platform/workspace-storage";
 import { parseWithFallback } from "./schema";
+import { MyInvitationsEnvelopeSchema } from "../tenant/schema";
 import { getApiRequestObserver } from "./request-observer";
 import { ApiError, errorCode } from "./errors";
 import {
@@ -4725,7 +4726,14 @@ export class ApiClient {
   }
 
   async listMyInvitations(): Promise<Invitation[]> {
-    return this.fetch("/api/invitations");
+    const raw = await this.fetch<unknown>("/api/invitations");
+    const envelope = parseWithFallback(
+      raw,
+      MyInvitationsEnvelopeSchema,
+      { tenant_invitations: [], workspace_invitations: [] },
+      { endpoint: "GET /api/invitations" },
+    );
+    return envelope.workspace_invitations;
   }
 
   async getInvitation(invitationId: string): Promise<Invitation> {

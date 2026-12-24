@@ -38,6 +38,7 @@ import {
   TableRow,
 } from "@multica/ui/components/ui/table";
 import { Textarea } from "@multica/ui/components/ui/textarea";
+import { useAuthStore } from "@multica/core/auth";
 import {
   useAgentTransferAction,
   useCreateScopeChangeRequest,
@@ -85,6 +86,7 @@ function AgentsBody({
   isAdmin: boolean;
   t: ReturnType<typeof useT<"tenant">>["t"];
 }) {
+  const currentUserId = useAuthStore((s) => s.user?.id ?? "");
   const [scopeFilter, setScopeFilter] = React.useState("all");
   const agents = useQuery({
     ...tenantAgentsOptions(tenantId, scopeFilter === "all" ? undefined : scopeFilter),
@@ -276,7 +278,15 @@ function AgentsBody({
               {t(($) => $.tenant.scopeChangeRequestsEmpty)}
             </p>
           ) : (
-            pendingRequests.map((request) => (
+            pendingRequests.map((request) => {
+              // Older servers omit `can_decide`/`self_request`; an admin may
+              // decide any request except their own (the server re-checks
+              // target-scope rights and rejects self-approval).
+              const selfRequest =
+                (request.self_request ?? false) ||
+                (!!request.requested_by && request.requested_by === currentUserId);
+              const canDecide = !selfRequest && (request.can_decide ?? true);
+              return (
               <div
                 key={request.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border p-3"
@@ -295,11 +305,7 @@ function AgentsBody({
                 <div className="flex items-center gap-2">
                   <Button
                     size="sm"
-                    disabled={
-                      !request.can_decide ||
-                      request.self_request ||
-                      decide.isPending
-                    }
+                    disabled={!canDecide || decide.isPending}
                     onClick={() => void handleDecision(request.id, request.agent_id, true)}
                   >
                     {t(($) => $.tenant.approveScopeChange)}
@@ -307,18 +313,15 @@ function AgentsBody({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={
-                      !request.can_decide ||
-                      request.self_request ||
-                      decide.isPending
-                    }
+                    disabled={!canDecide || decide.isPending}
                     onClick={() => void handleDecision(request.id, request.agent_id, false)}
                   >
                     {t(($) => $.tenant.rejectScopeChange)}
                   </Button>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>
@@ -335,7 +338,10 @@ function AgentsBody({
           ) : pendingTransfers.length === 0 ? (
             <p className="text-body text-muted-foreground">{t(($) => $.common.empty)}</p>
           ) : (
-            pendingTransfers.map((transfer) => (
+            pendingTransfers.map((transfer) => {
+              const canAccept =
+                transfer.can_accept || transfer.to_user_id === currentUserId;
+              return (
               <div
                 key={transfer.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border p-3"
@@ -352,7 +358,7 @@ function AgentsBody({
                 <div className="flex items-center gap-2">
                   <Button
                     size="sm"
-                    disabled={!transfer.can_accept || transferAction.isPending}
+                    disabled={!canAccept || transferAction.isPending}
                     onClick={() => void handleTransfer("accept", transfer.agent_id, transfer.id)}
                   >
                     {t(($) => $.tenant.acceptTransfer)}
@@ -367,7 +373,8 @@ function AgentsBody({
                   </Button>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>
