@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
@@ -87,6 +88,17 @@ func (h *Handler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
 	if role == "owner" {
 		writeError(w, http.StatusBadRequest, "cannot invite as owner")
 		return
+	}
+	// R2 anti-self-grant: a governor may never invite themselves into a
+	// workspace they are not a member of.
+	if tenantModeEnforced() {
+		if target, uerr := h.Queries.GetUser(r.Context(), requester.UserID); uerr == nil && strings.EqualFold(strings.TrimSpace(target.Email), email) {
+			if h.DB != nil {
+				_ = recordAudit(r.Context(), h.DB, r, audit.Event{Category: audit.CategoryAuth, Action: "authz.self_grant_denied", ActorType: audit.ActorUser, ActorID: uuidToString(requester.UserID), TargetType: "workspace", TargetID: workspaceID, Result: audit.ResultDenied, ReasonCode: "self_grant_forbidden", Metadata: map[string]any{"action": "workspace.invite"}})
+			}
+			writeErrorCode(w, http.StatusForbidden, "self_grant_forbidden", "cannot invite yourself; another admin must invite you")
+			return
+		}
 	}
 	guest := projectaccess.IsGuestRole(role)
 	var guestProjects []pgtype.UUID
@@ -660,6 +672,20 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to create membership")
 			return
+		}
+	}
+	// O5: accepting a workspace invitation establishes tenant membership for
+	// the workspace's tenant, but a migrated restricted guest is never
+	// auto-promoted to an active tenant member.
+	if tenantModeEnforced() {
+		if ws, werr := qtx.GetWorkspace(r.Context(), accepted.WorkspaceID); werr == nil && ws.TenantID.Valid {
+			var tmRole, tmStatus string
+			terr := tx.QueryRow(r.Context(), `SELECT role, status FROM tenant_membership WHERE tenant_id=$1 AND user_id=$2`, ws.TenantID, user.ID).Scan(&tmRole, &tmStatus)
+			if errors.Is(terr, pgx.ErrNoRows) {
+				if _, ierr := tx.Exec(r.Context(), `INSERT INTO tenant_membership (tenant_id, user_id, role, status, joined_at) VALUES ($1, $2, 'member', 'active', now()) ON CONFLICT (tenant_id, user_id) DO NOTHING`, ws.TenantID, user.ID); ierr == nil {
+					_ = recordAudit(r.Context(), tx, r, audit.Event{TenantID: uuidToString(ws.TenantID), WorkspaceID: uuidToString(accepted.WorkspaceID), Category: audit.CategoryMember, Action: "tenant.member.joined", ActorType: audit.ActorUser, ActorID: userID, TargetType: "user", TargetID: userID, Metadata: map[string]any{"via": "workspace_invitation"}})
+				}
+			}
 		}
 	}
 

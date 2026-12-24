@@ -608,9 +608,40 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 
 	// MUL-8472: a private project is created with its member list in the same
 	// transaction, so it is never briefly visible to the whole workspace.
+	// In multi-tenant mode new projects default to members-only; workspace-wide
+	// visibility is no longer available for new projects (§3.3e).
 	private := false
+	projectVisibility := ""
 	var privateMemberIDs []pgtype.UUID
-	if req.Visibility != nil && *req.Visibility != "" && *req.Visibility != projectaccess.VisibilityWorkspace {
+	tenantMode := tenantModeEnforced()
+	if tenantMode {
+		if req.Visibility != nil && *req.Visibility != "" && *req.Visibility != "members" && *req.Visibility != projectaccess.VisibilityPrivate && *req.Visibility != projectaccess.VisibilityWorkspace {
+			writeErrorCode(w, http.StatusBadRequest, "validation_failed", "invalid visibility: must be members")
+			return
+		}
+		if req.Visibility != nil && *req.Visibility == projectaccess.VisibilityWorkspace {
+			writeErrorCode(w, http.StatusBadRequest, "validation_failed", "new projects cannot use workspace visibility; use members")
+			return
+		}
+		if !h.requireHumanProjectAccessActor(w, r, workspaceID) {
+			return
+		}
+		ids, ok := parseProjectMemberIDs(w, req.MemberIDs, "member_ids")
+		if !ok {
+			return
+		}
+		creator, ok := parseUUIDOrBadRequest(w, userID, "user id")
+		if !ok {
+			return
+		}
+		ids = append(ids, creator)
+		if leadType.Valid && leadType.String == "member" && leadID.Valid {
+			ids = append(ids, leadID)
+		}
+		private = true
+		projectVisibility = projectaccess.VisibilityMembers
+		privateMemberIDs = ids
+	} else if req.Visibility != nil && *req.Visibility != "" && *req.Visibility != projectaccess.VisibilityWorkspace {
 		if *req.Visibility != projectaccess.VisibilityPrivate {
 			writeError(w, http.StatusBadRequest, "invalid visibility: must be one of workspace, private")
 			return
@@ -631,6 +662,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, leadID)
 		}
 		private = true
+		projectVisibility = projectaccess.VisibilityPrivate
 		privateMemberIDs = ids
 	}
 	var admission featureAdmission
@@ -740,7 +772,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		project, err = qtx.UpdateProjectVisibility(r.Context(), db.UpdateProjectVisibilityParams{
 			ID:          project.ID,
 			WorkspaceID: project.WorkspaceID,
-			Visibility:  projectaccess.VisibilityPrivate,
+			Visibility:  projectVisibility,
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to set project visibility")

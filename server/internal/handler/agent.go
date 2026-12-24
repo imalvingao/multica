@@ -419,6 +419,10 @@ type AgentTaskResponse struct {
 	RuntimeID            string                 `json:"runtime_id"`
 	IssueID              string                 `json:"issue_id"`
 	WorkspaceID          string                 `json:"workspace_id"`
+	TenantID             string                 `json:"tenant_id,omitempty"`
+	ExecutionNamespace   string                 `json:"execution_namespace,omitempty"`
+	ScopeType            string                 `json:"scope_type,omitempty"`
+	ScopeID              string                 `json:"scope_id,omitempty"`
 	WorkspaceSlug        string                 `json:"workspace_slug,omitempty"`
 	IssueIdentifier      string                 `json:"issue_identifier,omitempty"`
 	IssueTitle           string                 `json:"issue_title,omitempty"`

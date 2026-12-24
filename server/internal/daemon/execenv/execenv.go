@@ -38,12 +38,16 @@ type ProjectResourceForEnv struct {
 
 // PrepareParams holds all inputs needed to set up an execution environment.
 type PrepareParams struct {
-	WorkspacesRoot  string // base path for all envs (e.g., ~/multica_workspaces)
-	WorkspaceID     string // workspace UUID — stable identity and path suffix
-	WorkspaceSlug   string // human-readable workspace path prefix
-	TaskID          string // task UUID — stable identity and path suffix
-	IssueIdentifier string // human-readable issue key (e.g. MUL-6063); empty for non-issue tasks
-	AgentName       string // for git branch naming only
+	// ExecutionNamespace bounds local execution storage (Hermes memory, Codex
+	// session stores, task root record) to one immutable tenant/workspace/
+	// project/agent/initiator scope. Empty keeps legacy single-tenant paths.
+	ExecutionNamespace string
+	WorkspacesRoot     string // base path for all envs (e.g., ~/multica_workspaces)
+	WorkspaceID        string // workspace UUID — stable identity and path suffix
+	WorkspaceSlug      string // human-readable workspace path prefix
+	TaskID             string // task UUID — stable identity and path suffix
+	IssueIdentifier    string // human-readable issue key (e.g. MUL-6063); empty for non-issue tasks
+	AgentName          string // for git branch naming only
 	// EnvRootPreclaimed says the CALLER already holds this env root's claim
 	// (see ClaimEnvRoot) and has already reset it. Prepare then skips claiming.
 	//
@@ -148,10 +152,13 @@ type PrepareParams struct {
 
 // TaskContextForEnv is the subset of task context used for writing context files.
 type TaskContextForEnv struct {
-	IsProjectMainChat bool
-	IssueID           string
-	TriggerCommentID  string // comment that triggered this task (empty for on_assign)
-	TriggerThreadID   string // root comment ID for the triggering thread; falls back to TriggerCommentID when empty
+	// ExecutionNamespace is the immutable execution namespace for this run
+	// (design §3.4). Empty means legacy/pre-migration behavior.
+	ExecutionNamespace string
+	IsProjectMainChat  bool
+	IssueID            string
+	TriggerCommentID   string // comment that triggered this task (empty for on_assign)
+	TriggerThreadID    string // root comment ID for the triggering thread; falls back to TriggerCommentID when empty
 	// CommentReplyTargets is set for a comment run that coalesced comments
 	// spanning MORE THAN ONE root thread (MUL-4348). When it has >=2 entries the
 	// workflow's reply step fans out — one reply per thread — instead of the
@@ -426,11 +433,12 @@ type Environment struct {
 // environment root. IDs provide stable collision-safe suffixes; user-controlled
 // labels are only readable prefixes and never serve as identity.
 type RootDirParams struct {
-	WorkspacesRoot  string
-	WorkspaceID     string
-	WorkspaceSlug   string
-	TaskID          string
-	IssueIdentifier string
+	ExecutionNamespace string
+	WorkspacesRoot     string
+	WorkspaceID        string
+	WorkspaceSlug      string
+	TaskID             string
+	IssueIdentifier    string
 }
 
 // Keep each readable segment within the same aggregate budget as main's
@@ -504,11 +512,12 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		envRoot = params.ReuseEnvRoot
 	} else {
 		envRoot, err = ResolveRootDir(RootDirParams{
-			WorkspacesRoot:  params.WorkspacesRoot,
-			WorkspaceID:     params.WorkspaceID,
-			WorkspaceSlug:   params.WorkspaceSlug,
-			TaskID:          params.TaskID,
-			IssueIdentifier: params.IssueIdentifier,
+			ExecutionNamespace: params.ExecutionNamespace,
+			WorkspacesRoot:     params.WorkspacesRoot,
+			WorkspaceID:        params.WorkspaceID,
+			WorkspaceSlug:      params.WorkspaceSlug,
+			TaskID:             params.TaskID,
+			IssueIdentifier:    params.IssueIdentifier,
 		})
 		if err != nil {
 			return nil, err

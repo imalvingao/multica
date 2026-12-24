@@ -8,6 +8,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/notify"
 	"github.com/multica-ai/multica/server/internal/storage"
 )
 
@@ -137,6 +138,21 @@ type AppConfig struct {
 	// which is continuously deployed so its users can't act on the version —
 	// and empty for dev builds that aren't stamped via -X main.version.
 	ServerVersion string `json:"server_version,omitempty"`
+
+	// Multi-tenant SaaS configuration exposed safely to clients (no secrets).
+	TenantMode             string                    `json:"tenant_mode"`
+	OnboardingEnabled      bool                      `json:"onboarding_enabled"`
+	PlatformConsoleEnabled bool                      `json:"platform_console_enabled"`
+	JoinFlow               string                    `json:"join_flow"`
+	Verification           VerificationChannelConfig `json:"verification"`
+}
+
+// VerificationChannelConfig reports which verification delivery modes are
+// active without exposing credentials.
+type VerificationChannelConfig struct {
+	Email             notify.ChannelStatus `json:"email"`
+	SMS               notify.ChannelStatus `json:"sms"`
+	ProductionLogMode bool                 `json:"production_log_mode"`
 }
 
 // GetConfig is mounted on the public (unauthenticated) route group because
@@ -173,6 +189,19 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.DaemonSetupTarget = "self_host"
 	config.VCSIntegrationAvailable = h.cfg.VCSIntegrationEnabled
 	config.ThemeStoreEnabled = h.ThemeStore != nil
+	tenantMode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
+	if tenantMode == "" {
+		tenantMode = "legacy"
+	}
+	config.TenantMode = tenantMode
+	onboarding := strings.ToLower(strings.TrimSpace(os.Getenv("ONBOARDING_ENABLED")))
+	config.OnboardingEnabled = (onboarding == "" || onboarding == "true" || onboarding == "1" || onboarding == "yes") && tenantMode == "tenant"
+	platformCfg := strings.ToLower(strings.TrimSpace(os.Getenv("PLATFORM_CONSOLE_ENABLED")))
+	config.PlatformConsoleEnabled = platformCfg == "" || platformCfg == "true" || platformCfg == "1" || platformCfg == "yes"
+	config.JoinFlow = "invite_or_approval"
+	if vcfg := notify.FromEnv(); true {
+		config.Verification = VerificationChannelConfig{Email: vcfg.Email, SMS: vcfg.SMS, ProductionLogMode: vcfg.ProductionLogMode}
+	}
 	config.FeatureFlags = featureflags.EvaluateFrontendPublicFlags(r.Context(), h.FeatureFlags)
 	config.FeatureFlags[WorkspaceGuestsConfigKey] = h.guestsReleased(r.Context())
 	config.FeatureFlags[SkillMemberAccessConfigKey] = h.skillAccessReleased(r.Context())

@@ -1510,7 +1510,7 @@ func (h *Handler) validateAutopilotChatTurnTargetTx(
 		writeError(w, http.StatusForbidden, "you do not have access to this project's Lead Agent")
 		return pgtype.UUID{}, false
 	}
-	if project.Visibility == projectaccess.VisibilityPrivate {
+	if projectaccess.IsMembersOnly(project.Visibility) {
 		principals := []pgtype.UUID{actor.UserID}
 		if leadAgent.OwnerID.Valid {
 			principals = append(principals, leadAgent.OwnerID)

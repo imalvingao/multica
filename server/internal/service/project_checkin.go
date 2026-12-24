@@ -346,7 +346,7 @@ func (s *ProjectCheckinService) evaluate(ctx context.Context, projectID pgtype.U
 		if !allowed {
 			return pause("permission_revoked", "paused_permission", "Lead Agent invocation permission revoked")
 		}
-		if proj.Visibility == projectaccess.VisibilityPrivate {
+		if projectaccess.IsMembersOnly(proj.Visibility) {
 			principals := []pgtype.UUID{session.CreatorID}
 			if agent.OwnerID.Valid {
 				principals = append(principals, agent.OwnerID)

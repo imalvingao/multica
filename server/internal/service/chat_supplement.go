@@ -397,7 +397,7 @@ func handoffOrRestoreChatSupplementsTx(
 			allowed, invErr := s.MemberMayInvokeAgent(ctx, targetAgent.ID, row.AuthorID)
 			if invErr == nil && allowed {
 				projectAllowed := true
-				if hasProj && proj.Visibility == projectaccess.VisibilityPrivate {
+				if hasProj && projectaccess.IsMembersOnly(proj.Visibility) {
 					principals := []pgtype.UUID{row.AuthorID}
 					if targetAgent.OwnerID.Valid {
 						principals = append(principals, targetAgent.OwnerID)

@@ -480,7 +480,11 @@ func codexSessionStoreKey(profile string, task TaskContextForEnv) string {
 	if agent == "" {
 		agent = "_"
 	}
-	return filepath.Join(codexSessionStoreNamespace(profile), agent, storeID)
+	base := codexSessionStoreNamespace(profile)
+	if ns := strings.TrimSpace(task.ExecutionNamespace); ns != "" {
+		base = filepath.Join(base, namespaceShardSegment(ns))
+	}
+	return filepath.Join(base, agent, storeID)
 }
 
 // sanitizePathSegment reduces s to the characters a UUID uses (hex plus

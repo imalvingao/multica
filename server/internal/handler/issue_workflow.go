@@ -314,7 +314,7 @@ func (h *Handler) GetIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) writeIssueWorkflow(w http.ResponseWriter, r *http.Request, status int, row db.IssueWorkflow) {
 	// Writes reach here after committing, so a failed access lookup lists no
 	// private project rather than failing the response.
-	visible := func(p db.Project) bool { return p.Visibility != projectaccess.VisibilityPrivate }
+	visible := func(p db.Project) bool { return !projectaccess.IsMembersOnly(p.Visibility) }
 	if hidden, err := h.hiddenProjects(r, uuidToString(row.WorkspaceID)); err == nil {
 		visible = func(p db.Project) bool { return hidden.CanSeeProject(p.ID) }
 	}

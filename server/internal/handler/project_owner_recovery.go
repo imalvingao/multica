@@ -147,7 +147,7 @@ func (h *Handler) JoinPrivateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "project not found")
 		return
 	}
-	if projectVisibilityOrDefault(project.Visibility) != projectaccess.VisibilityPrivate {
+	if !projectaccess.IsMembersOnly(projectVisibilityOrDefault(project.Visibility)) {
 		writeError(w, http.StatusBadRequest, "project is not private")
 		return
 	}

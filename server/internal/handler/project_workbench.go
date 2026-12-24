@@ -189,7 +189,7 @@ func (h *Handler) bindOrSwapProjectLeadAgentTx(
 	// Private-project scope check: the Lead Agent's owner must be able to see
 	// the private project (evaluated against the in-tx member list so a
 	// simultaneous visibility/member update is honored).
-	if project.Visibility == projectaccess.VisibilityPrivate && agent.OwnerID.Valid {
+	if projectaccess.IsMembersOnly(project.Visibility) && agent.OwnerID.Valid {
 		hidden, err := projectaccess.ForPrincipals(ctx, qtx, project.WorkspaceID, agent.OwnerID)
 		if err != nil {
 			return out, fmt.Errorf("check lead agent project access: %w", err)
@@ -888,7 +888,7 @@ func (h *Handler) tryEnqueueProjectLeadKickoff(
 	if err != nil || !allowed {
 		return
 	}
-	if project.Visibility == projectaccess.VisibilityPrivate {
+	if projectaccess.IsMembersOnly(project.Visibility) {
 		principals := []pgtype.UUID{session.CreatorID}
 		if leadAgent.OwnerID.Valid {
 			principals = append(principals, leadAgent.OwnerID)

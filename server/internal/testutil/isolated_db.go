@@ -103,6 +103,9 @@ func IsolatedDB(t *testing.T, dsn string) *pgxpool.Pool {
 	if err := pool.Ping(poolCtx); err != nil {
 		t.Fatalf("ping isolated test database: %v", err)
 	}
+	if err := InstallLegacyTestTriggers(context.Background(), pool); err != nil {
+		t.Fatalf("install legacy test triggers: %v", err)
+	}
 	return pool
 }
 

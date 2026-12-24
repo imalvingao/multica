@@ -89,6 +89,10 @@ type Task struct {
 	RuntimeID            string                 `json:"runtime_id"`
 	IssueID              string                 `json:"issue_id"`
 	WorkspaceID          string                 `json:"workspace_id"`
+	TenantID             string                 `json:"tenant_id,omitempty"`
+	ExecutionNamespace   string                 `json:"execution_namespace,omitempty"`
+	ScopeType            string                 `json:"scope_type,omitempty"`
+	ScopeID              string                 `json:"scope_id,omitempty"`
 	WorkspaceSlug        string                 `json:"workspace_slug,omitempty"`
 	IssueIdentifier      string                 `json:"issue_identifier,omitempty"`
 	RemoteMCPConnections []remotemcp.Connection `json:"remote_mcp_connections,omitempty"`
@@ -119,16 +123,16 @@ type Task struct {
 	ConnectedApps                 []ConnectedAppData     `json:"connected_apps,omitempty"`     // per-run app capabilities mounted through runtime MCP overlays
 	AppsGatewayToken              string                 `json:"apps_gateway_token,omitempty"` // task-scoped run token minted for daemon-managed CLI app auth sidecars
 	Repos                         []RepoData             `json:"repos,omitempty"`
-	ProjectID                     string                 `json:"project_id,omitempty"`                       // active project for this task, when present
-	ProjectTitle                  string                 `json:"project_title,omitempty"`                    // human-readable project title for context injection
-	ProjectDescription            string                 `json:"project_description,omitempty"`              // durable project-level context injected into the brief
-	ProjectArchived               bool                   `json:"project_archived,omitempty"`                 // project is archived; the brief says so
-	ProjectResources              []ProjectResourceData  `json:"project_resources,omitempty"`                // project-scoped resources to expose to the agent
-	IsLeaderTask                  bool                   `json:"is_leader_task,omitempty"`                   // true when executing in the squad-leader coordinator role
-	LeaderRoleResolved            bool                   `json:"leader_role_resolved,omitempty"`             // server capability: IsLeaderTask/SquadID authoritatively answer "is this a leader run". Absent on servers predating it — those before #4951 never sent is_leader_task at all, later ones send it without this guarantee — so taskIsSquadLeader falls back to the briefing marker for both (MUL-5811)
-	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`                     // whether the server serves Docs; current servers always send true. Absent on servers predating it, or false where an older server's docs_v1 flag was off: the brief leaves out the `multica doc` and mention://doc lines
-	AgentQuestionsEnabled         bool                   `json:"agent_questions_enabled,omitempty"`          // whether the server takes agent questions (MUL-7067); current servers always send true. Absent on older servers, or false where an older server's agent_questions flag was off: the brief leaves out `multica issue question ask`
-	PriorSessionID                string                 `json:"prior_session_id,omitempty"`                 // Claude session ID from a previous task on this issue
+	ProjectID                     string                 `json:"project_id,omitempty"`              // active project for this task, when present
+	ProjectTitle                  string                 `json:"project_title,omitempty"`           // human-readable project title for context injection
+	ProjectDescription            string                 `json:"project_description,omitempty"`     // durable project-level context injected into the brief
+	ProjectArchived               bool                   `json:"project_archived,omitempty"`        // project is archived; the brief says so
+	ProjectResources              []ProjectResourceData  `json:"project_resources,omitempty"`       // project-scoped resources to expose to the agent
+	IsLeaderTask                  bool                   `json:"is_leader_task,omitempty"`          // true when executing in the squad-leader coordinator role
+	LeaderRoleResolved            bool                   `json:"leader_role_resolved,omitempty"`    // server capability: IsLeaderTask/SquadID authoritatively answer "is this a leader run". Absent on servers predating it — those before #4951 never sent is_leader_task at all, later ones send it without this guarantee — so taskIsSquadLeader falls back to the briefing marker for both (MUL-5811)
+	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`            // whether the server serves Docs; current servers always send true. Absent on servers predating it, or false where an older server's docs_v1 flag was off: the brief leaves out the `multica doc` and mention://doc lines
+	AgentQuestionsEnabled         bool                   `json:"agent_questions_enabled,omitempty"` // whether the server takes agent questions (MUL-7067); current servers always send true. Absent on older servers, or false where an older server's agent_questions flag was off: the brief leaves out `multica issue question ask`
+	PriorSessionID                string                 `json:"prior_session_id,omitempty"`        // Claude session ID from a previous task on this issue
 	IsProjectMainChat             bool                   `json:"is_project_main_chat,omitempty"`
 	PriorWorkDir                  string                 `json:"prior_work_dir,omitempty"`                   // work_dir from a previous task on this issue
 	PriorSessionResumeUnavailable bool                   `json:"prior_session_resume_unavailable,omitempty"` // MUL-5305: server signals a more recent Codex session was withheld (rollout missing) and PriorSessionID (if any) is an older fallback; the run must disclose the continuity gap even if that older session resumes cleanly. Absent/false on old servers.

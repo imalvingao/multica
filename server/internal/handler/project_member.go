@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/multica-ai/multica/server/internal/audit"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -92,7 +93,7 @@ func (h *Handler) canManageProjectAccess(ctx context.Context, member db.Member, 
 // besides workspace owners and admins. Invalid for a workspace-visible
 // project, and for a private one with no members.
 func (h *Handler) projectAccessManager(ctx context.Context, project db.Project) (pgtype.UUID, error) {
-	if projectVisibilityOrDefault(project.Visibility) != projectaccess.VisibilityPrivate {
+	if !projectaccess.IsMembersOnly(projectVisibilityOrDefault(project.Visibility)) {
 		return pgtype.UUID{}, nil
 	}
 	manager, err := h.Queries.GetProjectAccessManager(ctx, db.GetProjectAccessManagerParams{
@@ -167,7 +168,7 @@ func (h *Handler) prepareProjectAccessUpdate(w http.ResponseWriter, r *http.Requ
 	// list, and clearing it or naming an agent hands the list to whoever is
 	// next in line. On a workspace-visible project the lead is an ordinary
 	// field anyone can set, as it was before private projects existed.
-	if leadChanged && current == projectaccess.VisibilityPrivate {
+	if leadChanged && projectaccess.IsMembersOnly(current) {
 		if !h.requireHumanProjectAccessActor(w, r, workspaceID) {
 			return projectAccessUpdate{}, false
 		}
@@ -197,7 +198,7 @@ func (h *Handler) prepareProjectAccessUpdate(w http.ResponseWriter, r *http.Requ
 			return projectAccessUpdate{}, false
 		}
 		update := projectAccessUpdate{visibility: target}
-		if target == projectaccess.VisibilityPrivate {
+		if projectaccess.IsMembersOnly(target) {
 			ids, ok := parseProjectMemberIDs(w, rawMemberIDs, "member_ids")
 			if !ok {
 				return projectAccessUpdate{}, false
@@ -228,7 +229,7 @@ func (h *Handler) prepareProjectAccessUpdate(w http.ResponseWriter, r *http.Requ
 		return update, true
 	}
 
-	if current != projectaccess.VisibilityPrivate {
+	if !projectaccess.IsMembersOnly(current) {
 		if !h.requireExistingProjectMembers(w, r, project, rawMemberIDs) {
 			return projectAccessUpdate{}, false
 		}
@@ -539,6 +540,30 @@ func (h *Handler) AddProjectMembers(w http.ResponseWriter, r *http.Request) {
 	if !h.requireProjectAccessManager(w, r, member, project, "only workspace admins and the member who manages this project's access can add members") {
 		return
 	}
+	// R2 anti-self-grant: nobody adds themselves to a project, and every
+	// target must already be an active member of the workspace (MT-PRJ-01).
+	if tenantModeEnforced() {
+		for _, id := range ids {
+			if id == member.UserID {
+				if h.DB != nil {
+					_ = recordAudit(r.Context(), h.DB, r, audit.Event{Category: audit.CategoryAuth, Action: "authz.self_grant_denied", ActorType: audit.ActorUser, ActorID: uuidToString(member.UserID), TargetType: "project", TargetID: uuidToString(project.ID), Result: audit.ResultDenied, ReasonCode: "self_grant_forbidden", Metadata: map[string]any{"action": "project.member.add"}})
+				}
+				writeErrorCode(w, http.StatusForbidden, "self_grant_forbidden", "cannot add yourself to a project; another manager must add you")
+				return
+			}
+		}
+		for _, id := range ids {
+			isMember, merr := h.isWorkspaceMemberUser(r, project.WorkspaceID, id)
+			if merr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to verify workspace membership")
+				return
+			}
+			if !isMember {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_failed", "project members must belong to the workspace first (not_workspace_member)")
+				return
+			}
+		}
+	}
 	// Sharing the project with a guest who is not in it yet is a guest
 	// addition (MUL-9420), whatever the project's visibility.
 	guestAdmission, ok := h.requireGuestProjectAddition(w, r, project.WorkspaceID, project.ID, ids)
@@ -546,7 +571,7 @@ func (h *Handler) AddProjectMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var admission featureAdmission
-	if projectVisibilityOrDefault(project.Visibility) == projectaccess.VisibilityPrivate {
+	if projectaccess.IsMembersOnly(projectVisibilityOrDefault(project.Visibility)) {
 		grows, err := h.projectMembersGrow(r, project, ids)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to list project members")

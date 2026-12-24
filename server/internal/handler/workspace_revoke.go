@@ -72,6 +72,15 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 
 	qtx := h.Queries.WithTx(tx)
 
+	// MT-WS-04: removing a workspace member revokes all their project
+	// memberships in that workspace in the same transaction. A demotion to
+	// guest keeps the explicitly granted guest projects instead.
+	if !demote {
+		if _, err := tx.Exec(ctx, `DELETE FROM project_member WHERE workspace_id=$1 AND user_id=$2`, workspaceID, userID); err != nil {
+			return empty, err
+		}
+	}
+
 	// A new guest takes a guest slot. The admission lock comes before every
 	// other lock, as on every admission path; it is a no-op for a removal.
 	if err := guestLimit.lock(ctx, qtx); err != nil {

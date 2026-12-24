@@ -23,9 +23,10 @@ const (
 )
 
 type taskRootRecord struct {
-	WorkspaceID  string `json:"workspace_id"`
-	TaskID       string `json:"task_id"`
-	RelativePath string `json:"relative_path"`
+	WorkspaceID        string `json:"workspace_id"`
+	TaskID             string `json:"task_id"`
+	RelativePath       string `json:"relative_path"`
+	ExecutionNamespace string `json:"execution_namespace,omitempty"`
 }
 
 // ResolveRootDir returns the one physical env root assigned to a task. The
@@ -58,9 +59,10 @@ func ResolveRootDir(params RootDirParams) (string, error) {
 		return "", fmt.Errorf("execenv: make task root relative: %w", err)
 	}
 	record = taskRootRecord{
-		WorkspaceID:  params.WorkspaceID,
-		TaskID:       params.TaskID,
-		RelativePath: relative,
+		WorkspaceID:        params.WorkspaceID,
+		TaskID:             params.TaskID,
+		RelativePath:       relative,
+		ExecutionNamespace: params.ExecutionNamespace,
 	}
 	if err := installTaskRootRecord(recordDir, record); err != nil {
 		return "", err
@@ -173,6 +175,9 @@ func renameTaskRootRecordWithRetry(
 // permanent until an operator intervenes, so every error names recordDir —
 // the one path they need to inspect or remove.
 func validateTaskRootRecord(params RootDirParams, recordDir string, record taskRootRecord) (string, error) {
+	if record.ExecutionNamespace != params.ExecutionNamespace {
+		return "", fmt.Errorf("execenv: task root record %s belongs to execution namespace %q, not %q", recordDir, record.ExecutionNamespace, params.ExecutionNamespace)
+	}
 	if record.WorkspaceID != params.WorkspaceID || record.TaskID != params.TaskID {
 		return "", fmt.Errorf("execenv: task root record %s belongs to workspace %s task %s, not workspace %s task %s",
 			recordDir, record.WorkspaceID, record.TaskID, params.WorkspaceID, params.TaskID)

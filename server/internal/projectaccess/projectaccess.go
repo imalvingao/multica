@@ -32,6 +32,10 @@ import (
 const (
 	VisibilityWorkspace = "workspace"
 	VisibilityPrivate   = "private"
+	// VisibilityMembers is the multi-tenant default: only project_member rows
+	// can read the project. Workspace roles (including owner/admin) grant no
+	// access unless the person is also a project member.
+	VisibilityMembers = "members"
 
 	RoleGuest = "guest"
 )
@@ -56,7 +60,15 @@ func IsGuestRole(role string) bool {
 
 // ValidVisibility reports whether v is a storable project visibility.
 func ValidVisibility(v string) bool {
-	return v == VisibilityWorkspace || v == VisibilityPrivate
+	return v == VisibilityWorkspace || v == VisibilityPrivate || v == VisibilityMembers
+}
+
+// IsMembersOnly reports whether visibility restricts content access to
+// explicit project members. Both the legacy "private" mode and the new
+// "members" mode behave identically for reads; they differ only in how the
+// project came to be (legacy_access/conflict conversion).
+func IsMembersOnly(v string) bool {
+	return v == VisibilityPrivate || v == VisibilityMembers
 }
 
 // IsManagerRole reports whether a workspace role may manage the access of a

@@ -51,6 +51,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
+	"github.com/multica-ai/multica/server/internal/verification"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -342,6 +343,9 @@ type Handler struct {
 	// values select the production defaults (10 consecutive failures → 15m).
 	VerificationLockoutThreshold int
 	VerificationLockoutDuration  time.Duration
+	// VerificationService is the optional verification-code service used by
+	// multi-tenant onboarding; nil builds one lazily from the handler pool.
+	VerificationService *verification.Service
 	// Lark integration. All three are nil when the Lark master key
 	// (MULTICA_LARK_SECRET_KEY) is unset; the corresponding HTTP
 	// handlers return 403 in that case so a misconfigured self-host

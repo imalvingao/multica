@@ -265,7 +265,7 @@ func (h *Handler) requireAssigneeCanAccessProject(w http.ResponseWriter, r *http
 		return true
 	}
 	project, err := h.Queries.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: workspaceID})
-	if err != nil || project.Visibility != projectaccess.VisibilityPrivate {
+	if err != nil || !projectaccess.IsMembersOnly(project.Visibility) {
 		return true
 	}
 	agent, err := h.Queries.GetAgent(ctx, agentID)

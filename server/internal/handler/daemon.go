@@ -2741,6 +2741,12 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		if nerr := h.applyTaskExecutionNamespace(r.Context(), &task, rt, &resp); nerr != nil {
+			slog.Error("batch claim: bind execution namespace failed; requeueing claim",
+				"task_id", uuidToString(task.ID), "error", nerr)
+			continue
+		}
+		tokenExec := h.taskTokenExecutionParams(r.Context(), &task, rt, &resp)
 		tokenStr, terr := auth.GenerateAgentTaskToken()
 		if terr != nil {
 			slog.Error("batch claim: generate task token failed; requeueing claim",
@@ -2762,13 +2768,17 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		// while valid tasks in the same batch continue.
 		commentBackedTask := task.TriggerCommentID.Valid || len(task.CoalescedCommentIds) > 0
 		receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), &task, rt, uuidToString(task.RuntimeID), rtWorkspaceID, &resp, db.CreateTaskTokenParams{
-			ID:          dbid.NewV7(),
-			TokenHash:   auth.HashToken(tokenStr),
-			TaskID:      task.ID,
-			AgentID:     task.AgentID,
-			WorkspaceID: parseUUID(resp.WorkspaceID),
-			UserID:      rt.OwnerID,
-			ExpiresAt:   pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+			ID:                 dbid.NewV7(),
+			TokenHash:          auth.HashToken(tokenStr),
+			TaskID:             task.ID,
+			AgentID:            task.AgentID,
+			WorkspaceID:        parseUUID(resp.WorkspaceID),
+			UserID:             rt.OwnerID,
+			ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+			TenantID:           tokenExec.TenantID,
+			AuthzEpoch:         tokenExec.AuthzEpoch,
+			ExecutionScope:     tokenExec.ExecutionScope,
+			ExecutionNamespace: tokenExec.ExecutionNamespace,
 		}, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
 		if ferr != nil {
 			slog.Error("batch claim: finalize task claim failed; requeueing claim",
@@ -5310,6 +5320,12 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 			)
 		}
 	}
+	if nerr := h.applyTaskExecutionNamespace(r.Context(), task, runtime, &resp); nerr != nil {
+		requeueFailedClaim("execution_namespace")
+		writeError(w, http.StatusInternalServerError, "failed to bind execution namespace")
+		return
+	}
+	tokenExec := h.taskTokenExecutionParams(r.Context(), task, runtime, &resp)
 	// Mint a task-scoped `mat_` token bound to (agent, task, workspace,
 	// owner). The daemon will inject this as MULTICA_TOKEN into the agent
 	// process instead of its own credential, so any API call the agent
@@ -5354,13 +5370,17 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipt, deliveryFailure, ferr := h.finalizeClaimDelivery(r.Context(), task, runtime, runtimeID, runtimeWorkspaceID, &resp, db.CreateTaskTokenParams{
-		ID:          dbid.NewV7(),
-		TokenHash:   auth.HashToken(tokenStr),
-		TaskID:      task.ID,
-		AgentID:     task.AgentID,
-		WorkspaceID: parseUUID(resp.WorkspaceID),
-		UserID:      runtime.OwnerID,
-		ExpiresAt:   pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+		ID:                 dbid.NewV7(),
+		TokenHash:          auth.HashToken(tokenStr),
+		TaskID:             task.ID,
+		AgentID:            task.AgentID,
+		WorkspaceID:        parseUUID(resp.WorkspaceID),
+		UserID:             runtime.OwnerID,
+		ExpiresAt:          pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+		TenantID:           tokenExec.TenantID,
+		AuthzEpoch:         tokenExec.AuthzEpoch,
+		ExecutionScope:     tokenExec.ExecutionScope,
+		ExecutionNamespace: tokenExec.ExecutionNamespace,
 	}, deliveredCommentIDs, commentBackedTask, issueSnapshot, daemonTokens...)
 	if ferr != nil {
 		outcome = "error_claim_finalize"

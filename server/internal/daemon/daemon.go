@@ -229,6 +229,18 @@ func taskMulticaEnvironment(task Task, provider, agentName, token, configRoot, w
 		"TMP":                  tempDir,
 		"TEMP":                 tempDir,
 	}
+	// Multi-tenant execution scope (design §3.4 / R7). Injected for every task
+	// that carries server-fixed values; in tenant mode a task without a
+	// namespace is refused before preparation.
+	if task.ExecutionNamespace != "" {
+		env["MULTICA_EXECUTION_NAMESPACE"] = task.ExecutionNamespace
+	}
+	if task.ProjectID != "" {
+		env["MULTICA_PROJECT_ID"] = task.ProjectID
+	}
+	if task.TenantID != "" {
+		env["MULTICA_TENANT_ID"] = task.TenantID
+	}
 	// The daemon's own API clients trust MULTICA_CA_BUNDLE, but providers strip
 	// inherited MULTICA_* variables from the run, so the CLI the agent calls
 	// would lose it. Forward it explicitly (MUL-10770).
@@ -7711,11 +7723,12 @@ func gcMetaForTask(task Task) (execenv.GCMeta, bool) {
 
 func taskRootDirParams(workspacesRoot string, task Task) execenv.RootDirParams {
 	return execenv.RootDirParams{
-		WorkspacesRoot:  workspacesRoot,
-		WorkspaceID:     task.WorkspaceID,
-		WorkspaceSlug:   task.WorkspaceSlug,
-		TaskID:          task.ID,
-		IssueIdentifier: task.IssueIdentifier,
+		ExecutionNamespace: task.ExecutionNamespace,
+		WorkspacesRoot:     workspacesRoot,
+		WorkspaceID:        task.WorkspaceID,
+		WorkspaceSlug:      task.WorkspaceSlug,
+		TaskID:             task.ID,
+		IssueIdentifier:    task.IssueIdentifier,
 	}
 }
 
@@ -9556,6 +9569,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}()
 
 	isQuickCreate := task.QuickCreatePrompt != "" && task.IssueID == "" && task.ChatSessionID == "" && task.DocID == ""
+	// Fail closed in full tenant mode: a task without a server-fixed execution
+	// namespace must not run with shared local storage.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")), "tenant") && strings.TrimSpace(task.ExecutionNamespace) == "" {
+		return TaskResult{}, fmt.Errorf("tenant mode requires execution_namespace on the claimed task")
+	}
 	if !isQuickCreate {
 		if err := d.ensureTaskSkillBundles(prepareCtx, &task); err != nil {
 			return TaskResult{}, err
@@ -9591,6 +9609,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// resume gates below only ever OR it to true, so the signal is monotonic.
 		PriorSessionResumeUnavailable: task.PriorSessionResumeUnavailable,
 		AgentID:                       task.AgentID,
+		ExecutionNamespace:            task.ExecutionNamespace,
 		AgentName:                     agentName,
 		AgentInstructions:             instructions,
 		AgentSkills:                   convertSkillsForEnv(skills),
@@ -10025,7 +10044,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// chats task-local so context lives strictly in the Project Overview and
 		// chat history rather than leaking across Projects.
 		if !task.IsProjectMainChat {
-			if store := execenv.HermesMemoryStorePath(d.cfg.Profile, task.AgentID, res.SourceHome); store != "" {
+			if store := execenv.HermesMemoryStorePathForNamespace(d.cfg.Profile, task.AgentID, res.SourceHome, task.ExecutionNamespace); store != "" {
 				hermesMemoryStore = store
 				d.markActiveStore(store)
 				defer d.unmarkActiveStore(store)
@@ -10144,13 +10163,14 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if env == nil {
 		var err error
 		prepParams := execenv.PrepareParams{
-			WorkspacesRoot:  d.cfg.WorkspacesRoot,
-			Profile:         d.cfg.Profile,
-			WorkspaceID:     task.WorkspaceID,
-			WorkspaceSlug:   task.WorkspaceSlug,
-			TaskID:          task.ID,
-			IssueIdentifier: task.IssueIdentifier,
-			AgentName:       agentName,
+			ExecutionNamespace: task.ExecutionNamespace,
+			WorkspacesRoot:     d.cfg.WorkspacesRoot,
+			Profile:            d.cfg.Profile,
+			WorkspaceID:        task.WorkspaceID,
+			WorkspaceSlug:      task.WorkspaceSlug,
+			TaskID:             task.ID,
+			IssueIdentifier:    task.IssueIdentifier,
+			AgentName:          agentName,
 			// This run already holds the claim (envClaim or priorWorktreeClaim)
 			// and any reset it implies; preparation must not try to take it again.
 			EnvRootPreclaimed:     true,

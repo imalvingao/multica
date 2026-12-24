@@ -326,7 +326,7 @@ func (h *Handler) requireActiveProjectMainChat(
 		writeError(w, http.StatusConflict, "project has no active Lead Agent")
 		return false
 	}
-	if proj.Visibility == projectaccess.VisibilityPrivate {
+	if projectaccess.IsMembersOnly(proj.Visibility) {
 		principals := []pgtype.UUID{parseUUID(userID)}
 		if agent.OwnerID.Valid {
 			principals = append(principals, agent.OwnerID)

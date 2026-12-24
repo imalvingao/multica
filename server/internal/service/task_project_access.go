@@ -60,7 +60,7 @@ func guardRunProjectsAccess(ctx context.Context, q *db.Queries, workspaceID pgty
 		if err != nil {
 			return fmt.Errorf("load project: %w", err)
 		}
-		if project.Visibility == projectaccess.VisibilityPrivate {
+		if projectaccess.IsMembersOnly(project.Visibility) {
 			private = append(private, projectID)
 		}
 	}

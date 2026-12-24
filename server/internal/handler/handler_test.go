@@ -116,6 +116,11 @@ func TestMain(m *testing.M) {
 		Workspace: SlidingWindowRateLimit{Limit: 1_000_000, Window: time.Minute},
 		Recipient: SlidingWindowRateLimit{Limit: 1_000_000, Window: time.Minute},
 	})
+	if err := testutil.InstallLegacyTestTriggers(ctx, pool); err != nil {
+		fmt.Printf("Failed to install legacy test triggers: %v\n", err)
+		pool.Close()
+		os.Exit(1)
+	}
 	testPool = pool
 
 	testUserID, testWorkspaceID, err = setupHandlerTestFixture(ctx, pool)

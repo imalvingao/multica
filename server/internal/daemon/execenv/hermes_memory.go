@@ -42,6 +42,13 @@ const hermesMemoriesEntry = "memories"
 // and no hashed namespace segment is needed (unlike the Codex store, which lives
 // in the shared ~/.codex).
 func HermesMemoryStorePath(daemonProfile, agentID, sourceHome string) string {
+	return HermesMemoryStorePathForNamespace(daemonProfile, agentID, sourceHome, "")
+}
+
+// HermesMemoryStorePathForNamespace shards the persistent Hermes memory store by
+// execution namespace hash so one agent's memory in workspace A can never be
+// mounted by a run in workspace B. Empty namespace keeps the legacy layout.
+func HermesMemoryStorePathForNamespace(daemonProfile, agentID, sourceHome, namespace string) string {
 	agent := sanitizePathSegment(agentID)
 	if agent == "" {
 		return ""
@@ -50,7 +57,20 @@ func HermesMemoryStorePath(daemonProfile, agentID, sourceHome string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(profileDir, hermesMemoryStoreRoot, agent, hermesMemoryProfileSegment(sourceHome))
+	segments := []string{profileDir, hermesMemoryStoreRoot}
+	if ns := strings.TrimSpace(namespace); ns != "" {
+		segments = append(segments, namespaceShardSegment(ns))
+	}
+	segments = append(segments, agent, hermesMemoryProfileSegment(sourceHome))
+	return filepath.Join(segments...)
+}
+
+// namespaceShardSegment derives the short deterministic directory name for an
+// execution namespace. Mirrors authz.NamespaceHash without importing authz into
+// execenv.
+func namespaceShardSegment(namespace string) string {
+	sum := sha256.Sum256([]byte(namespace))
+	return "ns_" + hex.EncodeToString(sum[:8])
 }
 
 // hermesMemoryProfileSegment maps a resolved Hermes source home to the store

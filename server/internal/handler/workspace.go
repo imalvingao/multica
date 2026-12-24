@@ -215,10 +215,84 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	workspaces, err := h.Queries.ListWorkspaces(r.Context(), parseUUID(userID))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list workspaces")
-		return
+	type workspaceListing struct {
+		ws       db.Workspace
+		role     string
+		pinnedAt pgtype.Timestamptz
+	}
+	workspaces := []workspaceListing{}
+	if tenantModeEnforced() {
+		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		if tenantID == "" {
+			rows, qerr := h.DB.Query(r.Context(), `SELECT tenant_id::text FROM tenant_membership WHERE user_id=$1::uuid AND status='active' GROUP BY tenant_id`, userID)
+			if qerr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to list workspaces")
+				return
+			}
+			ids := []string{}
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+			switch len(ids) {
+			case 0:
+				writeJSON(w, http.StatusOK, []WorkspaceResponse{})
+				return
+			case 1:
+				tenantID = ids[0]
+			default:
+				writeErrorCode(w, http.StatusBadRequest, "tenant_required", "select a tenant before listing workspaces")
+				return
+			}
+		} else {
+			var ok bool
+			_ = h.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND status='active')`, tenantID, userID).Scan(&ok)
+			if !ok {
+				writeErrorCode(w, http.StatusForbidden, "forbidden", "not an active member of this tenant")
+				return
+			}
+		}
+		rows, qerr := h.Queries.ListWorkspacesForTenantMember(r.Context(), db.ListWorkspacesForTenantMemberParams{
+			UserID:   parseUUID(userID),
+			TenantID: parseUUID(tenantID),
+		})
+		if qerr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list workspaces")
+			return
+		}
+		for _, ws := range rows {
+			workspaces = append(workspaces, workspaceListing{
+				ws: db.Workspace{
+					ID: ws.ID, Name: ws.Name, Slug: ws.Slug, Description: ws.Description,
+					Settings: ws.Settings, CreatedAt: ws.CreatedAt, UpdatedAt: ws.UpdatedAt,
+					Context: ws.Context, Repos: ws.Repos, IssuePrefix: ws.IssuePrefix,
+					IssueCounter: ws.IssueCounter, AvatarUrl: ws.AvatarUrl,
+					AttributionFailClosed: ws.AttributionFailClosed,
+				},
+				role: ws.Role, pinnedAt: ws.PinnedAt,
+			})
+		}
+	} else {
+		rows, qerr := h.Queries.ListWorkspaces(r.Context(), parseUUID(userID))
+		if qerr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list workspaces")
+			return
+		}
+		for _, ws := range rows {
+			workspaces = append(workspaces, workspaceListing{
+				ws: db.Workspace{
+					ID: ws.ID, Name: ws.Name, Slug: ws.Slug, Description: ws.Description,
+					Settings: ws.Settings, CreatedAt: ws.CreatedAt, UpdatedAt: ws.UpdatedAt,
+					Context: ws.Context, Repos: ws.Repos, IssuePrefix: ws.IssuePrefix,
+					IssueCounter: ws.IssueCounter, AvatarUrl: ws.AvatarUrl,
+					AttributionFailClosed: ws.AttributionFailClosed,
+				},
+				role: ws.Role, pinnedAt: ws.PinnedAt,
+			})
+		}
 	}
 
 	// A task token is bound to one workspace, and Auth stamps that workspace
@@ -232,19 +306,14 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := make([]WorkspaceResponse, 0, len(workspaces))
-	for _, ws := range workspaces {
+	for _, listing := range workspaces {
+		ws := listing.ws
 		if boundWorkspaceID != "" && uuidToString(ws.ID) != boundWorkspaceID {
 			continue
 		}
-		item := h.workspaceResponseFor(db.Workspace{
-			ID: ws.ID, Name: ws.Name, Slug: ws.Slug, Description: ws.Description,
-			Settings: ws.Settings, CreatedAt: ws.CreatedAt, UpdatedAt: ws.UpdatedAt,
-			Context: ws.Context, Repos: ws.Repos, IssuePrefix: ws.IssuePrefix,
-			IssueCounter: ws.IssueCounter, AvatarUrl: ws.AvatarUrl,
-			AttributionFailClosed: ws.AttributionFailClosed,
-		}, ws.Role)
-		if ws.PinnedAt.Valid {
-			pinnedAt := timestampToString(ws.PinnedAt)
+		item := h.workspaceResponseFor(ws, listing.role)
+		if listing.pinnedAt.Valid {
+			pinnedAt := timestampToString(listing.pinnedAt)
 			item.PinnedAt = &pinnedAt
 		}
 		resp = append(resp, item)
@@ -331,6 +400,41 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "workspace creation is disabled for this instance")
 		return
 	}
+	tenantID := ""
+	if tenantModeEnforced() {
+		tenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		if tenantID == "" {
+			rows, qerr := h.DB.Query(r.Context(), `SELECT tenant_id::text FROM tenant_membership WHERE user_id=$1::uuid AND role='admin' AND status='active'`, userID)
+			if qerr != nil {
+				writeError(w, http.StatusInternalServerError, "failed to resolve tenant")
+				return
+			}
+			ids := []string{}
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+			if len(ids) == 1 {
+				tenantID = ids[0]
+			} else {
+				writeErrorCode(w, http.StatusBadRequest, "tenant_required", "select a tenant before creating a workspace")
+				return
+			}
+		}
+		var role, status string
+		terr := h.DB.QueryRow(r.Context(), `SELECT tm.role, tm.status FROM tenant_membership tm JOIN tenant t ON t.id=tm.tenant_id WHERE tm.tenant_id=$1::uuid AND tm.user_id=$2::uuid AND t.status='active'`, tenantID, userID).Scan(&role, &status)
+		if terr != nil || status != "active" {
+			writeErrorCode(w, http.StatusForbidden, "forbidden", "only active members of an active tenant may create workspaces")
+			return
+		}
+		if role != "admin" {
+			writeErrorCode(w, http.StatusForbidden, "forbidden", "only tenant admins may create workspaces")
+			return
+		}
+	}
 
 	// Self-host allowlist (#9400): when WORKSPACE_CREATION_ALLOWED_EMAILS is
 	// set, only those accounts may create workspaces. The UI does not hide
@@ -410,6 +514,12 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("create workspace failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to create workspace")
 		return
+	}
+	if tenantID != "" {
+		if _, err := tx.Exec(r.Context(), `UPDATE workspace SET tenant_id=$2::uuid WHERE id=$1`, ws.ID, tenantID); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to attach workspace to tenant")
+			return
+		}
 	}
 	// New workspaces default to Managed Bot Git identity; existing workspaces
 	// without this key retain host compatibility mode until opted in (MUL-10855).
