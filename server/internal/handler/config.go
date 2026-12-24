@@ -189,13 +189,9 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.DaemonSetupTarget = "self_host"
 	config.VCSIntegrationAvailable = h.cfg.VCSIntegrationEnabled
 	config.ThemeStoreEnabled = h.ThemeStore != nil
-	tenantMode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
-	if tenantMode == "" {
-		tenantMode = "legacy"
-	}
+	tenantMode := tenantModeName()
 	config.TenantMode = tenantMode
-	onboarding := strings.ToLower(strings.TrimSpace(os.Getenv("ONBOARDING_ENABLED")))
-	config.OnboardingEnabled = (onboarding == "" || onboarding == "true" || onboarding == "1" || onboarding == "yes") && tenantMode == "tenant"
+	config.OnboardingEnabled = onboardingEnabled() && tenantMode == "tenant"
 	platformCfg := strings.ToLower(strings.TrimSpace(os.Getenv("PLATFORM_CONSOLE_ENABLED")))
 	config.PlatformConsoleEnabled = platformCfg == "" || platformCfg == "true" || platformCfg == "1" || platformCfg == "yes"
 	config.JoinFlow = "invite_or_approval"

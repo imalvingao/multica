@@ -50,7 +50,7 @@ func (h *Handler) loadAgentAuthz(ctx context.Context, agentID string) (agentAuth
 	err := h.DB.QueryRow(ctx, `
 		SELECT id::text, tenant_id::text, workspace_id::text, COALESCE(scope_type,''), COALESCE(scope_id::text,''),
 		       COALESCE(lifecycle_status,'active'), COALESCE(manager_user_id::text,''), COALESCE(owner_id::text,''),
-		       COALESCE(permission_mode,'private'), COALESCE(legacy_invocation,true)
+		       COALESCE(permission_mode,'private') = 'private', COALESCE(legacy_invocation,true)
 		FROM agent WHERE id=$1::uuid
 	`, agentID).Scan(&a.ID, &tenantID, &a.WorkspaceID, &a.ScopeType, &a.ScopeID, &a.LifecycleStatus, &a.ManagerUserID, &a.OwnerID, &a.LegacyPrivate, &a.LegacyInvocation)
 	if tenantID != nil {
@@ -206,10 +206,16 @@ func (h *Handler) CreateAgentScopeChangeRequest(w http.ResponseWriter, r *http.R
 		writeSAASError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"request": map[string]any{
-		"id": reqID, "agent_id": agentID, "from_scope_type": cur.ScopeType, "from_scope_id": cur.ScopeID,
-		"to_scope_type": req.ToScopeType, "to_scope_id": req.ToScopeID, "status": "pending", "reason": req.Reason,
-	}})
+	created, _ := h.getScopeChangeRequest(ctx, reqID, c.Actor.UserID)
+	if created == nil {
+		created = map[string]any{
+			"id": reqID, "tenant_id": c.Agent.TenantID, "agent_id": agentID, "from_scope_type": cur.ScopeType,
+			"from_scope_id": cur.ScopeID, "to_scope_type": req.ToScopeType, "to_scope_id": req.ToScopeID,
+			"requested_by": c.Actor.UserID, "status": "pending", "reason": req.Reason,
+			"can_decide": false, "self_request": true,
+		}
+	}
+	writeJSON(w, http.StatusCreated, created)
 }
 
 func (h *Handler) ListAgentScopeChangeRequests(w http.ResponseWriter, r *http.Request) {
@@ -224,24 +230,10 @@ func (h *Handler) ListAgentScopeChangeRequests(w http.ResponseWriter, r *http.Re
 		writeSAASError(w, authz.ErrForbidden)
 		return
 	}
-	rows, err := h.DB.Query(ctx, `
-		SELECT id::text, from_scope_type, from_scope_id::text, to_scope_type, to_scope_id::text, requested_by::text, reason, status, created_at
-		FROM agent_scope_change_request WHERE agent_id=$1::uuid ORDER BY created_at DESC
-	`, agentID)
+	items, err := h.listScopeChangeRequests(ctx, c.Agent.TenantID, agentID, "", c.Actor, c.Tenant)
 	if err != nil {
 		writeSAASError(w, err)
 		return
-	}
-	defer rows.Close()
-	items := []map[string]any{}
-	for rows.Next() {
-		var id, fromT, fromID, toT, toID, by, reason, status string
-		var created time.Time
-		if err := rows.Scan(&id, &fromT, &fromID, &toT, &toID, &by, &reason, &status, &created); err != nil {
-			writeSAASError(w, err)
-			return
-		}
-		items = append(items, map[string]any{"id": id, "from_scope_type": fromT, "from_scope_id": fromID, "to_scope_type": toT, "to_scope_id": toID, "requested_by": by, "reason": reason, "status": status, "created_at": created.UTC().Format(time.RFC3339)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -325,7 +317,11 @@ func (h *Handler) DecideAgentScopeChange(approve bool) http.HandlerFunc {
 				writeSAASError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"status": "approved", "scope_type": toT, "scope_id": toID})
+			updated, _ := h.getScopeChangeRequest(ctx, reqID, actor.UserID)
+			if updated == nil {
+				updated = map[string]any{"id": reqID, "tenant_id": tenantID, "agent_id": agentID, "status": "approved", "scope_type": toT, "scope_id": toID}
+			}
+			writeJSON(w, http.StatusOK, updated)
 			return
 		}
 		// Reject: any target-scope manager may reject as well.
@@ -342,36 +338,148 @@ func (h *Handler) DecideAgentScopeChange(approve bool) http.HandlerFunc {
 			writeSAASError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "rejected"})
+		updated, _ := h.getScopeChangeRequest(ctx, reqID, actor.UserID)
+		if updated == nil {
+			updated = map[string]any{"id": reqID, "tenant_id": tenantID, "agent_id": agentID, "status": "rejected"}
+		}
+		writeJSON(w, http.StatusOK, updated)
 	}
 }
 
-// ListTenantScopeChangeRequests returns pending scope-change requests for TA.
+// ListTenantScopeChangeRequests returns scope-change requests for a tenant
+// admin, enriched with the agent/requester names and whether the caller may
+// decide each one (target-scope management, never their own request).
 func (h *Handler) ListTenantScopeChangeRequests(w http.ResponseWriter, r *http.Request) {
-	_, _, tenant, ok := h.requireTenantAdmin(w, r)
+	actor, _, tenant, ok := h.requireTenantAdmin(w, r)
 	if !ok {
 		return
 	}
-	rows, err := h.DB.Query(r.Context(), `
-		SELECT id::text, agent_id::text, from_scope_type, from_scope_id::text, to_scope_type, to_scope_id::text, requested_by::text, reason, status, created_at
-		FROM agent_scope_change_request WHERE tenant_id=$1::uuid AND status='pending' ORDER BY created_at DESC
-	`, tenant.ID)
+	tenantScope, _, err := h.loadTenantScope(r.Context(), tenant.ID, actor.UserID)
 	if err != nil {
 		writeSAASError(w, err)
 		return
 	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if status == "all" {
+		status = ""
+	}
+	if status != "" && status != "pending" && status != "approved" && status != "rejected" && status != "cancelled" {
+		writeSAASError(w, authz.ErrValidation)
+		return
+	}
+	items, err := h.listScopeChangeRequests(r.Context(), tenant.ID, "", status, actor, tenantScope)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// listScopeChangeRequests serializes scope-change requests and decorates each
+// with agent_name, requester_name, self_request and can_decide. tenantScope is
+// the viewer's tenant scope used for the target-scope capability decision.
+func (h *Handler) listScopeChangeRequests(ctx context.Context, tenantID, agentID, status string, viewer authz.Actor, tenantScope authz.TenantScope) ([]map[string]any, error) {
+	rows, err := h.DB.Query(ctx, `
+		SELECT r.id::text, r.tenant_id::text, r.agent_id::text, COALESCE(a.name,''),
+		       r.from_scope_type, r.from_scope_id::text, r.to_scope_type, r.to_scope_id::text,
+		       r.requested_by::text, COALESCE(u.name,''), r.reason, r.status,
+		       COALESCE(r.decided_by::text,''), r.decided_at, r.created_at
+		FROM agent_scope_change_request r
+		LEFT JOIN agent a ON a.id = r.agent_id
+		LEFT JOIN "user" u ON u.id = r.requested_by
+		WHERE r.tenant_id=$1::uuid
+		  AND ($2::uuid IS NULL OR r.agent_id=$2::uuid)
+		  AND ($3='' OR r.status=$3)
+		ORDER BY r.created_at DESC
+	`, tenantID, nullID(agentID), status)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, aid, fromT, fromID, toT, toID, by, reason, status string
+		var id, tid, aid, agentName, fromT, fromID, toT, toID, by, requesterName, reason, st, decidedBy string
+		var decidedAt *time.Time
 		var created time.Time
-		if err := rows.Scan(&id, &aid, &fromT, &fromID, &toT, &toID, &by, &reason, &status, &created); err != nil {
-			writeSAASError(w, err)
-			return
+		if err := rows.Scan(&id, &tid, &aid, &agentName, &fromT, &fromID, &toT, &toID, &by, &requesterName, &reason, &st, &decidedBy, &decidedAt, &created); err != nil {
+			return nil, err
 		}
-		items = append(items, map[string]any{"id": id, "agent_id": aid, "from_scope_type": fromT, "from_scope_id": fromID, "to_scope_type": toT, "to_scope_id": toID, "requested_by": by, "reason": reason, "status": status, "created_at": created.UTC().Format(time.RFC3339)})
+		selfRequest := viewer.UserID != "" && by == viewer.UserID
+		canDecide := false
+		if !selfRequest && st == "pending" {
+			wsRole, isLead := h.targetScopeRole(ctx, toT, toID, viewer.UserID)
+			canDecide = authz.CanApproveScopeChange(viewer, tenantScope, by, toT, toID, wsRole, isLead) == nil
+		}
+		items = append(items, map[string]any{
+			"id": id, "tenant_id": tid, "agent_id": aid, "agent_name": agentName,
+			"from_scope_type": fromT, "from_scope_id": fromID, "to_scope_type": toT, "to_scope_id": toID,
+			"requested_by": by, "requester_name": requesterName, "reason": reason, "status": st,
+			"decided_by": decidedBy, "decided_at": tsStr(decidedAt), "created_at": created.UTC().Format(time.RFC3339),
+			"can_decide": canDecide, "self_request": selfRequest,
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// targetScopeRole resolves the actor's role at a scope-change target so
+// CanApproveScopeChange can decide the request. Tenant and personal scopes need
+// no lookup.
+func (h *Handler) targetScopeRole(ctx context.Context, scopeType, scopeID, userID string) (string, bool) {
+	switch scopeType {
+	case authz.ScopeWorkspace:
+		var role string
+		_ = h.DB.QueryRow(ctx, `SELECT COALESCE(role,'') FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid`, scopeID, userID).Scan(&role)
+		return role, false
+	case authz.ScopeProject:
+		var wsID, leadID string
+		_ = h.DB.QueryRow(ctx, `SELECT workspace_id::text, COALESCE(lead_id::text,'') FROM project WHERE id=$1::uuid`, scopeID).Scan(&wsID, &leadID)
+		var role string
+		_ = h.DB.QueryRow(ctx, `SELECT COALESCE(role,'') FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid`, wsID, userID).Scan(&role)
+		return role, leadID != "" && leadID == userID
+	default:
+		return "", false
+	}
+}
+
+func (h *Handler) getScopeChangeRequest(ctx context.Context, reqID, viewerUserID string) (map[string]any, error) {
+	return h.getScopeChangeRequestWithDB(ctx, h.DB, reqID, viewerUserID)
+}
+
+type scopeChangeQueryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (h *Handler) getScopeChangeRequestWithTx(ctx context.Context, tx pgx.Tx, reqID, viewerUserID string) (map[string]any, error) {
+	return h.getScopeChangeRequestWithDB(ctx, tx, reqID, viewerUserID)
+}
+
+func (h *Handler) getScopeChangeRequestWithDB(ctx context.Context, q scopeChangeQueryer, reqID, viewerUserID string) (map[string]any, error) {
+	var tid, aid, agentName, fromT, fromID, toT, toID, by, requesterName, reason, st, decidedBy string
+	var decidedAt *time.Time
+	var created time.Time
+	err := q.QueryRow(ctx, `
+		SELECT r.tenant_id::text, r.agent_id::text, COALESCE(a.name,''),
+		       r.from_scope_type, r.from_scope_id::text, r.to_scope_type, r.to_scope_id::text,
+		       r.requested_by::text, COALESCE(u.name,''), r.reason, r.status,
+		       COALESCE(r.decided_by::text,''), r.decided_at, r.created_at
+		FROM agent_scope_change_request r
+		LEFT JOIN agent a ON a.id = r.agent_id
+		LEFT JOIN "user" u ON u.id = r.requested_by
+		WHERE r.id=$1::uuid
+	`, reqID).Scan(&tid, &aid, &agentName, &fromT, &fromID, &toT, &toID, &by, &requesterName, &reason, &st, &decidedBy, &decidedAt, &created)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"id": reqID, "tenant_id": tid, "agent_id": aid, "agent_name": agentName,
+		"from_scope_type": fromT, "from_scope_id": fromID, "to_scope_type": toT, "to_scope_id": toID,
+		"requested_by": by, "requester_name": requesterName, "reason": reason, "status": st,
+		"decided_by": decidedBy, "decided_at": tsStr(decidedAt), "created_at": created.UTC().Format(time.RFC3339),
+		"can_decide": false, "self_request": by == viewerUserID,
+	}, nil
 }
 
 // CreateAgentTransfer requests transferring an agent (and its management) to
@@ -386,6 +494,10 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.canManageAgentInContext(ctx, c) {
 		writeSAASError(w, authz.ErrForbidden)
+		return
+	}
+	if c.Agent.LifecycleStatus == authz.AgentLifecycleArchived {
+		writeSAASError(w, authz.ErrAgentArchived)
 		return
 	}
 	var req struct {
@@ -405,7 +517,6 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Recipient must be an active member of the agent's scope.
-	_ = req
 	var active int
 	if c.Agent.ScopeType == authz.ScopeProject {
 		_ = h.DB.QueryRow(ctx, `SELECT count(*) FROM project_member WHERE project_id=$1::uuid AND user_id=$2::uuid`, c.Agent.ScopeID, req.ToUserID).Scan(&active)
@@ -447,12 +558,113 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
+	// An agent with an open transfer proposal is paused until accepted.
+	if _, err := tx.Exec(ctx, `
+		UPDATE agent SET lifecycle_status='paused_pending_transfer',
+			paused_at=COALESCE(paused_at, now()), pause_reason=COALESCE(NULLIF(pause_reason,''), 'pending_transfer'), updated_at=now()
+		WHERE id=$1::uuid AND lifecycle_status <> 'archived'
+	`, agentID); err != nil {
+		writeSAASError(w, err)
+		return
+	}
 	_ = recordAudit(ctx, tx, r, audit.Event{TenantID: c.Agent.TenantID, WorkspaceID: c.Agent.WorkspaceID, Category: audit.CategoryAgent, Action: "agent.transfer.requested", ActorType: audit.ActorUser, ActorID: c.Actor.UserID, TargetType: "agent", TargetID: agentID, Metadata: map[string]any{"transfer_id": transferID, "to_user_id": req.ToUserID}})
 	if err := tx.Commit(ctx); err != nil {
 		writeSAASError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"transfer": map[string]any{"id": transferID, "agent_id": agentID, "to_user_id": req.ToUserID, "status": "pending"}})
+	if item, _ := h.getAgentTransfer(ctx, c.Agent.TenantID, transferID, c.Actor.UserID); item != nil {
+		writeJSON(w, http.StatusCreated, item)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": transferID, "agent_id": agentID, "to_user_id": req.ToUserID, "status": "pending"})
+}
+
+// ListAgentTransfers returns transfer records for one agent. Visible to the
+// agent's managers, tenant admins, and the recipient of a pending transfer.
+func (h *Handler) ListAgentTransfers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	agentID := chi.URLParam(r, "id")
+	c, err := h.loadActorAgentContext(ctx, r, agentID)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	items, err := h.queryAgentTransfers(ctx, c.Agent.TenantID, agentID, "", c.Actor.UserID)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	isTenantAdmin := c.Tenant.Role == authz.TenantRoleAdmin && c.Tenant.MembershipStatus == authz.MembershipActive
+	if !h.canManageAgentInContext(ctx, c) && !isTenantAdmin {
+		allowed := false
+		for _, it := range items {
+			if v, ok := it["can_accept"].(bool); ok && v {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeSAASError(w, authz.ErrForbidden)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) getAgentTransfer(ctx context.Context, tenantID, transferID, viewerUserID string) (map[string]any, error) {
+	items, err := h.queryAgentTransfers(ctx, tenantID, "", transferID, viewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	return items[0], nil
+}
+
+// queryAgentTransfers serializes agent_transfer rows with display names and
+// the viewer-specific can_accept flag.
+func (h *Handler) queryAgentTransfers(ctx context.Context, tenantID, agentID, transferID, viewerUserID string) ([]map[string]any, error) {
+	rows, err := h.DB.Query(ctx, `
+		SELECT t.id::text, t.tenant_id::text, t.agent_id::text, COALESCE(a.name,''),
+		       COALESCE(t.from_user_id::text,''), COALESCE(fu.name,''),
+		       COALESCE(t.to_user_id::text,''), COALESCE(tu.name,''),
+		       t.requested_by::text, COALESCE(t.reason,''), t.status,
+		       COALESCE(t.decided_by::text,''), t.decided_at, t.created_at
+		FROM agent_transfer t
+		LEFT JOIN agent a ON a.id = t.agent_id
+		LEFT JOIN "user" fu ON fu.id = t.from_user_id
+		LEFT JOIN "user" tu ON tu.id = t.to_user_id
+		WHERE t.tenant_id=$1::uuid
+		  AND ($2::uuid IS NULL OR t.agent_id=$2::uuid)
+		  AND ($3::uuid IS NULL OR t.id=$3::uuid)
+		ORDER BY t.created_at DESC
+	`, tenantID, nullID(agentID), nullID(transferID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []map[string]any{}
+	for rows.Next() {
+		var id, tid, aid, agentName, fromID, fromName, toID, toName, requestedBy, reason, status, decidedBy string
+		var decidedAt *time.Time
+		var created time.Time
+		if err := rows.Scan(&id, &tid, &aid, &agentName, &fromID, &fromName, &toID, &toName, &requestedBy, &reason, &status, &decidedBy, &decidedAt, &created); err != nil {
+			return nil, err
+		}
+		items = append(items, map[string]any{
+			"id": id, "tenant_id": tid, "agent_id": aid, "agent_name": agentName,
+			"from_user_id": fromID, "from_user_name": fromName,
+			"to_user_id": toID, "to_user_name": toName,
+			"requested_by": requestedBy, "reason": reason, "status": status,
+			"decided_by": decidedBy, "decided_at": tsStr(decidedAt), "created_at": created.UTC().Format(time.RFC3339),
+			"can_accept": status == "pending" && toID != "" && toID == viewerUserID,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
@@ -511,15 +723,32 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 				writeSAASError(w, err)
 				return
 			}
+			if err := bumpUserAuthzEpoch(ctx, tx, actor.UserID); err != nil {
+				writeSAASError(w, err)
+				return
+			}
 			_ = recordAudit(ctx, tx, r, audit.Event{TenantID: tenantID, Category: audit.CategoryAgent, Action: "agent.transfer.accepted", ActorType: audit.ActorUser, ActorID: actor.UserID, TargetType: "agent", TargetID: agentID, Metadata: map[string]any{"transfer_id": transferID}})
 			if err := tx.Commit(ctx); err != nil {
 				writeSAASError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "manager_user_id": actor.UserID})
+			if item, _ := h.getAgentTransfer(ctx, tenantID, transferID, actor.UserID); item != nil {
+				item["manager_user_id"] = actor.UserID
+				writeJSON(w, http.StatusOK, item)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"id": transferID, "agent_id": agentID, "status": "accepted", "manager_user_id": actor.UserID})
 			return
 		}
 		if _, err := tx.Exec(ctx, `UPDATE agent_transfer SET status='rejected', decided_by=$2::uuid, decided_at=now() WHERE id=$1::uuid`, transferID, actor.UserID); err != nil {
+			writeSAASError(w, err)
+			return
+		}
+		// Rejecting the only open proposal restores a paused agent to active.
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent SET lifecycle_status='active', paused_at=NULL, pause_reason=NULL, updated_at=now()
+			WHERE id=$1::uuid AND lifecycle_status='paused_pending_transfer'
+		`, agentID); err != nil {
 			writeSAASError(w, err)
 			return
 		}
@@ -528,7 +757,11 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 			writeSAASError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "rejected"})
+		if item, _ := h.getAgentTransfer(ctx, tenantID, transferID, actor.UserID); item != nil {
+			writeJSON(w, http.StatusOK, item)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": transferID, "agent_id": agentID, "status": "rejected"})
 	}
 }
 
@@ -546,6 +779,14 @@ func (h *Handler) SetAgentPaused(paused bool) http.HandlerFunc {
 			writeSAASError(w, authz.ErrForbidden)
 			return
 		}
+		var req struct {
+			Reason string `json:"reason"`
+		}
+		_ = decodeJSONBody(r, &req)
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			reason = "manager_paused"
+		}
 		tx, err := h.TxStarter.Begin(ctx)
 		if err != nil {
 			writeSAASError(w, err)
@@ -553,7 +794,7 @@ func (h *Handler) SetAgentPaused(paused bool) http.HandlerFunc {
 		}
 		defer tx.Rollback(ctx)
 		if paused {
-			tag, err := tx.Exec(ctx, `UPDATE agent SET lifecycle_status='suspended', paused_at=now(), pause_reason='manager_paused', updated_at=now() WHERE id=$1::uuid AND lifecycle_status <> 'archived'`, agentID)
+			tag, err := tx.Exec(ctx, `UPDATE agent SET lifecycle_status='suspended', paused_at=now(), pause_reason=$2, updated_at=now() WHERE id=$1::uuid AND lifecycle_status <> 'archived'`, agentID, reason)
 			if err != nil {
 				writeSAASError(w, err)
 				return
@@ -562,7 +803,7 @@ func (h *Handler) SetAgentPaused(paused bool) http.HandlerFunc {
 				writeSAASError(w, authz.ErrAgentArchived)
 				return
 			}
-			_ = recordAudit(ctx, tx, r, audit.Event{TenantID: c.Agent.TenantID, WorkspaceID: c.Agent.WorkspaceID, Category: audit.CategoryAgent, Action: "agent.paused", ActorType: audit.ActorUser, ActorID: c.Actor.UserID, TargetType: "agent", TargetID: agentID})
+			_ = recordAudit(ctx, tx, r, audit.Event{TenantID: c.Agent.TenantID, WorkspaceID: c.Agent.WorkspaceID, Category: audit.CategoryAgent, Action: "agent.paused", ActorType: audit.ActorUser, ActorID: c.Actor.UserID, TargetType: "agent", TargetID: agentID, Metadata: map[string]any{"reason": reason}})
 		} else {
 			var lifecycle string
 			if err := tx.QueryRow(ctx, `SELECT COALESCE(lifecycle_status,'active') FROM agent WHERE id=$1::uuid FOR UPDATE`, agentID).Scan(&lifecycle); err != nil {
@@ -579,10 +820,20 @@ func (h *Handler) SetAgentPaused(paused bool) http.HandlerFunc {
 			}
 			_ = recordAudit(ctx, tx, r, audit.Event{TenantID: c.Agent.TenantID, WorkspaceID: c.Agent.WorkspaceID, Category: audit.CategoryAgent, Action: "agent.resumed", ActorType: audit.ActorUser, ActorID: c.Actor.UserID, TargetType: "agent", TargetID: agentID})
 		}
+		var lifecycle, pauseReason string
+		var pausedAt *time.Time
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(lifecycle_status,'active'), paused_at, COALESCE(pause_reason,'') FROM agent WHERE id=$1::uuid`, agentID).Scan(&lifecycle, &pausedAt, &pauseReason); err != nil {
+			writeSAASError(w, err)
+			return
+		}
 		if err := tx.Commit(ctx); err != nil {
 			writeSAASError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": paused})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": agentID, "lifecycle_status": lifecycle,
+			"paused_at": tsPtr(pausedAt), "pause_reason": nullText(pauseReason),
+			"ok": true, "paused": paused,
+		})
 	}
 }

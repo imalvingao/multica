@@ -392,7 +392,13 @@ func (h *Handler) AccessConversion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Mode == "preview" {
-		writeJSON(w, http.StatusOK, map[string]any{"mode": "preview", "plan": plan})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode": "preview", "plan": plan,
+			"project_id": plan.ProjectID, "expected_hash": plan.ExpectedHash,
+			"will_add":           h.accessConversionMembers(ctx, plan.WillAdd),
+			"will_remove":        []any{},
+			"self_grant_blocked": plan.SelfBlocked,
+		})
 		return
 	}
 	if req.ExpectedHash == "" || req.ExpectedHash != plan.ExpectedHash {
@@ -415,7 +421,22 @@ func (h *Handler) AccessConversion(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": "apply", "plan": plan, "visibility": "members", "legacy_access": false})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"applied": true, "project_id": pid, "expected_hash": plan.ExpectedHash,
+		"mode": "apply", "plan": plan, "visibility": "members", "legacy_access": false,
+	})
+}
+
+// accessConversionMembers expands member ids for the preview JSON shape
+// ({user_id,name,email}) with masked emails.
+func (h *Handler) accessConversionMembers(ctx context.Context, ids []string) []map[string]any {
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		name, email := "", ""
+		_ = h.DB.QueryRow(ctx, `SELECT name, COALESCE(email,'') FROM "user" WHERE id=$1::uuid`, id).Scan(&name, &email)
+		out = append(out, map[string]any{"user_id": id, "name": name, "email": maskEmail(email)})
+	}
+	return out
 }
 
 // BatchAccessConversion confirms multiple previewed conversions (TA only).
@@ -536,7 +557,9 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	ctx := r.Context()
-	_, conf, err := tenantmigrate.Inventory(ctx, h.pool(), tenantmigrate.Options{})
+	// Inventory is scoped to the target tenant, so a conflict id that belongs
+	// to another tenant never enters byID and resolves as not_found.
+	_, conf, err := tenantmigrate.Inventory(ctx, h.pool(), tenantmigrate.Options{TenantID: tenantID})
 	if err != nil {
 		writeSAASError(w, err)
 		return
@@ -678,7 +701,7 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 		writeSAASError(w, err)
 		return
 	}
-	writeJSON(w, httpStatus, map[string]any{"results": results})
+	writeJSON(w, httpStatus, map[string]any{"items": results, "results": results})
 }
 
 func actorTypeForActor(actor authz.Actor) string {

@@ -513,6 +513,18 @@ func (h *Handler) ListMyInvitations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if tenantSaaSEnabled() {
+		tenantInvites, terr := h.listMyTenantInvitations(r.Context(), user)
+		if terr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list invitations")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"tenant_invitations":    tenantInvites,
+			"workspace_invitations": resp,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -532,6 +544,12 @@ func (h *Handler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	inv, err := h.Queries.GetInvitation(r.Context(), invitationUUID)
 	if err != nil {
+		// Enterprise invitations live in tenant_invitation; the same
+		// /api/invitations/{id}/accept path serves both kinds.
+		if errors.Is(err, pgx.ErrNoRows) {
+			h.acceptTenantInvitation(w, r, userID, invitationUUID)
+			return
+		}
 		writeError(w, http.StatusNotFound, "invitation not found")
 		return
 	}
@@ -785,6 +803,10 @@ func (h *Handler) DeclineInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	inv, err := h.Queries.GetInvitation(r.Context(), invitationUUID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			h.declineTenantInvitation(w, r, userID, invitationUUID)
+			return
+		}
 		writeError(w, http.StatusNotFound, "invitation not found")
 		return
 	}

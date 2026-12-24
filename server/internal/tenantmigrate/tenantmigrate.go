@@ -44,6 +44,11 @@ type Options struct {
 	ReportDir         string
 	AllowConflicts    bool
 	DryRun            bool
+	// TenantID, when set, restricts inventory and conflict scans to one tenant.
+	// The migration CLI leaves it empty (whole database); tenant console and
+	// platform proxy endpoints pass the target tenant so reports never leak
+	// other tenants' workspaces.
+	TenantID string
 }
 
 func (o Options) tenantName() string {
@@ -68,6 +73,13 @@ func (o Options) batchSize() int {
 		return o.BatchSize
 	}
 	return 1000
+}
+
+func (o Options) tenantFilter() any {
+	if strings.TrimSpace(o.TenantID) == "" {
+		return nil
+	}
+	return strings.TrimSpace(o.TenantID)
 }
 
 // MigrationEnabled reports whether write commands are explicitly enabled.
@@ -325,11 +337,14 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 	// Owners aggregated to candidate admins.
 	ownerRows, err := pool.Query(ctx, `
 		SELECT m.user_id::text, u.email, count(DISTINCT m.workspace_id)::int
-		FROM member m JOIN "user" u ON u.id = m.user_id
+		FROM member m
+		JOIN "user" u ON u.id = m.user_id
+		JOIN workspace w ON w.id = m.workspace_id
 		WHERE m.role = 'owner' AND u.deleted_at IS NULL
+		  AND ($1::uuid IS NULL OR w.tenant_id = $1::uuid)
 		GROUP BY m.user_id, u.email
 		ORDER BY count(DISTINCT m.workspace_id) DESC, m.user_id
-	`)
+	`, opts.tenantFilter())
 	if err != nil {
 		return inv, ConflictsReport{}, err
 	}
@@ -358,7 +373,11 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 		TenantName: opts.tenantName(), WorkspaceCount: len(inv.Workspaces), OwnerCandidates: candidates,
 	})
 
-	wsRows, err := pool.Query(ctx, `SELECT id::text, slug FROM workspace ORDER BY slug, id`)
+	wsRows, err := pool.Query(ctx, `
+		SELECT id::text, slug FROM workspace
+		WHERE ($1::uuid IS NULL OR tenant_id = $1::uuid)
+		ORDER BY slug, id
+	`, opts.tenantFilter())
 	if err != nil {
 		return inv, ConflictsReport{}, err
 	}
@@ -398,8 +417,9 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 		JOIN workspace w ON w.id = m.workspace_id
 		LEFT JOIN tenant_membership tm ON tm.user_id = m.user_id AND tm.tenant_id = w.tenant_id
 		WHERE m.role = 'guest'
+		  AND ($1::uuid IS NULL OR w.tenant_id = $1::uuid)
 		ORDER BY m.workspace_id, m.user_id
-	`)
+	`, opts.tenantFilter())
 	if err != nil {
 		return inv, ConflictsReport{}, err
 	}
@@ -620,7 +640,12 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 	}
 
 	// Orphan runtimes.
-	rtRows, err := pool.Query(ctx, `SELECT id::text, workspace_id::text FROM agent_runtime WHERE owner_id IS NULL ORDER BY id`)
+	rtRows, err := pool.Query(ctx, `
+		SELECT r.id::text, r.workspace_id::text FROM agent_runtime r
+		JOIN workspace w ON w.id = r.workspace_id
+		WHERE r.owner_id IS NULL AND ($1::uuid IS NULL OR w.tenant_id = $1::uuid)
+		ORDER BY r.id
+	`, opts.tenantFilter())
 	if err == nil {
 		for rtRows.Next() {
 			var id, wid string
@@ -645,6 +670,9 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 	summary := ConflictSummary{Total: len(conflicts), ByType: map[string]int{}}
 	for i := range conflicts {
 		c := &conflicts[i]
+		if c.Status == "" {
+			c.Status = "pending_confirmation"
+		}
 		if res, ok := resolutions[c.ID]; ok && c.Status == "pending_confirmation" {
 			c.Status = res.Status
 			c.Resolution = res.Resolution

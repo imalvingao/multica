@@ -134,7 +134,8 @@ func (q *Queries) GetWorkspaceTenantContext(ctx context.Context, arg GetWorkspac
 
 const insertWorkspaceMemberIfMissing = `-- name: InsertWorkspaceMemberIfMissing :exec
 INSERT INTO member (workspace_id, user_id, role)
-VALUES ($1, $2, $3)
+SELECT $1, $2, $3
+WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 ON CONFLICT (workspace_id, user_id) DO NOTHING
 `
 

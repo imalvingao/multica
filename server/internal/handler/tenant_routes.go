@@ -8,6 +8,7 @@ import "github.com/go-chi/chi/v5"
 func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 	// Platform administration / audit / read-only content namespace.
 	r.Route("/api/platform", func(r chi.Router) {
+		r.Use(requireTenantSaaSEnabled)
 		r.Get("/me", h.PlatformMe)
 		r.Get("/tenants", h.PlatformListTenants)
 		r.Post("/tenants", h.PlatformCreateTenant)
@@ -46,11 +47,16 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 			r.Get("/workspaces/{wid}/agents", h.PlatformContentWorkspaceAgents)
 			r.Get("/workspaces/{wid}/agents/{aid}", h.PlatformContentWorkspaceAgent)
 			r.Get("/workspaces/{wid}/agents/{aid}/runs", h.PlatformContentAgentRuns)
+			r.Get("/workspaces/{wid}/autopilots", h.PlatformContentAutopilots)
+			r.Get("/workspaces/{wid}/autopilots/{autopilotId}/runs", h.PlatformContentAutopilotRuns)
+			r.Get("/workspaces/{wid}/attachments", h.PlatformContentAttachments)
 			r.Get("/workspaces/{wid}/attachments/{attachmentId}", h.PlatformContentAttachmentMeta)
 			r.Get("/workspaces/{wid}/attachments/{attachmentId}/download", h.PlatformContentAttachmentDownload)
 			r.Get("/agents", h.PlatformContentAgents)
 			r.Get("/agents/{aid}", h.PlatformContentAgentByID)
 			r.Get("/agents/{aid}/runs", h.PlatformContentAgentRunsAny)
+			r.Get("/agents/{aid}/chat-sessions", h.PlatformContentAgentChatSessions)
+			r.Get("/agents/{aid}/chat-sessions/{sid}/messages", h.PlatformContentAgentChatMessages)
 			r.Get("/personal-agents", h.PlatformContentPersonalAgents)
 			r.Get("/personal-agents/{aid}", h.PlatformContentPersonalAgent)
 			r.Get("/personal-agents/{aid}/runs", h.PlatformContentPersonalAgentRuns)
@@ -63,6 +69,7 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 
 	// Self-service onboarding.
 	r.Route("/api/onboarding", func(r chi.Router) {
+		r.Use(requireTenantOnboardingMode)
 		r.Post("/applications", h.CreateOnboardingApplication)
 		r.Get("/applications/mine", h.GetMyOnboardingApplication)
 		r.Get("/applications/{id}", h.GetOnboardingApplication)
@@ -74,6 +81,7 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 
 	// Tenant console APIs.
 	r.Route("/api/tenants", func(r chi.Router) {
+		r.Use(requireTenantControlPlaneMode)
 		r.Get("/", h.ListTenants)
 		r.Get("/{tid}", h.GetTenant)
 		r.Patch("/{tid}", h.PatchTenant)
@@ -96,25 +104,31 @@ func (h *Handler) RegisterTenantSaaSRoutes(r chi.Router) {
 		r.Post("/{tid}/migration/access-conversion/batch", h.BatchAccessConversion)
 	})
 
-	// Workspace governance routes that do not require content membership.
-	r.Route("/api/workspaces/{id}", func(r chi.Router) {
-		r.Post("/join-requests", h.CreateWorkspaceJoinRequest)
-		r.Get("/join-requests", h.ListWorkspaceJoinRequests)
-		r.Post("/join-requests/{reqId}/approve", h.DecideWorkspaceJoinRequest(true))
-		r.Post("/join-requests/{reqId}/reject", h.DecideWorkspaceJoinRequest(false))
-		r.Post("/projects/{pid}/access-conversion", h.AccessConversion)
-	})
+}
 
-	// Agent scope lifecycle routes.
-	r.Route("/api/agents/{id}", func(r chi.Router) {
-		r.Post("/scope-change-requests", h.CreateAgentScopeChangeRequest)
-		r.Get("/scope-change-requests", h.ListAgentScopeChangeRequests)
-		r.Post("/scope-change-requests/{reqId}/approve", h.DecideAgentScopeChange(true))
-		r.Post("/scope-change-requests/{reqId}/reject", h.DecideAgentScopeChange(false))
-		r.Post("/transfers", h.CreateAgentTransfer)
-		r.Post("/transfers/{transferId}/accept", h.DecideAgentTransfer(true))
-		r.Post("/transfers/{transferId}/reject", h.DecideAgentTransfer(false))
-		r.Post("/pause", h.SetAgentPaused(true))
-		r.Post("/resume", h.SetAgentPaused(false))
-	})
+// RegisterTenantWorkspaceRoutes mounts workspace governance routes inside the
+// existing /api/workspaces/{id} route tree. Mounting a second chi route for
+// that pattern would replace the workspace subtree and hide its content routes.
+func (h *Handler) RegisterTenantWorkspaceRoutes(r chi.Router) {
+	r.With(requireTenantModeFull).Post("/join-requests", h.CreateWorkspaceJoinRequest)
+	r.With(requireTenantModeFull).Get("/join-requests", h.ListWorkspaceJoinRequests)
+	r.With(requireTenantModeFull).Post("/join-requests/{reqId}/approve", h.DecideWorkspaceJoinRequest(true))
+	r.With(requireTenantModeFull).Post("/join-requests/{reqId}/reject", h.DecideWorkspaceJoinRequest(false))
+	r.With(requireTenantSaaSEnabled).Post("/projects/{pid}/access-conversion", h.AccessConversion)
+}
+
+// RegisterTenantAgentRoutes mounts agent scope lifecycle routes inside the
+// existing /api/agents/{id} route tree for the same reason.
+func (h *Handler) RegisterTenantAgentRoutes(r chi.Router) {
+	r.Use(requireTenantModeFull)
+	r.Post("/scope-change-requests", h.CreateAgentScopeChangeRequest)
+	r.Get("/scope-change-requests", h.ListAgentScopeChangeRequests)
+	r.Post("/scope-change-requests/{reqId}/approve", h.DecideAgentScopeChange(true))
+	r.Post("/scope-change-requests/{reqId}/reject", h.DecideAgentScopeChange(false))
+	r.Get("/transfers", h.ListAgentTransfers)
+	r.Post("/transfers", h.CreateAgentTransfer)
+	r.Post("/transfers/{transferId}/accept", h.DecideAgentTransfer(true))
+	r.Post("/transfers/{transferId}/reject", h.DecideAgentTransfer(false))
+	r.Post("/pause", h.SetAgentPaused(true))
+	r.Post("/resume", h.SetAgentPaused(false))
 }

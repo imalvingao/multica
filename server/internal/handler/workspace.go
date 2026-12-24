@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
@@ -113,6 +114,9 @@ type WorkspaceResponse struct {
 	IssuePrefix  string          `json:"issue_prefix"`
 	AvatarURL    *string         `json:"avatar_url"`
 	FeatureFlags map[string]bool `json:"feature_flags,omitempty"`
+	TenantID     *string         `json:"tenant_id,omitempty"`
+	TenantStatus string          `json:"tenant_status,omitempty"`
+	JoinState    string          `json:"join_state,omitempty"`
 	CreatedAt    string          `json:"created_at"`
 	UpdatedAt    string          `json:"updated_at"`
 	PinnedAt     *string         `json:"pinned_at,omitempty"`
@@ -216,27 +220,40 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type workspaceListing struct {
-		ws       db.Workspace
-		role     string
-		pinnedAt pgtype.Timestamptz
+		ws           db.Workspace
+		role         string
+		pinnedAt     pgtype.Timestamptz
+		tenantID     string
+		tenantStatus string
 	}
 	workspaces := []workspaceListing{}
 	if tenantModeEnforced() {
 		tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+		// A restricted guest has tenant_membership(role='guest', status='restricted')
+		// rather than an active membership. It still keeps access to its
+		// original workspaces as a workspace guest (design R3), so tenant
+		// resolution must include that relationship; management surfaces
+		// (/api/tenants/*, directory, join requests) stay closed for it.
+		accessible := map[string]bool{}
+		rows, qerr := h.DB.Query(r.Context(), `
+			SELECT tenant_id::text FROM tenant_membership
+			WHERE user_id=$1::uuid
+			  AND (status='active' OR (role='guest' AND status='restricted'))
+		`, userID)
+		if qerr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list workspaces")
+			return
+		}
+		ids := []string{}
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil && !accessible[id] {
+				accessible[id] = true
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
 		if tenantID == "" {
-			rows, qerr := h.DB.Query(r.Context(), `SELECT tenant_id::text FROM tenant_membership WHERE user_id=$1::uuid AND status='active' GROUP BY tenant_id`, userID)
-			if qerr != nil {
-				writeError(w, http.StatusInternalServerError, "failed to list workspaces")
-				return
-			}
-			ids := []string{}
-			for rows.Next() {
-				var id string
-				if rows.Scan(&id) == nil {
-					ids = append(ids, id)
-				}
-			}
-			rows.Close()
 			switch len(ids) {
 			case 0:
 				writeJSON(w, http.StatusOK, []WorkspaceResponse{})
@@ -247,15 +264,16 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 				writeErrorCode(w, http.StatusBadRequest, "tenant_required", "select a tenant before listing workspaces")
 				return
 			}
-		} else {
-			var ok bool
-			_ = h.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND status='active')`, tenantID, userID).Scan(&ok)
-			if !ok {
-				writeErrorCode(w, http.StatusForbidden, "forbidden", "not an active member of this tenant")
-				return
-			}
+		} else if !accessible[tenantID] {
+			writeErrorCode(w, http.StatusForbidden, "forbidden", "not a member of this tenant")
+			return
 		}
-		rows, qerr := h.Queries.ListWorkspacesForTenantMember(r.Context(), db.ListWorkspacesForTenantMemberParams{
+		var tenantStatus string
+		if err := h.DB.QueryRow(r.Context(), `SELECT status FROM tenant WHERE id=$1::uuid`, tenantID).Scan(&tenantStatus); err == nil && tenantStatus == authz.TenantSuspended {
+			writeErrorCode(w, http.StatusForbidden, "tenant_suspended", "tenant is suspended")
+			return
+		}
+		wsRows, qerr := h.Queries.ListWorkspacesForTenantMember(r.Context(), db.ListWorkspacesForTenantMemberParams{
 			UserID:   parseUUID(userID),
 			TenantID: parseUUID(tenantID),
 		})
@@ -263,7 +281,7 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to list workspaces")
 			return
 		}
-		for _, ws := range rows {
+		for _, ws := range wsRows {
 			workspaces = append(workspaces, workspaceListing{
 				ws: db.Workspace{
 					ID: ws.ID, Name: ws.Name, Slug: ws.Slug, Description: ws.Description,
@@ -272,7 +290,7 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 					IssueCounter: ws.IssueCounter, AvatarUrl: ws.AvatarUrl,
 					AttributionFailClosed: ws.AttributionFailClosed,
 				},
-				role: ws.Role, pinnedAt: ws.PinnedAt,
+				role: ws.Role, pinnedAt: ws.PinnedAt, tenantID: tenantID, tenantStatus: tenantStatus,
 			})
 		}
 	} else {
@@ -315,6 +333,12 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if listing.pinnedAt.Valid {
 			pinnedAt := timestampToString(listing.pinnedAt)
 			item.PinnedAt = &pinnedAt
+		}
+		if listing.tenantID != "" {
+			tid := listing.tenantID
+			item.TenantID = &tid
+			item.TenantStatus = listing.tenantStatus
+			item.JoinState = "joined"
 		}
 		resp = append(resp, item)
 	}

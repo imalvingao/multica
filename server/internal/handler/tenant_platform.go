@@ -27,6 +27,9 @@ import (
 // listed in PLATFORM_ADMIN_EMAILS. It is idempotent and safe to call at boot
 // and on login. Grants are audited.
 func (h *Handler) EnsurePlatformAdmins(ctx context.Context) {
+	if !tenantSaaSEnabled() {
+		return
+	}
 	raw := strings.TrimSpace(getenv("PLATFORM_ADMIN_EMAILS"))
 	if raw == "" {
 		return
@@ -41,21 +44,46 @@ func (h *Handler) EnsurePlatformAdmins(ctx context.Context) {
 		if err != nil {
 			continue // granted on first login/registration of that email
 		}
-		tag, err := h.DB.Exec(ctx, `
-			INSERT INTO platform_admin (user_id, role, created_by_system)
-			VALUES ($1::uuid, 'super_admin', true)
-			ON CONFLICT (user_id) DO NOTHING
-		`, userID)
-		if err != nil {
-			continue
+		h.grantPlatformAdmin(ctx, userID)
+	}
+}
+
+// EnsurePlatformAdminForUser grants platform_admin when the signed-in user's
+// email is listed in PLATFORM_ADMIN_EMAILS. Called on login and registration
+// (design §3.3c: boot plus registration) so accounts created after server
+// start still bootstrap as platform admins. Idempotent and audited.
+func (h *Handler) EnsurePlatformAdminForUser(ctx context.Context, userID, email string) {
+	if !tenantSaaSEnabled() {
+		return
+	}
+	raw := strings.TrimSpace(getenv("PLATFORM_ADMIN_EMAILS"))
+	if raw == "" || userID == "" {
+		return
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	for _, listed := range strings.Split(raw, ",") {
+		if strings.TrimSpace(strings.ToLower(listed)) == email {
+			h.grantPlatformAdmin(ctx, userID)
+			return
 		}
-		if tag.RowsAffected() > 0 {
-			_ = audit.Record(ctx, h.DB, audit.Event{
-				Category: audit.CategoryAuth, Action: "platform_admin.granted",
-				ActorType: audit.ActorSystem, TargetType: "platform_admin", TargetID: userID,
-				Result: audit.ResultSuccess, Metadata: map[string]any{"source": "PLATFORM_ADMIN_EMAILS"},
-			})
-		}
+	}
+}
+
+func (h *Handler) grantPlatformAdmin(ctx context.Context, userID string) {
+	tag, err := h.DB.Exec(ctx, `
+		INSERT INTO platform_admin (user_id, role, created_by_system)
+		VALUES ($1::uuid, 'super_admin', true)
+		ON CONFLICT (user_id) DO NOTHING
+	`, userID)
+	if err != nil {
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		_ = audit.Record(ctx, h.DB, audit.Event{
+			Category: audit.CategoryAuth, Action: "platform_admin.granted",
+			ActorType: audit.ActorSystem, TargetType: "platform_admin", TargetID: userID,
+			Result: audit.ResultSuccess, Metadata: map[string]any{"source": "PLATFORM_ADMIN_EMAILS"},
+		})
 	}
 }
 
@@ -1039,26 +1067,24 @@ func (h *Handler) PlatformRejectApplication(w http.ResponseWriter, r *http.Reque
 // Migration reports / conflict resolution (platform proxy)
 // ---------------------------------------------------------------------------
 
-func (h *Handler) PlatformMigrationReports(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requirePlatformAdmin(w, r); !ok {
-		return
-	}
-	inv, conf, err := tenantmigrate.Inventory(r.Context(), h.pool(), tenantmigrate.Options{})
-	if err != nil {
-		writeSAASError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"inventory": inv, "conflicts": conf, "readiness": conf.Readiness,
-	})
-}
-
 func (h *Handler) PlatformResolveConflicts(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.requirePlatformAdmin(w, r)
 	if !ok {
 		return
 	}
 	tenantID := chi.URLParam(r, "tid")
+	if _, ok := parseUUIDOrBadRequest(w, tenantID, "tenant id"); !ok {
+		return
+	}
+	var exists bool
+	if err := h.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1::uuid)`, tenantID).Scan(&exists); err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	if !exists {
+		writeSAASError(w, authz.ErrNotFound)
+		return
+	}
 	h.resolveMigrationConflicts(w, r, actor, tenantID, true)
 }
 
@@ -1862,6 +1888,188 @@ func (h *Handler) PlatformContentSearch(w http.ResponseWriter, r *http.Request) 
 			rows.Close()
 		}
 		return map[string]any{"items": items, "next_cursor": nil}, nil
+	})
+}
+
+// PlatformContentAttachments lists attachment metadata for a workspace
+// (read-only). URLs and credentials are never included.
+func (h *Handler) PlatformContentAttachments(w http.ResponseWriter, r *http.Request) {
+	tenantID, wid := chi.URLParam(r, "tid"), chi.URLParam(r, "wid")
+	h.platformRead(w, r, tenantID, platformAuditMeta{WorkspaceID: wid, TargetType: "attachment"}, func(ctx context.Context) (any, error) {
+		if err := h.platformWorkspaceInTenant(ctx, tenantID, wid); err != nil {
+			return nil, err
+		}
+		rows, err := h.DB.Query(ctx, `
+			SELECT id::text, filename, content_type, size_bytes, COALESCE(issue_id::text,''),
+			       COALESCE(comment_id::text,''), uploader_type, created_at
+			FROM attachment WHERE workspace_id=$1::uuid ORDER BY created_at DESC LIMIT 100
+		`, wid)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var id, filename, contentType, issueID, commentID, uploaderType string
+			var size int64
+			var created time.Time
+			if err := rows.Scan(&id, &filename, &contentType, &size, &issueID, &commentID, &uploaderType, &created); err != nil {
+				return nil, err
+			}
+			items = append(items, map[string]any{
+				"id": id, "filename": filename, "content_type": contentType,
+				"size": size, "size_bytes": size, "issue_id": issueID,
+				"comment_id": commentID, "uploader_type": uploaderType,
+				"created_at": created.UTC().Format(time.RFC3339),
+			})
+		}
+		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
+	})
+}
+
+// PlatformContentAutopilots lists workspace autopilot configurations in the
+// read-only namespace (metadata only, no credentials).
+func (h *Handler) PlatformContentAutopilots(w http.ResponseWriter, r *http.Request) {
+	tenantID, wid := chi.URLParam(r, "tid"), chi.URLParam(r, "wid")
+	h.platformRead(w, r, tenantID, platformAuditMeta{WorkspaceID: wid, TargetType: "autopilot"}, func(ctx context.Context) (any, error) {
+		if err := h.platformWorkspaceInTenant(ctx, tenantID, wid); err != nil {
+			return nil, err
+		}
+		rows, err := h.DB.Query(ctx, `
+			SELECT id::text, title, COALESCE(description,''), status, execution_mode,
+			       COALESCE(assignee_type,''), COALESCE(assignee_id::text,''), COALESCE(project_id::text,''),
+			       COALESCE(pause_reason,''), created_at, updated_at
+			FROM autopilot WHERE workspace_id=$1::uuid ORDER BY created_at DESC LIMIT 100
+		`, wid)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var id, title, desc, status, mode, assigneeType, assigneeID, projectID, pauseReason string
+			var created, updated time.Time
+			if err := rows.Scan(&id, &title, &desc, &status, &mode, &assigneeType, &assigneeID, &projectID, &pauseReason, &created, &updated); err != nil {
+				return nil, err
+			}
+			items = append(items, map[string]any{
+				"id": id, "title": title, "description": desc, "status": status,
+				"execution_mode": mode, "assignee_type": assigneeType, "assignee_id": assigneeID,
+				"project_id": projectID, "pause_reason": pauseReason,
+				"created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339),
+			})
+		}
+		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
+	})
+}
+
+// PlatformContentAutopilotRuns lists runs of one autopilot in a workspace.
+func (h *Handler) PlatformContentAutopilotRuns(w http.ResponseWriter, r *http.Request) {
+	tenantID, wid, aid := chi.URLParam(r, "tid"), chi.URLParam(r, "wid"), chi.URLParam(r, "autopilotId")
+	h.platformRead(w, r, tenantID, platformAuditMeta{WorkspaceID: wid, TargetType: "run", TargetID: aid}, func(ctx context.Context) (any, error) {
+		if err := h.platformWorkspaceInTenant(ctx, tenantID, wid); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if err := h.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM autopilot WHERE id=$1::uuid AND workspace_id=$2::uuid)`, aid, wid).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, pgx.ErrNoRows
+		}
+		rows, err := h.DB.Query(ctx, `
+			SELECT id::text, status, COALESCE(failure_reason,''), COALESCE(reason_code,''),
+			       source, triggered_at, completed_at, created_at
+			FROM autopilot_run WHERE autopilot_id=$1::uuid ORDER BY created_at DESC LIMIT 100
+		`, aid)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var id, status, failureReason, reasonCode, source string
+			var triggeredAt, created time.Time
+			var completed *time.Time
+			if err := rows.Scan(&id, &status, &failureReason, &reasonCode, &source, &triggeredAt, &completed, &created); err != nil {
+				return nil, err
+			}
+			items = append(items, map[string]any{
+				"id": id, "status": status, "error": failureReason, "failure_reason": failureReason,
+				"reason_code": reasonCode, "summary": reasonCode, "source": source,
+				"started_at": triggeredAt.UTC().Format(time.RFC3339), "completed_at": tsPtr(completed),
+				"created_at": created.UTC().Format(time.RFC3339),
+			})
+		}
+		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
+	})
+}
+
+// PlatformContentAgentChatSessions lists chat sessions of one tenant agent.
+func (h *Handler) PlatformContentAgentChatSessions(w http.ResponseWriter, r *http.Request) {
+	tenantID, aid := chi.URLParam(r, "tid"), chi.URLParam(r, "aid")
+	h.platformRead(w, r, tenantID, platformAuditMeta{TargetType: "chat_session", TargetID: aid}, func(ctx context.Context) (any, error) {
+		var ok bool
+		if err := h.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent WHERE id=$1::uuid AND tenant_id=$2::uuid)`, aid, tenantID).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, pgx.ErrNoRows
+		}
+		rows, err := h.DB.Query(ctx, `
+			SELECT id::text, COALESCE(title,''), COALESCE(creator_id::text,''), agent_id::text,
+			       created_at, updated_at
+			FROM chat_session WHERE agent_id=$1::uuid ORDER BY created_at DESC LIMIT 100
+		`, aid)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var id, title, creatorID, agentID string
+			var created, updated time.Time
+			if err := rows.Scan(&id, &title, &creatorID, &agentID, &created, &updated); err != nil {
+				return nil, err
+			}
+			items = append(items, map[string]any{
+				"id": id, "title": title, "creator_id": creatorID, "agent_id": agentID,
+				"created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339),
+			})
+		}
+		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
+	})
+}
+
+// PlatformContentAgentChatMessages lists messages of one tenant agent session.
+func (h *Handler) PlatformContentAgentChatMessages(w http.ResponseWriter, r *http.Request) {
+	tenantID, aid, sid := chi.URLParam(r, "tid"), chi.URLParam(r, "aid"), chi.URLParam(r, "sid")
+	h.platformRead(w, r, tenantID, platformAuditMeta{TargetType: "chat_message", TargetID: sid}, func(ctx context.Context) (any, error) {
+		var ok bool
+		if err := h.DB.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM chat_session cs JOIN agent a ON a.id=cs.agent_id
+			              WHERE cs.id=$1::uuid AND cs.agent_id=$2::uuid AND a.tenant_id=$3::uuid)
+		`, sid, aid, tenantID).Scan(&ok); err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, pgx.ErrNoRows
+		}
+		rows, err := h.DB.Query(ctx, `SELECT id::text, role, content, created_at FROM chat_message WHERE chat_session_id=$1::uuid ORDER BY created_at ASC LIMIT 200`, sid)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []map[string]any{}
+		for rows.Next() {
+			var id, role, content string
+			var created time.Time
+			if err := rows.Scan(&id, &role, &content, &created); err != nil {
+				return nil, err
+			}
+			items = append(items, map[string]any{"id": id, "role": role, "content": content, "created_at": created.UTC().Format(time.RFC3339)})
+		}
+		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
 	})
 }
 

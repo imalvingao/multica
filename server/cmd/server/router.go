@@ -521,6 +521,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		AgentProgressGrace:             envNonNegativeDuration("MULTICA_AGENT_PROGRESS_GRACE", defaultAgentProgressGrace),
 	}
 	h := handler.New(queries, pool, hub, bus, emailSvc, store, cfSigner, analyticsClient, signupConfig, daemonHub)
+	// PLATFORM_ADMIN_EMAILS bootstraps existing super admins at startup;
+	// first-login/registration paths call EnsurePlatformAdminForUser for
+	// accounts created after boot.
+	h.EnsurePlatformAdmins(context.Background())
 	invitationRateLimits := handler.DefaultInvitationRateLimits()
 	invitationRateLimits.Actor.Limit = envNonNegativeInt("RATE_LIMIT_INVITATION_ACTOR_10M", invitationRateLimits.Actor.Limit)
 	invitationRateLimits.Workspace.Limit = envNonNegativeInt("RATE_LIMIT_INVITATION_WORKSPACE_24H", invitationRateLimits.Workspace.Limit)
@@ -2117,6 +2121,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/", h.ListWorkspaces)
 			r.With(h.RequireSelf).Post("/", h.CreateWorkspace)
 			r.Route("/{id}", func(r chi.Router) {
+				// Tenant governance endpoints authenticate inside their handlers and
+				// stay outside the workspace content-member gate.
+				h.RegisterTenantWorkspaceRoutes(r)
 				// Member-level access
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
@@ -2884,6 +2891,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// internal/handler/agent_env_batch.go (GH #8765).
 				r.Post("/env/batch", h.BatchUpdateAgentEnv)
 				r.Route("/{id}", func(r chi.Router) {
+					r.Group(func(r chi.Router) {
+						h.RegisterTenantAgentRoutes(r)
+					})
 					r.Get("/", h.GetAgent)
 					r.Put("/", h.UpdateAgent)
 					r.Get("/apps", h.ListAgentApps)

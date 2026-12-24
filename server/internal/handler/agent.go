@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -57,6 +58,19 @@ type AgentConversationStarter struct {
 type AgentResponse struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
+	// Multi-tenant governance projection (design §3.3d/§6.2D). These fields
+	// carry ownership/lifecycle metadata only — never credentials.
+	TenantID           *string `json:"tenant_id"`
+	ScopeType          string  `json:"scope_type"`
+	ScopeID            *string `json:"scope_id"`
+	LifecycleStatus    string  `json:"lifecycle_status"`
+	PausedAt           *string `json:"paused_at"`
+	PauseReason        *string `json:"pause_reason"`
+	ManagerUserID      *string `json:"manager_user_id"`
+	CreatedBy          *string `json:"created_by"`
+	LegacyInvocation   bool    `json:"legacy_invocation"`
+	ScopeChangePending bool    `json:"scope_change_pending"`
+	PendingTransferID  *string `json:"pending_transfer_id"`
 	// RuntimeID is the empty string when the agent is unbound — it kept its
 	// configuration and history when its runtime was deleted, and needs a new
 	// runtime before it can run again (MUL-5559). The wire type stays a string
@@ -206,9 +220,42 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 	// owner-only gate below can decide.
 	composioAllowlist := a.ComposioToolkitAllowlist
 
+	scopeType := a.ScopeType
+	if scopeType == "" {
+		scopeType = authz.ScopeWorkspace
+	}
+	scopeID := a.ScopeID
+	if !scopeID.Valid {
+		scopeID = a.WorkspaceID
+	}
+	managerID := a.ManagerUserID
+	if !managerID.Valid {
+		managerID = a.OwnerID
+	}
+	createdBy := a.CreatedBy
+	if !createdBy.Valid {
+		createdBy = a.OwnerID
+	}
+	lifecycle := a.LifecycleStatus
+	if lifecycle == "" {
+		lifecycle = authz.AgentLifecycleActive
+	}
+	scopeChangePending, pendingTransferID := h.agentGovernancePending(a.ID)
+
 	return AgentResponse{
 		ID:                       uuidToString(a.ID),
 		WorkspaceID:              uuidToString(a.WorkspaceID),
+		TenantID:                 uuidToPtr(a.TenantID),
+		ScopeType:                scopeType,
+		ScopeID:                  uuidToPtr(scopeID),
+		LifecycleStatus:          lifecycle,
+		PausedAt:                 timestampToPtr(a.PausedAt),
+		PauseReason:              textToPtr(a.PauseReason),
+		ManagerUserID:            uuidToPtr(managerID),
+		CreatedBy:                uuidToPtr(createdBy),
+		LegacyInvocation:         a.LegacyInvocation,
+		ScopeChangePending:       scopeChangePending,
+		PendingTransferID:        pendingTransferID,
 		RuntimeID:                uuidToString(a.RuntimeID),
 		RuntimeBound:             a.RuntimeID.Valid,
 		Name:                     a.Name,
@@ -242,6 +289,25 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		ArchivedAt:               timestampToPtr(a.ArchivedAt),
 		ArchivedBy:               uuidToPtr(a.ArchivedBy),
 	}
+}
+
+// agentGovernancePending resolves the derived governance flags shown on agent
+// DTOs: whether a scope-change request is awaiting approval and the id of an
+// open transfer. Queries are skipped outside dual/tenant mode so legacy
+// responses keep their previous shape and cost.
+func (h *Handler) agentGovernancePending(agentID pgtype.UUID) (bool, *string) {
+	if h == nil || h.DB == nil || !tenantSaaSEnabled() || !agentID.Valid {
+		return false, nil
+	}
+	ctx := context.Background()
+	var pending bool
+	_ = h.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_scope_change_request WHERE agent_id=$1 AND status='pending')`, agentID).Scan(&pending)
+	var transferID string
+	err := h.DB.QueryRow(ctx, `SELECT id::text FROM agent_transfer WHERE agent_id=$1 AND status='pending' ORDER BY created_at DESC LIMIT 1`, agentID).Scan(&transferID)
+	if err == nil && transferID != "" {
+		return pending, &transferID
+	}
+	return pending, nil
 }
 
 // maskGatewayToken replaces runtime_config.gateway.token with the public

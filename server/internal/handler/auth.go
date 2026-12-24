@@ -580,6 +580,7 @@ func (h *Handler) VerifyCode(w http.ResponseWriter, r *http.Request) {
 	if isNew {
 		obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.Signup(uuidToString(user.ID), user.Email, signupSourceFromRequest(r)))
 	}
+	h.EnsurePlatformAdminForUser(r.Context(), uuidToString(user.ID), user.Email)
 
 	tokenString, err := h.issueJWT(user)
 	if err != nil {
@@ -834,6 +835,7 @@ func (h *Handler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 		evt.Properties["auth_method"] = "google"
 		obsmetrics.RecordEvent(h.Analytics, h.Metrics, evt)
 	}
+	h.EnsurePlatformAdminForUser(r.Context(), uuidToString(user.ID), user.Email)
 
 	// Update name and avatar from Google profile if the user was just created
 	// (default name is email prefix) or has no avatar yet.

@@ -226,15 +226,14 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	}); err != nil {
 		return Result{}, err
 	}
+	// Deliver before committing so a failed send rolls back both the stored
+	// code and its throttle counters. Otherwise an undelivered code would
+	// stay in place (or be burned as used), and the recipient could not retry.
+	if _, err := s.dispatcher.Send(ctx, channel, target, purpose, code, requestID); err != nil {
+		return Result{}, fmt.Errorf("deliver verification code: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Result{}, err
-	}
-
-	if _, err := s.dispatcher.Send(ctx, channel, target, purpose, code, requestID); err != nil {
-		// Delivery failed: mark the code unusable so it cannot be replayed
-		// from a log, and surface the failure.
-		_, _ = s.pool.Exec(ctx, `UPDATE verification_code SET used = true WHERE channel=$1 AND target=$2 AND purpose=$3 AND used = false`, channel, target, purpose)
-		return Result{}, fmt.Errorf("deliver verification code: %w", err)
 	}
 	return Result{
 		Mode:         mode,

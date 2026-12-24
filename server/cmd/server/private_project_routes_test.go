@@ -41,6 +41,7 @@ type privateRouteResolver func(f *privateRouteFixture, caller string) string
 // probed by TestEveryRouteByProjectObjectIDHidesPrivateProjects.
 var projectScopedRouteParams = map[string]privateRouteResolver{
 	"projects/{id}":                    func(f *privateRouteFixture, _ string) string { return f.projectID },
+	"projects/{pid}":                   func(f *privateRouteFixture, _ string) string { return f.projectID },
 	"resources/{resourceId}":           func(f *privateRouteFixture, _ string) string { return f.projectResource() },
 	"issue-views/{id}":                 func(f *privateRouteFixture, _ string) string { return f.projectView() },
 	"issues/{id}":                      func(f *privateRouteFixture, _ string) string { return f.issue() },
@@ -141,6 +142,9 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"install/{sessionId}":            {why: "an integration install session"},
 	"logins/{loginId}":               {why: "a Weixin login session"},
 	"w/{slug}":                       {why: "a workspace slug for the public MCP gateway"},
+	"scope-change-requests/{reqId}":  {why: "an agent scope-change request, authorized by target-scope management rather than project visibility"},
+	"transfers/{transferId}":         {why: "an agent transfer request, authorized by agent management rather than project visibility"},
+	"join-requests/{reqId}":          {why: "a workspace join request, decided by workspace or tenant admins"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
@@ -150,14 +154,18 @@ var routePrefixesNotProbed = map[string]string{
 	"/v1/":                   "Plugin API: plugin installation tokens only",
 	"/api/plugin-bridge/v1/": "plugin actions need an installed plugin, and the plugin API applies no project visibility yet (left as a decision in #10316)",
 	"/api/webhooks/":         "inbound webhooks, authenticated by their own token or signature",
+	"/api/platform/":         "platform admin surface: member sessions are refused by requirePlatformAdmin, and its read-only content namespace has its own allowlist and audit (design section 4.7)",
+	"/api/tenants/":          "tenant console: authorized by tenant membership and role, not workspace project visibility",
+	"/api/onboarding/":       "self-service onboarding: caller-scoped applications, not workspace project content",
 }
 
 // privateProjectRoutesNotProbed lists routes ("METHOD pattern") declaring a
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
-	"GET /api/attachments/{id}/signed-download": "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
-	"POST /api/projects/{id}/join":              "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
-	"POST /api/projects/{id}/checkin/silent":    "chat-turn agent task tokens only (bound to the project's own main chat session); human member sessions cannot call it",
+	"GET /api/attachments/{id}/signed-download":                  "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
+	"POST /api/projects/{id}/join":                               "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
+	"POST /api/projects/{id}/checkin/silent":                     "chat-turn agent task tokens only (bound to the project's own main chat session); human member sessions cannot call it",
+	"POST /api/workspaces/{id}/projects/{pid}/access-conversion": "tenant access-conversion preview; gated by tenant mode and tenant-admin authorization, not workspace project membership",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot

@@ -83,3 +83,22 @@ func TestSendLogModeUsesDispatcherAndMasking(t *testing.T) {
 		t.Fatalf("unexpected sms mask: %q", got)
 	}
 }
+
+func TestSendMapsPhoneChannelToSMS(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	for _, k := range []string{"SMTP_HOST", "RESEND_API_KEY", "SMS_PROVIDER", "SMS_USE_LOG_MODE", "SMTP_USE_LOG_MODE"} {
+		t.Setenv(k, "")
+	}
+	var calls []string
+	SetLogHook(func(channel, target, purpose, code, requestID string) {
+		calls = append(calls, channel+"|"+target+"|"+purpose+"|"+code+"|"+requestID)
+	})
+	t.Cleanup(func() { SetLogHook(nil) })
+	d := NewDispatcher()
+	if mode, err := d.Send(context.Background(), "phone", "+8613800000000", "tenant_apply_phone", "654321", "req-phone"); err != nil || mode != ModeLog {
+		t.Fatalf("send log mode phone: mode=%q err=%v", mode, err)
+	}
+	if len(calls) != 1 || calls[0] != "phone|+86****00|tenant_apply_phone|654321|req-phone" {
+		t.Fatalf("unexpected phone log hook calls: %v", calls)
+	}
+}

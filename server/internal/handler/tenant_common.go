@@ -42,9 +42,25 @@ func platformConsoleEnabled() bool {
 	return v == "" || v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+// onboardingEnabled reports whether self-service tenant onboarding is on.
+// The documented switch is TENANT_ONBOARDING_ENABLED; the legacy
+// ONBOARDING_ENABLED name is still honoured only when the documented variable
+// is unset, so operators can migrate without a flag flip.
 func onboardingEnabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("ONBOARDING_ENABLED")))
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("TENANT_ONBOARDING_ENABLED")))
+	if v == "" {
+		v = strings.ToLower(strings.TrimSpace(os.Getenv("ONBOARDING_ENABLED")))
+	}
 	return v == "" || v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+// tenantModeName returns the normalized MULTICA_TENANT_MODE value.
+func tenantModeName() string {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
+	if mode == "" {
+		return "legacy"
+	}
+	return mode
 }
 
 // writeSAASError maps authz/verification errors to the response envelope.
@@ -348,14 +364,74 @@ func pageParams(r *http.Request) (int, string) {
 	return limit, r.URL.Query().Get("cursor")
 }
 
-// ensureTenantModeMiddleware guards new write endpoints in dual mode.
+// requireTenantModeFull guards endpoints that only exist in full tenant mode.
+// Legacy hides the route (404); dual answers 403 tenant_mode_unavailable.
 func requireTenantModeFull(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !tenantModeIsTenant() {
+		if tenantModeIsTenant() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if tenantSaaSEnabled() {
 			writeSAASError(w, authz.ErrTenantModeUnavail)
 			return
 		}
+		writeSAASError(w, authz.ErrNotFound)
+	})
+}
+
+// requireTenantSaaSEnabled hides the route entirely in legacy mode. Dual and
+// tenant keep the existing handler-level checks.
+func requireTenantSaaSEnabled(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !tenantSaaSEnabled() {
+			writeSAASError(w, authz.ErrNotFound)
+			return
+		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// requireTenantOnboardingMode allows self-service onboarding only in full
+// tenant mode. Legacy hides it; dual reports the documented 403.
+func requireTenantOnboardingMode(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tenantModeIsTenant() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if tenantSaaSEnabled() {
+			writeSAASError(w, authz.ErrTenantModeUnavail)
+			return
+		}
+		writeSAASError(w, authz.ErrNotFound)
+	})
+}
+
+// requireTenantControlPlaneMode gates /api/tenants/*: legacy hides the routes;
+// dual is the migration validation period, so read endpoints and migration
+// confirmation writes stay open while other new writes answer 403
+// tenant_mode_unavailable; tenant mode opens everything.
+func requireTenantControlPlaneMode(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tenantModeIsTenant() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !tenantSaaSEnabled() {
+			writeSAASError(w, authz.ErrNotFound)
+			return
+		}
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		p := r.URL.Path
+		if strings.HasSuffix(p, "/migration/conflicts/resolve") || strings.HasSuffix(p, "/migration/access-conversion/batch") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeSAASError(w, authz.ErrTenantModeUnavail)
 	})
 }
 

@@ -195,9 +195,11 @@ func (d *Dispatcher) Send(ctx context.Context, channel, target, purpose, code, r
 			return ModeSMTP, d.sendSMTP(target, purpose, code)
 		}
 		return ModeResend, d.sendResend(ctx, target, purpose, code)
-	case "sms":
+	case "sms", "phone":
+		// Onboarding exposes the channel as "phone" while delivery config is
+		// keyed by the SMS provider.
 		if d.cfg.SMS.Mode == ModeLog {
-			d.logCode("sms", target, purpose, code, requestID)
+			d.logCode(channel, target, purpose, code, requestID)
 			return ModeLog, nil
 		}
 		switch d.cfg.SMS.Provider {

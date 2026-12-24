@@ -196,7 +196,7 @@ func (h *Handler) ListTenantMembers(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "restricted_guests": restricted})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "restricted_items": restricted, "restricted_guests": restricted})
 }
 
 // PatchTenantMember updates a member's role/department/title with last-admin
@@ -275,7 +275,38 @@ func (h *Handler) PatchTenantMember(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	h.ListTenantMembers(w, r)
+	member, err := h.getTenantMemberResponse(ctx, tenant.ID, targetID)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, member)
+}
+
+// getTenantMemberResponse loads one tenant membership row in the admin
+// directory shape (masked email), used by member patch and admin transfer.
+func (h *Handler) getTenantMemberResponse(ctx context.Context, tenantID, userID string) (map[string]any, error) {
+	var uid, name, email, role, status, dept, title, invitedBy string
+	var joined time.Time
+	var leftAt *time.Time
+	err := h.DB.QueryRow(ctx, `
+		SELECT tm.user_id::text, u.name, u.email, tm.role, tm.status,
+		       COALESCE(tm.department,''), COALESCE(tm.title,''), COALESCE(tm.invited_by::text,''),
+		       tm.joined_at, tm.left_at
+		FROM tenant_membership tm JOIN "user" u ON u.id=tm.user_id
+		WHERE tm.tenant_id=$1::uuid AND tm.user_id=$2::uuid
+	`, tenantID, userID).Scan(&uid, &name, &email, &role, &status, &dept, &title, &invitedBy, &joined, &leftAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, authz.ErrNotFound
+		}
+		return nil, err
+	}
+	return map[string]any{
+		"user_id": uid, "name": name, "email": maskEmail(email), "role": role, "status": status,
+		"department": dept, "title": title, "invited_by": invitedBy,
+		"joined_at": joined.UTC().Format(time.RFC3339), "left_at": tsPtr(leftAt), "last_active_at": nil,
+	}, nil
 }
 
 // RemoveTenantMember removes a member and triggers offboarding convergence.
@@ -429,8 +460,12 @@ func (h *Handler) TenantAdminTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UserID == actor.UserID {
 		// Idempotent: caller is already admin.
-		admins, pending, _ := h.platformTenantAdmins(r.Context(), tenant.ID)
-		writeJSON(w, http.StatusOK, map[string]any{"admins": admins, "pending_invitations": pending})
+		member, err := h.getTenantMemberResponse(r.Context(), tenant.ID, actor.UserID)
+		if err != nil {
+			writeSAASError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, member)
 		return
 	}
 	ctx := r.Context()
@@ -476,8 +511,12 @@ func (h *Handler) TenantAdminTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	admins, pending, _ := h.platformTenantAdmins(ctx, tenant.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"admins": admins, "pending_invitations": pending})
+	member, err := h.getTenantMemberResponse(ctx, tenant.ID, req.UserID)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, member)
 }
 
 // ListTenantInvitations lists pending tenant invitations for admins.
@@ -747,17 +786,45 @@ func (h *Handler) ListTenantAuditEvents(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": nil})
 }
 
-// ListTenantAgents returns tenant-scoped agents and outstanding transfer /
-// scope-change counters for tenant admins (no execution data).
+// ListTenantAgents returns the tenant governance view of agents across all
+// scopes (tenant/workspace/project/personal), optionally filtered by
+// scope_type. ?pending=transfer returns the tenant's pending transfer items
+// instead (used by the tenant agents page todo list).
 func (h *Handler) ListTenantAgents(w http.ResponseWriter, r *http.Request) {
-	_, _, tenant, ok := h.requireTenantAdmin(w, r)
+	actor, _, tenant, ok := h.requireTenantAdmin(w, r)
 	if !ok {
 		return
 	}
+	if r.URL.Query().Get("pending") == "transfer" {
+		items, err := h.queryAgentTransfers(r.Context(), tenant.ID, "", "", actor.UserID)
+		if err != nil {
+			writeSAASError(w, err)
+			return
+		}
+		pending := []map[string]any{}
+		for _, it := range items {
+			if it["status"] == "pending" {
+				pending = append(pending, it)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": pending})
+		return
+	}
+	scopeType := strings.TrimSpace(r.URL.Query().Get("scope_type"))
+	if scopeType != "" && !authz.ValidScopeType(scopeType) {
+		writeSAASError(w, authz.ErrValidation)
+		return
+	}
 	rows, err := h.DB.Query(r.Context(), `
-		SELECT id::text, name, description, scope_type, scope_id::text, lifecycle_status, COALESCE(manager_user_id::text,''), created_at
-		FROM agent WHERE tenant_id=$1::uuid AND scope_type='tenant' ORDER BY created_at DESC
-	`, tenant.ID)
+		SELECT id::text, name, COALESCE(description,''), COALESCE(scope_type,'workspace'),
+		       COALESCE(scope_id::text, workspace_id::text), COALESCE(lifecycle_status,'active'),
+		       COALESCE(manager_user_id::text,''), COALESCE(created_by::text,''),
+		       paused_at, COALESCE(pause_reason,''), COALESCE(legacy_invocation, true),
+		       workspace_id::text, created_at
+		FROM agent
+		WHERE tenant_id=$1::uuid AND ($2='' OR scope_type=$2)
+		ORDER BY created_at DESC
+	`, tenant.ID, scopeType)
 	if err != nil {
 		writeSAASError(w, err)
 		return
@@ -765,29 +832,85 @@ func (h *Handler) ListTenantAgents(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, name, desc, scopeType, scopeID, lifecycle, manager string
+		var id, name, desc, st, scopeID, lifecycle, manager, createdBy, pauseReason, wsID string
+		var pausedAt *time.Time
+		var legacy bool
 		var created time.Time
-		if err := rows.Scan(&id, &name, &desc, &scopeType, &scopeID, &lifecycle, &manager, &created); err != nil {
+		if err := rows.Scan(&id, &name, &desc, &st, &scopeID, &lifecycle, &manager, &createdBy, &pausedAt, &pauseReason, &legacy, &wsID, &created); err != nil {
 			writeSAASError(w, err)
 			return
 		}
-		items = append(items, map[string]any{"id": id, "name": name, "description": desc, "scope_type": scopeType, "scope_id": scopeID, "lifecycle_status": lifecycle, "manager_user_id": manager, "created_at": created.UTC().Format(time.RFC3339)})
+		scopePending, transferID := h.agentGovernancePending(parseUUID(id))
+		items = append(items, map[string]any{
+			"id": id, "name": name, "description": desc, "scope_type": st, "scope_id": scopeID,
+			"lifecycle_status": lifecycle, "manager_user_id": manager, "created_by": createdBy,
+			"paused_at": tsPtr(pausedAt), "pause_reason": nullText(pauseReason),
+			"legacy_invocation": legacy, "workspace_id": wsID,
+			"scope_change_pending": scopePending, "pending_transfer_id": transferID,
+			"created_at": created.UTC().Format(time.RFC3339),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		writeSAASError(w, err)
+		return
 	}
 	var pendingTransfers, pendingScopeChanges int
 	_ = h.DB.QueryRow(r.Context(), `SELECT count(*) FROM agent_transfer WHERE tenant_id=$1::uuid AND status='pending'`, tenant.ID).Scan(&pendingTransfers)
 	_ = h.DB.QueryRow(r.Context(), `SELECT count(*) FROM agent_scope_change_request WHERE tenant_id=$1::uuid AND status='pending'`, tenant.ID).Scan(&pendingScopeChanges)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "pending_transfers": pendingTransfers, "pending_scope_changes": pendingScopeChanges})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":                      items,
+		"pending_scope_change_count": pendingScopeChanges,
+		"pending_transfer_count":     pendingTransfers,
+		"pending_scope_changes":      pendingScopeChanges,
+		"pending_transfers":          pendingTransfers,
+	})
 }
 
-// ListTenantMigrationReports returns the migration conflict report for tenant admins.
+// ListTenantMigrationReports returns the tenant-scoped migration conflict
+// report for tenant admins. Workspaces, guests and projects outside the
+// tenant are never scanned or reported.
 func (h *Handler) ListTenantMigrationReports(w http.ResponseWriter, r *http.Request) {
-	if _, _, _, ok := h.requireTenantAdmin(w, r); !ok {
+	_, _, tenant, ok := h.requireTenantAdmin(w, r)
+	if !ok {
 		return
 	}
-	inv, conf, err := tenantmigrate.Inventory(r.Context(), h.pool(), tenantmigrate.Options{})
+	h.writeMigrationReport(w, r, tenant.ID)
+}
+
+// PlatformMigrationReports is the super-admin proxy for one tenant's report.
+func (h *Handler) PlatformMigrationReports(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requirePlatformAdmin(w, r); !ok {
+		return
+	}
+	tid := chi.URLParam(r, "tid")
+	if _, ok := parseUUIDOrBadRequest(w, tid, "tenant id"); !ok {
+		return
+	}
+	var exists bool
+	if err := h.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenant WHERE id=$1::uuid)`, tid).Scan(&exists); err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	if !exists {
+		writeSAASError(w, authz.ErrNotFound)
+		return
+	}
+	h.writeMigrationReport(w, r, tid)
+}
+
+func (h *Handler) writeMigrationReport(w http.ResponseWriter, r *http.Request, tenantID string) {
+	resp, err := h.buildMigrationReport(r.Context(), tenantID)
 	if err != nil {
 		writeSAASError(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) buildMigrationReport(ctx context.Context, tenantID string) (map[string]any, error) {
+	inv, conf, err := tenantmigrate.Inventory(ctx, h.pool(), tenantmigrate.Options{TenantID: tenantID})
+	if err != nil {
+		return nil, err
 	}
 	pendingProjects, pendingGuests := 0, 0
 	for _, it := range conf.Items {
@@ -800,10 +923,118 @@ func (h *Handler) ListTenantMigrationReports(w http.ResponseWriter, r *http.Requ
 			pendingProjects++
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"inventory": inv, "conflicts": conf, "readiness": conf.Readiness,
-		"pending_projects": pendingProjects, "pending_guests": pendingGuests,
-	})
+	conflicts := h.serializeConflictItems(ctx, tenantID, conf.Items)
+	blockers := make([]string, 0, len(conf.Readiness.Blockers))
+	for _, b := range conf.Readiness.Blockers {
+		if b.Message != "" {
+			blockers = append(blockers, b.Code+": "+b.Message)
+		} else {
+			blockers = append(blockers, b.Code)
+		}
+	}
+	readiness := map[string]any{
+		"ready_for_tenant_mode": conf.Readiness.ReadyForTenantMode,
+		"default_tenant":        conf.Readiness.DefaultTenant,
+		"blockers":              blockers,
+		"blocker_details":       conf.Readiness.Blockers,
+	}
+	adminState := "missing"
+	if conf.Readiness.DefaultTenant.ID != "" {
+		if conf.Readiness.DefaultTenant.AdminCount > 0 {
+			adminState = "ok"
+		} else {
+			adminState = "pending"
+		}
+	}
+	return map[string]any{
+		"tenant_id":                  tenantID,
+		"inventory":                  inv,
+		"conflicts":                  conflicts,
+		"conflicts_report":           conf,
+		"readiness":                  readiness,
+		"pending_project_count":      pendingProjects,
+		"pending_guest_count":        pendingGuests,
+		"pending_projects":           pendingProjects,
+		"pending_guests":             pendingGuests,
+		"default_tenant_admin_state": adminState,
+	}, nil
+}
+
+// serializeConflictItems decorates raw tenantmigrate conflict items with the
+// display and hash fields the migration UI consumes (and keeps expected_hash
+// for conflict resolution callers).
+func (h *Handler) serializeConflictItems(ctx context.Context, tenantID string, items []tenantmigrate.ConflictItem) []map[string]any {
+	wsNames := map[string]string{}
+	if rows, err := h.DB.Query(ctx, `SELECT id::text, name FROM workspace WHERE tenant_id=$1::uuid`, tenantID); err == nil {
+		for rows.Next() {
+			var id, name string
+			if rows.Scan(&id, &name) == nil {
+				wsNames[id] = name
+			}
+		}
+		rows.Close()
+	}
+	projectTitles := map[string]string{}
+	if rows, err := h.DB.Query(ctx, `
+		SELECT p.id::text, p.title FROM project p JOIN workspace w ON w.id=p.workspace_id WHERE w.tenant_id=$1::uuid
+	`, tenantID); err == nil {
+		for rows.Next() {
+			var id, title string
+			if rows.Scan(&id, &title) == nil {
+				projectTitles[id] = title
+			}
+		}
+		rows.Close()
+	}
+	userNames := map[string][2]string{}
+	out := make([]map[string]any, 0, len(items))
+	for _, c := range items {
+		projectID := ""
+		projectTitle := ""
+		if c.ObjectType == "project" {
+			projectID = c.ObjectID
+			projectTitle = projectTitles[c.ObjectID]
+		}
+		userName, userEmail := "", ""
+		if c.UserID != "" {
+			if v, ok := userNames[c.UserID]; ok {
+				userName, userEmail = v[0], v[1]
+			} else {
+				_ = h.DB.QueryRow(ctx, `SELECT name, COALESCE(email,'') FROM "user" WHERE id=$1::uuid`, c.UserID).Scan(&userName, &userEmail)
+				userNames[c.UserID] = [2]string{userName, userEmail}
+			}
+		}
+		summary := c.Type
+		if c.Type == "guest_membership" {
+			summary = "guest_membership"
+		}
+		out = append(out, map[string]any{
+			"id":                           c.ID,
+			"type":                         c.Type,
+			"status":                       c.Status,
+			"hash":                         c.ExpectedHash,
+			"expected_hash":                c.ExpectedHash,
+			"summary":                      summary,
+			"workspace_id":                 c.WorkspaceID,
+			"workspace_name":               wsNames[c.WorkspaceID],
+			"object_type":                  c.ObjectType,
+			"object_id":                    c.ObjectID,
+			"project_id":                   projectID,
+			"project_title":                projectTitle,
+			"user_id":                      c.UserID,
+			"user_name":                    userName,
+			"user_email":                   maskEmail(userEmail),
+			"existing_projects":            c.ExistingProjects,
+			"current_effective_access":     c.CurrentEffectiveAccess,
+			"target_rule_effective_access": c.TargetRuleEffectiveAccess,
+			"impact":                       c.Impact,
+			"recommended_resolution":       c.RecommendedResolution,
+			"resolved_by":                  c.ResolvedBy,
+			"resolution":                   c.Resolution,
+			"member_count":                 len(c.CurrentEffectiveAccess),
+		})
+	}
+	return out
 }
 
 var _ = context.Background

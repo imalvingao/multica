@@ -45,6 +45,8 @@ FROM project WHERE id = $1;
 
 
 -- name: InsertWorkspaceMemberIfMissing :exec
+-- Takes the workspace write fence (see LockWorkspaceForDelete).
 INSERT INTO member (workspace_id, user_id, role)
-VALUES (sqlc.arg(workspace_id), sqlc.arg(user_id), sqlc.arg(role))
+SELECT sqlc.arg(workspace_id), sqlc.arg(user_id), sqlc.arg(role)
+WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = sqlc.arg(workspace_id) FOR KEY SHARE)
 ON CONFLICT (workspace_id, user_id) DO NOTHING;
