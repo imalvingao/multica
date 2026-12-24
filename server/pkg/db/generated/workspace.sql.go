@@ -12,8 +12,13 @@ import (
 )
 
 const createWorkspace = `-- name: CreateWorkspace :one
-INSERT INTO workspace (name, slug, description, context, issue_prefix)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO workspace (name, slug, description, context, issue_prefix, tenant_id)
+VALUES (
+    $1, $2, $3, $4, $5,
+    (SELECT id FROM tenant
+      ORDER BY (source = 'migration') DESC, (status = 'active') DESC, created_at ASC
+      LIMIT 1)
+)
 RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, deletion_pending_at, tenant_id, migration_run_id
 `
 

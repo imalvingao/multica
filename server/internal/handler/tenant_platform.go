@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/authz"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/tenantmigrate"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -1197,7 +1198,10 @@ func (h *Handler) platformRead(w http.ResponseWriter, r *http.Request, tenantID 
 	}
 	var count int
 	if m, ok := data.(map[string]any); ok {
-		if items, ok := m["items"].([]any); ok {
+		switch items := m["items"].(type) {
+		case []any:
+			count = len(items)
+		case []map[string]any:
 			count = len(items)
 		}
 	}
@@ -1318,20 +1322,26 @@ func (h *Handler) PlatformContentIssues(w http.ResponseWriter, r *http.Request) 
 		if err := h.platformWorkspaceInTenant(ctx, tenantID, wid); err != nil {
 			return nil, err
 		}
-		rows, err := h.DB.Query(ctx, `SELECT id::text, COALESCE(identifier,''), title, description, status, priority, COALESCE(project_id::text,''), created_at, updated_at FROM issue WHERE workspace_id=$1::uuid ORDER BY created_at DESC LIMIT 100`, wid)
+		rows, err := h.DB.Query(ctx, `
+			SELECT i.id::text, COALESCE(w.issue_prefix,''), i.number, i.title, i.description,
+			       i.status, i.priority, COALESCE(i.project_id::text,''), i.created_at, i.updated_at
+			FROM issue i JOIN workspace w ON w.id=i.workspace_id
+			WHERE i.workspace_id=$1::uuid ORDER BY i.created_at DESC LIMIT 100
+		`, wid)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, identifier, title, status, priority, projectID string
+			var id, prefix, title, status, priority, projectID string
+			var number int32
 			var desc *string
 			var created, updated time.Time
-			if err := rows.Scan(&id, &identifier, &title, &desc, &status, &priority, &projectID, &created, &updated); err != nil {
+			if err := rows.Scan(&id, &prefix, &number, &title, &desc, &status, &priority, &projectID, &created, &updated); err != nil {
 				return nil, err
 			}
-			items = append(items, map[string]any{"id": id, "identifier": identifier, "title": title, "description": desc, "status": status, "priority": priority, "project_id": projectID, "created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339)})
+			items = append(items, map[string]any{"id": id, "identifier": service.IssueIdentifier(prefix, number), "number": number, "title": title, "description": desc, "status": status, "priority": priority, "project_id": projectID, "created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339)})
 		}
 		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
 	})
@@ -1343,13 +1353,19 @@ func (h *Handler) PlatformContentIssue(w http.ResponseWriter, r *http.Request) {
 		if err := h.platformWorkspaceInTenant(ctx, tenantID, wid); err != nil {
 			return nil, err
 		}
-		var id, identifier, title, status, priority, projectID string
+		var id, prefix, title, status, priority, projectID string
+		var number int32
 		var desc *string
 		var created, updated time.Time
-		if err := h.DB.QueryRow(ctx, `SELECT id::text, COALESCE(identifier,''), title, description, status, priority, COALESCE(project_id::text,''), created_at, updated_at FROM issue WHERE id=$1::uuid AND workspace_id=$2::uuid`, issueID, wid).Scan(&id, &identifier, &title, &desc, &status, &priority, &projectID, &created, &updated); err != nil {
+		if err := h.DB.QueryRow(ctx, `
+			SELECT i.id::text, COALESCE(w.issue_prefix,''), i.number, i.title, i.description,
+			       i.status, i.priority, COALESCE(i.project_id::text,''), i.created_at, i.updated_at
+			FROM issue i JOIN workspace w ON w.id=i.workspace_id
+			WHERE i.id=$1::uuid AND i.workspace_id=$2::uuid
+		`, issueID, wid).Scan(&id, &prefix, &number, &title, &desc, &status, &priority, &projectID, &created, &updated); err != nil {
 			return nil, err
 		}
-		return map[string]any{"id": id, "identifier": identifier, "title": title, "description": desc, "status": status, "priority": priority, "project_id": projectID, "created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339)}, nil
+		return map[string]any{"id": id, "identifier": service.IssueIdentifier(prefix, number), "number": number, "title": title, "description": desc, "status": status, "priority": priority, "project_id": projectID, "created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339)}, nil
 	})
 }
 
@@ -1366,19 +1382,26 @@ func (h *Handler) PlatformContentIssueComments(w http.ResponseWriter, r *http.Re
 		if !exists {
 			return nil, pgx.ErrNoRows
 		}
-		rows, err := h.DB.Query(ctx, `SELECT id::text, author_type, COALESCE(author_id::text,''), content, created_at FROM comment WHERE issue_id=$1::uuid ORDER BY created_at ASC LIMIT 200`, issueID)
+		rows, err := h.DB.Query(ctx, `
+			SELECT c.id::text, c.author_type, COALESCE(c.author_id::text,''),
+			       COALESCE(u.name, a.name, ''), c.content, c.created_at
+			FROM comment c
+			LEFT JOIN "user" u ON c.author_type IN ('member','user') AND u.id=c.author_id
+			LEFT JOIN agent a ON c.author_type='agent' AND a.id=c.author_id
+			WHERE c.issue_id=$1::uuid ORDER BY c.created_at ASC LIMIT 200
+		`, issueID)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, authorType, authorID, content string
+			var id, authorType, authorID, authorName, content string
 			var created time.Time
-			if err := rows.Scan(&id, &authorType, &authorID, &content, &created); err != nil {
+			if err := rows.Scan(&id, &authorType, &authorID, &authorName, &content, &created); err != nil {
 				return nil, err
 			}
-			items = append(items, map[string]any{"id": id, "author_type": authorType, "author_id": authorID, "content": content, "created_at": created.UTC().Format(time.RFC3339)})
+			items = append(items, map[string]any{"id": id, "author_type": authorType, "author_id": authorID, "author_name": authorName, "content": content, "created_at": created.UTC().Format(time.RFC3339)})
 		}
 		return map[string]any{"items": items, "next_cursor": nil}, rows.Err()
 	})
@@ -1868,9 +1891,9 @@ func (h *Handler) PlatformContentSearch(w http.ResponseWriter, r *http.Request) 
 			typ, sql string
 		}
 		queries := []q{
-			{"issue", `SELECT i.id::text, COALESCE(i.identifier,''), i.title FROM issue i JOIN workspace w ON w.id=i.workspace_id WHERE w.tenant_id=$1::uuid AND (i.title ILIKE $2 OR COALESCE(i.description,'') ILIKE $2) LIMIT 20`},
-			{"project", `SELECT p.id::text, p.title, p.workspace_id::text FROM project p JOIN workspace w ON w.id=p.workspace_id WHERE w.tenant_id=$1::uuid AND (p.title ILIKE $2 OR COALESCE(p.description,'') ILIKE $2) LIMIT 20`},
-			{"doc", `SELECT d.id::text, d.title, d.workspace_id::text FROM doc d JOIN workspace w ON w.id=d.workspace_id WHERE w.tenant_id=$1::uuid AND (d.title ILIKE $2 OR d.content ILIKE $2) LIMIT 20`},
+			{"issue", `SELECT i.id::text, w.id::text, i.title, COALESCE(i.description,''), COALESCE(w.issue_prefix,''), i.number FROM issue i JOIN workspace w ON w.id=i.workspace_id WHERE w.tenant_id=$1::uuid AND (i.title ILIKE $2 OR COALESCE(i.description,'') ILIKE $2) LIMIT 20`},
+			{"project", `SELECT p.id::text, p.workspace_id::text, p.title, COALESCE(p.description,''), ''::text, 0 FROM project p JOIN workspace w ON w.id=p.workspace_id WHERE w.tenant_id=$1::uuid AND (p.title ILIKE $2 OR COALESCE(p.description,'') ILIKE $2) LIMIT 20`},
+			{"doc", `SELECT d.id::text, d.workspace_id::text, d.title, COALESCE(d.content,''), ''::text, 0 FROM doc d JOIN workspace w ON w.id=d.workspace_id WHERE w.tenant_id=$1::uuid AND (d.title ILIKE $2 OR d.content ILIKE $2) LIMIT 20`},
 		}
 		for _, qq := range queries {
 			rows, err := h.DB.Query(ctx, qq.sql, tenantID, like)
@@ -1878,12 +1901,17 @@ func (h *Handler) PlatformContentSearch(w http.ResponseWriter, r *http.Request) 
 				return nil, err
 			}
 			for rows.Next() {
-				var id, a, b string
-				if err := rows.Scan(&id, &a, &b); err != nil {
+				var id, workspaceID, title, snippet, prefix string
+				var number int32
+				if err := rows.Scan(&id, &workspaceID, &title, &snippet, &prefix, &number); err != nil {
 					rows.Close()
 					return nil, err
 				}
-				items = append(items, map[string]any{"type": qq.typ, "id": id, "label": a, "context": b})
+				item := map[string]any{"type": qq.typ, "id": id, "title": title, "workspace_id": workspaceID, "snippet": snippet}
+				if qq.typ == "issue" {
+					item["identifier"] = service.IssueIdentifier(prefix, number)
+				}
+				items = append(items, item)
 			}
 			rows.Close()
 		}

@@ -73,7 +73,8 @@ INSERT INTO agent (
     instructions, custom_env, custom_args, mcp_config, model, thinking_level,
     service_tier, conversation_starters,
     composio_toolkit_allowlist, permission_mode,
-    custom_env_sealed, custom_args_sealed, mcp_config_sealed
+    custom_env_sealed, custom_args_sealed, mcp_config_sealed,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     $1, $2, $3, $4, $5,
@@ -82,7 +83,8 @@ SELECT
     $17, COALESCE(sqlc.narg('conversation_starters')::jsonb, '[]'::jsonb),
     sqlc.narg('composio_toolkit_allowlist')::text[],
     COALESCE(sqlc.narg('permission_mode')::text, 'private'),
-    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea
+    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea,
+    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $10, $10
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING *;
 
@@ -96,12 +98,14 @@ RETURNING *;
 INSERT INTO agent (
     workspace_id, name, description, runtime_mode, runtime_config, runtime_id,
     visibility, permission_mode, max_concurrent_tasks, owner_id, instructions,
-    custom_env, custom_args, model, kind, system_key
+    custom_env, custom_args, model, kind, system_key,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     @workspace_id, @name, '', @runtime_mode, '{}'::jsonb, @runtime_id,
     'private', 'private', 1, @owner_id, @instructions,
-    '{}'::jsonb, '[]'::jsonb, sqlc.narg('model'), 'system', @system_key
+    '{}'::jsonb, '[]'::jsonb, sqlc.narg('model'), 'system', @system_key,
+    (SELECT tenant_id FROM workspace WHERE id = @workspace_id), 'workspace', @workspace_id, @owner_id, @owner_id
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = @workspace_id FOR KEY SHARE)
 RETURNING *;
 
@@ -3599,12 +3603,14 @@ LIMIT 1;
 INSERT INTO agent (
     workspace_id, name, description, avatar_url, runtime_mode, runtime_config,
     runtime_id, model, visibility, permission_mode, max_concurrent_tasks,
-    owner_id, instructions, custom_env, custom_args, kind, system_key
+    owner_id, instructions, custom_env, custom_args, kind, system_key,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     @workspace_id, @name, @description, @avatar_url, @runtime_mode, '{}'::jsonb,
     @runtime_id, @model, @visibility, @permission_mode, @max_concurrent_tasks,
-    @owner_id, '', '{}'::jsonb, '[]'::jsonb, 'user', @system_key
+    @owner_id, '', '{}'::jsonb, '[]'::jsonb, 'user', @system_key,
+    (SELECT tenant_id FROM workspace WHERE id = @workspace_id), 'workspace', @workspace_id, @owner_id, @owner_id
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = @workspace_id FOR KEY SHARE)
 RETURNING *;
 

@@ -87,7 +87,7 @@ func (h *Handler) GetTenant(w http.ResponseWriter, r *http.Request) {
 			writeSAASError(w, err)
 			return
 		}
-		workspaces = append(workspaces, map[string]any{"id": id, "name": name, "slug": slug, "role": role})
+		workspaces = append(workspaces, map[string]any{"id": id, "name": name, "slug": slug, "role": role, "join_state": "joined"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": tenant.ID, "name": tenant.Name, "status": tenant.Status,
@@ -630,9 +630,11 @@ func (h *Handler) ListTenantWorkspaces(w http.ResponseWriter, r *http.Request) {
 	if scope.Role == authz.TenantRoleAdmin {
 		rows, err := h.DB.Query(r.Context(), `
 			SELECT w.id::text, w.name, w.slug, w.created_at,
-			  (SELECT count(*) FROM member m WHERE m.workspace_id=w.id)::int
+			  (SELECT count(*) FROM member m WHERE m.workspace_id=w.id)::int,
+			  COALESCE((SELECT m.role FROM member m WHERE m.workspace_id=w.id AND m.user_id=$2::uuid), ''),
+			  EXISTS(SELECT 1 FROM workspace_join_request jr WHERE jr.workspace_id=w.id AND jr.user_id=$2::uuid AND jr.status='pending')
 			FROM workspace w WHERE w.tenant_id=$1::uuid ORDER BY w.created_at DESC
-		`, tenant.ID)
+		`, tenant.ID, actor.UserID)
 		if err != nil {
 			writeSAASError(w, err)
 			return
@@ -640,14 +642,26 @@ func (h *Handler) ListTenantWorkspaces(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		items := []map[string]any{}
 		for rows.Next() {
-			var id, name, slug string
+			var id, name, slug, role string
 			var created time.Time
 			var count int
-			if err := rows.Scan(&id, &name, &slug, &created, &count); err != nil {
+			var pending bool
+			if err := rows.Scan(&id, &name, &slug, &created, &count, &role, &pending); err != nil {
 				writeSAASError(w, err)
 				return
 			}
-			items = append(items, map[string]any{"id": id, "name": name, "slug": slug, "member_count": count, "created_at": created.UTC().Format(time.RFC3339)})
+			item := map[string]any{"id": id, "name": name, "slug": slug, "member_count": count, "created_at": created.UTC().Format(time.RFC3339), "role": nil, "join_state": nil}
+			if role != "" {
+				item["role"] = role
+				item["join_state"] = "joined"
+			} else if pending {
+				item["join_state"] = "pending"
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			writeSAASError(w, err)
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return

@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/notify"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // ---------------------------------------------------------------------------
@@ -1328,5 +1333,282 @@ func TestOnboardingPhoneVerificationSendAndVerify(t *testing.T) {
 	}
 	if !verified.Application.PhoneVerified {
 		t.Fatalf("phone_verified = false after verify: %s", rec.Body.String())
+	}
+}
+
+func TestPlatformContentIssuesCommentsAndSearch(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	ownerID, _ := f.user("content-issue-owner")
+	adminID, _ := f.user("content-issue-admin")
+	f.tenantMembership(ownerID, "admin", "active")
+	f.platformAdmin(adminID)
+	wsID := f.workspace("Content issue workspace")
+	f.member(wsID, ownerID, "owner")
+
+	var issueID, commentID string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO issue (workspace_id, number, title, description, status, priority, creator_type, creator_id)
+		VALUES ($1::uuid, 7, 'Content issue title', 'searchable body', 'todo', 'high', 'member', $2::uuid)
+		RETURNING id::text
+	`, wsID, ownerID).Scan(&issueID); err != nil {
+		t.Fatalf("create issue: %v", err)
+	}
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO comment (workspace_id, issue_id, author_type, author_id, content)
+		VALUES ($1::uuid, $2::uuid, 'member', $3::uuid, 'hello issue') RETURNING id::text
+	`, wsID, issueID, ownerID).Scan(&commentID); err != nil {
+		t.Fatalf("create comment: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM comment WHERE id=$1::uuid`, commentID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id=$1::uuid`, issueID)
+	})
+
+	call := func(handler http.HandlerFunc, method, path string, params ...string) *testutil.Response {
+		req := testutil.WithHeaders(testutil.JSONRequest(method, path, nil), "X-User-ID", adminID)
+		req = testutil.WithURLParams(req, params...)
+		return testutil.Call(t, handler, req)
+	}
+
+	rec := call(testHandler.PlatformContentIssues, http.MethodGet, "/api/platform/content", "tid", f.tenantID, "wid", wsID).Want(http.StatusOK)
+	var list struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Identifier string `json:"identifier"`
+			Number     int32  `json:"number"`
+			Title      string `json:"title"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode content issues: %v", err)
+	}
+	if len(list.Items) != 1 || list.Items[0].ID != issueID || list.Items[0].Identifier != "TEN-7" || list.Items[0].Number != 7 || list.Items[0].Title != "Content issue title" {
+		t.Fatalf("content issues = %+v", list.Items)
+	}
+
+	rec = call(testHandler.PlatformContentIssue, http.MethodGet, "/api/platform/content", "tid", f.tenantID, "wid", wsID, "issueId", issueID).Want(http.StatusOK)
+	var detail struct {
+		ID         string `json:"id"`
+		Identifier string `json:"identifier"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode content issue: %v", err)
+	}
+	if detail.ID != issueID || detail.Identifier != "TEN-7" {
+		t.Fatalf("content issue detail = %+v", detail)
+	}
+
+	rec = call(testHandler.PlatformContentIssueComments, http.MethodGet, "/api/platform/content", "tid", f.tenantID, "wid", wsID, "issueId", issueID).Want(http.StatusOK)
+	var comments struct {
+		Items []struct {
+			ID         string `json:"id"`
+			AuthorName string `json:"author_name"`
+			Content    string `json:"content"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &comments); err != nil {
+		t.Fatalf("decode content comments: %v", err)
+	}
+	if len(comments.Items) != 1 || comments.Items[0].ID != commentID || comments.Items[0].AuthorName == "" || comments.Items[0].Content != "hello issue" {
+		t.Fatalf("content comments = %+v", comments.Items)
+	}
+
+	rec = call(testHandler.PlatformContentSearch, http.MethodGet, "/api/platform/content?q=Content+issue+title", "tid", f.tenantID, "q", "Content issue title").Want(http.StatusOK)
+	var search struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &search); err != nil {
+		t.Fatalf("decode content search: %v", err)
+	}
+	found := false
+	for _, item := range search.Items {
+		if item["type"] == "issue" && item["id"] == issueID {
+			found = true
+			if item["title"] != "Content issue title" || item["workspace_id"] != wsID || item["snippet"] != "searchable body" || item["identifier"] != "TEN-7" {
+				t.Fatalf("content search issue = %v", item)
+			}
+			if _, hasLabel := item["label"]; hasLabel {
+				t.Fatalf("content search must use the frontend contract fields, got legacy label/context: %v", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("content search missing issue result: %+v", search.Items)
+	}
+}
+
+func TestTenantWorkspaceListRoleAndJoinState(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("ws-list-admin")
+	memberID, _ := f.user("ws-list-member")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberID, "member", "active")
+
+	joinedWS := f.workspace("Joined workspace")
+	f.member(joinedWS, adminID, "owner")
+	f.member(joinedWS, memberID, "member")
+	openWS := f.workspace("Open workspace")
+	f.member(openWS, memberID, "owner")
+	pendingWS := f.workspace("Pending workspace")
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO workspace_join_request (tenant_id, workspace_id, user_id, status)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'pending')
+	`, f.tenantID, pendingWS, adminID); err != nil {
+		t.Fatalf("create join request: %v", err)
+	}
+
+	listAs := func(actor string) map[string]map[string]any {
+		req := testutil.WithHeaders(
+			testutil.JSONRequest(http.MethodGet, "/api/tenants/"+f.tenantID+"/workspaces", nil),
+			"X-User-ID", actor,
+		)
+		req = testutil.WithURLParams(req, "tid", f.tenantID)
+		rec := testutil.Call(t, testHandler.ListTenantWorkspaces, req).Want(http.StatusOK)
+		var payload struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode tenant workspaces: %v", err)
+		}
+		out := map[string]map[string]any{}
+		for _, item := range payload.Items {
+			out[fmt.Sprint(item["id"])] = item
+		}
+		return out
+	}
+
+	adminList := listAs(adminID)
+	if len(adminList) != 3 {
+		t.Fatalf("admin tenant workspaces = %+v, want all 3", adminList)
+	}
+	if got := adminList[pendingWS]; got["role"] != nil || got["join_state"] != "pending" {
+		t.Fatalf("admin pending workspace = %+v, want role=nil join_state=pending", got)
+	}
+	if got := adminList[joinedWS]; got["role"] != "owner" || got["join_state"] != "joined" || got["member_count"] != float64(2) {
+		t.Fatalf("admin joined workspace = %+v, want role=owner join_state=joined member_count=2", got)
+	}
+	if got := adminList[openWS]; got["role"] != nil || got["join_state"] != nil {
+		t.Fatalf("admin open workspace = %+v, want role=nil join_state=nil", got)
+	}
+
+	memberList := listAs(memberID)
+	if len(memberList) != 2 {
+		t.Fatalf("member tenant workspaces = %+v, want only the 2 joined workspaces", memberList)
+	}
+	if memberList[joinedWS]["role"] != "member" || memberList[joinedWS]["join_state"] != "joined" {
+		t.Fatalf("member joined workspace = %+v", memberList[joinedWS])
+	}
+	if memberList[openWS]["role"] != "owner" || memberList[openWS]["join_state"] != "joined" {
+		t.Fatalf("member owned workspace = %+v", memberList[openWS])
+	}
+	if _, leaked := memberList[pendingWS]; leaked {
+		t.Fatalf("member list leaked unjoined workspace: %+v", memberList[pendingWS])
+	}
+}
+
+func TestLegacySchemaTenantColumnsWithoutTestTriggers(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "legacy")
+	if testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse test DSN: %v", err)
+	}
+	// The handler test fixture installs autofill triggers. Disable user triggers
+	// on this dedicated pool so these writes prove the application queries fill
+	// the post-993 NOT NULL tenant/scope columns on their own.
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET session_replication_role = replica`)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open trigger-free pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	q := db.New(pool)
+
+	var wantTenant string
+	if err := pool.QueryRow(ctx, `
+		SELECT id::text FROM tenant
+		ORDER BY (source = 'migration') DESC, (status = 'active') DESC, created_at ASC LIMIT 1
+	`).Scan(&wantTenant); err != nil {
+		t.Fatalf("resolve default tenant: %v", err)
+	}
+	helperTenant, err := testHandler.legacyDefaultTenantID(ctx)
+	if err != nil || helperTenant != wantTenant {
+		t.Fatalf("legacyDefaultTenantID = %q, %v; want %q", helperTenant, err, wantTenant)
+	}
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	ws, err := q.CreateWorkspace(ctx, db.CreateWorkspaceParams{
+		Name: "Legacy schema workspace", Slug: "legacy-schema-" + suffix, IssuePrefix: "LEG",
+	})
+	if err != nil {
+		t.Fatalf("legacy CreateWorkspace: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM agent WHERE workspace_id=$1::uuid`, ws.ID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM workspace WHERE id=$1::uuid`, ws.ID)
+	})
+	if !ws.TenantID.Valid || uuidToString(ws.TenantID) != wantTenant {
+		t.Fatalf("created workspace tenant_id = %v, want %s", ws.TenantID, wantTenant)
+	}
+
+	owner, runtimeID := parseUUID(testUserID), parseUUID(testRuntimeID)
+	agent, err := q.CreateAgent(ctx, db.CreateAgentParams{
+		WorkspaceID: ws.ID, Name: "Legacy agent " + suffix, Description: "",
+		RuntimeMode: "cloud", RuntimeConfig: []byte(`{}`), RuntimeID: runtimeID,
+		Visibility: "workspace", MaxConcurrentTasks: 1, OwnerID: owner,
+		Instructions: "", CustomEnv: []byte(`{}`), CustomArgs: []byte(`[]`), McpConfig: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("legacy CreateAgent: %v", err)
+	}
+	assertLegacyAgentGovernance(t, agent, ws, owner)
+
+	if _, err := q.CreateAgentBuilder(ctx, db.CreateAgentBuilderParams{
+		WorkspaceID: ws.ID, Name: ".legacy-builder-" + suffix, RuntimeMode: "cloud",
+		RuntimeID: runtimeID, OwnerID: owner, Instructions: "builder",
+		SystemKey: pgtype.Text{String: "agent_builder:" + suffix, Valid: true},
+	}); err != nil {
+		t.Fatalf("legacy CreateAgentBuilder: %v", err)
+	}
+	builder, err := q.GetAgentBySystemKey(ctx, db.GetAgentBySystemKeyParams{WorkspaceID: ws.ID, SystemKey: pgtype.Text{String: "agent_builder:" + suffix, Valid: true}})
+	if err != nil {
+		t.Fatalf("load builder agent: %v", err)
+	}
+	assertLegacyAgentGovernance(t, builder, ws, owner)
+
+	mika, err := q.CreateSystemUserAgent(ctx, db.CreateSystemUserAgentParams{
+		WorkspaceID: ws.ID, Name: "Legacy Mika " + suffix, Description: "mika",
+		RuntimeMode: "cloud", RuntimeID: runtimeID, Visibility: "workspace",
+		PermissionMode: "public_to", MaxConcurrentTasks: 1, OwnerID: owner,
+		SystemKey: pgtype.Text{String: "mika", Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("legacy CreateSystemUserAgent: %v", err)
+	}
+	assertLegacyAgentGovernance(t, mika, ws, owner)
+}
+
+func assertLegacyAgentGovernance(t *testing.T, agent db.Agent, ws db.Workspace, owner pgtype.UUID) {
+	t.Helper()
+	if !agent.TenantID.Valid || agent.TenantID != ws.TenantID {
+		t.Fatalf("agent tenant_id = %v, want workspace tenant %v", agent.TenantID, ws.TenantID)
+	}
+	if agent.ScopeType != "workspace" || agent.ScopeID != ws.ID {
+		t.Fatalf("agent scope = %s/%v, want workspace/%v", agent.ScopeType, agent.ScopeID, ws.ID)
+	}
+	if agent.ManagerUserID != owner || agent.CreatedBy != owner {
+		t.Fatalf("agent manager/created_by = %v/%v, want %v", agent.ManagerUserID, agent.CreatedBy, owner)
 	}
 }
