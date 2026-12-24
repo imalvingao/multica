@@ -1,0 +1,12 @@
+ALTER TABLE agent_runtime DROP COLUMN IF EXISTS tenant_id;
+DROP TABLE IF EXISTS agent_transfer;
+DROP TABLE IF EXISTS agent_scope_change_request;
+ALTER TABLE agent DROP COLUMN IF EXISTS legacy_invocation;
+ALTER TABLE agent DROP COLUMN IF EXISTS created_by;
+ALTER TABLE agent DROP COLUMN IF EXISTS manager_user_id;
+ALTER TABLE agent DROP COLUMN IF EXISTS pause_reason;
+ALTER TABLE agent DROP COLUMN IF EXISTS paused_at;
+ALTER TABLE agent DROP COLUMN IF EXISTS lifecycle_status;
+ALTER TABLE agent DROP COLUMN IF EXISTS scope_id;
+ALTER TABLE agent DROP COLUMN IF EXISTS scope_type;
+ALTER TABLE agent DROP COLUMN IF EXISTS tenant_id;

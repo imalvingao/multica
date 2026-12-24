@@ -75,8 +75,18 @@ type Agent struct {
 	// AES-256-GCM sealed custom_args JSON (agentsecret v1). Authoritative when non-NULL; custom_args then holds '[]'.
 	CustomArgsSealed []byte `json:"custom_args_sealed"`
 	// AES-256-GCM sealed mcp_config JSON (agentsecret v1). Authoritative when non-NULL; mcp_config then holds NULL.
-	McpConfigSealed       []byte `json:"mcp_config_sealed"`
-	ToolDetailsVisibility string `json:"tool_details_visibility"`
+	McpConfigSealed       []byte             `json:"mcp_config_sealed"`
+	ToolDetailsVisibility string             `json:"tool_details_visibility"`
+	TenantID              pgtype.UUID        `json:"tenant_id"`
+	ScopeType             string             `json:"scope_type"`
+	ScopeID               pgtype.UUID        `json:"scope_id"`
+	LifecycleStatus       string             `json:"lifecycle_status"`
+	PausedAt              pgtype.Timestamptz `json:"paused_at"`
+	PauseReason           pgtype.Text        `json:"pause_reason"`
+	ManagerUserID         pgtype.UUID        `json:"manager_user_id"`
+	CreatedBy             pgtype.UUID        `json:"created_by"`
+	LegacyInvocation      bool               `json:"legacy_invocation"`
+	MigrationRunID        pgtype.UUID        `json:"migration_run_id"`
 }
 
 type AgentApp struct {
@@ -135,6 +145,23 @@ type AgentRuntime struct {
 	CustomName         pgtype.Text        `json:"custom_name"`
 	SharedWith         []pgtype.UUID      `json:"shared_with"`
 	MaxConcurrentTasks pgtype.Int4        `json:"max_concurrent_tasks"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+}
+
+type AgentScopeChangeRequest struct {
+	ID            pgtype.UUID        `json:"id"`
+	TenantID      pgtype.UUID        `json:"tenant_id"`
+	AgentID       pgtype.UUID        `json:"agent_id"`
+	FromScopeType string             `json:"from_scope_type"`
+	FromScopeID   pgtype.UUID        `json:"from_scope_id"`
+	ToScopeType   string             `json:"to_scope_type"`
+	ToScopeID     pgtype.UUID        `json:"to_scope_id"`
+	RequestedBy   pgtype.UUID        `json:"requested_by"`
+	Reason        string             `json:"reason"`
+	Status        string             `json:"status"`
+	DecidedBy     pgtype.UUID        `json:"decided_by"`
+	DecidedAt     pgtype.Timestamptz `json:"decided_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type AgentSkill struct {
@@ -224,12 +251,31 @@ type AgentTaskQueue struct {
 	TranscriptPurgedAt pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy pgtype.UUID        `json:"transcript_purged_by"`
 	FirstDispatchedAt  pgtype.Timestamptz `json:"first_dispatched_at"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	ProjectID          pgtype.UUID        `json:"project_id"`
+	ExecutionScope     string             `json:"execution_scope"`
+	ExecutionNamespace string             `json:"execution_namespace"`
+	StoppedReason      pgtype.Text        `json:"stopped_reason"`
 }
 
 type AgentToLabel struct {
 	AgentID   pgtype.UUID        `json:"agent_id"`
 	LabelID   pgtype.UUID        `json:"label_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type AgentTransfer struct {
+	ID          pgtype.UUID        `json:"id"`
+	TenantID    pgtype.UUID        `json:"tenant_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+	FromUserID  pgtype.UUID        `json:"from_user_id"`
+	ToUserID    pgtype.UUID        `json:"to_user_id"`
+	RequestedBy pgtype.UUID        `json:"requested_by"`
+	Reason      string             `json:"reason"`
+	Status      string             `json:"status"`
+	DecidedBy   pgtype.UUID        `json:"decided_by"`
+	DecidedAt   pgtype.Timestamptz `json:"decided_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
 type AppActionRequest struct {
@@ -312,23 +358,46 @@ type AppToolClassOverride struct {
 }
 
 type Attachment struct {
-	ID              pgtype.UUID        `json:"id"`
-	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
-	IssueID         pgtype.UUID        `json:"issue_id"`
-	CommentID       pgtype.UUID        `json:"comment_id"`
-	UploaderType    string             `json:"uploader_type"`
-	UploaderID      pgtype.UUID        `json:"uploader_id"`
-	Filename        string             `json:"filename"`
-	Url             string             `json:"url"`
-	ContentType     string             `json:"content_type"`
-	SizeBytes       int64              `json:"size_bytes"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	ChatSessionID   pgtype.UUID        `json:"chat_session_id"`
-	ChatMessageID   pgtype.UUID        `json:"chat_message_id"`
-	TaskID          pgtype.UUID        `json:"task_id"`
-	SourceContextID pgtype.UUID        `json:"source_context_id"`
-	Width           pgtype.Int4        `json:"width"`
-	Height          pgtype.Int4        `json:"height"`
+	ID                 pgtype.UUID        `json:"id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	IssueID            pgtype.UUID        `json:"issue_id"`
+	CommentID          pgtype.UUID        `json:"comment_id"`
+	UploaderType       string             `json:"uploader_type"`
+	UploaderID         pgtype.UUID        `json:"uploader_id"`
+	Filename           string             `json:"filename"`
+	Url                string             `json:"url"`
+	ContentType        string             `json:"content_type"`
+	SizeBytes          int64              `json:"size_bytes"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ChatSessionID      pgtype.UUID        `json:"chat_session_id"`
+	ChatMessageID      pgtype.UUID        `json:"chat_message_id"`
+	TaskID             pgtype.UUID        `json:"task_id"`
+	SourceContextID    pgtype.UUID        `json:"source_context_id"`
+	Width              pgtype.Int4        `json:"width"`
+	Height             pgtype.Int4        `json:"height"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	ProjectID          pgtype.UUID        `json:"project_id"`
+	ExecutionScope     pgtype.Text        `json:"execution_scope"`
+	ExecutionNamespace string             `json:"execution_namespace"`
+}
+
+type AuditEvent struct {
+	ID          pgtype.UUID        `json:"id"`
+	OccurredAt  pgtype.Timestamptz `json:"occurred_at"`
+	TenantID    pgtype.UUID        `json:"tenant_id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	Category    string             `json:"category"`
+	Action      string             `json:"action"`
+	ActorType   string             `json:"actor_type"`
+	ActorID     pgtype.UUID        `json:"actor_id"`
+	TargetType  string             `json:"target_type"`
+	TargetID    pgtype.UUID        `json:"target_id"`
+	Result      string             `json:"result"`
+	ReasonCode  pgtype.Text        `json:"reason_code"`
+	Metadata    []byte             `json:"metadata"`
+	RequestID   pgtype.Text        `json:"request_id"`
+	Ip          pgtype.Text        `json:"ip"`
 }
 
 type Autopilot struct {
@@ -695,6 +764,10 @@ type ChatSession struct {
 	ProjectID           pgtype.UUID        `json:"project_id"`
 	ExplicitlyCreatedAt pgtype.Timestamptz `json:"explicitly_created_at"`
 	IsProjectMain       bool               `json:"is_project_main"`
+	TenantID            pgtype.UUID        `json:"tenant_id"`
+	ExecutionScope      string             `json:"execution_scope"`
+	ExecutionNamespace  string             `json:"execution_namespace"`
+	Visibility          string             `json:"visibility"`
 }
 
 type ChatSessionAgentState struct {
@@ -1820,12 +1893,13 @@ type McpOauthToken struct {
 }
 
 type Member struct {
-	ID          pgtype.UUID        `json:"id"`
-	WorkspaceID pgtype.UUID        `json:"workspace_id"`
-	UserID      pgtype.UUID        `json:"user_id"`
-	Role        string             `json:"role"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	PinnedAt    pgtype.Timestamptz `json:"pinned_at"`
+	ID           pgtype.UUID        `json:"id"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	UserID       pgtype.UUID        `json:"user_id"`
+	Role         string             `json:"role"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	PinnedAt     pgtype.Timestamptz `json:"pinned_at"`
+	AuthzVersion int64              `json:"authz_version"`
 }
 
 type MemberDelegationDay struct {
@@ -1838,6 +1912,18 @@ type MemberSearchAccess struct {
 	UserID      pgtype.UUID        `json:"user_id"`
 	ChangedXid  pgtype.Uint64      `json:"changed_xid"`
 	ChangedAt   pgtype.Timestamptz `json:"changed_at"`
+}
+
+type MigrationConflictResolution struct {
+	ConflictID   string             `json:"conflict_id"`
+	ConflictType string             `json:"conflict_type"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	ObjectType   pgtype.Text        `json:"object_type"`
+	ObjectID     pgtype.UUID        `json:"object_id"`
+	Decision     string             `json:"decision"`
+	ResolvedBy   pgtype.UUID        `json:"resolved_by"`
+	ResolvedAt   pgtype.Timestamptz `json:"resolved_at"`
+	Metadata     []byte             `json:"metadata"`
 }
 
 type NotificationPreference struct {
@@ -1870,6 +1956,15 @@ type PinnedItem struct {
 	ItemID      pgtype.UUID        `json:"item_id"`
 	Position    float64            `json:"position"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type PlatformAdmin struct {
+	UserID          pgtype.UUID        `json:"user_id"`
+	Role            string             `json:"role"`
+	GrantedBy       pgtype.UUID        `json:"granted_by"`
+	CreatedBySystem bool               `json:"created_by_system"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	RevokedAt       pgtype.Timestamptz `json:"revoked_at"`
 }
 
 type PluginHookSchedule struct {
@@ -1963,14 +2058,15 @@ type PluginSecret struct {
 }
 
 type PluginStorage struct {
-	ID             pgtype.UUID        `json:"id"`
-	InstallationID pgtype.UUID        `json:"installation_id"`
-	ScopeType      string             `json:"scope_type"`
-	ScopeID        pgtype.UUID        `json:"scope_id"`
-	Key            string             `json:"key"`
-	Value          string             `json:"value"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ID                 pgtype.UUID        `json:"id"`
+	InstallationID     pgtype.UUID        `json:"installation_id"`
+	ScopeType          string             `json:"scope_type"`
+	ScopeID            pgtype.UUID        `json:"scope_id"`
+	Key                string             `json:"key"`
+	Value              string             `json:"value"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ExecutionNamespace string             `json:"execution_namespace"`
 }
 
 type Project struct {
@@ -2013,6 +2109,8 @@ type Project struct {
 	CheckinLastOverviewHash  pgtype.Text        `json:"checkin_last_overview_hash"`
 	CheckinLastResourcesHash pgtype.Text        `json:"checkin_last_resources_hash"`
 	CheckinQuietHours        []byte             `json:"checkin_quiet_hours"`
+	LegacyAccess             bool               `json:"legacy_access"`
+	MigrationRunID           pgtype.UUID        `json:"migration_run_id"`
 }
 
 type ProjectFolder struct {
@@ -2367,14 +2465,19 @@ type TaskSupplementCapability struct {
 }
 
 type TaskToken struct {
-	ID          pgtype.UUID        `json:"id"`
-	TokenHash   string             `json:"token_hash"`
-	TaskID      pgtype.UUID        `json:"task_id"`
-	AgentID     pgtype.UUID        `json:"agent_id"`
-	WorkspaceID pgtype.UUID        `json:"workspace_id"`
-	UserID      pgtype.UUID        `json:"user_id"`
-	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ID                 pgtype.UUID        `json:"id"`
+	TokenHash          string             `json:"token_hash"`
+	TaskID             pgtype.UUID        `json:"task_id"`
+	AgentID            pgtype.UUID        `json:"agent_id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	UserID             pgtype.UUID        `json:"user_id"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	AuthzEpoch         int64              `json:"authz_epoch"`
+	ExecutionScope     []byte             `json:"execution_scope"`
+	ExecutionNamespace string             `json:"execution_namespace"`
+	RevokedAt          pgtype.Timestamptz `json:"revoked_at"`
 }
 
 type TaskUsage struct {
@@ -2442,6 +2545,75 @@ type TaskUsageHourlyRollupState struct {
 	LastError         pgtype.Text        `json:"last_error"`
 }
 
+type Tenant struct {
+	ID              pgtype.UUID        `json:"id"`
+	Name            string             `json:"name"`
+	Status          string             `json:"status"`
+	Source          string             `json:"source"`
+	ApplicantUserID pgtype.UUID        `json:"applicant_user_id"`
+	ContactName     pgtype.Text        `json:"contact_name"`
+	ContactEmail    pgtype.Text        `json:"contact_email"`
+	ContactPhone    pgtype.Text        `json:"contact_phone"`
+	ContactTitle    pgtype.Text        `json:"contact_title"`
+	ApplicationNote pgtype.Text        `json:"application_note"`
+	ReviewNote      pgtype.Text        `json:"review_note"`
+	ReviewedBy      pgtype.UUID        `json:"reviewed_by"`
+	ReviewedAt      pgtype.Timestamptz `json:"reviewed_at"`
+	SubmittedAt     pgtype.Timestamptz `json:"submitted_at"`
+	ActivatedAt     pgtype.Timestamptz `json:"activated_at"`
+	SuspendedAt     pgtype.Timestamptz `json:"suspended_at"`
+	SuspendReason   pgtype.Text        `json:"suspend_reason"`
+	EmailVerifiedAt pgtype.Timestamptz `json:"email_verified_at"`
+	PhoneVerifiedAt pgtype.Timestamptz `json:"phone_verified_at"`
+	VerifiedEmail   pgtype.Text        `json:"verified_email"`
+	VerifiedPhone   pgtype.Text        `json:"verified_phone"`
+	AuthzVersion    int64              `json:"authz_version"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TenantInvitation struct {
+	ID            pgtype.UUID        `json:"id"`
+	TenantID      pgtype.UUID        `json:"tenant_id"`
+	InviterID     pgtype.UUID        `json:"inviter_id"`
+	InviteeEmail  string             `json:"invitee_email"`
+	InviteeUserID pgtype.UUID        `json:"invitee_user_id"`
+	Role          string             `json:"role"`
+	Status        string             `json:"status"`
+	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
+	AcceptedBy    pgtype.UUID        `json:"accepted_by"`
+	AcceptedAt    pgtype.Timestamptz `json:"accepted_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TenantMembership struct {
+	ID         pgtype.UUID        `json:"id"`
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	Role       string             `json:"role"`
+	Status     string             `json:"status"`
+	Department pgtype.Text        `json:"department"`
+	Title      pgtype.Text        `json:"title"`
+	InvitedBy  pgtype.UUID        `json:"invited_by"`
+	JoinedAt   pgtype.Timestamptz `json:"joined_at"`
+	LeftAt     pgtype.Timestamptz `json:"left_at"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TenantMigrationState struct {
+	Key            string             `json:"key"`
+	Phase          string             `json:"phase"`
+	BatchCursor    pgtype.Text        `json:"batch_cursor"`
+	StartedAt      pgtype.Timestamptz `json:"started_at"`
+	AppliedAt      pgtype.Timestamptz `json:"applied_at"`
+	RolledBackAt   pgtype.Timestamptz `json:"rolled_back_at"`
+	Marker         pgtype.Text        `json:"marker"`
+	MigrationRunID pgtype.UUID        `json:"migration_run_id"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type ThemeStoreDownload struct {
 	ThemeID   string             `json:"theme_id"`
 	Downloads int64              `json:"downloads"`
@@ -2473,6 +2645,12 @@ type User struct {
 	GithubLogin           pgtype.Text        `json:"github_login"`
 	GitName               pgtype.Text        `json:"git_name"`
 	GitEmail              pgtype.Text        `json:"git_email"`
+}
+
+type UserAuthzEpoch struct {
+	UserID    pgtype.UUID        `json:"user_id"`
+	Epoch     int64              `json:"epoch"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type UserComposioConnection struct {
@@ -2549,10 +2727,26 @@ type VerificationCode struct {
 	Attempts  int32              `json:"attempts"`
 	CodeHash  string             `json:"code_hash"`
 	Purpose   string             `json:"purpose"`
+	Channel   string             `json:"channel"`
+	Target    pgtype.Text        `json:"target"`
 }
 
 type VerificationCodeLockout struct {
 	Email               string             `json:"email"`
+	ConsecutiveFailures int32              `json:"consecutive_failures"`
+	LockedUntil         pgtype.Timestamptz `json:"locked_until"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	Channel             string             `json:"channel"`
+	Target              pgtype.Text        `json:"target"`
+	Purpose             string             `json:"purpose"`
+}
+
+type VerificationThrottle struct {
+	Channel             string             `json:"channel"`
+	Target              string             `json:"target"`
+	Purpose             string             `json:"purpose"`
+	WindowStart         pgtype.Timestamptz `json:"window_start"`
+	SendCount           int32              `json:"send_count"`
 	ConsecutiveFailures int32              `json:"consecutive_failures"`
 	LockedUntil         pgtype.Timestamptz `json:"locked_until"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
@@ -2649,6 +2843,8 @@ type Workspace struct {
 	// When TRUE, an agent run that resolves to no precise accountable human (would be owner_fallback) is refused at enqueue instead of degrading to the agent owner (MUL-4302 §3.5). Default FALSE = owner_fallback. Never affects authorization (originator_user_id).
 	AttributionFailClosed bool               `json:"attribution_fail_closed"`
 	DeletionPendingAt     pgtype.Timestamptz `json:"deletion_pending_at"`
+	TenantID              pgtype.UUID        `json:"tenant_id"`
+	MigrationRunID        pgtype.UUID        `json:"migration_run_id"`
 }
 
 type WorkspaceAppSetting struct {
@@ -2686,6 +2882,19 @@ type WorkspaceInvitation struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
 	ProjectIds    []pgtype.UUID      `json:"project_ids"`
+}
+
+type WorkspaceJoinRequest struct {
+	ID          pgtype.UUID        `json:"id"`
+	TenantID    pgtype.UUID        `json:"tenant_id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	UserID      pgtype.UUID        `json:"user_id"`
+	Message     string             `json:"message"`
+	Status      string             `json:"status"`
+	DecidedBy   pgtype.UUID        `json:"decided_by"`
+	DecidedAt   pgtype.Timestamptz `json:"decided_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type WorkspaceMcpServer struct {

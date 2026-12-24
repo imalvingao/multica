@@ -26,7 +26,7 @@ WHERE id = (
   AND used = FALSE
   AND expires_at > now()
   AND attempts < 5
-RETURNING id, email, code, expires_at, used, created_at, attempts, code_hash, purpose
+RETURNING id, email, code, expires_at, used, created_at, attempts, code_hash, purpose, channel, target
 `
 
 type ConsumeVerificationCodeAttemptParams struct {
@@ -47,6 +47,8 @@ func (q *Queries) ConsumeVerificationCodeAttempt(ctx context.Context, arg Consum
 		&i.Attempts,
 		&i.CodeHash,
 		&i.Purpose,
+		&i.Channel,
+		&i.Target,
 	)
 	return i, err
 }
@@ -55,7 +57,7 @@ const createVerificationCode = `-- name: CreateVerificationCode :one
 
 INSERT INTO verification_code (email, code, code_hash, expires_at, purpose)
 VALUES ($1, '', $2, $3, $4)
-RETURNING id, email, code, expires_at, used, created_at, attempts, code_hash, purpose
+RETURNING id, email, code, expires_at, used, created_at, attempts, code_hash, purpose, channel, target
 `
 
 type CreateVerificationCodeParams struct {
@@ -86,6 +88,8 @@ func (q *Queries) CreateVerificationCode(ctx context.Context, arg CreateVerifica
 		&i.Attempts,
 		&i.CodeHash,
 		&i.Purpose,
+		&i.Channel,
+		&i.Target,
 	)
 	return i, err
 }
@@ -123,7 +127,7 @@ func (q *Queries) DeleteVerificationCodesByEmail(ctx context.Context, email stri
 }
 
 const getLatestCodeByEmail = `-- name: GetLatestCodeByEmail :one
-SELECT id, email, code, expires_at, used, created_at, attempts, code_hash, purpose FROM verification_code
+SELECT id, email, code, expires_at, used, created_at, attempts, code_hash, purpose, channel, target FROM verification_code
 WHERE email = $1
   AND purpose = $2
 ORDER BY created_at DESC
@@ -148,12 +152,14 @@ func (q *Queries) GetLatestCodeByEmail(ctx context.Context, arg GetLatestCodeByE
 		&i.Attempts,
 		&i.CodeHash,
 		&i.Purpose,
+		&i.Channel,
+		&i.Target,
 	)
 	return i, err
 }
 
 const getLatestVerificationCode = `-- name: GetLatestVerificationCode :one
-SELECT id, email, code, expires_at, used, created_at, attempts, code_hash, purpose FROM verification_code
+SELECT id, email, code, expires_at, used, created_at, attempts, code_hash, purpose, channel, target FROM verification_code
 WHERE email = $1
   AND purpose = $2
   AND used = FALSE
@@ -181,12 +187,14 @@ func (q *Queries) GetLatestVerificationCode(ctx context.Context, arg GetLatestVe
 		&i.Attempts,
 		&i.CodeHash,
 		&i.Purpose,
+		&i.Channel,
+		&i.Target,
 	)
 	return i, err
 }
 
 const getVerificationCodeLockout = `-- name: GetVerificationCodeLockout :one
-SELECT email, consecutive_failures, locked_until, updated_at FROM verification_code_lockout
+SELECT email, consecutive_failures, locked_until, updated_at, channel, target, purpose FROM verification_code_lockout
 WHERE email = $1
 `
 
@@ -198,6 +206,9 @@ func (q *Queries) GetVerificationCodeLockout(ctx context.Context, email string) 
 		&i.ConsecutiveFailures,
 		&i.LockedUntil,
 		&i.UpdatedAt,
+		&i.Channel,
+		&i.Target,
+		&i.Purpose,
 	)
 	return i, err
 }
@@ -256,7 +267,7 @@ ON CONFLICT (email) DO UPDATE SET
         ELSE NULL
     END,
     updated_at = now()
-RETURNING email, consecutive_failures, locked_until, updated_at
+RETURNING email, consecutive_failures, locked_until, updated_at, channel, target, purpose
 `
 
 type RecordVerificationCodeFailureParams struct {
@@ -273,6 +284,9 @@ func (q *Queries) RecordVerificationCodeFailure(ctx context.Context, arg RecordV
 		&i.ConsecutiveFailures,
 		&i.LockedUntil,
 		&i.UpdatedAt,
+		&i.Channel,
+		&i.Target,
+		&i.Purpose,
 	)
 	return i, err
 }

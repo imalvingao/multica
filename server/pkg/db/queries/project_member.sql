@@ -2,14 +2,14 @@
 -- Every private project in the workspace: the hidden set for a viewer no
 -- workspace member vouches for (an unattributed agent run, a removed member).
 SELECT id FROM project
-WHERE workspace_id = $1 AND visibility = 'private';
+WHERE workspace_id = $1 AND visibility IN ('private','members');
 
 -- name: ListHiddenProjectIDsForUser :many
 -- Private projects a workspace member cannot see: the ones they are not a
 -- member of. A workspace role grants no access (MUL-9284).
 SELECT p.id FROM project p
 WHERE p.workspace_id = sqlc.arg('workspace_id')
-  AND p.visibility = 'private'
+  AND p.visibility IN ('private','members')
   AND NOT EXISTS (
       SELECT 1 FROM project_member pm
       WHERE pm.project_id = p.id AND pm.user_id = sqlc.arg('user_id')
@@ -31,7 +31,7 @@ WHERE p.workspace_id = sqlc.arg('workspace_id')
 SELECT p.id AS project_id, pm.user_id
 FROM project p
 LEFT JOIN project_member pm ON pm.project_id = p.id
-WHERE p.workspace_id = $1 AND p.visibility = 'private';
+WHERE p.workspace_id = $1 AND p.visibility IN ('private','members');
 
 -- name: ListProjectMembers :many
 SELECT pm.workspace_id, pm.project_id, pm.user_id, pm.added_by, pm.created_at,

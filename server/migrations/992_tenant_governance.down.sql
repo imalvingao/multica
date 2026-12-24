@@ -1,0 +1,11 @@
+ALTER TABLE agent DROP COLUMN IF EXISTS migration_run_id;
+ALTER TABLE workspace DROP COLUMN IF EXISTS migration_run_id;
+DROP TABLE IF EXISTS migration_conflict_resolution;
+DROP TABLE IF EXISTS tenant_migration_state;
+DROP TRIGGER IF EXISTS trg_audit_event_append_only ON audit_event;
+DROP FUNCTION IF EXISTS audit_event_append_only();
+DROP TABLE IF EXISTS audit_event;
+DROP TABLE IF EXISTS user_authz_epoch;
+DROP TABLE IF EXISTS platform_admin;
+DROP TABLE IF EXISTS workspace_join_request;
+DROP TABLE IF EXISTS tenant_invitation;

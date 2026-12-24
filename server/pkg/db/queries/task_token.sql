@@ -1,7 +1,11 @@
 -- name: CreateTaskToken :one
 -- Takes the workspace write fence (see LockWorkspaceForDelete).
-INSERT INTO task_token (token_hash, task_id, agent_id, workspace_id, user_id, expires_at, id)
-SELECT $1, $2, $3, $4, $5, $6, COALESCE(sqlc.narg('id')::uuid, gen_random_uuid())
+INSERT INTO task_token (token_hash, task_id, agent_id, workspace_id, user_id, expires_at, id,
+                        tenant_id, authz_epoch, execution_scope, execution_namespace)
+SELECT $1, $2, $3, $4, $5, $6, COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()),
+       sqlc.narg('tenant_id')::uuid, COALESCE(sqlc.narg('authz_epoch')::bigint, 0),
+       COALESCE(sqlc.narg('execution_scope')::jsonb, '{}'::jsonb),
+       COALESCE(sqlc.narg('execution_namespace')::text, '')
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $4 FOR KEY SHARE)
 RETURNING *;
 

@@ -167,7 +167,7 @@ AND NOT ($2::text = 'member' AND EXISTS (
     SELECT 1 FROM issue private_issue
     JOIN project private_project ON private_project.id = private_issue.project_id
     WHERE private_issue.id = $6
-      AND private_project.visibility = 'private'
+      AND private_project.visibility IN ('private','members')
       AND NOT EXISTS (
           SELECT 1 FROM project_member pm
           WHERE pm.project_id = private_project.id AND pm.user_id = $3
@@ -389,7 +389,7 @@ WHERE newest.read = false
       SELECT 1 FROM issue private_issue
       JOIN project private_project ON private_project.id = private_issue.project_id
       WHERE private_issue.id = newest.issue_id
-        AND private_project.visibility = 'private'
+        AND private_project.visibility IN ('private','members')
         AND NOT EXISTS (
             SELECT 1 FROM project_member pm
             WHERE pm.project_id = private_project.id AND pm.user_id = newest.recipient_id

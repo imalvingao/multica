@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS uq_tenant_invitation_pending_email;

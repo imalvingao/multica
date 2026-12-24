@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS uq_verification_lockout_channel_target_purpose;

@@ -465,7 +465,7 @@ func (q *Queries) GetAccountDeletionPendingObjects(ctx context.Context, id pgtyp
 }
 
 const listAccountDeletionChatSessions = `-- name: ListAccountDeletionChatSessions :many
-SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, is_project_main FROM chat_session
+SELECT id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at, is_project_main, tenant_id, execution_scope, execution_namespace, visibility FROM chat_session
 WHERE creator_id = $1
 ORDER BY created_at ASC, id ASC
 `
@@ -499,6 +499,10 @@ func (q *Queries) ListAccountDeletionChatSessions(ctx context.Context, creatorID
 			&i.ProjectID,
 			&i.ExplicitlyCreatedAt,
 			&i.IsProjectMain,
+			&i.TenantID,
+			&i.ExecutionScope,
+			&i.ExecutionNamespace,
+			&i.Visibility,
 		); err != nil {
 			return nil, err
 		}
@@ -591,7 +595,7 @@ func (q *Queries) ListCloudAgentConnectionWorkspacesByOwner(ctx context.Context,
 }
 
 const listOwnerSuccessorCandidates = `-- name: ListOwnerSuccessorCandidates :many
-SELECT id, workspace_id, user_id, role, created_at, pinned_at FROM member
+SELECT id, workspace_id, user_id, role, created_at, pinned_at, authz_version FROM member
 WHERE workspace_id = $1
   AND user_id <> $2
   AND role IN ('admin', 'member')
@@ -622,6 +626,7 @@ func (q *Queries) ListOwnerSuccessorCandidates(ctx context.Context, arg ListOwne
 			&i.Role,
 			&i.CreatedAt,
 			&i.PinnedAt,
+			&i.AuthzVersion,
 		); err != nil {
 			return nil, err
 		}

@@ -25,8 +25,8 @@ func TestAgentRuntimeCleanupUsesIndexes(t *testing.T) {
 		`CREATE TABLE daemon_connection (LIKE public.daemon_connection INCLUDING ALL)`,
 		`CREATE TABLE task_token (LIKE public.task_token INCLUDING ALL)`,
 		`CREATE TABLE squad (LIKE public.squad INCLUDING ALL)`,
-		`INSERT INTO agent (id, workspace_id, name, runtime_mode, runtime_id, owner_id, kind, system_key)
-		 SELECT md5('agent-' || n)::uuid, md5('workspace-' || n % 200)::uuid, 'agent ' || n, 'cloud',
+		`INSERT INTO agent (id, workspace_id, tenant_id, scope_type, scope_id, name, runtime_mode, runtime_id, owner_id, kind, system_key)
+		 SELECT md5('agent-' || n)::uuid, md5('workspace-' || n % 200)::uuid, md5('tenant')::uuid, 'workspace', md5('workspace-' || n % 200)::uuid, 'agent ' || n, 'cloud',
 		        md5('runtime-' || CASE WHEN n % 10 = 0 THEN 0 ELSE n % 500 END)::uuid, md5('user')::uuid,
 		        CASE WHEN n % 10 = 0 THEN 'system' ELSE 'user' END,
 		        CASE WHEN n % 10 = 0 THEN 'agent_builder:' || n END

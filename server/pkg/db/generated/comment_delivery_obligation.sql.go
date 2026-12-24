@@ -240,7 +240,7 @@ func (q *Queries) GetCommentDeliveryObligation(ctx context.Context, arg GetComme
 }
 
 const lockAgentForCommentDelivery = `-- name: LockAgentForCommentDelivery :one
-SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility FROM agent
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
 WHERE id = $1 AND workspace_id = $2 AND kind = 'user'
 FOR KEY SHARE
 `
@@ -288,6 +288,16 @@ func (q *Queries) LockAgentForCommentDelivery(ctx context.Context, arg LockAgent
 		&i.CustomArgsSealed,
 		&i.McpConfigSealed,
 		&i.ToolDetailsVisibility,
+		&i.TenantID,
+		&i.ScopeType,
+		&i.ScopeID,
+		&i.LifecycleStatus,
+		&i.PausedAt,
+		&i.PauseReason,
+		&i.ManagerUserID,
+		&i.CreatedBy,
+		&i.LegacyInvocation,
+		&i.MigrationRunID,
 	)
 	return i, err
 }

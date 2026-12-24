@@ -710,7 +710,7 @@ func (q *Queries) GetPluginStorageUsage(ctx context.Context, arg GetPluginStorag
 }
 
 const getPluginStorageValue = `-- name: GetPluginStorageValue :one
-SELECT id, installation_id, scope_type, scope_id, key, value, created_at, updated_at FROM plugin_storage
+SELECT id, installation_id, scope_type, scope_id, key, value, created_at, updated_at, execution_namespace FROM plugin_storage
 WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4
 `
 
@@ -738,6 +738,7 @@ func (q *Queries) GetPluginStorageValue(ctx context.Context, arg GetPluginStorag
 		&i.Value,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExecutionNamespace,
 	)
 	return i, err
 }
@@ -1612,7 +1613,7 @@ INSERT INTO plugin_storage (installation_id, scope_type, scope_id, key, value)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (installation_id, scope_type, scope_id, key)
 DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-RETURNING id, installation_id, scope_type, scope_id, key, value, created_at, updated_at
+RETURNING id, installation_id, scope_type, scope_id, key, value, created_at, updated_at, execution_namespace
 `
 
 type UpsertPluginStorageValueParams struct {
@@ -1641,6 +1642,7 @@ func (q *Queries) UpsertPluginStorageValue(ctx context.Context, arg UpsertPlugin
 		&i.Value,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExecutionNamespace,
 	)
 	return i, err
 }

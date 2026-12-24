@@ -12,20 +12,28 @@ import (
 )
 
 const createTaskToken = `-- name: CreateTaskToken :one
-INSERT INTO task_token (token_hash, task_id, agent_id, workspace_id, user_id, expires_at, id)
-SELECT $1, $2, $3, $4, $5, $6, COALESCE($7::uuid, gen_random_uuid())
+INSERT INTO task_token (token_hash, task_id, agent_id, workspace_id, user_id, expires_at, id,
+                        tenant_id, authz_epoch, execution_scope, execution_namespace)
+SELECT $1, $2, $3, $4, $5, $6, COALESCE($7::uuid, gen_random_uuid()),
+       $8::uuid, COALESCE($9::bigint, 0),
+       COALESCE($10::jsonb, '{}'::jsonb),
+       COALESCE($11::text, '')
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $4 FOR KEY SHARE)
-RETURNING id, token_hash, task_id, agent_id, workspace_id, user_id, expires_at, created_at
+RETURNING id, token_hash, task_id, agent_id, workspace_id, user_id, expires_at, created_at, tenant_id, authz_epoch, execution_scope, execution_namespace, revoked_at
 `
 
 type CreateTaskTokenParams struct {
-	TokenHash   string             `json:"token_hash"`
-	TaskID      pgtype.UUID        `json:"task_id"`
-	AgentID     pgtype.UUID        `json:"agent_id"`
-	WorkspaceID pgtype.UUID        `json:"workspace_id"`
-	UserID      pgtype.UUID        `json:"user_id"`
-	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
-	ID          pgtype.UUID        `json:"id"`
+	TokenHash          string             `json:"token_hash"`
+	TaskID             pgtype.UUID        `json:"task_id"`
+	AgentID            pgtype.UUID        `json:"agent_id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	UserID             pgtype.UUID        `json:"user_id"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	ID                 pgtype.UUID        `json:"id"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	AuthzEpoch         pgtype.Int8        `json:"authz_epoch"`
+	ExecutionScope     []byte             `json:"execution_scope"`
+	ExecutionNamespace pgtype.Text        `json:"execution_namespace"`
 }
 
 // Takes the workspace write fence (see LockWorkspaceForDelete).
@@ -38,6 +46,10 @@ func (q *Queries) CreateTaskToken(ctx context.Context, arg CreateTaskTokenParams
 		arg.UserID,
 		arg.ExpiresAt,
 		arg.ID,
+		arg.TenantID,
+		arg.AuthzEpoch,
+		arg.ExecutionScope,
+		arg.ExecutionNamespace,
 	)
 	var i TaskToken
 	err := row.Scan(
@@ -49,6 +61,11 @@ func (q *Queries) CreateTaskToken(ctx context.Context, arg CreateTaskTokenParams
 		&i.UserID,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TenantID,
+		&i.AuthzEpoch,
+		&i.ExecutionScope,
+		&i.ExecutionNamespace,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -63,7 +80,7 @@ func (q *Queries) DeleteTaskTokensByTask(ctx context.Context, taskID pgtype.UUID
 }
 
 const getTaskTokenByHash = `-- name: GetTaskTokenByHash :one
-SELECT tt.id, tt.token_hash, tt.task_id, tt.agent_id, tt.workspace_id, tt.user_id, tt.expires_at, tt.created_at, q.originator_user_id, q.accountable_user_id, a.owner_id AS agent_owner_id
+SELECT tt.id, tt.token_hash, tt.task_id, tt.agent_id, tt.workspace_id, tt.user_id, tt.expires_at, tt.created_at, tt.tenant_id, tt.authz_epoch, tt.execution_scope, tt.execution_namespace, tt.revoked_at, q.originator_user_id, q.accountable_user_id, a.owner_id AS agent_owner_id
 FROM task_token tt
 JOIN agent_task_queue q ON q.id = tt.task_id
 JOIN agent a ON a.id = tt.agent_id
@@ -73,17 +90,22 @@ WHERE tt.token_hash = $1
 `
 
 type GetTaskTokenByHashRow struct {
-	ID                pgtype.UUID        `json:"id"`
-	TokenHash         string             `json:"token_hash"`
-	TaskID            pgtype.UUID        `json:"task_id"`
-	AgentID           pgtype.UUID        `json:"agent_id"`
-	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
-	UserID            pgtype.UUID        `json:"user_id"`
-	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	OriginatorUserID  pgtype.UUID        `json:"originator_user_id"`
-	AccountableUserID pgtype.UUID        `json:"accountable_user_id"`
-	AgentOwnerID      pgtype.UUID        `json:"agent_owner_id"`
+	ID                 pgtype.UUID        `json:"id"`
+	TokenHash          string             `json:"token_hash"`
+	TaskID             pgtype.UUID        `json:"task_id"`
+	AgentID            pgtype.UUID        `json:"agent_id"`
+	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
+	UserID             pgtype.UUID        `json:"user_id"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	TenantID           pgtype.UUID        `json:"tenant_id"`
+	AuthzEpoch         int64              `json:"authz_epoch"`
+	ExecutionScope     []byte             `json:"execution_scope"`
+	ExecutionNamespace string             `json:"execution_namespace"`
+	RevokedAt          pgtype.Timestamptz `json:"revoked_at"`
+	OriginatorUserID   pgtype.UUID        `json:"originator_user_id"`
+	AccountableUserID  pgtype.UUID        `json:"accountable_user_id"`
+	AgentOwnerID       pgtype.UUID        `json:"agent_owner_id"`
 }
 
 // A token authenticates only while its task is live. Terminal task rows never
@@ -105,6 +127,11 @@ func (q *Queries) GetTaskTokenByHash(ctx context.Context, tokenHash string) (Get
 		&i.UserID,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.TenantID,
+		&i.AuthzEpoch,
+		&i.ExecutionScope,
+		&i.ExecutionNamespace,
+		&i.RevokedAt,
 		&i.OriginatorUserID,
 		&i.AccountableUserID,
 		&i.AgentOwnerID,

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -170,6 +171,32 @@ var pgBigmOperatorClass = extensionOperatorClass{
 // they are still pending: a fresh self-hosted install, which is exactly where an
 // interrupted build would otherwise leave a permanently unusable index.
 var concurrentIndexCleanups = map[string]string{
+	"994_tenant_contact_email_pending_idx":                      "uq_tenant_pending_contact_email",
+	"995_tenant_membership_user_active_idx":                     "idx_tenant_membership_user_active",
+	"996_tenant_membership_tenant_status_idx":                   "idx_tenant_membership_tenant_status",
+	"997_tenant_agent_scope_idx":                                "idx_agent_tenant_scope",
+	"998_tenant_audit_tenant_time_idx":                          "idx_audit_event_tenant_time",
+	"999_tenant_audit_category_time_idx":                        "idx_audit_event_category_time",
+	"1000_tenant_audit_actor_time_idx":                          "idx_audit_event_actor_time",
+	"1001_tenant_audit_target_idx":                              "idx_audit_event_target",
+	"1002_tenant_task_queue_tenant_status_idx":                  "idx_agent_task_queue_tenant_status",
+	"1003_tenant_task_queue_tenant_project_idx":                 "idx_agent_task_queue_tenant_project",
+	"1004_tenant_task_queue_namespace_idx":                      "idx_agent_task_queue_namespace",
+	"1005_tenant_chat_session_tenant_created_idx":               "idx_chat_session_tenant_created",
+	"1006_tenant_chat_session_namespace_idx":                    "idx_chat_session_namespace",
+	"1007_tenant_attachment_tenant_ws_idx":                      "idx_attachment_tenant_ws",
+	"1008_tenant_attachment_namespace_idx":                      "idx_attachment_namespace",
+	"1009_tenant_invitation_pending_email_idx":                  "uq_tenant_invitation_pending_email",
+	"1010_tenant_invitation_email_pending_idx":                  "idx_tenant_invitation_email_pending",
+	"1011_tenant_join_request_pending_idx":                      "uq_workspace_join_request_pending",
+	"1012_tenant_scope_change_pending_idx":                      "uq_agent_scope_change_pending",
+	"1013_tenant_transfer_pending_idx":                          "uq_agent_transfer_pending",
+	"1014_tenant_verification_code_channel_idx":                 "idx_verification_code_channel_target",
+	"1015_tenant_lockout_channel_target_purpose_idx":            "uq_verification_lockout_channel_target_purpose",
+	"1016_tenant_plugin_storage_scope_ns_key_idx":               "uq_plugin_storage_scope_ns_key",
+	"1018_tenant_workspace_tenant_idx":                          "idx_workspace_tenant",
+	"1019_tenant_agent_runtime_tenant_idx":                      "idx_agent_runtime_tenant",
+	"1020_tenant_agent_lifecycle_idx":                           "idx_agent_tenant_lifecycle",
 	"986_qoder_session_cleanup_due_idx":                         "idx_qoder_session_cleanup_due",
 	"985_qoder_session_cleanup_dedupe_idx":                      "uq_qoder_session_cleanup_session",
 	"983_activity_log_project_feed_idx":                         "idx_activity_log_project_feed",
@@ -549,6 +576,7 @@ var concurrentIndexCleanups = map[string]string{
 // the retry, while a bare CREATE would stay wedged on "already exists"; both
 // cases need direction-specific cleanup before the rollback can retry safely.
 var concurrentDownIndexCleanups = map[string]string{
+	"1017_drop_plugin_storage_scope_key_idx":                "idx_plugin_storage_scope_key",
 	"885_drop_redundant_agent_task_queue_issue_id_index":    "idx_agent_task_queue_issue_id",
 	"886_drop_redundant_issue_project_index":                "idx_issue_project",
 	"887_drop_redundant_issue_workspace_index":              "idx_issue_workspace",
@@ -984,6 +1012,10 @@ const defaultSchemaMigrationsTable = "schema_migrations"
 type runOptions struct {
 	// Direction is "up" or "down".
 	Direction string
+	// TargetVersion, when > 0, bounds the run by migration numeric prefix:
+	// "up" applies only pending versions <= TargetVersion, "down" rolls back
+	// only applied versions > TargetVersion. Zero preserves full up/down.
+	TargetVersion int
 	// Files is the ordered list of .sql files to apply. Production callers
 	// pass migrations.Files(direction); tests pass a curated set written
 	// to a t.TempDir().
@@ -1011,17 +1043,72 @@ type runOptions struct {
 	Conditions map[string]migrationCondition
 }
 
+// parseTargetVersionArg parses the optional --to <version> flag. It accepts
+// either a bare numeric migration prefix (e.g. 992) or a full version stem
+// (e.g. 993_tenant_constraints); the leading numeric prefix is what bounds
+// the run.
+func parseTargetVersionArg(args []string) (int, error) {
+	target := 0
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--to":
+			if i+1 >= len(args) {
+				return 0, fmt.Errorf("--to requires a version")
+			}
+			i++
+			n, err := parseMigrationVersionNumber(args[i])
+			if err != nil {
+				return 0, err
+			}
+			target = n
+		case strings.HasPrefix(arg, "--to="):
+			n, err := parseMigrationVersionNumber(strings.TrimPrefix(arg, "--to="))
+			if err != nil {
+				return 0, err
+			}
+			target = n
+		default:
+			return 0, fmt.Errorf("unknown migrate argument %q", arg)
+		}
+	}
+	return target, nil
+}
+
+func parseMigrationVersionNumber(raw string) (int, error) {
+	prefix, _, _ := strings.Cut(strings.TrimSpace(raw), "_")
+	n, err := strconv.Atoi(prefix)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid migration version %q (want a positive numeric version such as 992)", raw)
+	}
+	return n, nil
+}
+
+func migrationVersionNumber(version string) (int, bool) {
+	prefix, _, _ := strings.Cut(version, "_")
+	n, err := strconv.Atoi(prefix)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 func main() {
 	logger.Init()
 
 	if len(os.Args) < 2 {
-		fmt.Println("Usage: go run ./cmd/migrate <up|down>")
+		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>]")
 		os.Exit(1)
 	}
 
 	direction := os.Args[1]
 	if direction != "up" && direction != "down" {
-		fmt.Println("Usage: go run ./cmd/migrate <up|down>")
+		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>]")
+		os.Exit(1)
+	}
+	targetVersion, err := parseTargetVersionArg(os.Args[2:])
+	if err != nil {
+		slog.Error("invalid migrate arguments", "error", err)
 		os.Exit(1)
 	}
 
@@ -1051,10 +1138,11 @@ func main() {
 	}
 
 	options := runOptions{
-		Direction:  direction,
-		Files:      files,
-		Hooks:      hooksForDirection(direction),
-		Conditions: conditionsForDirection(direction),
+		Direction:     direction,
+		TargetVersion: targetVersion,
+		Files:         files,
+		Hooks:         hooksForDirection(direction),
+		Conditions:    conditionsForDirection(direction),
 	}
 	startupCtx, stopStartup := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopStartup()
@@ -1207,6 +1295,21 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, opts runOptions) err
 
 	for _, file := range opts.Files {
 		version := migrations.ExtractVersion(file)
+
+		// --to bounds which versions this run may touch. A file outside the
+		// target range is left exactly as it is: up skips versions above the
+		// target, down skips versions at or below it, so the highest recorded
+		// version ends at TargetVersion in both directions.
+		if opts.TargetVersion > 0 {
+			if n, ok := migrationVersionNumber(version); ok {
+				if opts.Direction == "up" && n > opts.TargetVersion {
+					continue
+				}
+				if opts.Direction == "down" && n <= opts.TargetVersion {
+					continue
+				}
+			}
+		}
 
 		var exists bool
 		if err := conn.QueryRow(ctx, existsSQL, version).Scan(&exists); err != nil {
