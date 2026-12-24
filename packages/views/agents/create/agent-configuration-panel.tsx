@@ -12,7 +12,7 @@ import {
   type AgentDraft,
   type AgentPermissionScope,
 } from "@multica/core/agents";
-import { useConfigStore } from "@multica/core/config";
+import { useConfigStore, useTenantMode } from "@multica/core/config";
 import { usePaidFeatureAccess } from "@multica/core/billing";
 import { useWorkspaceId } from "@multica/core/hooks";
 import type { MemberWithUser, RuntimeDevice } from "@multica/core/types";
@@ -24,6 +24,7 @@ import { ActorAvatar } from "../../common/actor-avatar";
 import { PaidFeatureNotice, PaidFeatureUpgradeBadge } from "../../billing";
 import { AvatarUploadControl } from "../../common/avatar-upload-control";
 import { useT } from "../../i18n";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@multica/ui/components/ui/select";
 import {
   SettingsCard,
   SettingsSection,
@@ -42,6 +43,8 @@ const PERMISSION_SCOPES: AgentPermissionScope[] = [
   "workspace",
   "members",
 ];
+
+const AGENT_SCOPE_TYPES = ["tenant", "workspace", "project", "personal"] as const;
 
 export function AgentConfigurationPanel({
   draft,
@@ -98,6 +101,8 @@ export function AgentConfigurationPanel({
   // option unavailable. A draft that already picked people (restored, or
   // seeded before the plan changed) can still drop them or switch away.
   const wsId = useWorkspaceId();
+  const tenantMode = useTenantMode();
+  const { t: tt } = useT("tenant");
   const invocationMembers = usePaidFeatureAccess(wsId, "agent_invocation_members", {
     hasExistingConfig: false,
   });
@@ -400,6 +405,63 @@ export function AgentConfigurationPanel({
           ) : null}
         </SettingsCard>
       </SettingsSection>
+
+      {tenantMode !== "legacy" ? (
+        <SettingsSection title={tt(($) => $.workspace.agentScopeTitle)}>
+          <SettingsCard>
+            <div className="space-y-3 p-4">
+              <p className="text-caption text-muted-foreground">
+                {tt(($) => $.workspace.agentScopeDesc)}
+              </p>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-caption font-medium">
+                  {tt(($) => $.tenant.targetScope)}
+                </span>
+                <Select
+                  items={AGENT_SCOPE_TYPES.map((scope) => ({
+                    value: scope,
+                    label: tt(($) => $.scope[scope]),
+                  }))}
+                  value={draft.scopeType ?? "workspace"}
+                  onValueChange={(value) =>
+                    set(
+                      "scopeType",
+                      String(value ?? "workspace") as
+                        | "tenant"
+                        | "workspace"
+                        | "project"
+                        | "personal",
+                    )
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {AGENT_SCOPE_TYPES.map((scope) => (
+                      <SelectItem key={scope} value={scope}>
+                        {tt(($) => $.scope[scope])}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-caption font-medium">
+                  {tt(($) => $.tenant.targetScopeId)}
+                </span>
+                <Input
+                  value={draft.scopeId ?? ""}
+                  onChange={(event) => set("scopeId", event.target.value)}
+                />
+                <p className="text-caption text-muted-foreground">
+                  {tt(($) => $.tenant.targetScopeIdHint)}
+                </p>
+              </div>
+            </div>
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
     </div>
   );
 }

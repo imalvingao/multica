@@ -21,6 +21,12 @@ export interface Workspace {
   issue_prefix: string;
   avatar_url: string | null;
   feature_flags?: Record<string, boolean>;
+  /** Owning enterprise (tenant). Absent on servers predating multi-tenant. */
+  tenant_id?: string | null;
+  /** Owning tenant lifecycle status, when returned by the server. */
+  tenant_status?: string;
+  /** How the caller relates to this workspace in tenant mode ("joined" | "pending_request" | ...). */
+  join_state?: string;
   created_at: string;
   updated_at: string;
   pinned_at?: string | null;

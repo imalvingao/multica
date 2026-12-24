@@ -596,6 +596,22 @@ export interface MikaBootstrapResponse extends Agent {
 export interface Agent {
   id: string;
   workspace_id: string;
+  /** Owning enterprise (tenant). Absent on servers predating multi-tenant. */
+  tenant_id?: string | null;
+  /** Governance scope: tenant, workspace, project or personal. */
+  scope_type?: "tenant" | "workspace" | "project" | "personal" | string;
+  scope_id?: string | null;
+  /** Lifecycle: active, paused_pending_transfer, suspended or archived. */
+  lifecycle_status?: string;
+  paused_at?: string | null;
+  pause_reason?: string | null;
+  manager_user_id?: string | null;
+  created_by?: string | null;
+  legacy_invocation?: boolean;
+  /** True while a scope-change request awaits target-scope approval. */
+  scope_change_pending?: boolean;
+  /** Pending transfer id while lifecycle is paused_pending_transfer. */
+  pending_transfer_id?: string | null;
   /**
    * Empty string when the agent is unbound: it kept its configuration, chats and
    * task history when its runtime was deleted, and needs a new runtime before it
@@ -815,6 +831,10 @@ export interface CreateAgentRequest {
   template?: string;
   /** Workspace skill IDs attached atomically with the agent row. */
   skill_ids?: string[];
+  /** Deployment scope for multi-tenant governance (defaults to workspace). */
+  scope_type?: "tenant" | "workspace" | "project" | "personal" | string;
+  /** Target scope identifier (tenant, workspace, project or user id). */
+  scope_id?: string;
 }
 
 export interface AgentBuilderSession {

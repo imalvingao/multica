@@ -375,6 +375,15 @@
         "manifest.json",
         ".well-known"
       ]
+    },
+    {
+      "label": "Multi-tenant routes",
+      "description": "`/apply` is the self-service tenant onboarding wizard; `/platform/*` is the platform admin console and `/tenants/*` is the tenant console. Reserve the prefixes so workspace slugs cannot shadow them.",
+      "slugs": [
+        "apply",
+        "platform",
+        "tenants"
+      ]
     }
   ]
 }

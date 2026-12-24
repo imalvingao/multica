@@ -96,7 +96,7 @@ import {
   workspaceSubscriptionSummaryOptions,
 } from "@multica/core/billing";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useFeatureEnabled, useTenantMode } from "@multica/core/config";
 import {
   BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   WORKSPACE_GUESTS_FLAG,
@@ -110,6 +110,7 @@ import {
 } from "@multica/core/workspace/queries";
 import { api, errorCode } from "@multica/core/api";
 import { useLocale, useT } from "../../i18n";
+import { JoinRequestsPanel } from "../../tenant/workspaces-page";
 import { ObjectSectionEmpty } from "../../layout/object-page";
 import {
   SettingsCard,
@@ -481,6 +482,8 @@ function ShareLinkRow({
 export function MembersTab() {
   const { t } = useT("settings");
   const { t: billingT } = useT("billing");
+  const { t: tenantT } = useT("tenant");
+  const tenantMode = useTenantMode();
   const locale = useLocale();
   const roleConfig = useRoleLabels();
   const user = useAuthStore((s) => s.user);
@@ -1365,6 +1368,17 @@ export function MembersTab() {
     >
       {currentMember && !canManageWorkspace ? (
         <SettingsReadOnlyNotice wsId={wsId} />
+      ) : null}
+      {tenantMode !== "legacy" && canManageWorkspace ? (
+        <section className="space-y-3 rounded-lg border border-border p-4">
+          <div>
+            <h3 className="text-body font-medium">{tenantT(($) => $.tenant.joinRequestsTitle)}</h3>
+            <p className="text-caption text-muted-foreground">
+              {tenantT(($) => $.tenant.joinRequestsDesc)}
+            </p>
+          </div>
+          <JoinRequestsPanel workspaceId={wsId} />
+        </section>
       ) : null}
       {/* Breakpoints follow the content pane, not the viewport: the settings
           nav takes a share of the window. The toolbar wraps instead of

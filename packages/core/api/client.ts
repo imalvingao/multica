@@ -1278,6 +1278,10 @@ export class ApiClient {
   }
   private baseUrl: string;
   private token: string | null = null;
+  // Active enterprise (tenant) context, stamped as X-Tenant-ID on every
+  // request. Tenant-scoped endpoints require it; workspace endpoints accept it
+  // as a consistency check (design v1.1.1 §6.1).
+  private tenantId: string | null = null;
   private logger: Logger;
   private options: ApiClientOptions;
 
@@ -1293,6 +1297,18 @@ export class ApiClient {
 
   setToken(token: string | null) {
     this.token = token;
+  }
+
+  /**
+   * Sets the tenant context stamped on outgoing requests. Passing null clears
+   * it (logout / account switch).
+   */
+  setTenantId(tenantId: string | null) {
+    this.tenantId = tenantId && tenantId.trim() ? tenantId.trim() : null;
+  }
+
+  getTenantId(): string | null {
+    return this.tenantId;
   }
 
   /**
@@ -1347,6 +1363,9 @@ export class ApiClient {
     const headers: Record<string, string> = {};
     const token = this.getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
+    if (this.tenantId) {
+      headers["X-Tenant-ID"] = this.tenantId;
+    }
     const slug = getCurrentSlug();
     if (slug) {
       headers["X-Workspace-Slug"] = slug;
@@ -1545,6 +1564,16 @@ export class ApiClient {
    */
   request(path: string, init?: RequestInit): Promise<unknown> {
     return this.fetch<unknown>(path, init);
+  }
+
+  /**
+   * A raw GET that returns the response body as a Blob, with the same auth,
+   * tenant/workspace headers and error handling as `request`. Used for
+   * audited read-only downloads such as platform content attachments.
+   */
+  async fetchBlob(path: string, init?: RequestInit): Promise<Blob> {
+    const res = await this.fetchRaw(path, { ...init, method: init?.method ?? "GET" });
+    return res.blob();
   }
 
   // Auth

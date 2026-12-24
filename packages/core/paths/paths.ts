@@ -131,6 +131,30 @@ export const paths = {
   onboarding: () => "/onboarding",
   authCallback: () => "/auth/callback",
   root: () => "/",
+  apply: () => "/apply",
+  platform: () => "/platform",
+  platformTenants: () => "/platform/tenants",
+  platformTenant: (id: string) => `/platform/tenants/${encode(id)}`,
+  platformApplications: () => "/platform/applications",
+  platformApplication: (id: string) => `/platform/applications/${encode(id)}`,
+  platformAudit: () => "/platform/audit",
+  platformContent: (tenantId: string) => `/platform/content/${encode(tenantId)}`,
+  platformContentWorkspace: (tenantId: string, workspaceId: string) =>
+    `/platform/content/${encode(tenantId)}/workspaces/${encode(workspaceId)}`,
+  platformContentAgent: (tenantId: string, agentId: string) =>
+    `/platform/content/${encode(tenantId)}/agents/${encode(agentId)}`,
+  platformContentPersonalAgent: (tenantId: string, agentId: string) =>
+    `/platform/content/${encode(tenantId)}/personal-agents/${encode(agentId)}`,
+  tenants: () => "/tenants",
+  tenant: (tenantId: string) => `/tenants/${encode(tenantId)}`,
+  tenantDirectory: (tenantId: string) => `/tenants/${encode(tenantId)}/directory`,
+  tenantMembers: (tenantId: string) => `/tenants/${encode(tenantId)}/members`,
+  tenantInvitations: (tenantId: string) => `/tenants/${encode(tenantId)}/invitations`,
+  tenantWorkspaces: (tenantId: string) => `/tenants/${encode(tenantId)}/workspaces`,
+  tenantAgents: (tenantId: string) => `/tenants/${encode(tenantId)}/agents`,
+  tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
+  tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,
+  tenantSettings: (tenantId: string) => `/tenants/${encode(tenantId)}/settings`,
 };
 
 export type WorkspacePaths = ReturnType<typeof workspaceScoped>;
@@ -139,7 +163,19 @@ export type WorkspacePaths = ReturnType<typeof workspaceScoped>;
 // A path is global if it equals or begins with any of these.
 // Note: `/workspaces/` (trailing slash) is the prefix — `workspaces` is reserved,
 // so any path starting with `/workspaces/...` is system-owned, not user-owned.
-const GLOBAL_PREFIXES = ["/login", "/workspaces/", "/invite/", "/invitations", "/onboarding", "/auth/", "/logout", "/signup"];
+const GLOBAL_PREFIXES = [
+  "/login",
+  "/workspaces/",
+  "/invite/",
+  "/invitations",
+  "/onboarding",
+  "/auth/",
+  "/logout",
+  "/signup",
+  "/apply",
+  "/platform",
+  "/tenants",
+];
 
 export function isGlobalPath(path: string): boolean {
   return GLOBAL_PREFIXES.some((p) => path === p || path.startsWith(p));

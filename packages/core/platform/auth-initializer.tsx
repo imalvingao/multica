@@ -135,6 +135,15 @@ export function AuthInitializer({
             cfg.comment_delete_keep_replies_supported === true,
           );
         configStore.getState().setThemeStoreEnabled(cfg.theme_store_enabled === true);
+        // Multi-tenant deployment config (§6.2D). Missing fields fall back to
+        // legacy-safe defaults inside the parser.
+        configStore.getState().setTenantConfig({
+          tenant_mode: cfg.tenant_mode,
+          onboarding_enabled: cfg.onboarding_enabled,
+          verification: cfg.verification,
+          join_flow: cfg.join_flow,
+          platform_console_enabled: cfg.platform_console_enabled,
+        });
         if (cfg.posthog_key) {
           initAnalytics({
             key: cfg.posthog_key,
