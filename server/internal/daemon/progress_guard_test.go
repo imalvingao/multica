@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -674,6 +675,122 @@ func TestProgressGuardWriteToolRequiresConfirmedContentChange(t *testing.T) {
 	}
 }
 
+func TestProgressGuardFailedOrPartialWriteNeverResetsTimersOrStrikes(t *testing.T) {
+	workDir := t.TempDir()
+	first := filepath.Join(workDir, "first.go")
+	second := filepath.Join(workDir, "second.go")
+	if err := os.WriteFile(first, []byte("first-before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("second-before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+	if res := tickAt(p, 15*time.Minute); res.Nudge == nil || res.Strike != 1 {
+		t.Fatalf("15m reminder = %+v", res)
+	}
+	if res := tickAt(p, 30*time.Minute); res.Nudge == nil || res.Strike != 2 {
+		t.Fatalf("30m reminder = %+v", res)
+	}
+	if got := p.remindersSentForTest(); got != 2 {
+		t.Fatalf("reminders after 30m = %d, want 2", got)
+	}
+
+	cases := []struct {
+		name    string
+		tool    string
+		isError bool
+		status  string
+		reason  string
+		input   func() map[string]any
+		mutate  func()
+	}{
+		{
+			name: "is_error with changed file", tool: "Write", isError: true, status: "", reason: "write_failed",
+			input:  func() map[string]any { return map[string]any{"file_path": first} },
+			mutate: func() { _ = os.WriteFile(first, []byte("changed on failure 1"), 0o644) },
+		},
+		{
+			name: "failed status with changed file", tool: "Edit", isError: false, status: "failed", reason: "write_failed",
+			input:  func() map[string]any { return map[string]any{"path": first} },
+			mutate: func() { _ = os.WriteFile(first, []byte("changed on failure 2"), 0o644) },
+		},
+		{
+			name: "partial status with changed file", tool: "Write", isError: false, status: "partial", reason: "write_failed",
+			input:  func() map[string]any { return map[string]any{"file_path": first} },
+			mutate: func() { _ = os.WriteFile(first, []byte("changed on failure 3"), 0o644) },
+		},
+		{
+			name: "unknown status is conservatively unconfirmed", tool: "Write", isError: false, status: "mystery", reason: "write_unconfirmed",
+			input:  func() map[string]any { return map[string]any{"file_path": first} },
+			mutate: func() { _ = os.WriteFile(first, []byte("changed on unknown status"), 0o644) },
+		},
+		{
+			name: "partial failure across multiple changed files", tool: "MultiEdit", isError: true, status: "", reason: "write_failed",
+			input: func() map[string]any {
+				return map[string]any{"files": map[string]any{
+					first:  map[string]any{"content": "multi"},
+					second: map[string]any{"content": "multi"},
+				}}
+			},
+			mutate: func() {
+				_ = os.WriteFile(first, []byte("changed by partial multi edit"), 0o644)
+				_ = os.WriteFile(second, []byte("changed by partial multi edit"), 0o644)
+			},
+		},
+	}
+	for i, tc := range cases {
+		callID := fmt.Sprintf("failed-write-%d", i)
+		at := time.Duration(31+i) * time.Minute
+		p.recordToolUse(tc.tool, callID, tc.input(), at, testWallBase.Add(at))
+		tc.mutate()
+		ok, reason := p.recordToolResult(tc.tool, callID, tc.isError, tc.status, at, testWallBase.Add(at))
+		if ok || reason != tc.reason {
+			t.Fatalf("%s = (%v,%q), want false/%s", tc.name, ok, reason, tc.reason)
+		}
+		if got := progressStrikes(p); got != 2 {
+			t.Fatalf("%s reset strikes to %d, want 2", tc.name, got)
+		}
+		if got := p.remindersSentForTest(); got != 2 {
+			t.Fatalf("%s reset reminders to %d, want 2", tc.name, got)
+		}
+		if got := p.telemetry(at).LastProgressAt; !got.Equal(testWallBase) {
+			t.Fatalf("%s changed lastProgressAt to %s, want %s", tc.name, got, testWallBase)
+		}
+	}
+	cancel := tickAt(p, 45*time.Minute)
+	if !cancel.Cancel || cancel.Trigger != progressguard.TriggerHardCeiling || p.cancelTimeForTest() != 45*time.Minute {
+		t.Fatalf("cancel = %+v at %s, want hard_ceiling at 45m", cancel, p.cancelTimeForTest())
+	}
+}
+
+func TestProgressGuardConfirmedCompletionStatusStillResetsProgress(t *testing.T) {
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "feature.go")
+	if err := os.WriteFile(target, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := newTestProgress(t, progressguard.DefaultPolicy(15*time.Minute), workDir)
+	if res := tickAt(p, 15*time.Minute); res.Strike != 1 {
+		t.Fatalf("15m strike = %+v", res)
+	}
+	for i, status := range []string{"completed", "success", "ok", ""} {
+		at := time.Duration(16+i) * time.Minute
+		callID := fmt.Sprintf("confirmed-%d", i)
+		p.recordToolUse("Write", callID, map[string]any{"file_path": target}, at, testWallBase.Add(at))
+		if err := os.WriteFile(target, []byte(fmt.Sprintf("changed-%d", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ok, reason := p.recordToolResult("Write", callID, false, status, at, testWallBase.Add(at))
+		if !ok || reason != "progress_recorded" {
+			t.Fatalf("confirmed write status %q = (%v,%q), want true/progress_recorded", status, ok, reason)
+		}
+		if got := progressStrikes(p); got != 0 {
+			t.Fatalf("confirmed write status %q did not clear strikes: %d", status, got)
+		}
+	}
+}
+
 func TestProgressGuardWriteToolPatchInputExtractsPaths(t *testing.T) {
 	workDir := t.TempDir()
 	target := filepath.Join(workDir, "patched.go")
@@ -745,10 +862,18 @@ func TestCheckpointValidationTable(t *testing.T) {
 		{"short next step", func(m map[string]any) { m["next_step"] = "short" }, "next_step_too_short"},
 		{"long next step", func(m map[string]any) { m["next_step"] = strings.Repeat("n", 1001) }, "next_step_too_long"},
 		{"missing blocked reason", func(m map[string]any) { m["status"] = "blocked" }, "missing_blocked_reason"},
-		{"long blocked reason", func(m map[string]any) { m["status"] = "blocked"; m["blocked_reason"] = strings.Repeat("b", 1001) }, "blocked_reason_too_long"},
+		{"blank blocked reason", func(m map[string]any) { m["status"] = "blocked"; m["blocked_reason"] = "   " }, "missing_blocked_reason"},
+		{"long blocked reason allowed", func(m map[string]any) { m["status"] = "blocked"; m["blocked_reason"] = strings.Repeat("b", 1001) }, ""},
 		{"missing updated at", func(m map[string]any) { delete(m, "updated_at") }, "missing_updated_at"},
 		{"invalid updated at", func(m map[string]any) { m["updated_at"] = "yesterday" }, "invalid_updated_at"},
 		{"done without next step", func(m map[string]any) { m["status"] = "done"; delete(m, "next_step") }, ""},
+		{"done with short next step", func(m map[string]any) { m["status"] = "done"; m["next_step"] = "x" }, ""},
+		{"done with long next step", func(m map[string]any) { m["status"] = "done"; m["next_step"] = strings.Repeat("n", 2001) }, ""},
+		{"blocked with short next step", func(m map[string]any) {
+			m["status"] = "blocked"
+			m["next_step"] = "x"
+			m["blocked_reason"] = "waiting for credentials"
+		}, ""},
 		{"blocked valid", func(m map[string]any) {
 			m["status"] = "blocked"
 			delete(m, "next_step")
@@ -771,6 +896,75 @@ func TestCheckpointValidationTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckpointSchemaBoundaries(t *testing.T) {
+	t.Run("in_progress next_step length boundaries", func(t *testing.T) {
+		cases := []struct {
+			length int
+			want   string
+		}{
+			{9, "next_step_too_short"},
+			{10, ""},
+			{1000, ""},
+			{1001, "next_step_too_long"},
+		}
+		for _, tc := range cases {
+			fields := checkpointFields()
+			fields["next_step"] = strings.Repeat("n", tc.length)
+			if _, reason, _ := parseAndValidateCheckpoint(checkpointJSON(t, fields)); reason != tc.want {
+				t.Fatalf("in_progress next_step length %d reason = %q, want %q", tc.length, reason, tc.want)
+			}
+		}
+	})
+
+	t.Run("non in_progress next_step has no length gate", func(t *testing.T) {
+		for _, status := range []string{checkpointStatusDone, checkpointStatusBlocked} {
+			for _, length := range []int{1, 2000} {
+				fields := checkpointFields()
+				fields["status"] = status
+				fields["next_step"] = strings.Repeat("n", length)
+				if status == checkpointStatusBlocked {
+					fields["blocked_reason"] = "waiting for credentials"
+				}
+				if _, reason, err := parseAndValidateCheckpoint(checkpointJSON(t, fields)); reason != "" {
+					t.Fatalf("%s next_step length %d rejected: reason=%q err=%v", status, length, reason, err)
+				}
+			}
+		}
+	})
+
+	t.Run("blocked_reason only requires non-empty", func(t *testing.T) {
+		fields := checkpointFields()
+		fields["status"] = checkpointStatusBlocked
+		delete(fields, "next_step")
+		fields["blocked_reason"] = strings.Repeat("b", 2000)
+		if _, reason, err := parseAndValidateCheckpoint(checkpointJSON(t, fields)); reason != "" {
+			t.Fatalf("long blocked_reason rejected: reason=%q err=%v", reason, err)
+		}
+	})
+
+	t.Run("64 KiB total file limit is preserved", func(t *testing.T) {
+		fields := checkpointFields()
+		fields["pad"] = ""
+		base := checkpointJSON(t, fields)
+		pad := progressguard.MaxCheckpointBytes - len(base)
+		if pad <= 0 {
+			t.Fatalf("checkpoint base already %d bytes", len(base))
+		}
+		fields["pad"] = strings.Repeat("a", pad)
+		exact := checkpointJSON(t, fields)
+		if len(exact) != progressguard.MaxCheckpointBytes {
+			t.Fatalf("fixture size = %d, want %d", len(exact), progressguard.MaxCheckpointBytes)
+		}
+		if _, reason, err := parseAndValidateCheckpoint(exact); reason != "" {
+			t.Fatalf("exactly 64 KiB checkpoint rejected: reason=%q err=%v", reason, err)
+		}
+		fields["pad"] = strings.Repeat("a", pad+1)
+		if _, reason, _ := parseAndValidateCheckpoint(checkpointJSON(t, fields)); reason != "too_large" {
+			t.Fatalf("64 KiB + 1 reason = %q, want too_large", reason)
+		}
+	})
 }
 
 func TestCheckpointRawValidationReasons(t *testing.T) {

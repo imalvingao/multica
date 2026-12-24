@@ -462,7 +462,21 @@ func toolResultIndicatesFailure(isError bool, status string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "error", "failed", "failure", "declined", "denied", "rejected", "cancelled", "canceled":
+	case "error", "failed", "failure", "declined", "denied", "rejected", "cancelled", "canceled", "partial", "partially_completed":
+		return true
+	default:
+		return false
+	}
+}
+
+// toolResultConfirmsSuccess reports whether the provider's result evidence is
+// enough to treat a changed file as confirmed progress. An empty status keeps
+// compatibility with providers that only report the isError flag; any status
+// the daemon does not recognize is treated conservatively as unconfirmed so a
+// partial or unknown outcome cannot reset the progress timers.
+func toolResultConfirmsSuccess(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "completed", "complete", "success", "succeeded", "ok", "done":
 		return true
 	default:
 		return false
@@ -488,6 +502,9 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	}
 	if toolResultIndicatesFailure(isError, status) {
 		return false, "write_failed"
+	}
+	if !toolResultConfirmsSuccess(status) {
+		return false, "write_unconfirmed"
 	}
 	if len(pending.targets) == 0 {
 		if pending.unverifiedReason != "" {

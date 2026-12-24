@@ -702,10 +702,12 @@ func (b *opencodeBackend) handleToolUseEvent(event opencodeEvent, ch chan<- Mess
 			outputStr = state.Error
 		}
 		trySend(ch, Message{
-			Type:   MessageToolResult,
-			Tool:   event.Part.Tool,
-			CallID: callID,
-			Output: outputStr,
+			Type:    MessageToolResult,
+			Tool:    event.Part.Tool,
+			CallID:  callID,
+			Output:  outputStr,
+			IsError: state.Status == "error",
+			Status:  state.Status,
 		})
 	}
 }

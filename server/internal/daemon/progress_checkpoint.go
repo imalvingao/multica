@@ -114,13 +114,6 @@ func parseAndValidateCheckpoint(data []byte) (acceptedCheckpoint, string, error)
 			}
 			return acceptedCheckpoint{}, "next_step_too_long", fmt.Errorf("next_step length %d exceeds 1000", n)
 		}
-	} else if nextStep != "" {
-		if n := utf8.RuneCountInString(nextStep); n < 10 || n > 1000 {
-			if n < 10 {
-				return acceptedCheckpoint{}, "next_step_too_short", fmt.Errorf("next_step length %d is below 10", n)
-			}
-			return acceptedCheckpoint{}, "next_step_too_long", fmt.Errorf("next_step length %d exceeds 1000", n)
-		}
 	}
 	blockedReason := ""
 	if payload.BlockedReason != nil {
@@ -128,9 +121,6 @@ func parseAndValidateCheckpoint(data []byte) (acceptedCheckpoint, string, error)
 	}
 	if status == checkpointStatusBlocked && blockedReason == "" {
 		return acceptedCheckpoint{}, "missing_blocked_reason", errors.New("blocked_reason is required for blocked")
-	}
-	if blockedReason != "" && utf8.RuneCountInString(blockedReason) > 1000 {
-		return acceptedCheckpoint{}, "blocked_reason_too_long", errors.New("blocked_reason exceeds 1000 characters")
 	}
 	if payload.UpdatedAt == nil {
 		return acceptedCheckpoint{}, "missing_updated_at", errors.New("updated_at is required")

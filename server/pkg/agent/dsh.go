@@ -432,7 +432,7 @@ func handleDshFrame(frame dshFrame, requestID string, ch chan<- Message, state *
 		}
 		trySend(ch, Message{Type: MessageToolUse, Tool: frame.Name, CallID: frame.CallID, Input: input})
 	case "tool_result":
-		trySend(ch, Message{Type: MessageToolResult, Tool: frame.Name, CallID: frame.CallID, Output: frame.Output})
+		trySend(ch, Message{Type: MessageToolResult, Tool: frame.Name, CallID: frame.CallID, Output: frame.Output, IsError: frame.IsError})
 	case "usage":
 		key := dshUsageModelKey(frame.Provider, frame.Model)
 		if key != "" {
