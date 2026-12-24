@@ -1784,6 +1784,17 @@ func (s *AutopilotService) failRun(ctx context.Context, runID pgtype.UUID, reaso
 //     agent assignee being missing is now a real condition the gate must
 //     handle (previously cascade-deleted).
 func (s *AutopilotService) shouldSkipDispatch(ctx context.Context, ap db.Autopilot, actorUserID, triggerID pgtype.UUID) (string, dispatch.ReasonCode, bool) {
+	// R8/§4.6: re-check current authorization right before a scheduled, planned
+	// or webhook trigger runs. A suspended tenant or a creator who lost active
+	// membership stops the run as stopped_unauthorized.
+	if denied, err := tenantTriggerDenied(ctx, s.Queries, ap.WorkspaceID, actorUserID); err == nil && denied {
+		return "stopped_unauthorized: tenant inactive or membership revoked", dispatch.ReasonCode("stopped_unauthorized"), true
+	}
+	if ap.CreatedByType == "member" && ap.CreatedByID.Valid && ap.CreatedByID != actorUserID {
+		if denied, err := tenantTriggerDenied(ctx, s.Queries, ap.WorkspaceID, ap.CreatedByID); err == nil && denied {
+			return "stopped_unauthorized: tenant inactive or membership revoked", dispatch.ReasonCode("stopped_unauthorized"), true
+		}
+	}
 	if ap.ExecutionMode == "chat_turn" {
 		_, skipped, err := s.resolveChatTurnTarget(ctx, ap, actorUserID, triggerID)
 		if err != nil {

@@ -203,25 +203,25 @@ DELETE FROM plugin_hook_schedule WHERE id = $1;
 DELETE FROM plugin_hook_schedule WHERE installation_id = $1;
 
 -- name: UpsertPluginStorageValue :one
-INSERT INTO plugin_storage (installation_id, scope_type, scope_id, key, value)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (installation_id, scope_type, scope_id, key)
+INSERT INTO plugin_storage (installation_id, scope_type, scope_id, execution_namespace, key, value)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (installation_id, scope_type, scope_id, execution_namespace, key)
 DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 RETURNING *;
 
 -- name: GetPluginStorageValue :one
 SELECT * FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4;
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key = $5;
 
 -- name: ListPluginStorageKeys :many
 SELECT key, octet_length(value)::bigint AS size_bytes, updated_at
 FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4
 ORDER BY key ASC;
 
 -- name: DeletePluginStorageValue :execrows
 DELETE FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4;
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key = $5;
 
 -- name: GetPluginStorageUsage :one
 -- Quota accounting for one (installation, scope) pair. The candidate key is
@@ -231,7 +231,7 @@ WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4;
 SELECT COUNT(*)::bigint AS key_count,
        COALESCE(SUM(octet_length(value)), 0)::bigint AS total_bytes
 FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key <> $4;
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key <> $5;
 
 -- name: DeletePluginStorageByInstallation :exec
 DELETE FROM plugin_storage WHERE installation_id = $1;

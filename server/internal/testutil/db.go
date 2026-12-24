@@ -149,11 +149,17 @@ func (f *Fixture) User(t TB, name, email string, over ...Cols) string {
 // also clears the rows the workspace's dropped foreign keys used to cascade to.
 func (f *Fixture) Workspace(t TB, name, slug string, over ...Cols) string {
 	t.Helper()
+	// Post-993 workspace.tenant_id is NOT NULL; fixtures that do not choose a
+	// tenant use the deterministic legacy test tenant.
+	_, _ = f.Pool.Exec(context.Background(), `
+		INSERT INTO tenant (id, name, status, source) VALUES ($1, 'Legacy Test Tenant', 'active', 'platform')
+		ON CONFLICT (id) DO NOTHING`, LegacyTestTenantID)
 	return f.Insert(t, "workspace", merge(Cols{
 		"name":         name,
 		"slug":         slug,
 		"description":  "",
 		"issue_prefix": "",
+		"tenant_id":    LegacyTestTenantID,
 	}, over))
 }
 
@@ -229,6 +235,7 @@ func (f *Fixture) Agent(t TB, name, runtimeID string, over ...Cols) string {
 	t.Helper()
 	cols := merge(Cols{
 		"workspace_id":         f.WorkspaceID,
+		"scope_type":           "workspace",
 		"name":                 name,
 		"description":          "",
 		"runtime_mode":         "cloud",
@@ -240,6 +247,19 @@ func (f *Fixture) Agent(t TB, name, runtimeID string, over ...Cols) string {
 	}, over)
 	if _, ok := cols["runtime_id"]; !ok && runtimeID != "" {
 		cols["runtime_id"] = runtimeID
+	}
+	if _, ok := cols["scope_id"]; !ok {
+		cols["scope_id"] = cols["workspace_id"]
+	}
+	if _, ok := cols["tenant_id"]; !ok {
+		var tid string
+		if ws, ok := cols["workspace_id"].(string); ok && ws != "" {
+			_ = f.Pool.QueryRow(context.Background(), `SELECT tenant_id::text FROM workspace WHERE id=$1`, ws).Scan(&tid)
+		}
+		if tid == "" {
+			tid = LegacyTestTenantID
+		}
+		cols["tenant_id"] = tid
 	}
 	return f.Insert(t, "agent", cols)
 }

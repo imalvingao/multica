@@ -1086,6 +1086,17 @@ func (s *IssueWakeupService) dispatch(ctx context.Context, prev db.IssueWakeup) 
 	if agent.ID.Valid && agent.RuntimeID != candidate.RuntimeID {
 		return tx.Commit(ctx)
 	}
+	if denied, terr := tenantTriggerDenied(ctx, q, w.WorkspaceID, w.CreatedBy); terr != nil {
+		return terr
+	} else if denied {
+		if _, err := tx.Exec(ctx, "UPDATE issue_wakeup SET enabled=false,disabled_at=COALESCE(disabled_at,now()),last_error=$2 WHERE id=$1", w.ID, "stopped_unauthorized: tenant inactive or membership revoked"); err != nil {
+			return err
+		}
+		if err = q.DiscardWakeupReceipts(ctx, w.ID); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	authErr := s.authorizeRun(ctx, q, issue, w.CreatedBy, agent)
 	if w.DisabledAt.Valid || !active || authErr != nil {
 		if authErr != nil && !errors.Is(authErr, ErrWakeupForbidden) {

@@ -1225,6 +1225,11 @@ func (s *ChatWakeupService) fire(ctx context.Context, d chatWakeupDecision) (db.
 		}
 		return db.ChatWakeup{}, s.fail(ctx, w, reason, cause)
 	}
+	if denied, terr := tenantTriggerDenied(ctx, s.Tasks.Queries, w.WorkspaceID, w.RequesterID); terr != nil {
+		return db.ChatWakeup{}, terr
+	} else if denied {
+		return refuse("stopped_unauthorized", errChatWakeupForbidden)
+	}
 	if err := s.authorizeTurn(ctx, w); err != nil {
 		switch {
 		case errors.Is(err, ErrChatWakeupFeatureDisabled):

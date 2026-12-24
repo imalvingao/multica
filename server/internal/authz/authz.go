@@ -456,7 +456,7 @@ func CanReadExecutionData(actor Actor, tenant TenantScope, ws WorkspaceScope, sc
 var platformContentTypes = map[string]bool{
 	"workspace": true, "project": true, "issue": true, "comment": true,
 	"doc": true, "chat_session": true, "chat_message": true, "run": true,
-	"agent_config": true, "attachment": true, "autopilot": true,
+	"agent_config": true, "attachment": true, "autopilot": true, "autopilot_run": true,
 	"personal_agent": true, "search": true,
 }
 

@@ -3297,7 +3297,27 @@ func (mc *membershipChecker) IsMember(ctx context.Context, userID, workspaceID s
 	if err != nil {
 		return false, err
 	}
-	return !projectaccess.IsGuestRole(member.Role), nil
+	if projectaccess.IsGuestRole(member.Role) {
+		return false, nil
+	}
+	// §6.2D WS handshake: in dual/tenant mode require an active tenant and an
+	// active tenant membership; suspended/pending tenants cannot hold sockets.
+	if tenantMode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE"))); tenantMode == "dual" || tenantMode == "tenant" {
+		tctx, terr := mc.queries.GetWorkspaceTenantContext(ctx, db.GetWorkspaceTenantContextParams{
+			ID:     parseUUID(workspaceID),
+			UserID: parseUUID(userID),
+		})
+		if errors.Is(terr, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if terr != nil {
+			return false, terr
+		}
+		if tctx.TenantStatus != "active" || tctx.MembershipStatus != "active" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.MembershipIdentity) (map[realtime.MembershipIdentity]bool, error) {
@@ -3326,10 +3346,21 @@ func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.
 	// Return the exact request keys, including valid UUID spellings that are
 	// different from the database's canonical lowercase rendering.
 	members := make(map[realtime.MembershipIdentity]bool, len(rows))
+	tenantMode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
 	for i, identity := range identities {
-		if current[pair{params.WorkspaceIds[i], params.UserIds[i]}] {
-			members[identity] = true
+		if !current[pair{params.WorkspaceIds[i], params.UserIds[i]}] {
+			continue
 		}
+		if tenantMode == "dual" || tenantMode == "tenant" {
+			tctx, terr := mc.queries.GetWorkspaceTenantContext(ctx, db.GetWorkspaceTenantContextParams{
+				ID:     params.WorkspaceIds[i],
+				UserID: params.UserIds[i],
+			})
+			if terr != nil || tctx.TenantStatus != "active" || tctx.MembershipStatus != "active" {
+				continue
+			}
+		}
+		members[identity] = true
 	}
 	return members, nil
 }

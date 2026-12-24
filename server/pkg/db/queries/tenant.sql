@@ -50,3 +50,16 @@ INSERT INTO member (workspace_id, user_id, role)
 SELECT sqlc.arg(workspace_id), sqlc.arg(user_id), sqlc.arg(role)
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = sqlc.arg(workspace_id) FOR KEY SHARE)
 ON CONFLICT (workspace_id, user_id) DO NOTHING;
+
+-- name: GetTenantStatusForWorkspace :one
+SELECT COALESCE(t.status, '')::text
+FROM workspace w
+LEFT JOIN tenant t ON t.id = w.tenant_id
+WHERE w.id = $1;
+
+-- name: IsTenantMembershipActive :one
+SELECT EXISTS(
+  SELECT 1 FROM tenant_membership tm
+  JOIN workspace w ON w.tenant_id = tm.tenant_id
+  WHERE w.id = $1 AND tm.user_id = $2 AND tm.status = 'active'
+);

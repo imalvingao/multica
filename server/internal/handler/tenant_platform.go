@@ -789,6 +789,21 @@ func (h *Handler) PlatformSuspendTenant(w http.ResponseWriter, r *http.Request) 
 		writeSAASError(w, err)
 		return
 	}
+	if h.Hub != nil {
+		rows, qerr := h.DB.Query(ctx, `SELECT id::text FROM workspace WHERE tenant_id=$1::uuid`, tenantID)
+		var wsIDs []string
+		if qerr == nil {
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					wsIDs = append(wsIDs, id)
+				}
+			}
+			rows.Close()
+		}
+		notice, _ := json.Marshal(map[string]any{"type": "tenant:suspended", "payload": map[string]string{"tenant_id": tenantID, "reason": req.Reason}})
+		h.Hub.DisconnectWorkspaces(wsIDs, notice)
+	}
 	tenant, _ := h.getTenantRow(ctx, tenantID)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": tenant, "stopped_tasks": stopped})
 }

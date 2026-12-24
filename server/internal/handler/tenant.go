@@ -196,7 +196,7 @@ func (h *Handler) ListTenantMembers(w http.ResponseWriter, r *http.Request) {
 			items = append(items, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "restricted_items": restricted, "restricted_guests": restricted})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "restricted_items": restricted})
 }
 
 // PatchTenantMember updates a member's role/department/title with last-admin
@@ -389,6 +389,11 @@ func (h *Handler) removeTenantMemberCore(w http.ResponseWriter, r *http.Request,
 		writeSAASError(w, err)
 		return err
 	}
+	if h.Hub != nil {
+		for _, wsID := range stats.WorkspaceIDs {
+			h.Hub.DisconnectMember(wsID, targetID, "")
+		}
+	}
 	return nil
 }
 
@@ -436,6 +441,11 @@ func (h *Handler) LeaveTenant(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil {
 		writeSAASError(w, err)
 		return
+	}
+	if h.Hub != nil {
+		for _, wsID := range stats.WorkspaceIDs {
+			h.Hub.DisconnectMember(wsID, actor.UserID, "")
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stats": stats})
 }

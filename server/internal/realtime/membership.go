@@ -205,3 +205,51 @@ drain:
 	}
 	return true
 }
+
+// DisconnectWorkspaces closes every connection bound to any of the given
+// workspaces (tenant suspension, tenant-wide revocation). The notice is best
+// effort and written before the socket closes.
+func (h *Hub) DisconnectWorkspaces(workspaceIDs []string, notice []byte) {
+	if h == nil || len(workspaceIDs) == 0 {
+		return
+	}
+	want := make(map[string]struct{}, len(workspaceIDs))
+	for _, id := range workspaceIDs {
+		if id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	h.mu.RLock()
+	var clients []*Client
+	for c := range h.clients {
+		if _, ok := want[c.workspaceID]; ok {
+			clients = append(clients, c)
+		}
+	}
+	h.mu.RUnlock()
+	deadline := time.Now().Add(removalNoticeWait)
+	for _, c := range clients {
+		h.stopClient(c, notice, deadline)
+	}
+}
+
+// DisconnectUserFromWorkspace closes connections of one user in one workspace
+// regardless of membership status. Used when project access is revoked or an
+// authorization epoch changes: the client must re-establish access and refetch.
+func (h *Hub) DisconnectUserFromWorkspace(workspaceID, userID string, notice []byte) {
+	if h == nil || workspaceID == "" || userID == "" {
+		return
+	}
+	h.mu.RLock()
+	var clients []*Client
+	for c := range h.clients {
+		if c.workspaceID == workspaceID && c.userID == userID {
+			clients = append(clients, c)
+		}
+	}
+	h.mu.RUnlock()
+	deadline := time.Now().Add(removalNoticeWait)
+	for _, c := range clients {
+		h.stopClient(c, notice, deadline)
+	}
+}

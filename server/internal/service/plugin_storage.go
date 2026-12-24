@@ -3,11 +3,21 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// storageNamespace returns the explicit execution namespace when a caller is
+// bound to one; ordinary callers always address the legacy empty namespace.
+func storageNamespace(namespace []string) string {
+	if len(namespace) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(namespace[0])
+}
 
 // Plugin storage scopes. There are exactly two, and adding a third is a product
 // decision, not a configuration knob.
@@ -62,15 +72,16 @@ func validateStorageKey(key string) error {
 // GetStorageValue reads one value. This path can never reach plugin_secret:
 // secrets live in a different table with no read query that returns ciphertext
 // to a request handler.
-func (s *PluginService) GetStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key string) (string, error) {
+func (s *PluginService) GetStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key string, namespace ...string) (string, error) {
 	if err := validateStorageKey(key); err != nil {
 		return "", err
 	}
 	row, err := s.Queries.GetPluginStorageValue(ctx, db.GetPluginStorageValueParams{
-		InstallationID: installationID,
-		ScopeType:      scopeType,
-		ScopeID:        scopeID,
-		Key:            key,
+		InstallationID:     installationID,
+		ScopeType:          scopeType,
+		ScopeID:            scopeID,
+		ExecutionNamespace: storageNamespace(namespace),
+		Key:                key,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", pluginErrf(PluginErrorNotFound, "storage key not found")
@@ -81,11 +92,12 @@ func (s *PluginService) GetStorageValue(ctx context.Context, installationID pgty
 	return row.Value, nil
 }
 
-func (s *PluginService) ListStorageKeys(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID) ([]PluginStorageKey, error) {
+func (s *PluginService) ListStorageKeys(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, namespace ...string) ([]PluginStorageKey, error) {
 	rows, err := s.Queries.ListPluginStorageKeys(ctx, db.ListPluginStorageKeysParams{
-		InstallationID: installationID,
-		ScopeType:      scopeType,
-		ScopeID:        scopeID,
+		InstallationID:     installationID,
+		ScopeType:          scopeType,
+		ScopeID:            scopeID,
+		ExecutionNamespace: storageNamespace(namespace),
 	})
 	if err != nil {
 		return nil, &PluginError{Kind: PluginErrorUnavailable, Message: "list plugin storage", Err: err}
@@ -127,15 +139,16 @@ func EnforceStorageQuota(usage db.GetPluginStorageUsageRow, valueBytes int) erro
 // SetStorageValue writes one value after checking every quota. The usage query
 // excludes the key being written, so replacing a value is measured as a
 // replacement and cannot fail a limit the existing row already occupies.
-func (s *PluginService) SetStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key, value string) error {
+func (s *PluginService) SetStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key, value string, namespace ...string) error {
 	if err := validateStorageKey(key); err != nil {
 		return err
 	}
 	usage, err := s.Queries.GetPluginStorageUsage(ctx, db.GetPluginStorageUsageParams{
-		InstallationID: installationID,
-		ScopeType:      scopeType,
-		ScopeID:        scopeID,
-		Key:            key,
+		InstallationID:     installationID,
+		ScopeType:          scopeType,
+		ScopeID:            scopeID,
+		ExecutionNamespace: storageNamespace(namespace),
+		Key:                key,
 	})
 	if err != nil {
 		return &PluginError{Kind: PluginErrorUnavailable, Message: "read plugin storage usage", Err: err}
@@ -144,26 +157,28 @@ func (s *PluginService) SetStorageValue(ctx context.Context, installationID pgty
 		return err
 	}
 	if _, err := s.Queries.UpsertPluginStorageValue(ctx, db.UpsertPluginStorageValueParams{
-		InstallationID: installationID,
-		ScopeType:      scopeType,
-		ScopeID:        scopeID,
-		Key:            key,
-		Value:          value,
+		InstallationID:     installationID,
+		ScopeType:          scopeType,
+		ScopeID:            scopeID,
+		ExecutionNamespace: storageNamespace(namespace),
+		Key:                key,
+		Value:              value,
 	}); err != nil {
 		return &PluginError{Kind: PluginErrorUnavailable, Message: "write plugin storage", Err: err}
 	}
 	return nil
 }
 
-func (s *PluginService) DeleteStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key string) error {
+func (s *PluginService) DeleteStorageValue(ctx context.Context, installationID pgtype.UUID, scopeType string, scopeID pgtype.UUID, key string, namespace ...string) error {
 	if err := validateStorageKey(key); err != nil {
 		return err
 	}
 	rows, err := s.Queries.DeletePluginStorageValue(ctx, db.DeletePluginStorageValueParams{
-		InstallationID: installationID,
-		ScopeType:      scopeType,
-		ScopeID:        scopeID,
-		Key:            key,
+		InstallationID:     installationID,
+		ScopeType:          scopeType,
+		ScopeID:            scopeID,
+		ExecutionNamespace: storageNamespace(namespace),
+		Key:                key,
 	})
 	if err != nil {
 		return &PluginError{Kind: PluginErrorUnavailable, Message: "delete plugin storage", Err: err}

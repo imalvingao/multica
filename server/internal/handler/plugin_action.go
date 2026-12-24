@@ -817,28 +817,46 @@ const maxPluginCommentsPerRead = 200
 
 // --- Storage ---
 
-func (h *Handler) pluginStorageScope(w http.ResponseWriter, r *http.Request, caller service.PluginActionCaller, actor pluginActor) (string, pgtype.UUID, bool) {
+// pluginStorageScope resolves the storage bucket for this call. R7 hard
+// enforcement: a task token (`mat_`) is bound to its workspace and execution
+// namespace — the route scope parameter and any client value are ignored;
+// ordinary callers always address the legacy (empty) namespace, so they can
+// never read a task namespace row.
+func (h *Handler) pluginStorageScope(w http.ResponseWriter, r *http.Request, caller service.PluginActionCaller, actor pluginActor) (string, pgtype.UUID, string, bool) {
+	namespace := ""
+	taskScoped := false
+	if _, ok := middleware.TaskRunFromContext(r.Context()); ok && r.Header.Get("X-Actor-Source") == "task_token" {
+		taskScoped = true
+		namespace = strings.TrimSpace(r.Header.Get("X-Task-Execution-Namespace"))
+		if namespace == "" {
+			publicapiv1.WriteProblem(w, r, http.StatusUnauthorized, "token_revoked", "task token has no execution namespace binding")
+			return "", pgtype.UUID{}, "", false
+		}
+	}
 	scopeType := chi.URLParam(r, "scope")
+	if taskScoped {
+		scopeType = service.PluginStorageWorkspace
+	}
 	required := plugincontract.ScopeStorageWorkspace
 	if scopeType == service.PluginStorageUser {
 		required = plugincontract.ScopeStorageUser
 	}
 	if !hasGrantedScope(caller.Scopes, required) {
 		publicapiv1.WriteProblem(w, r, http.StatusForbidden, "missing_scope", "this Plugin was not granted the "+required+" scope")
-		return "", pgtype.UUID{}, false
+		return "", pgtype.UUID{}, "", false
 	}
 	// storage:user is per-member state, so a caller with no member has no such
 	// scope to resolve. Falling through would key every plugin-actor write to
 	// the zero UUID — one shared bucket masquerading as somebody's private one.
 	if scopeType == service.PluginStorageUser && !actor.requireMember(w, r) {
-		return "", pgtype.UUID{}, false
+		return "", pgtype.UUID{}, "", false
 	}
 	scopeID, err := service.ResolveStorageScope(scopeType, caller.WorkspaceID, actor.Member.UserID)
 	if err != nil {
 		writePluginActionError(w, r, err, "invalid storage scope")
-		return "", pgtype.UUID{}, false
+		return "", pgtype.UUID{}, "", false
 	}
-	return scopeType, scopeID, true
+	return scopeType, scopeID, namespace, true
 }
 
 func hasGrantedScope(scopes []string, want string) bool {
@@ -856,11 +874,11 @@ func (h *Handler) ListPluginStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scopeType, scopeID, ok := h.pluginStorageScope(w, r, caller, actor)
+	scopeType, scopeID, namespace, ok := h.pluginStorageScope(w, r, caller, actor)
 	if !ok {
 		return
 	}
-	keys, err := h.PluginService.ListStorageKeys(r.Context(), caller.Installation.ID, scopeType, scopeID)
+	keys, err := h.PluginService.ListStorageKeys(r.Context(), caller.Installation.ID, scopeType, scopeID, namespace)
 	if err != nil {
 		writePluginActionError(w, r, err, "failed to list storage")
 		return
@@ -880,11 +898,11 @@ func (h *Handler) GetPluginStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scopeType, scopeID, ok := h.pluginStorageScope(w, r, caller, actor)
+	scopeType, scopeID, namespace, ok := h.pluginStorageScope(w, r, caller, actor)
 	if !ok {
 		return
 	}
-	value, err := h.PluginService.GetStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key"))
+	value, err := h.PluginService.GetStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key"), namespace)
 	if err != nil {
 		writePluginActionError(w, r, err, "failed to read storage")
 		return
@@ -898,7 +916,7 @@ func (h *Handler) PutPluginStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scopeType, scopeID, ok := h.pluginStorageScope(w, r, caller, actor)
+	scopeType, scopeID, namespace, ok := h.pluginStorageScope(w, r, caller, actor)
 	if !ok {
 		return
 	}
@@ -907,7 +925,7 @@ func (h *Handler) PutPluginStorage(w http.ResponseWriter, r *http.Request) {
 		publicapiv1.WriteProblem(w, r, http.StatusBadRequest, "invalid_request", "invalid request body")
 		return
 	}
-	if err := h.PluginService.SetStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key"), req.Value); err != nil {
+	if err := h.PluginService.SetStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key"), req.Value, namespace); err != nil {
 		writePluginActionError(w, r, err, "failed to write storage")
 		return
 	}
@@ -920,11 +938,11 @@ func (h *Handler) DeletePluginStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scopeType, scopeID, ok := h.pluginStorageScope(w, r, caller, actor)
+	scopeType, scopeID, namespace, ok := h.pluginStorageScope(w, r, caller, actor)
 	if !ok {
 		return
 	}
-	if err := h.PluginService.DeleteStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key")); err != nil {
+	if err := h.PluginService.DeleteStorageValue(r.Context(), caller.Installation.ID, scopeType, scopeID, chi.URLParam(r, "key"), namespace); err != nil {
 		writePluginActionError(w, r, err, "failed to delete storage")
 		return
 	}

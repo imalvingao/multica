@@ -512,14 +512,15 @@ func (q *Queries) DeletePluginStorageByInstallation(ctx context.Context, install
 
 const deletePluginStorageValue = `-- name: DeletePluginStorageValue :execrows
 DELETE FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key = $5
 `
 
 type DeletePluginStorageValueParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ScopeType      string      `json:"scope_type"`
-	ScopeID        pgtype.UUID `json:"scope_id"`
-	Key            string      `json:"key"`
+	InstallationID     pgtype.UUID `json:"installation_id"`
+	ScopeType          string      `json:"scope_type"`
+	ScopeID            pgtype.UUID `json:"scope_id"`
+	ExecutionNamespace string      `json:"execution_namespace"`
+	Key                string      `json:"key"`
 }
 
 func (q *Queries) DeletePluginStorageValue(ctx context.Context, arg DeletePluginStorageValueParams) (int64, error) {
@@ -527,6 +528,7 @@ func (q *Queries) DeletePluginStorageValue(ctx context.Context, arg DeletePlugin
 		arg.InstallationID,
 		arg.ScopeType,
 		arg.ScopeID,
+		arg.ExecutionNamespace,
 		arg.Key,
 	)
 	if err != nil {
@@ -678,14 +680,15 @@ const getPluginStorageUsage = `-- name: GetPluginStorageUsage :one
 SELECT COUNT(*)::bigint AS key_count,
        COALESCE(SUM(octet_length(value)), 0)::bigint AS total_bytes
 FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key <> $4
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key <> $5
 `
 
 type GetPluginStorageUsageParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ScopeType      string      `json:"scope_type"`
-	ScopeID        pgtype.UUID `json:"scope_id"`
-	Key            string      `json:"key"`
+	InstallationID     pgtype.UUID `json:"installation_id"`
+	ScopeType          string      `json:"scope_type"`
+	ScopeID            pgtype.UUID `json:"scope_id"`
+	ExecutionNamespace string      `json:"execution_namespace"`
+	Key                string      `json:"key"`
 }
 
 type GetPluginStorageUsageRow struct {
@@ -702,6 +705,7 @@ func (q *Queries) GetPluginStorageUsage(ctx context.Context, arg GetPluginStorag
 		arg.InstallationID,
 		arg.ScopeType,
 		arg.ScopeID,
+		arg.ExecutionNamespace,
 		arg.Key,
 	)
 	var i GetPluginStorageUsageRow
@@ -711,14 +715,15 @@ func (q *Queries) GetPluginStorageUsage(ctx context.Context, arg GetPluginStorag
 
 const getPluginStorageValue = `-- name: GetPluginStorageValue :one
 SELECT id, installation_id, scope_type, scope_id, key, value, created_at, updated_at, execution_namespace FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND key = $4
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4 AND key = $5
 `
 
 type GetPluginStorageValueParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ScopeType      string      `json:"scope_type"`
-	ScopeID        pgtype.UUID `json:"scope_id"`
-	Key            string      `json:"key"`
+	InstallationID     pgtype.UUID `json:"installation_id"`
+	ScopeType          string      `json:"scope_type"`
+	ScopeID            pgtype.UUID `json:"scope_id"`
+	ExecutionNamespace string      `json:"execution_namespace"`
+	Key                string      `json:"key"`
 }
 
 func (q *Queries) GetPluginStorageValue(ctx context.Context, arg GetPluginStorageValueParams) (PluginStorage, error) {
@@ -726,6 +731,7 @@ func (q *Queries) GetPluginStorageValue(ctx context.Context, arg GetPluginStorag
 		arg.InstallationID,
 		arg.ScopeType,
 		arg.ScopeID,
+		arg.ExecutionNamespace,
 		arg.Key,
 	)
 	var i PluginStorage
@@ -1084,14 +1090,15 @@ func (q *Queries) ListPluginSecretKeys(ctx context.Context, installationID pgtyp
 const listPluginStorageKeys = `-- name: ListPluginStorageKeys :many
 SELECT key, octet_length(value)::bigint AS size_bytes, updated_at
 FROM plugin_storage
-WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3
+WHERE installation_id = $1 AND scope_type = $2 AND scope_id = $3 AND execution_namespace = $4
 ORDER BY key ASC
 `
 
 type ListPluginStorageKeysParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ScopeType      string      `json:"scope_type"`
-	ScopeID        pgtype.UUID `json:"scope_id"`
+	InstallationID     pgtype.UUID `json:"installation_id"`
+	ScopeType          string      `json:"scope_type"`
+	ScopeID            pgtype.UUID `json:"scope_id"`
+	ExecutionNamespace string      `json:"execution_namespace"`
 }
 
 type ListPluginStorageKeysRow struct {
@@ -1101,7 +1108,12 @@ type ListPluginStorageKeysRow struct {
 }
 
 func (q *Queries) ListPluginStorageKeys(ctx context.Context, arg ListPluginStorageKeysParams) ([]ListPluginStorageKeysRow, error) {
-	rows, err := q.db.Query(ctx, listPluginStorageKeys, arg.InstallationID, arg.ScopeType, arg.ScopeID)
+	rows, err := q.db.Query(ctx, listPluginStorageKeys,
+		arg.InstallationID,
+		arg.ScopeType,
+		arg.ScopeID,
+		arg.ExecutionNamespace,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1609,19 +1621,20 @@ func (q *Queries) UpsertPluginSkill(ctx context.Context, arg UpsertPluginSkillPa
 }
 
 const upsertPluginStorageValue = `-- name: UpsertPluginStorageValue :one
-INSERT INTO plugin_storage (installation_id, scope_type, scope_id, key, value)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (installation_id, scope_type, scope_id, key)
+INSERT INTO plugin_storage (installation_id, scope_type, scope_id, execution_namespace, key, value)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (installation_id, scope_type, scope_id, execution_namespace, key)
 DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 RETURNING id, installation_id, scope_type, scope_id, key, value, created_at, updated_at, execution_namespace
 `
 
 type UpsertPluginStorageValueParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ScopeType      string      `json:"scope_type"`
-	ScopeID        pgtype.UUID `json:"scope_id"`
-	Key            string      `json:"key"`
-	Value          string      `json:"value"`
+	InstallationID     pgtype.UUID `json:"installation_id"`
+	ScopeType          string      `json:"scope_type"`
+	ScopeID            pgtype.UUID `json:"scope_id"`
+	ExecutionNamespace string      `json:"execution_namespace"`
+	Key                string      `json:"key"`
+	Value              string      `json:"value"`
 }
 
 func (q *Queries) UpsertPluginStorageValue(ctx context.Context, arg UpsertPluginStorageValueParams) (PluginStorage, error) {
@@ -1629,6 +1642,7 @@ func (q *Queries) UpsertPluginStorageValue(ctx context.Context, arg UpsertPlugin
 		arg.InstallationID,
 		arg.ScopeType,
 		arg.ScopeID,
+		arg.ExecutionNamespace,
 		arg.Key,
 		arg.Value,
 	)

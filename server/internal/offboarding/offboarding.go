@@ -18,6 +18,9 @@ type Stats struct {
 	PersonalAgentsPaused  int `json:"personal_agents_paused"`
 	SharedAgentsPaused    int `json:"shared_agents_paused"`
 	TransfersCreated      int `json:"transfers_created"`
+	// WorkspaceIDs are the tenant workspaces the member belonged to; handlers
+	// use them to close realtime connections after commit.
+	WorkspaceIDs []string `json:"-"`
 }
 
 // RemoveTenantMember revokes all access the user has within tenantID. The
@@ -27,6 +30,19 @@ func RemoveTenantMember(ctx context.Context, tx pgx.Tx, tenantID, userID string)
 	var st Stats
 	// 1. Mark membership left/removed (caller passes status via UpdateMembership
 	// separately); here revoke workspace access.
+	wsRows, wsErr := tx.Query(ctx, `
+		SELECT w.id::text FROM member m JOIN workspace w ON w.id=m.workspace_id
+		WHERE w.tenant_id=$1::uuid AND m.user_id=$2::uuid
+	`, tenantID, userID)
+	if wsErr == nil {
+		for wsRows.Next() {
+			var id string
+			if wsRows.Scan(&id) == nil {
+				st.WorkspaceIDs = append(st.WorkspaceIDs, id)
+			}
+		}
+		wsRows.Close()
+	}
 	tag, err := tx.Exec(ctx, `
 		DELETE FROM member m USING workspace w
 		WHERE m.workspace_id = w.id AND w.tenant_id=$1::uuid AND m.user_id=$2::uuid

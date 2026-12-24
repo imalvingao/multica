@@ -83,6 +83,20 @@ func (q *Queries) GetTenantProjectAccessInfo(ctx context.Context, id pgtype.UUID
 	return i, err
 }
 
+const getTenantStatusForWorkspace = `-- name: GetTenantStatusForWorkspace :one
+SELECT COALESCE(t.status, '')::text
+FROM workspace w
+LEFT JOIN tenant t ON t.id = w.tenant_id
+WHERE w.id = $1
+`
+
+func (q *Queries) GetTenantStatusForWorkspace(ctx context.Context, id pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getTenantStatusForWorkspace, id)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getUserAuthzEpoch = `-- name: GetUserAuthzEpoch :one
 SELECT epoch FROM user_authz_epoch WHERE user_id = $1
 `
@@ -148,6 +162,26 @@ type InsertWorkspaceMemberIfMissingParams struct {
 func (q *Queries) InsertWorkspaceMemberIfMissing(ctx context.Context, arg InsertWorkspaceMemberIfMissingParams) error {
 	_, err := q.db.Exec(ctx, insertWorkspaceMemberIfMissing, arg.WorkspaceID, arg.UserID, arg.Role)
 	return err
+}
+
+const isTenantMembershipActive = `-- name: IsTenantMembershipActive :one
+SELECT EXISTS(
+  SELECT 1 FROM tenant_membership tm
+  JOIN workspace w ON w.tenant_id = tm.tenant_id
+  WHERE w.id = $1 AND tm.user_id = $2 AND tm.status = 'active'
+)
+`
+
+type IsTenantMembershipActiveParams struct {
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
+}
+
+func (q *Queries) IsTenantMembershipActive(ctx context.Context, arg IsTenantMembershipActiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isTenantMembershipActive, arg.ID, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listTenantMembershipWorkspaceIDs = `-- name: ListTenantMembershipWorkspaceIDs :many
