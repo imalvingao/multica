@@ -24,6 +24,7 @@ import {
   PlatformContentAgentSchema,
   PlatformContentAttachmentListSchema,
   PlatformContentAttachmentSchema,
+  PlatformContentAutopilotListSchema,
   PlatformContentChatSessionListSchema,
   PlatformContentCommentListSchema,
   PlatformContentDocListSchema,
@@ -35,6 +36,7 @@ import {
   PlatformContentWorkspaceListSchema,
   PlatformContentWorkspaceSchema,
   PlatformMeSchema,
+  PlatformTenantAdminsSchema,
   PlatformTenantDetailSchema,
   PlatformTenantListSchema,
   PlatformTenantMutationSchema,
@@ -51,6 +53,7 @@ import {
   TenantWorkspaceSummarySchema,
   type ConflictDecision,
   type ConflictResolutionItem,
+  type TenantMember,
 } from "./schema";
 
 export type { AccessConversionPreview, AccessConversionResult } from "./schema";
@@ -80,6 +83,39 @@ function parseWrite<T>(raw: unknown, schema: ZodType<T>, endpoint: string): T {
   } catch (err) {
     throw new Error(`Malformed response from ${endpoint}: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+/**
+ * PATCH member / admin transfer final contract returns a single member
+ * object. Older builds returned a member list or `{admins}` snapshot; unwrap
+ * and pick the affected user so upgrades and the final server stay compatible.
+ */
+function normalizeMemberPayload(
+  raw: unknown,
+  expectedUserId: string,
+  defaultRole?: "admin" | "member",
+): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  if (obj.member && typeof obj.member === "object") return obj.member;
+  if (typeof obj.user_id === "string") return obj;
+  for (const list of [obj.items, obj.admins]) {
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const found =
+      list.find(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          (item as Record<string, unknown>).user_id === expectedUserId,
+      ) ?? list[0];
+    if (found && typeof found === "object") {
+      const item = { ...(found as Record<string, unknown>) };
+      if (!item.role && defaultRole) item.role = defaultRole;
+      if (!item.status) item.status = "active";
+      return item;
+    }
+  }
+  return raw;
 }
 
 export interface PageParams {
@@ -151,8 +187,7 @@ export const platformApi = {
     const raw = await api.request(`/api/platform/tenants/${id}/admins`);
     return parseRead(
       raw,
-      // Reuse the detail shape's admin list via a lenient object.
-      PlatformTenantDetailSchema.pick({ admins: true, pending_admin_invitations: true }).loose(),
+      PlatformTenantAdminsSchema,
       { admins: [], pending_admin_invitations: [] },
       "GET /api/platform/tenants/{id}/admins",
     );
@@ -211,7 +246,11 @@ export const platformApi = {
 
   async getApplication(id: string) {
     const raw = await api.request(`/api/platform/applications/${id}`);
-    return parseWrite(raw, OnboardingApplicationSchema, "GET /api/platform/applications/{id}");
+    const unwrapped =
+      raw && typeof raw === "object" && !Array.isArray(raw) && "application" in raw
+        ? (raw as { application: unknown }).application
+        : raw;
+    return parseWrite(unwrapped, OnboardingApplicationSchema, "GET /api/platform/applications/{id}");
   },
 
   async approveApplication(id: string, note?: string) {
@@ -305,6 +344,14 @@ export const platformApi = {
     const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/workspaces/${workspaceId}/agents/${agentId}/runs`, params));
     return parseRead(raw, PlatformContentRunListSchema, { items: [], next_cursor: null }, "GET platform content agent runs");
   },
+  async listContentAutopilots(tenantId: string, workspaceId: string, params?: PageParams) {
+    const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/workspaces/${workspaceId}/autopilots`, params));
+    return parseRead(raw, PlatformContentAutopilotListSchema, { items: [], next_cursor: null }, "GET platform content autopilots");
+  },
+  async listContentAutopilotRuns(tenantId: string, workspaceId: string, autopilotId: string, params?: PageParams) {
+    const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/workspaces/${workspaceId}/autopilots/${autopilotId}/runs`, params));
+    return parseRead(raw, PlatformContentRunListSchema, { items: [], next_cursor: null }, "GET platform content autopilot runs");
+  },
   async listContentAttachments(tenantId: string, workspaceId: string, params?: PageParams) {
     const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/workspaces/${workspaceId}/attachments`, params));
     return parseRead(raw, PlatformContentAttachmentListSchema, { items: [], next_cursor: null }, "GET platform content attachments");
@@ -324,6 +371,14 @@ export const platformApi = {
   async listTenantContentAgentRuns(tenantId: string, agentId: string, params?: PageParams) {
     const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/agents/${agentId}/runs`, params));
     return parseRead(raw, PlatformContentRunListSchema, { items: [], next_cursor: null }, "GET platform content agent runs");
+  },
+  async listTenantContentAgentChatSessions(tenantId: string, agentId: string, params?: PageParams) {
+    const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/agents/${agentId}/chat-sessions`, params));
+    return parseRead(raw, PlatformContentChatSessionListSchema, { items: [], next_cursor: null }, "GET platform tenant agent chat sessions");
+  },
+  async listTenantContentAgentChatMessages(tenantId: string, agentId: string, sessionId: string, params?: PageParams) {
+    const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/agents/${agentId}/chat-sessions/${sessionId}/messages`, params));
+    return parseRead(raw, PlatformContentMessageListSchema, { items: [], next_cursor: null }, "GET platform tenant agent chat messages");
   },
   async listPersonalAgents(tenantId: string, params?: PageParams) {
     const raw = await api.request(withQuery(`/api/platform/tenants/${tenantId}/content/personal-agents`, params));
@@ -474,12 +529,16 @@ export const tenantApi = {
     tenantId: string,
     userId: string,
     input: { role?: "admin" | "member"; department?: string; title?: string },
-  ) {
+  ): Promise<TenantMember> {
     const raw = await api.request(`/api/tenants/${tenantId}/members/${userId}`, {
       method: "PATCH",
       ...jsonBody(input),
     });
-    return parseWrite(raw, TenantMemberSchema, "PATCH /api/tenants/{tid}/members/{userId}");
+    return parseWrite(
+      normalizeMemberPayload(raw, userId, input.role),
+      TenantMemberSchema,
+      "PATCH /api/tenants/{tid}/members/{userId}",
+    );
   },
 
   async removeMember(tenantId: string, userId: string) {
@@ -490,12 +549,19 @@ export const tenantApi = {
     await api.request(`/api/tenants/${tenantId}/leave`, { method: "POST", ...jsonBody({}) });
   },
 
-  async adminTransfer(tenantId: string, input: { user_id: string; demote_self?: boolean }) {
+  async adminTransfer(
+    tenantId: string,
+    input: { user_id: string; demote_self?: boolean },
+  ): Promise<TenantMember> {
     const raw = await api.request(`/api/tenants/${tenantId}/admin-transfer`, {
       method: "POST",
       ...jsonBody(input),
     });
-    return parseWrite(raw, TenantMemberSchema, "POST /api/tenants/{tid}/admin-transfer");
+    return parseWrite(
+      normalizeMemberPayload(raw, input.user_id, "admin"),
+      TenantMemberSchema,
+      "POST /api/tenants/{tid}/admin-transfer",
+    );
   },
 
   async listMyTenantInvitations() {
@@ -505,7 +571,7 @@ export const tenantApi = {
       MyInvitationsEnvelopeSchema,
       { workspace_invitations: [], tenant_invitations: [] },
       "GET /api/invitations",
-    ).tenant_invitations;
+    ).tenant_invitations.filter((invitation) => invitation.status === "pending");
   },
 
   async listInvitations(tenantId: string) {

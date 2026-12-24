@@ -1,20 +1,23 @@
 "use client";
 
-import { useMemo, useState, type MouseEvent } from "react";
+import { Fragment, useMemo, useState, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Check, Link2, Mail, Pin, PinOff, Plus, Settings, UserPlus } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { copyText } from "@multica/ui/lib/clipboard";
 import type { api } from "@multica/core/api";
-import { useConfigStore } from "@multica/core/config";
+import { useConfigStore, useTenantMode } from "@multica/core/config";
 import {
   inboxUnreadSummaryEnabled,
   inboxUnreadSummaryOptions,
   unreadWorkspaceIds,
 } from "@multica/core/inbox/queries";
 import { paths, useCurrentWorkspace } from "@multica/core/paths";
+import { useIsGuest } from "@multica/core/permissions";
 import type { Invitation, Workspace } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
+import { myTenantsOptions } from "@multica/core/tenant/queries";
+import type { MyTenant } from "@multica/core/tenant/schema";
 import {
   memberListOptions,
   myInvitationListOptions,
@@ -36,13 +39,21 @@ import { cn } from "@multica/ui/lib/utils";
 import { useRowMenu } from "../common/point-menu";
 import { useT } from "../i18n";
 import { AppLink, useNavigation } from "../navigation";
+import { TenantStatusBadge } from "../tenant/shared";
 import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 
 // Stable empty defaults: an inline `= []` is a new array every render.
 const EMPTY_WORKSPACES: Workspace[] = [];
+const EMPTY_TENANTS: MyTenant[] = [];
 const EMPTY_INVITATIONS: Invitation[] = [];
 const EMPTY_INBOX_SUMMARY: Awaited<ReturnType<typeof api.getInboxUnreadSummary>> = [];
 const EMPTY_SLUGS: ReadonlySet<string> = new Set();
+
+interface WorkspaceGroup {
+  key: string;
+  tenant: MyTenant | null;
+  workspaces: Workspace[];
+}
 
 function UnreadDot({ className }: { className?: string }) {
   return <span aria-hidden className={cn("size-2 shrink-0 rounded-full bg-brand", className)} />;
@@ -132,10 +143,19 @@ function OtherWindowMarker() {
  */
 export function RailWorkspaces() {
   const { t } = useT("layout");
+  const { t: tenantT } = useT("tenant");
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id;
+  const userId = useAuthStore((s) => s.user?.id);
+  const tenantMode = useTenantMode();
+  const tenantEnabled = tenantMode !== "legacy";
+  const guest = useIsGuest(wsId);
   const workspaceCreationDisabled = useConfigStore((s) => s.workspaceCreationDisabled);
   const { data: workspaces = EMPTY_WORKSPACES } = useQuery(workspaceListOptions());
+  const { data: tenants = EMPTY_TENANTS } = useQuery({
+    ...myTenantsOptions(),
+    enabled: !!userId && tenantEnabled,
+  });
   const { data: invitations = EMPTY_INVITATIONS } = useQuery(myInvitationListOptions());
   // One cross-workspace cache entry; gated on an active workspace since the
   // endpoint resolves through the workspace-member middleware.
@@ -144,6 +164,29 @@ export function RailWorkspaces() {
     enabled: inboxUnreadSummaryEnabled(wsId),
   });
   const unreadIds = useMemo(() => unreadWorkspaceIds(unreadSummary), [unreadSummary]);
+  const groups = useMemo<WorkspaceGroup[]>(() => {
+    if (!tenantEnabled) {
+      return [{ key: "all", tenant: null, workspaces }];
+    }
+    const byWorkspace = new Map<string, MyTenant>();
+    for (const tenant of tenants) {
+      for (const id of tenant.workspace_ids) {
+        if (!byWorkspace.has(id)) byWorkspace.set(id, tenant);
+      }
+    }
+    const result: WorkspaceGroup[] = [];
+    for (const tenant of tenants) {
+      const scoped = workspaces.filter((ws) => byWorkspace.get(ws.id)?.id === tenant.id);
+      if (scoped.length > 0) {
+        result.push({ key: tenant.id, tenant, workspaces: scoped });
+      }
+    }
+    const unassigned = workspaces.filter((ws) => !byWorkspace.has(ws.id));
+    if (unassigned.length > 0) {
+      result.push({ key: "unassigned", tenant: null, workspaces: unassigned });
+    }
+    return result;
+  }, [tenantEnabled, tenants, workspaces]);
   const setPinned = useSetWorkspacePinned();
   const { openWorkspaceInNewWindow, workspacesInOtherWindows } = useNavigation();
   // Read when the menu opens: other windows switch workspaces independently.
@@ -156,6 +199,48 @@ export function RailWorkspaces() {
   if (!current) return null;
   const otherUnread = workspaces.some((ws) => ws.id !== wsId && unreadIds.has(ws.id));
   const label = t(($) => $.rail.switch_workspace);
+
+  function renderWorkspaceItem(ws: Workspace) {
+    const isCurrent = ws.id === wsId;
+    // A workspace shown by another window is focused there by a plain click,
+    // so it offers no new window of its own.
+    const inOtherWindow = !isCurrent && inOtherWindows.has(ws.slug);
+    const openInNewWindow =
+      openWorkspaceInNewWindow && !isCurrent && !inOtherWindow
+        ? () => openWorkspaceInNewWindow(ws.slug)
+        : null;
+    return (
+      <DropdownMenuItem
+        key={ws.id}
+        aria-current={isCurrent ? "page" : undefined}
+        className="group/workspace"
+        onClick={
+          openInNewWindow
+            ? (event: MouseEvent) => {
+                if (event.defaultPrevented || !isNewWindowClick(event)) return;
+                event.preventDefault();
+                openInNewWindow();
+              }
+            : undefined
+        }
+        render={<AppLink href={paths.workspace(ws.slug).issues()} />}
+      >
+        <WorkspaceAvatar name={ws.name} avatarUrl={ws.avatar_url} size="sm" />
+        <span className="min-w-0 flex-1 truncate">{ws.name}</span>
+        {isCurrent && <Check />}
+        <span className="relative flex size-5 shrink-0 items-center justify-center">
+          <span className="flex transition-opacity duration-150 motion-reduce:transition-none group-hover/workspace:opacity-0 group-data-highlighted/workspace:opacity-0">
+            {ws.pinned_at ? (
+              <Pin className={cn("size-4 fill-current", !isCurrent && unreadIds.has(ws.id) ? "text-brand" : "text-muted-foreground")} />
+            ) : !isCurrent && unreadIds.has(ws.id) ? <UnreadDot /> : null}
+          </span>
+          <PinButton pinned={!!ws.pinned_at} unread={!isCurrent && unreadIds.has(ws.id)} onToggle={() => setPinned.mutate({ workspaceId: ws.id, pinned: !ws.pinned_at })} />
+        </span>
+        {inOtherWindow && <OtherWindowMarker />}
+        {openInNewWindow && <NewWindowButton onOpen={openInNewWindow} />}
+      </DropdownMenuItem>
+    );
+  }
 
   return (
     <>
@@ -190,47 +275,24 @@ export function RailWorkspaces() {
             <DropdownMenuLabel className="text-caption text-muted-foreground">
               {t(($) => $.sidebar.workspaces_label)}
             </DropdownMenuLabel>
-            {workspaces.map((ws) => {
-              const isCurrent = ws.id === wsId;
-              // A workspace shown by another window is focused there by a
-              // plain click, so it offers no new window of its own.
-              const inOtherWindow = !isCurrent && inOtherWindows.has(ws.slug);
-              const openInNewWindow =
-                openWorkspaceInNewWindow && !isCurrent && !inOtherWindow
-                  ? () => openWorkspaceInNewWindow(ws.slug)
-                  : null;
-              return (
-                <DropdownMenuItem
-                  key={ws.id}
-                  aria-current={isCurrent ? "page" : undefined}
-                  className="group/workspace"
-                  onClick={
-                    openInNewWindow
-                      ? (event: MouseEvent) => {
-                          if (event.defaultPrevented || !isNewWindowClick(event)) return;
-                          event.preventDefault();
-                          openInNewWindow();
-                        }
-                      : undefined
-                  }
-                  render={<AppLink href={paths.workspace(ws.slug).issues()} />}
-                >
-                  <WorkspaceAvatar name={ws.name} avatarUrl={ws.avatar_url} size="sm" />
-                  <span className="min-w-0 flex-1 truncate">{ws.name}</span>
-                  {isCurrent && <Check />}
-                  <span className="relative flex size-5 shrink-0 items-center justify-center">
-                    <span className="flex transition-opacity duration-150 motion-reduce:transition-none group-hover/workspace:opacity-0 group-data-highlighted/workspace:opacity-0">
-                      {ws.pinned_at ? (
-                        <Pin className={cn("size-4 fill-current", !isCurrent && unreadIds.has(ws.id) ? "text-brand" : "text-muted-foreground")} />
-                      ) : !isCurrent && unreadIds.has(ws.id) ? <UnreadDot /> : null}
+            {groups.map((group) => (
+              <Fragment key={group.key}>
+                {tenantEnabled ? (
+                  <DropdownMenuLabel
+                    className="flex items-center justify-between gap-2 text-caption text-muted-foreground"
+                    data-testid={`workspace-group-${group.key}`}
+                  >
+                    <span className="min-w-0 truncate">
+                      {group.tenant
+                        ? group.tenant.name || group.tenant.id
+                        : tenantT(($) => $.workspace.unassignedGroup)}
                     </span>
-                    <PinButton pinned={!!ws.pinned_at} unread={!isCurrent && unreadIds.has(ws.id)} onToggle={() => setPinned.mutate({ workspaceId: ws.id, pinned: !ws.pinned_at })} />
-                  </span>
-                  {inOtherWindow && <OtherWindowMarker />}
-                  {openInNewWindow && <NewWindowButton onOpen={openInNewWindow} />}
-                </DropdownMenuItem>
-              );
-            })}
+                    {group.tenant ? <TenantStatusBadge status={group.tenant.status} /> : null}
+                  </DropdownMenuLabel>
+                ) : null}
+                {group.workspaces.map(renderWorkspaceItem)}
+              </Fragment>
+            ))}
           </DropdownMenuGroup>
           {invitations.length > 0 && (
             <>
@@ -249,6 +311,19 @@ export function RailWorkspaces() {
               </DropdownMenuGroup>
             </>
           )}
+          {tenantEnabled && !guest ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem render={<AppLink href={paths.tenants()} />}>
+                  <UserPlus />
+                  <span className="min-w-0 flex-1 truncate">
+                    {tenantT(($) => $.workspace.requestJoinWorkspace)}
+                  </span>
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          ) : null}
           {!workspaceCreationDisabled && (
             <>
               <DropdownMenuSeparator />

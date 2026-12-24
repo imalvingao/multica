@@ -258,6 +258,7 @@
       "chatSessions": "工作階段",
       "messages": "訊息",
       "agents": "智慧體",
+      "autopilots": "自動化",
       "runs": "執行記錄",
       "attachments": "附件",
       "tenantAgents": "企業智慧體",
@@ -504,6 +505,8 @@
     "manageableLabel": "可管理",
     "membersOnlyLabel": "僅成員",
     "noCandidates": "沒有符合條件的成員。",
-    "projectAccessTitle": "專案存取"
+    "projectAccessTitle": "專案存取",
+    "unassignedGroup": "其他工作區",
+    "requestJoinWorkspace": "申請加入工作區"
   }
 }

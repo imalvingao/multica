@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Bot, Globe, Lock, Shield, UserPlus, X } from "@multica/ui/icons";
 import type { MemberWithUser, Project, ProjectVisibility } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
+import { useTenantMode } from "@multica/core/config";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { memberListOptions } from "@multica/core/workspace/queries";
 import { projectMembersOptions } from "@multica/core/projects/queries";
@@ -126,10 +127,20 @@ function AccessFields({ visibility, onVisibilityChange, members, selected, leadI
 }
 
 export function ProjectAccessControl({ project }: { project: Project }) {
-  if (project.visibility === "members" || project.legacy_access) {
-    return <ProjectMembersAccessControl project={project} />;
+  const tenantMode = useTenantMode();
+  if (tenantMode === "legacy" && project.visibility !== "members") {
+    return <LegacyProjectAccessControl project={project} />;
   }
-  return <LegacyProjectAccessControl project={project} />;
+  // Older tenant-mode servers omit `legacy_access`; rows outside the new
+  // members-only visibility are historical legacy access until converted.
+  const inferredLegacy =
+    project.legacy_access ??
+    (project.visibility === "workspace" || project.visibility === "private");
+  return (
+    <ProjectMembersAccessControl
+      project={{ ...project, legacy_access: inferredLegacy }}
+    />
+  );
 }
 
 function LegacyProjectAccessControl({ project }: { project: Project }) {

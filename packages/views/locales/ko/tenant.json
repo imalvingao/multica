@@ -258,6 +258,7 @@
       "chatSessions": "채팅 세션",
       "messages": "메시지",
       "agents": "에이전트",
+      "autopilots": "오토파일럿",
       "runs": "실행",
       "attachments": "첨부파일",
       "tenantAgents": "엔터프라이즈 에이전트",
@@ -504,6 +505,8 @@
     "manageableLabel": "관리 가능",
     "membersOnlyLabel": "멤버 전용",
     "noCandidates": "적격한 멤버가 없습니다.",
-    "projectAccessTitle": "프로젝트 접근"
+    "projectAccessTitle": "프로젝트 접근",
+    "unassignedGroup": "기타 워크스페이스",
+    "requestJoinWorkspace": "워크스페이스 참여 신청"
   }
 }

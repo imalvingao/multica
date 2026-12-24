@@ -334,6 +334,9 @@ export function useCreateJoinRequest(wsId: string) {
     mutationFn: (message?: string) => tenantWorkspaceApi.createJoinRequest(wsId, { message }),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: joinRequestKeys.list(wsId) });
+      // Workspace rows render their join_state ("pending") from the tenant
+      // workspace list, so refetch it after creating a request.
+      qc.invalidateQueries({ queryKey: ["tenant"] });
     },
   });
 }
@@ -345,6 +348,7 @@ export function useApproveJoinRequest(wsId: string) {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: joinRequestKeys.list(wsId) });
       qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
+      qc.invalidateQueries({ queryKey: ["tenant"] });
     },
   });
 }
@@ -355,6 +359,7 @@ export function useRejectJoinRequest(wsId: string) {
     mutationFn: (requestId: string) => tenantWorkspaceApi.rejectJoinRequest(wsId, requestId),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: joinRequestKeys.list(wsId) });
+      qc.invalidateQueries({ queryKey: ["tenant"] });
     },
   });
 }

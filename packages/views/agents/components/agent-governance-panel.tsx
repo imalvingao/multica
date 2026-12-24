@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowLeftRight, Pause, Play, Send, Shield } from "@multica/ui/icons";
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
@@ -36,6 +37,8 @@ import {
   usePauseAgent,
   useResumeAgent,
 } from "@multica/core/tenant/mutations";
+import { agentTransfersOptions } from "@multica/core/tenant/queries";
+import { useAuthStore } from "@multica/core/auth";
 import type { Agent } from "@multica/core/types";
 import { useT } from "../../i18n";
 import {
@@ -61,13 +64,33 @@ export function AgentGovernancePanel({
 }) {
   const { t } = useT("tenant");
   const errorText = useTenantErrorText();
+  const currentUserId = useAuthStore((s) => s.user?.id ?? "");
   const pause = usePauseAgent();
   const resume = useResumeAgent();
+  const transfersQuery = useQuery(agentTransfersOptions(agent.id));
+  const transferAction = useAgentTransferAction();
   const [scopeOpen, setScopeOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [error, setError] = useState<unknown>(null);
+
+  const pendingTransfers = (transfersQuery.data ?? []).filter(
+    (transfer) => transfer.status === "pending",
+  );
+
+  async function handleTransferDecision(
+    action: "accept" | "reject",
+    transferId: string,
+  ) {
+    setError(null);
+    try {
+      await transferAction.mutateAsync({ action, agentId: agent.id, transferId });
+      toast.success(t(($) => $.tenant.settingsSaved));
+    } catch (err) {
+      setError(err);
+    }
+  }
 
   const lifecycle = agent.lifecycle_status ?? "active";
   const scopeType = agent.scope_type ?? "workspace";
@@ -141,6 +164,46 @@ export function AgentGovernancePanel({
         </p>
 
         {error ? <ErrorNotice error={error} /> : null}
+
+        {pendingTransfers.length > 0 ? (
+          <div className="flex flex-col gap-2 rounded-card border border-border p-3">
+            <div className="text-label font-medium">{t(($) => $.tenant.pendingTransfers)}</div>
+            {pendingTransfers.map((transfer) => {
+              const canAccept =
+                transfer.can_accept || transfer.to_user_id === currentUserId;
+              return (
+                <div
+                  key={transfer.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-body"
+                >
+                  <span className="min-w-0 truncate">
+                    {transfer.from_user_name || transfer.from_user_id || "—"} →{" "}
+                    {transfer.to_user_name || transfer.to_user_id || "—"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={transferAction.isPending}
+                      onClick={() => void handleTransferDecision("reject", transfer.id)}
+                    >
+                      {t(($) => $.tenant.rejectTransfer)}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!canAccept || transferAction.isPending}
+                      onClick={() => void handleTransferDecision("accept", transfer.id)}
+                    >
+                      {t(($) => $.tenant.acceptTransfer)}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap gap-2">
           <Button

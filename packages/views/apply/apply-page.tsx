@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Mail, Send } from "@multica/ui/icons";
+import { AlertCircle, CheckCircle2, Mail, Send } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
@@ -313,7 +313,7 @@ export function ApplyPage() {
   const authLoading = useAuthStore((s) => s.isLoading);
   const { data: application, isLoading, error, refetch } = useQuery({
     ...myOnboardingApplicationOptions(),
-    enabled: !!user,
+    enabled: !!user && tenantConfig.tenant_mode === "tenant" && tenantConfig.onboarding_enabled,
   });
   const createMutation = useCreateOnboardingApplication();
   const updateMutation = useUpdateOnboardingApplication(application?.id ?? "");
@@ -396,10 +396,17 @@ export function ApplyPage() {
     body = <LoadingBlock />;
   } else if (!user) {
     body = <SignInGate />;
-  } else if (!tenantConfig.onboarding_enabled && tenantConfig.tenant_mode !== "legacy") {
+  } else if (
+    !tenantConfig.onboarding_enabled ||
+    tenantConfig.tenant_mode !== "tenant"
+  ) {
     body = (
       <div className="flex flex-col gap-4">
-        <MigrationModeBanner />
+        <Alert variant="destructive">
+          <AlertCircle className="size-4" />
+          <AlertDescription>{t(($) => $.errors.tenant_mode_unavailable)}</AlertDescription>
+        </Alert>
+        {tenantConfig.tenant_mode !== "legacy" ? <MigrationModeBanner /> : null}
       </div>
     );
   } else if (isLoading) {

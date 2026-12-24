@@ -39,6 +39,7 @@ import { FloatingChat } from "@multica/views/chat/floating-chat";
 import { canUseFloatingChatSurface } from "@multica/views/chat/floating-chat-visibility";
 import { StarPrompt } from "@multica/views/star-prompt";
 import { WorkspaceTrialNotices } from "@multica/views/billing";
+import { TenantContextNotice } from "@multica/views/tenant";
 import { WhatsNewDeck } from "@multica/views/whats-new";
 import { WorkspaceSlugProvider, paths, useCurrentWorkspace } from "@multica/core/paths";
 import { workspaceListOptions } from "@multica/core/workspace";
@@ -615,6 +616,7 @@ export function DesktopShell() {
                           (MUL-6404). */}
                       <NavigationProgress />
                       {slug && <WorkspaceTrialNotices />}
+                      {slug && <TenantContextNotice />}
                       <TabContent />
                       {slug && <FloatingChat />}
                       {slug && <UpdatePromptCornerCard />}

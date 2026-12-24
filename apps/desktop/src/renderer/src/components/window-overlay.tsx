@@ -9,6 +9,7 @@ import { useNavigation } from "@multica/views/navigation";
 import { paths } from "@multica/core/paths";
 import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { useWindowOverlayStore, type WindowOverlay as WindowOverlayData } from "@/stores/window-overlay-store";
+import { TenantOverlayContent } from "./tenant-overlay";
 import { useLocalRuntimesPending } from "../platform/use-local-runtimes-pending";
 
 const OVERLAY_ENTER_DURATION = 0.18;
@@ -146,6 +147,9 @@ function WindowOverlayInner({
           onRuntimeRefresh={restartDaemon}
           runtimesPending={runtimesPending}
         />
+      )}
+      {(overlay.type === "apply" || overlay.type === "tenants") && (
+        <TenantOverlayContent overlay={overlay} />
       )}
     </motion.div>
   );

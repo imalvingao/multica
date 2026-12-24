@@ -58,10 +58,18 @@ export const platformKeys = {
     ["platform", "content", tid, "workspaces", wid, "agents"] as const,
   contentAgentRuns: (tid: string, wid: string, aid: string) =>
     ["platform", "content", tid, "workspaces", wid, "agents", aid, "runs"] as const,
+  contentAutopilots: (tid: string, wid: string) =>
+    ["platform", "content", tid, "workspaces", wid, "autopilots"] as const,
+  contentAutopilotRuns: (tid: string, wid: string, aid: string) =>
+    ["platform", "content", tid, "workspaces", wid, "autopilots", aid, "runs"] as const,
   contentAttachments: (tid: string, wid: string) =>
     ["platform", "content", tid, "workspaces", wid, "attachments"] as const,
   tenantAgentsContent: (tid: string) =>
     ["platform", "content", tid, "agents"] as const,
+  tenantAgentSessions: (tid: string, aid: string) =>
+    ["platform", "content", tid, "agents", aid, "chat-sessions"] as const,
+  tenantAgentMessages: (tid: string, aid: string, sid: string) =>
+    ["platform", "content", tid, "agents", aid, "chat-sessions", sid, "messages"] as const,
   personalAgentsContent: (tid: string) =>
     ["platform", "content", tid, "personal-agents"] as const,
   personalAgentSessions: (tid: string, aid: string) =>
@@ -192,8 +200,28 @@ export function tenantAuditOptions(
 export function tenantPendingTransfersOptions(tid: string) {
   return queryOptions({
     queryKey: tenantKeys.pendingTransfers(tid),
-    queryFn: () => tenantAgentApi.listPendingTransfers(tid),
+    queryFn: async () => {
+      const agents = await tenantApi.listTenantAgents(tid);
+      const perAgent = await Promise.all(
+        agents.items.map(async (agent) => {
+          try {
+            return await tenantAgentApi.listTransfers(agent.id);
+          } catch {
+            return [];
+          }
+        }),
+      );
+      return perAgent.flat().filter((transfer) => transfer.status === "pending");
+    },
     enabled: !!tid,
+  });
+}
+
+export function agentTransfersOptions(agentId: string) {
+  return queryOptions({
+    queryKey: ["tenant", "agent", agentId, "transfers"] as const,
+    queryFn: () => tenantAgentApi.listTransfers(agentId),
+    enabled: !!agentId,
   });
 }
 
@@ -363,6 +391,26 @@ export function platformContentAgentRunsOptions(tid: string, wid: string, aid: s
   });
 }
 
+export function platformContentAutopilotsOptions(tid: string, wid: string) {
+  return queryOptions({
+    queryKey: platformKeys.contentAutopilots(tid, wid),
+    queryFn: () => platformApi.listContentAutopilots(tid, wid),
+    enabled: !!tid && !!wid,
+  });
+}
+
+export function platformContentAutopilotRunsOptions(
+  tid: string,
+  wid: string,
+  autopilotId: string,
+) {
+  return queryOptions({
+    queryKey: platformKeys.contentAutopilotRuns(tid, wid, autopilotId),
+    queryFn: () => platformApi.listContentAutopilotRuns(tid, wid, autopilotId),
+    enabled: !!tid && !!wid && !!autopilotId,
+  });
+}
+
 export function platformContentAttachmentsOptions(tid: string, wid: string) {
   return queryOptions({
     queryKey: platformKeys.contentAttachments(tid, wid),
@@ -376,6 +424,26 @@ export function platformTenantContentAgentsOptions(tid: string) {
     queryKey: platformKeys.tenantAgentsContent(tid),
     queryFn: () => platformApi.listTenantContentAgents(tid),
     enabled: !!tid,
+  });
+}
+
+export function platformTenantAgentSessionsOptions(tid: string, aid: string) {
+  return queryOptions({
+    queryKey: platformKeys.tenantAgentSessions(tid, aid),
+    queryFn: () => platformApi.listTenantContentAgentChatSessions(tid, aid),
+    enabled: !!tid && !!aid,
+  });
+}
+
+export function platformTenantAgentMessagesOptions(
+  tid: string,
+  aid: string,
+  sid: string,
+) {
+  return queryOptions({
+    queryKey: platformKeys.tenantAgentMessages(tid, aid, sid),
+    queryFn: () => platformApi.listTenantContentAgentChatMessages(tid, aid, sid),
+    enabled: !!tid && !!aid && !!sid,
   });
 }
 

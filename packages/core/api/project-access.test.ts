@@ -12,6 +12,17 @@ describe("project access API contracts", () => {
     expect(ProjectSchema.parse({ ...EMPTY_PROJECT, visibility: null }).visibility).toBe("private");
   });
 
+  it("accepts tenant-mode members visibility and legacy_access", () => {
+    const project = ProjectSchema.parse({
+      ...EMPTY_PROJECT,
+      visibility: "members",
+      legacy_access: true,
+    });
+    expect(project.visibility).toBe("members");
+    expect(project.legacy_access).toBe(true);
+    expect(ProjectSchema.parse({ ...EMPTY_PROJECT, visibility: "members" }).legacy_access).toBeUndefined();
+  });
+
   it("sends private creation and member changes with their project-scoped contracts", async () => {
     const member = { project_id: "p1", user_id: "m1", name: "Alice", email: "alice@example.test" };
     const fetchMock = vi.fn()

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { configStore } from "@multica/core/config";
 import { renderWithI18n } from "../test/i18n";
 
 const api = vi.hoisted(() => ({
@@ -20,6 +21,7 @@ const api = vi.hoisted(() => ({
   approveScopeChangeRequest: vi.fn(),
   rejectScopeChangeRequest: vi.fn(),
   listPendingTransfers: vi.fn(),
+  listTransfers: vi.fn(),
   acceptTransfer: vi.fn(),
   rejectTransfer: vi.fn(),
   pause: vi.fn(),
@@ -85,6 +87,10 @@ function renderPage(ui: React.ReactElement) {
 
 beforeEach(() => {
   auth.user = { id: "u1" };
+  configStore.getState().setTenantConfig({
+    tenant_mode: "tenant",
+    onboarding_enabled: true,
+  });
   api.listMine.mockResolvedValue({
     items: [
       { id: "t1", name: "Acme", status: "active", role: "admin", workspace_ids: ["ws1"], pending: false },
@@ -114,6 +120,7 @@ beforeEach(() => {
   });
   api.listScopeChangeRequests.mockResolvedValue([]);
   api.listPendingTransfers.mockResolvedValue([]);
+  api.listTransfers.mockResolvedValue([]);
   api.approveScopeChangeRequest.mockResolvedValue({ id: "scr1", status: "approved" });
   api.rejectScopeChangeRequest.mockResolvedValue({ id: "scr1", status: "rejected" });
   api.acceptTransfer.mockResolvedValue({ id: "tr1", status: "accepted" });
@@ -343,11 +350,22 @@ describe("TenantAgentsPage", () => {
 
   it("accepts pending personal-agent transfers assigned to the caller", async () => {
     api.listTenantAgents.mockResolvedValue({
-      items: [],
+      items: [
+        {
+          id: "a1",
+          name: "Personal Bot",
+          description: null,
+          scope_type: "personal",
+          scope_id: "u2",
+          lifecycle_status: "paused_pending_transfer",
+          manager_user_id: "u1",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
       pending_scope_change_count: 0,
       pending_transfer_count: 1,
     });
-    api.listPendingTransfers.mockResolvedValue([
+    api.listTransfers.mockResolvedValue([
       {
         id: "tr1",
         tenant_id: "t1",
@@ -363,7 +381,7 @@ describe("TenantAgentsPage", () => {
       },
     ]);
     renderPage(<TenantAgentsPage tenantId="t1" />);
-    expect(await screen.findByText("Personal Bot")).toBeInTheDocument();
+    expect((await screen.findAllByText("Personal Bot")).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Accept transfer" }));
     await waitFor(() => expect(api.acceptTransfer).toHaveBeenCalledWith("a1", "tr1"));
   });

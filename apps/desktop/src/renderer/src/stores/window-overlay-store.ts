@@ -15,7 +15,9 @@ import { create } from "zustand";
 export type WindowOverlay =
   | { type: "new-workspace" }
   | { type: "invitations"; invitationId?: string }
-  | { type: "onboarding" };
+  | { type: "onboarding" }
+  | { type: "apply" }
+  | { type: "tenants"; path: string };
 
 interface WindowOverlayStore {
   overlay: WindowOverlay | null;
