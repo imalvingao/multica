@@ -409,6 +409,55 @@ type CreateWorkspaceRequest struct {
 	IssuePrefix *string `json:"issue_prefix"`
 }
 
+// legacyDefaultTenantID resolves the tenant that owns workspaces created in
+// legacy mode. It prefers the migration default tenant, then any active
+// tenant. A fresh legacy database with no tenant gets one pending_admin
+// default tenant so the post-993 NOT NULL columns stay satisfied.
+func (h *Handler) legacyDefaultTenantID(ctx context.Context) (string, error) {
+	const order = ` ORDER BY (source = 'migration') DESC, (status = 'active') DESC, created_at ASC LIMIT 1`
+	var id string
+	err := h.DB.QueryRow(ctx, `SELECT id::text FROM tenant`+order).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var tx pgx.Tx
+	if h.TxStarter != nil {
+		tx, err = h.TxStarter.Begin(ctx)
+	} else if pool := h.pool(); pool != nil {
+		tx, err = pool.Begin(ctx)
+	} else {
+		err = errors.New("no database transaction starter")
+	}
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7251001)`); err != nil {
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `SELECT id::text FROM tenant`+order).Scan(&id)
+	if err == nil {
+		return id, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO tenant (name, status, source)
+		VALUES ('Default Organization', 'pending_admin', 'migration')
+		RETURNING id::text
+	`).Scan(&id); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requireUserID(w, r)
 	if !ok {
@@ -458,6 +507,19 @@ func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusForbidden, "forbidden", "only tenant admins may create workspaces")
 			return
 		}
+	}
+
+	if tenantID == "" {
+		// workspace.tenant_id is NOT NULL after migration 993. Legacy mode keeps
+		// its old behavior by attaching fresh workspaces to the migration
+		// default tenant (or the oldest tenant) without applying tenant ACLs.
+		legacyTenantID, err := h.legacyDefaultTenantID(r.Context())
+		if err != nil {
+			slog.Warn("resolve legacy tenant failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to create workspace")
+			return
+		}
+		tenantID = legacyTenantID
 	}
 
 	// Self-host allowlist (#9400): when WORKSPACE_CREATION_ALLOWED_EMAILS is

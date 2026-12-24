@@ -2808,7 +2808,8 @@ INSERT INTO agent (
     instructions, custom_env, custom_args, mcp_config, model, thinking_level,
     service_tier, conversation_starters,
     composio_toolkit_allowlist, permission_mode,
-    custom_env_sealed, custom_args_sealed, mcp_config_sealed
+    custom_env_sealed, custom_args_sealed, mcp_config_sealed,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     $1, $2, $3, $4, $5,
@@ -2817,7 +2818,8 @@ SELECT
     $17, COALESCE($18::jsonb, '[]'::jsonb),
     $19::text[],
     COALESCE($20::text, 'private'),
-    $21::bytea, $22::bytea, $23::bytea
+    $21::bytea, $22::bytea, $23::bytea,
+    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $10, $10
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id
 `
@@ -2928,12 +2930,14 @@ const createAgentBuilder = `-- name: CreateAgentBuilder :one
 INSERT INTO agent (
     workspace_id, name, description, runtime_mode, runtime_config, runtime_id,
     visibility, permission_mode, max_concurrent_tasks, owner_id, instructions,
-    custom_env, custom_args, model, kind, system_key
+    custom_env, custom_args, model, kind, system_key,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     $1, $2, '', $3, '{}'::jsonb, $4,
     'private', 'private', 1, $5, $6,
-    '{}'::jsonb, '[]'::jsonb, $7, 'system', $8
+    '{}'::jsonb, '[]'::jsonb, $7, 'system', $8,
+    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $5, $5
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id
 `
@@ -4112,12 +4116,14 @@ const createSystemUserAgent = `-- name: CreateSystemUserAgent :one
 INSERT INTO agent (
     workspace_id, name, description, avatar_url, runtime_mode, runtime_config,
     runtime_id, model, visibility, permission_mode, max_concurrent_tasks,
-    owner_id, instructions, custom_env, custom_args, kind, system_key
+    owner_id, instructions, custom_env, custom_args, kind, system_key,
+    tenant_id, scope_type, scope_id, manager_user_id, created_by
 )
 SELECT
     $1, $2, $3, $4, $5, '{}'::jsonb,
     $6, $7, $8, $9, $10,
-    $11, '', '{}'::jsonb, '[]'::jsonb, 'user', $12
+    $11, '', '{}'::jsonb, '[]'::jsonb, 'user', $12,
+    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $11, $11
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id
 `

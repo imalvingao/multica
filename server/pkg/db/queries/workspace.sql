@@ -63,8 +63,16 @@ SELECT attribution_fail_closed FROM workspace
 WHERE id = $1;
 
 -- name: CreateWorkspace :one
-INSERT INTO workspace (name, slug, description, context, issue_prefix)
-VALUES ($1, $2, $3, $4, $5)
+-- tenant_id is NOT NULL after migration 993. Callers that manage tenants pass
+-- the resolved tenant through an update in the same transaction; legacy
+-- creation falls back to the migration default tenant (or the oldest tenant).
+INSERT INTO workspace (name, slug, description, context, issue_prefix, tenant_id)
+VALUES (
+    $1, $2, $3, $4, $5,
+    (SELECT id FROM tenant
+      ORDER BY (source = 'migration') DESC, (status = 'active') DESC, created_at ASC
+      LIMIT 1)
+)
 RETURNING *;
 
 -- name: UpdateWorkspace :one
