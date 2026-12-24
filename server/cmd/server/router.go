@@ -3185,6 +3185,16 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		})
 	})
 
+	// Multi-tenant SaaS routes (platform/tenant/onboarding/governance) share the
+	// authenticated REST middleware chain so rate limiting matches all REST routes.
+	r.Group(func(r chi.Router) {
+		r.Use(apiRateLimiter.AuthFailures)
+		r.Use(middleware.Auth(queries, patCache, cfSigner))
+		r.Use(apiRateLimiter.Middleware)
+		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
+		h.RegisterTenantSaaSRoutes(r)
+	})
+
 	return r, h
 }
 

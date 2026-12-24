@@ -29,12 +29,14 @@ import (
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/maintenance"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/notify"
 	"github.com/multica-ai/multica/server/internal/processhardening"
 	"github.com/multica-ai/multica/server/internal/profiling"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/scheduler"
 	"github.com/multica-ai/multica/server/internal/selfhosttelemetry"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/tenantmigrate"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -509,6 +511,24 @@ func main() {
 	slog.Info("connected to database")
 	logPoolConfig("primary", pool)
 
+	// Multi-tenant startup preflight (design §2.4/§7.1): fail closed before
+	// listening when dual/tenant readiness is unmet, or when production would
+	// silently run verification codes in log mode.
+	tenantMode, modeErr := tenantmigrate.ModeFromEnv()
+	if modeErr != nil {
+		slog.Error("invalid MULTICA_TENANT_MODE", "error", modeErr)
+		os.Exit(1)
+	}
+	if preflightErr := tenantmigrate.CheckRuntimeReady(context.Background(), pool, tenantMode); preflightErr != nil {
+		slog.Error(preflightErr.Error())
+		os.Exit(1)
+	}
+	if vErr := notify.FromEnv().ValidateProduction(); vErr != nil {
+		slog.Error("verification configuration refused", "error", vErr)
+		os.Exit(1)
+	}
+	slog.Info("tenant mode preflight passed", "tenant_mode", string(tenantMode))
+
 	// The replica is an optional capacity optimization, never a startup
 	// dependency. Invalid configuration preserves primary-only behavior. New
 	// replica connections are validated as read-only by the pool configuration,
@@ -840,6 +860,8 @@ func main() {
 		APIRateLimitRedis:   apiRateLimitRedis,
 		CacheRedis:          cacheRedis,
 	})
+	// Idempotently grant platform_admin to users in PLATFORM_ADMIN_EMAILS.
+	h.EnsurePlatformAdmins(context.Background())
 	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
 	// stops writing it as well as sending the snapshot.
 	h.TaskService.RecordMemberActivity = telemetryConfig.Enabled

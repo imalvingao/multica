@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,6 +116,9 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 			// fixed in #4313.
 			r.Header.Del("X-Agent-ID")
 			r.Header.Del("X-Task-ID")
+			r.Header.Del("X-Authz-Epoch")
+			r.Header.Del("X-Task-Execution-Namespace")
+			r.Header.Del("X-Task-Tenant-ID")
 
 			tokenString, fromCookie := extractToken(r)
 			if tokenString == "" {
@@ -161,6 +165,18 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 					http.Error(w, `{"error":"task token lookup unavailable"}`, http.StatusServiceUnavailable)
 					return
 				}
+				if tt.RevokedAt.Valid {
+					http.Error(w, `{"error":"token revoked","code":"token_revoked"}`, http.StatusUnauthorized)
+					return
+				}
+				if tenantModeEnforced() {
+					epoch, epochErr := queries.GetUserAuthzEpoch(r.Context(), tt.UserID)
+					if epochErr != nil || epoch != tt.AuthzEpoch {
+						slog.Warn("auth: task token epoch revoked", "path", r.URL.Path, "task_id", uuidToString(tt.TaskID))
+						http.Error(w, `{"error":"token revoked","code":"token_revoked"}`, http.StatusUnauthorized)
+						return
+					}
+				}
 				userID := uuidToString(tt.UserID)
 				if rejectDeniedUser(w, r, userID, "", "task_token") {
 					return
@@ -184,6 +200,11 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 				// this header is allowed to carry — strip anything else a
 				// client tried to send.
 				r.Header.Set("X-Actor-Source", "task_token")
+				r.Header.Set("X-Authz-Epoch", strconv.FormatInt(tt.AuthzEpoch, 10))
+				r.Header.Set("X-Task-Execution-Namespace", tt.ExecutionNamespace)
+				if tt.TenantID.Valid {
+					r.Header.Set("X-Task-Tenant-ID", uuidToString(tt.TenantID))
+				}
 				run := NewTaskRun(tt.UserID, tt.AgentOwnerID, tt.OriginatorUserID, tt.AccountableUserID)
 				next.ServeHTTP(w, r.WithContext(WithTaskRun(r.Context(), run)))
 				return

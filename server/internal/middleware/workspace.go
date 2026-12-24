@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -159,9 +161,24 @@ func resolveWorkspaceUUID(queries *db.Queries) workspaceResolver {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
+	writeErrorCodeJSON(w, status, "", msg)
+}
+
+func writeErrorCodeJSON(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	w.Write([]byte(`{"error":"` + msg + `"}`))
+	if code == "" {
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
+}
+
+// tenantModeEnforced reports whether the new tenant authorization checks apply.
+// The default (legacy) keeps pre-multi-tenant behavior unchanged.
+func tenantModeEnforced() bool {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
+	return mode == "dual" || mode == "tenant"
 }
 
 // RequireWorkspaceMember resolves the workspace from slug (preferred) or UUID
@@ -255,6 +272,46 @@ func buildMiddleware(queries *db.Queries, resolve workspaceResolver, roles []str
 			if err != nil {
 				writeError(w, http.StatusNotFound, "workspace not found")
 				return
+			}
+			if tenantModeEnforced() {
+				tctx, terr := queries.GetWorkspaceTenantContext(r.Context(), db.GetWorkspaceTenantContextParams{
+					ID:     wsUUID,
+					UserID: userUUID,
+				})
+				if terr != nil {
+					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
+					return
+				}
+				workspaceTenantID := util.UUIDToString(tctx.TenantID)
+				if hdr := strings.TrimSpace(r.Header.Get("X-Tenant-ID")); hdr != "" && hdr != workspaceTenantID {
+					writeErrorCodeJSON(w, http.StatusForbidden, "forbidden", "tenant does not match workspace")
+					return
+				}
+				if r.Header.Get("X-Actor-Source") == "task_token" {
+					if bound := r.Header.Get("X-Task-Tenant-ID"); bound != "" && bound != workspaceTenantID {
+						writeErrorCodeJSON(w, http.StatusUnauthorized, "token_revoked", "task token is bound to a different tenant")
+						return
+					}
+				}
+				switch tctx.TenantStatus {
+				case "suspended":
+					writeErrorCodeJSON(w, http.StatusForbidden, "tenant_suspended", "tenant is suspended")
+					return
+				case "active":
+				default:
+					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
+					return
+				}
+				if tctx.RestrictedGuest && member.Role != "guest" {
+					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
+					return
+				}
+				if r.Header.Get("X-Actor-Source") != "task_token" &&
+					tctx.MembershipStatus != "active" &&
+					!(tctx.RestrictedGuest && member.Role == "guest") {
+					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
+					return
+				}
 			}
 			ownRole := member.Role
 			member, err = CapMachineRole(r.Context(), queries, member)

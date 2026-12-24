@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -19,8 +20,12 @@ const VerificationCodeSecretEnv = "MULTICA_VERIFICATION_CODE_SECRET"
 // within one purpose only, and its digest is keyed per purpose, so a sign-in
 // code can never confirm an account deletion even if the rows were mixed up.
 const (
-	VerificationPurposeLogin           = "login"
-	VerificationPurposeAccountDeletion = "account_deletion"
+	VerificationPurposeLogin              = "login"
+	VerificationPurposeAccountDeletion    = "account_deletion"
+	VerificationPurposeTenantApplyEmail   = "tenant_apply_email"
+	VerificationPurposeTenantApplyPhone   = "tenant_apply_phone"
+	VerificationPurposeTenantContactEmail = "tenant_contact_email"
+	VerificationPurposeTenantContactPhone = "tenant_contact_phone"
 )
 
 const (
@@ -88,6 +93,30 @@ func VerifyVerificationCodeHashFor(purpose, email, code, expectedHash string) bo
 		return false
 	}
 	actual, err := hex.DecodeString(HashVerificationCodeFor(purpose, email, code))
+	if err != nil || len(actual) != sha256.Size {
+		return false
+	}
+	return hmac.Equal(actual, expected)
+}
+
+// HashVerificationCodeForChannel derives a channel- and purpose-domain-separated
+// HMAC digest. The HKDF info is
+// multica:verification-code-hmac:{channel}:{purpose}:v1, so an email code can
+// never verify against an SMS target or another purpose even if rows were mixed
+// up. Legacy login codes keep the old HashVerificationCodeFor derivation.
+func HashVerificationCodeForChannel(channel, purpose, target, code string) string {
+	info := fmt.Sprintf("multica:verification-code-hmac:%s:%s:v1", channel, purpose)
+	return hashVerificationCodeWithKey(verificationCodeHMACKeyFor(info), target, code)
+}
+
+// VerifyVerificationCodeHashForChannel checks a channel/purpose-bound code
+// against a stored digest in constant time.
+func VerifyVerificationCodeHashForChannel(channel, purpose, target, code, expectedHash string) bool {
+	expected, err := hex.DecodeString(strings.TrimSpace(expectedHash))
+	if err != nil || len(expected) != sha256.Size {
+		return false
+	}
+	actual, err := hex.DecodeString(HashVerificationCodeForChannel(channel, purpose, target, code))
 	if err != nil || len(actual) != sha256.Size {
 		return false
 	}
