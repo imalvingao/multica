@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import {
   createTenant,
-  createTenantWorkspace,
+  expectStatus,
   loginApi,
   openAuthed,
   saveScreenshot,
@@ -40,7 +40,18 @@ test("dual mode has tenant APIs live and onboarding disabled", async ({ page }) 
   const admin = await loginApi(email("dual-tenant-admin"), "E2E Dual Tenant Admin");
   const tenant = await createTenant(platform, uid("E2E Dual Enterprise"), admin.getEmail(), true);
   expect(tenant.status).toBe("active");
-  const workspace = await createTenantWorkspace(admin, tenant.id, uid("E2E Dual WS"), slug("e2e-dual-ws"));
+
+  // New tenant-console writes stay closed during the dual verification window.
+  const newWrite = await admin.request(`/api/tenants/${tenant.id}/workspaces`, {
+    method: "POST",
+    body: JSON.stringify({ name: uid("E2E Dual New WS"), slug: slug("e2e-dual-new-ws") }),
+  });
+  const newWriteBody = await expectStatus(newWrite, 403, "dual tenant workspace create");
+  expect(newWriteBody).toContain("tenant_mode_unavailable");
+
+  // Existing workspace APIs keep working in dual mode, deriving the tenant
+  // from the caller's active tenant admin membership.
+  const workspace = await admin.ensureWorkspace(uid("E2E Dual WS"), slug("e2e-dual-ws"));
   const project = await admin.createProject(uid("E2E Dual Project"), { visibility: "members" });
 
   await openAuthed(page, admin.getToken()!, `/tenants/${tenant.id}`);

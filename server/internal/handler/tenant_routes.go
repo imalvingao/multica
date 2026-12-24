@@ -117,18 +117,21 @@ func (h *Handler) RegisterTenantWorkspaceRoutes(r chi.Router) {
 	r.With(requireTenantSaaSEnabled).Post("/projects/{pid}/access-conversion", h.AccessConversion)
 }
 
-// RegisterTenantAgentRoutes mounts agent scope lifecycle routes inside the
-// existing /api/agents/{id} route tree for the same reason.
-func (h *Handler) RegisterTenantAgentRoutes(r chi.Router) {
-	r.Use(requireTenantModeFull)
-	r.Post("/scope-change-requests", h.CreateAgentScopeChangeRequest)
-	r.Get("/scope-change-requests", h.ListAgentScopeChangeRequests)
-	r.Post("/scope-change-requests/{reqId}/approve", h.DecideAgentScopeChange(true))
-	r.Post("/scope-change-requests/{reqId}/reject", h.DecideAgentScopeChange(false))
-	r.Get("/transfers", h.ListAgentTransfers)
-	r.Post("/transfers", h.CreateAgentTransfer)
-	r.Post("/transfers/{transferId}/accept", h.DecideAgentTransfer(true))
-	r.Post("/transfers/{transferId}/reject", h.DecideAgentTransfer(false))
-	r.Post("/pause", h.SetAgentPaused(true))
-	r.Post("/resume", h.SetAgentPaused(false))
+// RegisterTenantAgentGovernanceRoutes mounts agent scope-change, transfer and
+// lifecycle routes as user-scoped endpoints. They are mounted outside the
+// workspace-scoped /api/agents route tree because the tenant console manages
+// agents across workspaces and carries no workspace header; each handler
+// resolves the agent's workspace from {id} and enforces tenant/workspace/project
+// authorization itself.
+func (h *Handler) RegisterTenantAgentGovernanceRoutes(r chi.Router) {
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/scope-change-requests", h.CreateAgentScopeChangeRequest)
+	r.With(requireTenantModeFull).Get("/api/agents/{id}/scope-change-requests", h.ListAgentScopeChangeRequests)
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/scope-change-requests/{reqId}/approve", h.DecideAgentScopeChange(true))
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/scope-change-requests/{reqId}/reject", h.DecideAgentScopeChange(false))
+	r.With(requireTenantModeFull).Get("/api/agents/{id}/transfers", h.ListAgentTransfers)
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/transfers", h.CreateAgentTransfer)
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/transfers/{transferId}/accept", h.DecideAgentTransfer(true))
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/transfers/{transferId}/reject", h.DecideAgentTransfer(false))
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/pause", h.SetAgentPaused(true))
+	r.With(requireTenantModeFull).Post("/api/agents/{id}/resume", h.SetAgentPaused(false))
 }

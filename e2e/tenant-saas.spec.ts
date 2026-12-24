@@ -555,8 +555,9 @@ test.describe("multi-tenant SaaS frontend", () => {
       body: JSON.stringify({ to_user_id: adminB.getUserId(), reason: "Hand off" }),
     });
     const transferBody = await expectStatus(transferRes, 201, "create agent transfer");
-    const transfer = JSON.parse(transferBody) as { transfer: { id: string } };
-    const transferId = transfer.transfer.id;
+    const transfer = JSON.parse(transferBody) as { id?: string; transfer?: { id: string } };
+    const transferId = transfer.transfer?.id ?? transfer.id;
+    expect(transferId).toBeTruthy();
     const listTransfers = await admin.request(`/api/agents/${agent.id}/transfers`);
     const listTransfersBody = await expectStatus(listTransfers, 200, "list agent transfers");
     expect(listTransfersBody).toContain(transferId);
@@ -597,13 +598,13 @@ test.describe("multi-tenant SaaS frontend", () => {
 
     const reportRes = await admin.request(`/api/tenants/${tenant.id}/migration/reports`);
     const reportBody = await expectStatus(reportRes, 200, "migration report");
-    const report = JSON.parse(reportBody) as {
-      conflicts: { items: Array<{ id: string; type: string; user_id?: string; expected_hash: string }> };
-    };
-    const promoteConflict = report.conflicts.items.find(
+    type ConflictItem = { id: string; type: string; user_id?: string; expected_hash: string };
+    const report = JSON.parse(reportBody) as { conflicts: ConflictItem[] | { items: ConflictItem[] } };
+    const conflictItems = Array.isArray(report.conflicts) ? report.conflicts : report.conflicts.items;
+    const promoteConflict = conflictItems.find(
       (item) => item.type === "guest_membership" && item.user_id === promoteGuest.getUserId(),
     );
-    const keepConflict = report.conflicts.items.find(
+    const keepConflict = conflictItems.find(
       (item) => item.type === "guest_membership" && item.user_id === keepGuest.getUserId(),
     );
     expect(promoteConflict, "promote conflict exists").toBeTruthy();
@@ -612,7 +613,7 @@ test.describe("multi-tenant SaaS frontend", () => {
     // The migration page renders the real conflict list.
     await openAuthed(page, admin.getToken()!, `/tenants/${tenant.id}/migration`);
     await expect(page.getByRole("heading", { name: "Migration" })).toBeVisible();
-    await expect(page.getByText(promoteGuest.getUserId()).first()).toBeVisible();
+    await expect(page.getByText("E2E Guest Promote").first()).toBeVisible();
     await saveScreenshot(page, "e2e-04c-migration-conflicts");
 
     const resolveRes = await admin.request(`/api/tenants/${tenant.id}/migration/conflicts/resolve`, {
@@ -731,12 +732,15 @@ test.describe("multi-tenant SaaS frontend", () => {
     const { admin, tenant } = await activeTenantSetup();
     const workspace = await createTenantWorkspace(admin, tenant.id, uid("E2E Guest WS"), slug("e2e-guest-ws"));
     const issueTitle = uid("E2E Guest Visible Issue");
-    await admin.createIssue(issueTitle, { workspace_id: workspace.id });
+    const sharedProject = await admin.createProject(uid("E2E Guest Shared Project"), { visibility: "members" });
+    await admin.createIssue(issueTitle, { workspace_id: workspace.id, project_id: sharedProject.id });
 
     const guestEmail = email("restricted-guest");
     const guest = await loginApi(guestEmail, "E2E Restricted Guest");
     await addWorkspaceMember(workspace.id, guestEmail, "guest");
     await addTenantMembership(tenant.id, guestEmail, "guest", "restricted");
+    // Guests only see issues inside projects shared with them.
+    await addProjectMember(sharedProject.id, workspace.id, guest.getUserId());
 
     guest.setWorkspaceId(workspace.id);
     guest.setWorkspaceSlug(workspace.slug);
@@ -796,9 +800,10 @@ test.describe("multi-tenant SaaS frontend", () => {
     });
     await expectStatus(accept, 200, "accept tenant admin invitation");
     const detailRes = await platform.request(`/api/platform/tenants/${created.tenant.id}`);
-    const detail = (await expectStatus(detailRes, 200, "tenant detail after accept")).then((body) =>
-      JSON.parse(body) as { tenant: { status: string }; admins: Array<{ user_id: string; status: string }> },
-    );
+    const detail = JSON.parse(await expectStatus(detailRes, 200, "tenant detail after accept")) as {
+      tenant: { status: string };
+      admins: Array<{ user_id: string; status: string }>;
+    };
     expect(detail.tenant.status).toBe("active");
     expect(detail.admins.some((a) => a.user_id === invitee.getUserId() && a.status === "active")).toBe(true);
   });

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -38,11 +39,17 @@ func TestStaleDispatchRecoveryHonorsBatchLimitWithStaleStatistics(t *testing.T) 
 			`).Scan(&runtimeID); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO tenant (id, name, status, source) VALUES ($1, 'Legacy Test Tenant', 'active', 'platform')
+				ON CONFLICT (id) DO NOTHING
+			`, testutil.LegacyTestTenantID); err != nil {
+				t.Fatal(err)
+			}
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO agent (workspace_id, name, runtime_mode, runtime_id)
-				SELECT workspace_id, 'batch reclaim', 'local', id FROM agent_runtime WHERE id = $1
+				INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, runtime_mode, runtime_id)
+				SELECT workspace_id, $2::uuid, 'workspace', workspace_id, 'batch reclaim', 'local', id FROM agent_runtime WHERE id = $1
 				RETURNING id
-			`, runtimeID).Scan(&agentID); err != nil {
+			`, runtimeID, testutil.LegacyTestTenantID).Scan(&agentID); err != nil {
 				t.Fatal(err)
 			}
 			const seed = `INSERT INTO agent_task_queue (agent_id, runtime_id, status, dispatched_at, priority)

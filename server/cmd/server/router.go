@@ -2411,6 +2411,15 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Post("/api/share-links/join", h.JoinByShareLink)
 		})
 
+		// Tenant agent governance (scope changes, transfers, pause/resume).
+		// User-scoped on purpose: the tenant console has no workspace context,
+		// and handlers resolve the agent's workspace from {id} before applying
+		// tenant/workspace/project authorization.
+		r.Group(func(r chi.Router) {
+			r.Use(handler.RequireHumanActor)
+			h.RegisterTenantAgentGovernanceRoutes(r)
+		})
+
 		// PAT management is human-only (MUL-8154): a machine credential must
 		// not mint a non-expiring PAT, enumerate the owner's PATs, or revoke
 		// them. /current/renew already accepts only mul_ PATs, which are human
@@ -2891,9 +2900,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// internal/handler/agent_env_batch.go (GH #8765).
 				r.Post("/env/batch", h.BatchUpdateAgentEnv)
 				r.Route("/{id}", func(r chi.Router) {
-					r.Group(func(r chi.Router) {
-						h.RegisterTenantAgentRoutes(r)
-					})
 					r.Get("/", h.GetAgent)
 					r.Put("/", h.UpdateAgent)
 					r.Get("/apps", h.ListAgentApps)
