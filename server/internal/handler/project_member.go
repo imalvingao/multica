@@ -444,6 +444,36 @@ func parseUUIDOrInvalid(s string) pgtype.UUID {
 
 // loadVisibleProject loads {id} for a project sub-resource and 404s when the
 // caller cannot see it.
+
+// loadManageableProject loads a project for member governance. Workspace
+// owners/admins may manage members of a members-only project they are not a
+// member of (metadata only); everyone else still passes the visibility check.
+func (h *Handler) loadManageableProject(w http.ResponseWriter, r *http.Request) (db.Project, bool) {
+	workspaceID := h.resolveWorkspaceID(r)
+	idUUID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "id"), "project id")
+	if !ok {
+		return db.Project{}, false
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace id")
+	if !ok {
+		return db.Project{}, false
+	}
+	project, err := h.Queries.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{ID: idUUID, WorkspaceID: wsUUID})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "project not found")
+		return db.Project{}, false
+	}
+	if projectVisibilityOrDefault(project.Visibility) == projectaccess.VisibilityMembers {
+		if m, ok := ctxMember(r.Context()); ok && m.WorkspaceID == project.WorkspaceID && (m.Role == "owner" || m.Role == "admin") {
+			return project, true
+		}
+	}
+	if !h.requireProjectVisible(w, r, workspaceID, project.ID, http.StatusNotFound, "project not found") {
+		return db.Project{}, false
+	}
+	return project, true
+}
+
 func (h *Handler) loadVisibleProject(w http.ResponseWriter, r *http.Request) (db.Project, bool) {
 	workspaceID := h.resolveWorkspaceID(r)
 	idUUID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "id"), "project id")
@@ -512,7 +542,7 @@ func (h *Handler) ListProjectMembers(w http.ResponseWriter, r *http.Request) {
 
 // AddProjectMembers — POST /api/projects/{id}/members {"user_ids": [...]}
 func (h *Handler) AddProjectMembers(w http.ResponseWriter, r *http.Request) {
-	project, ok := h.loadVisibleProject(w, r)
+	project, ok := h.loadManageableProject(w, r)
 	if !ok {
 		return
 	}
@@ -619,7 +649,7 @@ func (h *Handler) AddProjectMembers(w http.ResponseWriter, r *http.Request) {
 
 // RemoveProjectMember — DELETE /api/projects/{id}/members/{userId}
 func (h *Handler) RemoveProjectMember(w http.ResponseWriter, r *http.Request) {
-	project, ok := h.loadVisibleProject(w, r)
+	project, ok := h.loadManageableProject(w, r)
 	if !ok {
 		return
 	}
@@ -657,6 +687,28 @@ func (h *Handler) RemoveProjectMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := touchProjectSearchIndex(r, h.Queries, project); err != nil {
 		slog.Warn("touch project search index failed", append(logger.RequestAttrs(r), "project_id", uuidToString(project.ID), "error", err)...)
+	}
+	// §4.6 item 3: project access removal cancels or stops project-scoped runs
+	// owned by that member and closes their existing realtime connection.
+	_, _ = h.DB.Exec(r.Context(), `
+		UPDATE agent_task_queue SET status='cancelled', stopped_reason='project_access_revoked',
+		       completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: project access revoked')
+		WHERE project_id=$1::uuid AND status IN ('queued','dispatched')
+		  AND (initiator_user_id=$2::uuid OR originator_user_id=$2::uuid OR accountable_user_id=$2::uuid)
+	`, project.ID, target)
+	_, _ = h.DB.Exec(r.Context(), `
+		UPDATE agent_task_queue SET stopped_reason='project_access_revoked'
+		WHERE project_id=$1::uuid AND status='running'
+		  AND (initiator_user_id=$2::uuid OR originator_user_id=$2::uuid OR accountable_user_id=$2::uuid)
+	`, project.ID, target)
+	_, _ = h.DB.Exec(r.Context(), `
+		UPDATE task_token SET revoked_at=now()
+		WHERE task_id IN (SELECT id FROM agent_task_queue WHERE project_id=$1::uuid AND stopped_reason='project_access_revoked')
+		  AND revoked_at IS NULL
+	`, project.ID)
+	if h.Hub != nil {
+		notice, _ := json.Marshal(map[string]any{"type": "project:access_revoked", "payload": map[string]string{"workspace_id": workspaceID, "project_id": uuidToString(project.ID), "user_id": uuidToString(target)}})
+		h.Hub.DisconnectUserFromWorkspace(workspaceID, uuidToString(target), notice)
 	}
 	h.publishProjectMembersChanged(project, member.UserID)
 	w.WriteHeader(http.StatusNoContent)

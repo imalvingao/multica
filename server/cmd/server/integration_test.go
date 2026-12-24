@@ -77,6 +77,11 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 
+	if err := testutil.InstallLegacyTestTriggers(ctx, pool); err != nil {
+		fmt.Printf("Failed to set up integration test fixture: %v\n", err)
+		pool.Close()
+		os.Exit(1)
+	}
 	testPool = pool
 	testUserID, testWorkspaceID, err = setupIntegrationTestFixture(ctx, pool)
 	if err != nil {

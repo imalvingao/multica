@@ -14,8 +14,16 @@ single-workspace deployments behave as before and new tenant APIs stay hidden.
 | `MULTICA_TENANT_MODE` | `legacy` | `legacy` (default, no new checks), `dual` (tenant data required, legacy reads still allowed during rollout), `tenant` (full enforcement) |
 | `PLATFORM_CONSOLE_ENABLED` | `true` | Exposes `/api/platform/*` to DB-verified platform admins |
 | `PLATFORM_ADMIN_EMAILS` | empty | Comma-separated emails bootstrapped as `super_admin` at server start (existing users only; idempotent) |
-| `TENANT_ONBOARDING_ENABLED` | `true` | Exposes `/api/onboarding/*` self-service application APIs |
+| `TENANT_ONBOARDING_ENABLED` | `true` | Exposes `/api/onboarding/*` self-service application APIs (primary; `ONBOARDING_ENABLED` is accepted as a fallback when unset) |
 | `MULTICA_TENANT_MIGRATION_ENABLED` | `false` | Enables `tenant-migrate preflight/apply/rollback` (write commands); read-only `inventory/verify` stay available |
+
+Mode gating: `legacy` does not mount any new tenant/platform/onboarding routes
+(existing `/api/invitations` keeps its legacy bare-array response). `dual`
+mounts the platform console (unless `PLATFORM_CONSOLE_ENABLED=false`), the
+tenant migration/conflict-confirmation endpoints, and enables tenant
+invitations in `/api/invitations`; self-service onboarding and other
+tenant/workspace/agent governance writes stay unmounted. `tenant` mounts the
+full surface.
 
 `dual` and `tenant` are fail-closed at startup: the server refuses to boot
 unless migrations 987–993 are applied, `tenant_migration_state.phase='applied'`,
@@ -109,15 +117,31 @@ database).
 
 ## Route surface (all authenticated unless noted)
 
+- Plugin storage: task tokens (`mat_`) calling `/v1/storage/{scope}` or the
+  plugin bridge are forced to the token's workspace and
+  `execution_namespace`; the client-supplied scope is ignored. Ordinary
+  callers always address the legacy empty namespace, so they cannot read task
+  namespace rows. Cross-namespace reads return 404.
 - Platform console: `/api/platform/me`, `/api/platform/tenants` (list/create/
   get/update/suspend/resume/activate), `/api/platform/tenants/{id}/admins`
   (assign/revoke), `/api/platform/tenants/{id}/applications` (review),
   `/api/platform/tenants/{id}/migration` (reports/conflicts),
   `/api/platform/audit-events`, and read-only content endpoints
-  (`/api/platform/tenants/{id}/content/...`, `GET/HEAD` only, writes return 405).
+  (`/api/platform/tenants/{id}/content/...` including workspace attachments,
+  autopilots/runs and tenant-agent chat sessions/messages; `GET/HEAD` only,
+  writes return 405).
   Every content access writes a fail-closed `platform.content.read` audit event
   before any data is returned; credentials/secrets are excluded by DTO
   allowlist.
+- Invitations: `GET /api/invitations` returns
+  `{tenant_invitations, workspace_invitations}` in `dual`/`tenant` (legacy
+  returns the old workspace array); `POST /api/invitations/{id}/accept` and
+  `/decline` accept both workspace and tenant invitations. Only the target
+  account may accept/decline; expired invitations return 410; acceptance is
+  idempotent; accepting the first admin invitation of a `pending_admin` tenant
+  activates it in the same transaction; `pending_review` stays pending until
+  platform activation; restricted guests get 409 `guest_confirmation_required`
+  and are never auto-promoted.
 - Onboarding: `/api/onboarding/applications` (create/list own/get/patch/
   submit), `/{id}/verifications` (send email/phone code), `/{id}/verifications/
   verify`.
@@ -127,8 +151,24 @@ database).
 - Workspace/project/agent: join requests, project access conversion, agent
   scope-change requests, transfers, pause/resume.
 
+## Revocation and scheduled triggers
+
+- Tenant suspension disconnects every WebSocket bound to the tenant's
+  workspaces; workspace member removal removes project memberships and closes
+  that member's sockets; project member removal cancels/stops project-scoped
+  runs (`stopped_reason=project_access_revoked`) and closes that user's
+  workspace socket.
+- WebSocket handshake and batch write authorization require an active tenant
+  and active tenant membership in `dual`/`tenant` mode.
+- Autopilot scheduled/planned/webhook dispatches, issue wakeups and chat
+  wakeups re-check tenant status and the creator/requester's active tenant
+  membership at trigger time; failures are recorded as `stopped_unauthorized`
+  (autopilot skipped run reason code, wakeup disabled/last_error or end
+  reason).
+
 ## Production checklist
 
+- [ ] `TENANT_ONBOARDING_ENABLED` set as intended (it is primary over legacy `ONBOARDING_ENABLED`)
 - [ ] `APP_ENV=production`, real SMTP/Resend and Aliyun/Tencent SMS configured
       (verify `/api/config` reports `smtp`/`resend`/`aliyun`/`tencent`).
 - [ ] `PLATFORM_ADMIN_EMAILS` limited to named operators; `/api/platform/me`

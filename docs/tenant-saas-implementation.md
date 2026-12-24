@@ -2,7 +2,8 @@
 
 Product label `0.17.3.01` is not a git branch/tag and does not change
 `apps/desktop/package.json` or `apps/web/package.json` versions. Integration
-branch: `feat/0.17.3.01-multitenant-saas` (single PR to `main`).
+branch: `feat/0.17.3.01-multitenant-saas`, which includes the merged frontend
+branch `feat/0.17.3.01-frontend` (`3f59ab4ed`, single PR to `main`).
 
 ## Delivered areas
 
@@ -27,6 +28,21 @@ branch: `feat/0.17.3.01-multitenant-saas` (single PR to `main`).
   manual review approve/reject/resubmit, independent SMTP/SMS/log channels,
   TTL/single-use/attempt/resend/daily throttles, production guards, `/api/config`
   exposure.
+- **Contract alignment (frontend integration)**: `GET /api/invitations`
+  envelope + tenant invitation accept/decline; `restricted_items` member list;
+  single-member PATCH/admin-transfer responses; `GET /api/agents/{id}/transfers`;
+  top-level scope-request/transfer/lifecycle DTOs; platform content attachments
+  list, autopilots/runs and agent chat-sessions/messages; `TENANT_ONBOARDING_ENABLED`
+  primary with `ONBOARDING_ENABLED` fallback; mode-gated route mounting
+  (`legacy` none, `dual` platform + migration/conflict entry, `tenant` full).
+- **R7 enforcement**: task tokens are forced to workspace scope + token
+  `execution_namespace` in plugin storage; ordinary callers only see the empty
+  namespace; SQL/sqlc carry `execution_namespace` in every plugin storage query
+  and quota check.
+- **Revocation**: realtime disconnect on tenant suspend, workspace/member
+  removal, and project member removal; WS handshake/write checks active tenant
+  and membership; scheduled/planned/webhook triggers re-check tenant/membership
+  and record `stopped_unauthorized`.
 - **C5 integration**: workspace closed-by-default join requests and access
   conversion; members-only project default and legacy access preservation;
   agent scope-change/transfer/pause flows; task claim fixes
@@ -53,22 +69,21 @@ branch: `feat/0.17.3.01-multitenant-saas` (single PR to `main`).
 
 ## Known limitations / not yet verified
 
-- Frontend M0 contract skeleton/UI is not in this repository branch; server
-  endpoints are ready for the frontend task when it materializes.
-- `plugin_storage` per-namespace keying is added to schema/queries migration
-  wise, but the plugin storage service still keys by `(installation, scope,
-  scope_id, key)` for legacy callers; task-token namespace forcing needs a
-  follow-up wiring patch and is not claimed verified.
-- Realtime socket fanout and scheduled-task rechecks on tenant suspension /
-  membership removal rely on task cancellation, token revocation and epoch
-  invalidation done at mutation time; dedicated WebSocket disconnect tests
-  were not executed here.
+- Frontend desktop routes for `/apply`, `/tenants/*`, `/platform/*` remain
+  web-only per the frontend delivery note; E2E (`e2e/tenant-saas.spec.ts`) was
+  not executed in this delivery (requires a running web dev server plus the
+  API; backend dual/tenant boot was verified separately).
+- WebSocket disconnect is enforced for suspended tenants, removed workspace
+  members and removed project members (existing sockets close and must
+  reconnect); per-event project-visibility filtering on an already open
+  workspace socket after a project-only membership change relies on that
+  disconnect, not a separate payload filter.
 - Search and some legacy endpoints honor project visibility/tenant membership
   via shared queries, but cross-tenant search-collection enforcement has not
   been covered by a dedicated automated test.
-- `dual`/`tenant` runtime preflight was validated indirectly through
-  `tenant-migrate verify` and `CheckRuntimeReady`; a full process boot against
-  an isolated dual DB was not exercised.
-- Real SMTP/Resend/Aliyun/Tencent delivery was not exercised (network/provider
-  credentials unavailable); log mode and signing code paths are unit-tested
-  only where applicable.
+- Real SMTP/Resend/Aliyun/Tencent delivery was not exercised (no provider
+  credentials); log mode, channel resolution, masking and production guards
+  are covered by `internal/notify` and `internal/verification` tests.
+- Full server boot was verified for `dual` and `tenant` against an isolated
+  migrated database, and fail-closed startup was verified before 993; a
+  long-running soak/ui E2E against the booted process was not performed.

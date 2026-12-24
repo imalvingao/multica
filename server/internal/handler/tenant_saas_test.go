@@ -186,7 +186,7 @@ func TestTenantMemberContractResponses(t *testing.T) {
 
 func TestTenantAddProjectMemberSelfGrantDenied(t *testing.T) {
 	fx := newSaaSTenant(t, "active")
-	projectID := dbfx.Project(t, "Self Grant Project", testutil.Cols{"workspace_id": fx.wsID, "visibility": "workspace"})
+	projectID := dbfx.Project(t, "Self Grant Project", testutil.Cols{"workspace_id": fx.wsID, "visibility": "members"})
 	req := newRequest(http.MethodPost, "/api/projects/"+projectID+"/members", map[string]any{"user_ids": []string{testUserID}})
 	req.Header.Set("X-Workspace-ID", fx.wsID)
 	req = withURLParams(req, "id", projectID)
