@@ -12,7 +12,6 @@ import (
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/progressguard"
-	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 const (
@@ -422,9 +421,17 @@ func (h *Handler) enforceTaskNoProgress(ctx context.Context, task db.AgentTaskQu
 		"max_strikes", policy.MaxStrikes,
 		"max_checkpoint_extensions", policy.MaxCheckpointExtensions,
 	)
-	if _, err := h.TaskService.CancelTaskWithReason(ctx, task.ID, msg, taskfailure.ReasonNoProgressTimeout.String()); err != nil {
+	handoff := progressguard.BuildServerBackstopHandoff(policy, decision, input)
+	if _, err := h.TaskService.CancelTaskWithNoProgressHandoff(ctx, task.ID, msg, handoff); err != nil {
 		slog.Warn("cancel task after no-progress backstop failed", "task_id", taskID, "error", err)
 		return false
+	}
+	// The cancellation transaction persists the fallback atomically when this
+	// server wins the status CAS. If a daemon failure/cancel acknowledgement
+	// already won the race, this idempotent call fills in a missing handoff
+	// without overwriting a daemon-authored one.
+	if _, err := h.TaskService.EnsureNoProgressHandoffComment(ctx, task.ID, handoff, false); err != nil {
+		slog.Warn("ensure server no-progress handoff failed", "task_id", taskID, "error", err)
 	}
 	return true
 }

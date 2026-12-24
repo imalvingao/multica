@@ -6982,6 +6982,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// got a single message out of must not stay this issue's resume
 		// pointer (MUL-8188).
 		ack := taskCancelAcknowledgement(result, err, provider)
+		ack.Handoff = d.noProgressCancelHandoff(finalCtx, task.ID, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
@@ -7022,9 +7023,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// outright, skip reporting — the complete/fail callbacks would fail
 	// anyway. Reuse shouldInterruptAgent so this guard honors the same
 	// signals as the in-flight watcher.
-	if status, err := d.client.GetTaskStatus(finalCtx, task.ID); shouldInterruptAgent(status, err) {
+	if state, err := d.client.GetTaskState(finalCtx, task.ID); shouldInterruptAgent(state.Status, err) {
 		taskLog.Info("task cancelled during execution, discarding result",
-			"status", status, "error", err, "branch_name", result.BranchName)
+			"status", state.Status, "failure_reason", state.FailureReason, "error", err, "branch_name", result.BranchName)
 		// Same contract as the poll-cancelled path above: the transcript is
 		// flushed, so let the server settle its deferred chat finalization, and
 		// carry the finalized branch so cancelled work stays discoverable. No
@@ -7034,7 +7035,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// completed/failed rows the complete/fail callback is the
 		// authoritative channel and a stale run's late ack must not touch
 		// them.
-		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, taskCancelAcknowledgement(result, nil, provider)); ackErr != nil {
+		ack := taskCancelAcknowledgement(result, nil, provider)
+		ack.Handoff = noProgressHandoffForCancel(state, err, progress, result)
+		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
 		terminalSummaryPhase = "cancelled"
@@ -7147,6 +7150,72 @@ func taskCancelAcknowledgement(result TaskResult, runErr error, provider string)
 		ack.ProcessCleanupCheck = result.ProcessCleanupCheck
 	}
 	return ack
+}
+
+// noProgressCancelHandoff queries the server's terminal state after the
+// watcher interrupted the run, then builds the bounded handoff when the server
+// cancelled for no_progress_timeout.
+func (d *Daemon) noProgressCancelHandoff(ctx context.Context, taskID string, progress *runProgress, result TaskResult) string {
+	state, err := d.client.GetTaskState(ctx, taskID)
+	return noProgressHandoffForCancel(state, err, progress, result)
+}
+
+// noProgressHandoffForCancel resolves the daemon-side handoff for a terminal
+// cancellation. It never attaches a handoff to other cancellation reasons. If
+// the status lookup itself failed, only the local guard's own no-progress
+// outcome can justify one; the server still applies the same failure-reason
+// guard before persisting.
+func noProgressHandoffForCancel(state TaskStatusState, stateErr error, progress *runProgress, result TaskResult) string {
+	noProgress := taskfailure.ReasonNoProgressTimeout.String()
+	if stateErr == nil {
+		if state.FailureReason != noProgress {
+			return ""
+		}
+		trigger := state.ProgressTrigger
+		if trigger == "" {
+			trigger = progress.cancelTrigger()
+		}
+		if trigger == "" {
+			trigger = progressguard.TriggerNoProgress
+		}
+		if handoff := progress.cancellationHandoff(trigger); handoff != "" {
+			return handoff
+		}
+		if result.FailureReason == noProgress {
+			return boundedLocalNoProgressHandoff(result.Comment)
+		}
+		return ""
+	}
+	if result.FailureReason != noProgress && progress.cancelTrigger() == "" {
+		return ""
+	}
+	trigger := progress.cancelTrigger()
+	if trigger == "" {
+		trigger = progressguard.TriggerNoProgress
+	}
+	if handoff := progress.cancellationHandoff(trigger); handoff != "" {
+		return handoff
+	}
+	if result.FailureReason == noProgress {
+		return boundedLocalNoProgressHandoff(result.Comment)
+	}
+	return ""
+}
+
+func boundedLocalNoProgressHandoff(comment string) string {
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		return ""
+	}
+	const prefix = "no progress guard:"
+	if !strings.HasPrefix(comment, prefix) {
+		return ""
+	}
+	comment = strings.TrimRight(comment, " \t\r\n")
+	if !strings.HasSuffix(comment, progressguard.ResumeHint) {
+		comment += "\n\n" + progressguard.ResumeHint
+	}
+	return progressguard.BoundHandoff(comment)
 }
 
 func taskRunFailureReason(err error) string {

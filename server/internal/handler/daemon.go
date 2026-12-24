@@ -6871,7 +6871,37 @@ func (h *Handler) GetTaskStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": task.Status})
+	response := map[string]string{"status": task.Status}
+	if task.FailureReason.Valid && task.FailureReason.String != "" {
+		response["failure_reason"] = task.FailureReason.String
+	}
+	if task.FailureReason.String == taskfailure.ReasonNoProgressTimeout.String() {
+		if trigger := noProgressTriggerFromTaskError(task.Error.String); trigger != "" {
+			response["progress_trigger"] = trigger
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// noProgressTriggerFromTaskError extracts the bounded guard trigger from the
+// task error text written by the server backstop or daemon handoff. Unknown
+// values are ignored so the daemon can fall back to its own local state.
+func noProgressTriggerFromTaskError(errorText string) string {
+	const marker = "trigger="
+	idx := strings.Index(errorText, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := errorText[idx+len(marker):]
+	if end := strings.IndexAny(rest, " \t\r\n;,"); end >= 0 {
+		rest = rest[:end]
+	}
+	switch rest {
+	case progressguard.TriggerNoProgress, progressguard.TriggerCompactionStorm, progressguard.TriggerHardCeiling:
+		return rest
+	default:
+		return ""
+	}
 }
 
 func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
@@ -7213,6 +7243,11 @@ type TaskCancelAckRequest struct {
 	// (MUL-8188). Recorded so later triggers start fresh instead of resuming
 	// into the same hang. Older daemons never send it.
 	RetiredSessionID string `json:"retired_session_id,omitempty"`
+	// Handoff is the bounded, whitelisted no-progress cancellation handoff
+	// produced by the daemon. It is persisted only for a terminal
+	// no_progress_timeout task and upgrades the server's fallback comment in
+	// place, so the issue keeps exactly one handoff across either race order.
+	Handoff string `json:"handoff,omitempty"`
 }
 
 func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
@@ -7234,6 +7269,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	req.BranchName = util.SanitizeTextForPostgres(req.BranchName)
 	req.DurableWorkDir = util.SanitizeTextForPostgres(req.DurableWorkDir)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
+	req.Handoff = util.SanitizeTextForPostgres(req.Handoff)
 
 	// Terminal deliveries first, failing LOUD on persistence errors: these
 	// fields are the only pointer to a cancelled task's work, and the daemon
@@ -7294,6 +7330,17 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 			slog.Error("cancel ack: retire session failed",
 				"task_id", taskID, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to retire session")
+			return
+		}
+	}
+	if handoff := strings.TrimSpace(req.Handoff); handoff != "" && h.TaskService != nil {
+		// Fail loud so the daemon retries: a transient write error must not
+		// leave the issue with only the server placeholder. Idempotent for
+		// replays and ignored for any non-no_progress cancellation.
+		if _, err := h.TaskService.EnsureNoProgressHandoffComment(r.Context(), task.ID, handoff, true); err != nil {
+			slog.Error("cancel ack: persist no-progress handoff failed",
+				"task_id", taskID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to persist no-progress handoff")
 			return
 		}
 	}

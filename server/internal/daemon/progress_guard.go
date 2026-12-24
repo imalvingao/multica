@@ -636,6 +636,28 @@ func (p *runProgress) handoffText() string {
 	return buildCancellationHandoff(*p.cancelSnapshot)
 }
 
+// cancellationHandoff returns the bounded handoff for a server-observed
+// no-progress cancellation even when this daemon's own guard had not fired
+// yet. It snapshots the current checkpoint/tool state without changing any
+// timer or strike state.
+func (p *runProgress) cancellationHandoff(trigger string) string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelSnapshot != nil {
+		return buildCancellationHandoff(*p.cancelSnapshot)
+	}
+	if p.policy.Grace <= 0 {
+		return ""
+	}
+	if trigger == "" {
+		trigger = progressguard.TriggerNoProgress
+	}
+	return buildCancellationHandoff(*p.snapshotCancelLocked(trigger))
+}
+
 func (p *runProgress) cancelTrigger() string {
 	if p == nil {
 		return ""

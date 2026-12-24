@@ -684,6 +684,10 @@ type TaskCancelAck struct {
 	// before the cancel landed, or one a fresh-session retry abandoned. The
 	// server retires it so later triggers start fresh (MUL-8188).
 	RetiredSessionID string
+	// Handoff is the bounded no-progress cancellation handoff. The server
+	// persists it only for a terminal no_progress_timeout task, upgrading the
+	// server fallback in place instead of creating a second comment.
+	Handoff string
 }
 
 // AckTaskCancelled tells the server this daemon observed the task's
@@ -718,6 +722,9 @@ func (c *Client) AckTaskCancelled(ctx context.Context, taskID string, ack TaskCa
 	}
 	if ack.RetiredSessionID != "" {
 		body["retired_session_id"] = ack.RetiredSessionID
+	}
+	if ack.Handoff != "" {
+		body["handoff"] = ack.Handoff
 	}
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/cancel-ack", taskID), body, nil, defaultTerminalRetrySchedule)
 }
@@ -1060,13 +1067,30 @@ func (c *Client) RecoverOrphans(ctx context.Context, runtimeID string) error {
 // detect terminal/interruption signals (cancelled, failed, completed, or a
 // 404 task-not-found) while a task is executing.
 func (c *Client) GetTaskStatus(ctx context.Context, taskID string) (string, error) {
-	var resp struct {
-		Status string `json:"status"`
-	}
-	if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/status", taskID), &resp); err != nil {
+	state, err := c.GetTaskState(ctx, taskID)
+	if err != nil {
 		return "", err
 	}
-	return resp.Status, nil
+	return state.Status, nil
+}
+
+// TaskStatusState is the bounded task state the daemon needs while a task is
+// executing. FailureReason and ProgressTrigger are optional additions so
+// older servers that only return status keep working.
+type TaskStatusState struct {
+	Status          string `json:"status"`
+	FailureReason   string `json:"failure_reason,omitempty"`
+	ProgressTrigger string `json:"progress_trigger,omitempty"`
+}
+
+// GetTaskState returns the current status plus the no-progress failure reason
+// and trigger when present. Older servers omit the extra fields.
+func (c *Client) GetTaskState(ctx context.Context, taskID string) (TaskStatusState, error) {
+	var state TaskStatusState
+	if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/status", taskID), &state); err != nil {
+		return TaskStatusState{}, err
+	}
+	return state, nil
 }
 
 // HeartbeatResponse, PendingUpdate, etc. alias the wire types so HTTP and WS

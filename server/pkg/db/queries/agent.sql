@@ -1206,7 +1206,7 @@ WHERE rt.workspace_id = sqlc.arg('workspace_id')
 -- The bound runtime's workspace / daemon / owner ride along (LEFT JOIN: a
 -- terminal task outlives a deleted runtime) so the daemon route can enforce
 -- runtime ownership without a second round trip (MUL-8154).
-SELECT atq.status, a.workspace_id, atq.runtime_id,
+SELECT atq.status, atq.error, atq.failure_reason, a.workspace_id, atq.runtime_id,
        rt.workspace_id AS runtime_workspace_id,
        rt.daemon_id AS runtime_daemon_id,
        rt.owner_id AS runtime_owner_id

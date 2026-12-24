@@ -3413,6 +3413,9 @@ type CancelTaskOptions struct {
 	// delegated-failure recovery signal planned into the task; automatic
 	// cancellations must leave that signal replayable.
 	UserInitiated bool
+	// NoProgressHandoff is the bounded fallback handoff persisted atomically
+	// with a no_progress_timeout cancellation. Empty for every other reason.
+	NoProgressHandoff string
 }
 
 // CancelTask cancels a single task by ID for an automatic server path. It does
@@ -3479,6 +3482,22 @@ func (s *TaskService) CancelTaskWithReason(ctx context.Context, taskID pgtype.UU
 	return &result.Task, nil
 }
 
+// CancelTaskWithNoProgressHandoff cancels a task for no_progress_timeout and
+// persists the bounded server backstop handoff in the same transaction. A
+// daemon handoff arriving later upgrades that placeholder in place.
+func (s *TaskService) CancelTaskWithNoProgressHandoff(ctx context.Context, taskID pgtype.UUID, errorMessage, handoff string) (*db.AgentTaskQueue, error) {
+	result, err := s.CancelTaskWithResult(ctx, taskID, CancelTaskOptions{
+		ClientSupportsDraftRestore: true,
+		ErrorMessage:               errorMessage,
+		FailureReason:              taskfailure.ReasonNoProgressTimeout.String(),
+		NoProgressHandoff:          handoff,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result.Task, nil
+}
+
 // CancelTaskWithResult cancels a single task and returns any chat-specific
 // cleanup result needed by user-facing callers.
 func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UUID, opts CancelTaskOptions) (*CancelTaskResult, error) {
@@ -3504,6 +3523,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 		task                 db.AgentTaskQueue
 		cancelledChatMessage *CancelledChatMessageResult
 		chatSupplements      ChatSupplementSettlement
+		noProgressHandoff    *noProgressHandoffOutcome
 		err                  error
 	)
 	if opts.QueuedOnly {
@@ -3586,6 +3606,12 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 					return err
 				}
 			}
+			if opts.FailureReason == taskfailure.ReasonNoProgressTimeout.String() && opts.NoProgressHandoff != "" {
+				noProgressHandoff, err = s.applyNoProgressHandoffTx(ctx, qtx, cancelled, opts.NoProgressHandoff, false)
+				if err != nil {
+					return err
+				}
+			}
 			return SettleAutopilotRunsForTerminalTasks(ctx, qtx, cancelled)
 		})
 	}
@@ -3615,6 +3641,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 
 	// Broadcast cancellation as a task:failed event so frontends clear the live card
 	s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
+	s.publishNoProgressHandoff(ctx, noProgressHandoff)
 	s.NotifyTaskFinished(task)
 
 	return &CancelTaskResult{
@@ -6091,6 +6118,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	var task db.AgentTaskQueue
 	var retried *db.AgentTaskQueue
 	var chatSupplements ChatSupplementSettlement
+	var noProgressHandoff *noProgressHandoffOutcome
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 			return err
@@ -6384,6 +6412,13 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 				}
 			}
 		}
+		if retried == nil && failureReason == taskfailure.ReasonNoProgressTimeout.String() && t.IssueID.Valid {
+			out, handoffErr := s.applyNoProgressHandoffTx(ctx, qtx, t, errMsg, true)
+			if handoffErr != nil {
+				return handoffErr
+			}
+			noProgressHandoff = out
+		}
 		return SettleAutopilotRunsForTerminalTasks(ctx, qtx, t)
 	}); err != nil {
 		if existing, lookupErr := s.Queries.GetAgentTask(ctx, taskID); lookupErr == nil {
@@ -6393,6 +6428,13 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 					"current_status", existing.Status,
 					"agent_id", util.UUIDToString(existing.AgentID),
 				)
+				if failureReason == taskfailure.ReasonNoProgressTimeout.String() &&
+					existing.FailureReason.String == taskfailure.ReasonNoProgressTimeout.String() &&
+					existing.IssueID.Valid {
+					if _, handoffErr := s.EnsureNoProgressHandoffComment(ctx, existing.ID, errMsg, true); handoffErr != nil {
+						return nil, false, fmt.Errorf("persist no-progress handoff after terminal race: %w", handoffErr)
+					}
+				}
 				return &existing, false, nil
 			}
 			slog.Warn("fail task failed",
@@ -6461,8 +6503,12 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	// daemon hiccup. Delegated failures keep this existing failed-issue comment
 	// in addition to the coordinator recovery signal, preserving visibility on
 	// both sides of a cross-issue handoff.
-	if errMsg != "" && task.IssueID.Valid && retried == nil {
-		s.createAgentComment(ctx, task.IssueID, task.AgentID, redact.Text(errMsg), "system", task.TriggerCommentID, task.ID)
+	if task.IssueID.Valid && retried == nil {
+		if failureReason == taskfailure.ReasonNoProgressTimeout.String() {
+			s.publishNoProgressHandoff(ctx, noProgressHandoff)
+		} else if errMsg != "" {
+			s.createAgentComment(ctx, task.IssueID, task.AgentID, redact.Text(errMsg), "system", task.TriggerCommentID, task.ID)
+		}
 	}
 
 	// Quick-create tasks: push a failure inbox notification to the
@@ -7470,7 +7516,16 @@ func (s *TaskService) HandleFailedTasks(ctx context.Context, tasks []db.AgentTas
 			// Same terminal-failure comment FailTaskWithTransition posts, so
 			// swept tasks are not silent on their issue.
 			if t.IssueID.Valid && t.Error.String != "" {
-				s.createAgentComment(ctx, t.IssueID, t.AgentID, redact.Text(t.Error.String), "system", t.TriggerCommentID, t.ID)
+				if t.FailureReason.String == taskfailure.ReasonNoProgressTimeout.String() {
+					if _, err := s.EnsureNoProgressHandoffComment(ctx, t.ID, t.Error.String, true); err != nil {
+						slog.Warn("handle failed tasks: persist no-progress handoff failed",
+							"task_id", util.UUIDToString(t.ID),
+							"error", err,
+						)
+					}
+				} else {
+					s.createAgentComment(ctx, t.IssueID, t.AgentID, redact.Text(t.Error.String), "system", t.TriggerCommentID, t.ID)
+				}
 			}
 		}
 
