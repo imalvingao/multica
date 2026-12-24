@@ -115,7 +115,7 @@ Les motifs d'échec affichés dans le journal d'exécution et dans les [Statisti
 | `timeout` | Dépassement de la limite de durée d'exécution configurée pour le daemon | Réduisez le périmètre de la tâche, ou ajustez `agent_timeout` du daemon |
 | `wall_clock_exceeded` | L'exécution (préparation comprise) a dépassé sa limite de durée réelle (`MULTICA_AGENT_TIMEOUT`) | Découpez la tâche en étapes plus petites, ou ajustez `MULTICA_AGENT_TIMEOUT` |
 | `token_budget_exceeded` | L'utilisation cumulée de tokens de la tâche a dépassé le budget de tokens configuré par tâche, et le serveur l'a arrêtée | Réduisez le périmètre de la tâche, ou ajustez `MULTICA_AGENT_TOKEN_BUDGET` |
-| `no_progress_timeout` | L'exécution n'a écrit aucun fichier pendant plusieurs périodes de grâce consécutives et a été arrêtée comme bloquée | Relancez, ou découpez la tâche en étapes plus petites ; ajustez `MULTICA_AGENT_PROGRESS_GRACE` si de longues périodes sans écriture de fichier sont normales |
+| `no_progress_timeout` | L'exécution n'a effectué aucune écriture de fichier ni aucune mise à jour de point de contrôle de progression acceptée pendant plusieurs périodes de grâce consécutives et a été arrêtée comme bloquée ; le commentaire d'annulation inclut la conclusion, les preuves et l'étape suivante du point de contrôle accepté (jusqu'à 4 Kio) | Relancez, ou découpez la tâche en étapes plus petites ; l'agent peut écrire un point de contrôle dans `.multica-progress.json` à la racine de son répertoire de travail, ou ajustez `MULTICA_AGENT_PROGRESS_GRACE` et `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` si de longues périodes sans écriture de fichier sont normales |
 | `iteration_limit` | Plafond d'itérations d'une exécution atteint | Réduisez le périmètre de la tâche |
 | `agent_blocked` | L'agent a signalé qu'il ne peut pas continuer | Fournissez ce que son commentaire demande |
 | `api_invalid_request` | L'API du modèle a refusé cette conversation : la requête a été jugée invalide (par exemple une image illisible), ou le modèle a refusé de répondre | La prochaine exécution démarre automatiquement une nouvelle session. Si la même demande est refusée à chaque fois, reformulez-la ou changez de modèle |
@@ -146,6 +146,30 @@ Le préfixe `agent_error.` est omis dans ce tableau.
 
 </Tab>
 </Tabs>
+
+## Points de contrôle de progression et garde anti-blocage
+
+Le daemon surveille les écritures de fichiers de chaque exécution. Si une exécution passe une période de grâce (15 minutes par défaut, `MULTICA_AGENT_PROGRESS_GRACE`) sans écrire de fichier, le daemon demande à l'agent de conclure ou d'écrire un point de contrôle de progression. Deux rappels sont envoyés lors de périodes de grâce successives ; sans progrès au bout de 3 × grâce, le daemon arrête l'exécution avec `no_progress_timeout`. Sur les serveurs qui négocient la capacité de point de contrôle, un point de contrôle accepté avant le plafond dur accorde une extension limitée, plafonnée par `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` (`0`–`2`, `0` par défaut). Avec la valeur par défaut `0`, l'exécution est annulée à 3 × grâce (45 minutes avec les réglages par défaut), comme auparavant.
+
+Un point de contrôle de progression est un fichier JSON UTF-8 ordinaire (pas un lien symbolique), d'au plus 64 Kio, situé dans le répertoire de travail de l'exécution sous le nom `.multica-progress.json` :
+
+```json
+{
+  "version": 1,
+  "status": "in_progress",
+  "summary": "Implemented the API handler and added request validation",
+  "evidence": ["server/internal/handler/progress.go: added handler", "go test ./internal/handler passed"],
+  "next_step": "Add the integration test for the cancellation flow",
+  "blocked_reason": "",
+  "updated_at": "2026-01-01T00:00:00Z"
+}
+```
+
+`version` doit valoir `1` ; `status` vaut `in_progress`, `blocked` ou `done` ; `summary`, `evidence` (au moins une entrée) et `updated_at` (RFC 3339) sont obligatoires. `next_step` est obligatoire pour `in_progress`, et `blocked_reason` pour `blocked`. Pour être accepté, le point de contrôle doit différer du dernier accepté en ignorant la ponctuation et les espaces, et ajouter au moins une nouvelle entrée `evidence` (le premier n'a pas de comparaison). Les points de contrôle refusés sont journalisés avec un code de motif ; ils ne réinitialisent pas les minuteries et ne remplacent pas le dernier point accepté. Écrire `.multica-progress.json` avec un outil d'écriture ordinaire ne réinitialise pas la minuterie ; le daemon le vérifie au contrôle suivant et seuls les points de contrôle acceptés peuvent utiliser une extension.
+
+Lorsqu'une exécution est arrêtée faute de progrès, le commentaire d'annulation commence par `no progress guard:` et indique le déclencheur, l'ancienneté du dernier progrès effectif, la durée du segment courant et le nombre d'extensions. Si un point de contrôle a été accepté, il n'affiche que ses champs `status`, `summary`, `evidence`, `next_step` et `blocked_reason`, tronqués à 4 Kio. Sinon, il liste l'activité récente des outils et l'heure du dernier progrès effectif. Il ne contient jamais de sortie brute d'outil ni de journaux.
+
+Le daemon et le serveur négocient cette capacité au démarrage de la tâche. Un nouveau daemon face à un ancien serveur, ou un ancien daemon face à un nouveau serveur, conserve les règles anti-blocage précédentes. Le serveur applique aussi le délai d'absence de progrès à partir des rapports d'utilisation : il n'utilise les nouvelles mesures de progrès effectif et d'extension que lorsqu'un daemon les rapporte selon la politique négociée, et conserve sinon l'ancienne règle. Une valeur de `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` hors de `0`–`2` fait échouer le démarrage du serveur. Ce changement ne nécessite aucune migration de base de données et ne modifie pas les données de tâches stockées.
 
 ## Relance manuelle
 

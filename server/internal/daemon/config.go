@@ -40,7 +40,10 @@ const (
 	// consume across retries; the server cancels over-budget tasks.
 	DefaultAgentTokenBudget = 30_000_000
 	// DefaultAgentProgressGrace is how long a run may go without a file write
-	// before the daemon's no-progress guard intervenes.
+	// before the daemon's no-progress guard intervenes. It is the fallback grace
+	// used when the server does not negotiate progress-checkpoint-v1; that local
+	// fallback always runs with MaxCheckpointExtensions=0 (K=0) so an older
+	// server keeps the 3x grace hard ceiling.
 	DefaultAgentProgressGrace             = 15 * time.Minute
 	DefaultCodexSemanticInactivityTimeout = 10 * time.Minute
 	// DefaultCodexReconnectGrace bounds how long the Codex first-turn watchdog

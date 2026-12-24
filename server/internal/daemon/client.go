@@ -19,6 +19,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/httptransport"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/remotemcp"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
@@ -542,8 +543,23 @@ const (
 
 var errStartClaimRejected = errors.New("task start claim rejected")
 
+// StartTaskOutcome is the negotiated capability and progress policy returned
+// by the task start endpoint. ProgressPolicy is non-nil only when the server
+// echoed progress-checkpoint-v1 and supplied a valid policy.
+type StartTaskOutcome struct {
+	SupplementNegotiated        bool
+	ProgressPolicy              *progressguard.Policy
+	ProgressPolicyInvalidReason string
+}
+
 func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...string) (bool, error) {
-	var negotiated bool
+	outcome, err := c.StartTaskWithOutcome(ctx, task, capabilities...)
+	return outcome.SupplementNegotiated, err
+}
+
+func (c *Client) StartTaskWithOutcome(ctx context.Context, task Task, capabilities ...string) (StartTaskOutcome, error) {
+	var outcome StartTaskOutcome
+	wantsProgressPolicy := slices.Contains(capabilities, protocol.DaemonCapabilityProgressCheckpointV1)
 	var decodeResponse responseDecoder = func(r io.Reader) error {
 		data, err := io.ReadAll(io.LimitReader(r, maxStartTaskResponseBytes+1))
 		if err != nil {
@@ -553,8 +569,10 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			return fmt.Errorf("%w: task start exceeds %d bytes", errInvalidResponseBody, maxStartTaskResponseBytes)
 		}
 		var response struct {
-			SupplementCapability     string `json:"supplement_capability"`
-			ProcessCleanupCapability string `json:"process_cleanup_capability"`
+			SupplementCapability     string          `json:"supplement_capability"`
+			ProcessCleanupCapability string          `json:"process_cleanup_capability"`
+			ProgressPolicyCapability string          `json:"progress_policy_capability"`
+			ProgressPolicy           json.RawMessage `json:"progress_policy"`
 		}
 		// Empty acknowledgements start the task without negotiating supplements.
 		// Invalid JSON fails without retrying; transport read failures can retry.
@@ -563,7 +581,34 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 				return fmt.Errorf("%w: task start: %w", errInvalidResponseBody, err)
 			}
 		}
-		negotiated = response.SupplementCapability == protocol.DaemonCapabilityTaskSupplementV1
+		outcome.SupplementNegotiated = response.SupplementCapability == protocol.DaemonCapabilityTaskSupplementV1
+		outcome.ProgressPolicy = nil
+		outcome.ProgressPolicyInvalidReason = ""
+		if wantsProgressPolicy {
+			switch response.ProgressPolicyCapability {
+			case protocol.DaemonCapabilityProgressCheckpointV1:
+				if len(response.ProgressPolicy) == 0 || string(response.ProgressPolicy) == "null" {
+					outcome.ProgressPolicyInvalidReason = "missing_progress_policy"
+					break
+				}
+				var wire protocol.ProgressPolicy
+				if err := json.Unmarshal(response.ProgressPolicy, &wire); err != nil {
+					outcome.ProgressPolicyInvalidReason = "malformed_progress_policy"
+					break
+				}
+				policy, err := progressguard.PolicyFromProtocol(wire)
+				if err != nil {
+					outcome.ProgressPolicyInvalidReason = "invalid_progress_policy"
+					break
+				}
+				outcome.ProgressPolicy = &policy
+			case "":
+				// Older servers do not know this capability; the daemon keeps
+				// its local policy with zero checkpoint extensions.
+			default:
+				outcome.ProgressPolicyInvalidReason = "progress_policy_capability_mismatch"
+			}
+		}
 		if slices.Contains(capabilities, protocol.DaemonCapabilityMuseAppProcessCleanupV1) && response.ProcessCleanupCapability != protocol.DaemonCapabilityMuseAppProcessCleanupV1 {
 			return fmt.Errorf("%w: Muse app requires server support for remote execution cleanup; upgrade the Multica server before using this runtime", errInvalidResponseBody)
 		}
@@ -573,10 +618,13 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	if !task.StartClaimSupported {
 		// Old servers have no safe replay contract. Preserve one attempt.
 		err := c.postJSON(ctx, path, map[string]any{"capabilities": capabilities}, decodeResponse)
-		return err == nil && negotiated, err
+		if err != nil {
+			return StartTaskOutcome{}, err
+		}
+		return outcome, nil
 	}
 	if task.RuntimeID == "" || task.DispatchedAt == "" {
-		return false, fmt.Errorf("start task: claim is missing runtime_id or dispatched_at")
+		return StartTaskOutcome{}, fmt.Errorf("start task: claim is missing runtime_id or dispatched_at")
 	}
 	ctx, cancel := context.WithTimeout(ctx, startTaskTimeout)
 	defer cancel()
@@ -587,9 +635,12 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	}, decodeResponse, startTaskRetrySchedule)
 	var reqErr *requestError
 	if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusConflict {
-		return false, fmt.Errorf("%w: %w", errStartClaimRejected, err)
+		return StartTaskOutcome{}, fmt.Errorf("%w: %w", errStartClaimRejected, err)
 	}
-	return err == nil && negotiated, err
+	if err != nil {
+		return StartTaskOutcome{}, err
+	}
+	return outcome, nil
 }
 
 // MarkTaskWaitingLocalDirectory parks a freshly-dispatched task in the
@@ -774,11 +825,17 @@ func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, taskID, outp
 // taskUsageTelemetry is optional run-level metadata attached to usage reports.
 // LastProgressAt is the wall-clock time of the last file write (or run start),
 // Compactions counts main-thread compaction boundaries inside the rolling
-// 30-minute window, and TotalCompactions is the run's cumulative count.
+// 30-minute window, and TotalCompactions is the run's cumulative count. The
+// progress-checkpoint fields are emitted only after capability negotiation so
+// older servers keep applying their legacy rule.
 type taskUsageTelemetry struct {
-	LastProgressAt   *time.Time
-	Compactions      int
-	TotalCompactions int
+	LastProgressAt           *time.Time
+	Compactions              int
+	TotalCompactions         int
+	LastEffectiveProgressAt  *time.Time
+	LastCheckpointAt         *time.Time
+	CheckpointExtensions     *int
+	ReportProgressCheckpoint bool
 }
 
 func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
@@ -790,6 +847,19 @@ func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
 	}
 	if telemetry.TotalCompactions > 0 {
 		body["total_compactions"] = telemetry.TotalCompactions
+	}
+	if telemetry.ReportProgressCheckpoint {
+		if telemetry.LastEffectiveProgressAt != nil && !telemetry.LastEffectiveProgressAt.IsZero() {
+			body["last_effective_progress_at"] = telemetry.LastEffectiveProgressAt.UTC().Format(time.RFC3339Nano)
+		}
+		if telemetry.LastCheckpointAt != nil && !telemetry.LastCheckpointAt.IsZero() {
+			body["last_checkpoint_at"] = telemetry.LastCheckpointAt.UTC().Format(time.RFC3339Nano)
+		}
+		extensions := 0
+		if telemetry.CheckpointExtensions != nil {
+			extensions = *telemetry.CheckpointExtensions
+		}
+		body["checkpoint_extensions"] = extensions
 	}
 }
 

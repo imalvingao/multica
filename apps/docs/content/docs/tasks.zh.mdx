@@ -115,7 +115,7 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 | `timeout` | 超过守护进程配置的执行时长上限 | 缩小任务范围，或调整守护进程的 `agent_timeout` |
 | `wall_clock_exceeded` | 运行（包括准备阶段）超过实际耗时的时长上限（`MULTICA_AGENT_TIMEOUT`） | 把任务拆成更小的步骤，或调整 `MULTICA_AGENT_TIMEOUT` |
 | `token_budget_exceeded` | 任务累计 Token 用量超过配置的单任务 Token 预算，服务端已停止该任务 | 缩小任务范围，或调整 `MULTICA_AGENT_TOKEN_BUDGET` |
-| `no_progress_timeout` | 运行连续多个宽限期内没有文件写入，被判定为停滞而停止 | 重试或把任务拆成更小的步骤；如果确实需要长时间不写文件，可调整 `MULTICA_AGENT_PROGRESS_GRACE` |
+| `no_progress_timeout` | 运行连续多个宽限期内既没有文件写入，也没有被接受的进度检查点更新，被判定为停滞而停止；取消评论会附带已接受检查点的结论、证据和下一步（最多 4 KiB） | 重试或把任务拆成更小的步骤；智能体可在工作目录写 `.multica-progress.json` 报告检查点；如果确实需要长时间不写文件，可调整 `MULTICA_AGENT_PROGRESS_GRACE` 和 `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` |
 | `iteration_limit` | 达到执行轮次上限 | 缩小任务范围 |
 | `agent_blocked` | 智能体主动报告无法继续 | 按它在评论中的说明补充信息 |
 | `api_invalid_request` | 模型 API 拒绝了这段对话：请求被判为无效（例如图片无法读取），或模型拒绝回答 | 下一次运行会自动开启新会话。如果同样的请求一直被拒，换个说法或换个模型 |
@@ -146,6 +146,30 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 
 </Tab>
 </Tabs>
+
+## 进度检查点与无进展守卫
+
+守护进程会观察每次运行是否有文件写入。如果运行在一个宽限期（默认 15 分钟，`MULTICA_AGENT_PROGRESS_GRACE`）内没有写入文件，守护进程会提醒智能体尽快收尾或写一份进度检查点。连续两个宽限期各发送一次提醒；到 3 倍宽限期仍无进展时，守护进程以 `no_progress_timeout` 停止运行。在协商了检查点能力的服务端上，硬上限前被接受的检查点可获得一次有限宽限，总次数由 `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` 控制（`0`–`2`，默认 `0`）。默认 `0` 时，运行仍在 3 倍宽限期（默认配置下 45 分钟）被取消，与之前的行为一致。
+
+进度检查点是运行工作目录里的 `.multica-progress.json`，必须是普通 UTF-8 JSON 文件（不能是符号链接），大小不超过 64 KiB：
+
+```json
+{
+  "version": 1,
+  "status": "in_progress",
+  "summary": "Implemented the API handler and added request validation",
+  "evidence": ["server/internal/handler/progress.go: added handler", "go test ./internal/handler passed"],
+  "next_step": "Add the integration test for the cancellation flow",
+  "blocked_reason": "",
+  "updated_at": "2026-01-01T00:00:00Z"
+}
+```
+
+`version` 必须为 `1`；`status` 取 `in_progress`、`blocked` 或 `done`；`summary`、`evidence`（至少一条）和 `updated_at`（RFC 3339）必填。`in_progress` 时 `next_step` 必填，`blocked` 时 `blocked_reason` 必填。检查点要与上次已接受的检查点在忽略标点和空白后不同，并且至少新增一条 `evidence` 才会被接受（首次检查点无需比较）。被拒绝的检查点会在日志中记录原因码，不会重置计时，也不会覆盖上次已接受的检查点。用普通文件写入工具写 `.multica-progress.json` 不会让计时器重置；守护进程会在下一次检查时校验它，只有被接受的检查点才能使用宽限。
+
+运行因无进展被停止时，取消评论以 `no progress guard:` 开头，包含触发原因、有效进展时长与当前分段时长、宽限使用次数；如果已接受检查点，只展示其中的 `status`、`summary`、`evidence`、`next_step` 和 `blocked_reason`（超过 4 KiB 会截断）。没有已接受检查点时，改为列出最近的工具活动和最后有效进展时间。评论不会包含原始工具输出或日志。
+
+守护进程和服务端在任务开始时协商这项能力。新守护进程配旧服务端、或旧守护进程配新服务端，都沿用之前的无进展规则。服务端也会根据使用量上报执行无进展超时：只有在守护进程按协商策略上报新的有效进展和宽限遥测时才使用新规则，否则沿用旧规则。`MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` 超出 `0`–`2` 时服务端会在启动时报错退出。此改动不需要数据库迁移，也不会修改已存储的任务记录。
 
 ## 手动重试
 

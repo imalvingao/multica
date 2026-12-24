@@ -399,6 +399,7 @@ type ampStreamEvent struct {
 			Input                          map[string]any  `json:"input"`
 			ToolUseID                      string          `json:"tool_use_id"`
 			Content                        json.RawMessage `json:"content"`
+			IsError                        bool            `json:"is_error"`
 		} `json:"content"`
 	} `json:"message"`
 	Result            string   `json:"result"`
@@ -451,7 +452,7 @@ func handleAmpEvent(e ampStreamEvent, ch chan<- Message, s *ampStreamState) {
 	case "user":
 		for _, block := range e.Message.Content {
 			if block.Type == "tool_result" {
-				trySend(ch, Message{Type: MessageToolResult, CallID: block.ToolUseID, Output: ampToolOutput(block.Content)})
+				trySend(ch, Message{Type: MessageToolResult, CallID: block.ToolUseID, Output: ampToolOutput(block.Content), IsError: block.IsError})
 			}
 		}
 	case "result":

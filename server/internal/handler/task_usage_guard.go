@@ -1,13 +1,17 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
@@ -210,31 +214,213 @@ func logTaskUsageReport(taskID string, snapshot bool, summary taskUsageSummary, 
 	}
 }
 
+// taskUsageRequest is the decoded usage report body. Progress telemetry is
+// kept as raw JSON so malformed optional metadata can never fail the whole
+// report: billing rows are persisted first and the guard falls back safely.
+type taskUsageRequest struct {
+	Usage []TaskUsagePayload `json:"usage"`
+	// Snapshot marks a mid-run cumulative report from a daemon that meters
+	// while its agent works (STOE-30). Rows are upserted per (task_id,
+	// provider, model), so repeated snapshots for the same model do not
+	// accumulate. A terminal report is authoritative for every provider it
+	// includes and removes that provider's model rows missing from its
+	// payload, which folds a live fallback key (such as Codex's "unknown")
+	// into the resolved model. The additive metrics counter and per-run
+	// cache-ratio log stay on the terminal report: summing each cumulative
+	// snapshot into RecordLLMUsage would bill the same tokens once per flush.
+	Snapshot bool `json:"snapshot"`
+	// LastProgressAt is the daemon's last observed file-write progress for
+	// this run. It moves only when a file-writing tool completes, so it
+	// stays old while a loop burns tokens without changing the worktree.
+	LastProgressAt json.RawMessage `json:"last_progress_at"`
+	// Compactions and TotalCompactions report context compaction
+	// boundaries seen by the daemon: the most recent window and the run
+	// total. A burst inside a 30-minute window indicates a compaction loop.
+	Compactions      json.RawMessage `json:"compactions"`
+	TotalCompactions json.RawMessage `json:"total_compactions"`
+	// Optional progress-checkpoint telemetry. Older daemons omit these and
+	// keep the legacy last_progress_at rule.
+	LastEffectiveProgressAt json.RawMessage `json:"last_effective_progress_at"`
+	LastCheckpointAt        json.RawMessage `json:"last_checkpoint_at"`
+	CheckpointExtensions    json.RawMessage `json:"checkpoint_extensions"`
+}
+
+// taskProgressTelemetry is the parsed, tolerant view of a usage report's
+// progress metadata.
+type taskProgressTelemetry struct {
+	LastProgressAt          *time.Time
+	LastEffectiveProgressAt *time.Time
+	LastCheckpointAt        *time.Time
+	CheckpointExtensions    *int
+	Compactions             int
+	TotalCompactions        int
+	InvalidReason           string
+}
+
+func parseOptionalTimeRaw(raw json.RawMessage) (*time.Time, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, true
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, false
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return nil, false
+	}
+	parsed = parsed.UTC()
+	return &parsed, true
+}
+
+func parseOptionalIntRaw(raw json.RawMessage) (*int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, true
+	}
+	var value int
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return nil, false
+	}
+	return &value, true
+}
+
+func parseOptionalTimeField(raw json.RawMessage, name string, now time.Time) (*time.Time, string) {
+	parsed, ok := parseOptionalTimeRaw(raw)
+	if !ok {
+		return nil, "invalid_" + name
+	}
+	if parsed == nil {
+		return nil, ""
+	}
+	if parsed.After(now.Add(progressguard.MaxFutureSkew)) {
+		return parsed, "future_" + name
+	}
+	return parsed, ""
+}
+
+// parseTaskUsageTelemetry tolerates malformed optional fields. It records the
+// first invalid reason so the guard can fall back to the legacy rule while the
+// report still succeeds.
+func parseTaskUsageTelemetry(req taskUsageRequest, now time.Time) taskProgressTelemetry {
+	var telemetry taskProgressTelemetry
+	recordInvalid := func(reason string) {
+		if telemetry.InvalidReason == "" {
+			telemetry.InvalidReason = reason
+		}
+	}
+	if parsed, reason := parseOptionalTimeField(req.LastProgressAt, "last_progress_at", now); reason != "" {
+		recordInvalid(reason)
+		telemetry.LastProgressAt = parsed
+	} else {
+		telemetry.LastProgressAt = parsed
+	}
+	if parsed, reason := parseOptionalTimeField(req.LastEffectiveProgressAt, "last_effective_progress_at", now); reason != "" {
+		recordInvalid(reason)
+		telemetry.LastEffectiveProgressAt = parsed
+	} else {
+		telemetry.LastEffectiveProgressAt = parsed
+	}
+	if parsed, reason := parseOptionalTimeField(req.LastCheckpointAt, "last_checkpoint_at", now); reason != "" {
+		recordInvalid(reason)
+		telemetry.LastCheckpointAt = parsed
+	} else {
+		telemetry.LastCheckpointAt = parsed
+	}
+	if parsed, ok := parseOptionalIntRaw(req.CheckpointExtensions); !ok {
+		recordInvalid("invalid_checkpoint_extensions")
+	} else if parsed != nil {
+		telemetry.CheckpointExtensions = parsed
+		if *parsed < 0 {
+			recordInvalid("invalid_checkpoint_extensions")
+		}
+	}
+	if parsed, ok := parseOptionalIntRaw(req.Compactions); !ok {
+		recordInvalid("invalid_compactions")
+	} else if parsed != nil {
+		if *parsed < 0 {
+			recordInvalid("invalid_compactions")
+		} else {
+			telemetry.Compactions = *parsed
+		}
+	}
+	if parsed, ok := parseOptionalIntRaw(req.TotalCompactions); !ok {
+		recordInvalid("invalid_total_compactions")
+	} else if parsed != nil {
+		if *parsed < 0 {
+			recordInvalid("invalid_total_compactions")
+		} else {
+			telemetry.TotalCompactions = *parsed
+		}
+	}
+	return telemetry
+}
+
 // enforceTaskNoProgress is the server-side backstop for a run that stopped
-// making file progress. The daemon reports last_progress_at on every usage
-// flush; when it is older than taskNoProgressStrikes grace periods the task
-// is cancelled with failure_reason=no_progress_timeout.
-func (h *Handler) enforceTaskNoProgress(ctx context.Context, task db.AgentTaskQueue, taskID string, lastProgressAt *time.Time, now time.Time) bool {
+// making progress. New daemons report last_effective_progress_at together with
+// the segment start and extension count, so the server cancels when either the
+// effective age reaches S*G or the segment age reaches the server's own
+// (S+K_server)*G ceiling. Legacy daemons and invalid telemetry use the
+// original last_progress_at >= S*G rule. The task is cancelled with
+// failure_reason=no_progress_timeout.
+func (h *Handler) enforceTaskNoProgress(ctx context.Context, task db.AgentTaskQueue, taskID string, input progressguard.BackstopInput, now time.Time) bool {
 	if h.cfg.AgentProgressGrace <= 0 || h.TaskService == nil {
 		return false
 	}
-	if lastProgressAt == nil || lastProgressAt.IsZero() {
+	if input.LastProgressAt == nil || input.LastProgressAt.IsZero() {
 		return false
 	}
 	if !taskTokenBudgetStopEligible(task.Status) {
 		return false
 	}
-	stale := now.Sub(*lastProgressAt)
-	threshold := taskNoProgressStrikes * h.cfg.AgentProgressGrace
-	if stale < threshold {
+	policy := progressguard.Policy{
+		Grace:                   h.cfg.AgentProgressGrace,
+		MaxStrikes:              progressguard.DefaultMaxStrikes,
+		MaxCheckpointExtensions: h.cfg.AgentProgressCheckpointExtensions,
+	}
+	if policy.Validate() != nil {
+		// Direct handler configuration should already be validated at boot;
+		// fail closed to the legacy zero-extension ceiling if it is not.
+		policy.MaxCheckpointExtensions = 0
+	}
+	decision := progressguard.EvaluateBackstop(policy, input, now)
+	if !decision.Evaluate || !decision.Cancel {
 		return false
 	}
-	msg := fmt.Sprintf("task stopped: no file progress since %s", lastProgressAt.UTC().Format(time.RFC3339))
+	lastCheckpointAt := "unknown"
+	if input.LastCheckpointAt != nil && !input.LastCheckpointAt.IsZero() {
+		lastCheckpointAt = input.LastCheckpointAt.UTC().Format(time.RFC3339)
+	}
+	msg := fmt.Sprintf("task stopped: no progress guard trigger=%s; last_effective_progress_at=%s segment_start=%s last_progress_at=%s extensions=%d grace=%s max_strikes=%d max_checkpoint_extensions=%d",
+		decision.Trigger,
+		decision.EffectiveAt.UTC().Format(time.RFC3339),
+		decision.SegmentStart.UTC().Format(time.RFC3339),
+		input.LastProgressAt.UTC().Format(time.RFC3339),
+		decision.Extensions,
+		policy.Grace.String(),
+		policy.MaxStrikes,
+		policy.MaxCheckpointExtensions,
+	)
 	slog.Warn("task no-progress backstop reached; cancelling",
 		"task_id", taskID,
-		"last_progress_at", lastProgressAt.UTC().Format(time.RFC3339),
-		"stale", stale.String(),
-		"grace", h.cfg.AgentProgressGrace.String(),
+		"trigger", decision.Trigger,
+		"legacy", decision.Legacy,
+		"fallback_reason", decision.FallbackReason,
+		"last_progress_at", input.LastProgressAt.UTC().Format(time.RFC3339),
+		"last_effective_progress_at", decision.EffectiveAt.UTC().Format(time.RFC3339),
+		"last_checkpoint_at", lastCheckpointAt,
+		"segment_start", decision.SegmentStart.UTC().Format(time.RFC3339),
+		"extensions", decision.Extensions,
+		"effective_age", decision.EffectiveAge.String(),
+		"segment_age", decision.SegmentAge.String(),
+		"grace", policy.Grace.String(),
+		"max_strikes", policy.MaxStrikes,
+		"max_checkpoint_extensions", policy.MaxCheckpointExtensions,
 	)
 	if _, err := h.TaskService.CancelTaskWithReason(ctx, task.ID, msg, taskfailure.ReasonNoProgressTimeout.String()); err != nil {
 		slog.Warn("cancel task after no-progress backstop failed", "task_id", taskID, "error", err)

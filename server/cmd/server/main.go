@@ -38,6 +38,7 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -283,6 +284,27 @@ func parseLLMDisableThinking(raw string) (bool, error) {
 	}
 }
 
+// parseAgentProgressCheckpointExtensions turns the raw
+// MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS value into the extension quota.
+// Unset means zero, which keeps the legacy cancellation deadline. Anything
+// outside 0..2 stops the boot instead of silently running with a different
+// progress policy than the operator configured.
+func parseAgentProgressCheckpointExtensions(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultAgentProgressCheckpointExtensions, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("must be an integer, got %q", raw)
+	}
+	max := progressguard.MaxCheckpointExtensionsLimit
+	if v < 0 || v > max {
+		return 0, fmt.Errorf("must be between 0 and %d, got %d", max, v)
+	}
+	return v, nil
+}
+
 func envPositiveInt64(name string, def int64) int64 {
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -326,6 +348,10 @@ const (
 	// defaultAgentProgressGrace is the no-progress grace period
 	// (MULTICA_AGENT_PROGRESS_GRACE).
 	defaultAgentProgressGrace = 15 * time.Minute
+	// defaultAgentProgressCheckpointExtensions is the checkpoint extension
+	// quota (MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS). Zero keeps the
+	// 45-minute cancellation.
+	defaultAgentProgressCheckpointExtensions = 0
 )
 
 func envDuration(name string, def time.Duration) time.Duration {
@@ -804,6 +830,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	progressCheckpointExtensions, err := parseAgentProgressCheckpointExtensions(os.Getenv("MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS"))
+	if err != nil {
+		slog.Error("invalid MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS", "error", err)
+		os.Exit(1)
+	}
+
 	accessAllowlist, err := auth.ParseAccessAllowlist(os.Getenv("ACCESS_ALLOWED_EMAILS"), accessAllowlistEmailLookup(queries))
 	if err != nil {
 		slog.Error("invalid ACCESS_ALLOWED_EMAILS", "error", err)
@@ -822,23 +854,24 @@ func main() {
 	auth.SetAccountStates(auth.NewAccountStates(cacheRedis, accountDeletedLookup(queries)))
 
 	r, h := NewRouterWithOptions(pool, hub, bus, analyticsClient, storeRedis, RouterOptions{
-		AgentSecrets:        agentSecrets,
-		InboxReadMetrics:    inboxReadMetrics,
-		HTTPMetrics:         httpMetrics,
-		BusinessMetrics:     businessMetrics,
-		ChannelLeaseMetrics: channelLeaseMetrics,
-		ChannelLeaseRedis:   channelLeaseRedis,
-		WecomMetrics:        wecomMetrics,
-		DaemonHub:           daemonHub,
-		DaemonWakeup:        daemonWakeup,
-		WecomSenders:        wecomSenders,
-		WecomRelayOutbound:  wecomRelayOutbound,
-		FeatureFlags:        flags,
-		HeartbeatScheduler:  heartbeatScheduler,
-		LLMMaxRetries:       llmMaxRetries,
-		LLMDisableThinking:  llmDisableThinking,
-		APIRateLimitRedis:   apiRateLimitRedis,
-		CacheRedis:          cacheRedis,
+		AgentSecrets:                      agentSecrets,
+		InboxReadMetrics:                  inboxReadMetrics,
+		HTTPMetrics:                       httpMetrics,
+		BusinessMetrics:                   businessMetrics,
+		ChannelLeaseMetrics:               channelLeaseMetrics,
+		ChannelLeaseRedis:                 channelLeaseRedis,
+		WecomMetrics:                      wecomMetrics,
+		DaemonHub:                         daemonHub,
+		DaemonWakeup:                      daemonWakeup,
+		WecomSenders:                      wecomSenders,
+		WecomRelayOutbound:                wecomRelayOutbound,
+		FeatureFlags:                      flags,
+		HeartbeatScheduler:                heartbeatScheduler,
+		LLMMaxRetries:                     llmMaxRetries,
+		LLMDisableThinking:                llmDisableThinking,
+		AgentProgressCheckpointExtensions: progressCheckpointExtensions,
+		APIRateLimitRedis:                 apiRateLimitRedis,
+		CacheRedis:                        cacheRedis,
 	})
 	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
 	// stops writing it as well as sending the snapshot.

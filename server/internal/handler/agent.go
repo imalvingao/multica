@@ -554,6 +554,11 @@ type AgentTaskResponse struct {
 	NewCommentsSince      string                 `json:"new_comments_since,omitempty"`      // RFC3339 anchor (last run's started_at) the count is measured from; omitempty so old daemons ignore it. Suppressed with the count when the delta is zero — NewCommentsDeltaKnown, not this field, is what says the server looked
 
 	ProcessCleanupCapability string `json:"process_cleanup_capability,omitempty"`
+	// ProgressPolicyCapability and ProgressPolicy are echoed only when the
+	// daemon offered progress-checkpoint-v1 on StartTask. The policy carries
+	// the server's grace, strike count and extension quota for this run.
+	ProgressPolicyCapability string                   `json:"progress_policy_capability,omitempty"`
+	ProgressPolicy           *protocol.ProgressPolicy `json:"progress_policy,omitempty"`
 
 	// MUL-8218: set only when the trigger comment was edited AFTER the run
 	// whose session this claim resumes had started, so that session's history
