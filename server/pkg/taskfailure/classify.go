@@ -367,7 +367,13 @@ func classifyAgentErrorText(lower string) Reason {
 	// 5. Capacity / rate limit. 429 / 529 / overloaded / rate limit, and
 	//    Kiro's throttling message, which carries none of those words and
 	//    would otherwise reach rule 6 through its "Internal error" wrapper.
+	//    isModelCapacityRejection covers Codex's explicit "Selected model is
+	//    at capacity. Please try a different model." message. Codex wraps it
+	//    in a willRetry reconnect notification, so the driver reports it as a
+	//    reconnect timeout; matching here, ahead of rule 7, keeps it out of
+	//    the retryable provider_network bucket.
 	case httpCapacityCodeRe.MatchString(lower),
+		isModelCapacityRejection(lower),
 		containsAny(lower,
 			"rate limit",
 			"overloaded",
@@ -496,7 +502,8 @@ func classifyAgentErrorText(lower string) Reason {
 			"model is not supported",
 			"http 404",
 			"404 page not found",
-		):
+		),
+		isModelUnrecognizedFailure(lower):
 		return ReasonAgentModelNotFoundOrUnavailable
 
 	// 9. Empty / unparseable output from the agent CLI itself. These
@@ -1137,6 +1144,15 @@ func NormalizeDaemonReason(reason, rawError string) Reason {
 	// errors: older daemons either retired the Codex session as
 	// codex_semantic_inactivity or left DSH transport/config failures in the
 	// catchall. The raw witness keeps the upgrade narrow.
+	// An older daemon whose rule 5 predates the model-capacity witness files a
+	// Codex reconnect timeout carrying an explicit "model is at capacity"
+	// rejection as provider_network. That bucket is retryable, so each attempt
+	// re-pays the same reconnect wait. Relabel only when the current classifier
+	// agrees; a co-occurring auth/quota signal keeps its own reason.
+	if legacyProviderCapacityReasons[reason] && isModelCapacityRejection(lowerError) &&
+		Classify(rawError) == ReasonAgentProviderCapacityOrRateLimit {
+		return ReasonAgentProviderCapacityOrRateLimit
+	}
 	if legacyCodexReconnectReasons[reason] && CodexReconnectTimeout(rawError) &&
 		Classify(rawError) == ReasonAgentProviderNetwork {
 		return ReasonAgentProviderNetwork
@@ -1238,7 +1254,55 @@ func isModelSelectionFailure(lower string) bool {
 		"not a valid model",
 		"unsupported model",
 		"model is not supported",
-	)
+	) || isModelUnrecognizedFailure(lower)
+}
+
+// legacyProviderCapacityReasons are the stale buckets an older daemon files
+// an explicit model-capacity rejection under when the text also carries the
+// Codex reconnect witness. provider_network is the one a daemon predating
+// rule 5's capacity witness reports, and it is retryable.
+var legacyProviderCapacityReasons = map[string]bool{
+	string(ReasonAgentProviderNetwork): true,
+	string(ReasonAgentProcessFailure):  true,
+	string(ReasonAgentUnknown):         true,
+	string(ReasonAgentTimeout):         true,
+	string(ReasonTimeout):              true,
+	"codex_semantic_inactivity":        true,
+	"agent_error":                      true,
+}
+
+// modelCapacityWitnesses name explicit upstream capacity rejections. Codex
+// reports "Selected model is at capacity. Please try a different model." as
+// the additional detail of a willRetry reconnect notification, which the
+// driver turns into a reconnect-timeout error. Shared by Classify and
+// NormalizeDaemonReason so new and old daemons land on the same reason.
+var modelCapacityWitnesses = []string{
+	"model is at capacity",
+	"model at capacity",
+}
+
+func isModelCapacityRejection(lower string) bool {
+	return containsAny(lower, modelCapacityWitnesses...)
+}
+
+// modelUnrecognizedWitnesses name the model-recognition rejection Claude Code
+// writes to stderr when it does not recognise the configured model id:
+//
+//	[claude-code:unrecognized_model] {"model":"...","query_source":"sdk"}
+//
+// That diagnostic arrives alongside an error result with no result text, so
+// the wrapped error reads "returned an error result without details; ...
+// claude stderr: [claude-code:unrecognized_model] ...". Without these
+// witnesses rule 8 misses it and the failure lands in agent_error.unknown,
+// hiding the actionable model problem. Shared with isModelSelectionFailure so
+// older daemons reporting unknown are upgraded server-side.
+var modelUnrecognizedWitnesses = []string{
+	"unrecognized_model",
+	"unrecognized model",
+}
+
+func isModelUnrecognizedFailure(lower string) bool {
+	return containsAny(lower, modelUnrecognizedWitnesses...)
 }
 
 // legacyLocalDirectoryReason is the daemon's catchall for local_directory

@@ -185,12 +185,17 @@ func classifyResumeUnsafeTimeout(provider, errMsg string) (string, bool) {
 // timeoutFailureReason maps an agent timeout to the failure_reason reported for
 // the task. Ordinary timeouts stay wall_clock_exceeded; Codex timeouts with
 // resume-unsafe markers retire the session; a Codex timeout while reconnecting
-// to the model service is provider_network (retryable and resume-safe).
+// to the model service is provider_network (retryable and resume-safe) unless
+// the reconnect detail is an explicit capacity rejection, which belongs in the
+// non-retryable capacity bucket.
 func timeoutFailureReason(provider, errMsg string) string {
 	if reason, ok := classifyResumeUnsafeTimeout(provider, errMsg); ok {
 		return reason
 	}
 	if strings.EqualFold(strings.TrimSpace(provider), "codex") && taskfailure.CodexReconnectTimeout(errMsg) {
+		if taskfailure.Classify(errMsg) == taskfailure.ReasonAgentProviderCapacityOrRateLimit {
+			return taskfailure.ReasonAgentProviderCapacityOrRateLimit.String()
+		}
 		return taskfailure.ReasonAgentProviderNetwork.String()
 	}
 	return taskfailure.ReasonWallClockExceeded.String()
