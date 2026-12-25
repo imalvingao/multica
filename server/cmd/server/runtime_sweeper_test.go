@@ -833,8 +833,11 @@ func TestRuntimeReconnectRetryHasBoundedTerminalPath(t *testing.T) {
 	if err := testPool.QueryRow(ctx, `SELECT status FROM issue WHERE id = $1`, issueID).Scan(&issueStatus); err != nil {
 		t.Fatalf("read issue status: %v", err)
 	}
-	if issueStatus != "todo" {
-		t.Fatalf("issue status = %q, want todo after terminal reconnect timeout", issueStatus)
+	// The runtime_offline parent and this runtime_reconnect_timeout retry are
+	// two consecutive abnormal terminal attempts in the same failure class, so
+	// terminal recovery escalates the chain and blocks the issue.
+	if issueStatus != "blocked" {
+		t.Fatalf("issue status = %q, want blocked after terminal reconnect timeout escalation", issueStatus)
 	}
 
 	var undrained, retryChildren int
