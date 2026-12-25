@@ -203,16 +203,21 @@ func TestStopStateWriteFailureAndTimeoutDoNotBlockStop(t *testing.T) {
 	p2 := newRunProgress(15*time.Minute, 0, testWallBase)
 	p2.configureStopState("run-timeout", "issue-1", "workspace-1")
 	p2.configure(progressguard.DefaultPolicy(15*time.Minute), repo, true)
+	restoreBuild := stubStopStateBuildSnapshot(t)
 	stopStateWriteTimeout = 30 * time.Millisecond
 	blocked := make(chan struct{})
+	writerDone := make(chan struct{})
 	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
 		<-blocked
+		close(writerDone)
 		return nil
 	}
 	start := time.Now()
 	ref2 := p2.writeForcedStopState("idle_watchdog", "idle_watchdog", "")
 	elapsed := time.Since(start)
 	close(blocked)
+	<-writerDone
+	restoreBuild()
 	if ref2 == nil || ref2.Available || ref2.MissingReason != "write_timeout" {
 		t.Fatalf("timeout ref = %+v, want unavailable write_timeout", ref2)
 	}

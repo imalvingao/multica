@@ -35,6 +35,8 @@ const (
 
 type stopStateWriteFunc func(ctx context.Context, workDir string, data []byte, gate *stopStateCommitGate, epoch uint64) error
 
+type stopStateBuildFunc func(input stopStateBuildInput, deadline time.Time) (*stopStateSnapshot, []byte, error)
+
 var (
 	// stopStateWriteTimeout bounds the best-effort pre-stop snapshot write.
 	// The stop decision is never delayed or cancelled because of this timeout;
@@ -44,8 +46,12 @@ var (
 	// long run cannot rewrite the file faster than once per interval. A state
 	// change (accepted evidence/checkpoint or a reminder) bypasses the throttle
 	// while still sharing the single in-flight writer.
-	stopStateRefreshInterval                       = time.Minute
-	stopStateWriteFile          stopStateWriteFunc = writeStopStateFileAtomic
+	stopStateRefreshInterval                    = time.Minute
+	stopStateWriteFile       stopStateWriteFunc = writeStopStateFileAtomic
+	// stopStateBuildSnapshot is the snapshot builder seam. Tests that shorten
+	// stopStateWriteTimeout replace it so the build phase cannot race the write
+	// timeout they are exercising; production always uses buildStopStateSnapshot.
+	stopStateBuildSnapshot      stopStateBuildFunc = buildStopStateSnapshot
 	stopStateNow                                   = time.Now
 	stopStateTempSeq            atomic.Uint64
 	errStopStateWriteSuperseded = errors.New("stop_state_write_superseded")
@@ -410,6 +416,7 @@ func (p *runProgress) refreshRecentStopState() {
 func (p *runProgress) writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass string, seq int64) *protocol.StopSnapshotRef {
 	writeTimeout := stopStateWriteTimeout
 	writeFile := stopStateWriteFile
+	buildSnapshot := stopStateBuildSnapshot
 	deadline := time.Now().Add(writeTimeout)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -421,7 +428,7 @@ func (p *runProgress) writeStopStateBounded(input stopStateBuildInput, workDir, 
 	}
 	ch := make(chan writeResult, 1)
 	go func() {
-		snap, data, err := buildStopStateSnapshot(input, deadline)
+		snap, data, err := buildSnapshot(input, deadline)
 		if err != nil {
 			ch <- writeResult{err: err}
 			return

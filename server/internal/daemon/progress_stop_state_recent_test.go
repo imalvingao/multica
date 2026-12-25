@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,6 +66,63 @@ func newRecentStopStateProgress(t *testing.T, workDir string) *runProgress {
 	p.configureEvidence(progressEvidenceConfig{})
 	p.configure(progressguard.DefaultPolicy(15*time.Minute), workDir, true)
 	return p
+}
+
+// stubStopStateBuildSnapshot makes snapshot building deterministic and instant
+// for tests that shorten stopStateWriteTimeout to exercise the write phase.
+// Without it, git scanning inside buildStopStateSnapshot can consume the short
+// timeout before the writer seam is ever invoked. The returned restore func
+// re-installs the real builder (also registered with t.Cleanup).
+func stubStopStateBuildSnapshot(t *testing.T) func() {
+	t.Helper()
+	oldBuild := stopStateBuildSnapshot
+	stopStateBuildSnapshot = func(input stopStateBuildInput, _ time.Time) (*stopStateSnapshot, []byte, error) {
+		stoppedAt := input.StoppedAt
+		if stoppedAt.IsZero() {
+			stoppedAt = time.Now().UTC()
+		}
+		snap := &stopStateSnapshot{
+			Schema:        protocol.StopStateSchemaV1,
+			RunID:         input.RunID,
+			TaskID:        input.RunID,
+			IssueID:       input.IssueID,
+			WorkspaceID:   input.WorkspaceID,
+			StopSeq:       input.StopSeq,
+			StoppedAt:     stoppedAt.UTC().Format(time.RFC3339),
+			StopClass:     input.StopClass,
+			StopReason:    input.StopReason,
+			GuardTrigger:  input.GuardTrigger,
+			Stage:         stopStateStage{Name: "unknown", Source: "unknown"},
+			Completed:     []string{},
+			Unfinished:    []string{},
+			Git:           stopStateGit{Worktrees: []stopStateWorktree{}},
+			Artifacts:     []stopStateArtifact{},
+			NextStep:      "unknown",
+			MissingFields: []string{},
+		}
+		snap.NormalizeLists()
+		snap.Snapshot.Digest = "sha256:" + computeStopStateDigest(snap)
+		data, err := json.Marshal(snap)
+		if err != nil {
+			return nil, nil, err
+		}
+		snap.Snapshot.SizeBytes = len(data)
+		data, err = json.Marshal(snap)
+		if err != nil {
+			return nil, nil, err
+		}
+		return snap, data, nil
+	}
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		stopStateBuildSnapshot = oldBuild
+	}
+	t.Cleanup(restore)
+	return restore
 }
 
 // AC-R17/R19: a progress tick and an accepted checkpoint refresh the recent
@@ -179,6 +237,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 		stopStateWriteFile = oldWrite
 		stopStateWriteTimeout = oldTimeout
 	})
+	restoreBuild := stubStopStateBuildSnapshot(t)
 	blocked := make(chan struct{})
 	started := make(chan struct{}, 1)
 	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
@@ -203,7 +262,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 	// The refresh must have started without holding the tick open.
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("recent snapshot refresh never invoked the bounded writer")
 	}
 	evidenceAfterTick := p.evidenceCount
@@ -230,6 +289,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 	// The next successful refresh still lands after the writer recovers.
 	stopStateWriteFile = oldWrite
 	stopStateWriteTimeout = oldTimeout
+	restoreBuild()
 	fields["summary"] = "The checkpoint after writer recovery refreshed the snapshot"
 	writeCheckpointFile(t, repo, checkpointJSON(t, fields))
 	if res := tickAt(p, 3*time.Minute); res.Cancel {
@@ -539,6 +599,7 @@ func TestRecentStopStateTimedOutWriteCannotOverwriteFinalSnapshot(t *testing.T) 
 		stopStateWriteFile = oldWrite
 		stopStateWriteTimeout = oldTimeout
 	})
+	restoreBuild := stubStopStateBuildSnapshot(t)
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	lateDone := make(chan error, 1)
@@ -569,6 +630,7 @@ func TestRecentStopStateTimedOutWriteCannotOverwriteFinalSnapshot(t *testing.T) 
 	// Final stop uses the real writer and must land after the timed-out refresh.
 	stopStateWriteFile = oldWrite
 	stopStateWriteTimeout = oldTimeout
+	restoreBuild()
 	final := p.writeForcedStopState("guard_no_progress", "no_progress_timeout", progressguard.TriggerNoProgress)
 	if final == nil || !final.Available {
 		t.Fatalf("final ref = %+v, want available", final)
