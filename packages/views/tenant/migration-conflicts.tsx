@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { AlertCircle, CheckCircle2, Eye } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
-import { Badge } from "@multica/ui/components/ui/badge";
+import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Dialog,
@@ -29,29 +29,113 @@ import {
   TableHeader,
   TableRow,
 } from "@multica/ui/components/ui/table";
+import { ApiError } from "@multica/core/api/errors";
+import { tenantErrorKey } from "@multica/core/tenant/errors";
 import { tenantWorkspaceApi, type AccessConversionPreview } from "@multica/core/tenant/api";
 import { useResolveMigrationConflicts } from "@multica/core/tenant/mutations";
-import type { ConflictDecision, MigrationConflict, MigrationReport } from "@multica/core/tenant/schema";
+import {
+  ConflictResolutionResultSchema,
+  type ConflictDecision,
+  type MigrationConflict,
+  type MigrationReport,
+} from "@multica/core/tenant/schema";
 import { useT } from "../i18n";
 import {
   EmptyBlock,
   InlineSpinner,
   useTenantErrorText,
+  useTenantLabel,
 } from "./shared";
 
-type ConflictKind = "project" | "guest";
+type ConflictKind = "project" | "guest" | "agent" | "other";
+
+const PROJECT_CONFLICT_TYPES = new Set([
+  "legacy_project_visibility",
+  "legacy_private_project_admin_access",
+]);
+const GUEST_CONFLICT_TYPES = new Set(["guest_membership"]);
+const AGENT_CONFLICT_TYPES = new Set([
+  "private_agent_scope",
+  "agent_member_targets",
+  "orphan_private_agent",
+]);
+
+const KIND_BADGE_VARIANT: Record<ConflictKind, NonNullable<BadgeProps["variant"]>> = {
+  project: "info",
+  guest: "warning",
+  agent: "category",
+  other: "neutral",
+};
 
 function conflictKind(conflict: MigrationConflict): ConflictKind {
-  if (conflict.project_id) return "project";
-  if (conflict.user_id) return "guest";
-  if (conflict.type.toLowerCase().includes("guest") || conflict.type.toLowerCase().includes("restricted")) {
-    return "guest";
+  const type = conflict.type.trim().toLowerCase();
+  if (GUEST_CONFLICT_TYPES.has(type)) return "guest";
+  if (PROJECT_CONFLICT_TYPES.has(type)) return "project";
+  if (AGENT_CONFLICT_TYPES.has(type)) return "agent";
+  // Only fall back to the legacy field heuristics when the server omitted the
+  // type entirely; an unknown type is resolved by the backend's default
+  // branch, which accepts keep_legacy only.
+  if (!type) {
+    if (conflict.project_id) return "project";
+    if (conflict.user_id) return "guest";
   }
-  return "project";
+  return "other";
 }
 
-function defaultDecision(kind: ConflictKind): ConflictDecision {
-  return kind === "project" ? "convert_project" : "promote_member";
+function baseDecisions(kind: ConflictKind): ConflictDecision[] {
+  switch (kind) {
+    case "project":
+      return ["convert_project", "keep_legacy"];
+    case "guest":
+      return ["promote_member", "keep_guest"];
+    default:
+      return ["keep_legacy"];
+  }
+}
+
+function isSelfGrantBlocked(conflict: MigrationConflict, previewBlocked: ReadonlySet<string>): boolean {
+  return (
+    conflictKind(conflict) === "project" &&
+    (conflict.self_grant_blocked || previewBlocked.has(conflict.id))
+  );
+}
+
+function allowedDecisions(
+  conflict: MigrationConflict,
+  previewBlocked: ReadonlySet<string>,
+): ConflictDecision[] {
+  const kind = conflictKind(conflict);
+  const base = baseDecisions(kind);
+  const supported = conflict.supported_decisions.filter((decision): decision is ConflictDecision =>
+    (base as string[]).includes(decision),
+  );
+  let options = supported.length > 0 ? supported : base;
+  if (kind === "project" && isSelfGrantBlocked(conflict, previewBlocked)) {
+    options = options.filter((decision) => decision === "keep_legacy");
+  }
+  if (kind !== "project") {
+    options = options.filter((decision) => decision !== "convert_project");
+  }
+  if (options.length === 0) {
+    options = kind === "project" && isSelfGrantBlocked(conflict, previewBlocked) ? ["keep_legacy"] : base;
+  }
+  return options;
+}
+
+function defaultDecision(
+  conflict: MigrationConflict,
+  previewBlocked: ReadonlySet<string>,
+): ConflictDecision {
+  const kind = conflictKind(conflict);
+  const allowed = allowedDecisions(conflict, previewBlocked);
+  if (kind === "project") {
+    if (isSelfGrantBlocked(conflict, previewBlocked)) return "keep_legacy";
+    return allowed.includes("convert_project") ? "convert_project" : allowed[0] ?? "keep_legacy";
+  }
+  if (kind === "guest") {
+    return allowed.includes("promote_member") ? "promote_member" : allowed[0] ?? "keep_guest";
+  }
+  return "keep_legacy";
 }
 
 function conflictStatusLabel(
@@ -59,6 +143,59 @@ function conflictStatusLabel(
   t: ReturnType<typeof useT<"tenant">>["t"],
 ): string {
   return status === "resolved" ? t(($) => $.status.conflict.resolved) : t(($) => $.status.conflict.pending_confirmation);
+}
+
+function conflictObjectName(conflict: MigrationConflict): string {
+  if (conflict.object_name) return conflict.object_name;
+  if (conflict.agent_name) return conflict.agent_name;
+  const kind = conflictKind(conflict);
+  if (kind === "project") {
+    return [conflict.project_title ?? conflict.project_id, conflict.workspace_name]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (kind === "guest") {
+    return (
+      [conflict.user_name, conflict.user_email].filter(Boolean).join(" ") ||
+      conflict.user_id ||
+      conflict.object_id ||
+      ""
+    );
+  }
+  if (conflict.user_name || conflict.user_email) {
+    return [conflict.user_name, conflict.user_email].filter(Boolean).join(" ");
+  }
+  return [conflict.object_id ?? conflict.id, conflict.workspace_name].filter(Boolean).join(" · ");
+}
+
+type ResolveResultItem = {
+  conflict_id?: string;
+  decision?: string;
+  status?: string;
+  code?: string | null;
+  error?: string | null;
+};
+
+type ResolveFailure = {
+  conflictId: string;
+  code?: string;
+  error?: string;
+};
+
+function failuresFromItems(items: ResolveResultItem[]): ResolveFailure[] {
+  return items
+    .filter((item) => item.status === "error" || Boolean(item.error) || Boolean(item.code))
+    .map((item) => ({
+      conflictId: item.conflict_id ?? "",
+      code: item.code ?? undefined,
+      error: item.error ?? undefined,
+    }));
+}
+
+function failureItemsFromError(error: unknown): ResolveResultItem[] {
+  if (!(error instanceof ApiError)) return [];
+  const parsed = ConflictResolutionResultSchema.safeParse(error.body);
+  return parsed.success ? parsed.data.items : [];
 }
 
 export function MigrationConflictsPanel({
@@ -71,10 +208,13 @@ export function MigrationConflictsPanel({
   platform?: boolean;
 }) {
   const { t } = useT("tenant");
+  const label = useTenantLabel();
   const errorText = useTenantErrorText();
   const resolve = useResolveMigrationConflicts(tenantId, platform);
   const [decisions, setDecisions] = React.useState<Record<string, ConflictDecision>>({});
+  const [previewBlocked, setPreviewBlocked] = React.useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = React.useState<unknown>(null);
+  const [resolveFailures, setResolveFailures] = React.useState<ResolveFailure[]>([]);
   const [preview, setPreview] = React.useState<{
     conflict: MigrationConflict;
     data: AccessConversionPreview;
@@ -86,11 +226,68 @@ export function MigrationConflictsPanel({
   const pending = report.conflicts.filter((c) => c.status !== "resolved");
 
   function decisionFor(conflict: MigrationConflict): ConflictDecision {
-    return decisions[conflict.id] ?? defaultDecision(conflictKind(conflict));
+    const allowed = allowedDecisions(conflict, previewBlocked);
+    const selected = decisions[conflict.id];
+    if (selected && allowed.includes(selected)) return selected;
+    return defaultDecision(conflict, previewBlocked);
+  }
+
+  function conflictTypeLabel(type: string): string {
+    const normalized = type.trim().toLowerCase();
+    const key = `platform.migration.conflictTypes.${normalized}`;
+    const translated = label(key);
+    if (translated !== key) return translated;
+    return type.trim() || label("platform.migration.conflictTypes.other");
+  }
+
+  function conflictSummary(conflict: MigrationConflict): string {
+    const summary = conflict.summary?.trim();
+    if (summary && summary !== conflict.type) return summary;
+    const impact = conflict.impact?.trim();
+    if (!impact) return "";
+    const key = `platform.migration.impacts.${impact}`;
+    const translated = label(key);
+    return translated !== key ? translated : impact;
+  }
+
+  function decisionLabel(decision: ConflictDecision): string {
+    switch (decision) {
+      case "convert_project":
+        return t(($) => $.platform.migration.convertProject);
+      case "keep_legacy":
+        return t(($) => $.platform.migration.keepLegacy);
+      case "promote_member":
+        return t(($) => $.platform.migration.promoteMember);
+      case "keep_guest":
+        return t(($) => $.platform.migration.keepGuest);
+    }
+  }
+
+  function failureLabel(failure: ResolveFailure): string {
+    const conflict = report.conflicts.find((c) => c.id === failure.conflictId);
+    if (!conflict) return failure.conflictId || t(($) => $.common.unknown);
+    return conflictObjectName(conflict) || conflict.id;
+  }
+
+  function failureReason(failure: ResolveFailure): string {
+    const key = tenantErrorKey(failure.code);
+    if (key) {
+      const translated = label(key);
+      if (translated !== key) return translated;
+    }
+    return failure.error || failure.code || t(($) => $.common.error);
+  }
+
+  function reportFailures(failures: ResolveFailure[]) {
+    setResolveFailures(failures);
+    toast.error(
+      failures.map((failure) => `${failureLabel(failure)}: ${failureReason(failure)}`).join("\n"),
+    );
   }
 
   async function handleResolve() {
     setError(null);
+    setResolveFailures([]);
     const items = pending.map((conflict) => ({
       conflict_id: conflict.id,
       decision: decisionFor(conflict),
@@ -99,15 +296,20 @@ export function MigrationConflictsPanel({
     if (items.length === 0) return;
     try {
       const result = await resolve.mutateAsync(items);
-      const failures = result.items.filter((item) => item.error || item.code);
+      const failures = failuresFromItems(result.items);
       if (failures.length > 0) {
-        toast.error(failures[0]?.error || failures[0]?.code || t(($) => $.common.error));
+        reportFailures(failures);
       } else {
         toast.success(t(($) => $.platform.migration.resolveSuccess));
         setDecisions({});
       }
     } catch (err) {
-      setError(err);
+      const failures = failuresFromItems(failureItemsFromError(err));
+      if (failures.length > 0) {
+        reportFailures(failures);
+      } else {
+        setError(err);
+      }
     }
   }
 
@@ -120,6 +322,10 @@ export function MigrationConflictsPanel({
         conflict.workspace_id,
         conflict.project_id,
       );
+      if (data.self_grant_blocked) {
+        setPreviewBlocked((prev) => new Set(prev).add(conflict.id));
+        setDecisions((prev) => ({ ...prev, [conflict.id]: "keep_legacy" }));
+      }
       setPreview({ conflict, data });
     } catch (err) {
       setPreviewError(err);
@@ -186,6 +392,23 @@ export function MigrationConflictsPanel({
           <AlertDescription>{errorText(previewError)}</AlertDescription>
         </Alert>
       ) : null}
+      {resolveFailures.length > 0 ? (
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertTitle>{t(($) => $.platform.migration.resolveFailuresTitle)}</AlertTitle>
+          <AlertDescription>
+            <ul className="list-disc pl-4">
+              {resolveFailures.map((failure, index) => (
+                <li key={`${failure.conflictId}-${index}`}>
+                  <span className="font-medium">{failureLabel(failure)}</span>
+                  {": "}
+                  <span>{failureReason(failure)}</span>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {report.conflicts.length === 0 ? (
         <EmptyBlock title={t(($) => $.platform.migration.empty)} />
       ) : (
@@ -204,19 +427,18 @@ export function MigrationConflictsPanel({
               {report.conflicts.map((conflict) => {
                 const kind = conflictKind(conflict);
                 const resolved = conflict.status === "resolved";
-                const targetName =
-                  kind === "project"
-                    ? `${conflict.project_title ?? conflict.project_id ?? ""}${conflict.workspace_name ? ` · ${conflict.workspace_name}` : ""}`
-                    : `${conflict.user_name ?? ""} ${conflict.user_email ?? ""}`.trim() || conflict.user_id || "";
+                const blocked = isSelfGrantBlocked(conflict, previewBlocked);
+                const allowed = allowedDecisions(conflict, previewBlocked);
+                const optionList = baseDecisions(kind);
+                const targetName = conflictObjectName(conflict);
+                const summary = conflictSummary(conflict);
                 return (
                   <TableRow key={conflict.id}>
                     <TableCell>
-                      <Badge variant={kind === "project" ? "info" : "warning"}>
-                        {kind === "project"
-                          ? t(($) => $.scope.project)
-                          : t(($) => $.roles.restricted)}
+                      <Badge variant={KIND_BADGE_VARIANT[kind]}>
+                        {conflictTypeLabel(conflict.type)}
                       </Badge>
-                      {conflict.self_grant_blocked ? (
+                      {blocked ? (
                         <div className="mt-1 text-caption text-warning">
                           {t(($) => $.platform.migration.selfGrantBlocked)}
                         </div>
@@ -224,8 +446,8 @@ export function MigrationConflictsPanel({
                     </TableCell>
                     <TableCell>
                       <div className="font-medium">{targetName}</div>
-                      {conflict.summary ? (
-                        <div className="text-caption text-muted-foreground">{conflict.summary}</div>
+                      {summary ? (
+                        <div className="text-caption text-muted-foreground">{summary}</div>
                       ) : null}
                     </TableCell>
                     <TableCell>
@@ -237,63 +459,43 @@ export function MigrationConflictsPanel({
                       {resolved ? (
                         "—"
                       ) : (
-                        <Select
-                          items={
-                            kind === "project"
-                              ? [
-                                  {
-                                    value: "convert_project",
-                                    label: t(($) => $.platform.migration.convertProject),
-                                  },
-                                  {
-                                    value: "keep_legacy",
-                                    label: t(($) => $.platform.migration.keepLegacy),
-                                  },
-                                ]
-                              : [
-                                  {
-                                    value: "promote_member",
-                                    label: t(($) => $.platform.migration.promoteMember),
-                                  },
-                                  {
-                                    value: "keep_guest",
-                                    label: t(($) => $.platform.migration.keepGuest),
-                                  },
-                                ]
-                          }
-                          value={decisionFor(conflict)}
-                          onValueChange={(value) =>
-                            setDecisions((prev) => ({
-                              ...prev,
-                              [conflict.id]: String(value) as ConflictDecision,
-                            }))
-                          }
-                        >
-                          <SelectTrigger className="w-56" aria-label={t(($) => $.platform.migration.decision)}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {kind === "project" ? (
-                              <>
-                                <SelectItem value="convert_project">
-                                  {t(($) => $.platform.migration.convertProject)}
+                        <div className="flex flex-col gap-1">
+                          <Select
+                            items={optionList.map((value) => ({
+                              value,
+                              label: decisionLabel(value),
+                            }))}
+                            value={decisionFor(conflict)}
+                            onValueChange={(value) => {
+                              const next = String(value) as ConflictDecision;
+                              if (!allowed.includes(next)) return;
+                              setDecisions((prev) => ({
+                                ...prev,
+                                [conflict.id]: next,
+                              }));
+                            }}
+                          >
+                            <SelectTrigger className="w-56" aria-label={t(($) => $.platform.migration.decision)}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {optionList.map((value) => (
+                                <SelectItem
+                                  key={value}
+                                  value={value}
+                                  disabled={!allowed.includes(value)}
+                                >
+                                  {decisionLabel(value)}
                                 </SelectItem>
-                                <SelectItem value="keep_legacy">
-                                  {t(($) => $.platform.migration.keepLegacy)}
-                                </SelectItem>
-                              </>
-                            ) : (
-                              <>
-                                <SelectItem value="promote_member">
-                                  {t(($) => $.platform.migration.promoteMember)}
-                                </SelectItem>
-                                <SelectItem value="keep_guest">
-                                  {t(($) => $.platform.migration.keepGuest)}
-                                </SelectItem>
-                              </>
-                            )}
-                          </SelectContent>
-                        </Select>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {optionList.length === 1 ? (
+                            <span className="text-caption text-muted-foreground">
+                              {t(($) => $.platform.migration.keepLegacyOnly)}
+                            </span>
+                          ) : null}
+                        </div>
                       )}
                     </TableCell>
                     <TableCell className="text-right">

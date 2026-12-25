@@ -292,13 +292,30 @@
       "previewTitle": "アクセス変換のプレビュー",
       "willAdd": "追加されるメンバー",
       "willRemove": "削除されるメンバー",
-      "selfGrantBlocked": "この変換ではあなたがメンバーとして追加されます。別の管理者が確認するか、リストからあなた自身を外してください。",
+      "selfGrantBlocked": "この変換ではあなたがメンバーとして追加されるため、ご自身のアカウントでは実行できません。別の企業管理者に変換を依頼するか、レガシーアクセスの保持を選択してください。",
       "confirmApply": "変換を確定",
       "resolveSelected": "決定を適用",
       "resolveSuccess": "移行の決定を保存しました。",
       "expectedHashMismatch": "元のデータが変更されました。更新してからもう一度プレビューしてください。",
       "statusPending": "保留中",
-      "statusResolved": "解決済み"
+      "statusResolved": "解決済み",
+      "conflictTypes": {
+        "legacy_project_visibility": "レガシーなプロジェクト可視性",
+        "legacy_private_project_admin_access": "レガシーなプライベートプロジェクト管理者アクセス",
+        "guest_membership": "制限付きゲストのメンバーシップ",
+        "private_agent_scope": "プライベートエージェントのスコープ",
+        "agent_member_targets": "エージェントのメンバーターゲット",
+        "orphan_private_agent": "オーナーのいないプライベートエージェント",
+        "orphan_runtime": "オーナーのいないランタイム",
+        "multi_workspace_owner": "複数ワークスペースのオーナー",
+        "other": "その他の競合"
+      },
+      "impacts": {
+        "would_lose_access": "アクセス権を失います",
+        "behavior_unchanged_but_flagged": "動作は変わらず、確認待ちとして記録されます"
+      },
+      "keepLegacyOnly": "この種類の競合では、レガシーアクセスの保持のみサポートしています。",
+      "resolveFailuresTitle": "一部の決定を保存できませんでした"
     }
   },
   "apply": {

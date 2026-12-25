@@ -292,13 +292,30 @@
       "previewTitle": "存取轉換預覽",
       "willAdd": "將新增成員",
       "willRemove": "將移除成員",
-      "selfGrantBlocked": "此轉換會將你新增為成員。需由另一名管理員確認，或先將你從名單中移除。",
+      "selfGrantBlocked": "此轉換會將你新增為成員，目前帳號無法執行。請由另一名企業管理員執行轉換，或選擇保留歷史存取。",
       "confirmApply": "確認轉換",
       "resolveSelected": "提交決策",
       "resolveSuccess": "遷移決策已儲存。",
       "expectedHashMismatch": "資料已變更，請重新整理後重新預覽。",
       "statusPending": "待處理",
-      "statusResolved": "已處理"
+      "statusResolved": "已處理",
+      "conflictTypes": {
+        "legacy_project_visibility": "歷史專案可見性",
+        "legacy_private_project_admin_access": "歷史私有專案管理員存取",
+        "guest_membership": "受限訪客成員關係",
+        "private_agent_scope": "智能體私有範圍",
+        "agent_member_targets": "智能體成員目標",
+        "orphan_private_agent": "無主私有智能體",
+        "orphan_runtime": "無主執行環境",
+        "multi_workspace_owner": "多工作區擁有者",
+        "other": "其他衝突"
+      },
+      "impacts": {
+        "would_lose_access": "轉換後將失去存取權限",
+        "behavior_unchanged_but_flagged": "行為保持不變，僅標記待確認"
+      },
+      "keepLegacyOnly": "此衝突類型僅支援保留歷史存取。",
+      "resolveFailuresTitle": "部分決策儲存失敗"
     }
   },
   "apply": {

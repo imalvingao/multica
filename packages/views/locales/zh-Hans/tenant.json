@@ -292,13 +292,30 @@
       "previewTitle": "访问转换预览",
       "willAdd": "将新增成员",
       "willRemove": "将移除成员",
-      "selfGrantBlocked": "该转换会将你新增为成员。需由另一名管理员确认，或先将你从名单中移除。",
+      "selfGrantBlocked": "该转换会将你新增为成员，当前账号无法执行。请由另一名企业管理员执行转换，或选择保留历史访问。",
       "confirmApply": "确认转换",
       "resolveSelected": "提交决策",
       "resolveSuccess": "迁移决策已保存。",
       "expectedHashMismatch": "数据已变化，请刷新后重新预览。",
       "statusPending": "待处理",
-      "statusResolved": "已处理"
+      "statusResolved": "已处理",
+      "conflictTypes": {
+        "legacy_project_visibility": "历史项目可见性",
+        "legacy_private_project_admin_access": "历史私有项目管理员访问",
+        "guest_membership": "受限访客成员关系",
+        "private_agent_scope": "智能体私有范围",
+        "agent_member_targets": "智能体成员目标",
+        "orphan_private_agent": "无主私有智能体",
+        "orphan_runtime": "无主运行时",
+        "multi_workspace_owner": "多工作区所有者",
+        "other": "其他冲突"
+      },
+      "impacts": {
+        "would_lose_access": "转换后会失去访问权限",
+        "behavior_unchanged_but_flagged": "行为保持不变，仅标记待确认"
+      },
+      "keepLegacyOnly": "该冲突类型仅支持保留历史访问。",
+      "resolveFailuresTitle": "部分决策保存失败"
     }
   },
   "apply": {
