@@ -622,6 +622,12 @@ func TestAutopilotCreateIssueDeliveryBetweenEnqueueAndLink(t *testing.T) {
 	// The task is committed and announced before EnqueueTaskForIssue returns.
 	// A status request may be handled here before linkDispatchTask runs.
 	bus.Subscribe(protocol.EventTaskQueued, func(e events.Event) {
+		// Terminal recovery after the dispatch task fails may queue follow-up
+		// work on the same issue; only the initial dispatch task exercises the
+		// pre-link window.
+		if f.run != nil {
+			return
+		}
 		taskID := parseUUID(e.Payload.(map[string]any)["task_id"].(string))
 		task, err := queries.GetAgentTask(ctx, taskID)
 		if err != nil {

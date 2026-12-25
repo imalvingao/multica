@@ -177,8 +177,18 @@ func TestNoProgressHandoffIgnoresOtherCancellationReasons(t *testing.T) {
 			t.Fatalf("generic failure published handoff: %+v", got)
 		}
 		comments := listNoProgressHandoffComments(t, issueID)
-		if len(comments) != 1 || comments[0].Content != "agent crashed unexpectedly" {
-			t.Fatalf("generic failure comments = %+v, want one ordinary failure comment", comments)
+		var ordinary int
+		var receipt int
+		for _, c := range comments {
+			switch {
+			case c.Content == "agent crashed unexpectedly":
+				ordinary++
+			case strings.HasPrefix(c.Content, "terminal recovery receipt:"):
+				receipt++
+			}
+		}
+		if len(comments) != 2 || ordinary != 1 || receipt != 1 {
+			t.Fatalf("generic failure comments = %+v, want one ordinary failure comment plus terminal recovery receipt", comments)
 		}
 	})
 }

@@ -670,6 +670,11 @@ type TaskCancelAck struct {
 	// path discards the rest of the result, so this ack is the only channel
 	// left to report where that work went.
 	BranchName string
+	// WorkDir is the run workdir for the cancelled execution. Persisting it
+	// on the cancelled task row keeps the run->work_dir mapping available to
+	// terminal recovery even when the run was cancelled before a session
+	// pointer was persisted.
+	WorkDir string
 	// DurableWorkDir is the configured local_directory path that became
 	// authoritative after the disposable task worktree was removed.
 	DurableWorkDir string
@@ -688,6 +693,9 @@ type TaskCancelAck struct {
 	// persists it only for a terminal no_progress_timeout task, upgrading the
 	// server fallback in place instead of creating a second comment.
 	Handoff string
+	// StopSnapshot is the bounded reference to the pre-stop state snapshot
+	// written before this cancellation path exits. Optional for older daemons.
+	StopSnapshot *protocol.StopSnapshotRef
 }
 
 // AckTaskCancelled tells the server this daemon observed the task's
@@ -711,6 +719,9 @@ func (c *Client) AckTaskCancelled(ctx context.Context, taskID string, ack TaskCa
 	if ack.BranchName != "" {
 		body["branch_name"] = ack.BranchName
 	}
+	if ack.WorkDir != "" {
+		body["work_dir"] = ack.WorkDir
+	}
 	if ack.DurableWorkDir != "" {
 		body["durable_work_dir"] = ack.DurableWorkDir
 	}
@@ -725,6 +736,9 @@ func (c *Client) AckTaskCancelled(ctx context.Context, taskID string, ack TaskCa
 	}
 	if ack.Handoff != "" {
 		body["handoff"] = ack.Handoff
+	}
+	if ack.StopSnapshot != nil {
+		body["stop_snapshot"] = ack.StopSnapshot.Clone()
 	}
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/cancel-ack", taskID), body, nil, defaultTerminalRetrySchedule)
 }
@@ -842,7 +856,17 @@ type taskUsageTelemetry struct {
 	LastEffectiveProgressAt  *time.Time
 	LastCheckpointAt         *time.Time
 	CheckpointExtensions     *int
+	EvidenceCount            int
+	EffectiveEvidenceKind    string
+	IgnoredEvidenceCount     int
+	LivenessAt               *time.Time
+	LivenessState            string
+	Blocked                  bool
 	ReportProgressCheckpoint bool
+	// StopSnapshot is the latest available reference to the bounded recent
+	// state snapshot persisted in the run workdir. It lets the server cite a
+	// durable file when a hard stop races ahead of the daemon's final write.
+	StopSnapshot *protocol.StopSnapshotRef
 }
 
 func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
@@ -867,6 +891,22 @@ func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
 			extensions = *telemetry.CheckpointExtensions
 		}
 		body["checkpoint_extensions"] = extensions
+		body["evidence_count"] = telemetry.EvidenceCount
+		if telemetry.EffectiveEvidenceKind != "" {
+			body["effective_evidence_kind"] = telemetry.EffectiveEvidenceKind
+		}
+		body["ignored_evidence_count"] = telemetry.IgnoredEvidenceCount
+		if telemetry.LivenessAt != nil && !telemetry.LivenessAt.IsZero() {
+			body["liveness_at"] = telemetry.LivenessAt.UTC().Format(time.RFC3339Nano)
+		}
+		if telemetry.LivenessState != "" {
+			body["liveness_state"] = telemetry.LivenessState
+		}
+		body["blocked"] = telemetry.Blocked
+		body["tool_wait_pause"] = progressToolWaitPauseCandidate
+	}
+	if telemetry.StopSnapshot != nil {
+		body["stop_snapshot"] = telemetry.StopSnapshot.Clone()
 	}
 }
 
@@ -1001,8 +1041,11 @@ func (c *Client) ReportEnvironmentCommandResult(ctx context.Context, runtimeID, 
 }
 
 func (c *Client) ReportTaskUsageSnapshot(ctx context.Context, taskID string, usage []TaskUsageEntry, telemetry taskUsageTelemetry) error {
-	if len(usage) == 0 {
+	if len(usage) == 0 && telemetry.StopSnapshot == nil {
 		return nil
+	}
+	if usage == nil {
+		usage = []TaskUsageEntry{}
 	}
 	body := map[string]any{
 		"usage":    usage,
@@ -1036,6 +1079,10 @@ func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalT
 	// original server-error label on the wire when the turn cannot be verified.
 	if !body.NoToolCallsStarted && body.FailureReason == taskfailure.ReasonAgentProviderNetwork.String() && taskfailure.IsTraePromptStreamDisconnect(body.Error) {
 		body.FailureReason = taskfailure.ReasonAgentProviderServerError.String()
+	}
+	if report.stopSnapshotSet {
+		ref := report.stopSnapshot.Clone()
+		body.StopSnapshot = ref
 	}
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/fail", report.taskID), body, nil, schedule)
 }

@@ -118,8 +118,34 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 	if w := failTaskViaHandler(t, failedTaskID); w.Code != http.StatusOK {
 		t.Fatalf("FailTask: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if got := len(recorder.calls); got != 1 || recorder.calls[0].runtimeID != runtimeID || recorder.calls[0].taskID != "" {
-		t.Fatalf("unexpected failure wakeups: %#v", recorder.calls)
+	// The failure hint is runtime-only; the abnormal terminal recovery also
+	// queues a diagnosis task on the same runtime and wakes it with that task id.
+	if got := len(recorder.calls); got != 2 {
+		t.Fatalf("failure wakeups = %#v, want terminal hint plus recovery diagnosis wakeup", recorder.calls)
+	}
+	var hintCount int
+	var recoveryTaskID string
+	for _, call := range recorder.calls {
+		if call.runtimeID != runtimeID {
+			t.Fatalf("failure wakeup runtime = %q, want %q", call.runtimeID, runtimeID)
+		}
+		if call.taskID == "" {
+			hintCount++
+			continue
+		}
+		recoveryTaskID = call.taskID
+	}
+	if hintCount != 1 || recoveryTaskID == "" {
+		t.Fatalf("failure wakeups = %#v, want one terminal hint and one recovery task", recorder.calls)
+	}
+	var evidenceKind, evidenceRef string
+	if err := testPool.QueryRow(ctx, `
+		SELECT COALESCE(trigger_evidence_kind, ''), COALESCE(trigger_evidence_ref_id::text, '')
+		FROM agent_task_queue WHERE id = $1`, recoveryTaskID).Scan(&evidenceKind, &evidenceRef); err != nil {
+		t.Fatalf("read recovery task: %v", err)
+	}
+	if evidenceKind != "terminal_recovery_diagnosis" || evidenceRef != failedTaskID {
+		t.Fatalf("recovery wakeup task = kind %q ref %q, want diagnosis for %s", evidenceKind, evidenceRef, failedTaskID)
 	}
 	recorder.expectTerminalHint(t, runtimeID, failedTaskID)
 

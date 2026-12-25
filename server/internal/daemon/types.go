@@ -408,8 +408,11 @@ type TaskResult struct {
 	// abandoned as unresumable (GH #6066). Forwarded on every terminal path,
 	// including the completed one: a fresh-session retry that SUCCEEDS is
 	// precisely when the abandoned id would otherwise stay selectable.
-	RetiredSessionID string           `json:"-"`
-	Usage            []TaskUsageEntry `json:"usage,omitempty"` // per-model token usage
+	RetiredSessionID string `json:"-"`
+	// StopSnapshot is the daemon-side pre-stop snapshot reference carried on
+	// the terminal callback; never part of the JSON execution result itself.
+	StopSnapshot *protocol.StopSnapshotRef `json:"-"`
+	Usage        []TaskUsageEntry          `json:"usage,omitempty"` // per-model token usage
 }
 
 // PluginHookTool is one agent-trigger plugin hook, as the agent will see it.

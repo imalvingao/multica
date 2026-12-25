@@ -2,6 +2,7 @@ package progressguard
 
 import (
 	"fmt"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,5 +87,11 @@ func BuildServerBackstopHandoff(policy Policy, decision BackstopDecision, input 
 		body.WriteString("last_effective_progress_at: " + handoffUTC(decision.EffectiveAt))
 	}
 
-	return BoundHandoff(header + "\n" + body.String() + "\n\n" + ResumeHint)
+	stopRefLine := protocol.StopSnapshotReferenceLine(&protocol.StopSnapshotRef{
+		Available:     false,
+		StopClass:     "guard_no_progress",
+		Ref:           protocol.StopStateRelPath,
+		MissingReason: "daemon_final_snapshot_pending",
+	})
+	return BoundHandoff(header + "\n" + stopRefLine + "\n" + body.String() + "\n\n" + ResumeHint)
 }

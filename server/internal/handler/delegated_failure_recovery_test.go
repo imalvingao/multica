@@ -247,4 +247,46 @@ func TestDelegatedFailureRecoveryClaimDynamicPromptAndListFiltering(t *testing.T
 		strings.Contains(claimed.Task.TriggerCommentContent, secret) {
 		t.Fatalf("claim dynamic recovery prompt unexpected: %q", claimed.Task.TriggerCommentContent)
 	}
+
+	// 3. The claimed prompt above routes the coordinator's reply to the
+	// original thread (TriggerReplyOverride + TriggerReplyParentID=rootCommentID).
+	// CreateComment must accept that exact parent override for the recovery
+	// task; rejecting it with 409 would make the prompt's reply command fail.
+	replyW := httptest.NewRecorder()
+	replyReq := newRequest(http.MethodPost, "/api/issues/"+sourceIssueID+"/comments", map[string]any{
+		"content":   "coordinator reply in the original discussion thread",
+		"parent_id": rootCommentID,
+	})
+	replyReq = withURLParam(replyReq, "id", sourceIssueID)
+	replyReq.Header.Set("X-Agent-ID", coordinatorID)
+	replyReq.Header.Set("X-Task-ID", claimed.Task.ID)
+	testHandler.CreateComment(replyW, replyReq)
+	if replyW.Code != http.StatusCreated {
+		t.Fatalf("CreateComment under recovery reply override parent: got %d: %s", replyW.Code, replyW.Body.String())
+	}
+
+	// 4. The override only widens the allow-list to the signal's original
+	// thread parent; an unrelated comment on the same issue is still rejected.
+	var unrelatedParentID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
+		VALUES ($1, $2, 'member', $3, 'unrelated comment', 'comment')
+		RETURNING id`, sourceIssueID, testWorkspaceID, testUserID).Scan(&unrelatedParentID); err != nil {
+		t.Fatalf("create unrelated parent comment: %v", err)
+	}
+	rejectW := httptest.NewRecorder()
+	rejectReq := newRequest(http.MethodPost, "/api/issues/"+sourceIssueID+"/comments", map[string]any{
+		"content":   "misplaced reply",
+		"parent_id": unrelatedParentID,
+	})
+	rejectReq = withURLParam(rejectReq, "id", sourceIssueID)
+	rejectReq.Header.Set("X-Agent-ID", coordinatorID)
+	rejectReq.Header.Set("X-Task-ID", claimed.Task.ID)
+	testHandler.CreateComment(rejectW, rejectReq)
+	if rejectW.Code != http.StatusConflict {
+		t.Fatalf("CreateComment under unrelated parent: expected 409, got %d: %s", rejectW.Code, rejectW.Body.String())
+	}
+	if !strings.Contains(rejectW.Body.String(), rootCommentID) {
+		t.Fatalf("409 should point at the allowed recovery reply parent %s, got: %s", rootCommentID, rejectW.Body.String())
+	}
 }
