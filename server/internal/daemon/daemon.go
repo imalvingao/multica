@@ -154,6 +154,11 @@ func repoCheckoutModeFor(provider, goos string) string {
 const (
 	taskPrepareLeaseRefresh = 15 * time.Second
 	taskPrepareLeaseTimeout = 10 * time.Second
+	// taskWorkDirPinTimeout bounds the best-effort early work_dir pin. The pin
+	// records the run->workdir mapping as soon as prepare has a workdir so
+	// terminal recovery can still locate the stop snapshot after a hard crash
+	// or runtime-offline stop that never sends a cancel ack.
+	taskWorkDirPinTimeout = 5 * time.Second
 )
 
 var errInvalidTaskIdentity = errors.New("invalid task identity")
@@ -10467,6 +10472,18 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 	}
 	phaseRecorder.Mark(taskPhaseEnvironmentReady)
+	// Pin the resolved workdir before launching the agent. PinTaskSession
+	// already accepts work_dir without a session_id, so recovery does not have
+	// to wait for a provider session message or a cancel ack to learn where the
+	// run's stop snapshot lives. Best-effort: never fail or delay the task on a
+	// pin error beyond the short bound.
+	if d.client != nil && task.ID != "" && strings.TrimSpace(env.WorkDir) != "" {
+		pinCtx, pinCancel := context.WithTimeout(context.Background(), taskWorkDirPinTimeout)
+		if err := d.client.PinTaskSession(pinCtx, task.ID, "", env.WorkDir); err != nil {
+			taskLog.Debug("pin task workdir failed", "error", err)
+		}
+		pinCancel()
+	}
 	// Belt-and-suspenders: also mark whatever root we ended up with, in case
 	// future changes diverge from ResolveRootDir.
 	if env.RootDir != resolvedRoot && env.RootDir != "" {

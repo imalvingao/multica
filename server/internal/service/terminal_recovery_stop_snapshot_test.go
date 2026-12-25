@@ -54,6 +54,9 @@ func TestTerminalRecoveryReceiptUsesExplicitSnapshotReference(t *testing.T) {
 	if !strings.HasPrefix(receipt, terminalRecoveryReceiptPrefix) || !strings.Contains(receipt, "stop_snapshot: available") {
 		t.Fatalf("receipt missing reference line:\n%s", receipt)
 	}
+	if strings.Contains(receipt, ref.RunID) || strings.Contains(receipt, "run_id=") {
+		t.Fatalf("visible receipt leaked internal run id:\n%s", receipt)
+	}
 	if len(receipt) > terminalRecoverySnapshotMaxBytes+512 {
 		t.Fatalf("receipt length = %d exceeds bound", len(receipt))
 	}
@@ -62,10 +65,20 @@ func TestTerminalRecoveryReceiptUsesExplicitSnapshotReference(t *testing.T) {
 	if !strings.Contains(escalation, "stop_snapshot: available") || !strings.Contains(escalation, "stop_class=chain_escalated") || strings.Contains(escalation, "persisted before forced stop") {
 		t.Fatalf("escalation missing explicit snapshot reference:\n%s", escalation)
 	}
+	if strings.Contains(escalation, ref.RunID) || strings.Contains(escalation, "run_id=") {
+		t.Fatalf("visible escalation leaked internal run id:\n%s", escalation)
+	}
 
 	decision := formatTerminalRecoveryDecisionWithRef("resume", "continue from snapshot", task, ref, "extra context")
 	if !strings.Contains(decision, "stop_snapshot: available") || !strings.Contains(decision, "extra context") || !strings.HasPrefix(decision, terminalRecoveryDecisionPrefix) {
 		t.Fatalf("decision missing snapshot ref/extra:\n%s", decision)
+	}
+	if strings.Contains(decision, ref.RunID) || strings.Contains(decision, "run_id=") {
+		t.Fatalf("visible decision leaked internal run id:\n%s", decision)
+	}
+	// Prompts are internal and keep the run id for lineage.
+	if prompt := buildTerminalRecoveryDiagnosisPromptWithRef(task, ref); !strings.Contains(prompt, "run_id="+ref.RunID) {
+		t.Fatalf("diagnosis prompt lost internal run id:\n%s", prompt)
 	}
 }
 
@@ -215,10 +228,17 @@ func TestServiceStopSnapshotUsesRecentPersistedReference(t *testing.T) {
 		t.Errorf("RunID = %q, want task id fallback", ref.RunID)
 	}
 	if ref.StopClass != "guard_no_progress" {
-		t.Errorf("StopClass = %q, want the server terminal class replacing in_progress", ref.StopClass)
+		t.Errorf("StopClass = %q, want the server terminal class replacing legacy in_progress", ref.StopClass)
 	}
 	if ref.Digest != recent.Digest || ref.StopSeq != 7 || ref.Ref != protocol.StopStateRelPath {
 		t.Errorf("recent ref fields lost: %+v", ref)
+	}
+	// Current daemons omit stop_class on recent refreshes; the server still
+	// fills the actual stop class when citing them.
+	blankClass := recent
+	blankClass.StopClass = ""
+	if got := normalizeServiceStopSnapshotRef(nil, taskWithRecentStopSnapshot(t, task, blankClass)); !got.Available || got.StopClass != "guard_no_progress" {
+		t.Errorf("blank recent class normalized to %+v, want available guard_no_progress", got)
 	}
 
 	// An explicit daemon reference still wins over the persisted recent one.
@@ -281,12 +301,15 @@ func TestDelegatedFailureStopSnapshotReferenceAndStopClassName(t *testing.T) {
 	target := &delegatedFailureRecoveryTarget{failed: testTask("00000000-0000-0000-0000-000000000912", "10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001", "failed", "agent_error")}
 	target.comment = db.Comment{ID: util.MustParseUUID("30000000-0000-0000-0000-000000000912"), Content: "delegated failure recovery: hidden\n" + ref.ReferenceLine()}
 	got := delegatedFailureStopSnapshotRef(target)
-	if got == nil || !got.Available || got.Digest != ref.Digest || got.StopClass != "retry_exhausted" || got.StopSeq != ref.StopSeq {
-		t.Fatalf("stop snapshot ref = %+v, want recovery signal ref relabelled retry_exhausted", got)
+	if got == nil || !got.Available || got.Digest != ref.Digest || got.StopClass != "retry_exhausted" || got.StopSeq != ref.StopSeq || got.RunID != ref.RunID {
+		t.Fatalf("stop snapshot ref = %+v, want recovery signal ref relabelled retry_exhausted with internal run id", got)
 	}
 	notice := formatDelegatedFailureStopWithRef(delegatedRecoveryProviderRefused, "worker", "MUL-1", "coordinator", got)
 	if !strings.Contains(notice, "stop_snapshot: available") || !strings.Contains(notice, "stop_class=retry_exhausted") || !strings.Contains(notice, "digest="+ref.Digest) {
 		t.Fatalf("stop notice missing available retry_exhausted ref:\n%s", notice)
+	}
+	if strings.Contains(notice, ref.RunID) || strings.Contains(notice, "run_id=") {
+		t.Fatalf("visible delegated stop notice leaked internal run id:\n%s", notice)
 	}
 
 	// Without a signal comment the failed task's recent persisted reference is

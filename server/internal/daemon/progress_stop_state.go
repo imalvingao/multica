@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,12 +25,15 @@ const (
 	stopStateMaxListItems = 32
 	stopStateMaxItemRunes = 200
 	stopStateMaxNextStep  = 1000
-	// A periodic progress refresh is a recent-state snapshot, not a final
-	// stop decision. The server records the actual stop class when it cites
-	// this snapshot; in_progress keeps the persisted file honest meanwhile.
-	stopStateRecentClass  = "in_progress"
+	// A periodic progress refresh is a recent-state snapshot, not a final stop
+	// decision. The v1 contract enumerates actual stop classes only, so a
+	// recent snapshot omits stop_class (and declares it missing); the server
+	// records the actual stop class when it cites this snapshot.
+	stopStateRecentClass  = ""
 	stopStateRecentReason = "recent_snapshot"
 )
+
+type stopStateWriteFunc func(ctx context.Context, workDir string, data []byte, gate *stopStateCommitGate, epoch uint64) error
 
 var (
 	// stopStateWriteTimeout bounds the best-effort pre-stop snapshot write.
@@ -39,11 +44,45 @@ var (
 	// long run cannot rewrite the file faster than once per interval. A state
 	// change (accepted evidence/checkpoint or a reminder) bypasses the throttle
 	// while still sharing the single in-flight writer.
-	stopStateRefreshInterval = time.Minute
-	stopStateWriteFile       = writeStopStateFileAtomic
-	stopStateNow             = time.Now
-	stopStateTempSeq         atomic.Uint64
+	stopStateRefreshInterval                       = time.Minute
+	stopStateWriteFile          stopStateWriteFunc = writeStopStateFileAtomic
+	stopStateNow                                   = time.Now
+	stopStateTempSeq            atomic.Uint64
+	errStopStateWriteSuperseded = errors.New("stop_state_write_superseded")
 )
+
+// stopStateCommitGate serializes snapshot replacement with epoch fencing. Every
+// write attempt begins a new epoch; the final write advances the epoch again,
+// so a timed-out refresh writer can never rename its stale snapshot after the
+// final one.
+type stopStateCommitGate struct {
+	mu    sync.Mutex
+	epoch atomic.Uint64
+}
+
+func (g *stopStateCommitGate) begin() uint64 {
+	return g.epoch.Add(1)
+}
+
+func (g *stopStateCommitGate) invalidate() {
+	// Wait out any rename already past its epoch check so no stale replacement
+	// can land after the timeout returns to the caller.
+	g.mu.Lock()
+	g.epoch.Add(1)
+	g.mu.Unlock()
+}
+
+func (g *stopStateCommitGate) rename(ctx context.Context, epoch uint64, tmp, target string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.epoch.Load() != epoch {
+		return errStopStateWriteSuperseded
+	}
+	return os.Rename(tmp, target)
+}
 
 type stopStateStage struct {
 	Name   string `json:"name"`
@@ -102,7 +141,7 @@ type stopStateSnapshot struct {
 	WorkspaceID           string                 `json:"workspace_id"`
 	StopSeq               int64                  `json:"stop_seq"`
 	StoppedAt             string                 `json:"stopped_at"`
-	StopClass             string                 `json:"stop_class"`
+	StopClass             string                 `json:"stop_class,omitempty"`
 	StopReason            string                 `json:"stop_reason"`
 	GuardTrigger          string                 `json:"guard_trigger"`
 	Stage                 stopStateStage         `json:"stage"`
@@ -353,7 +392,7 @@ func (p *runProgress) refreshRecentStopState() {
 	if workDir == "" || taskID == "" {
 		return
 	}
-	ref := writeStopStateBounded(input, workDir, taskID, stopStateRecentClass, seq)
+	ref := p.writeStopStateBounded(input, workDir, taskID, stopStateRecentClass, seq)
 	if ref == nil || !ref.Available {
 		return
 	}
@@ -368,10 +407,13 @@ func (p *runProgress) refreshRecentStopState() {
 	p.mu.Unlock()
 }
 
-func writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass string, seq int64) *protocol.StopSnapshotRef {
+func (p *runProgress) writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass string, seq int64) *protocol.StopSnapshotRef {
 	writeTimeout := stopStateWriteTimeout
 	writeFile := stopStateWriteFile
 	deadline := time.Now().Add(writeTimeout)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	epoch := p.stopStateGate.begin()
 	type writeResult struct {
 		snap *stopStateSnapshot
 		data []byte
@@ -388,7 +430,7 @@ func writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass
 			ch <- writeResult{err: errors.New("write_timeout")}
 			return
 		}
-		if err := writeFile(workDir, data); err != nil {
+		if err := writeFile(ctx, workDir, data, &p.stopStateGate, epoch); err != nil {
 			ch <- writeResult{err: err}
 			return
 		}
@@ -420,6 +462,10 @@ func writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass
 		protocol.SanitizeStopSnapshotRef(ref)
 		return ref
 	case <-timer.C:
+		// Cancel and invalidate any in-flight writer before returning the
+		// timeout; a late rename must not replace a later final snapshot.
+		cancel()
+		p.stopStateGate.invalidate()
 		ref := unavailableStopSnapshotRef(taskID, stopClass, "write_timeout")
 		ref.StopSeq = seq
 		return ref
@@ -486,7 +532,7 @@ func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string
 		return ref
 	}
 
-	ref := writeStopStateBounded(input, workDir, taskID, stopClass, seq)
+	ref := p.writeStopStateBounded(input, workDir, taskID, stopClass, seq)
 	p.rememberStopSnapshotRef(ref)
 	return ref.Clone()
 }
@@ -724,6 +770,12 @@ func buildStopStateSnapshot(input stopStateBuildInput, deadline time.Time) (*sto
 		},
 		NextStep:      "unknown",
 		MissingFields: []string{},
+	}
+	if strings.TrimSpace(input.StopClass) == "" {
+		// A recent-state refresh is not a stop decision. Keep stop_class absent
+		// instead of inventing an out-of-contract enum value; stop_reason marks
+		// the refresh and missing_fields records the omission explicitly.
+		snap.MissingFields = append(snap.MissingFields, "stop_class=not_stopped")
 	}
 
 	// Read the current checkpoint file read-only; the snapshot never mutates
@@ -1104,15 +1156,26 @@ func readWorktreeBranch(workDir string) string {
 	return "unknown"
 }
 
+// stopStateTempRelPath is the atomic-write temp filename. It shares the
+// canonical stop-state prefix so every evidence/snapshot/commit exclusion also
+// covers temp files left behind by a hard crash.
+func stopStateTempRelPath(pid int, seq uint64) string {
+	return fmt.Sprintf("%s.tmp-%d-%d", protocol.StopStateRelPath, pid, seq)
+}
+
 // writeStopStateFileAtomic writes temp-file + fsync + rename in the same
 // directory with owner-only permissions. The target path is fixed; no caller
-// path is joined into the filename.
-func writeStopStateFileAtomic(workDir string, data []byte) error {
+// path is joined into the filename. A canceled or superseded write removes its
+// temp file and never replaces the target.
+func writeStopStateFileAtomic(ctx context.Context, workDir string, data []byte, gate *stopStateCommitGate, epoch uint64) error {
 	if strings.TrimSpace(workDir) == "" {
 		return errors.New("stop-state workdir is empty")
 	}
 	if len(data) > protocol.MaxStopStateBytes {
 		return fmt.Errorf("stop-state payload too large: %d", len(data))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	info, err := os.Lstat(workDir)
 	if err != nil {
@@ -1126,7 +1189,7 @@ func writeStopStateFileAtomic(workDir string, data []byte) error {
 		return errors.New("stop-state target is a directory")
 	}
 	seq := stopStateTempSeq.Add(1)
-	tmp := filepath.Join(workDir, fmt.Sprintf(".%s.tmp-%d-%d", protocol.StopStateRelPath, os.Getpid(), seq))
+	tmp := filepath.Join(workDir, stopStateTempRelPath(os.Getpid(), seq))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create stop-state temp: %w", err)
@@ -1151,7 +1214,14 @@ func writeStopStateFileAtomic(workDir string, data []byte) error {
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		return fmt.Errorf("chmod stop-state temp: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if gate != nil {
+		if err := gate.rename(ctx, epoch, tmp, path); err != nil {
+			return err
+		}
+	} else if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("rename stop-state temp: %w", err)
 	}
 	cleanup = false

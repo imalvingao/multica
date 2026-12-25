@@ -184,7 +184,9 @@ func TestStopStateWriteFailureAndTimeoutDoNotBlockStop(t *testing.T) {
 		stopStateWriteFile = oldWrite
 		stopStateWriteTimeout = oldTimeout
 	})
-	stopStateWriteFile = func(string, []byte) error { return errors.New("disk full") }
+	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
+		return errors.New("disk full")
+	}
 	ref := p.writeForcedStopState("failed", "agent_error", "")
 	if ref == nil || ref.Available || ref.MissingReason == "" {
 		t.Fatalf("failed write ref = %+v, want explicit unavailable reason", ref)
@@ -203,7 +205,7 @@ func TestStopStateWriteFailureAndTimeoutDoNotBlockStop(t *testing.T) {
 	p2.configure(progressguard.DefaultPolicy(15*time.Minute), repo, true)
 	stopStateWriteTimeout = 30 * time.Millisecond
 	blocked := make(chan struct{})
-	stopStateWriteFile = func(string, []byte) error {
+	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
 		<-blocked
 		return nil
 	}
@@ -226,10 +228,25 @@ func TestStopStateExcludedFromEvidenceAndWriteProgress(t *testing.T) {
 	p.configureEvidence(progressEvidenceConfig{})
 	p.configure(progressguard.DefaultPolicy(15*time.Minute), repo, true)
 
-	for _, path := range []string{protocol.StopStateRelPath, protocol.StopStateRelPath + ".tmp-1-1", ".multica/daemon_task_context.json", ".multica/anything"} {
+	for _, path := range []string{
+		protocol.StopStateRelPath,
+		protocol.StopStateRelPath + ".tmp-1-1",
+		"." + protocol.StopStateRelPath + ".tmp-1-1",
+		".multica/daemon_task_context.json",
+		".multica/anything",
+	} {
 		if !evidenceExcludedPath(path) {
 			t.Errorf("evidenceExcludedPath(%q) = false, want true", path)
 		}
+	}
+	// D-6: the real atomic-write temp name shares the canonical prefix (one
+	// leading dot) and is covered by the evidence/commit exclusions.
+	tmpRel := stopStateTempRelPath(123, 1)
+	if tmpRel != protocol.StopStateRelPath+".tmp-123-1" || strings.HasPrefix(tmpRel, "..") {
+		t.Fatalf("stopStateTempRelPath = %q, want canonical-prefixed temp name", tmpRel)
+	}
+	if !evidenceExcludedPath(tmpRel) {
+		t.Fatalf("evidenceExcludedPath(%q) = false, want true", tmpRel)
 	}
 	if evidenceExcludedPath("server/internal/daemon/progress_guard.go") {
 		t.Fatalf("normal source path excluded from evidence")
@@ -262,14 +279,21 @@ func TestStopStateExcludedFromEvidenceAndWriteProgress(t *testing.T) {
 		t.Fatalf("stop-state tool write counted as progress: evidence=%d", p.evidenceCount)
 	}
 
-	// A worktree tick also must not count the stop-state file or the .multica
-	// directory as new worktree evidence.
+	// A worktree tick also must not count the stop-state file, its real temp
+	// sibling left by a crash, or the .multica directory as new worktree
+	// evidence.
+	if err := os.WriteFile(filepath.Join(repo, tmpRel), []byte(`{"partial":true}`), 0o600); err != nil {
+		t.Fatalf("write leftover stop-state temp: %v", err)
+	}
 	res := tickAt(p, 5*time.Minute)
 	if res.Cancel {
 		t.Fatalf("unexpected cancel after 5m: %+v", res)
 	}
 	if p.evidenceCount != evidenceBefore {
-		t.Fatalf("stop-state file counted as worktree evidence: count=%d", p.evidenceCount)
+		t.Fatalf("stop-state file/temp counted as worktree evidence: count=%d", p.evidenceCount)
+	}
+	if p.strikes != strikesBefore || !p.segmentStartWall.Equal(segmentBefore) || !p.lastEffectiveWall.Equal(lastBefore) {
+		t.Fatalf("stop-state temp file mutated progress state: strikes=%d segment=%s last=%s", p.strikes, p.segmentStartWall, p.lastEffectiveWall)
 	}
 }
 

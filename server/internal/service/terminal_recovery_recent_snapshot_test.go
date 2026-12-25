@@ -149,10 +149,16 @@ func TestRecordTerminalStopSnapshotReferenceBackfillsReceiptsAndQueuedHandoffs(t
 		if strings.Contains(content, "stop_snapshot: unavailable") {
 			t.Errorf("%s still has unavailable reference:\n%s", name, content)
 		}
+		if strings.Contains(content, ref.RunID) || strings.Contains(content, "run_id=") {
+			t.Errorf("%s visible comment leaked internal run id:\n%s", name, content)
+		}
 	}
 	escalation := commentContent(escalationID)
 	if !strings.Contains(escalation, "stop_snapshot: available") || !strings.Contains(escalation, "stop_class=chain_escalated") || !strings.Contains(escalation, "digest="+ref.Digest) {
 		t.Errorf("escalation reference not relabelled chain_escalated:\n%s", escalation)
+	}
+	if strings.Contains(escalation, ref.RunID) || strings.Contains(escalation, "run_id=") {
+		t.Errorf("visible escalation leaked internal run id:\n%s", escalation)
 	}
 	var commentCount int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM comment WHERE issue_id = $1 AND source_task_id = $2`, issueID, taskID).Scan(&commentCount); err != nil {
@@ -229,10 +235,16 @@ func TestFailTaskDelegatedFailureKeepsStopSnapshotAndStopNoticeUsesRetryExhauste
 	if !strings.Contains(recoveryContent, "stop_snapshot: available") || !strings.Contains(recoveryContent, "digest="+ref.Digest) || !strings.Contains(recoveryContent, "stop_class=guard_hard_ceiling") {
 		t.Fatalf("delegated recovery signal lost daemon snapshot reference:\n%s", recoveryContent)
 	}
+	if failedUUID := util.UUIDToString(failedID); strings.Contains(recoveryContent, failedUUID) || strings.Contains(recoveryContent, "run_id=") {
+		t.Fatalf("visible delegated recovery signal leaked internal run id:\n%s", recoveryContent)
+	}
 
 	notice := f.requireStopped(t, svc, failedID, "failed 3 times")
 	if !strings.Contains(notice, "stop_snapshot: available") || !strings.Contains(notice, "digest="+ref.Digest) || !strings.Contains(notice, "stop_class=retry_exhausted") {
 		t.Fatalf("delegated stop notice missing retry_exhausted snapshot reference:\n%s", notice)
+	}
+	if failedUUID := util.UUIDToString(failedID); strings.Contains(notice, failedUUID) || strings.Contains(notice, "run_id=") {
+		t.Fatalf("visible delegated stop notice leaked internal run id:\n%s", notice)
 	}
 }
 
@@ -251,6 +263,45 @@ func TestRecordTerminalStopSnapshotReferenceBackfillsDelegatedFailure(t *testing
 		t.Fatalf("stop notice should start explicitly unavailable retry_exhausted:\n%s", notice)
 	}
 
+	// Simulate comments written by an older build that included the internal run
+	// UUID; the update path must scrub it while backfilling the reference.
+	leakedLine := protocol.StopSnapshotReferenceLine(&protocol.StopSnapshotRef{
+		Available:     false,
+		RunID:         util.UUIDToString(failedID),
+		StopClass:     "retry_exhausted",
+		Ref:           protocol.StopStateRelPath,
+		MissingReason: "snapshot_not_reported",
+	})
+	rows, err := f.pool.Query(ctx, `SELECT id::text, content FROM comment
+		WHERE issue_id = $1 AND source_task_id = $2 AND author_type = 'system' AND type IN ('progress_update', 'system')`,
+		f.issueID, failedID)
+	if err != nil {
+		t.Fatalf("load visible comments to seed legacy run id: %v", err)
+	}
+	type legacyComment struct{ id, content string }
+	var legacy []legacyComment
+	for rows.Next() {
+		var c legacyComment
+		if err := rows.Scan(&c.id, &c.content); err != nil {
+			rows.Close()
+			t.Fatalf("scan visible comment: %v", err)
+		}
+		legacy = append(legacy, c)
+	}
+	rows.Close()
+	if len(legacy) != 2 {
+		t.Fatalf("visible comments = %d, want recovery signal and stop notice", len(legacy))
+	}
+	for _, c := range legacy {
+		updated := replaceStopSnapshotLine(c.content, leakedLine)
+		if updated == c.content || !strings.Contains(updated, "run_id=") {
+			t.Fatalf("failed to seed legacy run id in comment %s:\n%s", c.id, updated)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE comment SET content = $2 WHERE id = $1::uuid`, c.id, updated); err != nil {
+			t.Fatalf("seed legacy run id in comment %s: %v", c.id, err)
+		}
+	}
+
 	ref := testStopSnapshotRefFor(util.UUIDToString(failedID), "a", "guard_hard_ceiling", 6)
 	if err := svc.RecordTerminalStopSnapshotReference(ctx, failedID, ref, ""); err != nil {
 		t.Fatalf("RecordTerminalStopSnapshotReference: %v", err)
@@ -264,11 +315,17 @@ func TestRecordTerminalStopSnapshotReferenceBackfillsDelegatedFailure(t *testing
 	if !strings.Contains(recoveryContent, "stop_snapshot: available") || !strings.Contains(recoveryContent, "digest="+ref.Digest) {
 		t.Fatalf("delegated recovery signal not backfilled:\n%s", recoveryContent)
 	}
+	if failedUUID := util.UUIDToString(failedID); strings.Contains(recoveryContent, failedUUID) || strings.Contains(recoveryContent, "run_id=") {
+		t.Fatalf("backfilled recovery signal leaked internal run id:\n%s", recoveryContent)
+	}
 	notices := f.stopNotices(t, failedID)
 	if len(notices) != 1 {
 		t.Fatalf("stop notices = %d, want one updated in place", len(notices))
 	}
 	if !strings.Contains(notices[0], "stop_snapshot: available") || !strings.Contains(notices[0], "digest="+ref.Digest) || !strings.Contains(notices[0], "stop_class=retry_exhausted") {
 		t.Fatalf("delegated stop notice not backfilled with retry_exhausted reference:\n%s", notices[0])
+	}
+	if failedUUID := util.UUIDToString(failedID); strings.Contains(notices[0], failedUUID) || strings.Contains(notices[0], "run_id=") {
+		t.Fatalf("backfilled stop notice leaked internal run id:\n%s", notices[0])
 	}
 }

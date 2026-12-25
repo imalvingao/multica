@@ -410,7 +410,9 @@ func evidenceExcludedPath(relPath string) bool {
 	if cleaned == "." || cleaned == "" {
 		return true
 	}
-	if cleaned == progressCheckpointRelPath() || cleaned == protocol.StopStateRelPath || strings.HasPrefix(cleaned, protocol.StopStateRelPath+".tmp-") {
+	if cleaned == progressCheckpointRelPath() || cleaned == protocol.StopStateRelPath ||
+		strings.HasPrefix(cleaned, protocol.StopStateRelPath+".tmp-") ||
+		strings.HasPrefix(cleaned, "."+protocol.StopStateRelPath+".tmp-") {
 		return true
 	}
 	if cleaned == ".multica" || strings.HasPrefix(cleaned, ".multica/") {

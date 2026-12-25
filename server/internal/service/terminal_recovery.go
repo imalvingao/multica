@@ -42,9 +42,10 @@ const (
 	// recentStopSnapshotContextKey stores the daemon's latest available recent
 	// snapshot reference in the existing agent_task_queue.context JSONB.
 	recentStopSnapshotContextKey = "recent_stop_snapshot"
-	// preStopRefreshStopClass is written by the daemon's periodic refresh
-	// before any stop decision. Server records replace it with the actual
-	// terminal stop class when citing the reference.
+	// preStopRefreshStopClass is the retired out-of-enum class earlier daemon
+	// builds wrote for periodic refreshes. Server records still accept and
+	// replace it (alongside an omitted class) with the actual terminal stop
+	// class when citing a recent snapshot.
 	preStopRefreshStopClass = "in_progress"
 )
 
@@ -255,8 +256,9 @@ func recentStopSnapshotRefFromTask(task db.AgentTaskQueue) *protocol.StopSnapsho
 }
 
 // applyServiceStopSnapshotDefaults fills identity/class defaults on a cited
-// reference. A daemon periodic refresh carries the pre-stop "in_progress"
-// class; the server terminal row knows the actual stop class and replaces it.
+// reference. A recent refresh omits stop_class (older builds wrote the retired
+// "in_progress" value); the server terminal row knows the actual stop class and
+// replaces it.
 func applyServiceStopSnapshotDefaults(clone *protocol.StopSnapshotRef, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
 	if clone == nil {
 		return nil
@@ -271,6 +273,24 @@ func applyServiceStopSnapshotDefaults(clone *protocol.StopSnapshotRef, task db.A
 	return clone
 }
 
+func visibleStopSnapshotRef(ref *protocol.StopSnapshotRef) *protocol.StopSnapshotRef {
+	if ref == nil {
+		return nil
+	}
+	clone := ref.Clone()
+	if clone == nil {
+		return nil
+	}
+	// User-visible comments omit the internal run UUID; lineage stays in
+	// source_task_id/task fields and internal prompts rehydrate it.
+	clone.RunID = ""
+	protocol.SanitizeStopSnapshotRef(clone)
+	return clone
+}
+
+// normalizeServiceStopSnapshotRef fills identity/class defaults and falls back
+// to the most recent persistent reference when the incoming reference is
+// missing or unavailable.
 func normalizeServiceStopSnapshotRef(ref *protocol.StopSnapshotRef, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
 	if ref == nil || !ref.Available {
 		if recent := recentStopSnapshotRefFromTask(task); recent != nil {
@@ -347,7 +367,16 @@ func stopSnapshotGuidance(ref *protocol.StopSnapshotRef) string {
 // fields plus the explicit N-1 snapshot reference. It never claims a pre-stop
 // file was persisted when the reference is unavailable.
 func terminalRecoverySnapshotWithRef(task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
-	ref = normalizeServiceStopSnapshotRef(ref, task)
+	return terminalRecoverySnapshotText(task, normalizeServiceStopSnapshotRef(ref, task))
+}
+
+// terminalRecoveryVisibleSnapshotWithRef is the user-visible comment variant:
+// it retains the bounded reference fields but omits the internal run UUID.
+func terminalRecoveryVisibleSnapshotWithRef(task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
+	return terminalRecoverySnapshotText(task, visibleStopSnapshotRef(normalizeServiceStopSnapshotRef(ref, task)))
+}
+
+func terminalRecoverySnapshotText(task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
 	var b strings.Builder
 	reason := task.FailureReason.String
 	if reason == "" {
@@ -390,7 +419,7 @@ func formatTerminalRecoveryReceiptWithRef(task db.AgentTaskQueue, ref *protocol.
 		task.Status,
 		assessment.FailureClass,
 		truncateRecoveryBytes(redact.Text(strings.TrimSpace(task.FailureReason.String)), 160),
-		terminalRecoverySnapshotWithRef(task, ref),
+		terminalRecoveryVisibleSnapshotWithRef(task, ref),
 	)
 }
 
@@ -401,7 +430,7 @@ func formatTerminalRecoveryReceipt(task db.AgentTaskQueue) string {
 func formatTerminalRecoveryEscalationWithRef(task db.AgentTaskQueue, count int, ref *protocol.StopSnapshotRef) string {
 	assessment := assessTerminalTask(task)
 	return terminalRecoveryEscalationPrefix + fmt.Sprintf(" %d consecutive abnormal terminal work attempts with failure_class=%s. Automatic diagnosis/continuation is paused and the issue is/remains blocked.\n", count, assessment.FailureClass) +
-		terminalRecoverySnapshotWithRef(task, ref) + "\n" +
+		terminalRecoveryVisibleSnapshotWithRef(task, ref) + "\n" +
 		"Unblock condition and responsible owner: the issue assignee/accountable owner must review the saved state above (including the stop snapshot reference or explicit unavailable reason), then confirm recovery by commenting `" + terminalRecoveryResetPrefix + " <reason>` on this issue. Manual confirmation resets the consecutive same-class counter; no run is started automatically by the reset."
 }
 
@@ -415,7 +444,7 @@ func formatTerminalRecoveryDecisionWithRef(action, reason string, task db.AgentT
 		reason = "no reason provided"
 	}
 	content := terminalRecoveryDecisionPrefix + fmt.Sprintf(" action=%s; reason=%s\n", action, truncateRecoveryBytes(reason, terminalRecoveryDecisionReasonCap)) +
-		terminalRecoverySnapshotWithRef(task, ref)
+		terminalRecoveryVisibleSnapshotWithRef(task, ref)
 	if extra != "" {
 		content += "\n" + extra
 	}
@@ -988,7 +1017,7 @@ func (s *TaskService) notifyTerminalRecoveryAlertTx(ctx context.Context, qtx *db
 			return err
 		}
 	}
-	content := terminalRecoveryAlertPrefix + " no eligible recovery recipient was found; alerting workspace managers.\n" + terminalRecoverySnapshotWithRef(task, stopSnapshotRefFromComment(body, task))
+	content := terminalRecoveryAlertPrefix + " no eligible recovery recipient was found; alerting workspace managers.\n" + terminalRecoveryVisibleSnapshotWithRef(task, stopSnapshotRefFromComment(body, task))
 	comment, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryAlertPrefix, content)
 	if err != nil {
 		return err
@@ -1461,16 +1490,24 @@ func updateCommentStopSnapshotRef(ctx context.Context, qtx *db.Queries, comment 
 	if !comment.ID.Valid || ref == nil {
 		return nil
 	}
+	// Every persisted comment is user-visible: strip the internal run UUID
+	// before writing and rewrite older lines that still carry it.
+	ref = visibleStopSnapshotRef(ref)
+	if ref == nil {
+		return nil
+	}
 	existing := protocol.ParseStopSnapshotReferenceLine(comment.Content)
 	if existing != nil {
 		if existing.Available && !ref.Available {
 			return nil
 		}
 		if existing.Available && ref.Available && existing.Digest == ref.Digest &&
-			existing.StopSeq == ref.StopSeq && existing.StopClass == ref.StopClass {
+			existing.StopSeq == ref.StopSeq && existing.StopClass == ref.StopClass &&
+			existing.RunID == ref.RunID {
 			return nil
 		}
-		if !existing.Available && !ref.Available && existing.MissingReason == ref.MissingReason && existing.StopClass == ref.StopClass {
+		if !existing.Available && !ref.Available && existing.MissingReason == ref.MissingReason &&
+			existing.StopClass == ref.StopClass && existing.RunID == ref.RunID {
 			return nil
 		}
 	}

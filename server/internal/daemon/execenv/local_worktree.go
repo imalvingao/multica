@@ -1459,6 +1459,9 @@ func stopStateSnapshotExcludes() []string {
 	return []string{
 		":(exclude,glob)**/" + protocol.StopStateRelPath,
 		":(exclude,glob)**/" + protocol.StopStateRelPath + ".tmp-*",
+		// Older builds prefixed the dot twice (`..multica-stop-state.json.tmp-*`);
+		// keep those stale crash leftovers out of snapshots and commits too.
+		":(exclude,glob)**/." + protocol.StopStateRelPath + ".tmp-*",
 	}
 }
 

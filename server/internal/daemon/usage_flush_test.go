@@ -187,7 +187,7 @@ func TestUsageFlushReportsStopSnapshotWithoutUsage(t *testing.T) {
 		digestA := "sha256:" + strings.Repeat("a", 64)
 		p.mu.Lock()
 		p.stopRef = &protocol.StopSnapshotRef{
-			Available: true, RunID: "task", Digest: digestA, StopClass: "in_progress", StopSeq: 1, Ref: protocol.StopStateRelPath,
+			Available: true, RunID: "task", Digest: digestA, StopSeq: 1, Ref: protocol.StopStateRelPath,
 		}
 		p.mu.Unlock()
 		var live atomic.Value
@@ -203,8 +203,11 @@ func TestUsageFlushReportsStopSnapshotWithoutUsage(t *testing.T) {
 		if !reports[0].Snapshot || reports[0].Usage == nil {
 			t.Fatalf("stop snapshot report = %+v, want snapshot=true with empty usage array", reports[0])
 		}
-		if reports[0].StopSnapshot["digest"] != digestA || reports[0].StopSnapshot["stop_class"] != "in_progress" {
-			t.Fatalf("stop_snapshot = %v, want digest/class", reports[0].StopSnapshot)
+		if reports[0].StopSnapshot["digest"] != digestA {
+			t.Fatalf("stop_snapshot = %v, want digest %s", reports[0].StopSnapshot, digestA)
+		}
+		if _, ok := reports[0].StopSnapshot["stop_class"]; ok {
+			t.Fatalf("recent stop_snapshot carried out-of-contract stop_class: %v", reports[0].StopSnapshot)
 		}
 		tick()
 		if len(reports) != 1 {
@@ -213,7 +216,7 @@ func TestUsageFlushReportsStopSnapshotWithoutUsage(t *testing.T) {
 		digestB := "sha256:" + strings.Repeat("b", 64)
 		p.mu.Lock()
 		p.stopRef = &protocol.StopSnapshotRef{
-			Available: true, RunID: "task", Digest: digestB, StopClass: "in_progress", StopSeq: 2, Ref: protocol.StopStateRelPath,
+			Available: true, RunID: "task", Digest: digestB, StopSeq: 2, Ref: protocol.StopStateRelPath,
 		}
 		p.mu.Unlock()
 		tick()

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -230,6 +232,63 @@ func TestCancelAckRecordsWorkDirForRecoveryClaim(t *testing.T) {
 	}
 	if claimed.PriorWorkDir != "" {
 		t.Fatalf("PriorWorkDir = %q, want empty when the failed row has no mapping", claimed.PriorWorkDir)
+	}
+}
+
+func TestEarlyPinWorkDirSurvivesRuntimeOfflineForRecoveryClaim(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	runtimeID := createClaimReclaimRuntime(t, ctx, "early pin workdir runtime")
+	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "early pin workdir agent")
+
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID,
+		"issue_id":   issueID,
+		"status":     "dispatched",
+	})
+	oldWorkDir := t.TempDir()
+	snapshotPayload := []byte(`{"schema":"multica.stop_state.v1","stop_class":"failed"}` + "\n")
+	if err := os.WriteFile(filepath.Join(oldWorkDir, protocol.StopStateRelPath), snapshotPayload, 0o600); err != nil {
+		t.Fatalf("write old workdir stop snapshot: %v", err)
+	}
+	pinTaskSessionViaAPI(t, taskID, "", "", oldWorkDir)
+
+	var workDir, sessionID string
+	if err := testPool.QueryRow(ctx, `
+		SELECT COALESCE(work_dir, ''), COALESCE(session_id, '')
+		FROM agent_task_queue WHERE id = $1`, taskID).Scan(&workDir, &sessionID); err != nil {
+		t.Fatalf("read pinned row: %v", err)
+	}
+	if workDir != oldWorkDir || sessionID != "" {
+		t.Fatalf("early pin stored work_dir=%q session_id=%q, want work_dir without session", workDir, sessionID)
+	}
+
+	// Simulate runtime-offline failure: no daemon cancel ack ever arrives.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'failed', failure_reason = 'runtime_offline', completed_at = now() WHERE id = $1`, taskID)
+	diagnosisID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id":              runtimeID,
+		"issue_id":                issueID,
+		"status":                  "queued",
+		"trigger_evidence_kind":   "terminal_recovery_diagnosis",
+		"trigger_evidence_ref_id": taskID,
+	})
+	claimed := claimTaskForRuntimeGuard(t, runtimeID, "")
+	if claimed.ID != diagnosisID {
+		t.Fatalf("claimed task = %s, want diagnosis %s", claimed.ID, diagnosisID)
+	}
+	if claimed.PriorWorkDir != oldWorkDir {
+		t.Fatalf("diagnosis PriorWorkDir = %q, want early-pinned %q", claimed.PriorWorkDir, oldWorkDir)
+	}
+	// The recovery run can read the persisted snapshot across the workdir change
+	// through the claimed prior_work_dir pointer.
+	gotSnapshot, err := os.ReadFile(filepath.Join(claimed.PriorWorkDir, protocol.StopStateRelPath))
+	if err != nil {
+		t.Fatalf("read prior workdir stop snapshot: %v", err)
+	}
+	if string(gotSnapshot) != string(snapshotPayload) {
+		t.Fatalf("prior workdir snapshot = %q, want %q", gotSnapshot, snapshotPayload)
 	}
 }
 

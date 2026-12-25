@@ -179,6 +179,9 @@ type runProgress struct {
 	stopStateRefreshInFlight bool
 	stopStateRefreshPending  bool
 	stopStateFinalized       bool
+	// stopStateGate fences timed-out background writes so a late rename cannot
+	// replace a newer final (or retired) snapshot.
+	stopStateGate stopStateCommitGate
 
 	cancelSnapshot  *cancelSnapshot
 	canceledAtAwake time.Duration

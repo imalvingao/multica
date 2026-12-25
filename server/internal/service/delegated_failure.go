@@ -181,8 +181,7 @@ func delegatedFailureRecoveryContentWithRef(ctx context.Context, q *db.Queries, 
 		// The recovery signal is user-visible comment content, so it keeps the
 		// bounded reference but omits the internal run UUID. Task lineage stays
 		// on source_task_id and the claim-time prompt.
-		normalized = normalized.Clone()
-		normalized.RunID = ""
+		normalized = visibleStopSnapshotRef(normalized)
 	}
 	return content + "\n" + protocol.StopSnapshotReferenceLine(normalized)
 }
@@ -245,6 +244,9 @@ func formatDelegatedFailureStopWithRef(stop delegatedRecoveryStop, failedName, i
 	if ref == nil {
 		ref = delegatedFailureStopSnapshotRef(nil)
 	}
+	// The stop notice is user-visible: keep the bounded reference but never
+	// persist the failed task/run UUID in comment content.
+	ref = visibleStopSnapshotRef(ref)
 	subject := "the delegated run"
 	switch {
 	case failedName != "" && issueIdent != "":

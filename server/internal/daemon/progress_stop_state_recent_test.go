@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,10 @@ import (
 	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
+
+func isRecentStopSnapshot(s *stopStateSnapshot) bool {
+	return s != nil && s.StopClass == "" && s.StopReason == stopStateRecentReason
+}
 
 func waitForRecentStopSnapshot(t *testing.T, workDir string, ready func(*stopStateSnapshot) bool) (*stopStateSnapshot, []byte) {
 	t.Helper()
@@ -72,11 +78,19 @@ func TestRecentStopStateRefreshOnProgressTickAndStateChange(t *testing.T) {
 		t.Fatalf("unexpected cancel on baseline tick: %+v", res)
 	}
 	first, data := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass
+		return isRecentStopSnapshot(s)
 	})
 	waitForStopStateRefreshIdle(t, p)
 	if first.StopReason != stopStateRecentReason || first.StopSeq != 1 {
 		t.Fatalf("recent snapshot stop fields = class=%q reason=%q seq=%d", first.StopClass, first.StopReason, first.StopSeq)
+	}
+	// D-8: a recent refresh is not a stop decision, so it omits the enumerated
+	// stop_class field rather than persisting an out-of-contract class.
+	if strings.Contains(string(data), `"stop_class"`) {
+		t.Fatalf("recent snapshot persisted stop_class:\n%s", data)
+	}
+	if !slices.Contains(first.MissingFields, "stop_class=not_stopped") {
+		t.Fatalf("recent snapshot missing_fields = %v, want stop_class=not_stopped", first.MissingFields)
 	}
 	if !strings.HasPrefix(first.Snapshot.Digest, "sha256:") || len(data) > protocol.MaxStopStateBytes {
 		t.Fatalf("recent snapshot digest=%q size=%d", first.Snapshot.Digest, len(data))
@@ -95,7 +109,7 @@ func TestRecentStopStateRefreshOnProgressTickAndStateChange(t *testing.T) {
 		t.Fatalf("unexpected cancel on progress tick: %+v", res)
 	}
 	second, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass && s.Snapshot.Digest != first.Snapshot.Digest
+		return isRecentStopSnapshot(s) && s.Snapshot.Digest != first.Snapshot.Digest
 	})
 	waitForStopStateRefreshIdle(t, p)
 	if second.StopSeq != first.StopSeq || second.StopReason != stopStateRecentReason {
@@ -114,7 +128,7 @@ func TestRecentStopStateRefreshOnProgressTickAndStateChange(t *testing.T) {
 		t.Fatalf("unexpected cancel on checkpoint tick: %+v", res)
 	}
 	third, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass && s.Snapshot.Digest != second.Snapshot.Digest &&
+		return isRecentStopSnapshot(s) && s.Snapshot.Digest != second.Snapshot.Digest &&
 			s.CheckpointRef.Present && len(s.Completed) > 0
 	})
 	waitForStopStateRefreshIdle(t, p)
@@ -155,7 +169,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 		t.Fatalf("unexpected cancel on baseline tick: %+v", res)
 	}
 	old, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass
+		return isRecentStopSnapshot(s)
 	})
 	waitForStopStateRefreshIdle(t, p)
 
@@ -167,7 +181,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 	})
 	blocked := make(chan struct{})
 	started := make(chan struct{}, 1)
-	stopStateWriteFile = func(string, []byte) error {
+	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
 		started <- struct{}{}
 		<-blocked
 		return errors.New("disk temporarily unavailable")
@@ -202,7 +216,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 	if err != nil {
 		t.Fatalf("read preserved snapshot: %v", err)
 	}
-	if stillOld.Snapshot.Digest != old.Snapshot.Digest || stillOld.StopClass != stopStateRecentClass {
+	if stillOld.Snapshot.Digest != old.Snapshot.Digest || !isRecentStopSnapshot(stillOld) {
 		t.Fatalf("failed refresh replaced valid snapshot: got %+v, want digest %s", stillOld, old.Snapshot.Digest)
 	}
 	ref := p.currentStopSnapshotRef()
@@ -222,7 +236,7 @@ func TestRecentStopStateRefreshFailureDoesNotBlockOrOverwriteValidSnapshot(t *te
 		t.Fatalf("unexpected cancel on recovery tick: %+v", res)
 	}
 	recovered, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass && s.Snapshot.Digest != old.Snapshot.Digest
+		return isRecentStopSnapshot(s) && s.Snapshot.Digest != old.Snapshot.Digest
 	})
 	if recovered.Stage.Source != "checkpoint" {
 		t.Fatalf("recovered snapshot stage = %+v, want checkpoint source", recovered.Stage)
@@ -404,7 +418,7 @@ func TestRecentStopStateRefreshSkippedAfterFinalStop(t *testing.T) {
 	if res := tickAt(p, time.Minute); res.Cancel {
 		t.Fatalf("unexpected cancel: %+v", res)
 	}
-	waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool { return s.StopClass == stopStateRecentClass })
+	waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool { return isRecentStopSnapshot(s) })
 	waitForStopStateRefreshIdle(t, p)
 	final := p.writeForcedStopState("guard_no_progress", "no_progress_timeout", progressguard.TriggerNoProgress)
 	if final == nil || !final.Available {
@@ -414,7 +428,7 @@ func TestRecentStopStateRefreshSkippedAfterFinalStop(t *testing.T) {
 	var writes atomic.Int32
 	oldWrite := stopStateWriteFile
 	t.Cleanup(func() { stopStateWriteFile = oldWrite })
-	stopStateWriteFile = func(string, []byte) error {
+	stopStateWriteFile = func(context.Context, string, []byte, *stopStateCommitGate, uint64) error {
 		writes.Add(1)
 		return nil
 	}
@@ -440,7 +454,7 @@ func TestRecentStopStateRefreshOnEvidenceAccept(t *testing.T) {
 		t.Fatalf("unexpected cancel on baseline tick: %+v", res)
 	}
 	first, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass
+		return isRecentStopSnapshot(s)
 	})
 	waitForStopStateRefreshIdle(t, p)
 
@@ -453,7 +467,7 @@ func TestRecentStopStateRefreshOnEvidenceAccept(t *testing.T) {
 	p.mu.Unlock()
 
 	second, _ := waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass && s.Snapshot.Digest != first.Snapshot.Digest
+		return isRecentStopSnapshot(s) && s.Snapshot.Digest != first.Snapshot.Digest
 	})
 	waitForStopStateRefreshIdle(t, p)
 	if second.StopReason != stopStateRecentReason || second.LastEffectiveProgress.AcceptedCount == 0 || second.LastEffectiveProgress.NoEffectiveEvidence {
@@ -474,15 +488,15 @@ func TestRecentStopStateRefreshForcedByProgressReminder(t *testing.T) {
 		t.Fatalf("unexpected cancel on baseline tick: %+v", res)
 	}
 	waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
-		return s.StopClass == stopStateRecentClass
+		return isRecentStopSnapshot(s)
 	})
 	waitForStopStateRefreshIdle(t, p)
 
 	oldWrite := stopStateWriteFile
 	var writes atomic.Int32
-	stopStateWriteFile = func(path string, data []byte) error {
+	stopStateWriteFile = func(ctx context.Context, path string, data []byte, gate *stopStateCommitGate, epoch uint64) error {
 		writes.Add(1)
-		return oldWrite(path, data)
+		return oldWrite(ctx, path, data, gate, epoch)
 	}
 	t.Cleanup(func() { stopStateWriteFile = oldWrite })
 
@@ -503,4 +517,88 @@ func TestRecentStopStateRefreshForcedByProgressReminder(t *testing.T) {
 		t.Fatal("reminder did not force a recent stop-state refresh")
 	}
 	waitForStopStateRefreshIdle(t, p)
+}
+
+// D-7 / AC-R18/R19: a recent refresh that times out but later finishes its
+// write must not replace the final stop snapshot. The commit gate rejects the
+// stale epoch and cleans up its temp file.
+func TestRecentStopStateTimedOutWriteCannotOverwriteFinalSnapshot(t *testing.T) {
+	repo := initEvidenceGitRepo(t)
+	p := newRecentStopStateProgress(t, repo)
+	if res := tickAt(p, time.Minute); res.Cancel {
+		t.Fatalf("unexpected cancel on baseline tick: %+v", res)
+	}
+	waitForRecentStopSnapshot(t, repo, func(s *stopStateSnapshot) bool {
+		return isRecentStopSnapshot(s)
+	})
+	waitForStopStateRefreshIdle(t, p)
+
+	oldWrite := stopStateWriteFile
+	oldTimeout := stopStateWriteTimeout
+	t.Cleanup(func() {
+		stopStateWriteFile = oldWrite
+		stopStateWriteTimeout = oldTimeout
+	})
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	lateDone := make(chan error, 1)
+	stopStateWriteFile = func(_ context.Context, workDir string, data []byte, gate *stopStateCommitGate, epoch uint64) error {
+		started <- struct{}{}
+		<-release
+		// Deliberately pass a live context: the commit gate's epoch fence must
+		// reject this stale writer even without timeout cancellation.
+		err := oldWrite(context.Background(), workDir, data, gate, epoch)
+		lateDone <- err
+		return err
+	}
+	stopStateWriteTimeout = 25 * time.Millisecond
+
+	fields := checkpointFields()
+	fields["summary"] = "checkpoint during blocked refresh"
+	writeCheckpointFile(t, repo, checkpointJSON(t, fields))
+	if res := tickAt(p, 2*time.Minute); res.Cancel {
+		t.Fatalf("unexpected cancel while refresh blocked: %+v", res)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("recent refresh never reached the bounded writer")
+	}
+	waitForStopStateRefreshIdle(t, p)
+
+	// Final stop uses the real writer and must land after the timed-out refresh.
+	stopStateWriteFile = oldWrite
+	stopStateWriteTimeout = oldTimeout
+	final := p.writeForcedStopState("guard_no_progress", "no_progress_timeout", progressguard.TriggerNoProgress)
+	if final == nil || !final.Available {
+		t.Fatalf("final ref = %+v, want available", final)
+	}
+	finalSnap, err := readStopStateSnapshot(repo)
+	if err != nil {
+		t.Fatalf("read final snapshot: %v", err)
+	}
+	if finalSnap.StopClass != "guard_no_progress" || finalSnap.Snapshot.Digest != final.Digest {
+		t.Fatalf("final snapshot before late release = class=%q digest=%q ref=%+v", finalSnap.StopClass, finalSnap.Snapshot.Digest, final)
+	}
+
+	close(release)
+	lateErr := <-lateDone
+	if !errors.Is(lateErr, errStopStateWriteSuperseded) {
+		t.Fatalf("late refresh write error = %v, want errStopStateWriteSuperseded", lateErr)
+	}
+	// Let the timed-out write goroutine finish reporting to its buffered channel.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		matches, _ := filepath.Glob(filepath.Join(repo, protocol.StopStateRelPath+".tmp-*"))
+		legacyMatches, _ := filepath.Glob(filepath.Join(repo, "."+protocol.StopStateRelPath+".tmp-*"))
+		after, readErr := readStopStateSnapshot(repo)
+		if len(matches) == 0 && len(legacyMatches) == 0 && readErr == nil &&
+			after.StopClass == "guard_no_progress" && after.Snapshot.Digest == final.Digest {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	matches, _ := filepath.Glob(filepath.Join(repo, protocol.StopStateRelPath+".tmp-*"))
+	after, readErr := readStopStateSnapshot(repo)
+	t.Fatalf("late timed-out refresh overwrote final snapshot or left temp: matches=%v snapshot=%+v err=%v", matches, after, readErr)
 }

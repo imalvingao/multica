@@ -9,7 +9,9 @@ import (
 func stopStateTestFiles(workDir string) []string {
 	return []string{
 		filepath.Join(workDir, ".multica-stop-state.json"),
-		filepath.Join(workDir, ".multica-stop-state.json.tmp-12345"),
+		filepath.Join(workDir, ".multica-stop-state.json.tmp-12345-7"),
+		// Legacy double-dot crash leftovers must also stay out of snapshots.
+		filepath.Join(workDir, "..multica-stop-state.json.tmp-12345-8"),
 	}
 }
 
@@ -21,7 +23,7 @@ func TestFinalizeAutoCommitExcludesStopStateFiles(t *testing.T) {
 	repo := newTestRepo(t)
 	wt := prepareTurn(t, repo, "MUL-10001", turnOneTask)
 	for _, path := range stopStateTestFiles(wt.WorkDir) {
-		writeFile(t, path, `{"stop_class":"in_progress"}`+"\n")
+		writeFile(t, path, `{"stop_reason":"recent_snapshot"}`+"\n")
 	}
 	writeFile(t, filepath.Join(wt.WorkDir, "agent.txt"), "uncommitted work\n")
 
@@ -48,7 +50,7 @@ func TestFinalizeLeftoversExcludeStopStateFiles(t *testing.T) {
 	gitRun(t, wt.Path, "add", "doc.md")
 	gitRun(t, wt.Path, "commit", "-m", "docs: intended change")
 	for _, path := range stopStateTestFiles(wt.WorkDir) {
-		writeFile(t, path, `{"stop_class":"in_progress"}`+"\n")
+		writeFile(t, path, `{"stop_reason":"recent_snapshot"}`+"\n")
 	}
 	writeFile(t, filepath.Join(wt.WorkDir, "scratch.txt"), "scratch\n")
 
