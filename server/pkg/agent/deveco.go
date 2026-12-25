@@ -398,10 +398,12 @@ func (b *devecoBackend) handleToolUseEvent(event devecoEvent, ch chan<- Message)
 			outputStr = state.Error
 		}
 		trySend(ch, Message{
-			Type:   MessageToolResult,
-			Tool:   event.Part.Tool,
-			CallID: event.Part.CallID,
-			Output: outputStr,
+			Type:    MessageToolResult,
+			Tool:    event.Part.Tool,
+			CallID:  event.Part.CallID,
+			Output:  outputStr,
+			IsError: state.Status == "error",
+			Status:  state.Status,
 		})
 	}
 }

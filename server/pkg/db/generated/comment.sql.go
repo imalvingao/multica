@@ -776,6 +776,65 @@ func (q *Queries) GetLatestMemberCommentForIssueSince(ctx context.Context, arg G
 	return i, err
 }
 
+const getNoProgressHandoffComment = `-- name: GetNoProgressHandoffComment :one
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label, question, question_answer, question_answered_at, question_answer_comment_id FROM comment
+WHERE issue_id = $1
+  AND workspace_id = $2
+  AND author_type = 'agent'
+  AND type = 'system'
+  AND source_task_id = $3
+  AND deleted_at IS NULL
+  AND content LIKE 'no progress guard:%'
+ORDER BY created_at ASC, id ASC
+LIMIT 1
+`
+
+type GetNoProgressHandoffCommentParams struct {
+	IssueID      pgtype.UUID `json:"issue_id"`
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	SourceTaskID pgtype.UUID `json:"source_task_id"`
+}
+
+// The task row is locked by the caller before this lookup/insert pair, making
+// the task id a durable idempotency key without a schema change. Only the
+// no-progress guard handoff starts with the stable guard prefix.
+func (q *Queries) GetNoProgressHandoffComment(ctx context.Context, arg GetNoProgressHandoffCommentParams) (Comment, error) {
+	row := q.db.QueryRow(ctx, getNoProgressHandoffComment, arg.IssueID, arg.WorkspaceID, arg.SourceTaskID)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.IssueID,
+		&i.AuthorType,
+		&i.AuthorID,
+		&i.Content,
+		&i.Type,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ParentID,
+		&i.WorkspaceID,
+		&i.ResolvedAt,
+		&i.ResolvedByType,
+		&i.ResolvedByID,
+		&i.SourceTaskID,
+		&i.QuickActionID,
+		&i.ViaPluginID,
+		&i.Revision,
+		&i.RecoverySettledAt,
+		&i.DeletedAt,
+		&i.SuppressedAgentIds,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
+		&i.Question,
+		&i.QuestionAnswer,
+		&i.QuestionAnsweredAt,
+		&i.QuestionAnswerCommentID,
+	)
+	return i, err
+}
+
 const getThreadRoot = `-- name: GetThreadRoot :one
 WITH RECURSIVE root_of AS (
     SELECT c.id, c.parent_id

@@ -115,7 +115,7 @@ The failure reasons shown in the execution log and [Analytics](/analytics#errors
 | `timeout` | Exceeded the daemon's configured execution time limit | Narrow the issue scope, or adjust the daemon's `agent_timeout` |
 | `wall_clock_exceeded` | The run exceeded its wall-clock time limit (`MULTICA_AGENT_TIMEOUT`) during preparation or execution | Break the task into smaller steps, or adjust `MULTICA_AGENT_TIMEOUT` |
 | `token_budget_exceeded` | The task's cumulative token usage exceeded the configured per-task token budget, so the server stopped it | Narrow the task scope, or adjust `MULTICA_AGENT_TOKEN_BUDGET` |
-| `no_progress_timeout` | The run wrote no files across consecutive grace periods and was stopped as stalled | Retry, or break the task into smaller steps; adjust `MULTICA_AGENT_PROGRESS_GRACE` if long stretches without file writes are expected |
+| `no_progress_timeout` | The run made no file writes and no accepted progress-checkpoint update across consecutive grace periods and was stopped as stalled; the cancellation comment includes the accepted checkpoint's conclusion, evidence, and next step (up to 4 KiB) | Retry, or break the task into smaller steps; the agent can report a checkpoint in `.multica-progress.json` in its working directory, or adjust `MULTICA_AGENT_PROGRESS_GRACE` and `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` if long stretches without file writes are expected |
 | `iteration_limit` | Hit the iteration cap for a run | Narrow the issue scope |
 | `agent_blocked` | The agent reported it cannot proceed | Provide what its comment asked for |
 | `api_invalid_request` | The model API refused this conversation: the request was rejected as invalid (for example an unreadable image), or the model declined to answer | The next run starts a fresh session automatically. If the same request keeps being refused, rephrase it or switch models |
@@ -146,6 +146,30 @@ The `agent_error.` prefix is omitted in this table.
 
 </Tab>
 </Tabs>
+
+## Progress checkpoints and the no-progress guard
+
+The daemon watches each run for file writes. If a run goes a grace period (15 minutes by default, `MULTICA_AGENT_PROGRESS_GRACE`) without a file write, the daemon asks the agent to finish up or write a progress checkpoint. Two reminders are sent at successive grace periods; if there is still no progress at 3 × grace, the daemon stops the run with `no_progress_timeout`. On servers that negotiate the checkpoint capability, a checkpoint accepted before the hard ceiling earns one limited extension, capped by `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` (`0`–`2`, default `0`). With the default `0`, the run is cancelled at 3 × grace (45 minutes under the default grace), matching the previous behavior.
+
+A progress checkpoint is a regular, non-symlink UTF-8 JSON file at `.multica-progress.json` in the run's working directory, at most 64 KiB:
+
+```json
+{
+  "version": 1,
+  "status": "in_progress",
+  "summary": "Implemented the API handler and added request validation",
+  "evidence": ["server/internal/handler/progress.go: added handler", "go test ./internal/handler passed"],
+  "next_step": "Add the integration test for the cancellation flow",
+  "blocked_reason": "",
+  "updated_at": "2026-01-01T00:00:00Z"
+}
+```
+
+`version` must be `1`; `status` is one of `in_progress`, `blocked`, or `done`; `summary`, `evidence` (at least one entry), and `updated_at` (RFC 3339) are required. `next_step` is required when `in_progress`, and `blocked_reason` is required when `blocked`. To be accepted, a checkpoint must differ from the last accepted one ignoring punctuation and whitespace, and must add at least one new `evidence` entry (the first checkpoint does not need a comparison). Rejected checkpoints are logged with a reason code; they do not reset timers and do not replace the last accepted checkpoint. Writing `.multica-progress.json` with an ordinary file-write tool does not reset the timer by itself; the daemon validates it on the next check, and only an accepted checkpoint can use an extension.
+
+When a run is stopped for no progress, the cancellation comment starts with `no progress guard:` and includes the trigger, the effective-progress age, the current segment duration, and the extension count. When a valid checkpoint was accepted, it shows only that checkpoint's `status`, `summary`, `evidence`, `next_step`, and `blocked_reason`, truncated at 4 KiB. Without an accepted checkpoint it instead lists recent tool activity and the last effective progress time. The comment never includes raw tool output or logs.
+
+The daemon and server negotiate this capability at task start. A new daemon with an older server, or an older daemon with a new server, keeps the previous no-progress rules. The server also enforces the no-progress timeout from usage reports: it uses the new effective-progress and extension telemetry only when a daemon reports it under the negotiated policy, and otherwise keeps the legacy rule. Setting `MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS` outside `0`–`2` makes the server fail at startup. This change requires no database migration and does not modify stored task records.
 
 ## Manual retry
 

@@ -939,3 +939,25 @@ func TestCursorNonTranscriptEventType(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCursorToolCallMarksFailure(t *testing.T) {
+	t.Parallel()
+	failed := parseCursorToolCall(&cursorStreamEvent{
+		Type:     "tool_call",
+		Subtype:  "completed",
+		CallID:   "call-failed",
+		ToolCall: json.RawMessage(`{"editToolCall":{"args":{"path":"/x/a.go"},"result":{"failure":{"message":"permission denied"}}}}`),
+	})
+	if !failed.IsError {
+		t.Fatalf("failed cursor tool call did not set IsError: %+v", failed)
+	}
+	ok := parseCursorToolCall(&cursorStreamEvent{
+		Type:     "tool_call",
+		Subtype:  "completed",
+		CallID:   "call-ok",
+		ToolCall: json.RawMessage(`{"editToolCall":{"args":{"path":"/x/a.go"},"result":{"success":{"path":"/x/a.go"}}}}`),
+	})
+	if ok.IsError {
+		t.Fatalf("successful cursor tool call set IsError: %+v", ok)
+	}
+}

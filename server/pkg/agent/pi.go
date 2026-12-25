@@ -728,9 +728,10 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 
 			case "tool_execution_end":
 				trySend(msgCh, Message{
-					Type:   MessageToolResult,
-					CallID: evt.ToolCallID,
-					Output: decodePiResult(evt.Result),
+					Type:    MessageToolResult,
+					CallID:  evt.ToolCallID,
+					Output:  decodePiResult(evt.Result),
+					IsError: evt.IsError,
 				})
 
 			case "turn_end":

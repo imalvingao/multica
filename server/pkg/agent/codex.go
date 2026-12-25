@@ -3996,6 +3996,7 @@ func (c *codexClient) handleEvent(msg map[string]any) {
 				Tool:   "patch_apply",
 				CallID: callID,
 				Output: codexPatchResultOutput(codexNormalizePatchStatus(status), changes, stdout, stderr),
+				Status: codexNormalizePatchStatus(status),
 			})
 		}
 	case "web_search_begin":
@@ -4420,6 +4421,7 @@ func (c *codexClient) handleItemNotification(method string, params map[string]an
 				Tool:   "patch_apply",
 				CallID: itemID,
 				Output: codexPatchResultOutput(codexNormalizePatchStatus(status), changes, "", ""),
+				Status: codexNormalizePatchStatus(status),
 			})
 		}
 

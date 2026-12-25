@@ -453,7 +453,7 @@ func handleDroidEvent(e droidStreamEvent, ch chan<- Message, s *droidStreamState
 		if json.Unmarshal(value, &output) != nil && len(value) > 0 {
 			output = string(value)
 		}
-		trySend(ch, Message{Type: MessageToolResult, CallID: e.ID, Output: output})
+		trySend(ch, Message{Type: MessageToolResult, CallID: e.ID, Output: output, IsError: e.IsError})
 	case "completion":
 		s.sawCompletion = true
 		s.finalText = e.FinalText

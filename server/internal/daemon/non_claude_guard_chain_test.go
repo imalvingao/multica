@@ -224,7 +224,7 @@ func TestNonClaudeRuntimeGuardChain(t *testing.T) {
 					timeout:    5 * time.Second,
 					grace:      80 * time.Millisecond,
 					wantReason: taskfailure.ReasonNoProgressTimeout,
-					wantText:   "no-progress guard",
+					wantText:   "no progress guard",
 				},
 			} {
 				tc := tc

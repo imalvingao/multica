@@ -195,9 +195,14 @@ type Config struct {
 	AgentWallClock time.Duration
 	// AgentProgressGrace is the no-progress grace period. The daemon runs the
 	// primary progress guard; the server reuses the same value as a backstop
-	// when a usage snapshot reports last_progress_at older than three grace
-	// periods. Zero or negative disables the server backstop.
+	// (legacy three-grace rule or the negotiated segment/effective rules) and
+	// echoes it to capable daemons at StartTask. Zero or negative disables the
+	// server backstop and policy negotiation.
 	AgentProgressGrace time.Duration
+	// AgentProgressCheckpointExtensions is the server-side checkpoint extension
+	// quota (K=0..2). It is validated at process startup; zero keeps the
+	// legacy 45-minute cancellation with no extension.
+	AgentProgressCheckpointExtensions int
 }
 
 type cloudProxy interface {

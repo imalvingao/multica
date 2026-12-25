@@ -604,6 +604,21 @@ WHERE issue_id = @issue_id
 ORDER BY created_at ASC, id ASC
 LIMIT 1;
 
+-- name: GetNoProgressHandoffComment :one
+-- The task row is locked by the caller before this lookup/insert pair, making
+-- the task id a durable idempotency key without a schema change. Only the
+-- no-progress guard handoff starts with the stable guard prefix.
+SELECT * FROM comment
+WHERE issue_id = @issue_id
+  AND workspace_id = @workspace_id
+  AND author_type = 'agent'
+  AND type = 'system'
+  AND source_task_id = @source_task_id
+  AND deleted_at IS NULL
+  AND content LIKE 'no progress guard:%'
+ORDER BY created_at ASC, id ASC
+LIMIT 1;
+
 -- name: UpdateComment :one
 WITH locked_issue AS MATERIALIZED (
     -- Keep the global issue -> child lock order used by issue teardown. The

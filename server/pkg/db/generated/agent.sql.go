@@ -5781,7 +5781,7 @@ func (q *Queries) GetAgentTaskInWorkspace(ctx context.Context, arg GetAgentTaskI
 }
 
 const getAgentTaskStatus = `-- name: GetAgentTaskStatus :one
-SELECT atq.status, a.workspace_id, atq.runtime_id,
+SELECT atq.status, atq.error, atq.failure_reason, a.workspace_id, atq.runtime_id,
        rt.workspace_id AS runtime_workspace_id,
        rt.daemon_id AS runtime_daemon_id,
        rt.owner_id AS runtime_owner_id
@@ -5793,6 +5793,8 @@ WHERE atq.id = $1
 
 type GetAgentTaskStatusRow struct {
 	Status             string      `json:"status"`
+	Error              pgtype.Text `json:"error"`
+	FailureReason      pgtype.Text `json:"failure_reason"`
 	WorkspaceID        pgtype.UUID `json:"workspace_id"`
 	RuntimeID          pgtype.UUID `json:"runtime_id"`
 	RuntimeWorkspaceID pgtype.UUID `json:"runtime_workspace_id"`
@@ -5811,6 +5813,8 @@ func (q *Queries) GetAgentTaskStatus(ctx context.Context, id pgtype.UUID) (GetAg
 	var i GetAgentTaskStatusRow
 	err := row.Scan(
 		&i.Status,
+		&i.Error,
+		&i.FailureReason,
 		&i.WorkspaceID,
 		&i.RuntimeID,
 		&i.RuntimeWorkspaceID,
