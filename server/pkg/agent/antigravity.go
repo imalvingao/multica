@@ -184,7 +184,7 @@ func antigravityToolMessages(step *antigravityStreamStepUpdate, states map[int]a
 			}
 			output = "Tool error: " + detail + output
 		}
-		messages = append(messages, Message{Type: MessageToolResult, Tool: state.name, CallID: callID, Output: output})
+		messages = append(messages, Message{Type: MessageToolResult, Tool: state.name, CallID: callID, Output: output, IsError: failed})
 		state.done = true
 	}
 	states[index] = state

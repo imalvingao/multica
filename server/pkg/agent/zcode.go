@@ -834,7 +834,7 @@ func zcodeEventToMessage(ev zcodeSessionEvent) (Message, bool) {
 			if p.Error == nil {
 				return Message{}, false
 			}
-			return Message{Type: MessageToolResult, Tool: p.ToolName, CallID: p.ToolCallID, Output: p.Error.Message}, true
+			return Message{Type: MessageToolResult, Tool: p.ToolName, CallID: p.ToolCallID, Output: p.Error.Message, IsError: true, Status: "error"}, true
 		default:
 			// progress/batch/raw are ignored for MVP (plan §1.3).
 			return Message{}, false

@@ -211,7 +211,7 @@ func TestAntigravityToolMessages(t *testing.T) {
 			steps: []string{`{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","output":"partial","error":{"type":"exit","message":"exit 1"}}}`},
 			want: []Message{
 				{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"},
-				{Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: exit: exit 1\npartial"},
+				{Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: exit: exit 1\npartial", IsError: true},
 			},
 		},
 		{
@@ -220,24 +220,24 @@ func TestAntigravityToolMessages(t *testing.T) {
 				`{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}`, `{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","error":{"type":"TOOL_ERROR","message":"file does not exist"}}}`,
 				`{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"error":{"message":"repeated"}}}`, `{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file"}`,
 			},
-			want: []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "read_file"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "read_file", Output: "Tool error: TOOL_ERROR: file does not exist"}},
+			want: []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "read_file"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "read_file", Output: "Tool error: TOOL_ERROR: file does not exist", IsError: true}},
 		},
 		{
 			name:  "single error snapshot closes once with a fallback detail",
 			steps: []string{`{"step_index":2,"state":"error","step_type":"tool","tool_info":{"name":"run_command"}}`, `{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"error":{"message":"late detail"}}}`},
-			want:  []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: tool failed"}},
+			want:  []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: tool failed", IsError: true}},
 		},
 		{
 			name:  "error with output and no details",
 			steps: []string{`{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"output":{"reason":"failed"}}}`},
-			want:  []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: tool failed\n" + `{"reason":"failed"}`}},
+			want:  []Message{{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"}, {Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: tool failed\n" + `{"reason":"failed"}`, IsError: true}},
 		},
 		{
 			name:  "failure detail survives prefix truncation of verbose output",
 			steps: []string{fmt.Sprintf(`{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"output":%q,"error":{"message":"exit 1"}}}`, verboseOutput)},
 			want: []Message{
 				{Type: MessageToolUse, CallID: "agy-step-2", Tool: "run_command"},
-				{Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: exit 1\n" + verboseOutput},
+				{Type: MessageToolResult, CallID: "agy-step-2", Tool: "run_command", Output: "Tool error: exit 1\n" + verboseOutput, IsError: true},
 			},
 		},
 		{

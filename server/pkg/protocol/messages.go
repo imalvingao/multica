@@ -122,6 +122,12 @@ const (
 	// read and comment scan (MUL-11514). The server only reads and renders the
 	// issue for daemons that say so; an older one would drop it unread.
 	DaemonCapabilityFirstTurnIssueV1 = "first-turn-issue-v1"
+	// DaemonCapabilityProgressCheckpointV1 advertises that the daemon supports
+	// validated progress checkpoints and negotiates the progress policy in the
+	// StartTask response. A server echoes progress_policy only to daemons that
+	// offer it; without a matching echo a daemon keeps its local legacy policy
+	// with zero checkpoint extensions and omits the new usage fields.
+	DaemonCapabilityProgressCheckpointV1 = "progress-checkpoint-v1"
 
 	TaskSupplementFailureTurnNotStarted   = "turn_not_started"
 	TaskSupplementFailureProviderRejected = "provider_rejected"
@@ -717,4 +723,14 @@ type DaemonHeartbeatPendingLocalSkills struct {
 type DaemonHeartbeatPendingLocalSkillImport struct {
 	ID       string `json:"id"`
 	SkillKey string `json:"skill_key"`
+}
+
+// ProgressPolicy is the server-owned no-progress guard policy returned by
+// StartTask to daemons that advertise progress-checkpoint-v1. Values are
+// optional in the wire contract: absent or invalid fields are ignored
+// fail-closed by the daemon, which keeps its local policy instead.
+type ProgressPolicy struct {
+	GraceSeconds            int `json:"grace_seconds"`
+	MaxStrikes              int `json:"max_strikes"`
+	MaxCheckpointExtensions int `json:"max_checkpoint_extensions"`
 }

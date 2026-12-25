@@ -569,10 +569,12 @@ func (b *codeartsBackend) handleToolUseEvent(event codeartsEvent, ch chan<- Mess
 			outputStr = state.Error
 		}
 		trySend(ch, Message{
-			Type:   MessageToolResult,
-			Tool:   event.Part.Tool,
-			CallID: event.Part.CallID,
-			Output: outputStr,
+			Type:    MessageToolResult,
+			Tool:    event.Part.Tool,
+			CallID:  event.Part.CallID,
+			Output:  outputStr,
+			IsError: state.Status == "error",
+			Status:  state.Status,
 		})
 	}
 }

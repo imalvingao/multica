@@ -311,6 +311,10 @@ type RouterOptions struct {
 	// than read here, for the same fail-the-boot-in-main-only reason: the raw
 	// value is validated by parseLLMDisableThinking before the router exists.
 	LLMDisableThinking bool
+	// AgentProgressCheckpointExtensions carries the parsed
+	// MULTICA_AGENT_PROGRESS_CHECKPOINT_EXTENSIONS value (0..2), validated by
+	// parseAgentProgressCheckpointExtensions before the router exists.
+	AgentProgressCheckpointExtensions int
 	// EmailService optionally overrides the default service.NewEmailService()
 	// instance (primarily for integration tests capturing verification codes).
 	EmailService *service.EmailService
@@ -492,34 +496,35 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	origins := allowedOrigins()
 
 	signupConfig := handler.Config{
-		AllowSignup:                    os.Getenv("ALLOW_SIGNUP") != "false",
-		AllowedEmails:                  splitAndTrim(os.Getenv("ALLOWED_EMAILS")),
-		AllowedEmailDomains:            splitAndTrim(os.Getenv("ALLOWED_EMAIL_DOMAINS")),
-		DisableWorkspaceCreation:       os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
-		WorkspaceCreationAllowedEmails: splitAndTrim(os.Getenv("WORKSPACE_CREATION_ALLOWED_EMAILS")),
-		VCSIntegrationEnabled:          os.Getenv("MULTICA_VCS_INTEGRATION_ENABLED") == "true",
-		PublicURL:                      strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PUBLIC_URL")), "/"),
-		AppURL:                         appURLFromEnv(),
-		TrustedProxies:                 parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
-		CloudURL:                       strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
-		CloudServiceToken:              strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
-		CloudTimeout:                   35 * time.Second,
-		AttachmentDownloadMode:         os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
-		AttachmentDownloadURLTTL:       envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
-		MaxPreviewSizeBytes:            attachmentpreview.ConfiguredMaxSizeBytes(os.Getenv("MULTICA_MAX_PREVIEW_SIZE")),
-		AttachmentFrameAncestors:       origins,
-		PluginSurfaceOrigin:            strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PLUGIN_SURFACE_ORIGIN")), "/"),
-		LLMAPIKey:                      strings.TrimSpace(os.Getenv("MULTICA_LLM_API_KEY")),
-		LLMBaseURL:                     strings.TrimSpace(os.Getenv("MULTICA_LLM_BASE_URL")),
-		LLMDefaultModel:                strings.TrimSpace(os.Getenv("MULTICA_LLM_DEFAULT_MODEL")),
-		LLMMaxRetries:                  opts.LLMMaxRetries,
-		LLMDisableThinking:             opts.LLMDisableThinking,
-		ServerVersion:                  normalizeServerVersion(version),
-		GitExtraCACerts:                gitca.Load(slog.Default()),
-		AgentTokenBudget:               envNonNegativeInt64("MULTICA_AGENT_TOKEN_BUDGET", defaultAgentTokenBudget),
-		AgentMaxTurns:                  int(envNonNegativeInt64("MULTICA_AGENT_MAX_TURNS", defaultAgentMaxTurns)),
-		AgentWallClock:                 envNonNegativeDuration("MULTICA_AGENT_TIMEOUT", defaultAgentWallClock),
-		AgentProgressGrace:             envNonNegativeDuration("MULTICA_AGENT_PROGRESS_GRACE", defaultAgentProgressGrace),
+		AllowSignup:                       os.Getenv("ALLOW_SIGNUP") != "false",
+		AllowedEmails:                     splitAndTrim(os.Getenv("ALLOWED_EMAILS")),
+		AllowedEmailDomains:               splitAndTrim(os.Getenv("ALLOWED_EMAIL_DOMAINS")),
+		DisableWorkspaceCreation:          os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
+		WorkspaceCreationAllowedEmails:    splitAndTrim(os.Getenv("WORKSPACE_CREATION_ALLOWED_EMAILS")),
+		VCSIntegrationEnabled:             os.Getenv("MULTICA_VCS_INTEGRATION_ENABLED") == "true",
+		PublicURL:                         strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PUBLIC_URL")), "/"),
+		AppURL:                            appURLFromEnv(),
+		TrustedProxies:                    parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
+		CloudURL:                          strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
+		CloudServiceToken:                 strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
+		CloudTimeout:                      35 * time.Second,
+		AttachmentDownloadMode:            os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
+		AttachmentDownloadURLTTL:          envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
+		MaxPreviewSizeBytes:               attachmentpreview.ConfiguredMaxSizeBytes(os.Getenv("MULTICA_MAX_PREVIEW_SIZE")),
+		AttachmentFrameAncestors:          origins,
+		PluginSurfaceOrigin:               strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PLUGIN_SURFACE_ORIGIN")), "/"),
+		LLMAPIKey:                         strings.TrimSpace(os.Getenv("MULTICA_LLM_API_KEY")),
+		LLMBaseURL:                        strings.TrimSpace(os.Getenv("MULTICA_LLM_BASE_URL")),
+		LLMDefaultModel:                   strings.TrimSpace(os.Getenv("MULTICA_LLM_DEFAULT_MODEL")),
+		LLMMaxRetries:                     opts.LLMMaxRetries,
+		LLMDisableThinking:                opts.LLMDisableThinking,
+		ServerVersion:                     normalizeServerVersion(version),
+		GitExtraCACerts:                   gitca.Load(slog.Default()),
+		AgentTokenBudget:                  envNonNegativeInt64("MULTICA_AGENT_TOKEN_BUDGET", defaultAgentTokenBudget),
+		AgentMaxTurns:                     int(envNonNegativeInt64("MULTICA_AGENT_MAX_TURNS", defaultAgentMaxTurns)),
+		AgentWallClock:                    envNonNegativeDuration("MULTICA_AGENT_TIMEOUT", defaultAgentWallClock),
+		AgentProgressGrace:                envNonNegativeDuration("MULTICA_AGENT_PROGRESS_GRACE", defaultAgentProgressGrace),
+		AgentProgressCheckpointExtensions: opts.AgentProgressCheckpointExtensions,
 	}
 	h := handler.New(queries, pool, hub, bus, emailSvc, store, cfSigner, analyticsClient, signupConfig, daemonHub)
 	// PLATFORM_ADMIN_EMAILS bootstraps existing super admins at startup;

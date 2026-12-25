@@ -106,7 +106,7 @@ func (b *cursorBackgroundTools) Send(msg Message) {
 }
 
 func (b *cursorBackgroundTools) SendResult(call cursorToolCall) {
-	b.Send(Message{Type: MessageToolResult, Tool: call.Name, CallID: call.CallID, Output: call.Result})
+	b.Send(Message{Type: MessageToolResult, Tool: call.Name, CallID: call.CallID, Output: call.Result, IsError: call.IsError})
 }
 
 func (b *cursorBackgroundTools) Add(call cursorToolCall) {
@@ -239,7 +239,7 @@ func (b *cursorBackgroundTools) Close() {
 			// The stream is closing, so preserve even unverifiable launch
 			// payloads without pretending cleanup succeeded in native accounting.
 			b.logger.Warn("Cursor background cleanup unconfirmed at close", "call_id", tool.call.CallID)
-			trySend(b.messages, Message{Type: MessageToolResult, Tool: tool.call.Name, CallID: tool.call.CallID, Output: tool.call.Result})
+			trySend(b.messages, Message{Type: MessageToolResult, Tool: tool.call.Name, CallID: tool.call.CallID, Output: tool.call.Result, IsError: tool.call.IsError})
 			tool.process.Close()
 		}
 		b.tools = nil

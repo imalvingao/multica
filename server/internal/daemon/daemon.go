@@ -39,6 +39,7 @@ import (
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
 	"github.com/multica-ai/multica/server/pkg/httptransport"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 	"github.com/multica-ai/multica/server/pkg/skillbundle"
@@ -6968,11 +6969,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// under-reports billing.
 	if len(result.Usage) > 0 {
 		var telemetry taskUsageTelemetry
-		if last, recent, total := progress.telemetry(awakeclock.Now()); !last.IsZero() {
-			telemetry.LastProgressAt = &last
-			telemetry.Compactions = recent
-			telemetry.TotalCompactions = total
-		}
+		progress.telemetry(awakeclock.Now()).applyTo(&telemetry)
 		if usageErr := d.client.ReportTaskUsage(finalCtx, task.ID, result.Usage, telemetry); usageErr != nil {
 			taskLog.Warn("report task usage failed", "error", usageErr)
 		}
@@ -6997,6 +6994,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// got a single message out of must not stay this issue's resume
 		// pointer (MUL-8188).
 		ack := taskCancelAcknowledgement(result, err, provider)
+		ack.Handoff = d.noProgressCancelHandoff(finalCtx, task.ID, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
@@ -7037,9 +7035,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// outright, skip reporting — the complete/fail callbacks would fail
 	// anyway. Reuse shouldInterruptAgent so this guard honors the same
 	// signals as the in-flight watcher.
-	if status, err := d.client.GetTaskStatus(finalCtx, task.ID); shouldInterruptAgent(status, err) {
+	if state, err := d.client.GetTaskState(finalCtx, task.ID); shouldInterruptAgent(state.Status, err) {
 		taskLog.Info("task cancelled during execution, discarding result",
-			"status", status, "error", err, "branch_name", result.BranchName)
+			"status", state.Status, "failure_reason", state.FailureReason, "error", err, "branch_name", result.BranchName)
 		// Same contract as the poll-cancelled path above: the transcript is
 		// flushed, so let the server settle its deferred chat finalization, and
 		// carry the finalized branch so cancelled work stays discoverable. No
@@ -7049,7 +7047,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// completed/failed rows the complete/fail callback is the
 		// authoritative channel and a stale run's late ack must not touch
 		// them.
-		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, taskCancelAcknowledgement(result, nil, provider)); ackErr != nil {
+		ack := taskCancelAcknowledgement(result, nil, provider)
+		ack.Handoff = noProgressHandoffForCancel(state, err, progress, result)
+		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
 		}
 		terminalSummaryPhase = "cancelled"
@@ -7162,6 +7162,72 @@ func taskCancelAcknowledgement(result TaskResult, runErr error, provider string)
 		ack.ProcessCleanupCheck = result.ProcessCleanupCheck
 	}
 	return ack
+}
+
+// noProgressCancelHandoff queries the server's terminal state after the
+// watcher interrupted the run, then builds the bounded handoff when the server
+// cancelled for no_progress_timeout.
+func (d *Daemon) noProgressCancelHandoff(ctx context.Context, taskID string, progress *runProgress, result TaskResult) string {
+	state, err := d.client.GetTaskState(ctx, taskID)
+	return noProgressHandoffForCancel(state, err, progress, result)
+}
+
+// noProgressHandoffForCancel resolves the daemon-side handoff for a terminal
+// cancellation. It never attaches a handoff to other cancellation reasons. If
+// the status lookup itself failed, only the local guard's own no-progress
+// outcome can justify one; the server still applies the same failure-reason
+// guard before persisting.
+func noProgressHandoffForCancel(state TaskStatusState, stateErr error, progress *runProgress, result TaskResult) string {
+	noProgress := taskfailure.ReasonNoProgressTimeout.String()
+	if stateErr == nil {
+		if state.FailureReason != noProgress {
+			return ""
+		}
+		trigger := state.ProgressTrigger
+		if trigger == "" {
+			trigger = progress.cancelTrigger()
+		}
+		if trigger == "" {
+			trigger = progressguard.TriggerNoProgress
+		}
+		if handoff := progress.cancellationHandoff(trigger); handoff != "" {
+			return handoff
+		}
+		if result.FailureReason == noProgress {
+			return boundedLocalNoProgressHandoff(result.Comment)
+		}
+		return ""
+	}
+	if result.FailureReason != noProgress && progress.cancelTrigger() == "" {
+		return ""
+	}
+	trigger := progress.cancelTrigger()
+	if trigger == "" {
+		trigger = progressguard.TriggerNoProgress
+	}
+	if handoff := progress.cancellationHandoff(trigger); handoff != "" {
+		return handoff
+	}
+	if result.FailureReason == noProgress {
+		return boundedLocalNoProgressHandoff(result.Comment)
+	}
+	return ""
+}
+
+func boundedLocalNoProgressHandoff(comment string) string {
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		return ""
+	}
+	const prefix = "no progress guard:"
+	if !strings.HasPrefix(comment, prefix) {
+		return ""
+	}
+	comment = strings.TrimRight(comment, " \t\r\n")
+	if !strings.HasSuffix(comment, progressguard.ResumeHint) {
+		comment += "\n\n" + progressguard.ResumeHint
+	}
+	return progressguard.BoundHandoff(comment)
 }
 
 func taskRunFailureReason(err error) string {
@@ -10531,6 +10597,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				env.LocalWorktree.AbortWithReason(fmt.Errorf(
 					"could not remove the runtime's own files from the worktree before committing: %w", cleanupErr))
 			}
+			// A successful in-place task removes its progress checkpoint from
+			// the user's directory. Worktree tasks keep the file as part of
+			// the branch deliverable, and failed or blocked runs keep it for
+			// handoff inspection.
+			if env.LocalDirectory && env.LocalWorktree == nil && taskResult.Status == "completed" {
+				if cerr := execenv.CleanupProgressCheckpoint(env.WorkDir); cerr != nil {
+					d.logger.Warn("execenv: cleanup progress checkpoint failed", "error", cerr)
+				}
+			}
 		}()
 	}
 	taskTempDir, taskTempLock, err := ensureTaskTempDir(env.RootDir, task.WorkspaceID, task.ID)
@@ -10612,10 +10687,26 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if supplementSupported {
 		taskCapabilities = append(taskCapabilities, protocol.DaemonCapabilityTaskSupplementV1)
 	}
-	taskSupplementNegotiated, err := d.client.StartTask(prepareCtx, task, taskCapabilities...)
+	if d.cfg.AgentProgressGrace > 0 {
+		taskCapabilities = append(taskCapabilities, protocol.DaemonCapabilityProgressCheckpointV1)
+	}
+	startOutcome, err := d.client.StartTaskWithOutcome(prepareCtx, task, taskCapabilities...)
 	if err != nil {
 		stopPrepareLease()
 		return TaskResult{}, fmt.Errorf("start task failed: %w", err)
+	}
+	taskSupplementNegotiated := startOutcome.SupplementNegotiated
+	if progress := runProgressFromContext(ctx); progress != nil {
+		if startOutcome.ProgressPolicy != nil {
+			progress.configure(*startOutcome.ProgressPolicy, env.WorkDir, true)
+		} else {
+			if startOutcome.ProgressPolicyInvalidReason != "" {
+				taskLog.Warn("progress policy ignored; falling back to local policy with zero extensions",
+					"reason", startOutcome.ProgressPolicyInvalidReason,
+					"grace", d.cfg.AgentProgressGrace.String())
+			}
+			progress.configure(progressguard.DefaultPolicy(d.cfg.AgentProgressGrace), env.WorkDir, false)
+		}
 	}
 	if taskSupplementNegotiated {
 		// Register before provider launch so a hint cannot arrive in the gap
@@ -11768,6 +11859,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// without a file write, or after a compaction storm. Route through the
 		// blocked path with a dedicated failure_reason.
 		comment := result.Error
+		if handoff := runProgressFromContext(ctx).handoffText(); handoff != "" {
+			comment = handoff
+		}
 		if comment == "" {
 			comment = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
 		}
@@ -12223,11 +12317,7 @@ func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomi
 					continue
 				}
 				var telemetry taskUsageTelemetry
-				if last, recent, total := runProgressFromContext(ctx).telemetry(awakeclock.Now()); !last.IsZero() {
-					telemetry.LastProgressAt = &last
-					telemetry.Compactions = recent
-					telemetry.TotalCompactions = total
-				}
+				runProgressFromContext(ctx).telemetry(awakeclock.Now()).applyTo(&telemetry)
 				// Preserve ordering with the terminal report even when the run is
 				// cancelled. The HTTP timeout still bounds an in-flight request.
 				if err := d.client.ReportTaskUsageSnapshot(context.WithoutCancel(ctx), taskID, entries, telemetry); err != nil {
@@ -12405,10 +12495,13 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	if progress == nil {
 		progress = newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
 	}
+	// Tests and alternate callers that bypass StartTask still get the local
+	// fallback policy with zero checkpoint extensions.
+	progress.configure(progressguard.DefaultPolicy(d.cfg.AgentProgressGrace), opts.Cwd, false)
 	var noProgressFired atomic.Bool
 	progressCtx, stopProgressGuard := context.WithCancel(agentCtx)
 	defer stopProgressGuard()
-	if grace := d.cfg.AgentProgressGrace; grace > 0 {
+	if grace := progress.graceValue(); grace > 0 {
 		var nudge func(context.Context, string) error
 		if opts.EnableTaskSupplement && session.Supplement != nil {
 			supplement := session.Supplement
@@ -12422,6 +12515,16 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		}
 		taskLog.Debug("no-progress guard armed", "grace", grace.String())
 		go d.runProgressGuard(progressCtx, grace, progress, nudge, agentCancel, &noProgressFired, taskLog)
+	}
+	noProgressFailureText := func() string {
+		if handoff := progress.handoffText(); handoff != "" {
+			return handoff
+		}
+		grace := progress.graceValue()
+		if grace <= 0 {
+			grace = d.cfg.AgentProgressGrace
+		}
+		return noProgressTimeoutReason(grace)
 	}
 
 	// drainFinished closes after the drain goroutine has flushed the last
@@ -12647,9 +12750,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				case agent.MessageToolUse:
 					n := toolCount.Add(1)
 					inFlightTools.Add(1)
-					if progress.recordToolUse(msg.Tool, awakeNow, observedAt) {
-						taskLog.Debug("file-write progress recorded", "tool", msg.Tool)
-					}
+					progress.recordToolUse(msg.Tool, msg.CallID, msg.Input, awakeNow, observedAt)
 					taskLog.Info(fmt.Sprintf("tool #%d: %s", n, msg.Tool))
 					mu.Lock()
 					sealPendingLocked()
@@ -12692,12 +12793,17 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 						}
 					}
 					output, outputTruncated := toolOutputPreview(msg.Output)
-					mu.Lock()
-					sealPendingLocked()
 					toolName := msg.Tool
 					if toolName == "" && msg.CallID != "" {
 						toolName = callIDToTool[msg.CallID]
 					}
+					if recorded, outcome := progress.recordToolResult(toolName, msg.CallID, msg.IsError, msg.Status, awakeNow, observedAt); recorded {
+						taskLog.Debug("file-write progress recorded", "tool", toolName)
+					} else if outcome != "" {
+						taskLog.Debug("tool result did not record progress", "tool", toolName, "reason", outcome)
+					}
+					mu.Lock()
+					sealPendingLocked()
 					s := msgSeq.Add(1)
 					taskLog.Info("tool_result observed", "seq", s, "tool", toolName, "call_id", msg.CallID)
 					batch = append(batch, TaskMessageData{
@@ -12860,9 +12966,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			}
 		} else if noProgressFired.Load() && !terminalObserved() && result.Status != "cleanup_unconfirmed" {
 			result.Status = "no_progress_timeout"
-			if result.Error == "" {
-				result.Error = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
-			}
+			result.Error = noProgressFailureText()
 		}
 		return result, toolCount.Load(), nil
 	case <-drainCtx.Done():
@@ -12922,9 +13026,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					return result, toolCount.Load(), nil
 				}
 				result.Status = "no_progress_timeout"
-				if result.Error == "" {
-					result.Error = noProgressTimeoutReason(d.cfg.AgentProgressGrace)
-				}
+				result.Error = noProgressFailureText()
 				return result, toolCount.Load(), nil
 			}
 			if session.CleanupRequired {
@@ -12932,7 +13034,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			}
 			return agent.Result{
 				Status: "no_progress_timeout",
-				Error:  noProgressTimeoutReason(d.cfg.AgentProgressGrace),
+				Error:  noProgressFailureText(),
 			}, toolCount.Load(), nil
 		}
 		// Distinguish external cancellation (e.g. server-initiated cancel

@@ -502,9 +502,10 @@ func (b *codebuddyBackend) handleUser(msg codebuddySDKMessage, ch chan<- Message
 				resultStr = string(block.Content)
 			}
 			trySend(ch, Message{
-				Type:   MessageToolResult,
-				CallID: block.ToolUseID,
-				Output: resultStr,
+				Type:    MessageToolResult,
+				CallID:  block.ToolUseID,
+				Output:  resultStr,
+				IsError: block.IsError,
 			})
 		}
 	}
@@ -692,6 +693,7 @@ type codebuddyContentBlock struct {
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Content   json.RawMessage `json:"content,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
 }
 
 type codebuddyControlRequestPayload struct {

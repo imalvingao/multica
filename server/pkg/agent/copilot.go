@@ -324,9 +324,10 @@ func handleCopilotEvent(evt copilotEvent, st *copilotEventState) []Message {
 			}
 		}
 		msgs = append(msgs, Message{
-			Type:   MessageToolResult,
-			CallID: tc.ToolCallID,
-			Output: resultContent,
+			Type:    MessageToolResult,
+			CallID:  tc.ToolCallID,
+			Output:  resultContent,
+			IsError: !tc.Success,
 		})
 
 	case "assistant.turn_start":

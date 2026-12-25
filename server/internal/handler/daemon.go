@@ -41,6 +41,7 @@ import (
 	"github.com/multica-ai/multica/server/pkg/agent"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 	"github.com/multica-ai/multica/server/pkg/skillbundle"
@@ -5794,6 +5795,25 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("start task: failed to load negotiated supplement capability", "task_id", taskID, "error", capabilityErr)
 		}
 	}
+	// Echo the progress policy only to daemons that offered the capability.
+	// Invalid server policy configuration (or a disabled backstop) omits the
+	// echo so the daemon fails closed to its local zero-extension policy.
+	if slices.Contains(req.Capabilities, protocol.DaemonCapabilityProgressCheckpointV1) {
+		policy := progressguard.Policy{
+			Grace:                   h.cfg.AgentProgressGrace,
+			MaxStrikes:              progressguard.DefaultMaxStrikes,
+			MaxCheckpointExtensions: h.cfg.AgentProgressCheckpointExtensions,
+		}
+		wire := policy.Protocol()
+		if policy.Validate() == nil && wire.GraceSeconds > 0 {
+			resp.ProgressPolicyCapability = protocol.DaemonCapabilityProgressCheckpointV1
+			resp.ProgressPolicy = &wire
+		} else {
+			slog.Warn("start task: progress policy not advertised due to invalid server configuration",
+				"task_id", taskID, "grace", h.cfg.AgentProgressGrace.String(),
+				"max_checkpoint_extensions", h.cfg.AgentProgressCheckpointExtensions)
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -6580,31 +6600,19 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Usage []TaskUsagePayload `json:"usage"`
-		// Snapshot marks a mid-run cumulative report from a daemon that meters
-		// while its agent works (STOE-30). Rows are upserted per (task_id,
-		// provider, model), so repeated snapshots for the same model do not
-		// accumulate. A terminal report is authoritative for every provider it
-		// includes and removes that provider's model rows missing from its
-		// payload, which folds a live fallback key (such as Codex's "unknown")
-		// into the resolved model. The additive metrics counter and per-run
-		// cache-ratio log stay on the terminal report: summing each cumulative
-		// snapshot into RecordLLMUsage would bill the same tokens once per flush.
-		Snapshot bool `json:"snapshot"`
-		// LastProgressAt is the daemon's last observed file-write progress for
-		// this run. It moves only when a file-writing tool completes, so it
-		// stays old while a loop burns tokens without changing the worktree.
-		LastProgressAt *time.Time `json:"last_progress_at,omitempty"`
-		// Compactions and TotalCompactions report context compaction
-		// boundaries seen by the daemon: the most recent window and the run
-		// total. A burst inside a 30-minute window indicates a compaction loop.
-		Compactions      int `json:"compactions,omitempty"`
-		TotalCompactions int `json:"total_compactions,omitempty"`
-	}
+	var req taskUsageRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	// Parse progress telemetry tolerantly: malformed optional metadata must
+	// never reject the report or block usage persistence. The guard falls
+	// back to the legacy rule below.
+	observedAt := time.Now().UTC()
+	telemetry := parseTaskUsageTelemetry(req, observedAt)
+	if telemetry.InvalidReason != "" {
+		slog.Warn("task usage progress telemetry invalid; falling back to legacy no-progress rule",
+			"task_id", taskID, "reason", telemetry.InvalidReason)
 	}
 
 	// Provider is lowercased on write so client-side pricing lookups tolerate
@@ -6787,8 +6795,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	// thresholds that look like a runaway or compaction loop. Snapshots replace
 	// matching per-model rows; terminal reports also drop stale rows for the
 	// providers they include.
-	if len(req.Usage) > 0 || req.LastProgressAt != nil || req.Compactions > 0 || req.TotalCompactions > 0 {
-		now := time.Now().UTC()
+	if len(req.Usage) > 0 || telemetry.LastProgressAt != nil || telemetry.Compactions > 0 || telemetry.TotalCompactions > 0 {
 		failureReason := ""
 		if task.FailureReason.Valid {
 			failureReason = task.FailureReason.String
@@ -6796,13 +6803,13 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		summary := buildTaskUsageSummary(
 			taskTokenTotalsFromPayloads(req.Usage),
 			taskUsageStartedAt(task),
-			now,
-			req.Compactions,
-			req.TotalCompactions,
-			req.LastProgressAt,
+			observedAt,
+			telemetry.Compactions,
+			telemetry.TotalCompactions,
+			telemetry.LastProgressAt,
 			failureReason,
 		)
-		alerts := evaluateTaskUsageAlerts(summary, taskDiffLinesApproximation(req.LastProgressAt, now))
+		alerts := evaluateTaskUsageAlerts(summary, taskDiffLinesApproximation(telemetry.LastProgressAt, observedAt))
 		logTaskUsageReport(taskID, req.Snapshot, summary, alerts)
 	}
 
@@ -6819,8 +6826,14 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		if h.cfg.AgentTokenBudget > 0 && !terminalCleanupFailed {
 			stopped = h.enforceTaskTokenBudget(r.Context(), task, taskID)
 		}
-		if !stopped && h.cfg.AgentProgressGrace > 0 && req.LastProgressAt != nil {
-			h.enforceTaskNoProgress(r.Context(), task, taskID, req.LastProgressAt, time.Now().UTC())
+		if !stopped && h.cfg.AgentProgressGrace > 0 && telemetry.LastProgressAt != nil {
+			h.enforceTaskNoProgress(r.Context(), task, taskID, progressguard.BackstopInput{
+				LastProgressAt:          telemetry.LastProgressAt,
+				LastEffectiveProgressAt: telemetry.LastEffectiveProgressAt,
+				LastCheckpointAt:        telemetry.LastCheckpointAt,
+				CheckpointExtensions:    telemetry.CheckpointExtensions,
+				TelemetryInvalidReason:  telemetry.InvalidReason,
+			}, observedAt)
 		}
 	}
 
@@ -6918,7 +6931,37 @@ func (h *Handler) GetTaskStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": task.Status})
+	response := map[string]string{"status": task.Status}
+	if task.FailureReason.Valid && task.FailureReason.String != "" {
+		response["failure_reason"] = task.FailureReason.String
+	}
+	if task.FailureReason.String == taskfailure.ReasonNoProgressTimeout.String() {
+		if trigger := noProgressTriggerFromTaskError(task.Error.String); trigger != "" {
+			response["progress_trigger"] = trigger
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// noProgressTriggerFromTaskError extracts the bounded guard trigger from the
+// task error text written by the server backstop or daemon handoff. Unknown
+// values are ignored so the daemon can fall back to its own local state.
+func noProgressTriggerFromTaskError(errorText string) string {
+	const marker = "trigger="
+	idx := strings.Index(errorText, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := errorText[idx+len(marker):]
+	if end := strings.IndexAny(rest, " \t\r\n;,"); end >= 0 {
+		rest = rest[:end]
+	}
+	switch rest {
+	case progressguard.TriggerNoProgress, progressguard.TriggerCompactionStorm, progressguard.TriggerHardCeiling:
+		return rest
+	default:
+		return ""
+	}
 }
 
 func (h *Handler) FailTask(w http.ResponseWriter, r *http.Request) {
@@ -7260,6 +7303,11 @@ type TaskCancelAckRequest struct {
 	// (MUL-8188). Recorded so later triggers start fresh instead of resuming
 	// into the same hang. Older daemons never send it.
 	RetiredSessionID string `json:"retired_session_id,omitempty"`
+	// Handoff is the bounded, whitelisted no-progress cancellation handoff
+	// produced by the daemon. It is persisted only for a terminal
+	// no_progress_timeout task and upgrades the server's fallback comment in
+	// place, so the issue keeps exactly one handoff across either race order.
+	Handoff string `json:"handoff,omitempty"`
 }
 
 func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
@@ -7281,6 +7329,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	req.BranchName = util.SanitizeTextForPostgres(req.BranchName)
 	req.DurableWorkDir = util.SanitizeTextForPostgres(req.DurableWorkDir)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
+	req.Handoff = util.SanitizeTextForPostgres(req.Handoff)
 
 	// Terminal deliveries first, failing LOUD on persistence errors: these
 	// fields are the only pointer to a cancelled task's work, and the daemon
@@ -7341,6 +7390,17 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 			slog.Error("cancel ack: retire session failed",
 				"task_id", taskID, "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to retire session")
+			return
+		}
+	}
+	if handoff := strings.TrimSpace(req.Handoff); handoff != "" && h.TaskService != nil {
+		// Fail loud so the daemon retries: a transient write error must not
+		// leave the issue with only the server placeholder. Idempotent for
+		// replays and ignored for any non-no_progress cancellation.
+		if _, err := h.TaskService.EnsureNoProgressHandoffComment(r.Context(), task.ID, handoff, true); err != nil {
+			slog.Error("cancel ack: persist no-progress handoff failed",
+				"task_id", taskID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to persist no-progress handoff")
 			return
 		}
 	}

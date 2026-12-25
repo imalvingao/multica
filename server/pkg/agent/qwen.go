@@ -267,6 +267,7 @@ type qwenContentBlock struct {
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Content   json.RawMessage `json:"content,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
 }
 
 type qwenStreamState struct {
@@ -417,7 +418,7 @@ func handleQwenUser(raw json.RawMessage, ch chan<- Message) {
 	}
 	for _, block := range message.Content {
 		if block.Type == "tool_result" {
-			trySend(ch, Message{Type: MessageToolResult, CallID: block.ToolUseID, Output: qwenToolResultOutput(block.Content)})
+			trySend(ch, Message{Type: MessageToolResult, CallID: block.ToolUseID, Output: qwenToolResultOutput(block.Content), IsError: block.IsError})
 		}
 	}
 }

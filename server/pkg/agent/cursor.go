@@ -263,9 +263,10 @@ func (b *cursorBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 
 			case "tool_result":
 				background.Send(Message{
-					Type:   MessageToolResult,
-					CallID: evt.ToolID,
-					Output: evt.Output,
+					Type:    MessageToolResult,
+					CallID:  evt.ToolID,
+					Output:  evt.Output,
+					IsError: evt.IsError,
 				})
 
 			case "result":
@@ -719,10 +720,11 @@ func (t *cursorThinkingStream) complete() {
 // cursorToolCall is a top-level `tool_call` event projected onto the fields the
 // daemon transcript needs.
 type cursorToolCall struct {
-	Name   string
-	CallID string
-	Input  map[string]any
-	Result string
+	Name    string
+	CallID  string
+	Input   map[string]any
+	Result  string
+	IsError bool
 
 	Background bool
 	PID        int
@@ -783,6 +785,12 @@ func parseCursorToolCall(evt *cursorStreamEvent) cursorToolCall {
 	call.Input = payload.Args
 	if len(payload.Result) > 0 {
 		call.Result = string(payload.Result)
+		var resultEnvelope map[string]json.RawMessage
+		if json.Unmarshal(payload.Result, &resultEnvelope) == nil {
+			if raw, ok := resultEnvelope["failure"]; ok && len(raw) > 0 && string(raw) != "null" {
+				call.IsError = true
+			}
+		}
 		if call.Name == "shell" {
 			call.Background = cursorResultReportsBackground(payload.Result)
 			var metadata struct {

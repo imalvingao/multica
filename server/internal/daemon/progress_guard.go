@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
+	"github.com/multica-ai/multica/server/pkg/progressguard"
 )
 
 const (
@@ -18,23 +21,19 @@ const (
 	// The effective interval is also shortened with the grace period so tests
 	// and small per-run budgets do not wait a full minute.
 	progressGuardMaxTick = time.Minute
-	// progressGuardMaxStrikes is the number of consecutive grace periods
-	// without a file write (or the number of compaction storms) that stops the
-	// run with failure_reason=no_progress_timeout.
-	progressGuardMaxStrikes = 3
+	// progressGuardMaxStrikes is the legacy fixed strike count kept for callers
+	// that only have a grace period; the active policy carries MaxStrikes.
+	progressGuardMaxStrikes = progressguard.DefaultMaxStrikes
 	// compactionStormWindow is the rolling window used to detect repeated
 	// main-thread context compactions.
 	compactionStormWindow = 30 * time.Minute
 	// compactionStormThreshold is how many compact_boundary events inside
 	// compactionStormWindow count as a no-progress strike.
 	compactionStormThreshold = 6
+	// maxRecentToolNames bounds handoff diagnostics for runs without a valid
+	// checkpoint.
+	maxRecentToolNames = 8
 )
-
-// progressGuardNudgeText is the gentle course-correction prompt injected once
-// through the task supplement channel on the first no-progress strike.
-const progressGuardNudgeText = "[PROGRESS CHECK] No file changes have been recorded for a while. " +
-	"Please make a concrete edit to the workspace now, or if the task is already complete or blocked, " +
-	"stop and report the final outcome clearly. Avoid repeating read-only exploration or compaction loops."
 
 // progressGuardTickInterval returns the polling interval for a grace period.
 // Production grace periods poll at most once per minute; shorter periods poll
@@ -68,47 +67,173 @@ func isFileWriteTool(tool string) bool {
 	}
 }
 
-// runProgress tracks one task run's file-write progress, no-progress strikes
-// and recent compaction boundaries. All time readings passed in are awake
-// clock readings (see awakeclock) except wallNow, which is the wall-clock
-// timestamp reported to the server as last_progress_at.
+// progressLogEvent is emitted by tick and logged by the guard after releasing
+// the progress mutex, so a slow log sink never blocks state updates.
+type progressLogEvent struct {
+	Level slog.Level
+	Msg   string
+	Attrs []any
+}
+
+func logProgressEvent(logger *slog.Logger, event progressLogEvent) {
+	if logger == nil {
+		return
+	}
+	logger.Log(context.Background(), event.Level, event.Msg, event.Attrs...)
+}
+
+type progressNudge struct {
+	Strike int
+	Reason string
+	Text   string
+}
+
+type progressTickResult struct {
+	Strike  int
+	Reason  string
+	Cancel  bool
+	Trigger string
+	Nudge   *progressNudge
+	Events  []progressLogEvent
+}
+
+// runProgress tracks one task run's confirmed file writes, validated
+// checkpoints, no-progress strikes, extension quota and recent compaction
+// boundaries. Time readings passed in are awake clock readings except wall
+// timestamps, which are reported to the server and rendered in reminders and
+// handoff text.
 type runProgress struct {
-	mu                sync.Mutex
-	grace             time.Duration
-	lastProgressAwake time.Duration
-	lastProgressWall  time.Time
-	nextStrikeAwake   time.Duration
-	strikes           int
-	compactions       []time.Duration
-	totalCompactions  int
+	mu      sync.Mutex
+	policy  progressguard.Policy
+	workDir string
+	report  bool
+	armed   bool
+	stopped bool
+
+	runStartAwake time.Duration
+	runStartWall  time.Time
+
+	segmentStartAwake  time.Duration
+	segmentStartWall   time.Time
+	lastProgressAwake  time.Duration
+	lastProgressWall   time.Time
+	lastEffectiveAwake time.Duration
+	lastEffectiveWall  time.Time
+
+	nextStrikeAwake time.Duration
+	strikes         int
+	extensionsUsed  int
+	remindersSent   int
+
+	compactions      []time.Duration
+	totalCompactions int
+
+	checkpointSig           string
+	accepted                *acceptedCheckpoint
+	acceptedDigest          string
+	acceptedEvidence        map[string]struct{}
+	lastCheckpointWall      *time.Time
+	checkpointInvalidReason string
+
+	pendingWrites map[string]pendingToolWrite
+	pendingOrder  []string
+	toolCalls     int
+	recentTools   []string
+
+	cancelSnapshot  *cancelSnapshot
+	canceledAtAwake time.Duration
 }
 
 func newRunProgress(grace time.Duration, awakeNow time.Duration, wallNow time.Time) *runProgress {
-	return &runProgress{
-		grace:             grace,
-		lastProgressAwake: awakeNow,
-		lastProgressWall:  wallNow.UTC(),
-		nextStrikeAwake:   awakeNow + grace,
+	wall := wallNow.UTC()
+	policy := progressguard.DefaultPolicy(grace)
+	p := &runProgress{
+		policy:             policy,
+		runStartAwake:      awakeNow,
+		runStartWall:       wall,
+		segmentStartAwake:  awakeNow,
+		segmentStartWall:   wall,
+		lastProgressAwake:  awakeNow,
+		lastProgressWall:   wall,
+		lastEffectiveAwake: awakeNow,
+		lastEffectiveWall:  wall,
 	}
+	if grace > 0 {
+		p.nextStrikeAwake = awakeNow + grace
+	}
+	return p
 }
 
-// recordToolUse records a tool invocation. File-writing tools reset the
-// no-progress countdown and refresh last_progress_at; every other tool is
-// ignored.
-func (p *runProgress) recordToolUse(tool string, awakeNow time.Duration, wallNow time.Time) bool {
-	if p == nil || !isFileWriteTool(tool) {
-		return false
+// configure installs the negotiated (or local fallback) policy and workdir.
+// It is idempotent so the StartTask negotiation wins over the later helper
+// fallback in executeAndDrain.
+func (p *runProgress) configure(policy progressguard.Policy, workDir string, reportNewFields bool) {
+	if p == nil {
+		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.lastProgressAwake = awakeNow
-	p.lastProgressWall = wallNow.UTC()
-	p.strikes = 0
-	p.nextStrikeAwake = awakeNow + p.grace
-	return true
+	if p.armed {
+		return
+	}
+	if policy.Grace < 0 || policy.MaxStrikes <= 0 || policy.MaxCheckpointExtensions < 0 || policy.MaxCheckpointExtensions > progressguard.MaxCheckpointExtensionsLimit {
+		policy = progressguard.DefaultPolicy(p.policy.Grace)
+		reportNewFields = false
+	}
+	if policy.Grace > 0 {
+		if err := policy.Validate(); err != nil {
+			policy = progressguard.DefaultPolicy(p.policy.Grace)
+			reportNewFields = false
+		}
+	} else {
+		policy.MaxCheckpointExtensions = 0
+		policy.MaxStrikes = progressguard.DefaultMaxStrikes
+	}
+	p.policy = policy
+	p.report = reportNewFields
+	if workDir != "" {
+		if abs, err := filepath.Abs(workDir); err == nil {
+			p.workDir = abs
+		} else {
+			p.workDir = workDir
+		}
+	}
+	p.armed = true
+	if policy.Grace > 0 {
+		p.nextStrikeAwake = p.segmentStartAwake + policy.Grace
+	} else {
+		p.nextStrikeAwake = 0
+	}
+	p.checkpointSig = currentCheckpointSignature(p.workDir)
 }
 
-// recordCompaction records one main-thread compact_boundary event.
+func currentCheckpointSignature(workDir string) string {
+	path := checkpointPathForWorkDir(workDir)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	return checkpointStatSignature(info)
+}
+
+func (p *runProgress) graceValue() time.Duration {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.policy.Grace
+}
+
+func (p *runProgress) wallAt(awakeNow time.Duration) time.Time {
+	if p == nil {
+		return time.Now().UTC()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.runStartWall.Add(awakeNow - p.runStartAwake)
+}
+
 func (p *runProgress) recordCompaction(awakeNow time.Duration) {
 	if p == nil {
 		return
@@ -131,44 +256,418 @@ func (p *runProgress) pruneCompactionsLocked(awakeNow time.Duration) {
 	}
 }
 
-// check evaluates the guard at awakeNow and returns the 1-based strike number
-// and reason when a new strike is issued. A grace period of zero disables the
-// guard. A compaction storm inside the rolling window triggers a strike once
-// and clears the window so the next burst can trigger again.
-func (p *runProgress) check(awakeNow time.Duration) (strike int, reason string) {
-	if p == nil || p.grace <= 0 {
-		return 0, ""
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneCompactionsLocked(awakeNow)
-	storm := len(p.compactions) >= compactionStormThreshold
-	stale := awakeNow >= p.nextStrikeAwake
-	if !storm && !stale {
-		return 0, ""
-	}
-	p.strikes++
-	if storm {
-		reason = "compaction_storm"
-		p.compactions = nil
-	} else {
-		reason = "no_progress"
-	}
-	p.nextStrikeAwake = awakeNow + p.grace
-	return p.strikes, reason
+func (p *runProgress) checkpointPathLocked() string {
+	return checkpointPathForWorkDir(p.workDir)
 }
 
-// telemetry returns the wall-clock timestamp of the last file write (or run
-// start when no write has happened yet), the compaction count in the rolling
-// window, and the total compactions seen during the run.
-func (p *runProgress) telemetry(awakeNow time.Duration) (lastProgressAt time.Time, recentCompactions, totalCompactions int) {
+func (p *runProgress) checkpointStatusLocked() string {
+	status := ""
+	if p.accepted != nil {
+		status = p.accepted.Status
+	}
+	return checkpointSummaryStatus(p.accepted != nil, status, p.checkpointInvalidReason)
+}
+
+func (p *runProgress) rejectCheckpointLocked(reason string, result *progressTickResult) {
+	p.checkpointInvalidReason = reason
+	path := p.checkpointPathLocked()
+	result.Events = append(result.Events, progressLogEvent{
+		Level: slog.LevelWarn,
+		Msg:   "checkpoint_rejected",
+		Attrs: []any{"reason", reason, "path", path, "extensions_used", p.extensionsUsed},
+	})
+}
+
+func (p *runProgress) processCheckpointLocked(awakeNow time.Duration, wallNow time.Time, result *progressTickResult) {
+	if !p.armed {
+		return
+	}
+	data, sig, rejectReason, err := readCheckpointFile(p.workDir)
+	if errors.Is(err, os.ErrNotExist) {
+		p.checkpointSig = ""
+		return
+	}
+	if rejectReason == "" && err != nil {
+		rejectReason = "read_failed"
+	}
+	if sig != "" && sig == p.checkpointSig {
+		return
+	}
+	if sig != "" {
+		p.checkpointSig = sig
+	} else if rejectReason != "" {
+		p.checkpointSig = "error:" + rejectReason
+	}
+	if rejectReason != "" {
+		p.rejectCheckpointLocked(rejectReason, result)
+		return
+	}
+	cp, reason, _ := parseAndValidateCheckpoint(data)
+	if reason != "" {
+		p.rejectCheckpointLocked(reason, result)
+		return
+	}
+	digest := checkpointDigest(cp)
+	if p.accepted != nil {
+		if digest == p.acceptedDigest {
+			p.rejectCheckpointLocked("duplicate_content", result)
+			return
+		}
+		if !checkpointHasNewEvidence(cp, p.acceptedEvidence) {
+			p.rejectCheckpointLocked("no_new_evidence", result)
+			return
+		}
+	}
+	evidenceCopy := append([]string(nil), cp.Evidence...)
+	cpCopy := cp
+	cpCopy.Evidence = evidenceCopy
+	p.accepted = &cpCopy
+	p.acceptedDigest = digest
+	p.acceptedEvidence = checkpointEvidenceSet(cp)
+	p.checkpointInvalidReason = ""
+	acceptedWall := wallNow.UTC()
+	p.lastCheckpointWall = &acceptedWall
+
+	hardCeiling := p.policy.HardCeiling()
+	quotaRemaining := p.extensionsUsed < p.policy.MaxCheckpointExtensions
+	beforeHardCeiling := p.policy.Grace > 0 && awakeNow-p.segmentStartAwake < hardCeiling
+	extended := quotaRemaining && beforeHardCeiling
+	if extended {
+		p.extensionsUsed++
+		p.lastEffectiveAwake = awakeNow
+		p.lastEffectiveWall = acceptedWall
+		p.strikes = 0
+		p.nextStrikeAwake = awakeNow + p.policy.Grace
+	}
+	presult := progressTickResult{}
+	presult.Events = append(presult.Events, progressLogEvent{
+		Level: slog.LevelInfo,
+		Msg:   "checkpoint_accepted",
+		Attrs: []any{
+			"checkpoint_status", cp.Status,
+			"extension_granted", extended,
+			"extensions_used", p.extensionsUsed,
+			"max_checkpoint_extensions", p.policy.MaxCheckpointExtensions,
+			"path", p.checkpointPathLocked(),
+		},
+	})
+	if !extended {
+		presult.Events = append(presult.Events, progressLogEvent{
+			Level: slog.LevelInfo,
+			Msg:   "checkpoint_recorded_no_extension",
+			Attrs: []any{
+				"extensions_used", p.extensionsUsed,
+				"max_checkpoint_extensions", p.policy.MaxCheckpointExtensions,
+				"checkpoint_status", cp.Status,
+			},
+		})
+	}
+	result.Events = append(result.Events, presult.Events...)
+}
+
+func (p *runProgress) snapshotCancelLocked(trigger string) *cancelSnapshot {
+	earliest, latest := cancelDeadlines(p.policy, p.lastEffectiveWall, p.segmentStartWall)
+	snapshot := &cancelSnapshot{
+		trigger:        trigger,
+		reason:         trigger,
+		grace:          p.policy.Grace,
+		maxStrikes:     p.policy.MaxStrikes,
+		maxExtensions:  p.policy.MaxCheckpointExtensions,
+		extensionsUsed: p.extensionsUsed,
+		strikes:        p.strikes,
+		hardCeiling:    p.policy.HardCeiling(),
+		lastEffective:  p.lastEffectiveWall,
+		segmentStart:   p.segmentStartWall,
+		earliestCancel: earliest,
+		lastCheckpoint: p.lastCheckpointWall,
+		recentTools:    append([]string(nil), p.recentTools...),
+		toolCalls:      p.toolCalls,
+		checkpointNote: p.checkpointStatusLocked(),
+		invalidReason:  p.checkpointInvalidReason,
+	}
+	_ = latest
+	if p.accepted != nil {
+		cp := *p.accepted
+		cp.Evidence = append([]string(nil), p.accepted.Evidence...)
+		snapshot.accepted = &cp
+	}
+	if p.lastCheckpointWall != nil {
+		t := *p.lastCheckpointWall
+		snapshot.lastCheckpoint = &t
+	}
+	return snapshot
+}
+
+func (p *runProgress) cancelLocked(trigger string, wallNow time.Time, result *progressTickResult) {
+	if p.stopped {
+		return
+	}
+	p.stopped = true
+	snapshot := p.snapshotCancelLocked(trigger)
+	p.cancelSnapshot = snapshot
+	result.Cancel = true
+	result.Trigger = trigger
+	hardCeiling := p.policy.HardCeiling().String()
+	if trigger == progressguard.TriggerHardCeiling {
+		result.Events = append(result.Events, progressLogEvent{
+			Level: slog.LevelWarn,
+			Msg:   "progress guard hard ceiling",
+			Attrs: []any{
+				"trigger", trigger,
+				"grace", p.policy.Grace.String(),
+				"max_strikes", p.policy.MaxStrikes,
+				"max_checkpoint_extensions", p.policy.MaxCheckpointExtensions,
+				"extensions_used", p.extensionsUsed,
+				"strikes", p.strikes,
+				"hard_ceiling", hardCeiling,
+				"segment_start", formatUTC(p.segmentStartWall),
+				"last_effective_progress_at", formatUTC(p.lastEffectiveWall),
+			},
+		})
+	}
+	result.Events = append(result.Events, progressLogEvent{
+		Level: slog.LevelWarn,
+		Msg:   "progress guard cancelled",
+		Attrs: []any{
+			"trigger", trigger,
+			"reason", trigger,
+			"grace", p.policy.Grace.String(),
+			"max_strikes", p.policy.MaxStrikes,
+			"max_checkpoint_extensions", p.policy.MaxCheckpointExtensions,
+			"extensions_used", p.extensionsUsed,
+			"strikes", p.strikes,
+			"hard_ceiling", hardCeiling,
+			"segment_start", formatUTC(p.segmentStartWall),
+			"last_effective_progress_at", formatUTC(p.lastEffectiveWall),
+			"wall_now", formatUTC(wallNow),
+		},
+	})
+}
+
+// tick advances the guard state machine at awakeNow/wallNow. The documented
+// order is: validate checkpoint changes, enforce the hard ceiling, consume
+// stale strikes, detect a compaction storm, then emit one reminder when the
+// per-segment reminder cap allows.
+func (p *runProgress) tick(awakeNow time.Duration, wallNow time.Time) progressTickResult {
+	var result progressTickResult
 	if p == nil {
-		return time.Time{}, 0, 0
+		return result
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.policy.Grace <= 0 || p.stopped {
+		return result
+	}
+	if wallNow.IsZero() {
+		wallNow = p.runStartWall.Add(awakeNow - p.runStartAwake)
+	}
+
+	// 1. Checkpoint changes are validated before ceiling and strike checks so
+	// an accepted extension can still reset strikes in the same tick.
+	p.processCheckpointLocked(awakeNow, wallNow, &result)
+
+	// 2. Hard ceiling (S+K)*G is checked before strikes; a checkpoint can never
+	// extend beyond it.
+	if awakeNow-p.segmentStartAwake >= p.policy.HardCeiling() {
+		p.cancelLocked(progressguard.TriggerHardCeiling, wallNow, &result)
+		p.canceledAtAwake = awakeNow
+		return result
+	}
+
+	p.pruneCompactionsLocked(awakeNow)
+	storm := len(p.compactions) >= compactionStormThreshold
+	stale := p.nextStrikeAwake > 0 && awakeNow >= p.nextStrikeAwake
+
+	var strike int
+	var reason string
+	// 3/4. A storm consumes the strike for this tick; an overdue stale strike is
+	// not stacked on top of it. Otherwise catch up any missed grace periods so a
+	// coarse tick still reaches the same strike count as 1m ticks.
+	if storm {
+		p.strikes++
+		p.compactions = nil
+		p.nextStrikeAwake = awakeNow + p.policy.Grace
+		strike = p.strikes
+		reason = progressguard.TriggerCompactionStorm
+	} else if stale {
+		for p.strikes < p.policy.MaxStrikes && p.nextStrikeAwake > 0 && awakeNow >= p.nextStrikeAwake {
+			p.strikes++
+			p.nextStrikeAwake += p.policy.Grace
+		}
+		strike = p.strikes
+		reason = progressguard.TriggerNoProgress
+	}
+	if strike == 0 {
+		return result
+	}
+	result.Strike = strike
+	result.Reason = reason
+	result.Events = append(result.Events, progressLogEvent{
+		Level: slog.LevelWarn,
+		Msg:   "progress guard strike",
+		Attrs: []any{
+			"strike", strike,
+			"reason", reason,
+			"grace", p.policy.Grace.String(),
+			"max_strikes", p.policy.MaxStrikes,
+			"extensions_used", p.extensionsUsed,
+			"hard_ceiling", p.policy.HardCeiling().String(),
+			"segment_start", formatUTC(p.segmentStartWall),
+			"last_effective_progress_at", formatUTC(p.lastEffectiveWall),
+		},
+	})
+	if p.strikes >= p.policy.MaxStrikes {
+		trigger := progressguard.TriggerNoProgress
+		if reason == progressguard.TriggerCompactionStorm {
+			trigger = progressguard.TriggerCompactionStorm
+		}
+		p.cancelLocked(trigger, wallNow, &result)
+		p.canceledAtAwake = awakeNow
+		return result
+	}
+	if p.remindersSent >= p.policy.MaxReminders() {
+		return result
+	}
+	p.remindersSent++
+	elapsed := wallNow.Sub(p.lastEffectiveWall)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	text := buildProgressReminder(
+		p.policy,
+		p.remindersSent,
+		strike,
+		elapsed,
+		p.checkpointPathLocked(),
+		p.checkpointStatusLocked(),
+		p.lastEffectiveWall,
+		p.segmentStartWall,
+		wallNow,
+		p.extensionsUsed,
+	)
+	result.Nudge = &progressNudge{Strike: strike, Reason: reason, Text: text}
+	return result
+}
+
+// check is the compact legacy entry point retained for state tests: it runs a
+// tick at awakeNow with the wall clock derived from the run start.
+func (p *runProgress) check(awakeNow time.Duration) (int, string) {
+	if p == nil {
+		return 0, ""
+	}
+	wall := p.wallAt(awakeNow)
+	result := p.tick(awakeNow, wall)
+	return result.Strike, result.Reason
+}
+
+// telemetrySnapshot is the progress telemetry attached to usage reports.
+type telemetrySnapshot struct {
+	LastProgressAt          time.Time
+	LastEffectiveProgressAt time.Time
+	LastCheckpointAt        *time.Time
+	CheckpointExtensions    int
+	Compactions             int
+	TotalCompactions        int
+	ReportNewFields         bool
+}
+
+func (p *runProgress) telemetry(awakeNow time.Duration) telemetrySnapshot {
+	if p == nil {
+		return telemetrySnapshot{}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pruneCompactionsLocked(awakeNow)
-	return p.lastProgressWall, len(p.compactions), p.totalCompactions
+	snapshot := telemetrySnapshot{
+		LastProgressAt:          p.lastProgressWall,
+		LastEffectiveProgressAt: p.lastEffectiveWall,
+		CheckpointExtensions:    p.extensionsUsed,
+		Compactions:             len(p.compactions),
+		TotalCompactions:        p.totalCompactions,
+		ReportNewFields:         p.report,
+	}
+	if p.lastCheckpointWall != nil {
+		t := *p.lastCheckpointWall
+		snapshot.LastCheckpointAt = &t
+	}
+	return snapshot
+}
+
+// applyTo copies the snapshot into the usage report payload. Fields that gate
+// the server's new dual-condition rule are only emitted when negotiation
+// succeeded.
+func (s telemetrySnapshot) applyTo(t *taskUsageTelemetry) {
+	if t == nil {
+		return
+	}
+	if !s.LastProgressAt.IsZero() {
+		last := s.LastProgressAt
+		t.LastProgressAt = &last
+		t.Compactions = s.Compactions
+		t.TotalCompactions = s.TotalCompactions
+	}
+	if !s.ReportNewFields {
+		return
+	}
+	if !s.LastEffectiveProgressAt.IsZero() {
+		effective := s.LastEffectiveProgressAt
+		t.LastEffectiveProgressAt = &effective
+	}
+	if s.LastCheckpointAt != nil && !s.LastCheckpointAt.IsZero() {
+		checkpoint := *s.LastCheckpointAt
+		t.LastCheckpointAt = &checkpoint
+	}
+	extensions := s.CheckpointExtensions
+	t.CheckpointExtensions = &extensions
+	t.ReportProgressCheckpoint = true
+}
+
+// handoffText returns the bounded cancellation handoff for the latest guard
+// cancel, or an empty string when the guard has not cancelled the run.
+func (p *runProgress) handoffText() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelSnapshot == nil {
+		return ""
+	}
+	return buildCancellationHandoff(*p.cancelSnapshot)
+}
+
+// cancellationHandoff returns the bounded handoff for a server-observed
+// no-progress cancellation even when this daemon's own guard had not fired
+// yet. It snapshots the current checkpoint/tool state without changing any
+// timer or strike state.
+func (p *runProgress) cancellationHandoff(trigger string) string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelSnapshot != nil {
+		return buildCancellationHandoff(*p.cancelSnapshot)
+	}
+	if p.policy.Grace <= 0 {
+		return ""
+	}
+	if trigger == "" {
+		trigger = progressguard.TriggerNoProgress
+	}
+	return buildCancellationHandoff(*p.snapshotCancelLocked(trigger))
+}
+
+func (p *runProgress) cancelTrigger() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cancelSnapshot == nil {
+		return ""
+	}
+	return p.cancelSnapshot.trigger
 }
 
 type runProgressContextKey struct{}
@@ -185,14 +684,30 @@ func runProgressFromContext(ctx context.Context) *runProgress {
 	return progress
 }
 
-// runProgressGuard ticks until ctx ends or the guard stops the run. On strike
-// 1 it injects a course-correction prompt through the task supplement channel;
-// on progressGuardMaxStrikes it sets fired and cancels the agent.
+// runProgressGuard ticks until ctx ends or the guard stops the run. It logs
+// structured strike/checkpoint/cancel events and injects reminders through the
+// task supplement channel with at-most-one delivery in flight.
 func (d *Daemon) runProgressGuard(ctx context.Context, grace time.Duration, progress *runProgress, nudge func(context.Context, string) error, cancel context.CancelFunc, fired *atomic.Bool, taskLog *slog.Logger) {
-	d.runProgressGuardWithClock(ctx, grace, progress, nudge, cancel, fired, taskLog, awakeclock.Now, progressGuardTickInterval(grace))
+	effectiveGrace := progress.graceValue()
+	if effectiveGrace <= 0 {
+		effectiveGrace = grace
+	}
+	d.runProgressGuardWithClocks(ctx, effectiveGrace, progress, nudge, cancel, fired, taskLog, awakeclock.Now, time.Now, progressGuardTickInterval(effectiveGrace))
 }
 
+// runProgressGuardWithClock keeps the original test seam; wall timestamps are
+// derived from the run start and the injected awake clock.
 func (d *Daemon) runProgressGuardWithClock(ctx context.Context, grace time.Duration, progress *runProgress, nudge func(context.Context, string) error, cancel context.CancelFunc, fired *atomic.Bool, taskLog *slog.Logger, now func() time.Duration, interval time.Duration) {
+	var wall func() time.Time
+	if progress != nil {
+		wall = func() time.Time { return progress.wallAt(now()) }
+	} else {
+		wall = time.Now
+	}
+	d.runProgressGuardWithClocks(ctx, grace, progress, nudge, cancel, fired, taskLog, now, wall, interval)
+}
+
+func (d *Daemon) runProgressGuardWithClocks(ctx context.Context, grace time.Duration, progress *runProgress, nudge func(context.Context, string) error, cancel context.CancelFunc, fired *atomic.Bool, taskLog *slog.Logger, now func() time.Duration, wallNow func() time.Time, interval time.Duration) {
 	if progress == nil || grace <= 0 {
 		return
 	}
@@ -201,42 +716,80 @@ func (d *Daemon) runProgressGuardWithClock(ctx context.Context, grace time.Durat
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var nudgeInFlight atomic.Bool
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			strike, reason := progress.check(now())
-			if strike == 0 {
-				continue
+			result := progress.tick(now(), wallNow())
+			for _, event := range result.Events {
+				logProgressEvent(taskLog, event)
 			}
-			taskLog.Warn("agent made no file-write progress",
-				"strike", strike,
-				"reason", reason,
-				"grace", grace.String(),
-			)
-			if strike >= progressGuardMaxStrikes {
+			if result.Cancel {
 				fired.Store(true)
 				cancel()
 				return
 			}
-			if strike == 1 && nudge != nil {
-				go func() {
-					if err := nudge(ctx, progressGuardNudgeText); err != nil {
-						taskLog.Debug("progress guard nudge not delivered", "error", err)
-					} else {
-						taskLog.Info("progress guard nudge delivered")
-					}
-				}()
+			if result.Nudge == nil {
+				continue
 			}
+			if nudge == nil {
+				logProgressEvent(taskLog, progressLogEvent{
+					Level: slog.LevelWarn,
+					Msg:   "progress guard nudge skipped",
+					Attrs: []any{
+						"reason", progressGuardSkippedReasonUnavailable,
+						"strike", result.Nudge.Strike,
+						"trigger", result.Nudge.Reason,
+					},
+				})
+				continue
+			}
+			if !nudgeInFlight.CompareAndSwap(false, true) {
+				logProgressEvent(taskLog, progressLogEvent{
+					Level: slog.LevelWarn,
+					Msg:   "progress guard nudge skipped",
+					Attrs: []any{
+						"reason", "previous_nudge_in_flight",
+						"strike", result.Nudge.Strike,
+						"trigger", result.Nudge.Reason,
+					},
+				})
+				continue
+			}
+			nudgeEvent := *result.Nudge
+			go func() {
+				defer nudgeInFlight.Store(false)
+				if err := nudge(ctx, nudgeEvent.Text); err != nil {
+					logProgressEvent(taskLog, progressLogEvent{
+						Level: slog.LevelWarn,
+						Msg:   "progress guard nudge failed",
+						Attrs: []any{
+							"error", err.Error(),
+							"strike", nudgeEvent.Strike,
+							"trigger", nudgeEvent.Reason,
+						},
+					})
+					return
+				}
+				logProgressEvent(taskLog, progressLogEvent{
+					Level: slog.LevelInfo,
+					Msg:   "progress guard nudge delivered",
+					Attrs: []any{
+						"strike", nudgeEvent.Strike,
+						"trigger", nudgeEvent.Reason,
+					},
+				})
+			}()
 		}
 	}
 }
 
-// noProgressTimeoutReason formats the human-facing explanation surfaced on
-// no_progress_timeout dispositions.
+// noProgressTimeoutReason formats the legacy fallback explanation when no
+// progress tracker handoff is available.
 func noProgressTimeoutReason(grace time.Duration) string {
-	return fmt.Sprintf("agent made no file-write progress for %d consecutive %s grace periods; stopped by no-progress guard", progressGuardMaxStrikes, grace)
+	return fmt.Sprintf("no progress guard: trigger=no_progress stopped by no-progress guard; grace=%s max_strikes=%d", grace, progressGuardMaxStrikes)
 }
 
 var errProgressSupplementNotReady = errors.New("task supplement channel is not ready")
