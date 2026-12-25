@@ -330,6 +330,10 @@ type terminalTaskReport struct {
 	// run on the issue or chat can select it again, however many clean rows
 	// still reference it.
 	retiredSessionID string
+	// stopSnapshot is the optional bounded reference to the daemon's pre-stop
+	// state snapshot carried on a failed-run terminal callback.
+	stopSnapshot    protocol.StopSnapshotRef
+	stopSnapshotSet bool
 }
 
 type terminalReportSendFunc func(context.Context, terminalTaskReport, []time.Duration) error
@@ -6900,6 +6904,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	progress := newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
+	progress.configureStopState(task.ID, task.IssueID, task.WorkspaceID)
 	progress.configureEvidence(progressEvidenceConfig{
 		WorkspacesRoot: d.cfg.WorkspacesRoot,
 		WorkspaceID:    task.WorkspaceID,
@@ -6986,7 +6991,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// RetiredSessionID rides along too: a resumed session the run never
 		// got a single message out of must not stay this issue's resume
 		// pointer (MUL-8188).
+		state, stateErr := d.client.GetTaskState(finalCtx, task.ID)
 		ack := taskCancelAcknowledgement(result, err, provider)
+		ack.StopSnapshot = progress.writeStopStateFromServerState(state, stateErr)
 		ack.Handoff = d.noProgressCancelHandoff(finalCtx, task.ID, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
@@ -7006,16 +7013,23 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// classifier so the failure_reason column reflects the actual
 		// shape of the failure (provider 5xx, network, process crash,
 		// …) rather than the coarse legacy "agent_error" bucket.
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		failureReason := taskRunFailureReason(err)
+		stopRef := progress.writeForcedStopState(stopClassForFailureReason(failureReason, "failed", progress.cancelTrigger()), failureReason, progress.cancelTrigger())
+		report := terminalTaskReport{
 			kind:             terminalTaskReportFail,
 			taskID:           task.ID,
 			errorMessage:     err.Error(),
 			branchName:       result.BranchName,
 			workDir:          result.WorkDir,
 			durableWorkDir:   result.DurableWorkDir,
-			failureReason:    taskRunFailureReason(err),
+			failureReason:    failureReason,
 			retiredSessionID: result.RetiredSessionID,
-		}); failErr != nil {
+		}
+		if stopRef != nil {
+			report.stopSnapshot = *stopRef
+			report.stopSnapshotSet = true
+		}
+		if failErr := d.reportTerminalTask(ctx, report); failErr != nil {
 			taskLog.Error("fail task callback failed", "error", failErr)
 		}
 		return
@@ -7041,6 +7055,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// authoritative channel and a stale run's late ack must not touch
 		// them.
 		ack := taskCancelAcknowledgement(result, nil, provider)
+		ack.StopSnapshot = progress.writeStopStateFromServerState(state, err)
 		ack.Handoff = noProgressHandoffForCancel(state, err, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
@@ -7062,6 +7077,9 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		terminalSummaryPhase = "failed"
 	} else if result.Status == "cancelled" {
 		terminalSummaryPhase = "cancelled"
+	}
+	if ref := progress.writeStopStateForTaskResult(result); ref != nil {
+		result.StopSnapshot = ref
 	}
 
 	d.reportTaskResult(ctx, task.ID, result, taskLog)
@@ -7620,7 +7638,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			}
 		}
 		taskLog.Info("task did not complete, reporting failure", "status", result.Status, "failure_reason", failureReason)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		report := terminalTaskReport{
 			kind:           terminalTaskReportFail,
 			taskID:         taskID,
 			errorMessage:   result.Comment,
@@ -7637,7 +7655,12 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			processCleanupCheck:   result.ProcessCleanupCheck,
 			sessionRolloutMissing: result.SessionRolloutMissing,
 			retiredSessionID:      result.RetiredSessionID,
-		}); err != nil {
+		}
+		if result.StopSnapshot != nil {
+			report.stopSnapshot = *result.StopSnapshot.Clone()
+			report.stopSnapshotSet = true
+		}
+		if err := d.reportTerminalTask(ctx, report); err != nil {
 			taskLog.Error("report failed task failed", "error", err)
 		}
 	}
@@ -12456,13 +12479,6 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	if terminalObserved == nil {
 		terminalObserved = func() bool { return false }
 	}
-	watchdogCtx, stopWatchdog := context.WithCancel(agentCtx)
-	defer stopWatchdog()
-	if idleWindow > 0 {
-		taskLog.Debug("idle watchdog armed", "window", idleWindow)
-		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, session.SleepActivity, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, agentCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
-	}
-
 	// No-progress guard: stop runs that keep reading/thinking/compacting
 	// without writing files. The tracker comes from handleTask so usage
 	// snapshots can report last_progress_at; unit tests that call
@@ -12471,9 +12487,27 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	if progress == nil {
 		progress = newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
 	}
+	if progress.stopTaskID == "" {
+		progress.configureStopState(taskID, "", "")
+	}
 	// Tests and alternate callers that bypass StartTask still get the local
 	// fallback policy with zero checkpoint extensions.
 	progress.configure(progressguard.DefaultPolicy(d.cfg.AgentProgressGrace), opts.Cwd, false)
+
+	watchdogCtx, stopWatchdog := context.WithCancel(agentCtx)
+	defer stopWatchdog()
+	watchdogCancel := func() {
+		stopClass := "idle_watchdog"
+		if watchdogToolCount() > 0 {
+			stopClass = "tool_watchdog"
+		}
+		progress.writeForcedStopState(stopClass, stopClass, "")
+		agentCancel()
+	}
+	if idleWindow > 0 {
+		taskLog.Debug("idle watchdog armed", "window", idleWindow)
+		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, session.SleepActivity, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, watchdogCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
+	}
 	var noProgressFired atomic.Bool
 	progressCtx, stopProgressGuard := context.WithCancel(agentCtx)
 	defer stopProgressGuard()
@@ -13031,6 +13065,9 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				Error:  "task cancelled by upstream context (server cancel or daemon shutdown)",
 			}, toolCount.Load(), nil
 		}
+		// N-1: the wall-clock drain deadline is a forced stop; persist the
+		// bounded pre-stop snapshot before returning the timeout terminal.
+		progress.writeForcedStopState("wall_clock", "wall_clock_exceeded", "")
 		if session.CleanupRequired {
 			agentCancel()
 			if result, delivered, _ := awaitTerminalResult("drain_timeout"); delivered {

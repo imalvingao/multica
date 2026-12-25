@@ -17,6 +17,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const (
@@ -284,7 +285,7 @@ func (p *runProgress) pathWithinAuthorizedRootsLocked(target string, wallNow tim
 	p.refreshEvidenceRootsLocked(wallNow, false)
 	for _, root := range p.evidenceRoots {
 		if isPathInside(root.path, canonical) {
-			if sameCheckpointPath(canonical, "", p.workDir) {
+			if sameCheckpointPath(canonical, "", p.workDir) || sameStopStatePath(canonical, p.workDir) {
 				return false
 			}
 			return true
@@ -408,10 +409,10 @@ func evidenceExcludedPath(relPath string) bool {
 	if cleaned == "." || cleaned == "" {
 		return true
 	}
-	if cleaned == progressCheckpointRelPath() {
+	if cleaned == progressCheckpointRelPath() || cleaned == protocol.StopStateRelPath || strings.HasPrefix(cleaned, protocol.StopStateRelPath+".tmp-") {
 		return true
 	}
-	if cleaned == ".multica/daemon_task_context.json" {
+	if cleaned == ".multica" || strings.HasPrefix(cleaned, ".multica/") {
 		return true
 	}
 	if strings.HasSuffix(strings.ToLower(cleaned), ".log") {

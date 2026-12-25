@@ -14,6 +14,7 @@ import (
 
 	"github.com/multica-ai/multica/server/pkg/awakeclock"
 	"github.com/multica-ai/multica/server/pkg/progressguard"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const (
@@ -159,6 +160,19 @@ type runProgress struct {
 	blockedState          bool
 	// toolWaitPause is a candidate switch that stays disabled in V1.
 	toolWaitPause bool
+
+	// N-1 pre-stop state snapshot bookkeeping. The writer is bounded and never
+	// updates progress timers, budgets or evidence counters.
+	stopStateMu      sync.Mutex
+	stopTaskID       string
+	stopIssueID      string
+	stopWorkspaceID  string
+	stopRef          *protocol.StopSnapshotRef
+	stopSeq          int64
+	stopClass        string
+	stopReason       string
+	stopGuardTrigger string
+	stopStoppedAt    time.Time
 
 	cancelSnapshot  *cancelSnapshot
 	canceledAtAwake time.Duration
@@ -420,6 +434,9 @@ func (p *runProgress) snapshotCancelLocked(trigger string) *cancelSnapshot {
 		toolCalls:      p.toolCalls,
 		checkpointNote: p.checkpointStatusLocked(),
 		invalidReason:  p.checkpointInvalidReason,
+	}
+	if p.stopRef != nil {
+		snapshot.stopRef = p.stopRef.Clone()
 	}
 	_ = latest
 	if p.accepted != nil {
@@ -789,6 +806,9 @@ func (d *Daemon) runProgressGuardWithClocks(ctx context.Context, grace time.Dura
 				logProgressEvent(taskLog, event)
 			}
 			if result.Cancel {
+				// N-1: best-effort bounded pre-stop snapshot write before the
+				// cancel decision propagates; failures/timeouts never block stop.
+				progress.writeStopStateForGuard(result.Trigger, result.Reason)
 				fired.Store(true)
 				cancel()
 				return

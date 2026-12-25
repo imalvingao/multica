@@ -688,6 +688,9 @@ type TaskCancelAck struct {
 	// persists it only for a terminal no_progress_timeout task, upgrading the
 	// server fallback in place instead of creating a second comment.
 	Handoff string
+	// StopSnapshot is the bounded reference to the pre-stop state snapshot
+	// written before this cancellation path exits. Optional for older daemons.
+	StopSnapshot *protocol.StopSnapshotRef
 }
 
 // AckTaskCancelled tells the server this daemon observed the task's
@@ -725,6 +728,9 @@ func (c *Client) AckTaskCancelled(ctx context.Context, taskID string, ack TaskCa
 	}
 	if ack.Handoff != "" {
 		body["handoff"] = ack.Handoff
+	}
+	if ack.StopSnapshot != nil {
+		body["stop_snapshot"] = ack.StopSnapshot.Clone()
 	}
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/cancel-ack", taskID), body, nil, defaultTerminalRetrySchedule)
 }
@@ -1055,6 +1061,10 @@ func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalT
 	// original server-error label on the wire when the turn cannot be verified.
 	if !body.NoToolCallsStarted && body.FailureReason == taskfailure.ReasonAgentProviderNetwork.String() && taskfailure.IsTraePromptStreamDisconnect(body.Error) {
 		body.FailureReason = taskfailure.ReasonAgentProviderServerError.String()
+	}
+	if report.stopSnapshotSet {
+		ref := report.stopSnapshot.Clone()
+		body.StopSnapshot = ref
 	}
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/fail", report.taskID), body, nil, schedule)
 }

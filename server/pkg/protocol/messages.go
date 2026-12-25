@@ -321,6 +321,10 @@ type TaskFailRequest struct {
 	// daemon keeps checking whether the run's leftover processes exit and will
 	// confirm the exit. Later work of the agent waits for it instead of failing.
 	ProcessCleanupCheck bool `json:"process_cleanup_check,omitempty"`
+	// StopSnapshot is the bounded reference to the daemon's pre-stop state
+	// snapshot. Optional for older daemons; absence is recorded explicitly as
+	// unavailable rather than fabricated.
+	StopSnapshot *StopSnapshotRef `json:"stop_snapshot,omitempty"`
 }
 
 // TaskCompletedPayload is sent from daemon to server when a task finishes.

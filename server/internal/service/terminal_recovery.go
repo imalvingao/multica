@@ -173,16 +173,105 @@ func truncateRecoveryBytes(s string, maxBytes int) string {
 	return strings.ToValidUTF8(s[:cut], "") + suffix
 }
 
-// terminalRecoverySnapshot builds the bounded, redacted handoff state written
-// before diagnosis, continuation, notification or escalation. It captures the
-// current terminal state plus the saved-session/workdir pointers already stored
-// on the task row; intermediate artifacts stay in the retained workdir/branch.
-func terminalRecoverySnapshot(task db.AgentTaskQueue) string {
+// serviceStopClassForTask maps a server terminal row to the N-1 stop class
+// vocabulary when no daemon reference was reported.
+func serviceStopClassForTask(task db.AgentTaskQueue) string {
+	reason := strings.TrimSpace(task.FailureReason.String)
+	switch {
+	case reason == "no_progress_timeout":
+		return "guard_no_progress"
+	case reason == "wall_clock_exceeded" || reason == "timeout" || reason == "codex_semantic_inactivity":
+		return "wall_clock"
+	case reason == "token_budget_exceeded":
+		return "token_budget"
+	case reason == "idle_watchdog":
+		return "idle_watchdog"
+	case reason == "tool_watchdog":
+		return "tool_watchdog"
+	case strings.HasPrefix(reason, "runtime_") || reason == "local_directory_error":
+		return "runtime_offline"
+	case task.Status == "cancelled":
+		return "system_cancelled"
+	default:
+		return "failed"
+	}
+}
+
+func defaultMissingStopSnapshotRef(task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	reason := "daemon_did_not_report_stop_snapshot"
+	failureReason := strings.TrimSpace(task.FailureReason.String)
+	switch {
+	case strings.HasPrefix(failureReason, "runtime_"):
+		// No live daemon can confirm a final write when the runtime is offline.
+		reason = "daemon_unavailable_runtime_offline"
+	case task.Status == "cancelled":
+		reason = "daemon_final_snapshot_pending"
+	case task.Status == "blocked":
+		reason = "snapshot_not_reported"
+	}
+	ref := &protocol.StopSnapshotRef{
+		Available:     false,
+		RunID:         util.UUIDToString(task.ID),
+		StopClass:     serviceStopClassForTask(task),
+		Ref:           protocol.StopStateRelPath,
+		MissingReason: reason,
+	}
+	protocol.SanitizeStopSnapshotRef(ref)
+	return ref
+}
+
+func normalizeServiceStopSnapshotRef(ref *protocol.StopSnapshotRef, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	if ref == nil {
+		return defaultMissingStopSnapshotRef(task)
+	}
+	clone := ref.Clone()
+	if clone.RunID == "" {
+		clone.RunID = util.UUIDToString(task.ID)
+	}
+	if clone.StopClass == "" {
+		clone.StopClass = serviceStopClassForTask(task)
+	}
+	if !clone.Available && clone.MissingReason == "" {
+		clone.MissingReason = "daemon_did_not_report_stop_snapshot"
+		if task.Status == "cancelled" {
+			clone.MissingReason = "daemon_final_snapshot_pending"
+		}
+	}
+	protocol.SanitizeStopSnapshotRef(clone)
+	return clone
+}
+
+func stopSnapshotRefFromComment(content string, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	ref := protocol.ParseStopSnapshotReferenceLine(content)
+	if ref == nil {
+		return defaultMissingStopSnapshotRef(task)
+	}
+	return normalizeServiceStopSnapshotRef(ref, task)
+}
+
+func stopSnapshotGuidance(ref *protocol.StopSnapshotRef) string {
+	if ref != nil && ref.Available {
+		return "Persistent stop snapshot: before acting, read workdir-relative `" + protocol.StopStateRelPath + "` from the saved/reused run workdir (or the original run workdir mapping when a new workdir is used), verify schema=" + protocol.StopStateSchemaV1 + " and that snapshot.digest matches, then use stage/completed/unfinished/git/artifacts/last_effective_progress/next_step. If the file is missing, corrupt, unreadable, or its schema is unsupported, explicitly record snapshot_unavailable=<reason>, fall back to the <=4KiB handoff comment plus verifiable branch/commit/checkpoint/artifact evidence, and choose blocked/escalate when that is insufficient. Do not silently start from scratch or fabricate state."
+	}
+	reason := "snapshot_not_reported"
+	if ref != nil && ref.MissingReason != "" {
+		reason = ref.MissingReason
+	}
+	return "Persistent stop snapshot unavailable (reason=" + reason + "). If the saved/reused workdir nevertheless contains a valid `" + protocol.StopStateRelPath + "` (schema=" + protocol.StopStateSchemaV1 + ", snapshot.digest verified), read it and use it. Otherwise explicitly record snapshot_unavailable=" + reason + ", fall back to the <=4KiB handoff comment and verifiable evidence (saved branch/commit/checkpoint/artifacts), and choose blocked/escalate when the fallback is insufficient. Do not silently restart from zero or fabricate state."
+}
+
+// terminalRecoverySnapshotWithRef builds the bounded, redacted server terminal
+// fields plus the explicit N-1 snapshot reference. It never claims a pre-stop
+// file was persisted when the reference is unavailable.
+func terminalRecoverySnapshotWithRef(task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
+	ref = normalizeServiceStopSnapshotRef(ref, task)
 	var b strings.Builder
 	reason := task.FailureReason.String
 	if reason == "" {
 		reason = "unknown"
 	}
+	b.WriteString("state_snapshot_kind=server_recorded_terminal_fields\n")
+	b.WriteString(protocol.StopSnapshotReferenceLine(ref) + "\n")
 	b.WriteString("status=" + task.Status + "\n")
 	b.WriteString("failure_class=" + terminalFailureClass(reason) + "\n")
 	b.WriteString("failure_reason=" + truncateRecoveryBytes(redact.Text(reason), 160) + "\n")
@@ -196,62 +285,95 @@ func terminalRecoverySnapshot(task db.AgentTaskQueue) string {
 		b.WriteString("completed_at=" + task.CompletedAt.Time.UTC().Format(time.RFC3339) + "\n")
 	}
 	if task.Error.Valid && strings.TrimSpace(task.Error.String) != "" {
-		errText := truncateRecoveryBytes(redact.Text(strings.TrimSpace(task.Error.String)), terminalRecoverySnapshotMaxBytes-1024)
-		b.WriteString("last_state_or_checkpoint_summary:\n" + errText + "\n")
+		errText := truncateRecoveryBytes(redact.Text(strings.TrimSpace(task.Error.String)), terminalRecoverySnapshotMaxBytes-1280)
+		b.WriteString("server_terminal_error_summary:\n" + errText + "\n")
 	} else {
-		b.WriteString("last_state_or_checkpoint_summary: none recorded\n")
+		b.WriteString("server_terminal_error_summary: none recorded\n")
 	}
-	b.WriteString("state_writeback: bounded snapshot (<=4KiB) persisted before forced stop / recovery action; intermediate artifacts remain in the saved workdir/branch.")
+	b.WriteString("state_writeback: these are server-recorded terminal fields, not a pre-stop snapshot. When stop_snapshot is available, the daemon persisted the bounded " + protocol.StopStateSchemaV1 + " snapshot separately at the referenced workdir-relative path; when unavailable, diagnosis/continuation must explicitly record snapshot_unavailable and fall back to the <=4KiB handoff plus verifiable evidence.")
 	return truncateRecoveryBytes(redact.Text(b.String()), terminalRecoverySnapshotMaxBytes)
 }
 
-func formatTerminalRecoveryReceipt(task db.AgentTaskQueue) string {
+// terminalRecoverySnapshot keeps the original helper shape for callers that
+// have no snapshot reference yet; it reports unavailable rather than inventing
+// a persisted snapshot.
+func terminalRecoverySnapshot(task db.AgentTaskQueue) string {
+	return terminalRecoverySnapshotWithRef(task, nil)
+}
+
+func formatTerminalRecoveryReceiptWithRef(task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
 	assessment := assessTerminalTask(task)
 	return terminalRecoveryReceiptPrefix + fmt.Sprintf(" abnormal terminal state recorded (status=%s; failure_class=%s; reason=%s). Recovery assessment registered.\n%s",
 		task.Status,
 		assessment.FailureClass,
 		truncateRecoveryBytes(redact.Text(strings.TrimSpace(task.FailureReason.String)), 160),
-		terminalRecoverySnapshot(task),
+		terminalRecoverySnapshotWithRef(task, ref),
 	)
 }
 
-func formatTerminalRecoveryEscalation(task db.AgentTaskQueue, count int) string {
-	assessment := assessTerminalTask(task)
-	return terminalRecoveryEscalationPrefix + fmt.Sprintf(" %d consecutive abnormal terminal work attempts with failure_class=%s. Automatic diagnosis/continuation is paused and the issue is/remains blocked.\n", count, assessment.FailureClass) +
-		terminalRecoverySnapshot(task) + "\n" +
-		"Unblock condition and responsible owner: the issue assignee/accountable owner must review the saved state above, then confirm recovery by commenting `" + terminalRecoveryResetPrefix + " <reason>` on this issue. Manual confirmation resets the consecutive same-class counter; no run is started automatically by the reset."
+func formatTerminalRecoveryReceipt(task db.AgentTaskQueue) string {
+	return formatTerminalRecoveryReceiptWithRef(task, nil)
 }
 
-func formatTerminalRecoveryDecision(action, reason string, task db.AgentTaskQueue, extra string) string {
+func formatTerminalRecoveryEscalationWithRef(task db.AgentTaskQueue, count int, ref *protocol.StopSnapshotRef) string {
+	assessment := assessTerminalTask(task)
+	return terminalRecoveryEscalationPrefix + fmt.Sprintf(" %d consecutive abnormal terminal work attempts with failure_class=%s. Automatic diagnosis/continuation is paused and the issue is/remains blocked.\n", count, assessment.FailureClass) +
+		terminalRecoverySnapshotWithRef(task, ref) + "\n" +
+		"Unblock condition and responsible owner: the issue assignee/accountable owner must review the saved state above (including the stop snapshot reference or explicit unavailable reason), then confirm recovery by commenting `" + terminalRecoveryResetPrefix + " <reason>` on this issue. Manual confirmation resets the consecutive same-class counter; no run is started automatically by the reset."
+}
+
+func formatTerminalRecoveryEscalation(task db.AgentTaskQueue, count int) string {
+	return formatTerminalRecoveryEscalationWithRef(task, count, nil)
+}
+
+func formatTerminalRecoveryDecisionWithRef(action, reason string, task db.AgentTaskQueue, ref *protocol.StopSnapshotRef, extra string) string {
 	reason = strings.TrimSpace(redact.Text(reason))
 	if reason == "" {
 		reason = "no reason provided"
 	}
 	content := terminalRecoveryDecisionPrefix + fmt.Sprintf(" action=%s; reason=%s\n", action, truncateRecoveryBytes(reason, terminalRecoveryDecisionReasonCap)) +
-		terminalRecoverySnapshot(task)
+		terminalRecoverySnapshotWithRef(task, ref)
 	if extra != "" {
 		content += "\n" + extra
 	}
 	return truncateRecoveryBytes(content, 6000)
 }
 
-func buildTerminalRecoveryDiagnosisPrompt(failed db.AgentTaskQueue) string {
-	prompt := "Bounded terminal recovery diagnosis. Do not rerun the full task. Inspect the saved state, checkpoint/handoff summary, workdir and session when available, then choose exactly one action: resume | blocked | escalate | no_action.\n" +
-		"Recovery state snapshot:\n" + terminalRecoverySnapshot(failed) + "\n" +
+func formatTerminalRecoveryDecision(action, reason string, task db.AgentTaskQueue, extra string) string {
+	return formatTerminalRecoveryDecisionWithRef(action, reason, task, nil, extra)
+}
+
+func buildTerminalRecoveryDiagnosisPromptWithRef(failed db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
+	ref = normalizeServiceStopSnapshotRef(ref, failed)
+	prompt := "Bounded terminal recovery diagnosis. Do not rerun the full task. Inspect the saved state, persistent stop snapshot when available, checkpoint/handoff summary, workdir and session, then choose exactly one action: resume | blocked | escalate | no_action.\n" +
+		"Stop snapshot reference: " + protocol.StopSnapshotReferenceLine(ref) + "\n" +
+		stopSnapshotGuidance(ref) + "\n" +
+		"Recovery state context:\n" + terminalRecoverySnapshotWithRef(failed, ref) + "\n" +
 		"Respond with exactly one line in this format:\n" +
 		terminalRecoveryDecisionMarker + ` {"action":"resume","reason":"short explanation"}` + "\n" +
-		"Use resume only when saved state is sufficient to continue the original task without repeating work; use blocked when a concrete dependency or human decision is missing; use escalate when this recovery chain needs human intervention; use no_action when no continuation is useful."
+		"Use resume only when the snapshot/handoff/verifiable evidence is sufficient to continue the original task without repeating work; includes any snapshot_unavailable reason and fallback evidence in the decision reason when applicable. Use blocked when a concrete dependency or human decision is missing; use escalate when this recovery chain needs human intervention; use no_action when no continuation is useful."
 	return truncateRecoveryBytes(prompt, terminalRecoveryPromptMaxBytes)
 }
 
-func buildTerminalRecoveryResumePrompt(original, diagnosis db.AgentTaskQueue) string {
+func buildTerminalRecoveryDiagnosisPrompt(failed db.AgentTaskQueue) string {
+	return buildTerminalRecoveryDiagnosisPromptWithRef(failed, nil)
+}
+
+func buildTerminalRecoveryResumePromptWithRef(original, diagnosis db.AgentTaskQueue, ref *protocol.StopSnapshotRef) string {
+	ref = normalizeServiceStopSnapshotRef(ref, original)
 	prompt := "Continue the original task from saved state after a bounded terminal recovery diagnosis.\n" +
-		"Recovery state snapshot:\n" + terminalRecoverySnapshot(original) + "\n" +
-		"Prefer the saved workdir/branch/session. Do not discard existing intermediate artifacts or restart from scratch unless the saved state is unusable. Keep the original task scope and constraints."
+		"Stop snapshot reference: " + protocol.StopSnapshotReferenceLine(ref) + "\n" +
+		stopSnapshotGuidance(ref) + "\n" +
+		"Recovery state context:\n" + terminalRecoverySnapshotWithRef(original, ref) + "\n" +
+		"Prefer the saved workdir/branch/session. Preserve the snapshot reference and resume context. Do not discard existing intermediate artifacts or restart from scratch unless the saved state is explicitly verified unusable; if snapshot_unavailable applies, continue from the handoff and verifiable evidence, or block/escalate when insufficient. Keep the original task scope and constraints."
 	if diagnosis.ID.Valid {
 		prompt += "\nDiagnosis reference: " + util.UUIDToString(diagnosis.ID) + "."
 	}
 	return truncateRecoveryBytes(prompt, terminalRecoveryPromptMaxBytes)
+}
+
+func buildTerminalRecoveryResumePrompt(original, diagnosis db.AgentTaskQueue) string {
+	return buildTerminalRecoveryResumePromptWithRef(original, diagnosis, nil)
 }
 
 // terminalRecoveryDecision is the structured action emitted by a bounded
@@ -783,7 +905,7 @@ func (s *TaskService) notifyTerminalRecoveryAlertTx(ctx context.Context, qtx *db
 			return err
 		}
 	}
-	content := terminalRecoveryAlertPrefix + " no eligible recovery recipient was found; alerting workspace managers.\n" + terminalRecoverySnapshot(task)
+	content := terminalRecoveryAlertPrefix + " no eligible recovery recipient was found; alerting workspace managers.\n" + terminalRecoverySnapshotWithRef(task, stopSnapshotRefFromComment(body, task))
 	comment, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryAlertPrefix, content)
 	if err != nil {
 		return err
@@ -823,13 +945,14 @@ func setTerminalRecoveryIssueBlockedTx(ctx context.Context, qtx *db.Queries, out
 // receipt in the same transaction as the terminal transition. Dispatch happens
 // after commit; a crash leaves the unsettled receipt for the existing recovery
 // sweep to replay.
-func (s *TaskService) applyTerminalRecoveryReceiptTx(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue) (*terminalRecoveryOutcome, error) {
+func (s *TaskService) applyTerminalRecoveryReceiptTx(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) (*terminalRecoveryOutcome, error) {
 	if s == nil || qtx == nil || skipGenericTerminalRecovery(task) {
 		return nil, nil
 	}
 	if !assessTerminalTask(task).Abnormal {
 		return nil, nil
 	}
+	normalizedRef := normalizeServiceStopSnapshotRef(ref, task)
 	issue, err := qtx.GetIssue(ctx, task.IssueID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -837,7 +960,7 @@ func (s *TaskService) applyTerminalRecoveryReceiptTx(ctx context.Context, qtx *d
 		}
 		return nil, fmt.Errorf("load issue for terminal recovery receipt: %w", err)
 	}
-	receipt, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryReceiptPrefix, formatTerminalRecoveryReceipt(task))
+	receipt, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryReceiptPrefix, formatTerminalRecoveryReceiptWithRef(task, normalizedRef))
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +1021,7 @@ func (s *TaskService) recoverTerminalTask(ctx context.Context, taskID pgtype.UUI
 				return nil
 			}
 			var created bool
-			receipt, created, err = ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryReceiptPrefix, formatTerminalRecoveryReceipt(task))
+			receipt, created, err = ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryReceiptPrefix, formatTerminalRecoveryReceiptWithRef(task, nil))
 			if err != nil {
 				return err
 			}
@@ -1099,7 +1222,7 @@ func (s *TaskService) enqueueTerminalDiagnosisTx(ctx context.Context, qtx *db.Qu
 		RuleVersionID:        failed.RuleVersionID,
 		TriggerEvidenceKind:  pgtype.Text{String: terminalDiagnosisEvidenceKind, Valid: true},
 		TriggerEvidenceRefID: failed.ID,
-		HandoffNote:          pgtype.Text{String: buildTerminalRecoveryDiagnosisPrompt(failed), Valid: true},
+		HandoffNote:          pgtype.Text{String: buildTerminalRecoveryDiagnosisPromptWithRef(failed, stopSnapshotRefFromComment(receipt.Content, failed)), Valid: true},
 		HeadSha:              headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
 	})
 	if err != nil {
@@ -1109,8 +1232,12 @@ func (s *TaskService) enqueueTerminalDiagnosisTx(ctx context.Context, qtx *db.Qu
 }
 
 func (s *TaskService) escalateTerminalRecoveryTx(ctx context.Context, qtx *db.Queries, out *terminalRecoveryOutcome, task db.AgentTaskQueue, issue db.Issue, receipt db.Comment, chain terminalRecoveryChain) error {
-	// Escalation comment is idempotent and is the visible upgrade notice.
-	comment, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryEscalationPrefix, formatTerminalRecoveryEscalation(task, chain.Consecutive))
+	// Escalation comment is idempotent and is the visible upgrade notice. It
+	// references this run's persisted snapshot, or the nearest earlier chain
+	// run's available snapshot, and otherwise states unavailability explicitly.
+	escalationRef := s.latestTerminalStopSnapshotRef(ctx, qtx, issue, task, receipt, chain)
+	escalationText := formatTerminalRecoveryEscalationWithRef(task, chain.Consecutive, escalationRef)
+	comment, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryEscalationPrefix, escalationText)
 	if err != nil {
 		return err
 	}
@@ -1120,7 +1247,7 @@ func (s *TaskService) escalateTerminalRecoveryTx(ctx context.Context, qtx *db.Qu
 		return err
 	}
 	recipientKind, recipientID, source := s.resolveTerminalRecoveryRecipient(ctx, qtx, task, issue)
-	body := formatTerminalRecoveryEscalation(task, chain.Consecutive)
+	body := escalationText
 	if recipientKind == "member" {
 		if err := s.deliverTerminalRecoveryInboxTx(ctx, qtx, out, issue, recipientID, "member", body, "escalate", chain.Class, source); err != nil {
 			return err
@@ -1165,7 +1292,7 @@ func (s *TaskService) dispatchTerminalDiagnosisFailureTx(ctx context.Context, qt
 	}
 	if !found {
 		reason := fmt.Sprintf("recovery diagnosis run ended abnormally (status=%s failure_class=%s)", task.Status, assessment.FailureClass)
-		content := formatTerminalRecoveryDecision("escalate", reason, task, "Diagnosis did not produce a resumable decision; automatic continuation is paused.")
+		content := formatTerminalRecoveryDecisionWithRef("escalate", reason, task, stopSnapshotRefFromComment(receipt.Content, task), "Diagnosis did not produce a resumable decision; automatic continuation is paused.")
 		created, createErr := qtx.CreateComment(ctx, db.CreateCommentParams{
 			ID:           dbid.NewV7(),
 			IssueID:      issue.ID,
@@ -1200,6 +1327,116 @@ func (s *TaskService) dispatchTerminalDiagnosisFailureTx(ctx context.Context, qt
 		return err
 	}
 	return settleTerminalRecoveryReceiptTx(ctx, qtx, receipt.ID)
+}
+
+func (s *TaskService) latestTerminalStopSnapshotRef(ctx context.Context, qtx *db.Queries, issue db.Issue, task db.AgentTaskQueue, receipt db.Comment, chain terminalRecoveryChain) *protocol.StopSnapshotRef {
+	current := stopSnapshotRefFromComment(receipt.Content, task)
+	if current.Available || len(chain.Prior) == 0 {
+		return current
+	}
+	for i := range chain.Prior {
+		prior := chain.Prior[i]
+		priorReceipt, found, err := getTerminalRecoveryComment(ctx, qtx, issue, prior.ID, terminalRecoveryReceiptPrefix)
+		if err != nil || !found {
+			continue
+		}
+		ref := protocol.ParseStopSnapshotReferenceLine(priorReceipt.Content)
+		if ref != nil && ref.Available {
+			return normalizeServiceStopSnapshotRef(ref, prior)
+		}
+	}
+	return current
+}
+
+func replaceStopSnapshotLine(content, line string) string {
+	lines := strings.Split(content, "\n")
+	for i, raw := range lines {
+		if strings.HasPrefix(strings.TrimSpace(raw), protocol.StopSnapshotReferencePrefix+" ") {
+			lines[i] = line
+			return strings.Join(lines, "\n")
+		}
+	}
+	if len(lines) == 0 {
+		return line
+	}
+	return lines[0] + "\n" + line + "\n" + strings.Join(lines[1:], "\n")
+}
+
+// RecordTerminalStopSnapshotReference updates the existing abnormal terminal
+// receipt (and any escalation/alert comment created before the daemon ack) with
+// the persisted stop snapshot reference or explicit unavailable reason. It
+// never creates a second receipt and never downgrades an available reference.
+func (s *TaskService) RecordTerminalStopSnapshotReference(ctx context.Context, taskID pgtype.UUID, ref *protocol.StopSnapshotRef, failureReason string) error {
+	if s == nil || s.Queries == nil || !taskID.Valid || ref == nil {
+		return nil
+	}
+	return s.runInTx(ctx, func(qtx *db.Queries) error {
+		task, err := qtx.GetAgentTask(ctx, taskID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load task for stop snapshot reference: %w", err)
+		}
+		if !task.IssueID.Valid || skipGenericTerminalRecovery(task) {
+			return nil
+		}
+		if strings.TrimSpace(task.FailureReason.String) == "" && strings.TrimSpace(failureReason) != "" {
+			task.FailureReason = pgtype.Text{String: strings.TrimSpace(failureReason), Valid: true}
+		}
+		issue, err := qtx.GetIssue(ctx, task.IssueID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load issue for stop snapshot reference: %w", err)
+		}
+		normalized := normalizeServiceStopSnapshotRef(ref, task)
+		for _, prefix := range []string{terminalRecoveryReceiptPrefix, terminalRecoveryEscalationPrefix, terminalRecoveryAlertPrefix} {
+			if err := updateTerminalRecoveryCommentSnapshotRef(ctx, qtx, issue, task, prefix, normalized); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func updateTerminalRecoveryCommentSnapshotRef(ctx context.Context, qtx *db.Queries, issue db.Issue, task db.AgentTaskQueue, prefix string, ref *protocol.StopSnapshotRef) error {
+	comment, found, err := getTerminalRecoveryComment(ctx, qtx, issue, task.ID, prefix)
+	if err != nil || !found {
+		return err
+	}
+	existing := protocol.ParseStopSnapshotReferenceLine(comment.Content)
+	if existing != nil {
+		if existing.Available && !ref.Available {
+			return nil
+		}
+		if existing.Available && ref.Available && existing.Digest == ref.Digest && existing.StopSeq == ref.StopSeq {
+			return nil
+		}
+		if !existing.Available && !ref.Available && existing.MissingReason == ref.MissingReason {
+			return nil
+		}
+	}
+	newContent := replaceStopSnapshotLine(comment.Content, protocol.StopSnapshotReferenceLine(ref))
+	if newContent == comment.Content {
+		return nil
+	}
+	_, err = qtx.UpdateComment(ctx, db.UpdateCommentParams{
+		ID:               comment.ID,
+		Content:          newContent,
+		SourceTaskID:     comment.SourceTaskID,
+		ExpectedRevision: pgtype.Int8{Int64: comment.Revision, Valid: true},
+		ContentBase:      pgtype.Text{String: comment.Content, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Concurrent edit or update: leave the current version in place.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("update terminal %s stop snapshot reference: %w", strings.TrimSpace(strings.TrimSuffix(prefix, ":")), err)
+	}
+	return nil
 }
 
 // processTerminalDiagnosis consumes a completed bounded diagnosis run. It is
@@ -1242,8 +1479,13 @@ func (s *TaskService) processTerminalDiagnosis(ctx context.Context, diagnosisID 
 			decision := parseTerminalRecoveryDecision(output)
 			original, originalFound := s.loadTerminalDiagnosisOriginal(ctx, qtx, task, issue)
 			stateTask := task
+			snapshotRef := defaultMissingStopSnapshotRef(task)
 			if originalFound {
 				stateTask = original
+				snapshotRef = defaultMissingStopSnapshotRef(original)
+				if originalReceipt, found, receiptErr := getTerminalRecoveryComment(ctx, qtx, issue, original.ID, terminalRecoveryReceiptPrefix); receiptErr == nil && found {
+					snapshotRef = stopSnapshotRefFromComment(originalReceipt.Content, original)
+				}
 			}
 			action := decision.Action
 			reason := decision.Reason
@@ -1267,11 +1509,14 @@ func (s *TaskService) processTerminalDiagnosis(ctx context.Context, diagnosisID 
 			}
 			extra := ""
 			if action == "resume" {
-				extra = "Continuation requested for the original agent with saved workdir/session reuse when available."
+				extra = "Continuation requested for the original agent with saved workdir/session reuse when available; snapshot reference and resume context are preserved on the continuation handoff."
+				if !snapshotRef.Available {
+					extra += " Stop snapshot unavailable (reason=" + snapshotRef.MissingReason + "); diagnosis proceeded from the <=4KiB handoff and verifiable evidence fallback."
+				}
 			} else if action == "blocked" || action == "escalate" {
 				extra = "Responsible owner: issue assignee/accountable owner. Unblock condition: review the saved state and confirm recovery with `" + terminalRecoveryResetPrefix + " <reason>` on this issue."
 			}
-			content := formatTerminalRecoveryDecision(action, reason, stateTask, extra)
+			content := formatTerminalRecoveryDecisionWithRef(action, reason, stateTask, snapshotRef, extra)
 			createdDecision, err := qtx.CreateComment(ctx, db.CreateCommentParams{
 				ID:           dbid.NewV7(),
 				IssueID:      issue.ID,
@@ -1293,7 +1538,7 @@ func (s *TaskService) processTerminalDiagnosis(ctx context.Context, diagnosisID 
 				if resumeAgent == nil {
 					return nil
 				}
-				continuation, err := s.enqueueTerminalContinuationTx(ctx, qtx, out, issue, *resumeAgent, original, task, *out.decisionComment)
+				continuation, err := s.enqueueTerminalContinuationTx(ctx, qtx, out, issue, *resumeAgent, original, task, *out.decisionComment, snapshotRef)
 				if err != nil {
 					return err
 				}
@@ -1355,7 +1600,7 @@ func (s *TaskService) loadTerminalDiagnosisOriginal(ctx context.Context, q *db.Q
 	return original, true
 }
 
-func (s *TaskService) enqueueTerminalContinuationTx(ctx context.Context, qtx *db.Queries, out *terminalRecoveryOutcome, issue db.Issue, agent db.Agent, original, diagnosis db.AgentTaskQueue, decisionComment db.Comment) (*db.AgentTaskQueue, error) {
+func (s *TaskService) enqueueTerminalContinuationTx(ctx context.Context, qtx *db.Queries, out *terminalRecoveryOutcome, issue db.Issue, agent db.Agent, original, diagnosis db.AgentTaskQueue, decisionComment db.Comment, snapshotRef *protocol.StopSnapshotRef) (*db.AgentTaskQueue, error) {
 	existing, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
 		EvidenceKind: terminalContinuationEvidenceKind, EvidenceRefID: diagnosis.ID,
 	})
@@ -1432,7 +1677,7 @@ func (s *TaskService) enqueueTerminalContinuationTx(ctx context.Context, qtx *db
 		RerunOfTaskID:        original.ID,
 		TriggerEvidenceKind:  pgtype.Text{String: terminalContinuationEvidenceKind, Valid: true},
 		TriggerEvidenceRefID: diagnosis.ID,
-		HandoffNote:          pgtype.Text{String: buildTerminalRecoveryResumePrompt(original, diagnosis), Valid: true},
+		HandoffNote:          pgtype.Text{String: buildTerminalRecoveryResumePromptWithRef(original, diagnosis, snapshotRef), Valid: true},
 		HeadSha:              headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
 	})
 	if err != nil {

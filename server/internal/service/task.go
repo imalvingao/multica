@@ -3614,7 +3614,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 				}
 			}
 			if !opts.UserInitiated {
-				terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, cancelled)
+				terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, cancelled, nil)
 				if err != nil {
 					return err
 				}
@@ -6448,7 +6448,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 			noProgressHandoff = out
 		}
 		if retried == nil {
-			terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, t)
+			terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, t, report.StopSnapshot)
 			if err != nil {
 				return err
 			}
@@ -6476,6 +6476,14 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 							"issue_id", util.UUIDToString(existing.IssueID),
 							"error", recErr,
 						)
+					}
+					if report.StopSnapshot != nil {
+						if refErr := s.RecordTerminalStopSnapshotReference(ctx, existing.ID, report.StopSnapshot, failureReason); refErr != nil {
+							slog.Warn("record stop snapshot reference after fail replay failed",
+								"task_id", util.UUIDToString(existing.ID),
+								"error", refErr,
+							)
+						}
 					}
 				}
 				return &existing, false, nil

@@ -405,6 +405,10 @@ func (p *runProgress) recordToolUse(tool, callID string, input map[string]any, a
 				authorized = append(authorized, path)
 				continue
 			}
+			if sameStopStatePath(path, workDir) {
+				// N-1 state writeback is bookkeeping, never effective progress.
+				continue
+			}
 			if p.pathWithinAuthorizedRootsLocked(path, wall) {
 				authorized = append(authorized, path)
 				continue
@@ -537,12 +541,17 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	changed := false
 	unverified := false
 	checkpointIgnored := false
+	stopStateIgnored := false
 	verifiedTargets := 0
 	for _, target := range pending.targets {
 		// Re-check at result time: a target may have been swapped for a
 		// symlink to the checkpoint after the tool call started.
 		if sameCheckpointPath(target.path, checkpointPath, pending.workDir) {
 			checkpointIgnored = true
+			continue
+		}
+		if sameStopStatePath(target.path, pending.workDir) {
+			stopStateIgnored = true
 			continue
 		}
 		verifiedTargets++
@@ -569,6 +578,9 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	}
 	if verifiedTargets == 0 && checkpointIgnored {
 		return false, "checkpoint_write_ignored"
+	}
+	if verifiedTargets == 0 && stopStateIgnored {
+		return false, "stop_state_write_ignored"
 	}
 	if unverified {
 		return false, "write_unverified"

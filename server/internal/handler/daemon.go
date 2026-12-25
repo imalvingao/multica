@@ -4315,6 +4315,17 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// retry lineage still resumes nothing.
 			applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
 		}
+		// N-1 recovery diagnosis must be able to read the failed run's persisted
+		// .multica-stop-state.json even when no resumable session was recorded.
+		// Derive the original workdir through the existing run->work_dir mapping;
+		// this changes no schema or API and is best-effort like other reuse.
+		if resp.PriorWorkDir == "" && task.TriggerEvidenceKind.Valid &&
+			task.TriggerEvidenceKind.String == "terminal_recovery_diagnosis" && task.TriggerEvidenceRefID.Valid {
+			if src, srcErr := h.Queries.GetAgentTask(r.Context(), task.TriggerEvidenceRefID); srcErr == nil &&
+				src.IssueID == task.IssueID && src.WorkDir.Valid && strings.TrimSpace(src.WorkDir.String) != "" {
+				resp.PriorWorkDir = src.WorkDir.String
+			}
+		}
 
 		// MUL-8218: a comment edit cancels the affected run and retriggers from
 		// the edited comment, but the new run resumes that run's session, whose
@@ -5932,6 +5943,9 @@ func sanitizeTaskFailRequest(req *protocol.TaskFailRequest) {
 	req.FailureReason = util.SanitizeTextForPostgres(req.FailureReason)
 	req.BranchName = util.SanitizeTextForPostgres(req.BranchName)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
+	if req.StopSnapshot != nil {
+		req.StopSnapshot = req.StopSnapshot.Clone()
+	}
 }
 
 func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
@@ -7248,6 +7262,9 @@ type TaskCancelAckRequest struct {
 	// no_progress_timeout task and upgrades the server's fallback comment in
 	// place, so the issue keeps exactly one handoff across either race order.
 	Handoff string `json:"handoff,omitempty"`
+	// StopSnapshot is the bounded reference to the daemon's pre-stop state
+	// snapshot written before exiting this cancellation path.
+	StopSnapshot *protocol.StopSnapshotRef `json:"stop_snapshot,omitempty"`
 }
 
 func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
@@ -7270,6 +7287,9 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	req.DurableWorkDir = util.SanitizeTextForPostgres(req.DurableWorkDir)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
 	req.Handoff = util.SanitizeTextForPostgres(req.Handoff)
+	if req.StopSnapshot != nil {
+		req.StopSnapshot = req.StopSnapshot.Clone()
+	}
 
 	// Terminal deliveries first, failing LOUD on persistence errors: these
 	// fields are the only pointer to a cancelled task's work, and the daemon
@@ -7344,6 +7364,16 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.StopSnapshot != nil && h.TaskService != nil {
+		// Fail loud like the handoff write: the daemon retries the ack, and a
+		// dropped reference would hide the persisted pre-stop snapshot.
+		if err := h.TaskService.RecordTerminalStopSnapshotReference(r.Context(), task.ID, req.StopSnapshot, req.FailureReason); err != nil {
+			slog.Error("cancel ack: record stop snapshot reference failed",
+				"task_id", taskID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to record stop snapshot reference")
+			return
+		}
+	}
 	var cancellationResult map[string]any
 	_ = json.Unmarshal(task.Result, &cancellationResult)
 	needsConfirmation, _ := cancellationResult["process_cleanup_pending"].(bool)
@@ -7354,6 +7384,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _, err := h.TaskService.FailTaskWithTransition(r.Context(), task.ID, protocol.TaskFailRequest{
 			Error: msg, FailureReason: taskfailure.ReasonProcessCleanupUnconfirmed.String(), ProcessCleanupCheck: req.ProcessCleanupCheck,
+			StopSnapshot: req.StopSnapshot,
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to record process cleanup failure")
