@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentinvoke"
 	"github.com/multica-ai/multica/server/internal/authz"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -118,78 +120,178 @@ func writeAgentLifecycleFailure(w http.ResponseWriter, err *authz.Error) bool {
 	return true
 }
 
-// agentReadViewer is the human identity a read request acts as. Agent task
-// tokens are attributed to the live task's originator (falling back to the
-// token's acting runtime owner), never to an unconditional agent bypass.
+// agentReadPrincipal is one human behind a request. A member request has one
+// principal (the member); an agent task token has every person behind its run
+// (runtime owner, agent owner, originator and accountable user).
+type agentReadPrincipal struct {
+	userID string
+	role   string
+}
+
+// agentReadViewer is the human identity (or set of identities) a read request
+// acts as. Member requests act as the member alone. Agent task tokens act as
+// the intersection of every principal behind the live task: each principal
+// must satisfy the ownership scope and visibility rules, and the effective
+// workspace role is the lowest role among them (capped at member when no human
+// triggered the run).
 type agentReadViewer struct {
 	userID     string
 	role       string
+	principals []agentReadPrincipal
 	agentActor bool
 	agentID    string
+}
+
+// workspaceRoleRank orders workspace roles. Unknown roles rank below every
+// known role so a role cap fails closed.
+func workspaceRoleRank(role string) int {
+	switch role {
+	case "owner":
+		return 4
+	case "admin":
+		return 3
+	case "member":
+		return 2
+	case "guest":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func isKnownWorkspaceRole(role string) bool {
+	switch role {
+	case "owner", "admin", "member", "guest":
+		return true
+	}
+	return false
 }
 
 // lowerWorkspaceRole returns the lower of two workspace roles. Unknown roles
 // rank below every known role so a role cap fails closed.
 func lowerWorkspaceRole(a, b string) string {
-	rank := func(role string) int {
-		switch role {
-		case "owner":
-			return 4
-		case "admin":
-			return 3
-		case "member":
-			return 2
-		case "guest":
-			return 1
-		default:
-			return 0
-		}
-	}
-	if rank(a) <= rank(b) {
+	if workspaceRoleRank(a) <= workspaceRoleRank(b) {
 		return a
 	}
 	return b
 }
 
-// agentTaskActorUser resolves the effective human behind an agent actor from
-// the live task named by X-Task-ID. It verifies the task is bound to this
-// agent and workspace and is not terminal; a system-triggered task with no
-// originator falls back to the token's acting runtime owner. Missing or
-// unverifiable context fails closed.
-func (h *Handler) agentTaskActorUser(r *http.Request, actorID, workspaceID string) (string, bool) {
+// agentTaskActorRun resolves the live task and agent behind an agent actor and
+// returns the middleware TaskRun context that bounds the run. It verifies the
+// task is bound to this agent and workspace and is not terminal; missing,
+// mismatched or unverifiable context fails closed. TaskRun is the run's
+// authoritative principal set: runtime owner, agent owner, originator and
+// accountable user.
+func (h *Handler) agentTaskActorRun(r *http.Request, actorID, workspaceID string) (db.AgentTaskQueue, db.Agent, middleware.TaskRun, bool) {
 	ctx := r.Context()
 	actorUUID, err := util.ParseUUID(actorID)
 	if err != nil {
-		return "", false
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
 	wsUUID, err := util.ParseUUID(workspaceID)
 	if err != nil {
-		return "", false
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
 	task, ok := h.taskFromRequestHeader(r)
 	if !ok || task.AgentID != actorUUID || isTerminalTaskStatus(task.Status) {
-		return "", false
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
-	if _, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: actorUUID, WorkspaceID: wsUUID}); err != nil {
-		return "", false
+	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: actorUUID, WorkspaceID: wsUUID})
+	if err != nil {
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
-	if task.OriginatorUserID.Valid {
-		if id := uuidToString(task.OriginatorUserID); id != "" {
-			return id, true
+
+	var run middleware.TaskRun
+	if ctxRun, ok := middleware.TaskRunFromContext(ctx); ok {
+		run = ctxRun
+	} else if resolved, ok := h.taskRun(r); ok {
+		run = resolved
+	} else {
+		runtimeOwnerID, err := util.ParseUUID(requestUserID(r))
+		if err != nil {
+			return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 		}
+		run = middleware.NewTaskRun(runtimeOwnerID, agent.OwnerID, task.OriginatorUserID, task.AccountableUserID)
 	}
-	if id := requestUserID(r); id != "" {
-		if _, err := util.ParseUUID(id); err == nil {
-			return id, true
+	if !run.RuntimeOwnerID.Valid {
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
+	}
+	// The runtime owner is the identity the token authenticates as; a context
+	// that disagrees with the request identity must fail closed.
+	if runtimeOwnerID, err := util.ParseUUID(requestUserID(r)); err != nil || run.RuntimeOwnerID != runtimeOwnerID {
+		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
+	}
+	return task, agent, run, true
+}
+
+// agentReadPrincipals resolves every principal behind an agent run and the
+// effective workspace role. Principal membership must exist for all of them:
+// any non-member or failed lookup fails closed. The effective role is the
+// lowest among TaskRun.People (capped at member when the run has no human
+// originator, matching TaskRun.CapRole) and all principals, so an admin agent
+// owner or runtime owner cannot lend admin privileges to a lower-role caller.
+func (h *Handler) agentReadPrincipals(ctx context.Context, workspaceID string, agent db.Agent, task db.AgentTaskQueue, run middleware.TaskRun) ([]agentReadPrincipal, string, bool) {
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		return nil, "", false
+	}
+	seen := map[[16]byte]bool{}
+	var ids []pgtype.UUID
+	add := func(id pgtype.UUID) {
+		if !id.Valid || seen[id.Bytes] {
+			return
 		}
+		seen[id.Bytes] = true
+		ids = append(ids, id)
 	}
-	return "", false
+	add(run.RuntimeOwnerID)
+	for _, person := range run.People() {
+		add(person)
+	}
+	// projectaccess.RunPrincipals adds the run's human trigger (falling back to
+	// accountable) and the current agent owner, matching the rest of the
+	// codebase's two-principal data-access rule.
+	for _, person := range projectaccess.RunPrincipals(task, agent.OwnerID) {
+		add(person)
+	}
+	if len(ids) == 0 {
+		return nil, "", false
+	}
+
+	members := make(map[[16]byte]db.Member, len(ids))
+	principals := make([]agentReadPrincipal, 0, len(ids))
+	for _, id := range ids {
+		member, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
+			UserID:      id,
+			WorkspaceID: wsUUID,
+		})
+		if err != nil || !isKnownWorkspaceRole(member.Role) {
+			return nil, "", false
+		}
+		members[id.Bytes] = member
+		principals = append(principals, agentReadPrincipal{userID: uuidToString(id), role: member.Role})
+	}
+	runtimeMember, ok := members[run.RuntimeOwnerID.Bytes]
+	if !ok {
+		return nil, "", false
+	}
+	capped, err := run.CapRole(ctx, h.Queries, runtimeMember)
+	if err != nil || !isKnownWorkspaceRole(capped.Role) {
+		return nil, "", false
+	}
+	effectiveRole := capped.Role
+	for _, principal := range principals {
+		effectiveRole = lowerWorkspaceRole(effectiveRole, principal.role)
+	}
+	return principals, effectiveRole, true
 }
 
 // agentReadViewerForRequest maps the resolved actor onto the effective human
-// for read access. Members act as themselves. Agent actors act as the live
-// task's human originator/acting user and have their workspace role capped by
-// the runtime owner's machine role. Anything unresolvable fails closed.
+// identity for read access. Members act as themselves. Agent actors act as the
+// intersection of all principals behind the live task: every principal must be
+// a workspace member and satisfy the target's scope/visibility rules, and the
+// effective role is the lowest role among them (capped at member when no human
+// triggered the run). Anything unresolvable fails closed.
 func (h *Handler) agentReadViewerForRequest(r *http.Request, actorType, actorID, workspaceID, memberRole string) (agentReadViewer, bool) {
 	ctx := r.Context()
 	switch actorType {
@@ -210,41 +312,52 @@ func (h *Handler) agentReadViewerForRequest(r *http.Request, actorType, actorID,
 		}
 		return agentReadViewer{userID: actorID, role: role}, true
 	case "agent":
-		userID, ok := h.agentTaskActorUser(r, actorID, workspaceID)
+		task, agent, run, ok := h.agentTaskActorRun(r, actorID, workspaceID)
 		if !ok {
 			return agentReadViewer{}, false
 		}
-		userUUID, err := util.ParseUUID(userID)
-		if err != nil {
+		principals, role, ok := h.agentReadPrincipals(ctx, workspaceID, agent, task, run)
+		if !ok {
 			return agentReadViewer{}, false
 		}
-		wsUUID, err := util.ParseUUID(workspaceID)
-		if err != nil {
-			return agentReadViewer{}, false
+		primary := uuidToString(run.OriginatorID)
+		if primary == "" {
+			primary = uuidToString(run.AccountableID)
 		}
-		member, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
-			UserID:      userUUID,
-			WorkspaceID: wsUUID,
-		})
-		if err != nil {
-			return agentReadViewer{}, false
+		if primary == "" {
+			primary = uuidToString(run.RuntimeOwnerID)
 		}
-		role := member.Role
-		runtimeUserID := requestUserID(r)
-		if contextMember, ok := ctxMember(ctx); ok && contextMember.WorkspaceID == wsUUID {
-			runtimeUserID = uuidToString(contextMember.UserID)
-		}
-		if runtimeUserID != "" {
-			runtimeMember, err := h.getWorkspaceMember(ctx, runtimeUserID, workspaceID)
-			if err != nil {
-				return agentReadViewer{}, false
-			}
-			role = lowerWorkspaceRole(role, runtimeMember.Role)
-		}
-		return agentReadViewer{userID: userID, role: role, agentActor: true, agentID: actorID}, true
+		return agentReadViewer{
+			userID:     primary,
+			role:       role,
+			principals: principals,
+			agentActor: true,
+			agentID:    actorID,
+		}, true
 	default:
 		return agentReadViewer{}, false
 	}
+}
+
+// agentViewerScopeAllows requires every principal behind the request to satisfy
+// the agent's ownership scope. Personal binding, project membership and tenant
+// membership are therefore an intersection, not a property of one caller.
+func (h *Handler) agentViewerScopeAllows(ctx context.Context, agent db.Agent, viewer agentReadViewer, workspaceID string) bool {
+	if !viewer.agentActor {
+		if viewer.userID == "" {
+			return false
+		}
+		return h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID)
+	}
+	if len(viewer.principals) == 0 {
+		return false
+	}
+	for _, principal := range viewer.principals {
+		if !h.canAccessAgentScope(ctx, agent, principal.userID, workspaceID) {
+			return false
+		}
+	}
+	return true
 }
 
 // canAccessPrivateAgent gates the VIEW surfaces (list/detail navigation, chat
@@ -257,14 +370,53 @@ func (h *Handler) agentReadViewerForRequest(r *http.Request, actorType, actorID,
 //     except for personal-scope agents, which remain bound-user only.
 //   - a regular member passes for a public_to agent only when they hit a
 //     workspace or member target; private agents stay owner+admin only.
-//   - agent actors are judged as the live task's human originator/acting user
-//     under these same rules; missing task context fails closed. An agent may
-//     still read itself when its run is valid.
+//   - agent actors are judged as the intersection of every principal behind the
+//     live task (runtime owner, agent owner, originator, accountable user)
+//     under these same rules, with the effective role capped at the lowest
+//     principal (and member when no human triggered the run). Missing task
+//     context fails closed. An agent may still read itself when all principals
+//     pass the ownership-scope check.
 func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorType, actorID, workspaceID string) bool {
 	ctx := r.Context()
 	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, "")
 	if !ok {
 		return false
+	}
+	if viewer.agentActor {
+		if !h.agentViewerScopeAllows(ctx, agent, viewer, workspaceID) {
+			return false
+		}
+		if viewer.agentID == uuidToString(agent.ID) {
+			return true
+		}
+		// The effective role is the lowest of every run principal: an admin
+		// agent owner or runtime owner cannot lend admin visibility to a
+		// lower-role originator or accountable user.
+		if roleAllowed(viewer.role, "owner", "admin") {
+			return true
+		}
+		ownerID := uuidToString(agent.OwnerID)
+		if agent.PermissionMode != "public_to" {
+			for _, principal := range viewer.principals {
+				if principal.userID != ownerID {
+					return false
+				}
+			}
+			return len(viewer.principals) > 0
+		}
+		targets, err := h.Queries.ListAgentInvocationTargets(ctx, agent.ID)
+		if err != nil {
+			return false
+		}
+		for _, principal := range viewer.principals {
+			if principal.userID == ownerID {
+				continue
+			}
+			if !memberHitsInvocationTargets(targets, principal.userID) {
+				return false
+			}
+		}
+		return true
 	}
 	// Ownership scope is enforced before the owner/admin shortcuts: a personal
 	// agent is readable only by the user it is bound to, never by a workspace
@@ -272,14 +424,11 @@ func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorTy
 	if !h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID) {
 		return false
 	}
-	if viewer.agentActor && viewer.agentID == uuidToString(agent.ID) {
-		return true
-	}
 	if uuidToString(agent.OwnerID) == viewer.userID {
 		return true
 	}
 	role := viewer.role
-	if role == "" && !viewer.agentActor {
+	if role == "" {
 		member, err := h.getWorkspaceMember(ctx, viewer.userID, workspaceID)
 		if err != nil {
 			return false
@@ -302,16 +451,31 @@ func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorTy
 // agentVisibleToViewer is the list/aggregation equivalent of
 // canAccessPrivateAgent. It applies the same ownership-scope, self-agent and
 // visibility rules so agent actors cannot bypass personal/project/tenant
-// boundaries through workspace-wide reads.
+// boundaries through workspace-wide reads. Every principal behind an agent
+// run must satisfy both the scope and visibility checks.
 func (h *Handler) agentVisibleToViewer(ctx context.Context, agent db.Agent, targets []db.AgentInvocationTarget, viewer agentReadViewer, workspaceID string) bool {
+	if viewer.agentActor {
+		if !h.agentViewerScopeAllows(ctx, agent, viewer, workspaceID) {
+			return false
+		}
+		if viewer.agentID == uuidToString(agent.ID) {
+			return true
+		}
+		for _, principal := range viewer.principals {
+			if !memberAllowedToViewAgent(agent, targets, principal.userID, viewer.role) {
+				return false
+			}
+		}
+		return len(viewer.principals) > 0
+	}
 	if !h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID) {
 		return false
 	}
-	if viewer.agentActor && viewer.agentID == uuidToString(agent.ID) {
+	if uuidToString(agent.OwnerID) == viewer.userID {
 		return true
 	}
 	role := viewer.role
-	if role == "" && !viewer.agentActor {
+	if role == "" {
 		member, err := h.getWorkspaceMember(ctx, viewer.userID, workspaceID)
 		if err != nil {
 			return false
@@ -577,8 +741,8 @@ func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, boo
 // is allowed to see, for use by workspace-wide aggregation endpoints (run
 // counts, activity histograms, task snapshots) that need to filter out private
 // / non-allow-listed agents the viewer can't access. Agent actors are judged
-// as their task's effective human; unresolved agent context fails closed to an
-// empty set. Returns nil and false on database errors.
+// as the intersection of their task's run principals; unresolved agent context
+// fails closed to an empty set. Returns nil and false on database errors.
 func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
 	ctx := r.Context()
 	wsUUID, err := util.ParseUUID(workspaceID)
@@ -625,17 +789,20 @@ func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, ac
 //     tasks and book real usage that the rollups aggregate all the same. Left
 //     alone they surface as a bare UUID whose spend and failure profile belong
 //     to whoever opened that builder session.
-//  2. For a plain member or an agent actor, the user agents they may not view.
+//  2. Every user agent the actor may not view, including agents outside the
+//     actor's ownership scope. Workspace owners/admins keep workspace-scope
+//     inventory visibility, but personal/project/tenant scope still restricts
+//     them, so this check runs for every actor instead of trusting a role
+//     shortcut.
 //
 // Hard-deleted agents are deliberately NOT in the set: they are already absent
 // from the agent table, have no visibility left to protect, and the dashboard
 // renders them as their own "deleted agents" bucket — folding them in here
 // would relabel a real deletion as a permission boundary.
 //
-// Because of (1) this always reads the agent table, but the per-agent
-// invocation-target lookup is skipped for member actors who see every user
-// agent (workspace owner/admin) since nothing there can change their answer.
-// An agent actor with unresolvable context has every user agent restricted.
+// Because of (1) this always reads the agent table. An actor with unresolvable
+// viewer context (including an agent actor without a valid live task) has
+// every user agent restricted.
 func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
 	ctx := r.Context()
 	wsUUID, err := util.ParseUUID(workspaceID)
@@ -648,17 +815,8 @@ func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, ac
 	}
 
 	viewer, viewerOK := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, role)
-	// Whether per-agent visibility can restrict anything for this actor at all.
-	judgeUserAgents := actorType == "member" && !roleAllowed(role, "owner", "admin")
-	if actorType == "agent" {
-		judgeUserAgents = true
-	}
-	if actorType != "member" && actorType != "agent" {
-		judgeUserAgents = true
-		viewerOK = false
-	}
 	var targetsByAgent map[string][]db.AgentInvocationTarget
-	if judgeUserAgents && viewerOK {
+	if viewerOK {
 		var ok bool
 		if targetsByAgent, ok = h.loadInvocationTargetsByAgent(ctx, agents); !ok {
 			return nil, false
@@ -668,9 +826,6 @@ func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, ac
 	restricted := make(map[string]struct{})
 	for _, a := range agents {
 		if a.Kind == "user" {
-			if !judgeUserAgents {
-				continue
-			}
 			if viewerOK &&
 				h.agentVisibleToViewer(ctx, a, targetsByAgent[uuidToString(a.ID)], viewer, workspaceID) {
 				continue

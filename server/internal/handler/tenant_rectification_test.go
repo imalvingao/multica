@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/connectedapps"
+	composio "github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -771,4 +775,526 @@ func TestAgentTokenReadsUseEffectiveUserScope(t *testing.T) {
 	if w := listAgents(noTask); w.Code != http.StatusForbidden {
 		t.Fatalf("agent actor without task context ListAgents: status %d, want 403: %s", w.Code, w.Body.String())
 	}
+}
+
+// A task token is judged as the intersection of every run principal. An admin
+// originator and admin runtime owner cannot lend their role to a member agent
+// owner: the effective role is member, so another member's private workspace
+// agent stays hidden from the detail and list endpoints.
+func TestAgentTokenReadIntersectsRunPrincipals(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	ownerA, _ := f.user("intersect-owner-a")
+	adminB, _ := f.user("intersect-admin-b")
+	memberC, _ := f.user("intersect-member-c")
+	memberD, _ := f.user("intersect-member-d")
+	f.tenantMembership(ownerA, "admin", "active")
+	f.tenantMembership(adminB, "admin", "active")
+	f.tenantMembership(memberC, "member", "active")
+	f.tenantMembership(memberD, "member", "active")
+	ws := f.workspace("Intersection workspace")
+	f.member(ws, ownerA, "owner")
+	f.member(ws, adminB, "admin")
+	f.member(ws, memberC, "member")
+	f.member(ws, memberD, "member")
+	rt := dbfx.Runtime(t, "intersection runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": ownerA, "visibility": "public", "tenant_id": f.tenantID,
+	})
+
+	runningID := f.agent(ws, "intersection-running", "workspace", ws, memberC, memberC, "active")
+	targetID := f.agent(ws, "intersection-private", "workspace", ws, memberD, memberD, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, runningID, rt); err != nil {
+		t.Fatalf("bind running runtime: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET permission_mode='private' WHERE id=$1::uuid`, targetID); err != nil {
+		t.Fatalf("make target private: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by)
+		VALUES ($1::uuid, 'workspace', $2::uuid, $3::uuid)
+	`, runningID, ws, memberC); err != nil {
+		t.Fatalf("add running target: %v", err)
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	// Originator adminB, agent owner memberC, runtime owner ownerA. The task
+	// row alone carries originator/accountable; middleware supplies runtime
+	// owner and agent owner through TaskRun.
+	taskID := insertTenantScopedTask(t, runningID, rt, f.tenantID, adminB, "running")
+	run := middleware.NewTaskRun(util.MustParseUUID(ownerA), util.MustParseUUID(memberC), util.MustParseUUID(adminB), util.MustParseUUID(adminB))
+	tokenReq := func(method, path string) *http.Request {
+		req := tenantScopedRequest(method, path, ownerA, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", runningID)
+		req.Header.Set("X-Task-ID", taskID)
+		req = withTenantMemberContext(t, req, ws, ownerA)
+		return req.WithContext(middleware.WithTaskRun(req.Context(), run))
+	}
+	getAgent := func(req *http.Request, agentID string) *httptest.ResponseRecorder {
+		req = withURLParam(req, "id", agentID)
+		w := httptest.NewRecorder()
+		testHandler.GetAgent(w, req)
+		return w
+	}
+
+	if w := getAgent(tokenReq(http.MethodGet, "/api/agents/"+targetID), targetID); w.Code != http.StatusForbidden {
+		t.Fatalf("capped member token GET private workspace agent: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if w := getAgent(tokenReq(http.MethodGet, "/api/agents/"+runningID), runningID); w.Code != http.StatusOK {
+		t.Fatalf("token GET own running agent: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	listW := httptest.NewRecorder()
+	testHandler.ListAgents(listW, tokenReq(http.MethodGet, "/api/agents"))
+	if listW.Code != http.StatusOK {
+		t.Fatalf("token ListAgents: status %d, want 200: %s", listW.Code, listW.Body.String())
+	}
+	var listed []AgentResponse
+	if err := json.Unmarshal(listW.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode token agent list: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, a := range listed {
+		seen[a.ID] = true
+	}
+	if seen[targetID] {
+		t.Fatal("capped member token ListAgents leaked another member's private workspace agent")
+	}
+	if !seen[runningID] {
+		t.Fatal("token ListAgents omitted its own running agent")
+	}
+
+	// The workspace owner acting as a human still sees workspace-scope private
+	// agents, proving the token denial is the principal cap rather than scope.
+	humanReq := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+targetID, ownerA, ws, f.tenantID, nil), "id", targetID)
+	if w := testutil.Call(t, testHandler.GetAgent, humanReq); w.Code != http.StatusOK {
+		t.Fatalf("human owner GET private workspace agent: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+}
+
+// A run without a human originator is capped at member and judged as its
+// accountable user. Its admin runtime owner/agent owner cannot lend admin
+// visibility or project membership to the accountable member.
+func TestAgentTokenNoOriginatorUsesAccountableRole(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	ownerA, _ := f.user("accountable-owner-a")
+	memberC, _ := f.user("accountable-member-c")
+	memberD, _ := f.user("accountable-member-d")
+	f.tenantMembership(ownerA, "admin", "active")
+	f.tenantMembership(memberC, "member", "active")
+	f.tenantMembership(memberD, "member", "active")
+	ws := f.workspace("Accountable workspace")
+	f.member(ws, ownerA, "owner")
+	f.member(ws, memberC, "member")
+	f.member(ws, memberD, "member")
+	rt := dbfx.Runtime(t, "accountable runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": ownerA, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	project := f.project(ws, "Accountable project", "members", false)
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO project_member (workspace_id, project_id, user_id, added_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $3::uuid)
+	`, ws, project, ownerA); err != nil {
+		t.Fatalf("add project member ownerA: %v", err)
+	}
+
+	// Both runtime owner and agent owner are admin/owner; only the accountable
+	// user is a plain member.
+	runningID := f.agent(ws, "accountable-running", "workspace", ws, ownerA, ownerA, "active")
+	privateID := f.agent(ws, "accountable-private", "workspace", ws, memberD, memberD, "active")
+	projectAgentID := f.agent(ws, "accountable-project", "project", project, memberD, memberD, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, runningID, rt); err != nil {
+		t.Fatalf("bind running runtime: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET permission_mode='private' WHERE id=$1::uuid`, privateID); err != nil {
+		t.Fatalf("make private target: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by)
+		VALUES ($1::uuid, 'workspace', $2::uuid, $3::uuid), ($4::uuid, 'workspace', $2::uuid, $3::uuid)
+	`, runningID, ws, ownerA, projectAgentID); err != nil {
+		t.Fatalf("add workspace targets: %v", err)
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	taskID := insertTenantScopedTask(t, runningID, rt, f.tenantID, ownerA, "running")
+	if _, err := testPool.Exec(context.Background(), `
+		UPDATE agent_task_queue
+		SET originator_user_id = NULL, accountable_user_id = $2::uuid
+		WHERE id = $1::uuid
+	`, taskID, memberC); err != nil {
+		t.Fatalf("clear originator and set accountable user: %v", err)
+	}
+	run := middleware.NewTaskRun(util.MustParseUUID(ownerA), util.MustParseUUID(ownerA), pgtype.UUID{}, util.MustParseUUID(memberC))
+	tokenReq := func() *http.Request {
+		req := tenantScopedRequest(http.MethodGet, "/api/agents/"+privateID, ownerA, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", runningID)
+		req.Header.Set("X-Task-ID", taskID)
+		req = withTenantMemberContext(t, req, ws, ownerA)
+		return req.WithContext(middleware.WithTaskRun(req.Context(), run))
+	}
+	getAgent := func(agentID string) int {
+		req := withURLParam(tokenReq(), "id", agentID)
+		return testutil.Call(t, testHandler.GetAgent, req).Code
+	}
+
+	if got := getAgent(privateID); got != http.StatusForbidden {
+		t.Fatalf("no-originator token GET private workspace agent: status %d, want 403", got)
+	}
+	if got := getAgent(projectAgentID); got != http.StatusForbidden {
+		t.Fatalf("no-originator token GET project agent with non-member accountable: status %d, want 403", got)
+	}
+}
+
+// Project-scope reads are allowed only when every run principal - runtime
+// owner, agent owner and originator - is a member of the target project.
+func TestAgentTokenProjectScopeRequiresAllPrincipals(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	ownerA, _ := f.user("project-scope-owner-a")
+	memberB, _ := f.user("project-scope-originator-b")
+	memberC, _ := f.user("project-scope-agent-owner-c")
+	memberD, _ := f.user("project-scope-target-owner-d")
+	f.tenantMembership(ownerA, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberC, "member", "active")
+	f.tenantMembership(memberD, "member", "active")
+	ws := f.workspace("Project scope workspace")
+	f.member(ws, ownerA, "owner")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberC, "member")
+	f.member(ws, memberD, "member")
+	rt := dbfx.Runtime(t, "project scope runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": ownerA, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	project := f.project(ws, "Project scope membership", "members", false)
+	addProjectMember := func(userID string) {
+		t.Helper()
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO project_member (workspace_id, project_id, user_id, added_by)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+			ON CONFLICT DO NOTHING
+		`, ws, project, userID, ownerA); err != nil {
+			t.Fatalf("add project member %s: %v", userID, err)
+		}
+	}
+	removeProjectMember := func(userID string) {
+		t.Helper()
+		if _, err := testPool.Exec(context.Background(), `
+			DELETE FROM project_member
+			WHERE workspace_id = $1::uuid AND project_id = $2::uuid AND user_id = $3::uuid
+		`, ws, project, userID); err != nil {
+			t.Fatalf("remove project member %s: %v", userID, err)
+		}
+	}
+	// Runtime owner and originator start as project members; the agent owner
+	// deliberately is not one.
+	addProjectMember(ownerA)
+	addProjectMember(memberB)
+
+	runningID := f.agent(ws, "project-scope-running", "workspace", ws, memberC, memberC, "active")
+	targetID := f.agent(ws, "project-scope-target", "project", project, memberD, memberD, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, runningID, rt); err != nil {
+		t.Fatalf("bind running runtime: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by)
+		VALUES ($1::uuid, 'workspace', $2::uuid, $3::uuid), ($4::uuid, 'workspace', $2::uuid, $3::uuid)
+	`, runningID, ws, memberC, targetID); err != nil {
+		t.Fatalf("add workspace targets: %v", err)
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	taskID := insertTenantScopedTask(t, runningID, rt, f.tenantID, memberB, "running")
+	run := middleware.NewTaskRun(util.MustParseUUID(ownerA), util.MustParseUUID(memberC), util.MustParseUUID(memberB), util.MustParseUUID(memberB))
+	tokenReq := func() *http.Request {
+		req := tenantScopedRequest(http.MethodGet, "/api/agents/"+targetID, ownerA, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", runningID)
+		req.Header.Set("X-Task-ID", taskID)
+		req = withTenantMemberContext(t, req, ws, ownerA)
+		return req.WithContext(middleware.WithTaskRun(req.Context(), run))
+	}
+	getTarget := func() int {
+		req := withURLParam(tokenReq(), "id", targetID)
+		return testutil.Call(t, testHandler.GetAgent, req).Code
+	}
+
+	if got := getTarget(); got != http.StatusForbidden {
+		t.Fatalf("agent owner not in project: status %d, want 403", got)
+	}
+	addProjectMember(memberC)
+	if got := getTarget(); got != http.StatusOK {
+		t.Fatalf("all principals in project: status %d, want 200", got)
+	}
+	removeProjectMember(memberB)
+	if got := getTarget(); got != http.StatusForbidden {
+		t.Fatalf("originator not in project: status %d, want 403", got)
+	}
+	addProjectMember(memberB)
+	removeProjectMember(ownerA)
+	if got := getTarget(); got != http.StatusForbidden {
+		t.Fatalf("runtime owner not in project: status %d, want 403", got)
+	}
+}
+
+// Missing, terminal, mismatched, or cross-workspace task context must fail
+// closed instead of degrading to the runtime owner's human identity.
+func TestAgentTokenReadFailsClosedOnTaskContext(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	ownerA, _ := f.user("failclosed-owner-a")
+	memberB, _ := f.user("failclosed-member-b")
+	f.tenantMembership(ownerA, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	ws := f.workspace("Fail closed workspace")
+	f.member(ws, ownerA, "owner")
+	f.member(ws, memberB, "member")
+	rt := dbfx.Runtime(t, "fail closed runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	runningOne := f.agent(ws, "failclosed-running-one", "workspace", ws, memberB, memberB, "active")
+	runningTwo := f.agent(ws, "failclosed-running-two", "workspace", ws, memberB, memberB, "active")
+	targetID := f.agent(ws, "failclosed-public-target", "workspace", ws, ownerA, ownerA, "active")
+	otherWS := f.workspace("Fail closed other workspace")
+	otherRT := dbfx.Runtime(t, "fail closed other runtime", testutil.Cols{
+		"workspace_id": otherWS, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	otherAgent := f.agent(otherWS, "failclosed-other-agent", "workspace", otherWS, memberB, memberB, "active")
+	for _, id := range []string{runningOne, runningTwo, targetID} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, id, rt); err != nil {
+			t.Fatalf("bind runtime: %v", err)
+		}
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by)
+			VALUES ($1::uuid, 'workspace', $2::uuid, $3::uuid)
+		`, id, ws, memberB); err != nil {
+			t.Fatalf("add workspace target: %v", err)
+		}
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, otherAgent, otherRT); err != nil {
+		t.Fatalf("bind other runtime: %v", err)
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	runningTask := insertTenantScopedTask(t, runningOne, rt, f.tenantID, memberB, "running")
+	terminalTask := insertTenantScopedTask(t, runningOne, rt, f.tenantID, memberB, "completed")
+	otherTask := insertTenantScopedTask(t, otherAgent, otherRT, f.tenantID, memberB, "running")
+	run := middleware.NewTaskRun(util.MustParseUUID(memberB), util.MustParseUUID(memberB), util.MustParseUUID(memberB), util.MustParseUUID(memberB))
+	tokenReq := func(agentID, taskID string) *http.Request {
+		req := tenantScopedRequest(http.MethodGet, "/api/agents/"+targetID, memberB, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", agentID)
+		req.Header.Set("X-Task-ID", taskID)
+		req = withTenantMemberContext(t, req, ws, memberB)
+		return req.WithContext(middleware.WithTaskRun(req.Context(), run))
+	}
+	getTarget := func(req *http.Request) int {
+		return testutil.Call(t, testHandler.GetAgent, withURLParam(req, "id", targetID)).Code
+	}
+
+	if got := getTarget(tokenReq(runningOne, runningTask)); got != http.StatusOK {
+		t.Fatalf("valid running task token GET public target: status %d, want 200", got)
+	}
+	if got := getTarget(tokenReq(runningOne, terminalTask)); got != http.StatusForbidden {
+		t.Fatalf("terminal task token GET target: status %d, want 403", got)
+	}
+	if got := getTarget(tokenReq(runningTwo, runningTask)); got != http.StatusForbidden {
+		t.Fatalf("X-Agent-ID/X-Task-ID mismatch GET target: status %d, want 403", got)
+	}
+	if got := getTarget(tokenReq(otherAgent, otherTask)); got != http.StatusForbidden {
+		t.Fatalf("agent/task outside current workspace GET target: status %d, want 403", got)
+	}
+}
+
+// Agent subresource endpoints all inherit the personal-scope view gate.
+func TestAgentTokenSubresourcesEnforcePersonalScope(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	memberB, _ := f.user("subresource-member-b")
+	memberC, _ := f.user("subresource-member-c")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberC, "member", "active")
+	ws := f.workspace("Subresource workspace")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberC, "member")
+	rt := dbfx.Runtime(t, "subresource runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	runningID := f.agent(ws, "subresource-running", "workspace", ws, memberB, memberB, "active")
+	personalID := f.agent(ws, "subresource-personal", "personal", memberC, memberC, memberC, "active")
+	for _, id := range []string{runningID, personalID} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, id, rt); err != nil {
+			t.Fatalf("bind runtime: %v", err)
+		}
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by)
+			VALUES ($1::uuid, 'workspace', $2::uuid, $3::uuid)
+		`, id, ws, memberC); err != nil {
+			t.Fatalf("add workspace target: %v", err)
+		}
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	taskID := insertTenantScopedTask(t, runningID, rt, f.tenantID, memberB, "running")
+	run := middleware.NewTaskRun(util.MustParseUUID(memberB), util.MustParseUUID(memberB), util.MustParseUUID(memberB), util.MustParseUUID(memberB))
+	appsH := newTenantConfiguredAppsHandler(t)
+	tokenReq := func(path string) *http.Request {
+		req := tenantScopedRequest(http.MethodGet, path, memberB, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", runningID)
+		req.Header.Set("X-Task-ID", taskID)
+		req = withTenantMemberContext(t, req, ws, memberB)
+		req = req.WithContext(middleware.WithTaskRun(req.Context(), run))
+		return withURLParam(req, "id", personalID)
+	}
+	checks := []struct {
+		name    string
+		handler func(http.ResponseWriter, *http.Request)
+		path    string
+	}{
+		{"ListAgentSkills", testHandler.ListAgentSkills, "/api/agents/" + personalID + "/skills"},
+		{"ListLabelsForAgent", testHandler.ListLabelsForAgent, "/api/agents/" + personalID + "/labels"},
+		{"ListAgentMcpServers", testHandler.ListAgentMcpServers, "/api/agents/" + personalID + "/mcp-servers"},
+		{"ListAgentApps", appsH.ListAgentApps, "/api/agents/" + personalID + "/apps"},
+	}
+	for _, tc := range checks {
+		w := httptest.NewRecorder()
+		tc.handler(w, tokenReq(tc.path))
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s personal agent: status %d, want 403: %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+
+	// Positive control: the bound user reaches the configured apps endpoint.
+	ownerReq := tenantScopedRequest(http.MethodGet, "/api/agents/"+personalID+"/apps", memberC, ws, f.tenantID, nil)
+	ownerReq = withURLParam(withTenantMemberContext(t, ownerReq, ws, memberC), "id", personalID)
+	ownerW := httptest.NewRecorder()
+	appsH.ListAgentApps(ownerW, ownerReq)
+	if ownerW.Code != http.StatusOK {
+		t.Fatalf("bound user ListAgentApps: status %d, want 200: %s", ownerW.Code, ownerW.Body.String())
+	}
+}
+
+// A workspace admin's dashboard per-agent rollups fold personal agents outside
+// their ownership scope instead of naming their real IDs.
+func TestDashboardPersonalAgentFoldedForWorkspaceAdmin(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminA, _ := f.user("dashboard-admin-a")
+	memberC, _ := f.user("dashboard-member-c")
+	f.tenantMembership(adminA, "admin", "active")
+	f.tenantMembership(memberC, "member", "active")
+	ws := f.workspace("Dashboard visibility workspace")
+	f.member(ws, adminA, "owner")
+	f.member(ws, memberC, "member")
+	rt := dbfx.Runtime(t, "dashboard visibility runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": adminA, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	personalID := f.agent(ws, "dashboard-personal-c", "personal", memberC, memberC, memberC, "active")
+	visibleID := f.agent(ws, "dashboard-workspace-visible", "workspace", ws, adminA, adminA, "active")
+	for _, id := range []string{personalID, visibleID} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, id, rt); err != nil {
+			t.Fatalf("bind runtime: %v", err)
+		}
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	model := "tenant-dashboard-" + ws
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = testPool.Exec(ctx, `DELETE FROM task_usage_hourly WHERE workspace_id=$1::uuid AND model=$2`, ws, model)
+		_, _ = testPool.Exec(ctx, `DELETE FROM task_usage WHERE model=$1`, model)
+	})
+	started := time.Now().UTC().Add(-30 * time.Minute)
+	seedRun := func(agentID, status, failureReason string, tokens int64, offset time.Duration) {
+		t.Helper()
+		taskID := insertTenantScopedTask(t, agentID, rt, f.tenantID, adminA, status)
+		runStart := started.Add(offset)
+		runEnd := runStart.Add(5 * time.Minute)
+		if _, err := testPool.Exec(context.Background(), `
+			UPDATE agent_task_queue
+			SET status=$2, failure_reason=NULLIF($3, ''), started_at=$4, completed_at=$5
+			WHERE id=$1::uuid
+		`, taskID, status, failureReason, runStart, runEnd); err != nil {
+			t.Fatalf("finalize %s task: %v", status, err)
+		}
+		if _, err := testPool.Exec(context.Background(), `
+			INSERT INTO task_usage (task_id, provider, model, input_tokens, output_tokens, created_at)
+			VALUES ($1::uuid, 'claude', $2, $3, 0, now())
+		`, taskID, model, tokens); err != nil {
+			t.Fatalf("insert task usage: %v", err)
+		}
+	}
+	seedRun(personalID, "completed", "", 1000, 0)
+	seedRun(personalID, "failed", "runtime_offline", 200, 2*time.Minute)
+	seedRun(visibleID, "completed", "", 300, 4*time.Minute)
+	seedRun(visibleID, "failed", "timeout", 50, 6*time.Minute)
+	if _, err := testPool.Exec(context.Background(), `
+		SELECT rollup_task_usage_hourly_window('1970-01-01'::timestamptz, now() + interval '1 hour')
+	`); err != nil {
+		t.Fatalf("rollup task usage: %v", err)
+	}
+
+	endpoints := []struct {
+		name    string
+		path    string
+		handler func(http.ResponseWriter, *http.Request)
+	}{
+		{"usage/by-agent", "/api/dashboard/usage/by-agent?days=7", testHandler.GetDashboardUsageByAgent},
+		{"agent-runtime", "/api/dashboard/agent-runtime?days=7", testHandler.GetDashboardAgentRunTime},
+		{"failures/by-agent", "/api/dashboard/failures/by-agent?days=7", testHandler.GetDashboardFailuresByAgent},
+	}
+	for _, ep := range endpoints {
+		req := tenantScopedRequest(http.MethodGet, ep.path, adminA, ws, f.tenantID, nil)
+		req = withTenantMemberContext(t, req, ws, adminA)
+		w := httptest.NewRecorder()
+		ep.handler(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s admin response: status %d, want 200: %s", ep.name, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if strings.Contains(body, personalID) {
+			t.Fatalf("%s admin response leaked personal agent id %s: %s", ep.name, personalID, body)
+		}
+		if !strings.Contains(body, restrictedAgentsRowID) {
+			t.Fatalf("%s admin response missing restricted bucket: %s", ep.name, body)
+		}
+		if !strings.Contains(body, visibleID) {
+			t.Fatalf("%s admin response missing visible workspace agent: %s", ep.name, body)
+		}
+	}
+}
+
+// newTenantConfiguredAppsHandler builds a handler copy with Connected Apps and
+// the MCP app feature enabled, so ListAgentApps exercises its view gate rather
+// than the apps_not_configured response.
+func newTenantConfiguredAppsHandler(t *testing.T) *Handler {
+	t.Helper()
+	fake := &appsFakeSDK{}
+	svc, err := composio.NewService(fake, testHandler.Queries, composio.Config{
+		StateSecret:     []byte("apps-test-secret"),
+		CallbackBaseURL: "https://multica.ai",
+		FrontendBaseURL: "https://multica.ai",
+	})
+	if err != nil {
+		t.Fatalf("composio.NewService: %v", err)
+	}
+	h := *testHandler
+	h.Composio = svc
+	apps, err := connectedapps.New(connectedapps.Config{
+		Queries:       h.Queries,
+		TxStarter:     testPool,
+		Composio:      svc,
+		TokenSecret:   connectedapps.DeriveTokenSecret([]byte("apps-test-secret")),
+		PublicBaseURL: "https://api.multica.test",
+	})
+	if err != nil {
+		t.Fatalf("connectedapps.New: %v", err)
+	}
+	apps.SetResumer(&h)
+	h.ConnectedApps = apps
+	withComposioMCPAppsFlag(t, &h, true)
+	return &h
 }

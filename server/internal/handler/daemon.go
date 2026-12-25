@@ -8033,7 +8033,7 @@ func (h *Handler) loadTaskForUser(w http.ResponseWriter, r *http.Request) (db.Ag
 	agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{ID: task.AgentID, WorkspaceID: parseUUID(wsID)})
 	actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
 	viewer, viewerOK := h.agentReadViewerForRequest(r, actorType, actorID, wsID, "")
-	if err != nil || !viewerOK || !h.canAccessAgentScope(r.Context(), agent, viewer.userID, wsID) {
+	if err != nil || !viewerOK || !h.agentViewerScopeAllows(r.Context(), agent, viewer, wsID) {
 		writeError(w, http.StatusNotFound, "task not found")
 		return db.AgentTaskQueue{}, false
 	}

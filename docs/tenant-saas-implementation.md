@@ -56,16 +56,26 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   invokable only by its bound user; project/tenant require matching membership)
   in `agentinvoke.Allowed`, handler reads, agent lists and daemon claim
   delivery.
-- **Agent-actor read scope (D-05)**: task-token reads no longer take an
-  unconditional agent-actor bypass. Agent actors are evaluated as the live
-  task's human originator/acting runtime owner, with the workspace role capped
-  by the runtime owner's machine role; missing, terminal or unbound task
-  context fails closed. The effective user is applied to agent detail/list/
-  task-history/subresource reads, workspace aggregation endpoints, task
-  transcripts and task/chat-session attachment scope checks. Self-agent A2A
-  reads and authorized shared/public-to agents keep working, while personal
-  agents remain visible only to their bound user (including against workspace
-  admins and other users' task tokens).
+- **Agent-actor read scope (D-05 / D-05-R1 / D-05-R2)**: task-token reads no
+  longer take an unconditional agent-actor bypass. Agent actors are evaluated
+  as the intersection of every run principal resolved from
+  `middleware.TaskRun` (`TaskRun.People`, runtime owner) and
+  `projectaccess.RunPrincipals` (human trigger/accountable + current agent
+  owner). All principals must be workspace members and simultaneously satisfy
+  the target's personal/project/tenant scope and visibility rules; the
+  effective workspace role is the lowest among them via `TaskRun.CapRole`
+  (no-originator runs are capped at `member` using the accountable user).
+  Missing, terminal, mismatched or cross-workspace task context fails closed.
+  The principal set gates agent detail/list/task-history/subresource reads,
+  workspace aggregation endpoints, task transcripts and task/chat-session
+  attachment scope checks. Self-agent A2A reads and authorized
+  shared/public-to agents keep working only when every principal passes, while
+  personal agents remain visible only to their bound user (including against
+  workspace admins and other users' task tokens). Dashboard per-agent rollups
+  run scope-aware folding for every actor, including workspace owners/admins,
+  so personal/project/tenant agents outside the actor's scope fold to
+  `__restricted_agents__` instead of exposing real agent IDs, while
+  workspace-scope private agents remain visible to workspace admins.
 - **Revocation task convergence**: member removal, tenant suspension and
   project-access revocation cancel `queued`, `dispatched`, `deferred` and
   `waiting_local_directory` tasks (marking `running` tasks) and record
@@ -172,6 +182,26 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     missing task context fails closed. Full
     `go test ./internal/handler/... -count=1` passed (142.8s) on isolated DB
     `multica_i74_197_test`.
+  - D-05-R1/R2 remediation regression (product review round 2, same isolated
+    DB): `TestAgentTokenReadIntersectsRunPrincipals` (admin originator +
+    admin runtime owner + member agent owner caps token to member; private
+    workspace agent returns 403 and is omitted from `ListAgents`),
+    `TestAgentTokenNoOriginatorUsesAccountableRole` (no originator uses
+    accountable member for role cap and project scope; private workspace
+    and project agents return 403), `TestAgentTokenProjectScopeRequiresAllPrincipals`
+    (project-scope target denied until runtime owner, originator and agent
+    owner are all project members; removing any one returns 403),
+    `TestAgentTokenReadFailsClosedOnTaskContext` (terminal task,
+    `X-Agent-ID`/`X-Task-ID` mismatch, and agent/task in another workspace all
+    403), `TestAgentTokenSubresourcesEnforcePersonalScope` (`ListAgentSkills`,
+    `ListLabelsForAgent`, `ListAgentMcpServers`, `ListAgentApps` return 403
+    for another member's personal agent), and
+    `TestDashboardPersonalAgentFoldedForWorkspaceAdmin` (admin's
+    `usage/by-agent`, `agent-runtime`, `failures/by-agent` fold the personal
+    agent to `__restricted_agents__` with no real ID while keeping a visible
+    workspace agent). Targeted suite passed (1.073s), together with prior D-05
+    tests (1.135s); full `go test ./internal/handler/... -count=1` passed
+    (148.141s); targeted `-race` on the D-05 tests passed (3.542s).
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after

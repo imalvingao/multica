@@ -373,7 +373,7 @@ func (h *Handler) requireAttachmentAgentScopeVisible(w http.ResponseWriter, r *h
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
 	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, "")
-	if !ok || !h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID) {
+	if !ok || !h.agentViewerScopeAllows(ctx, agent, viewer, workspaceID) {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return false
 	}
