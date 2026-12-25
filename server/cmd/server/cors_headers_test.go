@@ -165,3 +165,14 @@ func TestRouterWebSocketOriginSharesTheCORSAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestTenantHeaderIsAllowedByCORS(t *testing.T) {
+	// The web client stamps X-Tenant-ID on every request once a tenant context
+	// is active; without it here the preflight fails and pages render empty.
+	for _, h := range corsAllowedHeaders {
+		if h == "X-Tenant-ID" {
+			return
+		}
+	}
+	t.Fatal("X-Tenant-ID is not in corsAllowedHeaders; tenant pages fail CORS preflight")
+}

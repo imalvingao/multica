@@ -3,7 +3,7 @@
 Product label `0.17.3.01` is not a git branch/tag and does not change
 `apps/desktop/package.json` or `apps/web/package.json` versions. Integration
 branch: `feat/0.17.3.01-multitenant-saas`, which includes the merged frontend
-branch `feat/0.17.3.01-frontend` (`3f59ab4ed`, single PR to `main`).
+branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 
 ## Delivered areas
 
@@ -34,7 +34,13 @@ branch `feat/0.17.3.01-frontend` (`3f59ab4ed`, single PR to `main`).
   top-level scope-request/transfer/lifecycle DTOs; platform content attachments
   list, autopilots/runs and agent chat-sessions/messages; `TENANT_ONBOARDING_ENABLED`
   primary with `ONBOARDING_ENABLED` fallback; mode-gated route mounting
-  (`legacy` none, `dual` platform + migration/conflict entry, `tenant` full).
+  (`legacy` none, `dual` platform + migration/conflict entry, `tenant` full);
+  agent governance routes (`/api/agents/{id}/pause|resume|transfers|
+  scope-change-requests`) are user-scoped so the tenant console can drive them
+  without a workspace header while handlers enforce tenant/workspace/project
+  authorization from the agent row.
+- **CORS**: `X-Tenant-ID` is in the server CORS allowlist so browser clients
+  with an active tenant context can call the API cross-origin.
 - **R7 enforcement**: task tokens are forced to workspace scope + token
   `execution_namespace` in plugin storage; ordinary callers only see the empty
   namespace; SQL/sqlc carry `execution_namespace` in every plugin storage query
@@ -63,16 +69,71 @@ branch `feat/0.17.3.01-frontend` (`3f59ab4ed`, single PR to `main`).
   masking/log hook), `internal/daemon/execenv` (namespace sharding/legacy
   stability), `cmd/migrate` (`--to` parsing).
 - DB integration: `internal/verification` send/verify/throttle with log mode;
-  handler suite on a migrated database; isolated migration/rollback drill
+  `internal/handler` full package suite; `internal/service` full package suite;
+  `internal/realtime` disconnect tests; isolated migration/rollback drill
   `scripts/tenant-migrate-drill.sh`.
-- Actual results and environment are recorded in the I74-197 delivery comment.
+- Playwright E2E (re-run on integration branch + CORS fix, isolated databases,
+  real built `cmd/server` processes loaded from this workdir, web dev server on
+  :3000; logs/screenshots under `artifacts/rerun/`):
+  - `tenant` mode (`e2e/tenant-saas.spec.ts`): 12 passed (45.8s) — onboarding
+    with email+phone verification, platform tenant lifecycle/activation guards,
+    tenant invitations and join requests, members-only project access and
+    legacy conversion, agent governance (pause/resume, self-approval denial,
+    scope change, transfer), migration conflict resolution
+    (`promote_member`/`keep_guest`), platform read-only content & audit,
+    restricted guest workspace access. Log/screenshots:
+    `artifacts/rerun/tenant-saas/`.
+  - `dual` mode (`e2e/tenant-dual.spec.ts`): 1 passed (2.2s) — platform console
+    live, new tenant writes return 403 `tenant_mode_unavailable`, existing
+    workspace APIs work, onboarding closed, read-only content available.
+    Log/screenshots: `artifacts/rerun/dual/`.
+  - `legacy` mode (`e2e/tenant-legacy.spec.ts`): 1 passed (2.7s) —
+    workspace/issues flows work and no tenant/platform/onboarding API is
+    called. Log/screenshots: `artifacts/rerun/legacy/`.
+  - Desktop/web component regression: `@multica/desktop` tenant overlay +
+    navigation tests 45 passed; `@multica/core` tenant/project-access tests 19
+    passed; `@multica/views` tenant/platform/project-access/apply/layout tests
+    40 passed (`artifacts/rerun/tests/desktop-tenant.log`,
+    `core-tenant.log`, `views-tenant.log`).
+  - Server regression on fresh isolated DB: targeted tenant/platform/content/
+    invitation/governance/onboarding tests passed; full `internal/handler`
+    package 125.9s passed (`handler-full.log`); `internal/authz`,
+    `internal/notify`, `internal/verification`, `internal/daemon/execenv`
+    passed; `internal/service` targeted trigger/plugin-storage tests passed;
+    `internal/realtime` full passed; `cmd/server` full passed; `cmd/migrate`
+    `--to`/cleanup tests passed; `-race` on authz/notify/verification passed.
+  - Migration/rollback drill re-run on fresh isolated DB: all positive and
+    negative paths passed; empty-admin path returned
+    `default_tenant_has_no_active_admin` (exit 1) then recovered after assigning
+    an active admin. Evidence: `artifacts/rerun/tenant-migrate-drill.log` and
+    `artifacts/rerun/tenant-migrate-drill/`.
+- Integration fix found during the E2E re-run: the web client sends
+  `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
+  allowlist, so preflight failed and tenant project pages rendered blank after
+  tenant selection. Added to `corsAllowedHeaders` with
+  `TestTenantHeaderIsAllowedByCORS`; tenant E2E then passed 12/12.
+- Verification note: the E2E run used the system Chrome channel (Playwright
+  `channel: "chrome"`) because the bundled Chromium download was unavailable
+  in that environment; the command shape was
+  `DATABASE_URL=... JWT_SECRET=... NEXT_PUBLIC_API_URL=http://127.0.0.1:8080
+  PLAYWRIGHT_BASE_URL=http://localhost:3000 pnpm exec playwright test <spec>`,
+  with the server started per mode using `MULTICA_TENANT_MODE`,
+  `TENANT_ONBOARDING_ENABLED=true`, `SMTP_USE_LOG_MODE=true`,
+  `SMS_USE_LOG_MODE=true` and raised `RATE_LIMIT_AUTH`/`RATE_LIMIT_AUTH_VERIFY`
+  for the test run only.
+- Actual results and environment are recorded in the I74-197 and I74-198
+  delivery comments.
 
 ## Known limitations / not yet verified
 
-- Frontend desktop routes for `/apply`, `/tenants/*`, `/platform/*` remain
-  web-only per the frontend delivery note; E2E (`e2e/tenant-saas.spec.ts`) was
-  not executed in this delivery (requires a running web dev server plus the
-  API; backend dual/tenant boot was verified separately).
+- Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired
+  (Web routes plus Desktop window overlays); desktop-specific packaging and
+  installers were not built in this environment. Desktop typecheck tracks the
+  repository baseline.
+- In `dual` mode new tenant-console writes (e.g. creating a workspace via
+  `/api/tenants/{tid}/workspaces`) intentionally return 403
+  `tenant_mode_unavailable` per design §2.4; existing workspace APIs remain
+  available and derive the tenant from the caller.
 - WebSocket disconnect is enforced for suspended tenants, removed workspace
   members and removed project members (existing sockets close and must
   reconnect); per-event project-visibility filtering on an already open
@@ -84,6 +145,8 @@ branch `feat/0.17.3.01-frontend` (`3f59ab4ed`, single PR to `main`).
 - Real SMTP/Resend/Aliyun/Tencent delivery was not exercised (no provider
   credentials); log mode, channel resolution, masking and production guards
   are covered by `internal/notify` and `internal/verification` tests.
-- Full server boot was verified for `dual` and `tenant` against an isolated
-  migrated database, and fail-closed startup was verified before 993; a
-  long-running soak/ui E2E against the booted process was not performed.
+- A long-running soak against the booted dual/tenant processes was not
+  performed; full server boot (tenant/dual/legacy), fail-closed startup before
+  993, and full E2E flows were verified.
+- The Playwright run used the system Chrome channel because the bundled
+  Chromium binary was absent in this environment.

@@ -176,6 +176,7 @@ database).
 - [ ] Backup taken before `migrate up --to 992`; `inventory` and `verify`
       reports archived.
 - [ ] `tenant-migrate verify` exits 0 before enabling `dual`/`tenant`.
-- [ ] Reverse proxy forwards `X-Tenant-ID` (and existing `X-Workspace-ID`).
+- [ ] Reverse proxy forwards `X-Tenant-ID` (and existing `X-Workspace-ID`);
+      the API's CORS allowlist includes `X-Tenant-ID` for browser clients.
 - [ ] Rollback runbook includes `migrate down --to 992` before
       `tenant-migrate rollback`.
