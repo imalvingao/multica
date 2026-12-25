@@ -5382,6 +5382,71 @@ func (q *Queries) GetAgentForUpdate(ctx context.Context, id pgtype.UUID) (Agent,
 	return i, err
 }
 
+const getAgentForWorkspace = `-- name: GetAgentForWorkspace :one
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
+WHERE agent.id = $1 AND agent.kind = 'user'
+  AND (agent.workspace_id = $2 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $2)))
+`
+
+type GetAgentForWorkspaceParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Loads a user agent in a workspace, allowing a tenant-scoped agent from
+// another workspace of the same tenant. Callers must still enforce workspace
+// membership and the agent's tenant/visibility authorization.
+func (q *Queries) GetAgentForWorkspace(ctx context.Context, arg GetAgentForWorkspaceParams) (Agent, error) {
+	row := q.db.QueryRow(ctx, getAgentForWorkspace, arg.ID, arg.WorkspaceID)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.RuntimeMode,
+		&i.RuntimeConfig,
+		&i.Visibility,
+		&i.Status,
+		&i.MaxConcurrentTasks,
+		&i.OwnerID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Description,
+		&i.RuntimeID,
+		&i.Instructions,
+		&i.ArchivedAt,
+		&i.ArchivedBy,
+		&i.CustomEnv,
+		&i.CustomArgs,
+		&i.McpConfig,
+		&i.Model,
+		&i.ThinkingLevel,
+		&i.ComposioToolkitAllowlist,
+		&i.PermissionMode,
+		&i.Kind,
+		&i.SystemKey,
+		&i.DisabledRuntimeSkills,
+		&i.ServiceTier,
+		&i.ConversationStarters,
+		&i.CustomEnvSealed,
+		&i.CustomArgsSealed,
+		&i.McpConfigSealed,
+		&i.ToolDetailsVisibility,
+		&i.TenantID,
+		&i.ScopeType,
+		&i.ScopeID,
+		&i.LifecycleStatus,
+		&i.PausedAt,
+		&i.PauseReason,
+		&i.ManagerUserID,
+		&i.CreatedBy,
+		&i.LegacyInvocation,
+		&i.MigrationRunID,
+	)
+	return i, err
+}
+
 const getAgentInWorkspace = `-- name: GetAgentInWorkspace :one
 SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
 WHERE id = $1 AND workspace_id = $2 AND kind = 'user'
@@ -7121,6 +7186,81 @@ func (q *Queries) ListAgents(ctx context.Context, workspaceID pgtype.UUID) ([]Ag
 	return items, nil
 }
 
+const listAgentsForWorkspace = `-- name: ListAgentsForWorkspace :many
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
+WHERE (agent.workspace_id = $1 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $1)))
+  AND agent.archived_at IS NULL AND agent.kind = 'user'
+ORDER BY agent.created_at ASC
+`
+
+// User agents visible in a workspace: its own agents plus tenant-scoped
+// agents belonging to the same tenant. Tenant-scoped agents live in their
+// home workspace but are shared across every workspace of the tenant; callers
+// still apply the per-viewer scope and invocation-permission checks.
+func (q *Queries) ListAgentsForWorkspace(ctx context.Context, workspaceID pgtype.UUID) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, listAgentsForWorkspace, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Agent{}
+	for rows.Next() {
+		var i Agent
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.RuntimeMode,
+			&i.RuntimeConfig,
+			&i.Visibility,
+			&i.Status,
+			&i.MaxConcurrentTasks,
+			&i.OwnerID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Description,
+			&i.RuntimeID,
+			&i.Instructions,
+			&i.ArchivedAt,
+			&i.ArchivedBy,
+			&i.CustomEnv,
+			&i.CustomArgs,
+			&i.McpConfig,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.ComposioToolkitAllowlist,
+			&i.PermissionMode,
+			&i.Kind,
+			&i.SystemKey,
+			&i.DisabledRuntimeSkills,
+			&i.ServiceTier,
+			&i.ConversationStarters,
+			&i.CustomEnvSealed,
+			&i.CustomArgsSealed,
+			&i.McpConfigSealed,
+			&i.ToolDetailsVisibility,
+			&i.TenantID,
+			&i.ScopeType,
+			&i.ScopeID,
+			&i.LifecycleStatus,
+			&i.PausedAt,
+			&i.PauseReason,
+			&i.ManagerUserID,
+			&i.CreatedBy,
+			&i.LegacyInvocation,
+			&i.MigrationRunID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllAgents = `-- name: ListAllAgents :many
 SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
 WHERE workspace_id = $1 AND kind = 'user'
@@ -7209,6 +7349,79 @@ ORDER BY created_at ASC
 // surface.
 func (q *Queries) ListAllAgentsAnyKind(ctx context.Context, workspaceID pgtype.UUID) ([]Agent, error) {
 	rows, err := q.db.Query(ctx, listAllAgentsAnyKind, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Agent{}
+	for rows.Next() {
+		var i Agent
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.RuntimeMode,
+			&i.RuntimeConfig,
+			&i.Visibility,
+			&i.Status,
+			&i.MaxConcurrentTasks,
+			&i.OwnerID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Description,
+			&i.RuntimeID,
+			&i.Instructions,
+			&i.ArchivedAt,
+			&i.ArchivedBy,
+			&i.CustomEnv,
+			&i.CustomArgs,
+			&i.McpConfig,
+			&i.Model,
+			&i.ThinkingLevel,
+			&i.ComposioToolkitAllowlist,
+			&i.PermissionMode,
+			&i.Kind,
+			&i.SystemKey,
+			&i.DisabledRuntimeSkills,
+			&i.ServiceTier,
+			&i.ConversationStarters,
+			&i.CustomEnvSealed,
+			&i.CustomArgsSealed,
+			&i.McpConfigSealed,
+			&i.ToolDetailsVisibility,
+			&i.TenantID,
+			&i.ScopeType,
+			&i.ScopeID,
+			&i.LifecycleStatus,
+			&i.PausedAt,
+			&i.PauseReason,
+			&i.ManagerUserID,
+			&i.CreatedBy,
+			&i.LegacyInvocation,
+			&i.MigrationRunID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAllAgentsForWorkspace = `-- name: ListAllAgentsForWorkspace :many
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id FROM agent
+WHERE (agent.workspace_id = $1 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $1)))
+  AND agent.kind = 'user'
+ORDER BY agent.created_at ASC
+`
+
+// ListAgentsForWorkspace including archived agents, for include_archived reads
+// and workspace aggregations.
+func (q *Queries) ListAllAgentsForWorkspace(ctx context.Context, workspaceID pgtype.UUID) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, listAllAgentsForWorkspace, workspaceID)
 	if err != nil {
 		return nil, err
 	}

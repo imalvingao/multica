@@ -84,6 +84,33 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   valid trigger requests. Unrecorded or unrelated identities still fail closed,
   and all D-05 principal intersection, role caps, terminal/mismatch/
   cross-workspace rejection and dashboard folding rules remain unchanged.
+- **Tenant-scoped agent visibility (D-07)**: `scope_type='tenant'` agents are
+  shared across workspaces of the same tenant. Agent list/detail, chat session
+  creation and agent-access helper queries resolve the request's workspace and
+  tenant, so an active member of another workspace in the same tenant sees the
+  tenant agent in lists, gets 200 on `GET /api/agents/{id}` and can create
+  sessions/invoke it. Workspace, project and personal boundaries, non-member
+  and restricted-guest checks, other-tenant isolation (404), and the tenant
+  governance list remain unchanged.
+- **Guest promotion preserves tenant admin (D-08)**: conflict resolution
+  `promote_member` updates an existing `tenant_membership` row with
+  `role = CASE WHEN role = 'admin' THEN 'admin' ELSE 'member' END,
+  status='active'`, and the insert path uses the same admin-preserving
+  `ON CONFLICT DO UPDATE`, so an existing tenant admin stays `admin/active`
+  while guests/restricted/no-row are promoted to active `member`. Permission
+  checks, audit events and `bumpUserAuthzEpoch` are unchanged.
+- **Agent transfer authorization and reachability (D-09)**: creating a transfer
+  validates that the recipient is an active workspace member (non-guest) and
+  active tenant member, and that the requester can manage the agent; invalid
+  recipients return 422 before any transfer row is written or the agent is
+  paused. Transfer listing requires an active tenant member and allows only
+  the agent manager, tenant admin or a valid recipient (`can_accept`); deciding
+  re-validates the actor's current workspace/tenant membership (removed
+  membership returns 403 before mutation). After accept the new owner can list,
+  view, manage and create sessions for the agent in its workspace; personal
+  scope remains self-governed, so the old owner and tenant admin no longer
+  manage or read it, and `execution_namespace` on existing tasks/chat sessions
+  is unchanged.
 - **Revocation task convergence**: member removal, tenant suspension and
   project-access revocation cancel `queued`, `dispatched`, `deferred` and
   `waiting_local_directory` tasks (marking `running` tasks) and record
@@ -229,6 +256,20 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     (12 tests, 1.285s); targeted `-race` passed (3.195s); full
     `go test ./cmd/server -count=1` passed (21.806s); full
     `go test ./internal/handler/... -count=1` passed (142.198s).
+  - D-07/D-08/D-09 remediation regression (QA round 6, isolated DBs
+    `qa_i74_197_r6_authz` and `qa_i74_197_r6_mig`, built from this worktree):
+    new `TestTenantScopedAgentSharedAcrossTenantWorkspaces`,
+    `TestGuestPromotionPreservesExistingTenantAdmin` and
+    `TestAgentTransferAuthorizationAndReachability` passed. QA probes:
+    `round6-authz-v4` 155/155 passed (including same-tenant other-workspace
+    tenant-agent list/detail/session success and negative boundaries),
+    `round6-mig-probe` 94/94 passed, `round6-transfer-probe` 24/24 passed, and
+    the corrected cross-workspace transfer probe (own copy; QA assertion 6
+    aligned to the architecture's personal-only-self-governance rule: old
+    owner and tenant admin are denied after accept, new owner is
+    reachable/manageable) 38/38 passed. Full `internal/handler`,
+    `internal/service`, `internal/authz`, `cmd/server` and targeted
+    tenant/agent/project/scope/migration/lifecycle tests passed.
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after

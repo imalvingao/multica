@@ -524,16 +524,26 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, authz.ErrValidation)
 		return
 	}
-	// Recipient must be an active member of the agent's scope.
-	var active int
-	if c.Agent.ScopeType == authz.ScopeProject {
-		_ = h.DB.QueryRow(ctx, `SELECT count(*) FROM project_member WHERE project_id=$1::uuid AND user_id=$2::uuid`, c.Agent.ScopeID, req.ToUserID).Scan(&active)
-	} else if c.Agent.ScopeType == authz.ScopeWorkspace {
-		_ = h.DB.QueryRow(ctx, `SELECT count(*) FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid`, c.Agent.ScopeID, req.ToUserID).Scan(&active)
-	} else {
-		_ = h.DB.QueryRow(ctx, `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND status='active'`, c.Agent.TenantID, req.ToUserID).Scan(&active)
+	if _, err := parseUUIDStrict(req.ToUserID); err != nil {
+		writeSAASError(w, authz.ErrValidation)
+		return
 	}
-	if active == 0 {
+	isTenantAdmin := c.Tenant.Status == authz.TenantActive &&
+		c.Tenant.Role == authz.TenantRoleAdmin &&
+		c.Tenant.MembershipStatus == authz.MembershipActive
+	if !isActiveTransferWorkspaceMember(c.Workspace.Role) &&
+		!(isTenantAdmin && c.Agent.ScopeType == authz.ScopeTenant) {
+		writeSAASError(w, authz.ErrForbidden)
+		return
+	}
+	// The recipient must be an active non-guest member of both the agent's
+	// workspace and its tenant, plus the agent's target scope where applicable.
+	ok, err := h.checkTransferRecipient(ctx, h.DB, c.Agent, c.Agent.TenantID, req.ToUserID)
+	if err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	if !ok {
 		writeSAASError(w, authz.ErrValidation)
 		return
 	}
@@ -597,13 +607,25 @@ func (h *Handler) ListAgentTransfers(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
+	if err := authz.RequireTenantActive(c.Tenant.Status); err != nil {
+		writeSAASError(w, err)
+		return
+	}
+	if !isActiveTransferTenantMember(c.Tenant.Role, c.Tenant.MembershipStatus) {
+		writeSAASError(w, authz.ErrForbidden)
+		return
+	}
+	isTenantAdmin := c.Tenant.Role == authz.TenantRoleAdmin && c.Tenant.MembershipStatus == authz.MembershipActive
+	if !isTenantAdmin && !isActiveTransferWorkspaceMember(c.Workspace.Role) {
+		writeSAASError(w, authz.ErrForbidden)
+		return
+	}
 	items, err := h.queryAgentTransfers(ctx, c.Agent.TenantID, agentID, "", c.Actor.UserID)
 	if err != nil {
 		writeSAASError(w, err)
 		return
 	}
-	isTenantAdmin := c.Tenant.Role == authz.TenantRoleAdmin && c.Tenant.MembershipStatus == authz.MembershipActive
-	if !h.canManageAgentInContext(ctx, c) && !isTenantAdmin {
+	if !isTenantAdmin && !h.canManageAgentInContext(ctx, c) {
 		allowed := false
 		for _, it := range items {
 			if v, ok := it["can_accept"].(bool); ok && v {
@@ -675,6 +697,84 @@ func (h *Handler) queryAgentTransfers(ctx context.Context, tenantID, agentID, tr
 	return items, nil
 }
 
+type transferMembershipQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func isActiveTransferWorkspaceMember(role string) bool {
+	switch role {
+	case authz.WorkspaceRoleOwner, authz.WorkspaceRoleAdmin, authz.WorkspaceRoleMember:
+		return true
+	default:
+		return false
+	}
+}
+
+func isActiveTransferTenantMember(role, status string) bool {
+	return status == authz.MembershipActive &&
+		(role == authz.TenantRoleAdmin || role == authz.TenantRoleMember)
+}
+
+// checkTransferRecipient reports whether userID is an active non-guest member
+// of the agent's workspace and tenant, and of the agent's scope where that scope
+// is narrower than the workspace (project/workspace scope).
+func (h *Handler) checkTransferRecipient(ctx context.Context, q transferMembershipQuerier, agent agentAuthzRow, tenantID, userID string) (bool, error) {
+	wsRole, tRole, tStatus, tmStatus, err := h.loadTransferWorkspaceTenantRoles(ctx, q, agent.WorkspaceID, tenantID, userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !isActiveTransferWorkspaceMember(wsRole) || tStatus != authz.TenantActive || !isActiveTransferTenantMember(tRole, tmStatus) {
+		return false, nil
+	}
+	scopeType := agent.ScopeType
+	if scopeType == "" {
+		scopeType = authz.ScopeWorkspace
+	}
+	switch scopeType {
+	case authz.ScopeProject:
+		if agent.ScopeID == "" {
+			return false, nil
+		}
+		var active int
+		if err := q.QueryRow(ctx, `SELECT count(*) FROM project_member WHERE project_id=$1::uuid AND user_id=$2::uuid`, agent.ScopeID, userID).Scan(&active); err != nil {
+			return false, err
+		}
+		return active > 0, nil
+	case authz.ScopeWorkspace:
+		scopeWS := agent.ScopeID
+		if scopeWS == "" {
+			scopeWS = agent.WorkspaceID
+		}
+		if scopeWS == agent.WorkspaceID {
+			return true, nil
+		}
+		var active int
+		if err := q.QueryRow(ctx, `SELECT count(*) FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid AND role IN ('owner','admin','member')`, scopeWS, userID).Scan(&active); err != nil {
+			return false, err
+		}
+		return active > 0, nil
+	case authz.ScopePersonal, authz.ScopeTenant:
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func (h *Handler) loadTransferWorkspaceTenantRoles(ctx context.Context, q transferMembershipQuerier, workspaceID, tenantID, userID string) (wsRole, tenantRole, tenantStatus, membershipStatus string, err error) {
+	err = q.QueryRow(ctx, `
+		SELECT COALESCE(wm.role,''), COALESCE(tm.role,''), COALESCE(t.status,''), COALESCE(tm.status,'')
+		FROM workspace w
+		JOIN tenant t ON t.id = COALESCE(NULLIF($3::text,'')::uuid, w.tenant_id)
+		LEFT JOIN member wm ON wm.workspace_id=w.id AND wm.user_id=$2::uuid
+		LEFT JOIN tenant_membership tm ON tm.tenant_id=t.id AND tm.user_id=$2::uuid
+		WHERE w.id=$1::uuid
+	`, workspaceID, userID, tenantID).Scan(&wsRole, &tenantRole, &tenantStatus, &membershipStatus)
+	return
+}
+
 func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -686,6 +786,15 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 		}
 		if actor.ActorType != authz.ActorUser {
 			writeSAASError(w, authz.ErrForbidden)
+			return
+		}
+		agent, err := h.loadAgentAuthz(ctx, agentID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeSAASError(w, authz.ErrNotFound)
+				return
+			}
+			writeSAASError(w, err)
 			return
 		}
 		tx, err := h.TxStarter.Begin(ctx)
@@ -711,6 +820,17 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 			return
 		}
 		if toUser == "" || toUser != actor.UserID {
+			writeSAASError(w, authz.ErrForbidden)
+			return
+		}
+		// The recipient must still be an active non-guest member of the agent's
+		// workspace and tenant; a removed member can neither accept nor reject.
+		ok, err := h.checkTransferRecipient(ctx, tx, agent, tenantID, actor.UserID)
+		if err != nil {
+			writeSAASError(w, err)
+			return
+		}
+		if !ok {
 			writeSAASError(w, authz.ErrForbidden)
 			return
 		}

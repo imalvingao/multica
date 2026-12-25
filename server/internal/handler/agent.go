@@ -1413,9 +1413,9 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 	var agents []db.Agent
 	var err error
 	if r.URL.Query().Get("include_archived") == "true" {
-		agents, err = h.Queries.ListAllAgents(r.Context(), parseUUID(workspaceID))
+		agents, err = h.Queries.ListAllAgentsForWorkspace(r.Context(), parseUUID(workspaceID))
 	} else {
-		agents, err = h.Queries.ListAgents(r.Context(), parseUUID(workspaceID))
+		agents, err = h.Queries.ListAgentsForWorkspace(r.Context(), parseUUID(workspaceID))
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agents")
@@ -1538,15 +1538,29 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	agent, ok := h.loadAgentForUser(w, r, id)
+	agent, ok := h.loadAgentForUserWithTenant(w, r, id)
 	if !ok {
 		return
+	}
+	workspaceID := h.resolveWorkspaceID(r)
+	// Tenant-scoped agents live in their home workspace but may be read from
+	// any workspace of the same tenant. Access is authorized in the workspace
+	// the caller is acting in; guests and non-members of that workspace cannot
+	// use the cross-workspace path.
+	if uuidToString(agent.WorkspaceID) != workspaceID {
+		member, ok := h.workspaceMember(w, r, workspaceID)
+		if !ok {
+			return
+		}
+		if projectaccess.IsGuestRole(member.Role) {
+			writeError(w, http.StatusForbidden, "you do not have access to this agent")
+			return
+		}
 	}
 	// Private-agent gate: members must be in allowed_principals to view
 	// (and therefore navigate to) a private agent. The 403 lets the front-end
 	// render an explicit "no access" placeholder instead of a 404 — see
 	// agent-detail-page.tsx.
-	workspaceID := uuidToString(agent.WorkspaceID)
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	if !h.canAccessPrivateAgent(r, agent, actorType, actorID, workspaceID) {

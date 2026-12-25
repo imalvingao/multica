@@ -76,8 +76,10 @@ func (h *Handler) CreateChatSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Verify agent exists in workspace.
-	agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
+	// Verify agent exists in the workspace, or is a tenant-scoped agent shared
+	// by another workspace of the same tenant. The invocation gate below still
+	// enforces tenant membership, visibility, and non-guest access.
+	agent, err := h.Queries.GetAgentForWorkspace(r.Context(), db.GetAgentForWorkspaceParams{
 		ID:          agentID,
 		WorkspaceID: workspaceUUID,
 	})

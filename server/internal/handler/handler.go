@@ -1443,6 +1443,19 @@ func (h *Handler) getIssuePrefix(ctx context.Context, workspaceID pgtype.UUID) s
 }
 
 func (h *Handler) loadAgentForUser(w http.ResponseWriter, r *http.Request, agentID string) (db.Agent, bool) {
+	return h.loadAgentForUserInWorkspace(w, r, agentID, false)
+}
+
+// loadAgentForUserWithTenant loads a user agent visible from the request
+// workspace, including a tenant-scoped agent whose home workspace is another
+// workspace of the same tenant. Only read/invocation entry points that enforce
+// the tenant membership and invocation-permission gates should use this;
+// management and history endpoints stay bound to the agent's home workspace.
+func (h *Handler) loadAgentForUserWithTenant(w http.ResponseWriter, r *http.Request, agentID string) (db.Agent, bool) {
+	return h.loadAgentForUserInWorkspace(w, r, agentID, true)
+}
+
+func (h *Handler) loadAgentForUserInWorkspace(w http.ResponseWriter, r *http.Request, agentID string, includeTenantShared bool) (db.Agent, bool) {
 	if _, ok := requireUserID(w, r); !ok {
 		return db.Agent{}, false
 	}
@@ -1462,10 +1475,19 @@ func (h *Handler) loadAgentForUser(w http.ResponseWriter, r *http.Request, agent
 		return db.Agent{}, false
 	}
 
-	agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
-		ID:          agentUUID,
-		WorkspaceID: wsUUID,
-	})
+	var agent db.Agent
+	var err error
+	if includeTenantShared {
+		agent, err = h.Queries.GetAgentForWorkspace(r.Context(), db.GetAgentForWorkspaceParams{
+			ID:          agentUUID,
+			WorkspaceID: wsUUID,
+		})
+	} else {
+		agent, err = h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
+			ID:          agentUUID,
+			WorkspaceID: wsUUID,
+		})
+	}
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return db.Agent{}, false

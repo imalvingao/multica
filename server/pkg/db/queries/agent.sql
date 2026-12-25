@@ -3,6 +3,32 @@ SELECT * FROM agent
 WHERE workspace_id = $1 AND archived_at IS NULL AND kind = 'user'
 ORDER BY created_at ASC;
 
+-- name: ListAgentsForWorkspace :many
+-- User agents visible in a workspace: its own agents plus tenant-scoped
+-- agents belonging to the same tenant. Tenant-scoped agents live in their
+-- home workspace but are shared across every workspace of the tenant; callers
+-- still apply the per-viewer scope and invocation-permission checks.
+SELECT * FROM agent
+WHERE (agent.workspace_id = $1 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $1)))
+  AND agent.archived_at IS NULL AND agent.kind = 'user'
+ORDER BY agent.created_at ASC;
+
+-- name: ListAllAgentsForWorkspace :many
+-- ListAgentsForWorkspace including archived agents, for include_archived reads
+-- and workspace aggregations.
+SELECT * FROM agent
+WHERE (agent.workspace_id = $1 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $1)))
+  AND agent.kind = 'user'
+ORDER BY agent.created_at ASC;
+
+-- name: GetAgentForWorkspace :one
+-- Loads a user agent in a workspace, allowing a tenant-scoped agent from
+-- another workspace of the same tenant. Callers must still enforce workspace
+-- membership and the agent's tenant/visibility authorization.
+SELECT * FROM agent
+WHERE agent.id = $1 AND agent.kind = 'user'
+  AND (agent.workspace_id = $2 OR (agent.scope_type = 'tenant' AND agent.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $2)));
+
 -- name: ListActiveAgentAvatars :many
 SELECT avatar_url FROM agent
 WHERE workspace_id = $1 AND archived_at IS NULL AND kind = 'user';

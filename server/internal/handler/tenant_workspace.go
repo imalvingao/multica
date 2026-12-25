@@ -621,7 +621,9 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 					continue
 				}
 				tag, err := tx.Exec(ctx, `
-					UPDATE tenant_membership SET role='member', status='active', joined_at=now(), left_at=NULL, updated_at=now()
+					UPDATE tenant_membership
+					SET role = CASE WHEN role = 'admin' THEN 'admin' ELSE 'member' END,
+						status='active', joined_at=COALESCE(joined_at, now()), left_at=NULL, updated_at=now()
 					WHERE tenant_id=$1::uuid AND user_id=$2::uuid
 				`, tenantID, c.UserID)
 				if err != nil {
@@ -629,11 +631,15 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 					return
 				}
 				if tag.RowsAffected() == 0 {
-					// No membership row yet: create an active member.
+					// No membership row yet: create an active member. Never
+					// downgrade an existing admin if a concurrent insert lands
+					// first.
 					if _, err := tx.Exec(ctx, `
 						INSERT INTO tenant_membership (tenant_id, user_id, role, status, joined_at)
 						VALUES ($1::uuid, $2::uuid, 'member', 'active', now())
-						ON CONFLICT (tenant_id, user_id) DO UPDATE SET role='member', status='active', left_at=NULL, updated_at=now()
+						ON CONFLICT (tenant_id, user_id) DO UPDATE
+						SET role = CASE WHEN tenant_membership.role = 'admin' THEN 'admin' ELSE 'member' END,
+							status='active', joined_at=COALESCE(tenant_membership.joined_at, now()), left_at=NULL, updated_at=now()
 					`, tenantID, c.UserID); err != nil {
 						writeSAASError(w, err)
 						return
