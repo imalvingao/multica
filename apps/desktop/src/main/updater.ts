@@ -16,23 +16,6 @@ import type { DaemonInstallPrep } from "./update-install-gate";
 import { classifyUpdaterError } from "./updater-errors";
 import { type DialogLocale, resolveDialogLocale } from "./dialog-locale";
 
-// Silent background updates: electron-updater downloads on its own as soon
-// as `update-available` fires; we only surface UI when the package is fully
-// downloaded and ready to install on next quit.
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
-
-// Windows arm64 ships its own update metadata channel because
-// electron-builder's `latest.yml` is not arch-suffixed on Windows — both
-// arches would otherwise collide on the same file in the GitHub Release.
-// See scripts/package.mjs (builderArgsForTarget) for the publish-side half
-// of this pact. Pin the channel here so arm64 clients fetch
-// `latest-arm64.yml` instead of the x64 metadata.
-if (process.platform === "win32" && process.arch === "arm64") {
-  autoUpdater.channel = "latest-arm64";
-  autoUpdater.allowDowngrade = false;
-}
-
 interface ChannelConfigurableUpdater {
   channel: string | null;
   allowDowngrade: boolean;
@@ -52,10 +35,47 @@ export function configureMacX64UpdateChannel(
   updater.allowDowngrade = false;
 }
 
-// electron-builder does not architecture-suffix macOS update metadata.
-// package.mjs publishes macOS x64 as `latest-x64-mac.yml`; the established
-// arm64 feed and runtime path remain unchanged.
-configureMacX64UpdateChannel(autoUpdater);
+// electron-updater exposes `autoUpdater` as a lazy getter that constructs an
+// AppUpdater on first access. AppUpdater parses app.getVersion() as semver and
+// throws for non-semver versions (such as four-part self-hosted versions like
+// 0.17.3.01) during module evaluation, before any window exists. Auto-update
+// is disabled in self-hosted builds (see setupAutoUpdater), so only touch the
+// updater at module load when the running version is a semver AppUpdater can
+// construct. Official builds keep the same initialization.
+function configureAutoUpdaterDefaults(): void {
+  // Silent background updates: electron-updater downloads on its own as soon
+  // as `update-available` fires; we only surface UI when the package is fully
+  // downloaded and ready to install on next quit.
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  // Windows arm64 ships its own update metadata channel because
+  // electron-builder's `latest.yml` is not arch-suffixed on Windows — both
+  // arches would otherwise collide on the same file in the GitHub Release.
+  // See scripts/package.mjs (builderArgsForTarget) for the publish-side half
+  // of this pact. Pin the channel here so arm64 clients fetch
+  // `latest-arm64.yml` instead of the x64 metadata.
+  if (process.platform === "win32" && process.arch === "arm64") {
+    autoUpdater.channel = "latest-arm64";
+    autoUpdater.allowDowngrade = false;
+  }
+
+  // electron-builder does not architecture-suffix macOS update metadata.
+  // package.mjs publishes macOS x64 as `latest-x64-mac.yml`; the established
+  // arm64 feed and runtime path remain unchanged.
+  configureMacX64UpdateChannel(autoUpdater);
+}
+
+const SEMVER_VERSION_PATTERN =
+  /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function isSemverVersion(version: string): boolean {
+  return SEMVER_VERSION_PATTERN.test(version.trim());
+}
+
+if (isSemverVersion(app.getVersion())) {
+  configureAutoUpdaterDefaults();
+}
 
 const STARTUP_CHECK_DELAY_MS = 5_000;
 const PERIODIC_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
@@ -244,6 +264,7 @@ export function setupAutoUpdater(
     },
     getDownloadState: () => ({ status: "idle" }),
   };
+  configureAutoUpdaterDefaults();
   // Every main window mounts the update banner, so each one hears progress.
   const broadcast = (channel: RendererChannel, payload: unknown) => {
     for (const win of getMainWindows()) sendToLiveRenderer(win, channel, payload);
