@@ -125,6 +125,48 @@ describe("multi-tenant schemas", () => {
     expect(agents.pending_scope_change_count).toBe(3);
   });
 
+  it("parses supported_decisions, self_grant_blocked and object metadata on migration conflicts", () => {
+    const report = MigrationReportSchema.parse({
+      tenant_id: "t1",
+      readiness: { ready_for_tenant_mode: false, blockers: [] },
+      conflicts: [
+        {
+          id: "project-workspace:p1",
+          type: "legacy_project_visibility",
+          status: "pending_confirmation",
+          hash: "h1",
+          self_grant_blocked: true,
+          supported_decisions: ["convert_project", "keep_legacy"],
+          object_type: "project",
+          object_id: "p1",
+          object_name: "Legacy plan",
+          impact: "would_lose_access",
+          recommended_resolution: "convert_project",
+        },
+        {
+          id: "agent-private:a1",
+          type: "private_agent_scope",
+          status: "pending_confirmation",
+          hash: "h2",
+          supported_decisions: "not-an-array",
+        },
+      ],
+    });
+    expect(report.conflicts[0]).toMatchObject({
+      self_grant_blocked: true,
+      supported_decisions: ["convert_project", "keep_legacy"],
+      object_type: "project",
+      object_id: "p1",
+      object_name: "Legacy plan",
+      impact: "would_lose_access",
+      recommended_resolution: "convert_project",
+    });
+    expect(report.conflicts[1]).toMatchObject({
+      self_grant_blocked: false,
+      supported_decisions: [],
+    });
+  });
+
   it("normalizes the server migration report and conflict resolution shapes", () => {
     const report = MigrationReportSchema.parse({
       inventory: {

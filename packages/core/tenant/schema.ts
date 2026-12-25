@@ -606,6 +606,13 @@ export const MigrationConflictSchema = z
     user_email: nullableString,
     member_count: numberWithDefault(0),
     self_grant_blocked: boolWithDefault(false),
+    object_type: optionalString,
+    object_id: optionalString,
+    object_name: optionalString,
+    agent_name: optionalString,
+    recommended_resolution: optionalString,
+    impact: optionalString,
+    supported_decisions: listOf(z.string()),
     items: z.array(z.record(z.string(), z.unknown())).catch([]),
   })
   .loose();
