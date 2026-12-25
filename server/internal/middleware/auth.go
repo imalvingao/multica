@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -171,6 +172,11 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 				}
 				if tenantModeEnforced() {
 					epoch, epochErr := queries.GetUserAuthzEpoch(r.Context(), tt.UserID)
+					if errors.Is(epochErr, pgx.ErrNoRows) {
+						// A user with no row yet is at the default epoch,
+						// matching the token minting side (handler.userAuthzEpoch).
+						epoch, epochErr = authz.DefaultUserAuthzEpoch, nil
+					}
 					if epochErr != nil || epoch != tt.AuthzEpoch {
 						slog.Warn("auth: task token epoch revoked", "path", r.URL.Path, "task_id", uuidToString(tt.TaskID))
 						http.Error(w, `{"error":"token revoked","code":"token_revoked"}`, http.StatusUnauthorized)

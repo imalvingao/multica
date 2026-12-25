@@ -116,10 +116,10 @@ func (h *Handler) actorFromRequest(r *http.Request) (authz.Actor, error) {
 }
 
 func (h *Handler) userAuthzEpoch(ctx context.Context, userID string) (int64, error) {
-	var epoch int64 = 1
+	epoch := authz.DefaultUserAuthzEpoch
 	err := h.DB.QueryRow(ctx, `SELECT epoch FROM user_authz_epoch WHERE user_id=$1::uuid`, userID).Scan(&epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 1, nil
+		return authz.DefaultUserAuthzEpoch, nil
 	}
 	return epoch, err
 }
