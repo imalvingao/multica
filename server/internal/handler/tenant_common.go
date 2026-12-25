@@ -213,8 +213,9 @@ func (h *Handler) loadTenantScope(ctx context.Context, tenantID, userID string) 
 }
 
 // requireActiveTenantMember resolves the tenant path param and requires an
-// active tenant membership. Restricted guests and outsiders get 404 when they
-// are not members at all and 403 otherwise, never leaking tenant internals.
+// active tenant membership. Outsiders (no membership row) get 404; restricted
+// guests and memberships that have been removed/left are forbidden (403), never
+// leaking tenant internals. Only MembershipActive may reach tenant governance.
 func (h *Handler) requireActiveTenantMember(w http.ResponseWriter, r *http.Request) (authz.Actor, authz.TenantScope, tenantRow, bool) {
 	actor, err := h.actorFromRequest(r)
 	if err != nil {
@@ -235,7 +236,9 @@ func (h *Handler) requireActiveTenantMember(w http.ResponseWriter, r *http.Reque
 		writeSAASError(w, authz.ErrNotFound)
 		return authz.Actor{}, authz.TenantScope{}, tenantRow{}, false
 	}
-	if scope.MembershipStatus == authz.MembershipRestricted {
+	if scope.MembershipStatus != authz.MembershipActive {
+		// restricted, left, removed and any non-active value are revoked for
+		// tenant governance reads and writes.
 		writeSAASError(w, authz.ErrForbidden)
 		return authz.Actor{}, authz.TenantScope{}, tenantRow{}, false
 	}

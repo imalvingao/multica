@@ -48,7 +48,12 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - **Revocation**: realtime disconnect on tenant suspend, workspace/member
   removal, and project member removal; WS handshake/write checks active tenant
   and membership; scheduled/planned/webhook triggers re-check tenant/membership
-  and record `stopped_unauthorized`.
+  and record `stopped_unauthorized`. Tenant console entry
+  (`requireActiveTenantMember`) admits only `tenant_membership.status='active'`:
+  `left`, `removed` and `restricted` memberships get 403 (outsiders 404) before
+  any tenant governance read or write, so removed/left admins cannot rename or
+  create workspaces, read members/directory/audit/invitations, or call other
+  tenant console routes (D-01 regression).
 - **C5 integration**: workspace closed-by-default join requests and access
   conversion; members-only project default and legacy access preservation;
   agent scope-change/transfer/pause flows; task claim fixes
@@ -97,11 +102,20 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     `core-tenant.log`, `views-tenant.log`).
   - Server regression on fresh isolated DB: targeted tenant/platform/content/
     invitation/governance/onboarding tests passed; full `internal/handler`
-    package 125.9s passed (`handler-full.log`); `internal/authz`,
+    package passed (131.8s after the D-01 fix); `internal/authz`,
     `internal/notify`, `internal/verification`, `internal/daemon/execenv`
-    passed; `internal/service` targeted trigger/plugin-storage tests passed;
-    `internal/realtime` full passed; `cmd/server` full passed; `cmd/migrate`
-    `--to`/cleanup tests passed; `-race` on authz/notify/verification passed.
+    passed; `internal/service` full package passed (29.9s); `internal/realtime`
+    full passed; `cmd/server` full passed; `cmd/migrate` `--to`/cleanup tests
+    passed; `-race` on authz/notify/verification passed.
+  - D-01 regression (QA I74-199): `TestTenantGovernanceRevokedMembershipDenied`,
+    `TestTenantGovernanceActiveMemberNotOverblocked`,
+    `TestTenantMemberRemovalAndLeaveRemainOperational`; real `multica-server`
+    probe on isolated DB `multica_d01_probe` confirmed removed/left admins get
+    403 on tenant governance reads/writes, workspace content 404, `GET
+    /api/tenants` excludes the tenant, last-admin remove/leave still 409, and
+    the remaining active admin still succeeds. Evidence:
+    `artifacts/d01/removed-member-probe.log`, `left-member-probe.log`,
+    `handler-full.log`.
   - Migration/rollback drill re-run on fresh isolated DB: all positive and
     negative paths passed; empty-admin path returned
     `default_tenant_has_no_active_admin` (exit 1) then recovered after assigning
