@@ -258,10 +258,90 @@ type ConflictItem struct {
 	TargetRuleEffectiveAccess []string `json:"target_rule_effective_access"`
 	Impact                    string   `json:"impact"`
 	RecommendedResolution     string   `json:"recommended_resolution"`
+	SupportedDecisions        []string `json:"supported_decisions"`
 	Status                    string   `json:"status"`
 	ResolvedBy                *string  `json:"resolved_by"`
 	Resolution                *string  `json:"resolution"`
 	ExpectedHash              string   `json:"expected_hash"`
+}
+
+// defaultConflictDecision is the decision accepted by the resolver for every
+// conflict type that has no type-specific handling: it keeps the legacy
+// behavior and records the acknowledgement without mutating data.
+const defaultConflictDecision = "keep_legacy"
+
+type conflictDecisionPolicy struct {
+	recommended string
+	supported   []string
+}
+
+// conflictDecisionPolicies is the single authoritative mapping between a
+// conflict type and the decisions the resolver accepts. Conflict reporting
+// (recommended_resolution / supported_decisions) and conflict resolution
+// validation both read this table, so the recommendation a UI submits can
+// never be rejected by the resolver.
+var conflictDecisionPolicies = map[string]conflictDecisionPolicy{
+	"guest_membership": {
+		recommended: "keep_guest",
+		supported:   []string{"promote_member", "keep_guest"},
+	},
+	"legacy_project_visibility": {
+		recommended: "convert_project",
+		supported:   []string{"convert_project", "keep_legacy"},
+	},
+	"legacy_private_project_admin_access": {
+		recommended: "keep_legacy",
+		supported:   []string{"convert_project", "keep_legacy"},
+	},
+	"private_agent_scope": {
+		recommended: defaultConflictDecision,
+		supported:   []string{defaultConflictDecision},
+	},
+	"agent_member_targets": {
+		recommended: defaultConflictDecision,
+		supported:   []string{defaultConflictDecision},
+	},
+	"orphan_private_agent": {
+		recommended: defaultConflictDecision,
+		supported:   []string{defaultConflictDecision},
+	},
+	"orphan_runtime": {
+		recommended: defaultConflictDecision,
+		supported:   []string{defaultConflictDecision},
+	},
+	"multi_workspace_owner": {
+		recommended: defaultConflictDecision,
+		supported:   []string{defaultConflictDecision},
+	},
+}
+
+// SupportedDecisions returns the decisions the resolver accepts for the given
+// conflict type. Unknown types accept only keep_legacy, matching the resolver's
+// default branch.
+func SupportedDecisions(conflictType string) []string {
+	if p, ok := conflictDecisionPolicies[conflictType]; ok {
+		return append([]string(nil), p.supported...)
+	}
+	return []string{defaultConflictDecision}
+}
+
+// RecommendedResolution returns the recommended decision for the given
+// conflict type. It is always one of SupportedDecisions(conflictType).
+func RecommendedResolution(conflictType string) string {
+	if p, ok := conflictDecisionPolicies[conflictType]; ok {
+		return p.recommended
+	}
+	return defaultConflictDecision
+}
+
+// IsSupportedDecision reports whether decision is accepted for conflictType.
+func IsSupportedDecision(conflictType, decision string) bool {
+	for _, d := range SupportedDecisions(conflictType) {
+		if d == decision {
+			return true
+		}
+	}
+	return false
 }
 
 type ConflictSummary struct {
@@ -363,8 +443,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 			multiOwner = append(multiOwner, ConflictItem{
 				Type: "multi_workspace_owner", ObjectType: "member", ObjectID: uid, UserID: uid,
 				CurrentEffectiveAccess: []string{uid}, TargetRuleEffectiveAccess: []string{uid},
-				Impact:                "behavior_unchanged_but_flagged",
-				RecommendedResolution: "confirm_tenant_admin_candidate",
+				Impact: "behavior_unchanged_but_flagged",
 			})
 		}
 	}
@@ -436,7 +515,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 				ID: "guest:" + uid + ":" + wid, Type: "guest_membership", WorkspaceID: wid,
 				ObjectType: "member", ObjectID: uid, UserID: uid, ExistingProjects: projects,
 				CurrentEffectiveAccess: []string{uid}, TargetRuleEffectiveAccess: []string{uid},
-				Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "keep_guest",
+				Impact:       "behavior_unchanged_but_flagged",
 				ExpectedHash: hashString("guest_membership", uid, wid, strings.Join(projects, ",")),
 			}
 			if promoted {
@@ -531,7 +610,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 					ID: "project-workspace:" + pc.id, Type: "legacy_project_visibility", WorkspaceID: w.id,
 					ObjectType: "project", ObjectID: pc.id,
 					CurrentEffectiveAccess: current, TargetRuleEffectiveAccess: pc.explicit,
-					Impact: "would_lose_access", RecommendedResolution: "convert_project",
+					Impact:       "would_lose_access",
 					ExpectedHash: hashString("legacy_project_visibility", w.id, pc.id, strings.Join(current, ","), strings.Join(pc.explicit, ",")),
 				}
 				conflicts = append(conflicts, item)
@@ -559,7 +638,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 						ID: "project-private:" + pc.id, Type: "legacy_private_project_admin_access", WorkspaceID: w.id,
 						ObjectType: "project", ObjectID: pc.id,
 						CurrentEffectiveAccess: current, TargetRuleEffectiveAccess: pc.explicit,
-						Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "keep_legacy",
+						Impact:       "behavior_unchanged_but_flagged",
 						ExpectedHash: hashString("legacy_private_project_admin_access", w.id, pc.id, strings.Join(current, ","), strings.Join(pc.explicit, ",")),
 					}
 					conflicts = append(conflicts, item)
@@ -605,7 +684,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 					ID: "agent-private:" + a.id, Type: "private_agent_scope", WorkspaceID: w.id,
 					ObjectType: "agent", ObjectID: a.id,
 					CurrentEffectiveAccess: ownerList, TargetRuleEffectiveAccess: []string{a.owner},
-					Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "convert_to_personal",
+					Impact:       "behavior_unchanged_but_flagged",
 					ExpectedHash: hashString("private_agent_scope", w.id, a.id, a.owner),
 				})
 				if a.owner == "" {
@@ -613,7 +692,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 						ID: "agent-orphan:" + a.id, Type: "orphan_private_agent", WorkspaceID: w.id,
 						ObjectType: "agent", ObjectID: a.id,
 						CurrentEffectiveAccess: []string{}, TargetRuleEffectiveAccess: []string{},
-						Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "assign_owner_or_archive",
+						Impact:       "behavior_unchanged_but_flagged",
 						ExpectedHash: hashString("orphan_private_agent", w.id, a.id),
 					})
 				}
@@ -630,7 +709,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 						ID: "agent-targets:" + a.id, Type: "agent_member_targets", WorkspaceID: w.id,
 						ObjectType: "agent", ObjectID: a.id,
 						CurrentEffectiveAccess: a.targets, TargetRuleEffectiveAccess: []string{"workspace"},
-						Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "keep_legacy",
+						Impact:       "behavior_unchanged_but_flagged",
 						ExpectedHash: hashString("agent_member_targets", w.id, a.id, strings.Join(a.targets, ",")),
 					})
 				}
@@ -654,7 +733,7 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 					ID: "runtime-orphan:" + id, Type: "orphan_runtime", WorkspaceID: wid,
 					ObjectType: "runtime", ObjectID: id,
 					CurrentEffectiveAccess: []string{}, TargetRuleEffectiveAccess: []string{},
-					Impact: "behavior_unchanged_but_flagged", RecommendedResolution: "assign_owner_or_cleanup",
+					Impact:       "behavior_unchanged_but_flagged",
 					ExpectedHash: hashString("orphan_runtime", wid, id),
 				})
 			}
@@ -687,6 +766,8 @@ func Inventory(ctx context.Context, pool *pgxpool.Pool, opts Options) (Inventory
 		if c.ExpectedHash == "" {
 			c.ExpectedHash = hashString(c.Type, c.ObjectID)
 		}
+		c.RecommendedResolution = RecommendedResolution(c.Type)
+		c.SupportedDecisions = SupportedDecisions(c.Type)
 		summary.ByType[c.Type]++
 	}
 	_ = now
