@@ -415,7 +415,7 @@ func (h *Handler) ReassignTaskByUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "task not found")
 		return
 	}
-	if !h.canAccessPrivateAgent(r.Context(), sourceAgent, actorType, actorID, workspaceIDStr) {
+	if !h.canAccessPrivateAgent(r, sourceAgent, actorType, actorID, workspaceIDStr) {
 		writeError(w, http.StatusForbidden, "you do not have access to this agent")
 		return
 	}

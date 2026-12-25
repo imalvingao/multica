@@ -608,3 +608,167 @@ func TestProjectAndTenantScopeAuthorization(t *testing.T) {
 		t.Fatalf("removed D chat on tenant agent: status %d, want 403", got)
 	}
 }
+
+// Agent task-token reads are judged as the live task's effective human rather
+// than bypassing scope. A workspace member's running agent token cannot see
+// another user's personal agent through the detail, history, list, or task
+// transcript endpoints, while valid A2A reads of self and other shared
+// public_to agents continue to pass.
+func TestAgentTokenReadsUseEffectiveUserScope(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("token-read-admin")
+	memberB, _ := f.user("token-read-b")
+	memberC, _ := f.user("token-read-c")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberC, "member", "active")
+	ws := f.workspace("Token read workspace")
+	f.member(ws, adminID, "owner")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberC, "member")
+	rt := dbfx.Runtime(t, "token read runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	sharedID := f.agent(ws, "token-shared", "workspace", ws, adminID, adminID, "active")
+	sharedOtherID := f.agent(ws, "token-shared-other", "workspace", ws, adminID, adminID, "active")
+	personalID := f.agent(ws, "token-personal-c", "personal", memberC, memberC, memberC, "active")
+	for _, id := range []string{sharedID, sharedOtherID, personalID} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, id, rt); err != nil {
+			t.Fatalf("bind runtime: %v", err)
+		}
+		if _, err := testPool.Exec(context.Background(), `INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by) VALUES ($1::uuid,'workspace',$2::uuid,$3::uuid)`, id, ws, adminID); err != nil {
+			t.Fatalf("add agent target: %v", err)
+		}
+	}
+
+	// B is the runtime owner and originator of a running task on shared agent S.
+	taskID := insertTenantScopedTask(t, sharedID, rt, f.tenantID, memberB, "running")
+	personalTaskID := insertTenantScopedTask(t, personalID, rt, f.tenantID, memberC, "running")
+
+	tokenReq := func(method, path string) *http.Request {
+		req := tenantScopedRequest(method, path, memberB, ws, f.tenantID, nil)
+		req.Header.Set("X-Actor-Source", "task_token")
+		req.Header.Set("X-Agent-ID", sharedID)
+		req.Header.Set("X-Task-ID", taskID)
+		return withTenantMemberContext(t, req, ws, memberB)
+	}
+	getAgent := func(req *http.Request, agentID string) *httptest.ResponseRecorder {
+		req = withURLParam(req, "id", agentID)
+		w := httptest.NewRecorder()
+		testHandler.GetAgent(w, req)
+		return w
+	}
+	listTasks := func(req *http.Request, agentID string) *httptest.ResponseRecorder {
+		req = withURLParam(req, "id", agentID)
+		w := httptest.NewRecorder()
+		testHandler.ListAgentTasks(w, req)
+		return w
+	}
+	listAgents := func(req *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		testHandler.ListAgents(w, req)
+		return w
+	}
+	humanGet := func(userID, agentID string) int {
+		req := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+agentID, userID, ws, f.tenantID, nil), "id", agentID)
+		return testutil.Call(t, testHandler.GetAgent, req).Code
+	}
+
+	// B's task token must not read C's personal agent detail or task history.
+	if w := getAgent(tokenReq(http.MethodGet, "/api/agents/"+personalID), personalID); w.Code != http.StatusForbidden {
+		t.Fatalf("B task token GET personal agent: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if w := listTasks(tokenReq(http.MethodGet, "/api/agents/"+personalID+"/tasks"), personalID); w.Code != http.StatusForbidden {
+		t.Fatalf("B task token GET personal agent tasks: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	listW := listAgents(tokenReq(http.MethodGet, "/api/agents"))
+	if listW.Code != http.StatusOK {
+		t.Fatalf("B task token ListAgents: status %d, want 200: %s", listW.Code, listW.Body.String())
+	}
+	var listed []AgentResponse
+	if err := json.Unmarshal(listW.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode B task token agent list: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, a := range listed {
+		seen[a.ID] = true
+	}
+	if seen[personalID] {
+		t.Fatal("B task token ListAgents leaked C's personal agent")
+	}
+	if !seen[sharedID] || !seen[sharedOtherID] {
+		t.Fatalf("B task token ListAgents omitted shared agents: seen=%v", seen)
+	}
+	// Human B and workspace owner/admin A still cannot read C's personal agent.
+	if got := humanGet(memberB, personalID); got != http.StatusForbidden {
+		t.Fatalf("human B GET personal agent: status %d, want 403", got)
+	}
+	if got := humanGet(adminID, personalID); got != http.StatusForbidden {
+		t.Fatalf("workspace admin A GET personal agent: status %d, want 403", got)
+	}
+
+	// A personal agent's run transcript is also hidden from B's task token.
+	taskMsgReq := withURLParam(tokenReq(http.MethodGet, "/api/tasks/"+personalTaskID+"/messages"), "taskId", personalTaskID)
+	taskMsgW := httptest.NewRecorder()
+	testHandler.ListTaskMessagesByUser(taskMsgW, taskMsgReq)
+	if taskMsgW.Code != http.StatusNotFound {
+		t.Fatalf("B task token GET personal agent task messages: status %d, want 404: %s", taskMsgW.Code, taskMsgW.Body.String())
+	}
+
+	// Attachments tied to a personal agent's task follow the same scope, while
+	// the task token's own shared-agent attachment stays readable.
+	insertAttachment := func(taskID, uploaderID, filename string) string {
+		var id string
+		err := testPool.QueryRow(context.Background(), `
+			INSERT INTO attachment
+				(workspace_id, task_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, tenant_id)
+			VALUES ($1::uuid, $2::uuid, 'member', $3::uuid, $4, $5, 'text/plain', 12, $6::uuid)
+			RETURNING id::text
+		`, ws, taskID, uploaderID, filename, "https://example.test/"+filename, f.tenantID).Scan(&id)
+		if err != nil {
+			t.Fatalf("insert %s attachment: %v", filename, err)
+		}
+		t.Cleanup(func() {
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM attachment WHERE id = $1::uuid`, id)
+		})
+		return id
+	}
+	personalAttID := insertAttachment(personalTaskID, memberC, "personal-task.txt")
+	sharedAttID := insertAttachment(taskID, memberB, "shared-task.txt")
+	getAtt := func(req *http.Request, attachmentID string) *httptest.ResponseRecorder {
+		req = withURLParam(req, "id", attachmentID)
+		w := httptest.NewRecorder()
+		testHandler.GetAttachmentByID(w, req)
+		return w
+	}
+	if w := getAtt(tokenReq(http.MethodGet, "/api/attachments/"+personalAttID), personalAttID); w.Code != http.StatusNotFound {
+		t.Fatalf("B task token GET personal agent task attachment: status %d, want 404: %s", w.Code, w.Body.String())
+	}
+	if w := getAtt(tokenReq(http.MethodGet, "/api/attachments/"+sharedAttID), sharedAttID); w.Code != http.StatusOK {
+		t.Fatalf("B task token GET shared agent task attachment: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+
+	// Valid A2A reads of self and another authorized shared public_to agent pass.
+	if w := getAgent(tokenReq(http.MethodGet, "/api/agents/"+sharedID), sharedID); w.Code != http.StatusOK {
+		t.Fatalf("B task token GET self shared agent: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if w := getAgent(tokenReq(http.MethodGet, "/api/agents/"+sharedOtherID), sharedOtherID); w.Code != http.StatusOK {
+		t.Fatalf("B task token GET shared public_to agent: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if w := listTasks(tokenReq(http.MethodGet, "/api/agents/"+sharedID+"/tasks"), sharedID); w.Code != http.StatusOK {
+		t.Fatalf("B task token GET self task history: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+
+	// Missing task context fails closed instead of falling back to an agent bypass.
+	noTask := tokenReq(http.MethodGet, "/api/agents/"+sharedID)
+	noTask.Header.Del("X-Task-ID")
+	if w := getAgent(noTask, sharedID); w.Code != http.StatusForbidden {
+		t.Fatalf("agent actor without task context GET agent: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if w := listAgents(noTask); w.Code != http.StatusForbidden {
+		t.Fatalf("agent actor without task context ListAgents: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+}

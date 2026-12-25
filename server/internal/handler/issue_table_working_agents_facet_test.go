@@ -115,27 +115,32 @@ func TestIssueTableWorkingAgentsFacetVisibility(t *testing.T) {
 		})
 	}
 	all := map[string]int64{}
+	taskIDs := map[string]string{}
 	for _, id := range []string{privateID, ownedID, workspaceID, allowedID, deniedID} {
-		dbfx.Task(t, id, testutil.Cols{"runtime_id": testRuntimeID, "issue_id": issueID, "status": "running"})
+		taskIDs[id] = dbfx.Task(t, id, testutil.Cols{"runtime_id": testRuntimeID, "issue_id": issueID, "status": "running"})
 		all[id] = 1
 	}
+	memberVisible := map[string]int64{ownedID: 1, workspaceID: 1, allowedID: 1}
 	for _, tc := range []struct {
 		name    string
 		userID  string
 		asAgent bool
 		want    map[string]int64
 	}{
-		{"member", memberID, false, map[string]int64{ownedID: 1, workspaceID: 1, allowedID: 1}},
+		{"member", memberID, false, memberVisible},
 		{"workspace owner", testUserID, false, all},
-		{"agent actor", memberID, true, all},
+		{"agent actor", memberID, true, memberVisible},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := workingAgentsFacetRequest(map[string]any{"kind": "workspace"}, nil)
 			req.Header.Set("X-User-ID", tc.userID)
 			if tc.asAgent {
-				// Emulate the trusted identity stamped by task-token middleware.
+				// Emulate the trusted identity stamped by task-token middleware:
+				// the actor is the agent running memberID's live task, and reads
+				// are judged as that effective user rather than bypassing scope.
 				req.Header.Set("X-Actor-Source", "task_token")
 				req.Header.Set("X-Agent-ID", ownedID)
+				req.Header.Set("X-Task-ID", taskIDs[ownedID])
 			}
 			if got := workingAgentsFacetCounts(t, req); !maps.Equal(got, tc.want) {
 				t.Errorf("counts = %v, want %v", got, tc.want)

@@ -56,6 +56,16 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   invokable only by its bound user; project/tenant require matching membership)
   in `agentinvoke.Allowed`, handler reads, agent lists and daemon claim
   delivery.
+- **Agent-actor read scope (D-05)**: task-token reads no longer take an
+  unconditional agent-actor bypass. Agent actors are evaluated as the live
+  task's human originator/acting runtime owner, with the workspace role capped
+  by the runtime owner's machine role; missing, terminal or unbound task
+  context fails closed. The effective user is applied to agent detail/list/
+  task-history/subresource reads, workspace aggregation endpoints, task
+  transcripts and task/chat-session attachment scope checks. Self-agent A2A
+  reads and authorized shared/public-to agents keep working, while personal
+  agents remain visible only to their bound user (including against workspace
+  admins and other users' task tokens).
 - **Revocation task convergence**: member removal, tenant suspension and
   project-access revocation cancel `queued`, `dispatched`, `deferred` and
   `waiting_local_directory` tasks (marking `running` tasks) and record
@@ -151,6 +161,17 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     `internal/service`, `internal/authz`, `internal/realtime`, `internal/notify`,
     `internal/verification` and `cmd/server` (excluding the pre-existing
     schedule-pulse plugin test that needs external plugin hooks) passed.
+  - D-05 read-scope regression (QA I74-199):
+    `TestAgentTokenReadsUseEffectiveUserScope`,
+    `TestIssueTableWorkingAgentsFacetVisibility` and
+    `TestTaskMessagesHideToolDetailsOutsideTheAgentsAudience` cover a running
+    task token acting as member B against member C's personal agent: detail
+    and task history return 403, agent lists omit the personal agent, human B
+    and admin A keep 403, the personal task transcript and task attachment
+    return 404, while self/shared public-to A2A reads still succeed and
+    missing task context fails closed. Full
+    `go test ./internal/handler/... -count=1` passed (142.8s) on isolated DB
+    `multica_i74_197_test`.
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after

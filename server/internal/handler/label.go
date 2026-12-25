@@ -591,6 +591,9 @@ func (h *Handler) ListLabelsForAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.requireAgentViewAccess(w, r, agent) {
+		return
+	}
 	labels, err := h.Queries.ListLabelsByAgent(r.Context(), db.ListLabelsByAgentParams{
 		AgentID: agent.ID, WorkspaceID: agent.WorkspaceID,
 	})

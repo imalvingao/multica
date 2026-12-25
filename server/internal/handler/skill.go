@@ -3117,6 +3117,9 @@ func (h *Handler) ListAgentSkills(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.requireAgentViewAccess(w, r, agent) {
+		return
+	}
 
 	skills, err := h.Queries.ListAgentSkillSummaries(r.Context(), agent.ID)
 	if err != nil {

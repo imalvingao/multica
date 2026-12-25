@@ -123,7 +123,7 @@ func (h *Handler) dashboardRestrictedAgents(
 	workspaceID, role string,
 ) (map[string]struct{}, bool) {
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	restricted, ok := h.restrictedAgentIDs(r.Context(), workspaceID, actorType, actorID, role)
+	restricted, ok := h.restrictedAgentIDs(r, workspaceID, actorType, actorID, role)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return nil, false

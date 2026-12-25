@@ -8019,19 +8019,27 @@ func (h *Handler) loadTaskForUser(w http.ResponseWriter, r *http.Request) (db.Ag
 		return db.AgentTaskQueue{}, false
 	}
 	// A doc discussion run has no project to gate it. If the doc is private
-	// (or deleted), its transcript belongs solely to its owner/originator;
-	// otherwise it follows the agent's own visibility (MUL-9933).
-	if task.DocID.Valid {
-		if scope.DocPrivate && !h.requestIsUser(r, parseUUIDOrInvalid(scope.DocOwnerID)) {
-			writeError(w, http.StatusNotFound, "task not found")
-			return db.AgentTaskQueue{}, false
-		}
-		agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{ID: task.AgentID, WorkspaceID: parseUUID(wsID)})
-		actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
-		if err != nil || !h.canAccessPrivateAgent(r.Context(), agent, actorType, actorID, wsID) {
-			writeError(w, http.StatusNotFound, "task not found")
-			return db.AgentTaskQueue{}, false
-		}
+	// (or deleted), its transcript belongs solely to its owner/originator.
+	if task.DocID.Valid && scope.DocPrivate && !h.requestIsUser(r, parseUUIDOrInvalid(scope.DocOwnerID)) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return db.AgentTaskQueue{}, false
+	}
+	// The run's transcript follows the target agent's ownership scope:
+	// personal agents are readable only by their bound user, and project/
+	// tenant agents follow scope membership. Agent task tokens are judged as
+	// their effective human and missing context fails closed. A doc discussion
+	// run additionally keeps its existing visibility gate (MUL-9933) because
+	// it has no project or issue audience to scope it.
+	agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{ID: task.AgentID, WorkspaceID: parseUUID(wsID)})
+	actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
+	viewer, viewerOK := h.agentReadViewerForRequest(r, actorType, actorID, wsID, "")
+	if err != nil || !viewerOK || !h.canAccessAgentScope(r.Context(), agent, viewer.userID, wsID) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return db.AgentTaskQueue{}, false
+	}
+	if task.DocID.Valid && !h.canAccessPrivateAgent(r, agent, actorType, actorID, wsID) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return db.AgentTaskQueue{}, false
 	}
 	return task, true
 }

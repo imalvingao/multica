@@ -416,6 +416,14 @@ func (h *Handler) issueTableWorkingAgentIDs(
 		return nil, false
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
+	viewer, viewerOK := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, member.Role)
+	if !viewerOK {
+		if actorType == "agent" {
+			return []pgtype.UUID{}, true
+		}
+		writeIssueTableQueryFailure(w, r, "failed to resolve agent access")
+		return nil, false
+	}
 	agents, err := h.Queries.ListAgents(r.Context(), workspaceUUID)
 	if err != nil {
 		writeIssueTableQueryFailure(w, r, "failed to resolve agent access")
@@ -428,7 +436,7 @@ func (h *Handler) issueTableWorkingAgentIDs(
 	}
 	ids := make([]pgtype.UUID, 0, len(agents))
 	for _, agent := range agents {
-		if actorType == "member" && !memberAllowedToViewAgent(agent, targetsByAgent[uuidToString(agent.ID)], actorID, member.Role) {
+		if !h.agentVisibleToViewer(r.Context(), agent, targetsByAgent[uuidToString(agent.ID)], viewer, workspaceID) {
 			continue
 		}
 		ids = append(ids, agent.ID)

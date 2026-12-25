@@ -1164,6 +1164,9 @@ func (h *Handler) ListAgentApps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.requireAgentViewAccess(w, r, agent) {
+		return
+	}
 	rows, err := h.Queries.ListAgentApps(r.Context(), agent.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent apps")

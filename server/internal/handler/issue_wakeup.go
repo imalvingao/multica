@@ -68,7 +68,7 @@ func (h *Handler) ListWorkspaceWakeups(w http.ResponseWriter, r *http.Request) {
 		agentID = uuidToString(id)
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r.Context(), workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, 500, "failed to resolve agent access")
 		return
@@ -143,7 +143,7 @@ func (h *Handler) ListIssueWakeups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r.Context(), workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, 500, "failed to resolve agent access")
 		return
@@ -170,7 +170,7 @@ func (h *Handler) ListWorkspaceWakeupSummaries(w http.ResponseWriter, r *http.Re
 		return
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r.Context(), workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, 500, "failed to resolve agent access")
 		return
@@ -207,7 +207,7 @@ func (h *Handler) ListWorkspaceWaitingSummaries(w http.ResponseWriter, r *http.R
 		return
 	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r.Context(), workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, 500, "failed to resolve agent access")
 		return

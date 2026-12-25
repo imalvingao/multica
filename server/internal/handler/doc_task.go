@@ -151,7 +151,7 @@ func (h *Handler) ListDocTaskRuns(w http.ResponseWriter, r *http.Request) {
 			return v
 		}
 		agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{ID: parseUUID(agentID), WorkspaceID: wsUUID})
-		visible[agentID] = err == nil && h.canAccessPrivateAgent(r.Context(), agent, actorType, actorID, workspaceID)
+		visible[agentID] = err == nil && h.canAccessPrivateAgent(r, agent, actorType, actorID, workspaceID)
 		return visible[agentID]
 	}
 	resp := make([]DocTaskRunResponse, len(rows))

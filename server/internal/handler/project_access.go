@@ -310,9 +310,82 @@ func (h *Handler) attachmentInHiddenProject(ctx context.Context, hidden projecta
 	return !hidden.CanSeeProject(projectID), nil
 }
 
+// requireAttachmentAgentScopeVisible applies the target agent's ownership
+// scope to attachments tied to a task or chat session. A personal agent's
+// files stay visible only to the bound user, even when the request comes from
+// an agent task token or a workspace admin. Agent actors are judged as the
+// effective human behind their live task and fail closed when that context
+// cannot be resolved.
+func (h *Handler) requireAttachmentAgentScopeVisible(w http.ResponseWriter, r *http.Request, workspaceID string, att db.Attachment) bool {
+	ctx := r.Context()
+	var agentID pgtype.UUID
+	switch {
+	case att.TaskID.Valid:
+		task, err := h.Queries.GetAgentTask(ctx, att.TaskID)
+		if err != nil {
+			if writeQueryCancellation(w, r, err) {
+				return false
+			}
+			if !isNotFound(err) {
+				slog.Error("failed to resolve attachment task", "attachment_id", uuidToString(att.ID), "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to resolve attachment access")
+				return false
+			}
+			writeError(w, http.StatusNotFound, "attachment not found")
+			return false
+		}
+		agentID = task.AgentID
+	case att.ChatSessionID.Valid:
+		session, err := h.Queries.GetChatSession(ctx, att.ChatSessionID)
+		if err != nil {
+			if writeQueryCancellation(w, r, err) {
+				return false
+			}
+			if !isNotFound(err) {
+				slog.Error("failed to resolve attachment chat session", "attachment_id", uuidToString(att.ID), "error", err)
+				writeError(w, http.StatusInternalServerError, "failed to resolve attachment access")
+				return false
+			}
+			writeError(w, http.StatusNotFound, "attachment not found")
+			return false
+		}
+		agentID = session.AgentID
+	default:
+		return true
+	}
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return false
+	}
+	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentID, WorkspaceID: wsUUID})
+	if err != nil {
+		if writeQueryCancellation(w, r, err) {
+			return false
+		}
+		if isNotFound(err) {
+			writeError(w, http.StatusNotFound, "attachment not found")
+		} else {
+			slog.Error("failed to resolve attachment agent", "attachment_id", uuidToString(att.ID), "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to resolve attachment access")
+		}
+		return false
+	}
+	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
+	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, "")
+	if !ok || !h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID) {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return false
+	}
+	return true
+}
+
 // requireAttachmentVisible 404s an attachment on an issue (or a comment on an
 // issue) in a project the caller cannot see.
 func (h *Handler) requireAttachmentVisible(w http.ResponseWriter, r *http.Request, workspaceID string, att db.Attachment) bool {
+	if !h.requireAttachmentAgentScopeVisible(w, r, workspaceID, att) {
+		return false
+	}
 	if !att.IssueID.Valid && !att.CommentID.Valid {
 		// Outside any issue (docs, chat): a guest (MUL-9420) sees nothing
 		// outside its projects, except what it uploaded itself, such as an

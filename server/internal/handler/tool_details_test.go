@@ -60,6 +60,11 @@ func TestTaskMessagesHideToolDetailsOutsideTheAgentsAudience(t *testing.T) {
 	taskID, agentOwner := restrictedTranscript(t, "tool-details-read")
 	admin := createTestUserAndMember(t, "admin")
 	member := createTestUserAndMember(t, "member")
+	task, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(taskID))
+	if err != nil {
+		t.Fatalf("load seeded task: %v", err)
+	}
+	agentID := uuidToString(task.AgentID)
 
 	for _, tc := range []struct {
 		name    string
@@ -72,7 +77,7 @@ func TestTaskMessagesHideToolDetailsOutsideTheAgentsAudience(t *testing.T) {
 		{name: "workspace admin", userID: admin, full: true},
 		{name: "plain member", userID: member},
 		{name: "an agent acting for the workspace owner", userID: testUserID,
-			headers: map[string]string{"X-Actor-Source": "task_token", "X-Agent-ID": "00000000-0000-0000-0000-000000000001"}},
+			headers: map[string]string{"X-Actor-Source": "task_token", "X-Agent-ID": agentID, "X-Task-ID": taskID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msgs := readTranscript(t, taskID, tc.userID, tc.headers)
