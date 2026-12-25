@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const (
@@ -44,21 +46,22 @@ const (
 // untouched and reported on every replay pass; downgrading must never delete a
 // payload merely because the older binary cannot decode it.
 type persistedTerminalTaskReport struct {
-	Version               int       `json:"version"`
-	CreatedAt             time.Time `json:"created_at"`
-	Kind                  string    `json:"kind"`
-	TaskID                string    `json:"task_id"`
-	Output                string    `json:"output,omitempty"`
-	BranchName            string    `json:"branch_name,omitempty"`
-	ErrorMessage          string    `json:"error,omitempty"`
-	SessionID             string    `json:"session_id,omitempty"`
-	WorkDir               string    `json:"work_dir,omitempty"`
-	DurableWorkDir        string    `json:"durable_work_dir,omitempty"`
-	FailureReason         string    `json:"failure_reason,omitempty"`
-	NoToolCallsStarted    bool      `json:"no_tool_calls_started,omitempty"`
-	ProcessCleanupCheck   bool      `json:"process_cleanup_check,omitempty"`
-	SessionRolloutMissing bool      `json:"session_rollout_missing,omitempty"`
-	RetiredSessionID      string    `json:"retired_session_id,omitempty"`
+	Version               int                       `json:"version"`
+	CreatedAt             time.Time                 `json:"created_at"`
+	Kind                  string                    `json:"kind"`
+	TaskID                string                    `json:"task_id"`
+	Output                string                    `json:"output,omitempty"`
+	BranchName            string                    `json:"branch_name,omitempty"`
+	ErrorMessage          string                    `json:"error,omitempty"`
+	SessionID             string                    `json:"session_id,omitempty"`
+	WorkDir               string                    `json:"work_dir,omitempty"`
+	DurableWorkDir        string                    `json:"durable_work_dir,omitempty"`
+	FailureReason         string                    `json:"failure_reason,omitempty"`
+	NoToolCallsStarted    bool                      `json:"no_tool_calls_started,omitempty"`
+	ProcessCleanupCheck   bool                      `json:"process_cleanup_check,omitempty"`
+	SessionRolloutMissing bool                      `json:"session_rollout_missing,omitempty"`
+	RetiredSessionID      string                    `json:"retired_session_id,omitempty"`
+	StopSnapshot          *protocol.StopSnapshotRef `json:"stop_snapshot,omitempty"`
 
 	PermanentRejectionCount   int        `json:"permanent_rejection_count,omitempty"`
 	FirstPermanentRejectionAt *time.Time `json:"first_permanent_rejection_at,omitempty"`
@@ -152,7 +155,15 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		ProcessCleanupCheck:   report.processCleanupCheck,
 		SessionRolloutMissing: report.sessionRolloutMissing,
 		RetiredSessionID:      report.retiredSessionID,
+		StopSnapshot:          reportStopSnapshotPointer(report),
 	}, nil
+}
+
+func reportStopSnapshotPointer(report terminalTaskReport) *protocol.StopSnapshotRef {
+	if !report.stopSnapshotSet {
+		return nil
+	}
+	return report.stopSnapshot.Clone()
 }
 
 func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, error) {
@@ -185,7 +196,16 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 		processCleanupCheck:   record.ProcessCleanupCheck,
 		sessionRolloutMissing: record.SessionRolloutMissing,
 		retiredSessionID:      record.RetiredSessionID,
+		stopSnapshot:          stopSnapshotValue(record.StopSnapshot),
+		stopSnapshotSet:       record.StopSnapshot != nil,
 	}, nil
+}
+
+func stopSnapshotValue(ref *protocol.StopSnapshotRef) protocol.StopSnapshotRef {
+	if ref == nil {
+		return protocol.StopSnapshotRef{}
+	}
+	return *ref.Clone()
 }
 
 func (s *terminalReportStore) ensureDir() error {

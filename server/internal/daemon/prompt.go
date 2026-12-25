@@ -501,6 +501,20 @@ func buildPromptBody(task Task, provider string) string {
 	return buildPromptBodyWithOptions(task, provider, promptOpts{})
 }
 
+// writeHandoffNoteBlock renders the run-scoped handoff note shared by
+// assignment and comment-triggered prompts. Every line is quoted so embedded
+// markdown cannot escape the handoff block.
+func writeHandoffNoteBlock(b *strings.Builder, handoffNote string) {
+	if handoffNote == "" {
+		return
+	}
+	b.WriteString("You were handed this issue with a handoff note. Treat it as the assigner's scoping instruction for this run; follow it before doing anything broader, and do not reply to it as if it were a comment:\n\n")
+	for _, line := range strings.Split(strings.TrimSpace(handoffNote), "\n") {
+		fmt.Fprintf(b, "> %s\n", line)
+	}
+	b.WriteString("\n")
+}
+
 func buildPromptBodyWithOptions(task Task, provider string, opts promptOpts) string {
 	if task.WakeupID != "" {
 		var b strings.Builder
@@ -544,13 +558,7 @@ func buildPromptBodyWithOptions(task Task, provider string, opts promptOpts) str
 	fmt.Fprintf(&b, "Your assigned issue ID is: %s\n\n", task.IssueID)
 	// Assignment handoff is run-scoped data from legacy clients. Keep it in the
 	// per-turn prompt rather than the cached runtime brief (MUL-5377).
-	if task.HandoffNote != "" {
-		b.WriteString("You were handed this issue with a handoff note. Treat it as the assigner's scoping instruction for this run; follow it before doing anything broader, and do not reply to it as if it were a comment:\n\n")
-		for _, line := range strings.Split(strings.TrimSpace(task.HandoffNote), "\n") {
-			fmt.Fprintf(&b, "> %s\n", line)
-		}
-		b.WriteString("\n")
-	}
+	writeHandoffNoteBlock(&b, task.HandoffNote)
 	// The claim already answered both opening reads (MUL-11514): the server
 	// rendered the issue as this agent would read it and found no comments.
 	// Workflow steps 1 and 2 name this record as their answer. The compact
@@ -676,6 +684,14 @@ func buildCommentPromptWithOptions(task Task, provider string, opts promptOpts) 
 	var b strings.Builder
 	b.WriteString("You are running as a local coding agent for a Multica workspace.\n\n")
 	fmt.Fprintf(&b, "Your assigned issue ID is: %s\n\n", task.IssueID)
+	// A comment-triggered task can still carry a run-scoped handoff note —
+	// terminal recovery diagnosis/continuation tasks are comment-triggered on
+	// their recovery receipt/decision comment and put the bounded recovery or
+	// resume instructions in HandoffNote. The TriggerCommentID branch must not
+	// drop them: without this block the agent only sees the receipt text and
+	// never receives the required decision format, snapshot reference, or
+	// continuation guidance.
+	writeHandoffNoteBlock(&b, task.HandoffNote)
 	// A real resume: the latest turn's session comes back. Shared by the
 	// edited-comment notes (MUL-8218) and the reading pointers below.
 	resumed := task.PriorSessionID != "" && !task.PriorSessionResumeUnavailable

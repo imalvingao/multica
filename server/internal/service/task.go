@@ -3543,6 +3543,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 		cancelledChatMessage *CancelledChatMessageResult
 		chatSupplements      ChatSupplementSettlement
 		noProgressHandoff    *noProgressHandoffOutcome
+		terminalReceipt      *terminalRecoveryOutcome
 		err                  error
 	)
 	if opts.QueuedOnly {
@@ -3632,6 +3633,12 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 					return err
 				}
 			}
+			if !opts.UserInitiated {
+				terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, cancelled, nil)
+				if err != nil {
+					return err
+				}
+			}
 			return SettleAutopilotRunsForTerminalTasks(ctx, qtx, cancelled)
 		})
 	}
@@ -3662,6 +3669,16 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 	// Broadcast cancellation as a task:failed event so frontends clear the live card
 	s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
 	s.publishNoProgressHandoff(ctx, noProgressHandoff)
+	s.publishTerminalRecoveryReceipt(ctx, terminalReceipt)
+	if !opts.QueuedOnly && !skipGenericTerminalRecovery(task) {
+		if _, recErr := s.recoverTerminalTask(ctx, task.ID, true); recErr != nil {
+			slog.Warn("terminal recovery dispatch failed after cancel",
+				"task_id", util.UUIDToString(task.ID),
+				"issue_id", util.UUIDToString(task.IssueID),
+				"error", recErr,
+			)
+		}
+	}
 	s.NotifyTaskFinished(task)
 
 	return &CancelTaskResult{
@@ -5805,6 +5822,16 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 	// Broadcast
 	s.broadcastTaskEvent(ctx, protocol.EventTaskCompleted, task)
 
+	if isTerminalDiagnosisTask(task) {
+		if _, diagErr := s.processTerminalDiagnosis(ctx, task.ID); diagErr != nil {
+			slog.Warn("terminal recovery diagnosis processing failed",
+				"task_id", util.UUIDToString(task.ID),
+				"issue_id", util.UUIDToString(task.IssueID),
+				"error", diagErr,
+			)
+		}
+	}
+
 	return &task, true, nil
 }
 
@@ -6139,6 +6166,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	var retried *db.AgentTaskQueue
 	var chatSupplements ChatSupplementSettlement
 	var noProgressHandoff *noProgressHandoffOutcome
+	var terminalReceipt *terminalRecoveryOutcome
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 			return err
@@ -6439,6 +6467,12 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 			}
 			noProgressHandoff = out
 		}
+		if retried == nil {
+			terminalReceipt, err = s.applyTerminalRecoveryReceiptTx(ctx, qtx, t, report.StopSnapshot)
+			if err != nil {
+				return err
+			}
+		}
 		return SettleAutopilotRunsForTerminalTasks(ctx, qtx, t)
 	}); err != nil {
 		if existing, lookupErr := s.Queries.GetAgentTask(ctx, taskID); lookupErr == nil {
@@ -6453,6 +6487,23 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 					existing.IssueID.Valid {
 					if _, handoffErr := s.EnsureNoProgressHandoffComment(ctx, existing.ID, errMsg, true); handoffErr != nil {
 						return nil, false, fmt.Errorf("persist no-progress handoff after terminal race: %w", handoffErr)
+					}
+				}
+				if existing.Status == "failed" && !skipGenericTerminalRecovery(existing) && existing.FailureReason.String != taskfailure.ReasonProcessCleanupUnconfirmed.String() && existing.FailureReason.String != taskfailure.ReasonProcessCleanupBlocked.String() {
+					if _, recErr := s.recoverTerminalTask(ctx, existing.ID, true); recErr != nil {
+						slog.Warn("terminal recovery dispatch failed after fail replay",
+							"task_id", util.UUIDToString(existing.ID),
+							"issue_id", util.UUIDToString(existing.IssueID),
+							"error", recErr,
+						)
+					}
+					if report.StopSnapshot != nil {
+						if refErr := s.RecordTerminalStopSnapshotReference(ctx, existing.ID, report.StopSnapshot, failureReason); refErr != nil {
+							slog.Warn("record stop snapshot reference after fail replay failed",
+								"task_id", util.UUIDToString(existing.ID),
+								"error", refErr,
+							)
+						}
 					}
 				}
 				return &existing, false, nil
@@ -6506,13 +6557,25 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	// platform-authored comment on the source task's issue, routed explicitly to
 	// that task's agent; recoverDelegatedTaskFailure coalesces it with an
 	// existing coordinator run and deduplicates by the failed task id.
+	delegatedRecoveryHandled := false
 	if retried == nil && failureReason != taskfailure.ReasonProcessCleanupUnconfirmed.String() && failureReason != taskfailure.ReasonProcessCleanupBlocked.String() {
-		_, recoveryErr := s.recoverDelegatedTaskFailure(ctx, task)
+		var recoveryErr error
+		delegatedRecoveryHandled, recoveryErr = s.recoverDelegatedTaskFailureWithRef(ctx, task, report.StopSnapshot)
 		if recoveryErr != nil {
 			slog.Warn("delegated task failure recovery failed",
 				"task_id", util.UUIDToString(task.ID),
 				"delegated_from_task_id", util.UUIDToString(task.DelegatedFromTaskID),
 				"error", recoveryErr,
+			)
+		}
+	}
+	s.publishTerminalRecoveryReceipt(ctx, terminalReceipt)
+	if retried == nil && !delegatedRecoveryHandled && failureReason != taskfailure.ReasonProcessCleanupUnconfirmed.String() && failureReason != taskfailure.ReasonProcessCleanupBlocked.String() && !skipGenericTerminalRecovery(task) {
+		if _, recErr := s.recoverTerminalTask(ctx, task.ID, true); recErr != nil {
+			slog.Warn("terminal recovery dispatch failed after fail",
+				"task_id", util.UUIDToString(task.ID),
+				"issue_id", util.UUIDToString(task.IssueID),
+				"error", recErr,
 			)
 		}
 	}
@@ -7524,12 +7587,24 @@ func (s *TaskService) HandleFailedTasks(ctx context.Context, tasks []db.AgentTas
 			}
 		}
 		if !retryPending {
+			delegatedHandled := false
 			if t.FailureReason.String != taskfailure.ReasonProcessCleanupUnconfirmed.String() && t.FailureReason.String != taskfailure.ReasonProcessCleanupBlocked.String() {
-				if _, err := s.recoverDelegatedTaskFailure(ctx, t); err != nil {
+				var recoveryErr error
+				delegatedHandled, recoveryErr = s.recoverDelegatedTaskFailure(ctx, t)
+				if recoveryErr != nil {
 					slog.Warn("handle failed tasks: delegated failure recovery failed",
 						"task_id", util.UUIDToString(t.ID),
 						"delegated_from_task_id", util.UUIDToString(t.DelegatedFromTaskID),
-						"error", err,
+						"error", recoveryErr,
+					)
+				}
+			}
+			if !delegatedHandled && t.FailureReason.String != taskfailure.ReasonProcessCleanupUnconfirmed.String() && t.FailureReason.String != taskfailure.ReasonProcessCleanupBlocked.String() && !skipGenericTerminalRecovery(t) {
+				if _, recErr := s.recoverTerminalTask(ctx, t.ID, true); recErr != nil {
+					slog.Warn("handle failed tasks: terminal recovery failed",
+						"task_id", util.UUIDToString(t.ID),
+						"issue_id", util.UUIDToString(t.IssueID),
+						"error", recErr,
 					)
 				}
 			}
@@ -7907,6 +7982,10 @@ func canDispatchDelegatedFailureRecoveryAt(ctx context.Context, q *db.Queries, i
 // the comment itself is platform-authored so it does not create subscriber or
 // mention-notification side effects.
 func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context, failedID pgtype.UUID) (*delegatedFailureRecoveryTarget, bool, error) {
+	return s.ensureDelegatedFailureRecoveryCommentWithRef(ctx, failedID, nil)
+}
+
+func (s *TaskService) ensureDelegatedFailureRecoveryCommentWithRef(ctx context.Context, failedID pgtype.UUID, ref *protocol.StopSnapshotRef) (*delegatedFailureRecoveryTarget, bool, error) {
 	var target *delegatedFailureRecoveryTarget
 	var handoff db.ActivityLog
 	created := false
@@ -7926,6 +8005,15 @@ func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context,
 		})
 		if err == nil {
 			target.comment = comment
+			if ref != nil {
+				normalized := normalizeServiceStopSnapshotRef(ref, failed)
+				if updateErr := updateCommentStopSnapshotRef(ctx, qtx, comment, normalized); updateErr != nil {
+					return fmt.Errorf("update recovery comment snapshot reference: %w", updateErr)
+				}
+				if updated, loadErr := qtx.GetComment(ctx, comment.ID); loadErr == nil {
+					target.comment = updated
+				}
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -7938,7 +8026,7 @@ func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context,
 			WorkspaceID:  target.issue.WorkspaceID,
 			AuthorType:   "system",
 			AuthorID:     pgtype.UUID{Valid: true},
-			Content:      delegatedFailureRecoveryContent(ctx, qtx, target),
+			Content:      delegatedFailureRecoveryContentWithRef(ctx, qtx, target, ref),
 			Type:         delegatedFailureRecoveryCommentType,
 			ParentID:     parentID,
 			SourceTaskID: failed.ID,
@@ -8037,6 +8125,9 @@ func (s *TaskService) stopDelegatedFailureRecovery(ctx context.Context, target *
 		})
 		if err == nil {
 			stopComment = comment
+			if updateErr := updateCommentStopSnapshotRef(ctx, qtx, stopComment, delegatedFailureStopSnapshotRef(target)); updateErr != nil {
+				return fmt.Errorf("update delegated failure stop snapshot reference: %w", updateErr)
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -8317,7 +8408,11 @@ func (s *TaskService) dispatchDelegatedFailureRecovery(ctx context.Context, targ
 // delegated terminal; the production terminal paths deliberately retain their
 // legacy raw-error notice alongside the richer coordinator recovery signal.
 func (s *TaskService) recoverDelegatedTaskFailure(ctx context.Context, failed db.AgentTaskQueue) (handled bool, err error) {
-	target, _, err := s.ensureDelegatedFailureRecoveryComment(ctx, failed.ID)
+	return s.recoverDelegatedTaskFailureWithRef(ctx, failed, nil)
+}
+
+func (s *TaskService) recoverDelegatedTaskFailureWithRef(ctx context.Context, failed db.AgentTaskQueue, ref *protocol.StopSnapshotRef) (handled bool, err error) {
+	target, _, err := s.ensureDelegatedFailureRecoveryCommentWithRef(ctx, failed.ID, ref)
 	if err != nil || target == nil {
 		return false, err
 	}
@@ -8373,6 +8468,11 @@ func (s *TaskService) RecoverPendingDelegatedFailures(ctx context.Context, maxPe
 		case delegatedFailureRecoveryExhausted:
 			result.Exhausted++
 		}
+	}
+	if terminalReplayed, terminalErr := s.RecoverPendingTerminalRecoveries(ctx, maxPerTick); terminalErr != nil {
+		errs = append(errs, terminalErr)
+	} else {
+		result.Replayed += terminalReplayed
 	}
 	return result, errors.Join(errs...)
 }

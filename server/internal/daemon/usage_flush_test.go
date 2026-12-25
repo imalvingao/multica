@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/pkg/agent"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 type liveUsageReport struct {
-	Usage    []TaskUsageEntry `json:"usage"`
-	Snapshot bool             `json:"snapshot"`
+	Usage        []TaskUsageEntry `json:"usage"`
+	Snapshot     bool             `json:"snapshot"`
+	StopSnapshot map[string]any   `json:"stop_snapshot"`
 }
 
 type liveUsageTransport func(*http.Request) (*http.Response, error)
@@ -171,4 +173,55 @@ func TestTaskUsageSnapshotsRetainPreviousAttempts(t *testing.T) {
 	if prior["m"].InputTokens != 100 {
 		t.Fatal("live snapshots mutated the previous attempt's terminal usage")
 	}
+}
+
+func TestUsageFlushReportsStopSnapshotWithoutUsage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reports []liveUsageReport
+		d := newLiveUsageTestDaemon(t, func(report liveUsageReport) int {
+			reports = append(reports, report)
+			return http.StatusOK
+		})
+		p := newRunProgress(15*time.Minute, 0, testWallBase)
+		p.configureStopState("task", "issue", "workspace")
+		digestA := "sha256:" + strings.Repeat("a", 64)
+		p.mu.Lock()
+		p.stopRef = &protocol.StopSnapshotRef{
+			Available: true, RunID: "task", Digest: digestA, StopSeq: 1, Ref: protocol.StopStateRelPath,
+		}
+		p.mu.Unlock()
+		var live atomic.Value
+		ctx := withRunProgress(context.Background(), p)
+		stop := d.startUsageFlush(ctx, "task", &live, slog.Default())
+		defer stop()
+		synctest.Wait()
+		tick := func() { time.Sleep(liveUsageFlushEvery); synctest.Wait() }
+		tick()
+		if len(reports) != 1 {
+			t.Fatalf("reports with only a stop snapshot = %d, want 1", len(reports))
+		}
+		if !reports[0].Snapshot || reports[0].Usage == nil {
+			t.Fatalf("stop snapshot report = %+v, want snapshot=true with empty usage array", reports[0])
+		}
+		if reports[0].StopSnapshot["digest"] != digestA {
+			t.Fatalf("stop_snapshot = %v, want digest %s", reports[0].StopSnapshot, digestA)
+		}
+		if _, ok := reports[0].StopSnapshot["stop_class"]; ok {
+			t.Fatalf("recent stop_snapshot carried out-of-contract stop_class: %v", reports[0].StopSnapshot)
+		}
+		tick()
+		if len(reports) != 1 {
+			t.Fatalf("unchanged stop snapshot was re-reported: %d reports", len(reports))
+		}
+		digestB := "sha256:" + strings.Repeat("b", 64)
+		p.mu.Lock()
+		p.stopRef = &protocol.StopSnapshotRef{
+			Available: true, RunID: "task", Digest: digestB, StopSeq: 2, Ref: protocol.StopStateRelPath,
+		}
+		p.mu.Unlock()
+		tick()
+		if len(reports) != 2 || reports[1].StopSnapshot["digest"] != digestB {
+			t.Fatalf("changed stop snapshot reports = %d (%+v), want second report with new digest", len(reports), reports)
+		}
+	})
 }
