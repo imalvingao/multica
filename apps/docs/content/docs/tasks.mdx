@@ -130,9 +130,9 @@ The `agent_error.` prefix is omitted in this table.
 | --- | --- | --- |
 | `provider_auth_or_access` | Model provider authentication failed or access denied (401/403) | Sign in again in that AI coding tool, or check the API key |
 | `provider_quota_limit` | Quota or balance exhausted | Top up or switch accounts |
-| `provider_capacity_or_rate_limit` | Rate limited or out of capacity | Retry later |
+| `provider_capacity_or_rate_limit` | Rate limited or an explicit model capacity rejection | Not retried automatically; retry later or choose a different model |
 | `provider_server_error` | Model provider server error (5xx) | Retry later |
-| `provider_network` | Network failure reaching the model provider, including Codex model-service reconnect timeouts and DSH transport errors | Retries automatically; check the executing machine's network if it persists |
+| `provider_network` | Network failure reaching the model provider, including DSH transport errors and Codex model-service reconnect timeouts without an explicit model capacity rejection | Retries automatically; check the executing machine's network if it persists |
 | `provider_content_filter` | The model provider's content filter blocked the request or response | Not retried automatically; rephrase the request or review the provider's content filter settings |
 | `model_not_found_or_unavailable` | The model does not exist or is currently unavailable | Pick an available model in the agent settings |
 | `context_overflow` | Context exceeded the model window | Narrow the issue scope or reduce the input |
