@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -158,6 +159,85 @@ func TestRunTask_StartTaskCalledAfterWorkdirOnDisk(t *testing.T) {
 	}
 	if !workdirOnDisk.Load() {
 		t.Fatal("envRoot/workdir did not exist on disk when /start was called — os.MkdirAll must complete before StartTask (issue #3999 race A)")
+	}
+}
+
+// D-9: runTask pins the prepared work_dir through the existing session endpoint
+// before /start, without waiting for a provider session_id or cancel ack. That
+// keeps the run->workdir mapping available when the daemon crashes or the
+// runtime goes offline before any session/ack path runs.
+func TestRunTask_PinsWorkDirBeforeStartWithoutSession(t *testing.T) {
+	t.Parallel()
+
+	workspacesRoot := t.TempDir()
+	workspaceID := "ws-runtask-pin"
+	taskID := "task-runtask-pin-workdir"
+	expectedEnvRoot := execenv.PredictRootDir(execenv.RootDirParams{WorkspacesRoot: workspacesRoot, WorkspaceID: workspaceID, TaskID: taskID})
+	expectedWorkDir := filepath.Join(expectedEnvRoot, "workdir")
+
+	var (
+		pinBeforeStart atomic.Bool
+		pinnedWorkDir  atomic.Value
+		pinnedSession  atomic.Value
+		startCalled    atomic.Bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/session"):
+			var body struct {
+				SessionID string `json:"session_id"`
+				WorkDir   string `json:"work_dir"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			pinnedWorkDir.Store(body.WorkDir)
+			pinnedSession.Store(body.SessionID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			if got, _ := pinnedWorkDir.Load().(string); got == expectedWorkDir {
+				pinBeforeStart.Store(true)
+			}
+			startCalled.Store(true)
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	missingBin := filepath.Join(t.TempDir(), "definitely-not-claude-pin")
+	d := &Daemon{
+		client:         NewClient(srv.URL),
+		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		workspaces:     make(map[string]*workspaceState),
+		runtimeIndex:   map[string]Runtime{"rt-1": {ID: "rt-1", Provider: "claude"}},
+		activeEnvRoots: make(map[string]int),
+		cfg: Config{
+			WorkspacesRoot: workspacesRoot,
+			Agents: map[string]AgentEntry{
+				"claude": {Path: missingBin, Model: ""},
+			},
+		},
+	}
+	task := Task{
+		ID:          taskID,
+		WorkspaceID: workspaceID,
+		RuntimeID:   "rt-1",
+		IssueID:     "issue-runtask-pin",
+		AgentID:     "agent-runtask-pin",
+		Agent:       &AgentData{ID: "agent-runtask-pin", Name: "test-agent"},
+	}
+	_, _ = d.runTask(context.Background(), task, "claude", 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if !startCalled.Load() {
+		t.Fatal("runTask did not reach /start")
+	}
+	if got, _ := pinnedWorkDir.Load().(string); got != expectedWorkDir {
+		t.Fatalf("pinned work_dir = %q, want %q", got, expectedWorkDir)
+	}
+	if got, _ := pinnedSession.Load().(string); got != "" {
+		t.Fatalf("early workdir pin sent session_id = %q, want empty", got)
+	}
+	if !pinBeforeStart.Load() {
+		t.Fatal("work_dir pin did not land before /start")
 	}
 }
 

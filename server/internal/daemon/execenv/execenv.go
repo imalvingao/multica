@@ -1859,3 +1859,31 @@ func isEnvRootBookkeeping(name string) bool {
 	return strings.HasPrefix(name, envRootOwnerTempPrefix) &&
 		strings.HasSuffix(name, envRootOwnerTempSuffix)
 }
+
+// EnvRootIsLocked reports whether a live execution holds the env root's
+// execution lock. It is used by the progress-evidence authorizer to exclude
+// cross-task workdirs another active run is using. A missing lock file means
+// no execution holds the root; unexpected lock errors fail closed.
+func EnvRootIsLocked(envRoot string) bool {
+	if envRoot == "" {
+		return true
+	}
+	f, err := os.OpenFile(filepath.Join(envRoot, envRootLockFile), os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		return true
+	}
+	locked, err := lockFileExclusiveNonBlocking(f)
+	if err != nil {
+		_ = f.Close()
+		return true
+	}
+	if locked {
+		releaseLockFile(f)
+		return false
+	}
+	_ = f.Close()
+	return true
+}

@@ -1104,7 +1104,8 @@ func TestHandleFailedTasksTerminalFailureCommentsOnTaskIssue(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `
 		SELECT count(*), COALESCE(max(content), '')
 		FROM comment
-		WHERE issue_id = $1 AND type = 'system' AND source_task_id = $2`, f.workerIssue, failed.ID).
+		WHERE issue_id = $1 AND type = 'system' AND source_task_id = $2
+		  AND content NOT LIKE 'terminal recovery receipt:%'`, f.workerIssue, failed.ID).
 		Scan(&comments, &content); err != nil {
 		t.Fatalf("read failure comment: %v", err)
 	}

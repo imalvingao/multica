@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/multica-ai/multica/server/pkg/progressguard"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const progressCheckpointSkeleton = `{
@@ -39,6 +40,7 @@ type cancelSnapshot struct {
 	toolCalls      int
 	checkpointNote string
 	invalidReason  string
+	stopRef        *protocol.StopSnapshotRef
 }
 
 func formatUTC(t time.Time) string {
@@ -155,10 +157,11 @@ func buildCancellationHandoff(snapshot cancelSnapshot) string {
 		formatUTC(snapshot.segmentStart),
 		formatUTC(snapshot.lastEffective),
 	)
+	stopLine := protocol.StopSnapshotReferenceLine(snapshot.stopRef)
 	resume := progressguard.ResumeHint
-	budget := progressguard.MaxHandoffBytes - len(header) - len(resume) - 4
-	if budget < 256 {
-		budget = 256
+	budget := progressguard.MaxHandoffBytes - len(header) - len(stopLine) - len(resume) - 8
+	if budget < 128 {
+		budget = 128
 	}
 	var body string
 	if snapshot.accepted != nil {
@@ -212,8 +215,17 @@ func buildCancellationHandoff(snapshot cancelSnapshot) string {
 			body = truncateUTF8Bytes(body, cut) + marker
 		}
 	}
-	if len(body) > progressguard.MaxHandoffBytes-len(header)-len(resume)-4 {
-		body = truncateUTF8Bytes(body, progressguard.MaxHandoffBytes-len(header)-len(resume)-4)
+	if len(body) > progressguard.MaxHandoffBytes-len(header)-len(stopLine)-len(resume)-8 {
+		body = truncateUTF8Bytes(body, progressguard.MaxHandoffBytes-len(header)-len(stopLine)-len(resume)-8)
 	}
-	return header + "\n" + body + "\n\n" + resume
+	handoff := header + "\n" + stopLine + "\n" + body + "\n\n" + resume
+	if len(handoff) > progressguard.MaxHandoffBytes {
+		// Preserve the reference line and resume hint; trim the body only.
+		excess := len(handoff) - progressguard.MaxHandoffBytes
+		if len(body) > excess {
+			body = truncateUTF8Bytes(body, len(body)-excess)
+		}
+		handoff = header + "\n" + stopLine + "\n" + body + "\n\n" + resume
+	}
+	return handoff
 }

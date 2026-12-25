@@ -3403,6 +3403,53 @@ func (h *Handler) rerunSessionRetired(ctx context.Context, agentID pgtype.UUID, 
 	return retired
 }
 
+// resolveRecoveryPriorWorkDir finds the original run's workdir for a terminal
+// recovery diagnosis or continuation task. A diagnosis points directly at the
+// failed task; a continuation's RerunOfTaskID is the original task, with the
+// diagnosis lineage as a fallback when the original row has no workdir yet.
+// Only same-issue rows with a non-empty workdir are offered. Occupancy is
+// enforced by the daemon's workdir reuse path, so the old directory remains
+// readable through the returned prior pointer even when it chooses a fresh
+// workdir.
+func resolveRecoveryPriorWorkDir(task db.AgentTaskQueue, lookup func(pgtype.UUID) (db.AgentTaskQueue, bool)) string {
+	if !task.TriggerEvidenceKind.Valid || lookup == nil {
+		return ""
+	}
+	usable := func(src db.AgentTaskQueue) bool {
+		return src.IssueID == task.IssueID && src.WorkDir.Valid && strings.TrimSpace(src.WorkDir.String) != ""
+	}
+	workDirOf := func(id pgtype.UUID) string {
+		if !id.Valid {
+			return ""
+		}
+		if src, ok := lookup(id); ok && usable(src) {
+			return strings.TrimSpace(src.WorkDir.String)
+		}
+		return ""
+	}
+	switch task.TriggerEvidenceKind.String {
+	case "terminal_recovery_diagnosis":
+		return workDirOf(task.TriggerEvidenceRefID)
+	case "terminal_recovery_resume":
+		if dir := workDirOf(task.RerunOfTaskID); dir != "" {
+			return dir
+		}
+		if task.TriggerEvidenceRefID.Valid {
+			if diag, ok := lookup(task.TriggerEvidenceRefID); ok {
+				if diag.TriggerEvidenceKind.Valid && diag.TriggerEvidenceKind.String == "terminal_recovery_diagnosis" {
+					if dir := workDirOf(diag.TriggerEvidenceRefID); dir != "" {
+						return dir
+					}
+				}
+				if usable(diag) {
+					return strings.TrimSpace(diag.WorkDir.String)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func rerunSourceMatchesTaskScope(task, source db.AgentTaskQueue) bool {
 	if task.AgentID != source.AgentID {
 		return false
@@ -4314,6 +4361,26 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// parent's workdir, never its session. A force_fresh task with no
 			// retry lineage still resumes nothing.
 			applyFreshSessionRetryWorkdir(*task, &resp, requestHasClientCapability(r, protocol.DaemonCapabilityCheckoutKeepsWorkV1))
+		}
+		// N-1 recovery runs must be able to read the failed run's persisted
+		// .multica-stop-state.json even when no resumable session was recorded.
+		// Derive the original workdir through the existing run->work_dir mapping;
+		// this changes no schema or API and is best-effort like other reuse. A
+		// continuation run (RerunOfTaskID=original) already had its source offered
+		// above; this is the fallback when the source row has no workdir yet or
+		// the diagnosis/continuation lineage is the only pointer to the old
+		// directory.
+		if resp.PriorWorkDir == "" {
+			resp.PriorWorkDir = resolveRecoveryPriorWorkDir(*task, func(id pgtype.UUID) (db.AgentTaskQueue, bool) {
+				if !id.Valid {
+					return db.AgentTaskQueue{}, false
+				}
+				src, srcErr := h.Queries.GetAgentTask(r.Context(), id)
+				if srcErr != nil {
+					return db.AgentTaskQueue{}, false
+				}
+				return src, true
+			})
 		}
 
 		// MUL-8218: a comment edit cancels the affected run and retriggers from
@@ -5932,6 +5999,9 @@ func sanitizeTaskFailRequest(req *protocol.TaskFailRequest) {
 	req.FailureReason = util.SanitizeTextForPostgres(req.FailureReason)
 	req.BranchName = util.SanitizeTextForPostgres(req.BranchName)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
+	if req.StopSnapshot != nil {
+		req.StopSnapshot = req.StopSnapshot.Clone()
+	}
 }
 
 func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
@@ -6553,6 +6623,14 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	if telemetry.InvalidReason != "" {
 		slog.Warn("task usage progress telemetry invalid; falling back to legacy no-progress rule",
 			"task_id", taskID, "reason", telemetry.InvalidReason)
+	}
+	if telemetry.StopSnapshot != nil && h.TaskService != nil {
+		// Advisory only: failing to store the recent reference must never fail
+		// or alter usage accounting. The guard below still cancels on the same
+		// policy and can fall back to an explicit unavailable reference.
+		if err := h.TaskService.RecordRecentStopSnapshotReference(r.Context(), task.ID, telemetry.StopSnapshot); err != nil {
+			slog.Warn("record recent stop snapshot reference failed", "task_id", taskID, "error", err)
+		}
 	}
 
 	// Provider is lowercased on write so client-side pricing lookups tolerate
@@ -7230,6 +7308,11 @@ type TaskCancelAckRequest struct {
 	// the cancellation. The rest of the result is discarded on this path, so
 	// this is the only channel that can report where the work went.
 	BranchName string `json:"branch_name,omitempty"`
+	// WorkDir is the run workdir used by the cancelled execution. It fills the
+	// run->work_dir mapping when the normal session-pointer write never landed
+	// (cancelled early or runtime offline), so diagnosis/continuation can still
+	// locate the persisted stop snapshot.
+	WorkDir string `json:"work_dir,omitempty"`
 	// DurableWorkDir is present only when Finalize confirmed the disposable
 	// worktree was removed and the configured project directory is authoritative.
 	DurableWorkDir string `json:"durable_work_dir,omitempty"`
@@ -7248,6 +7331,9 @@ type TaskCancelAckRequest struct {
 	// no_progress_timeout task and upgrades the server's fallback comment in
 	// place, so the issue keeps exactly one handoff across either race order.
 	Handoff string `json:"handoff,omitempty"`
+	// StopSnapshot is the bounded reference to the daemon's pre-stop state
+	// snapshot written before exiting this cancellation path.
+	StopSnapshot *protocol.StopSnapshotRef `json:"stop_snapshot,omitempty"`
 }
 
 func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
@@ -7267,9 +7353,13 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	req.ErrorMessage = util.SanitizeTextForPostgres(req.ErrorMessage)
 	req.FailureReason = util.SanitizeTextForPostgres(req.FailureReason)
 	req.BranchName = util.SanitizeTextForPostgres(req.BranchName)
+	req.WorkDir = util.SanitizeTextForPostgres(req.WorkDir)
 	req.DurableWorkDir = util.SanitizeTextForPostgres(req.DurableWorkDir)
 	req.RetiredSessionID = util.SanitizeTextForPostgres(req.RetiredSessionID)
 	req.Handoff = util.SanitizeTextForPostgres(req.Handoff)
+	if req.StopSnapshot != nil {
+		req.StopSnapshot = req.StopSnapshot.Clone()
+	}
 
 	// Terminal deliveries first, failing LOUD on persistence errors: these
 	// fields are the only pointer to a cancelled task's work, and the daemon
@@ -7284,6 +7374,21 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 	// nothing for the daemon to retry — and the rebroadcast below is guarded
 	// by the same status check inside RebroadcastCancelledTask.
 	delivered := false
+	if workDir := strings.TrimSpace(req.WorkDir); workDir != "" {
+		// Fail loud like the other terminal deliveries: the daemon retries the
+		// ack, and a dropped workdir write leaves terminal recovery unable to
+		// locate the run's stop snapshot. Same cancelled-status CAS and
+		// never-overwrite rule as the sibling writes.
+		if err := h.Queries.SetAgentTaskWorkDirIfCancelled(r.Context(), db.SetAgentTaskWorkDirIfCancelledParams{
+			ID:      task.ID,
+			WorkDir: pgtype.Text{String: workDir, Valid: true},
+		}); err != nil {
+			slog.Error("cancel ack: record work directory failed",
+				"task_id", taskID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to record work directory")
+			return
+		}
+	}
 	if durableWorkDir := strings.TrimSpace(req.DurableWorkDir); durableWorkDir != "" {
 		if err := h.Queries.SetAgentTaskDurableWorkDir(r.Context(), db.SetAgentTaskDurableWorkDirParams{
 			ID:             task.ID,
@@ -7344,6 +7449,16 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.StopSnapshot != nil && h.TaskService != nil {
+		// Fail loud like the handoff write: the daemon retries the ack, and a
+		// dropped reference would hide the persisted pre-stop snapshot.
+		if err := h.TaskService.RecordTerminalStopSnapshotReference(r.Context(), task.ID, req.StopSnapshot, req.FailureReason); err != nil {
+			slog.Error("cancel ack: record stop snapshot reference failed",
+				"task_id", taskID, "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to record stop snapshot reference")
+			return
+		}
+	}
 	var cancellationResult map[string]any
 	_ = json.Unmarshal(task.Result, &cancellationResult)
 	needsConfirmation, _ := cancellationResult["process_cleanup_pending"].(bool)
@@ -7354,6 +7469,7 @@ func (h *Handler) AckTaskCancelled(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _, err := h.TaskService.FailTaskWithTransition(r.Context(), task.ID, protocol.TaskFailRequest{
 			Error: msg, FailureReason: taskfailure.ReasonProcessCleanupUnconfirmed.String(), ProcessCleanupCheck: req.ProcessCleanupCheck,
+			StopSnapshot: req.StopSnapshot,
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to record process cleanup failure")

@@ -393,6 +393,31 @@ func (p *runProgress) recordToolUse(tool, callID string, input map[string]any, a
 		return
 	}
 	paths, checkpointOnly := resolveWriteTargets(input, workDir)
+	// M1 authorization roots: a write outside the current workdir and its
+	// authorized unoccupied peer workdirs never counts as progress. The path
+	// itself is not logged; only an aggregate ignored counter moves.
+	if workDir != "" && len(paths) > 0 {
+		wall := wallNow.UTC()
+		authorized := make([]string, 0, len(paths))
+		p.mu.Lock()
+		for _, path := range paths {
+			if sameCheckpointPath(path, "", workDir) {
+				authorized = append(authorized, path)
+				continue
+			}
+			if sameStopStatePath(path, workDir) {
+				// N-1 state writeback is bookkeeping, never effective progress.
+				continue
+			}
+			if p.pathWithinAuthorizedRootsLocked(path, wall) {
+				authorized = append(authorized, path)
+				continue
+			}
+			p.recordIgnoredEvidenceLocked("outside_authorized_root")
+		}
+		p.mu.Unlock()
+		paths = authorized
+	}
 	pending := pendingToolWrite{
 		tool:           tool,
 		callID:         callID,
@@ -516,12 +541,17 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	changed := false
 	unverified := false
 	checkpointIgnored := false
+	stopStateIgnored := false
 	verifiedTargets := 0
 	for _, target := range pending.targets {
 		// Re-check at result time: a target may have been swapped for a
 		// symlink to the checkpoint after the tool call started.
 		if sameCheckpointPath(target.path, checkpointPath, pending.workDir) {
 			checkpointIgnored = true
+			continue
+		}
+		if sameStopStatePath(target.path, pending.workDir) {
+			stopStateIgnored = true
 			continue
 		}
 		verifiedTargets++
@@ -537,6 +567,10 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	if changed {
 		p.mu.Lock()
 		if !p.stopped {
+			p.evidenceCount++
+			p.effectiveEvidenceKind = evidenceKindWriteTool
+			acceptedAt := wallNow.UTC()
+			p.lastEvidenceAt = &acceptedAt
 			p.applyConfirmedWriteLocked(awakeNow, wallNow)
 		}
 		p.mu.Unlock()
@@ -544,6 +578,9 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	}
 	if verifiedTargets == 0 && checkpointIgnored {
 		return false, "checkpoint_write_ignored"
+	}
+	if verifiedTargets == 0 && stopStateIgnored {
+		return false, "stop_state_write_ignored"
 	}
 	if unverified {
 		return false, "write_unverified"
