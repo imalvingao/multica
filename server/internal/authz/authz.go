@@ -420,7 +420,14 @@ func CanApproveScopeChange(actor Actor, tenant TenantScope, requesterUserID, toS
 			return nil
 		}
 	case ScopePersonal:
+		// The target user may approve a change into their own personal scope.
+		// When the requester is that same user (self-approval is forbidden
+		// above), a tenant admin is the fallback approver so the request cannot
+		// deadlock with no eligible decision-maker.
 		if actor.UserID != "" && actor.UserID == toScopeID {
+			return nil
+		}
+		if tenant.Role == TenantRoleAdmin {
 			return nil
 		}
 	default:

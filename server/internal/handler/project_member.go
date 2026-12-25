@@ -692,8 +692,11 @@ func (h *Handler) RemoveProjectMember(w http.ResponseWriter, r *http.Request) {
 	// owned by that member and closes their existing realtime connection.
 	_, _ = h.DB.Exec(r.Context(), `
 		UPDATE agent_task_queue SET status='cancelled', stopped_reason='project_access_revoked',
-		       completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: project access revoked')
-		WHERE project_id=$1::uuid AND status IN ('queued','dispatched')
+		       completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: project access revoked'),
+		       failure_reason=COALESCE(failure_reason, 'project_access_revoked'),
+		       cancelled_by_type=COALESCE(cancelled_by_type, 'system'),
+		       prepare_lease_expires_at=NULL
+		WHERE project_id=$1::uuid AND status IN ('queued','dispatched','deferred','waiting_local_directory')
 		  AND (initiator_user_id=$2::uuid OR originator_user_id=$2::uuid OR accountable_user_id=$2::uuid)
 	`, project.ID, target)
 	_, _ = h.DB.Exec(r.Context(), `

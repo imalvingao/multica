@@ -174,6 +174,14 @@ func (h *Handler) CreateAgentScopeChangeRequest(w http.ResponseWriter, r *http.R
 			return
 		}
 	} else if req.ToScopeType == authz.ScopePersonal {
+		// A personal-scope agent belongs to the requester themselves; ownership
+		// changes between users use the transfer flow. The target user (or a
+		// tenant admin, when the requester is the target) can decide the
+		// request, so self-approval stays forbidden without deadlocking.
+		if req.ToScopeID != c.Actor.UserID {
+			writeSAASError(w, authz.ErrValidation)
+			return
+		}
 		var active int
 		_ = h.DB.QueryRow(ctx, `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid AND status='active'`, c.Agent.TenantID, req.ToScopeID).Scan(&active)
 		if active == 0 {

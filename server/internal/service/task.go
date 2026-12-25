@@ -3403,6 +3403,9 @@ type CancelTaskOptions struct {
 	// daemon log the user never sees.
 	ErrorMessage  string
 	FailureReason string
+	// StoppedReason is the audit classification for revocation/lifecycle stops
+	// (e.g. member_removed, tenant_suspended, agent_paused).
+	StoppedReason string
 	CancelledBy   TaskCancellationActor
 	// ClaimGeneration, when set, cancels only if the task is still the
 	// unstarted dispatch generation a claim handler is settling; otherwise the
@@ -3442,6 +3445,22 @@ func (s *TaskService) CancelClaimedTask(ctx context.Context, task db.AgentTaskQu
 	result, err := s.CancelTaskWithResult(ctx, task.ID, CancelTaskOptions{
 		ClientSupportsDraftRestore: true,
 		ClaimGeneration:            claimGenerationOf(task),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &result.Task, nil
+}
+
+// CancelClaimedTaskWithReason is the fenced variant used when a claim gate
+// rejects a task for an auditable revocation/lifecycle reason.
+func (s *TaskService) CancelClaimedTaskWithReason(ctx context.Context, task db.AgentTaskQueue, errorMessage, failureReason, stoppedReason string) (*db.AgentTaskQueue, error) {
+	result, err := s.CancelTaskWithResult(ctx, task.ID, CancelTaskOptions{
+		ClientSupportsDraftRestore: true,
+		ClaimGeneration:            claimGenerationOf(task),
+		ErrorMessage:               errorMessage,
+		FailureReason:              failureReason,
+		StoppedReason:              stoppedReason,
 	})
 	if err != nil {
 		return nil, err
@@ -3556,11 +3575,12 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 					CancelledByID:   opts.CancelledBy.ID,
 					CancelledByName: pgtype.Text{String: opts.CancelledBy.Name, Valid: opts.CancelledBy.Name != ""},
 				})
-			} else if opts.ErrorMessage != "" || opts.FailureReason != "" {
+			} else if opts.ErrorMessage != "" || opts.FailureReason != "" || opts.StoppedReason != "" {
 				cancelled, err = qtx.CancelAgentTaskWithReason(ctx, db.CancelAgentTaskWithReasonParams{
 					ID:            taskID,
 					Error:         pgtype.Text{String: opts.ErrorMessage, Valid: opts.ErrorMessage != ""},
 					FailureReason: pgtype.Text{String: opts.FailureReason, Valid: opts.FailureReason != ""},
+					StoppedReason: pgtype.Text{String: opts.StoppedReason, Valid: opts.StoppedReason != ""},
 				})
 			} else {
 				cancelled, err = qtx.CancelAgentTask(ctx, taskID)

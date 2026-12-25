@@ -5,14 +5,32 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
+// LifecycleAllows reports whether an agent may receive new work. Empty means
+// the legacy default (active). Paused, pending-transfer and suspended agents
+// fail closed.
+func LifecycleAllows(agent db.Agent) bool {
+	switch agent.LifecycleStatus {
+	case "", authz.AgentLifecycleActive:
+		return true
+	case authz.AgentLifecycleArchived:
+		return false
+	default:
+		return false
+	}
+}
+
 // Allowed is the shared invocation decision for request and queue-write gates.
 func Allowed(ctx context.Context, q *db.Queries, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
+	if !LifecycleAllows(agent) {
+		return false
+	}
 	effectiveUser := actorID
 	if actorType != "member" {
 		// agent / system: never trust the immediate principal, only the
@@ -21,6 +39,7 @@ func Allowed(ctx context.Context, q *db.Queries, agent db.Agent, actorType, acto
 	}
 
 	isWorkspaceMember := false
+	memberRole := ""
 	if effectiveUser != "" {
 		m, err := member(ctx, q, effectiveUser, workspaceID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -40,6 +59,14 @@ func Allowed(ctx context.Context, q *db.Queries, agent db.Agent, actorType, acto
 			return false
 		}
 		isWorkspaceMember = true
+		memberRole = m.Role
+	}
+
+	// Ownership scope is an independent fence on top of the legacy
+	// permission_mode/allow-list model. In particular a personal agent stays
+	// private to its bound user even when configured public_to workspace.
+	if !scopeAllows(ctx, q, agent, effectiveUser, workspaceID, memberRole, isWorkspaceMember, actorType == "agent" || actorType == "system") {
+		return false
 	}
 
 	// The agent owner may always invoke their own agent.
@@ -88,6 +115,102 @@ func Allowed(ctx context.Context, q *db.Queries, agent db.Agent, actorType, acto
 		}
 	}
 	return false
+}
+
+// scopeAllows enforces the agent's ownership scope. The legacy
+// permission_mode/allow-list rules still apply after this check.
+func scopeAllows(ctx context.Context, q *db.Queries, agent db.Agent, effectiveUser, workspaceID, memberRole string, isWorkspaceMember, workspaceBroad bool) bool {
+	scopeType := agent.ScopeType
+	if scopeType == "" {
+		scopeType = authz.ScopeWorkspace
+	}
+	scopeID := util.UUIDToString(agent.ScopeID)
+	switch scopeType {
+	case authz.ScopePersonal:
+		if effectiveUser == "" {
+			return false
+		}
+		target := scopeID
+		if target == "" {
+			target = util.UUIDToString(agent.OwnerID)
+		}
+		return target == effectiveUser
+	case authz.ScopeTenant:
+		if effectiveUser == "" {
+			return false
+		}
+		// The workspace's tenant is authoritative: an active tenant membership
+		// is required, and the agent's own tenant (when present) must match.
+		wsID, err := util.ParseUUID(workspaceID)
+		if err != nil {
+			return false
+		}
+		uid, err := util.ParseUUID(effectiveUser)
+		if err != nil {
+			return false
+		}
+		tctx, err := q.GetWorkspaceTenantContext(ctx, db.GetWorkspaceTenantContextParams{ID: wsID, UserID: uid})
+		if err != nil {
+			return false
+		}
+		if tctx.TenantStatus != authz.TenantActive || tctx.MembershipStatus != authz.MembershipActive {
+			return false
+		}
+		if agent.TenantID.Valid && agent.TenantID.Bytes != tctx.TenantID.Bytes {
+			return false
+		}
+		return true
+	case authz.ScopeProject:
+		if effectiveUser == "" || !agent.ScopeID.Valid {
+			return false
+		}
+		wsID, err := util.ParseUUID(workspaceID)
+		if err != nil {
+			return false
+		}
+		uid, err := util.ParseUUID(effectiveUser)
+		if err != nil {
+			return false
+		}
+		ids, err := q.ListProjectMemberUserIDs(ctx, db.ListProjectMemberUserIDsParams{ProjectID: agent.ScopeID, WorkspaceID: wsID})
+		if err != nil {
+			return false
+		}
+		for _, id := range ids {
+			if id.Valid && id.Bytes == uid.Bytes {
+				return true
+			}
+		}
+		return false
+	case authz.ScopeWorkspace:
+		if effectiveUser == "" {
+			return workspaceBroad
+		}
+		if !isWorkspaceMember {
+			return false
+		}
+		if projectaccess.IsGuestRole(memberRole) {
+			return false
+		}
+		if scopeID == "" || scopeID == workspaceID {
+			return true
+		}
+		wsID, err := util.ParseUUID(scopeID)
+		if err != nil {
+			return false
+		}
+		uid, err := util.ParseUUID(effectiveUser)
+		if err != nil {
+			return false
+		}
+		m, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: uid, WorkspaceID: wsID})
+		if err != nil {
+			return false
+		}
+		return !projectaccess.IsGuestRole(m.Role)
+	default:
+		return false
+	}
 }
 
 func member(ctx context.Context, q *db.Queries, userID, workspaceID string) (db.Member, error) {

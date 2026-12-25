@@ -84,7 +84,10 @@ SELECT
     sqlc.narg('composio_toolkit_allowlist')::text[],
     COALESCE(sqlc.narg('permission_mode')::text, 'private'),
     sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea,
-    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $10, $10
+    (SELECT tenant_id FROM workspace WHERE id = $1),
+    COALESCE(sqlc.narg('scope_type')::text, 'workspace'),
+    COALESCE(sqlc.narg('scope_id')::uuid, $1),
+    $10, $10
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING *;
 
@@ -2238,6 +2241,7 @@ SET status = 'cancelled',
     completed_at = now(),
     error = sqlc.arg('error'),
     failure_reason = sqlc.arg('failure_reason'),
+    stopped_reason = COALESCE(sqlc.narg('stopped_reason')::text, stopped_reason),
     prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system',
     cancelled_by_id = NULL,

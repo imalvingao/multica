@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentinvoke"
 	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
@@ -3024,6 +3025,12 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
+		if !agentinvoke.LifecycleAllows(agent) {
+			return &service.ClaimDeliveryAuthzError{
+				Reason: "agent_not_active",
+				Detail: "agent is not active at delivery gate",
+			}
+		}
 		if agent.RuntimeID != task.RuntimeID {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
@@ -3083,7 +3090,11 @@ func (h *Handler) finalizeClaimDelivery(
 	// existing failure path so the task never reaches the daemon.
 	switch authzErr.Reason {
 	case "error_task_starter_not_member":
-		return nil, h.cancelClaimedTaskBeforeLaunch(ctx, task, authzErr.Reason, authzErr.Detail), nil
+		return nil, h.cancelClaimedTaskBeforeLaunchRecorded(ctx, task, authzErr.Reason, authzErr.Detail,
+			"stopped: member removed", "member_removed", "member_removed"), nil
+	case "agent_not_active":
+		return nil, h.cancelClaimedTaskBeforeLaunchRecorded(ctx, task, authzErr.Reason, authzErr.Detail,
+			"stopped: agent is not active", "agent_paused", "agent_paused"), nil
 	case "error_agent_runtime_changed":
 		failure := h.failClaimedTaskBeforeLaunch(
 			ctx, task,
@@ -3365,6 +3376,35 @@ func claimGenerationSupersededFailure(task *db.AgentTaskQueue, outcome string) *
 
 func (h *Handler) cancelClaimedTaskBeforeLaunch(ctx context.Context, task *db.AgentTaskQueue, outcome, claimMessage string) *claimBuildFailure {
 	if _, err := h.TaskService.CancelClaimedTask(ctx, *task); err != nil {
+		if errors.Is(err, service.ErrClaimGenerationSuperseded) {
+			return claimGenerationSupersededFailure(task, outcome)
+		}
+		slog.Error("task claim: cancel rejected task failed; requeueing claim",
+			"task_id", uuidToString(task.ID),
+			"outcome", outcome,
+			"error", err,
+		)
+		if _, requeueErr := h.TaskService.RequeueTaskAfterClaimFailure(ctx, *task); requeueErr != nil {
+			slog.Error("task claim: requeue after rejected-task cancellation failure failed; stale reclaim will recover it",
+				"task_id", uuidToString(task.ID),
+				"outcome", outcome,
+				"error", requeueErr,
+			)
+		}
+		return &claimBuildFailure{
+			outcome: outcome + "_settle",
+			status:  http.StatusInternalServerError,
+			message: "failed to settle a task rejected before launch",
+		}
+	}
+	return &claimBuildFailure{outcome: outcome, status: http.StatusForbidden, message: claimMessage, settled: true}
+}
+
+// cancelClaimedTaskBeforeLaunchRecorded is the auditable variant used when the
+// claim gate refuses a revoked or inactive agent; it persists the stop reason
+// and error text alongside the cancellation.
+func (h *Handler) cancelClaimedTaskBeforeLaunchRecorded(ctx context.Context, task *db.AgentTaskQueue, outcome, claimMessage, errorMessage, failureReason, stoppedReason string) *claimBuildFailure {
+	if _, err := h.TaskService.CancelClaimedTaskWithReason(ctx, *task, errorMessage, failureReason, stoppedReason); err != nil {
 		if errors.Is(err, service.ErrClaimGenerationSuperseded) {
 			return claimGenerationSupersededFailure(task, outcome)
 		}

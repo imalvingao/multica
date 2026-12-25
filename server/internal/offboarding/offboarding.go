@@ -62,11 +62,17 @@ func RemoveTenantMember(ctx context.Context, tx pgx.Tx, tenantID, userID string)
 	}
 	st.ProjectMembersRemoved = int(tag.RowsAffected())
 
-	// 3. Cancel queued/dispatched tasks initiated by the user in this tenant.
+	// 3. Cancel all not-yet-running tasks initiated by the user in this tenant,
+	// including scheduled/deferred rows and those parked waiting for a local
+	// directory. Recording failure_reason/stopped_reason makes the stop
+	// auditable and prevents a later daemon claim from silently cancelling it.
 	tag, err = tx.Exec(ctx, `
 		UPDATE agent_task_queue q SET status='cancelled', stopped_reason='member_removed',
-			completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: member removed')
-		WHERE q.status IN ('queued','dispatched')
+			completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: member removed'),
+			failure_reason=COALESCE(failure_reason, 'member_removed'),
+			cancelled_by_type=COALESCE(cancelled_by_type, 'system'),
+			prepare_lease_expires_at=NULL
+		WHERE q.status IN ('queued','dispatched','deferred','waiting_local_directory')
 		  AND q.agent_id IN (SELECT id FROM agent WHERE tenant_id=$1::uuid)
 		  AND (q.initiator_user_id=$2::uuid OR q.originator_user_id=$2::uuid OR q.accountable_user_id=$2::uuid)
 	`, tenantID, userID)

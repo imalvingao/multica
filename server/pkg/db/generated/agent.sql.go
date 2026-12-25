@@ -622,17 +622,19 @@ SET status = 'cancelled',
     completed_at = now(),
     error = $1,
     failure_reason = $2,
+    stopped_reason = COALESCE($3::text, stopped_reason),
     prepare_lease_expires_at = NULL,
     cancelled_by_type = 'system',
     cancelled_by_id = NULL,
     cancelled_by_name = NULL
-WHERE id = $3 AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+WHERE id = $4 AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, first_dispatched_at, tenant_id, project_id, execution_scope, execution_namespace, stopped_reason
 `
 
 type CancelAgentTaskWithReasonParams struct {
 	Error         pgtype.Text `json:"error"`
 	FailureReason pgtype.Text `json:"failure_reason"`
+	StoppedReason pgtype.Text `json:"stopped_reason"`
 	ID            pgtype.UUID `json:"id"`
 }
 
@@ -644,7 +646,7 @@ type CancelAgentTaskWithReasonParams struct {
 // in a daemon log the user never sees. Retrying cannot help either (the task is
 // refused for a durable reason), so this terminal state carries its explanation.
 func (q *Queries) CancelAgentTaskWithReason(ctx context.Context, arg CancelAgentTaskWithReasonParams) (AgentTaskQueue, error) {
-	row := q.db.QueryRow(ctx, cancelAgentTaskWithReason, arg.Error, arg.FailureReason, arg.ID)
+	row := q.db.QueryRow(ctx, cancelAgentTaskWithReason, arg.Error, arg.FailureReason, arg.StoppedReason, arg.ID)
 	var i AgentTaskQueue
 	err := row.Scan(
 		&i.ID,
@@ -2819,7 +2821,10 @@ SELECT
     $19::text[],
     COALESCE($20::text, 'private'),
     $21::bytea, $22::bytea, $23::bytea,
-    (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $10, $10
+    (SELECT tenant_id FROM workspace WHERE id = $1),
+    COALESCE($24::text, 'workspace'),
+    COALESCE($25::uuid, $1),
+    $10, $10
 WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, tenant_id, scope_type, scope_id, lifecycle_status, paused_at, pause_reason, manager_user_id, created_by, legacy_invocation, migration_run_id
 `
@@ -2848,6 +2853,8 @@ type CreateAgentParams struct {
 	CustomEnvSealed          []byte      `json:"custom_env_sealed"`
 	CustomArgsSealed         []byte      `json:"custom_args_sealed"`
 	McpConfigSealed          []byte      `json:"mcp_config_sealed"`
+	ScopeType                pgtype.Text `json:"scope_type"`
+	ScopeID                  pgtype.UUID `json:"scope_id"`
 }
 
 // Takes the workspace write fence (see LockWorkspaceForDelete).
@@ -2876,6 +2883,8 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.CustomEnvSealed,
 		arg.CustomArgsSealed,
 		arg.McpConfigSealed,
+		arg.ScopeType,
+		arg.ScopeID,
 	)
 	var i Agent
 	err := row.Scan(

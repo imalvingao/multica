@@ -93,8 +93,10 @@ func (h *Handler) CreateChatSession(w http.ResponseWriter, r *http.Request) {
 	// invoke permission (MUL-3963), not the softer view gate. Agent-to-agent
 	// chat sessions are judged by the top-of-chain originator.
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	if !h.canInvokeAgent(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID) {
-		writeError(w, http.StatusForbidden, "you do not have access to this agent")
+	if azErr := h.invokeAgentError(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID); azErr != nil {
+		if !writeAgentLifecycleFailure(w, azErr) {
+			writeError(w, http.StatusForbidden, "you do not have access to this agent")
+		}
 		return
 	}
 	if !h.requireChatProjectVisible(w, r, workspaceID, projectID, agent.ID) {
@@ -932,8 +934,10 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		actorType, actorID := h.resolveActor(r, userID, workspaceID)
-		if !h.canInvokeAgent(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID) {
-			h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+		if azErr := h.invokeAgentError(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID); azErr != nil {
+			if !writeAgentLifecycleFailure(w, azErr) {
+				h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+			}
 			return
 		}
 		response, err := h.TaskService.LookupDirectChatSubmission(r.Context(), session, parseUUID(userID), req.Content, attachmentIDs, actorType, parseUUID(actorID), submissionID, req.ChatSendMode)
@@ -994,8 +998,10 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 	// message / attachments / task. Blocked returns a structured, enumeration-safe
 	// reason so the composer can explain it without leaking private-agent details.
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	if !h.canInvokeAgent(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID) {
-		h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+	if azErr := h.invokeAgentError(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID); azErr != nil {
+		if !writeAgentLifecycleFailure(w, azErr) {
+			h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+		}
 		return
 	}
 
@@ -1256,8 +1262,10 @@ func (h *Handler) RegenerateChatQuickActions(w http.ResponseWriter, r *http.Requ
 	// gatePublicChatSessionForUser. Deliberately NOT relaxed as a side effect of
 	// moving generation server-side.
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	if !h.canInvokeAgent(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID) {
-		h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+	if azErr := h.invokeAgentError(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID); azErr != nil {
+		if !writeAgentLifecycleFailure(w, azErr) {
+			h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+		}
 		return
 	}
 
@@ -2138,8 +2146,10 @@ func (h *Handler) UpdateQueuedChatTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	if !h.canInvokeAgent(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID) {
-		h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+	if azErr := h.invokeAgentError(r.Context(), agent, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), workspaceID); azErr != nil {
+		if !writeAgentLifecycleFailure(w, azErr) {
+			h.writeDispatchBlocked(w, http.StatusForbidden, ReasonInvocationNotAllowed)
+		}
 		return
 	}
 	if !h.requireActiveProjectMainChat(w, r, session, agent, userID) {
@@ -2574,11 +2584,11 @@ func buildChatLastMessage(at pgtype.Timestamptz, content, role string, failure p
 type ChatMessageResponse struct {
 	ID            string  `json:"id"`
 	ChatSessionID string  `json:"chat_session_id"`
-	Role        string  `json:"role"`
-	Content     string  `json:"content"`
-	TaskID      *string `json:"task_id"`
-	InputTaskID *string `json:"input_task_id,omitempty"`
-	CreatedAt   string  `json:"created_at"`
+	Role          string  `json:"role"`
+	Content       string  `json:"content"`
+	TaskID        *string `json:"task_id"`
+	InputTaskID   *string `json:"input_task_id,omitempty"`
+	CreatedAt     string  `json:"created_at"`
 	// FailureReason flags an assistant row synthesized by FailTask's chat
 	// fallback. Front-end uses it to switch to the destructive bubble.
 	FailureReason *string `json:"failure_reason"`

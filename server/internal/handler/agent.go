@@ -1490,7 +1490,7 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 	for _, a := range agents {
 		targets := targetsByAgent[uuidToString(a.ID)]
 		if actorType == "member" {
-			if !memberAllowedToViewAgent(a, targets, actorID, member.Role) {
+			if !memberAllowedToViewAgent(a, targets, actorID, member.Role) || !h.canAccessAgentScope(r.Context(), a, actorID, workspaceID) {
 				continue
 			}
 		}
@@ -1664,6 +1664,10 @@ type CreateAgentRequest struct {
 	// SkillIDs are attached inside the same transaction as the agent row so a
 	// create never becomes visible in a partially configured state.
 	SkillIDs []string `json:"skill_ids"`
+	// Multi-tenant ownership scope. Missing scope_type defaults to workspace;
+	// personal/tenant scopes require an X-Tenant-ID context.
+	ScopeType string `json:"scope_type"`
+	ScopeID   string `json:"scope_id"`
 }
 
 func decodeJSONBodyWithRawFields(body io.Reader, dst any) (map[string]json.RawMessage, error) {
@@ -1792,6 +1796,11 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 
 	member, ok := h.workspaceMember(w, r, workspaceID)
 	if !ok {
+		return
+	}
+	scopeType, scopeID, scopeErr := h.resolveAgentCreateScope(r.Context(), r, workspaceID, ownerID, member.Role, req.ScopeType, req.ScopeID)
+	if scopeErr != nil {
+		writeSAASError(w, scopeErr)
 		return
 	}
 	if !h.canUseRuntimeForAgent(r, member, runtime) {
@@ -2004,6 +2013,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		ServiceTier:              pgtype.Text{String: req.ServiceTier, Valid: req.ServiceTier != ""},
 		ConversationStarters:     sp,
 		ComposioToolkitAllowlist: allowlist,
+		ScopeType:                pgtype.Text{String: scopeType, Valid: true},
+		ScopeID:                  parseUUID(scopeID),
 	})
 	if err != nil {
 		// Active agent names are unique per workspace — return a clear conflict

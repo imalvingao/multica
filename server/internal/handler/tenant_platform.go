@@ -860,8 +860,11 @@ func (h *Handler) PlatformResumeTenant(w http.ResponseWriter, r *http.Request) {
 func suspendTenantConvergence(ctx context.Context, tx pgx.Tx, tenantID string) (int, error) {
 	tag, err := tx.Exec(ctx, `
 		UPDATE agent_task_queue q SET status='cancelled', stopped_reason='tenant_suspended',
-			completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: tenant suspended')
-		WHERE q.status IN ('queued','dispatched')
+			completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: tenant suspended'),
+			failure_reason=COALESCE(failure_reason, 'tenant_suspended'),
+			cancelled_by_type=COALESCE(cancelled_by_type, 'system'),
+			prepare_lease_expires_at=NULL
+		WHERE q.status IN ('queued','dispatched','deferred','waiting_local_directory')
 		  AND q.agent_id IN (SELECT id FROM agent WHERE tenant_id=$1::uuid)
 	`, tenantID)
 	if err != nil {

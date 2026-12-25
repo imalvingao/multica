@@ -1,0 +1,610 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+func tenantScopedRequest(method, path, userID, workspaceID, tenantID string, body any) *http.Request {
+	req := newRequest(method, path, body)
+	req.Header.Set("X-User-ID", userID)
+	if workspaceID == "" {
+		req.Header.Del("X-Workspace-ID")
+	} else {
+		req.Header.Set("X-Workspace-ID", workspaceID)
+	}
+	if tenantID == "" {
+		req.Header.Del("X-Tenant-ID")
+	} else {
+		req.Header.Set("X-Tenant-ID", tenantID)
+	}
+	return req
+}
+
+func withTenantMemberContext(t *testing.T, req *http.Request, workspaceID, userID string) *http.Request {
+	t.Helper()
+	member, err := testHandler.Queries.GetMemberByUserAndWorkspace(context.Background(), db.GetMemberByUserAndWorkspaceParams{
+		UserID:      util.MustParseUUID(userID),
+		WorkspaceID: util.MustParseUUID(workspaceID),
+	})
+	if err != nil {
+		t.Fatalf("load member row: %v", err)
+	}
+	return req.WithContext(middleware.SetMemberContext(req.Context(), workspaceID, member))
+}
+
+func insertTenantScopedTask(t *testing.T, agentID, runtimeID string, tenantID, userID, status string) string {
+	t.Helper()
+	var id string
+	err := testPool.QueryRow(context.Background(), `
+		INSERT INTO agent_task_queue
+			(agent_id, runtime_id, status, initiator_user_id, originator_user_id, accountable_user_id,
+			 tenant_id, execution_scope, execution_namespace, fire_at, dispatched_at, started_at, created_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $4::uuid, $4::uuid,
+			$5::uuid, 'workspace', '', CASE WHEN $3 = 'deferred' THEN now() - interval '1 minute' ELSE NULL END,
+			CASE WHEN $3 IN ('dispatched','running') THEN now() ELSE NULL END,
+			CASE WHEN $3 = 'running' THEN now() ELSE NULL END, now())
+		RETURNING id::text
+	`, agentID, runtimeID, status, userID, tenantID).Scan(&id)
+	if err != nil {
+		t.Fatalf("insert task (%s): %v", status, err)
+	}
+	return id
+}
+
+func cleanupTenantFixtureRows(t *testing.T, agentIDs, workspaceIDs []string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if len(agentIDs) > 0 {
+			_, _ = testPool.Exec(ctx, `DELETE FROM chat_message WHERE chat_session_id IN (SELECT id FROM chat_session WHERE agent_id = ANY($1::uuid[]))`, agentIDs)
+			_, _ = testPool.Exec(ctx, `DELETE FROM chat_session WHERE agent_id = ANY($1::uuid[])`, agentIDs)
+			_, _ = testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE agent_id = ANY($1::uuid[])`, agentIDs)
+			_, _ = testPool.Exec(ctx, `DELETE FROM agent_invocation_target WHERE agent_id = ANY($1::uuid[])`, agentIDs)
+		}
+	})
+}
+
+// Agent creation persists all four scopes, rejects an out-of-scope personal
+// target or missing tenant context, and a personal scope change can be
+// approved by the tenant admin without allowing self-approval.
+func TestAgentCreateScopesAndPersonalScopeChange(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("rect-admin")
+	memberB, _ := f.user("rect-member-b")
+	memberC, _ := f.user("rect-member-c")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberC, "member", "active")
+	ws := f.workspace("Rectification workspace")
+	f.member(ws, adminID, "owner")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberC, "member")
+	project := f.project(ws, "Rectification project", "members", false)
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO project_member (workspace_id, project_id, user_id, added_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid), ($1::uuid, $2::uuid, $4::uuid, $4::uuid)
+	`, ws, project, memberB, adminID); err != nil {
+		t.Fatalf("add project members: %v", err)
+	}
+	rt := dbfx.Runtime(t, "rectification create runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	create := func(name string, body map[string]any, tenantHeader string) *httptest.ResponseRecorder {
+		req := tenantScopedRequest(http.MethodPost, "/api/agents", memberB, ws, tenantHeader, body)
+		w := httptest.NewRecorder()
+		testHandler.CreateAgent(w, req)
+		return w
+	}
+	type row struct {
+		TenantID, ScopeType, ScopeID, ManagerID, CreatedBy string
+	}
+	read := func(id string) row {
+		var r row
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT tenant_id::text, scope_type, scope_id::text, manager_user_id::text, created_by::text
+			FROM agent WHERE id=$1::uuid
+		`, id).Scan(&r.TenantID, &r.ScopeType, &r.ScopeID, &r.ManagerID, &r.CreatedBy); err != nil {
+			t.Fatalf("read agent %s: %v", id, err)
+		}
+		return r
+	}
+
+	// Default remains workspace/current workspace.
+	w := create("default-scope", map[string]any{"name": "rect-default", "runtime_id": rt}, f.tenantID)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("default scope create: %d %s", w.Code, w.Body.String())
+	}
+	var defaultResp AgentResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &defaultResp)
+	if r := read(defaultResp.ID); r.ScopeType != "workspace" || r.ScopeID != ws || r.TenantID != f.tenantID || r.ManagerID != memberB || r.CreatedBy != memberB {
+		t.Fatalf("default agent row = %+v", r)
+	}
+
+	cases := []struct {
+		name, scopeType, scopeID, wantStatus string
+	}{
+		{"personal", "personal", memberB, "personal"},
+		{"tenant", "tenant", f.tenantID, "tenant"},
+		{"project", "project", project, "project"},
+	}
+	for _, tc := range cases {
+		w := create("rect-"+tc.name, map[string]any{
+			"name": "rect-" + tc.name, "runtime_id": rt, "scope_type": tc.scopeType, "scope_id": tc.scopeID,
+		}, f.tenantID)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s scope create: %d %s", tc.name, w.Code, w.Body.String())
+		}
+		var resp AgentResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		r := read(resp.ID)
+		if r.ScopeType != tc.wantStatus || r.ScopeID != tc.scopeID || r.TenantID != f.tenantID || r.ManagerID != memberB || r.CreatedBy != memberB {
+			t.Fatalf("%s agent row = %+v", tc.name, r)
+		}
+	}
+
+	// Personal scope targeting another user is rejected (422).
+	w = create("personal-other", map[string]any{
+		"name": "rect-personal-other", "runtime_id": rt, "scope_type": "personal", "scope_id": memberC,
+	}, f.tenantID)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("personal other user: status %d, want 422: %s", w.Code, w.Body.String())
+	}
+	// Personal scope without tenant context is rejected (422).
+	w = create("personal-no-tenant", map[string]any{
+		"name": "rect-personal-no-tenant", "runtime_id": rt, "scope_type": "personal", "scope_id": memberB,
+	}, "")
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("personal without tenant header: status %d, want 422: %s", w.Code, w.Body.String())
+	}
+
+	// Personal scope change: requester cannot self-approve; tenant admin can.
+	scReq := tenantScopedRequest(http.MethodPost, "/api/agents/"+defaultResp.ID+"/scope-change-requests", memberB, ws, f.tenantID, map[string]any{
+		"to_scope_type": "personal", "to_scope_id": memberB, "reason": "personal-scope-change",
+	})
+	scReq = withURLParam(scReq, "id", defaultResp.ID)
+	scW := httptest.NewRecorder()
+	testHandler.CreateAgentScopeChangeRequest(scW, scReq)
+	if scW.Code != http.StatusCreated {
+		t.Fatalf("create personal scope change: %d %s", scW.Code, scW.Body.String())
+	}
+	var sc struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(scW.Body.Bytes(), &sc); err != nil || sc.ID == "" {
+		t.Fatalf("decode scope change: %v %s", err, scW.Body.String())
+	}
+	approve := func(userID string) *httptest.ResponseRecorder {
+		req := withURLParams(tenantScopedRequest(http.MethodPost, "/api/agents/"+defaultResp.ID+"/scope-change-requests/"+sc.ID+"/approve", userID, ws, f.tenantID, map[string]any{}), "id", defaultResp.ID, "reqId", sc.ID)
+		w := httptest.NewRecorder()
+		testHandler.DecideAgentScopeChange(true)(w, req)
+		return w
+	}
+	if w := approve(memberB); w.Code != http.StatusForbidden {
+		t.Fatalf("self approval: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if w := approve(adminID); w.Code != http.StatusOK {
+		t.Fatalf("admin approval of personal scope: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if r := read(defaultResp.ID); r.ScopeType != "personal" || r.ScopeID != memberB {
+		t.Fatalf("agent after approved personal scope change = %+v", r)
+	}
+}
+
+// Personal scope blocks reads/history/invocation by other members even with
+// public_to workspace; paused/suspended/pending-transfer lifecycle blocks new
+// sessions and sends with a stable 409 agent_paused code; resume restores.
+func TestAgentLifecycleAndScopeInvocationGates(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("lifecycle-admin")
+	memberB, _ := f.user("lifecycle-b")
+	memberC, _ := f.user("lifecycle-c")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberC, "member", "active")
+	ws := f.workspace("Lifecycle workspace")
+	f.member(ws, adminID, "owner")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberC, "member")
+	rt := dbfx.Runtime(t, "lifecycle runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	// Personal agent bound to B, configured public_to workspace to prove scope wins.
+	personalID := f.agent(ws, "personal-b", "personal", memberB, memberB, memberB, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, personalID, rt); err != nil {
+		t.Fatalf("bind personal runtime: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by) VALUES ($1::uuid,'workspace',$2::uuid,$3::uuid)`, personalID, ws, memberB); err != nil {
+		t.Fatalf("add personal workspace target: %v", err)
+	}
+
+	getReq := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+personalID, memberC, ws, f.tenantID, nil), "id", personalID)
+	if w := testutil.Call(t, testHandler.GetAgent, getReq); w.Code != http.StatusForbidden {
+		t.Fatalf("C GET personal agent: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	tasksReq := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+personalID+"/tasks", memberC, ws, f.tenantID, nil), "id", personalID)
+	if w := testutil.Call(t, testHandler.ListAgentTasks, tasksReq); w.Code != http.StatusForbidden {
+		t.Fatalf("C GET personal agent tasks: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	createChat := func(userID, agentID string) *httptest.ResponseRecorder {
+		req := withTenantMemberContext(t, tenantScopedRequest(http.MethodPost, "/api/chat/sessions", userID, ws, f.tenantID, map[string]any{"agent_id": agentID}), ws, userID)
+		w := httptest.NewRecorder()
+		testHandler.CreateChatSession(w, req)
+		return w
+	}
+	if w := createChat(memberC, personalID); w.Code != http.StatusForbidden {
+		t.Fatalf("C create chat on personal agent: status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	// The list surface hides personal agents from other members too.
+	listReq := withTenantMemberContext(t, tenantScopedRequest(http.MethodGet, "/api/agents", memberC, ws, f.tenantID, nil), ws, memberC)
+	listW := httptest.NewRecorder()
+	testHandler.ListAgents(listW, listReq)
+	if listW.Code != http.StatusOK {
+		t.Fatalf("list agents as C: %d %s", listW.Code, listW.Body.String())
+	}
+	var listResp []AgentResponse
+	_ = json.Unmarshal(listW.Body.Bytes(), &listResp)
+	for _, a := range listResp {
+		if a.ID == personalID {
+			t.Fatal("ListAgents leaked B's personal agent to member C")
+		}
+	}
+	// Owner B retains read access to their suspended personal agent.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET lifecycle_status='suspended', pause_reason='member_removed' WHERE id=$1::uuid`, personalID); err != nil {
+		t.Fatalf("suspend personal: %v", err)
+	}
+	ownerGet := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+personalID, memberB, ws, f.tenantID, nil), "id", personalID)
+	if w := testutil.Call(t, testHandler.GetAgent, ownerGet); w.Code != http.StatusOK {
+		t.Fatalf("owner GET suspended personal agent: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+
+	// Shared agent owned by B, public_to workspace.
+	sharedID := f.agent(ws, "shared-b", "workspace", ws, memberB, memberB, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, sharedID, rt); err != nil {
+		t.Fatalf("bind shared runtime: %v", err)
+	}
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by) VALUES ($1::uuid,'workspace',$2::uuid,$3::uuid)`, sharedID, ws, memberB); err != nil {
+		t.Fatalf("add shared workspace target: %v", err)
+	}
+	active := createChat(memberC, sharedID)
+	if active.Code != http.StatusCreated {
+		t.Fatalf("C create chat on active shared agent: %d %s", active.Code, active.Body.String())
+	}
+	var session ChatSessionResponse
+	_ = json.Unmarshal(active.Body.Bytes(), &session)
+
+	for _, tc := range []struct {
+		status, reason string
+	}{
+		{"suspended", "qa_pause"},
+		{"paused_pending_transfer", "manager_left"},
+	} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET lifecycle_status=$2, pause_reason=$3 WHERE id=$1::uuid`, sharedID, tc.status, tc.reason); err != nil {
+			t.Fatalf("set lifecycle %s: %v", tc.status, err)
+		}
+		createW := createChat(memberC, sharedID)
+		if createW.Code != http.StatusConflict {
+			t.Fatalf("create chat on %s agent: status %d, want 409: %s", tc.status, createW.Code, createW.Body.String())
+		}
+		var errBody struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(createW.Body.Bytes(), &errBody)
+		if errBody.Code != "agent_paused" {
+			t.Fatalf("create chat on %s agent code = %q, want agent_paused", tc.status, errBody.Code)
+		}
+		// Existing session can no longer enqueue new work either.
+		sendReq := withTenantMemberContext(t, withURLParam(tenantScopedRequest(http.MethodPost, "/api/chat/sessions/"+session.ID+"/messages", memberC, ws, f.tenantID, map[string]any{"content": "should be blocked"}), "sessionId", session.ID), ws, memberC)
+		sendW := httptest.NewRecorder()
+		testHandler.SendChatMessage(sendW, sendReq)
+		if sendW.Code != http.StatusConflict {
+			t.Fatalf("send on %s agent: status %d, want 409: %s", tc.status, sendW.Code, sendW.Body.String())
+		}
+	}
+	var taskCount int
+	if err := testPool.QueryRow(context.Background(), `SELECT count(*) FROM agent_task_queue WHERE agent_id=$1::uuid`, sharedID).Scan(&taskCount); err != nil {
+		t.Fatalf("count shared tasks: %v", err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("paused shared agent created %d task(s), want 0", taskCount)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET lifecycle_status='active', pause_reason=NULL WHERE id=$1::uuid`, sharedID); err != nil {
+		t.Fatalf("resume shared agent: %v", err)
+	}
+	if w := createChat(memberC, sharedID); w.Code != http.StatusCreated {
+		t.Fatalf("create chat after resume: status %d, want 201: %s", w.Code, w.Body.String())
+	}
+}
+
+// Member removal and tenant suspension converge deferred/waiting tasks and
+// record an auditable stop reason; claim-time fallback for a departed starter
+// records the same reason.
+func TestOffboardingAndTenantSuspendConvergeDeferredTasks(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("conv-admin")
+	memberB, _ := f.user("conv-member-b")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	ws := f.workspace("Convergence workspace")
+	f.member(ws, adminID, "owner")
+	f.member(ws, memberB, "member")
+	rt := dbfx.Runtime(t, "convergence runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": adminID, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	agentID := f.agent(ws, "convergence agent", "workspace", ws, adminID, adminID, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, agentID, rt); err != nil {
+		t.Fatalf("bind runtime: %v", err)
+	}
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	statuses := []string{"queued", "dispatched", "running", "waiting_local_directory", "deferred"}
+	taskIDs := map[string]string{}
+	for _, status := range statuses {
+		taskIDs[status] = insertTenantScopedTask(t, agentID, rt, f.tenantID, memberB, status)
+	}
+	removeReq := tenantScopedRequest(http.MethodDelete, "/api/tenants/"+f.tenantID+"/members/"+memberB, adminID, "", "", nil)
+	removeReq = withURLParams(removeReq, "tid", f.tenantID, "userId", memberB)
+	if w := testutil.Call(t, testHandler.RemoveTenantMember, removeReq); w.Code != http.StatusOK {
+		t.Fatalf("remove member: %d %s", w.Code, w.Body.String())
+	}
+	for _, status := range statuses {
+		var gotStatus, stoppedReason string
+		var failureReason, errText *string
+		var completed pgtype.Timestamptz
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT status, COALESCE(stopped_reason,''), failure_reason, error, completed_at
+			FROM agent_task_queue WHERE id=$1::uuid
+		`, taskIDs[status]).Scan(&gotStatus, &stoppedReason, &failureReason, &errText, &completed); err != nil {
+			t.Fatalf("read %s task: %v", status, err)
+		}
+		if stoppedReason != "member_removed" {
+			t.Fatalf("%s task stopped_reason = %q, want member_removed", status, stoppedReason)
+		}
+		if status == "running" {
+			if gotStatus != "running" {
+				t.Fatalf("running task status = %q, want running", gotStatus)
+			}
+			continue
+		}
+		if gotStatus != "cancelled" || !completed.Valid || failureReason == nil || *failureReason != "member_removed" || errText == nil || *errText == "" {
+			t.Fatalf("%s task not fully settled: status=%q completed=%v failure=%v error=%v", status, gotStatus, completed.Valid, failureReason, errText)
+		}
+	}
+
+	// Retire the previous running task so the suspension count covers only the
+	// fresh task set below.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status='cancelled', completed_at=now() WHERE id=$1::uuid`, taskIDs["running"]); err != nil {
+		t.Fatalf("retire prior running task: %v", err)
+	}
+	// Tenant suspension on a fresh member/task set.
+	memberC, _ := f.user("conv-member-c")
+	f.tenantMembership(memberC, "member", "active")
+	f.member(ws, memberC, "member")
+	f.platformAdmin(adminID)
+	suspendIDs := map[string]string{}
+	for _, status := range []string{"queued", "dispatched", "running", "deferred"} {
+		suspendIDs[status] = insertTenantScopedTask(t, agentID, rt, f.tenantID, memberC, status)
+	}
+	suspendReq := tenantScopedRequest(http.MethodPost, "/api/platform/tenants/"+f.tenantID+"/suspend", adminID, "", "", map[string]any{"reason": "qa suspend"})
+	suspendReq = withURLParam(suspendReq, "id", f.tenantID)
+	suspendW := httptest.NewRecorder()
+	testHandler.PlatformSuspendTenant(suspendW, suspendReq)
+	if suspendW.Code != http.StatusOK {
+		t.Fatalf("suspend tenant: %d %s", suspendW.Code, suspendW.Body.String())
+	}
+	var suspendResp struct {
+		StoppedTasks int `json:"stopped_tasks"`
+	}
+	_ = json.Unmarshal(suspendW.Body.Bytes(), &suspendResp)
+	// queued, dispatched and deferred are cancelled; running is marked. All 4 count.
+	if suspendResp.StoppedTasks != 4 {
+		t.Fatalf("stopped_tasks = %d, want 4: %s", suspendResp.StoppedTasks, suspendW.Body.String())
+	}
+	for _, status := range []string{"queued", "dispatched", "deferred"} {
+		var gotStatus, stoppedReason string
+		var completed pgtype.Timestamptz
+		var failureReason *string
+		if err := testPool.QueryRow(context.Background(), `
+			SELECT status, COALESCE(stopped_reason,''), failure_reason, completed_at
+			FROM agent_task_queue WHERE id=$1::uuid
+		`, suspendIDs[status]).Scan(&gotStatus, &stoppedReason, &failureReason, &completed); err != nil {
+			t.Fatalf("read suspended %s task: %v", status, err)
+		}
+		if gotStatus != "cancelled" || stoppedReason != "tenant_suspended" || !completed.Valid || failureReason == nil || *failureReason != "tenant_suspended" {
+			t.Fatalf("suspended %s task = status %q reason %q failure %v completed %v", status, gotStatus, stoppedReason, failureReason, completed.Valid)
+		}
+	}
+	var runningReason string
+	if err := testPool.QueryRow(context.Background(), `SELECT COALESCE(stopped_reason,'') FROM agent_task_queue WHERE id=$1::uuid`, suspendIDs["running"]).Scan(&runningReason); err != nil || runningReason != "tenant_suspended" {
+		t.Fatalf("suspended running stopped_reason = %q err=%v", runningReason, err)
+	}
+}
+
+func TestClaimTaskByRuntime_DepartedStarterRecordsStopReason(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	departedID := departedUser(t, "Rectification departed starter")
+	runtimeID := createClaimReclaimRuntime(t, ctx, "Rectification departed runtime")
+	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Rectification departed agent")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": issueID,
+		"initiator_user_id": departedID, "originator_user_id": departedID, "accountable_user_id": departedID,
+	})
+	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req = withURLParam(req, "runtimeId", runtimeID)
+	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
+
+	var status, stoppedReason string
+	var failureReason, errText *string
+	var completed pgtype.Timestamptz
+	if err := testPool.QueryRow(ctx, `
+		SELECT status, COALESCE(stopped_reason,''), failure_reason, error, completed_at
+		FROM agent_task_queue WHERE id=$1::uuid
+	`, taskID).Scan(&status, &stoppedReason, &failureReason, &errText, &completed); err != nil {
+		t.Fatalf("read cancelled task: %v", err)
+	}
+	if status != "cancelled" || stoppedReason != "member_removed" || !completed.Valid ||
+		failureReason == nil || *failureReason != "member_removed" || errText == nil || *errText == "" {
+		t.Fatalf("fallback cancellation = status %q stopped %q failure %v error %v completed %v",
+			status, stoppedReason, failureReason, errText, completed.Valid)
+	}
+}
+
+func TestClaimTaskByRuntime_InactiveAgentNotDeliveredAndRecorded(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	runtimeID := createClaimReclaimRuntime(t, ctx, "Rectification inactive runtime")
+	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Rectification inactive agent")
+	if _, err := testPool.Exec(ctx, `UPDATE agent SET lifecycle_status='paused_pending_transfer', pause_reason='manager_left' WHERE id=$1::uuid`, agentID); err != nil {
+		t.Fatalf("pause agent: %v", err)
+	}
+	taskID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": issueID,
+		"initiator_user_id": testUserID, "originator_user_id": testUserID, "accountable_user_id": testUserID,
+	})
+	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req = withURLParam(req, "runtimeId", runtimeID)
+	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
+
+	var status, stoppedReason string
+	if err := testPool.QueryRow(ctx, `
+		SELECT status, COALESCE(stopped_reason,'') FROM agent_task_queue WHERE id=$1::uuid
+	`, taskID).Scan(&status, &stoppedReason); err != nil {
+		t.Fatalf("read inactive task: %v", err)
+	}
+	if status != "cancelled" || stoppedReason != "agent_paused" {
+		t.Fatalf("inactive claim task = status %q stopped %q, want cancelled/agent_paused", status, stoppedReason)
+	}
+}
+
+func TestMemberAllowedToViewAgent_PersonalScopeOnlyBoundUser(t *testing.T) {
+	ownerID := "11111111-1111-1111-1111-111111111111"
+	otherID := "22222222-2222-2222-2222-222222222222"
+	agent := db.Agent{
+		OwnerID:        util.MustParseUUID(ownerID),
+		ScopeType:      "personal",
+		ScopeID:        util.MustParseUUID(ownerID),
+		PermissionMode: "public_to",
+	}
+	if !memberAllowedToViewAgent(agent, []db.AgentInvocationTarget{{TargetType: "workspace"}}, ownerID, "member") {
+		t.Fatal("owner must see own personal agent")
+	}
+	if memberAllowedToViewAgent(agent, []db.AgentInvocationTarget{{TargetType: "workspace"}}, otherID, "member") {
+		t.Fatal("other member must not see a personal agent even when public_to workspace")
+	}
+	if memberAllowedToViewAgent(agent, []db.AgentInvocationTarget{{TargetType: "workspace"}}, otherID, "owner") {
+		t.Fatal("workspace admin must not see another user's personal agent")
+	}
+}
+
+func TestProjectAndTenantScopeAuthorization(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("scope-auth-admin")
+	memberB, _ := f.user("scope-auth-b")
+	memberD, _ := f.user("scope-auth-d")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(memberB, "member", "active")
+	f.tenantMembership(memberD, "member", "active")
+	ws := f.workspace("Scope auth workspace")
+	f.member(ws, adminID, "owner")
+	f.member(ws, memberB, "member")
+	f.member(ws, memberD, "member")
+	project := f.project(ws, "Scope auth project", "members", false)
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO project_member (workspace_id, project_id, user_id, added_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+	`, ws, project, memberB, adminID); err != nil {
+		t.Fatalf("add project member: %v", err)
+	}
+	f.platformAdmin(adminID)
+	rt := dbfx.Runtime(t, "scope auth runtime", testutil.Cols{
+		"workspace_id": ws, "owner_id": memberB, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	cleanupTenantFixtureRows(t, f.agentIDs, f.workspaces)
+
+	projectAgent := f.agent(ws, "project-agent", "project", project, memberB, memberB, "active")
+	tenantAgent := f.agent(ws, "tenant-agent", "tenant", f.tenantID, memberB, memberB, "active")
+	for _, id := range []string{projectAgent, tenantAgent} {
+		if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, id, rt); err != nil {
+			t.Fatalf("bind runtime: %v", err)
+		}
+		if _, err := testPool.Exec(context.Background(), `INSERT INTO agent_invocation_target (agent_id, target_type, target_id, created_by) VALUES ($1::uuid,'workspace',$2::uuid,$3::uuid)`, id, ws, memberB); err != nil {
+			t.Fatalf("add target: %v", err)
+		}
+	}
+	get := func(userID, agentID string) int {
+		req := withURLParam(tenantScopedRequest(http.MethodGet, "/api/agents/"+agentID, userID, ws, f.tenantID, nil), "id", agentID)
+		return testutil.Call(t, testHandler.GetAgent, req).Code
+	}
+	createChat := func(userID, agentID string) int {
+		req := withTenantMemberContext(t, tenantScopedRequest(http.MethodPost, "/api/chat/sessions", userID, ws, f.tenantID, map[string]any{"agent_id": agentID}), ws, userID)
+		w := httptest.NewRecorder()
+		testHandler.CreateChatSession(w, req)
+		return w.Code
+	}
+
+	// Project scope: D is a workspace/tenant member but not a project member.
+	if got := get(memberD, projectAgent); got != http.StatusForbidden {
+		t.Fatalf("D GET project agent: status %d, want 403", got)
+	}
+	if got := createChat(memberD, projectAgent); got != http.StatusForbidden {
+		t.Fatalf("D chat on project agent: status %d, want 403", got)
+	}
+	if got := get(memberB, projectAgent); got != http.StatusOK {
+		t.Fatalf("B GET project agent: status %d, want 200", got)
+	}
+	if got := createChat(memberB, projectAgent); got != http.StatusCreated {
+		t.Fatalf("B chat on project agent: status %d, want 201", got)
+	}
+	// Once D is a project member, access is granted.
+	if _, err := testPool.Exec(context.Background(), `
+		INSERT INTO project_member (workspace_id, project_id, user_id, added_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid)
+	`, ws, project, memberD, adminID); err != nil {
+		t.Fatalf("add D to project: %v", err)
+	}
+	if got := get(memberD, projectAgent); got != http.StatusOK {
+		t.Fatalf("D GET project agent after joining: status %d, want 200", got)
+	}
+	if got := createChat(memberD, projectAgent); got != http.StatusCreated {
+		t.Fatalf("D chat on project agent after joining: status %d, want 201", got)
+	}
+
+	// Tenant scope: active tenant membership is required.
+	if got := get(memberD, tenantAgent); got != http.StatusOK {
+		t.Fatalf("D GET tenant agent: status %d, want 200", got)
+	}
+	if got := createChat(memberD, tenantAgent); got != http.StatusCreated {
+		t.Fatalf("D chat on tenant agent: status %d, want 201", got)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE tenant_membership SET status='removed' WHERE tenant_id=$1::uuid AND user_id=$2::uuid`, f.tenantID, memberD); err != nil {
+		t.Fatalf("revoke D tenant membership: %v", err)
+	}
+	if got := get(memberD, tenantAgent); got != http.StatusForbidden {
+		t.Fatalf("removed D GET tenant agent: status %d, want 403", got)
+	}
+	if got := createChat(memberD, tenantAgent); got != http.StatusForbidden {
+		t.Fatalf("removed D chat on tenant agent: status %d, want 403", got)
+	}
+}

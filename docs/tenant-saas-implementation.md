@@ -45,6 +45,23 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   `execution_namespace` in plugin storage; ordinary callers only see the empty
   namespace; SQL/sqlc carry `execution_namespace` in every plugin storage query
   and quota check.
+- **Agent scope and lifecycle enforcement**: `POST /api/agents` now accepts and
+  persists `scope_type`/`scope_id` (workspace default; personal/tenant require
+  `X-Tenant-ID`; personal only targets the caller; project targets require
+  project membership) and stores manager/creator ownership. Personal
+  scope-change requests are decided by the target user or a tenant admin while
+  requester self-approval stays forbidden. Invocation and read gates enforce
+  active lifecycle (`409 agent_paused`/`agent_archived` for new sessions/sends/
+  triggers/claims; no new tasks) and ownership scope (personal is visible and
+  invokable only by its bound user; project/tenant require matching membership)
+  in `agentinvoke.Allowed`, handler reads, agent lists and daemon claim
+  delivery.
+- **Revocation task convergence**: member removal, tenant suspension and
+  project-access revocation cancel `queued`, `dispatched`, `deferred` and
+  `waiting_local_directory` tasks (marking `running` tasks) and record
+  `stopped_reason`, `failure_reason`, `error` and `completed_at`; claim-time
+  fallback cancels for a departed starter or inactive agent persist the same
+  reason fields. `stopped_tasks` counts every task acted on.
 - **Revocation**: realtime disconnect on tenant suspend, workspace/member
   removal, and project member removal; WS handshake/write checks active tenant
   and membership; scheduled/planned/webhook triggers re-check tenant/membership
@@ -121,6 +138,19 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     `default_tenant_has_no_active_admin` (exit 1) then recovered after assigning
     an active admin. Evidence: `artifacts/rerun/tenant-migrate-drill.log` and
     `artifacts/rerun/tenant-migrate-drill/`.
+  - Scope/lifecycle/convergence regression (isolated DB + real `cmd/server` in
+    tenant mode): `TestAgentCreateScopesAndPersonalScopeChange`,
+    `TestAgentLifecycleAndScopeInvocationGates`,
+    `TestProjectAndTenantScopeAuthorization`,
+    `TestOffboardingAndTenantSuspendConvergeDeferredTasks`,
+    `TestClaimTaskByRuntime_DepartedStarterRecordsStopReason`,
+    `TestClaimTaskByRuntime_InactiveAgentNotDeliveredAndRecorded`, and
+    `TestPersonalScopeChangeApprovalHasEligibleApprover` passed; the real API
+    probe covered all 32 scope, lifecycle, offboarding, deferred-task and
+    tenant-suspend assertions. Full `internal/handler` (141s),
+    `internal/service`, `internal/authz`, `internal/realtime`, `internal/notify`,
+    `internal/verification` and `cmd/server` (excluding the pre-existing
+    schedule-pulse plugin test that needs external plugin hooks) passed.
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after

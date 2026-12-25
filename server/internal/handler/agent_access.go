@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentinvoke"
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -50,8 +51,21 @@ import (
 // agent/system principals, but member/team targets fail closed without a
 // matching human.
 func (h *Handler) canInvokeAgent(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
+	return h.invokeAgentError(ctx, agent, actorType, actorID, originatorUserID, workspaceID) == nil
+}
+
+// invokeAgentError is the error-aware form of canInvokeAgent. Lifecycle
+// refusals carry stable authz codes (409 agent_paused / agent_archived) while
+// scope and invocation-permission denials stay deliberately generic.
+func (h *Handler) invokeAgentError(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) *authz.Error {
+	if err := agentLifecycleError(agent); err != nil {
+		return err
+	}
 	allowed := h.invokeAgentDecision(ctx, agent, actorType, actorID, originatorUserID, workspaceID)
-	if !allowed && actorType != "member" && originatorUserID == "" {
+	if allowed {
+		return nil
+	}
+	if actorType != "member" && originatorUserID == "" {
 		// MUL-6490: the wire reason stays the deliberately generic
 		// invocation_not_allowed (dispatch/reason.go — it must not reveal whether a
 		// target exists), which leaves the one denial a workspace CAN fix looking
@@ -68,13 +82,40 @@ func (h *Handler) canInvokeAgent(ctx context.Context, agent db.Agent, actorType,
 			"workspace_id", workspaceID,
 		)
 	}
-	return allowed
+	return authz.ErrForbidden
+}
+
+func agentLifecycleError(agent db.Agent) *authz.Error {
+	switch agent.LifecycleStatus {
+	case "", authz.AgentLifecycleActive:
+		return nil
+	case authz.AgentLifecycleArchived:
+		return authz.ErrAgentArchived
+	default:
+		return authz.ErrAgentPaused
+	}
 }
 
 // invokeAgentDecision is canInvokeAgent's pure verdict, split out so the gate has
 // exactly one place to observe a denial from.
 func (h *Handler) invokeAgentDecision(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
 	return agentinvoke.Allowed(ctx, h.Queries, agent, actorType, actorID, originatorUserID, workspaceID)
+}
+
+// writeAgentLifecycleFailure writes the stable 409 envelope for paused,
+// suspended, pending-transfer or archived agents. It reports whether err was
+// one of those lifecycle refusals so callers can keep their existing generic
+// invocation-denied response for permission/scope failures.
+func writeAgentLifecycleFailure(w http.ResponseWriter, err *authz.Error) bool {
+	if err == nil || (err.Code != authz.ErrAgentPaused.Code && err.Code != authz.ErrAgentArchived.Code) {
+		return false
+	}
+	writeJSON(w, err.Status, map[string]any{
+		"code":        err.Code,
+		"error":       err.Message,
+		"reason_code": err.Code,
+	})
+	return true
 }
 
 // canAccessPrivateAgent gates the VIEW surfaces (list/detail navigation, chat
@@ -90,6 +131,12 @@ func (h *Handler) invokeAgentDecision(ctx context.Context, agent db.Agent, actor
 func (h *Handler) canAccessPrivateAgent(ctx context.Context, agent db.Agent, actorType, actorID, workspaceID string) bool {
 	if actorType == "agent" {
 		return true
+	}
+	// Ownership scope is enforced before the owner/admin shortcuts: a personal
+	// agent is readable only by the user it is bound to, never by a workspace
+	// admin, and project/tenant agents require the corresponding membership.
+	if !h.canAccessAgentScope(ctx, agent, actorID, workspaceID) {
+		return false
 	}
 	if uuidToString(agent.OwnerID) == actorID {
 		return true
@@ -109,6 +156,67 @@ func (h *Handler) canAccessPrivateAgent(ctx context.Context, agent db.Agent, act
 		return false
 	}
 	return memberHitsInvocationTargets(targets, actorID)
+}
+
+// canAccessAgentScope checks the caller's relationship to the agent's
+// ownership scope. Workspace membership is already enforced by the route
+// guard; this narrows personal/project/tenant agents to their authorized set.
+func (h *Handler) canAccessAgentScope(ctx context.Context, agent db.Agent, userID, workspaceID string) bool {
+	scopeType := agent.ScopeType
+	if scopeType == "" {
+		scopeType = authz.ScopeWorkspace
+	}
+	uid, uidErr := util.ParseUUID(userID)
+	switch scopeType {
+	case authz.ScopePersonal:
+		target := uuidToString(agent.ScopeID)
+		if target == "" {
+			target = uuidToString(agent.OwnerID)
+		}
+		return userID != "" && target == userID
+	case authz.ScopeWorkspace:
+		scopeID := uuidToString(agent.ScopeID)
+		if scopeID == "" || scopeID == workspaceID {
+			return true
+		}
+		if uidErr != nil {
+			return false
+		}
+		wsID, err := util.ParseUUID(scopeID)
+		if err != nil {
+			return false
+		}
+		_, err = h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: uid, WorkspaceID: wsID})
+		return err == nil
+	case authz.ScopeProject:
+		if uidErr != nil || !agent.ScopeID.Valid {
+			return false
+		}
+		ids, err := h.Queries.ListProjectMemberUserIDs(ctx, db.ListProjectMemberUserIDsParams{ProjectID: agent.ScopeID, WorkspaceID: agent.WorkspaceID})
+		if err != nil {
+			return false
+		}
+		for _, id := range ids {
+			if id.Valid && id.Bytes == uid.Bytes {
+				return true
+			}
+		}
+		return false
+	case authz.ScopeTenant:
+		if uidErr != nil {
+			return false
+		}
+		tctx, err := h.Queries.GetWorkspaceTenantContext(ctx, db.GetWorkspaceTenantContextParams{ID: agent.WorkspaceID, UserID: uid})
+		if err != nil {
+			return false
+		}
+		if agent.TenantID.Valid && agent.TenantID.Bytes != tctx.TenantID.Bytes {
+			return false
+		}
+		return tctx.TenantStatus == authz.TenantActive && tctx.MembershipStatus == authz.MembershipActive
+	default:
+		return false
+	}
 }
 
 // memberHitsInvocationTargets is the pure predicate deciding whether a regular
@@ -135,6 +243,15 @@ func memberHitsInvocationTargets(targets []db.AgentInvocationTarget, userID stri
 // everything; a regular member sees a public_to agent only when on its
 // allow-list, and never sees other members' private agents.
 func memberAllowedToViewAgent(agent db.Agent, targets []db.AgentInvocationTarget, userID, role string) bool {
+	// A personal-scope agent is visible only to the user it is bound to, even
+	// when its invocation mode is public_to and even to workspace admins.
+	if agent.ScopeType == authz.ScopePersonal {
+		target := uuidToString(agent.ScopeID)
+		if target == "" {
+			target = uuidToString(agent.OwnerID)
+		}
+		return userID != "" && target == userID
+	}
 	if roleAllowed(role, "owner", "admin") {
 		return true
 	}
