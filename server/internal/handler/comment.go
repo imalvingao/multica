@@ -1806,7 +1806,8 @@ func (h *Handler) PreviewCommentTriggers(w http.ResponseWriter, r *http.Request)
 // Every other parent on the task's own issue is still rejected: this is the
 // defense against resumed-session --parent drift and cross-thread misplacement.
 // The allow-list is exactly the set the run was given to answer, so it cannot
-// reach arbitrary comments.
+// reach arbitrary comments. Delegated-failure recovery signals may additionally
+// authorize their original thread parent; see taskRecoveryReplyParentTargets.
 func taskCoversReplyParent(task db.AgentTaskQueue, parentID pgtype.UUID) bool {
 	if !parentID.Valid {
 		return false
@@ -1821,6 +1822,42 @@ func taskCoversReplyParent(task db.AgentTaskQueue, parentID pgtype.UUID) bool {
 		}
 	}
 	return false
+}
+
+// taskRecoveryReplyParentTargets resolves the reply targets a task may use for
+// delegated-failure recovery signal comments it covers. Those comments are
+// internal platform rows; the claim handler rewrites their reply routing to the
+// signal's parent thread (TriggerReplyOverride / TriggerReplyParentID), or to
+// top-level when the signal has no parent (MUL-10854). CreateComment must accept
+// the same targets, otherwise the prompt's --parent instruction is rejected
+// with 409.
+func (h *Handler) taskRecoveryReplyParentTargets(ctx context.Context, issue db.Issue, task db.AgentTaskQueue) (map[string]struct{}, bool) {
+	ids := make([]pgtype.UUID, 0, len(task.CoalescedCommentIds)+1)
+	if task.TriggerCommentID.Valid {
+		ids = append(ids, task.TriggerCommentID)
+	}
+	ids = append(ids, task.CoalescedCommentIds...)
+	parents := make(map[string]struct{})
+	allowTopLevel := false
+	for _, id := range ids {
+		if !id.Valid {
+			continue
+		}
+		comment, err := h.Queries.GetCommentInWorkspace(ctx, db.GetCommentInWorkspaceParams{
+			ID:          id,
+			WorkspaceID: issue.WorkspaceID,
+		})
+		if err != nil || uuidToString(comment.IssueID) != uuidToString(issue.ID) || comment.DeletedAt.Valid ||
+			!service.IsDelegatedFailureRecoveryComment(comment) {
+			continue
+		}
+		if comment.ParentID.Valid {
+			parents[uuidToString(comment.ParentID)] = struct{}{}
+		} else {
+			allowTopLevel = true
+		}
+	}
+	return parents, allowTopLevel
 }
 
 func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
@@ -1991,20 +2028,40 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 				}
 				if task.TriggerCommentID.Valid {
 					if !taskCoversReplyParent(task, parentID) {
-						// Keep this error actionable for agents (MUL-4417 / GH #5266).
-						// The two rejections need different copy. A resumed
-						// session carrying a previous turn's --parent forward
-						// (GH #6264) did NOT ask for a top-level comment, and
-						// telling it that it did sends it looking for a
-						// new-thread opt-in instead of simply correcting the
-						// parent it already passed.
-						fix := "set parent_id (--parent) to " + uuidToString(task.TriggerCommentID) + " or a coalesced comment id"
-						msg := "comment-triggered tasks cannot create top-level comments; " + fix
+						recoveryParents, recoveryTopLevel := h.taskRecoveryReplyParentTargets(r.Context(), issue, task)
+						allowed := false
 						if parentID.Valid {
-							msg = "parent_id " + uuidToString(parentID) + " is not a comment this task may reply under; " + fix
+							_, allowed = recoveryParents[uuidToString(parentID)]
+						} else {
+							allowed = recoveryTopLevel
 						}
-						writeError(w, http.StatusConflict, msg)
-						return
+						if !allowed {
+							// Keep this error actionable for agents (MUL-4417 / GH #5266).
+							// The two rejections need different copy. A resumed
+							// session carrying a previous turn's --parent forward
+							// (GH #6264) did NOT ask for a top-level comment, and
+							// telling it that it did sends it looking for a
+							// new-thread opt-in instead of simply correcting the
+							// parent it already passed.
+							fix := "set parent_id (--parent) to " + uuidToString(task.TriggerCommentID) + " or a coalesced comment id"
+							if len(recoveryParents) > 0 {
+								ordered := make([]string, 0, len(recoveryParents))
+								for id := range recoveryParents {
+									ordered = append(ordered, id)
+								}
+								sort.Strings(ordered)
+								fix = "set parent_id (--parent) to " + strings.Join(ordered, " or ") +
+									" (the recovery thread), or " + uuidToString(task.TriggerCommentID) + " or a coalesced comment id"
+							} else if recoveryTopLevel {
+								fix = "omit parent_id for a top-level comment, or set it to " + uuidToString(task.TriggerCommentID) + " or a coalesced comment id"
+							}
+							msg := "comment-triggered tasks cannot create top-level comments; " + fix
+							if parentID.Valid {
+								msg = "parent_id " + uuidToString(parentID) + " is not a comment this task may reply under; " + fix
+							}
+							writeError(w, http.StatusConflict, msg)
+							return
+						}
 					}
 				}
 				noAction, checkErr := service.HasSquadLeaderNoActionEvaluationForTask(r.Context(), h.Queries, task)
