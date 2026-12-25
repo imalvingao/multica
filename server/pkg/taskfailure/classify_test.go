@@ -91,6 +91,7 @@ func TestClassifyRules(t *testing.T) {
 		{"rate limit", "rate limit exceeded for tier 3", ReasonAgentProviderCapacityOrRateLimit},
 		{"overloaded", "overloaded_error: please retry", ReasonAgentProviderCapacityOrRateLimit},
 		{"no capacity available", "no capacity available; try again later", ReasonAgentProviderCapacityOrRateLimit},
+		{"codex selected model at capacity", `codex app-server no progress timeout after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... 1/5; Selected model is at capacity. Please try a different model.; codex_version="codex-cli 0.0.0-test"; thread_id="thr-1"; turn_id="turn-1"; model="test-model")`, ReasonAgentProviderCapacityOrRateLimit},
 
 		// 6. Provider 5xx / server error.
 		{"server had an error", "the server had an error processing your request", ReasonAgentProviderServerError},
@@ -147,6 +148,8 @@ func TestClassifyRules(t *testing.T) {
 		{"unsupported model", "unsupported model: foo-bar", ReasonAgentModelNotFoundOrUnavailable},
 		{"http 404", "HTTP 404: model endpoint not registered", ReasonAgentModelNotFoundOrUnavailable},
 		{"404 page not found", "404 page not found", ReasonAgentModelNotFoundOrUnavailable},
+		{"claude code unrecognized_model", `claude returned an error result without details; claude stderr: [claude-code:unrecognized_model] {"model":"example/test-model","query_source":"sdk"}`, ReasonAgentModelNotFoundOrUnavailable},
+		{"unrecognized model prose", "the runtime rejected this model: unrecognized model DeepSeek-V4.1-Flash-1214", ReasonAgentModelNotFoundOrUnavailable},
 
 		// 9. Empty / unparseable output.
 		{"returned empty output", "openclaw returned empty output", ReasonAgentEmptyOrUnparseableOutput},
@@ -732,7 +735,7 @@ func TestTokenQuotaRequestSize(t *testing.T) {
 		in   string
 		want Reason
 	}{
-		{"Azure token rate limit without per-minute wording", "rate_limit_exceeded: Your requests to gpt-6.1-sol for gpt-6.1-sol in eastus2 have exceeded token rate limit.", ReasonAgentProviderCapacityOrRateLimit},
+		{"Azure token rate limit without per-minute wording", "rate_limit_exceeded: Your requests to test-model for test-model in eastus2 have exceeded token rate limit.", ReasonAgentProviderCapacityOrRateLimit},
 		{"temporary TPM exhaustion", "Rate limit reached for gpt-4o on tokens per min (TPM): Limit 30000, Used 29000, Requested 2000. Please try again in 2s.", ReasonAgentProviderCapacityOrRateLimit},
 		{"single request exceeds TPM allowance", oversized, ReasonAgentContextOverflow},
 		{"single request exceeds TPM allowance with HTTP wrapper", "API Error: 429 " + oversized, ReasonAgentContextOverflow},
@@ -1010,5 +1013,55 @@ func TestNormalizeDaemonReasonUpgradesInvalidModelSelection(t *testing.T) {
 	// Specific non-catchall reasons stay intact.
 	if got := NormalizeDaemonReason(string(ReasonAgentProviderAuthOrAccess), raw); got != ReasonAgentProviderAuthOrAccess {
 		t.Errorf("NormalizeDaemonReason(auth, raw) = %q, want auth unchanged", got)
+	}
+}
+
+func TestNormalizeDaemonReasonUpgradesClaudeUnrecognizedModel(t *testing.T) {
+	t.Parallel()
+
+	raw := `claude returned an error result without details; claude stderr: [claude-code:unrecognized_model] {"model":"example/test-model","query_source":"sdk"}`
+	for _, reason := range []string{
+		string(ReasonAgentUnknown),
+		string(ReasonAgentProcessFailure),
+		"agent_error",
+	} {
+		if got := NormalizeDaemonReason(reason, raw); got != ReasonAgentModelNotFoundOrUnavailable {
+			t.Errorf("NormalizeDaemonReason(%q, unrecognized_model) = %q, want %q", reason, got, ReasonAgentModelNotFoundOrUnavailable)
+		}
+	}
+	if got := NormalizeDaemonReason(string(ReasonAgentProviderAuthOrAccess), raw); got != ReasonAgentProviderAuthOrAccess {
+		t.Errorf("NormalizeDaemonReason(auth, unrecognized_model) = %q, want auth unchanged", got)
+	}
+}
+
+func TestNormalizeDaemonReasonUpgradesExplicitCapacityReconnectTimeout(t *testing.T) {
+	t.Parallel()
+
+	raw := `codex app-server no progress timeout after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... 1/5; Selected model is at capacity. Please try a different model.; codex_version="codex-cli 0.0.0-test"; thread_id="thr-1"; turn_id="turn-1"; model="test-model"); codex stderr: reconnect`
+	for _, reason := range []string{
+		string(ReasonAgentProviderNetwork),
+		string(ReasonAgentProcessFailure),
+		string(ReasonAgentUnknown),
+		string(ReasonAgentTimeout),
+		string(ReasonTimeout),
+		"codex_semantic_inactivity",
+		"agent_error",
+	} {
+		if got := NormalizeDaemonReason(reason, raw); got != ReasonAgentProviderCapacityOrRateLimit {
+			t.Errorf("NormalizeDaemonReason(%q, capacity reconnect timeout) = %q, want %q", reason, got, ReasonAgentProviderCapacityOrRateLimit)
+		}
+	}
+	// A genuine network reconnect timeout keeps provider_network.
+	network := `codex app-server no progress timeout after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network; Connection failed: error sending request)`
+	if got := NormalizeDaemonReason(string(ReasonAgentProviderNetwork), network); got != ReasonAgentProviderNetwork {
+		t.Errorf("NormalizeDaemonReason(provider_network, network reconnect) = %q, want provider_network", got)
+	}
+	// A co-occurring auth rejection must not be relabeled as capacity.
+	authRaw := raw + "\nHTTP 401 Unauthorized"
+	if got := NormalizeDaemonReason(string(ReasonAgentProviderNetwork), authRaw); got != ReasonAgentProviderNetwork {
+		t.Errorf("NormalizeDaemonReason(provider_network, capacity+auth) = %q, want provider_network unchanged", got)
+	}
+	if got := Classify(authRaw); got != ReasonAgentProviderAuthOrAccess {
+		t.Fatalf("precondition: Classify(capacity+auth) = %q, want auth", got)
 	}
 }

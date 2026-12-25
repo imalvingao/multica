@@ -130,9 +130,9 @@ Le préfixe `agent_error.` est omis dans ce tableau.
 | --- | --- | --- |
 | `provider_auth_or_access` | Échec d'authentification ou accès refusé par le fournisseur du modèle (401/403) | Reconnectez-vous dans cet outil de codage IA, ou vérifiez la clé API |
 | `provider_quota_limit` | Quota ou solde épuisé | Rechargez le compte ou changez de compte |
-| `provider_capacity_or_rate_limit` | Limite de débit atteinte ou capacité insuffisante | Réessayez plus tard |
+| `provider_capacity_or_rate_limit` | Limite de débit atteinte ou rejet explicite de capacité du modèle | Pas de relance automatique ; réessayez plus tard ou choisissez un autre modèle |
 | `provider_server_error` | Erreur serveur du fournisseur du modèle (5xx) | Réessayez plus tard |
-| `provider_network` | Échec réseau lors de la connexion au fournisseur du modèle, y compris les délais de reconnexion de Codex au service de modèles et les erreurs de transport DSH | Relance automatique ; vérifiez le réseau de la machine d'exécution si le problème persiste |
+| `provider_network` | Échec réseau lors de la connexion au fournisseur du modèle, y compris les erreurs de transport DSH et les délais de reconnexion de Codex au service de modèles sans rejet explicite de capacité du modèle | Relance automatique ; vérifiez le réseau de la machine d'exécution si le problème persiste |
 | `provider_content_filter` | Le filtre de contenu du fournisseur du modèle a bloqué la requête ou la réponse | Pas de relance automatique ; reformulez la requête ou vérifiez les paramètres de filtrage du fournisseur |
 | `model_not_found_or_unavailable` | Le modèle n'existe pas ou est actuellement indisponible | Choisissez un modèle disponible dans les paramètres de l'agent |
 | `context_overflow` | Le contexte a dépassé la fenêtre du modèle | Réduisez le périmètre de la tâche ou le volume d'entrée |

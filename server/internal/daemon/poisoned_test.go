@@ -446,6 +446,7 @@ func TestClassifyResumeUnsafeTimeout(t *testing.T) {
 func TestTimeoutFailureReason(t *testing.T) {
 	reconnect := agent.CodexFirstTurnNoProgressMarker + " after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... waiting for network)"
 	semanticReconnect := agent.CodexSemanticInactivityMarker + " after 10m0s: Codex kept reconnecting to the model service without agent progress (last reconnect: Reconnecting... waiting for network)"
+	capacityReconnect := agent.CodexFirstTurnNoProgressMarker + ` after 6m0s: Codex kept reconnecting to the model service and made no progress (last reconnect: Reconnecting... 1/5; Selected model is at capacity. Please try a different model.; thread: thr-1; turn: turn-1; model="test-model")`
 	semantic := agent.CodexSemanticInactivityMarker + " after 10m0s without agent progress (last activity: tool-result:exec_command)"
 	firstTurn := agent.CodexFirstTurnNoProgressMarker + " after 30s: received turn start but no item, turn/completed, or error event"
 
@@ -457,6 +458,7 @@ func TestTimeoutFailureReason(t *testing.T) {
 	}{
 		{"codex reconnect first turn", "codex", reconnect, taskfailure.ReasonAgentProviderNetwork.String()},
 		{"codex reconnect semantic", "codex", semanticReconnect, taskfailure.ReasonAgentProviderNetwork.String()},
+		{"codex capacity reconnect is capacity not network", "codex", capacityReconnect, taskfailure.ReasonAgentProviderCapacityOrRateLimit.String()},
 		{"codex semantic inactivity", "codex", semantic, "codex_semantic_inactivity"},
 		{"codex first turn no progress", "codex", firstTurn, "codex_semantic_inactivity"},
 		{"codex ordinary wall clock", "codex", "codex timed out after 2h0m0s", taskfailure.ReasonWallClockExceeded.String()},
