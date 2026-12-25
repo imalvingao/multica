@@ -140,6 +140,26 @@ type runProgress struct {
 	toolCalls     int
 	recentTools   []string
 
+	// Progress evidence (M1): authorized git worktree state and commit
+	// changes, strict authorization roots, and separate liveness state.
+	evidenceCfg           progressEvidenceConfig
+	evidenceRoots         []progressEvidenceRoot
+	evidenceRootsAt       time.Time
+	rootDigests           map[string]string
+	rootHeads             map[string]string
+	ledger                *evidenceLedger
+	evidenceScan          func(root string) (evidenceSnapshot, bool, error)
+	evidenceCount         int
+	effectiveEvidenceKind string
+	lastEvidenceAt        *time.Time
+	ignoredEvidence       int
+	ignoredReasons        map[string]int
+	livenessAt            *time.Time
+	livenessState         string
+	blockedState          bool
+	// toolWaitPause is a candidate switch that stays disabled in V1.
+	toolWaitPause bool
+
 	cancelSnapshot  *cancelSnapshot
 	canceledAtAwake time.Duration
 }
@@ -205,6 +225,8 @@ func (p *runProgress) configure(policy progressguard.Policy, workDir string, rep
 		p.nextStrikeAwake = 0
 	}
 	p.checkpointSig = currentCheckpointSignature(p.workDir)
+	// Capture the starting worktree state as a non-progress baseline.
+	p.seedEvidenceBaselineLocked(0, p.runStartWall, nil)
 }
 
 func currentCheckpointSignature(workDir string) string {
@@ -328,16 +350,30 @@ func (p *runProgress) processCheckpointLocked(awakeNow time.Duration, wallNow ti
 	acceptedWall := wallNow.UTC()
 	p.lastCheckpointWall = &acceptedWall
 
+	// A blocked checkpoint is an explicit blocked signal: it is recorded for
+	// handoff but never extends progress (M1-R4).
+	p.blockedState = cp.Status == "blocked"
 	hardCeiling := p.policy.HardCeiling()
 	quotaRemaining := p.extensionsUsed < p.policy.MaxCheckpointExtensions
 	beforeHardCeiling := p.policy.Grace > 0 && awakeNow-p.segmentStartAwake < hardCeiling
-	extended := quotaRemaining && beforeHardCeiling
+	extended := quotaRemaining && beforeHardCeiling && cp.Status != "blocked"
+	if p.ledger == nil {
+		p.ledger = newEvidenceLedger()
+	}
 	if extended {
 		p.extensionsUsed++
 		p.lastEffectiveAwake = awakeNow
 		p.lastEffectiveWall = acceptedWall
 		p.strikes = 0
 		p.nextStrikeAwake = awakeNow + p.policy.Grace
+		p.evidenceCount++
+		p.effectiveEvidenceKind = evidenceKindCheckpoint
+		acceptedCopy := acceptedWall
+		p.lastEvidenceAt = &acceptedCopy
+		p.ledger.markSeen("checkpoint|" + digest)
+	} else if p.policy.MaxCheckpointExtensions == 0 {
+		// K=0 only records the checkpoint for handoff; it never renews progress.
+		p.recordIgnoredEvidenceLocked("checkpoint_no_extension")
 	}
 	presult := progressTickResult{}
 	presult.Events = append(presult.Events, progressLogEvent{
@@ -466,6 +502,11 @@ func (p *runProgress) tick(awakeNow time.Duration, wallNow time.Time) progressTi
 	// an accepted extension can still reset strikes in the same tick.
 	p.processCheckpointLocked(awakeNow, wallNow, &result)
 
+	// 1b. Authorized git worktree state and HEAD changes are effective
+	// progress even when Bash (cat >, python heredoc, sed -i, git commit)
+	// performed the change. The first snapshot per root is a baseline.
+	p.scanEvidenceLocked(awakeNow, wallNow, &result)
+
 	// 2. Hard ceiling (S+K)*G is checked before strikes; a checkpoint can never
 	// extend beyond it.
 	if awakeNow-p.segmentStartAwake >= p.policy.HardCeiling() {
@@ -568,6 +609,12 @@ type telemetrySnapshot struct {
 	CheckpointExtensions    int
 	Compactions             int
 	TotalCompactions        int
+	EvidenceCount           int
+	EffectiveEvidenceKind   string
+	IgnoredEvidenceCount    int
+	LivenessAt              *time.Time
+	LivenessState           string
+	Blocked                 bool
 	ReportNewFields         bool
 }
 
@@ -584,11 +631,20 @@ func (p *runProgress) telemetry(awakeNow time.Duration) telemetrySnapshot {
 		CheckpointExtensions:    p.extensionsUsed,
 		Compactions:             len(p.compactions),
 		TotalCompactions:        p.totalCompactions,
+		EvidenceCount:           p.evidenceCount,
+		EffectiveEvidenceKind:   p.effectiveEvidenceKind,
+		IgnoredEvidenceCount:    p.ignoredEvidence,
+		LivenessState:           p.livenessState,
+		Blocked:                 p.blockedState,
 		ReportNewFields:         p.report,
 	}
 	if p.lastCheckpointWall != nil {
 		t := *p.lastCheckpointWall
 		snapshot.LastCheckpointAt = &t
+	}
+	if p.livenessAt != nil {
+		t := *p.livenessAt
+		snapshot.LivenessAt = &t
 	}
 	return snapshot
 }
@@ -619,6 +675,12 @@ func (s telemetrySnapshot) applyTo(t *taskUsageTelemetry) {
 	}
 	extensions := s.CheckpointExtensions
 	t.CheckpointExtensions = &extensions
+	t.EvidenceCount = s.EvidenceCount
+	t.EffectiveEvidenceKind = s.EffectiveEvidenceKind
+	t.IgnoredEvidenceCount = s.IgnoredEvidenceCount
+	t.LivenessAt = s.LivenessAt
+	t.LivenessState = s.LivenessState
+	t.Blocked = s.Blocked
 	t.ReportProgressCheckpoint = true
 }
 

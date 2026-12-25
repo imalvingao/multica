@@ -842,6 +842,12 @@ type taskUsageTelemetry struct {
 	LastEffectiveProgressAt  *time.Time
 	LastCheckpointAt         *time.Time
 	CheckpointExtensions     *int
+	EvidenceCount            int
+	EffectiveEvidenceKind    string
+	IgnoredEvidenceCount     int
+	LivenessAt               *time.Time
+	LivenessState            string
+	Blocked                  bool
 	ReportProgressCheckpoint bool
 }
 
@@ -867,6 +873,19 @@ func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
 			extensions = *telemetry.CheckpointExtensions
 		}
 		body["checkpoint_extensions"] = extensions
+		body["evidence_count"] = telemetry.EvidenceCount
+		if telemetry.EffectiveEvidenceKind != "" {
+			body["effective_evidence_kind"] = telemetry.EffectiveEvidenceKind
+		}
+		body["ignored_evidence_count"] = telemetry.IgnoredEvidenceCount
+		if telemetry.LivenessAt != nil && !telemetry.LivenessAt.IsZero() {
+			body["liveness_at"] = telemetry.LivenessAt.UTC().Format(time.RFC3339Nano)
+		}
+		if telemetry.LivenessState != "" {
+			body["liveness_state"] = telemetry.LivenessState
+		}
+		body["blocked"] = telemetry.Blocked
+		body["tool_wait_pause"] = progressToolWaitPauseCandidate
 	}
 }
 

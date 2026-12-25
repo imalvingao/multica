@@ -835,6 +835,71 @@ func (q *Queries) GetNoProgressHandoffComment(ctx context.Context, arg GetNoProg
 	return i, err
 }
 
+const getTerminalRecoveryComment = `-- name: GetTerminalRecoveryComment :one
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label, question, question_answer, question_answered_at, question_answer_comment_id FROM comment
+WHERE issue_id = $1
+  AND workspace_id = $2
+  AND author_type = 'system'
+  AND type = 'system'
+  AND source_task_id = $3
+  AND deleted_at IS NULL
+  AND content LIKE $4::text || '%'
+ORDER BY created_at ASC, id ASC
+LIMIT 1
+`
+
+type GetTerminalRecoveryCommentParams struct {
+	IssueID       pgtype.UUID `json:"issue_id"`
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	SourceTaskID  pgtype.UUID `json:"source_task_id"`
+	ContentPrefix string      `json:"content_prefix"`
+}
+
+// Durable terminal-recovery receipt/decision/escalation marker keyed by the
+// terminal task id. The content prefix separates the distinct platform
+// comments written for one task without adding a table or index.
+func (q *Queries) GetTerminalRecoveryComment(ctx context.Context, arg GetTerminalRecoveryCommentParams) (Comment, error) {
+	row := q.db.QueryRow(ctx, getTerminalRecoveryComment,
+		arg.IssueID,
+		arg.WorkspaceID,
+		arg.SourceTaskID,
+		arg.ContentPrefix,
+	)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.IssueID,
+		&i.AuthorType,
+		&i.AuthorID,
+		&i.Content,
+		&i.Type,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ParentID,
+		&i.WorkspaceID,
+		&i.ResolvedAt,
+		&i.ResolvedByType,
+		&i.ResolvedByID,
+		&i.SourceTaskID,
+		&i.QuickActionID,
+		&i.ViaPluginID,
+		&i.Revision,
+		&i.RecoverySettledAt,
+		&i.DeletedAt,
+		&i.SuppressedAgentIds,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
+		&i.Question,
+		&i.QuestionAnswer,
+		&i.QuestionAnsweredAt,
+		&i.QuestionAnswerCommentID,
+	)
+	return i, err
+}
+
 const getThreadRoot = `-- name: GetThreadRoot :one
 WITH RECURSIVE root_of AS (
     SELECT c.id, c.parent_id
@@ -918,6 +983,30 @@ func (q *Queries) HasAgentCommentedSince(ctx context.Context, arg HasAgentCommen
 	var commented bool
 	err := row.Scan(&commented)
 	return commented, err
+}
+
+const hasTerminalRecoveryEscalationForIssue = `-- name: HasTerminalRecoveryEscalationForIssue :one
+SELECT EXISTS (
+    SELECT 1 FROM comment
+    WHERE issue_id = $1
+      AND workspace_id = $2
+      AND author_type = 'system'
+      AND type = 'system'
+      AND deleted_at IS NULL
+      AND content LIKE 'terminal recovery escalation:%'
+)
+`
+
+type HasTerminalRecoveryEscalationForIssueParams struct {
+	IssueID     pgtype.UUID `json:"issue_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+func (q *Queries) HasTerminalRecoveryEscalationForIssue(ctx context.Context, arg HasTerminalRecoveryEscalationForIssueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasTerminalRecoveryEscalationForIssue, arg.IssueID, arg.WorkspaceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listChildCommentsForParents = `-- name: ListChildCommentsForParents :many
@@ -1548,6 +1637,144 @@ func (q *Queries) ListCommentsSinceForIssue(ctx context.Context, arg ListComment
 		arg.CreatedAt,
 		arg.Limit,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Comment{}
+	for rows.Next() {
+		var i Comment
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssueID,
+			&i.AuthorType,
+			&i.AuthorID,
+			&i.Content,
+			&i.Type,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ParentID,
+			&i.WorkspaceID,
+			&i.ResolvedAt,
+			&i.ResolvedByType,
+			&i.ResolvedByID,
+			&i.SourceTaskID,
+			&i.QuickActionID,
+			&i.ViaPluginID,
+			&i.Revision,
+			&i.RecoverySettledAt,
+			&i.DeletedAt,
+			&i.SuppressedAgentIds,
+			&i.PinnedAt,
+			&i.PinnedByType,
+			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
+			&i.Question,
+			&i.QuestionAnswer,
+			&i.QuestionAnsweredAt,
+			&i.QuestionAnswerCommentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingTerminalRecoveryComments = `-- name: ListPendingTerminalRecoveryComments :many
+SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id, recovery.actor_source, recovery.actor_source_label, recovery.question, recovery.question_answer, recovery.question_answered_at, recovery.question_answer_comment_id FROM comment recovery
+JOIN agent_task_queue task ON task.id = recovery.source_task_id
+WHERE recovery.author_type = 'system'
+  AND recovery.type = 'system'
+  AND recovery.deleted_at IS NULL
+  AND recovery.recovery_settled_at IS NULL
+  AND recovery.source_task_id IS NOT NULL
+  AND recovery.issue_id = task.issue_id
+  AND recovery.content LIKE $1::text || '%'
+ORDER BY recovery.created_at ASC, recovery.id ASC
+LIMIT $2::int
+`
+
+type ListPendingTerminalRecoveryCommentsParams struct {
+	ContentPrefix string `json:"content_prefix"`
+	MaxRows       int32  `json:"max_rows"`
+}
+
+// Bounded durable outbox for terminal-recovery receipts that were committed
+// with a terminal transition but never settled by a dispatch attempt.
+func (q *Queries) ListPendingTerminalRecoveryComments(ctx context.Context, arg ListPendingTerminalRecoveryCommentsParams) ([]Comment, error) {
+	rows, err := q.db.Query(ctx, listPendingTerminalRecoveryComments, arg.ContentPrefix, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Comment{}
+	for rows.Next() {
+		var i Comment
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssueID,
+			&i.AuthorType,
+			&i.AuthorID,
+			&i.Content,
+			&i.Type,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ParentID,
+			&i.WorkspaceID,
+			&i.ResolvedAt,
+			&i.ResolvedByType,
+			&i.ResolvedByID,
+			&i.SourceTaskID,
+			&i.QuickActionID,
+			&i.ViaPluginID,
+			&i.Revision,
+			&i.RecoverySettledAt,
+			&i.DeletedAt,
+			&i.SuppressedAgentIds,
+			&i.PinnedAt,
+			&i.PinnedByType,
+			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
+			&i.Question,
+			&i.QuestionAnswer,
+			&i.QuestionAnsweredAt,
+			&i.QuestionAnswerCommentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingTerminalRecoveryResetComments = `-- name: ListPendingTerminalRecoveryResetComments :many
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label, question, question_answer, question_answered_at, question_answer_comment_id FROM comment
+WHERE author_type IN ('member', 'agent')
+  AND deleted_at IS NULL
+  AND recovery_settled_at IS NULL
+  AND (
+      content ILIKE 'terminal recovery reset:%'
+      OR content LIKE '%确认恢复%'
+      OR content LIKE '%确认复位%'
+  )
+ORDER BY created_at ASC, id ASC
+LIMIT $1::int
+`
+
+// Explicit member/agent recovery reset confirmations waiting to lift a
+// terminal-recovery blocked issue. The marker + settled stamp reuse the
+// existing comment row; no new table or column is required.
+func (q *Queries) ListPendingTerminalRecoveryResetComments(ctx context.Context, maxRows int32) ([]Comment, error) {
+	rows, err := q.db.Query(ctx, listPendingTerminalRecoveryResetComments, maxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -2785,6 +3012,21 @@ func (q *Queries) MarkCommentQuestionAnswered(ctx context.Context, arg MarkComme
 	return i, err
 }
 
+const markTerminalRecoveryCommentProcessed = `-- name: MarkTerminalRecoveryCommentProcessed :execrows
+UPDATE comment
+SET recovery_settled_at = now()
+WHERE id = $1
+  AND recovery_settled_at IS NULL
+`
+
+func (q *Queries) MarkTerminalRecoveryCommentProcessed(ctx context.Context, commentID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markTerminalRecoveryCommentProcessed, commentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pinComment = `-- name: PinComment :one
 UPDATE comment SET
     pinned_at = COALESCE(pinned_at, now()),
@@ -3120,6 +3362,25 @@ func (q *Queries) RewriteComment(ctx context.Context, arg RewriteCommentParams) 
 		&i.IssueLastActivityAt,
 	)
 	return i, err
+}
+
+const settleTerminalRecoveryComment = `-- name: SettleTerminalRecoveryComment :execrows
+UPDATE comment
+SET recovery_settled_at = now()
+WHERE id = $1
+  AND author_type = 'system'
+  AND type = 'system'
+  AND recovery_settled_at IS NULL
+`
+
+// Marks a terminal-recovery receipt/decision/escalation comment settled. Only
+// system marker comments are eligible, mirroring ListPendingTerminalRecoveryComments.
+func (q *Queries) SettleTerminalRecoveryComment(ctx context.Context, commentID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, settleTerminalRecoveryComment, commentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const tombstoneComment = `-- name: TombstoneComment :one

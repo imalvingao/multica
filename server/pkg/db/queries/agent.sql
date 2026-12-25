@@ -3486,6 +3486,34 @@ WHERE a.workspace_id = $1
 GROUP BY a.id, a.name, a.avatar_url, a.created_at
 ORDER BY a.created_at ASC;
 
+-- name: ListTasksByTriggerEvidence :many
+-- Finds platform-created terminal-recovery runs by their evidence reference.
+-- Used to keep diagnosis and continuation creation idempotent.
+SELECT * FROM agent_task_queue
+WHERE trigger_evidence_kind = sqlc.arg('evidence_kind')::text
+  AND trigger_evidence_ref_id = sqlc.arg('evidence_ref_id')
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListTerminalRecoveryDiagnosisTasks :many
+-- Completed bounded-diagnosis runs whose structured decision comment has not
+-- landed yet. Replayed by the existing recovery sweep after a crash between
+-- completion commit and decision processing.
+SELECT task.* FROM agent_task_queue task
+WHERE task.trigger_evidence_kind = 'terminal_recovery_diagnosis'
+  AND task.status = 'completed'
+  AND task.issue_id IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM comment decision
+      WHERE decision.issue_id = task.issue_id
+        AND decision.author_type = 'system'
+        AND decision.type = 'system'
+        AND decision.source_task_id = task.id
+        AND decision.deleted_at IS NULL
+        AND decision.content LIKE 'terminal recovery decision:%'
+  )
+ORDER BY task.completed_at ASC NULLS LAST, task.created_at ASC
+LIMIT sqlc.arg('max_rows')::int;
+
 -- name: ListTasksByIssue :many
 SELECT * FROM agent_task_queue
 WHERE issue_id = $1

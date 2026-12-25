@@ -619,6 +619,79 @@ WHERE issue_id = @issue_id
 ORDER BY created_at ASC, id ASC
 LIMIT 1;
 
+-- name: GetTerminalRecoveryComment :one
+-- Durable terminal-recovery receipt/decision/escalation marker keyed by the
+-- terminal task id. The content prefix separates the distinct platform
+-- comments written for one task without adding a table or index.
+SELECT * FROM comment
+WHERE issue_id = sqlc.arg('issue_id')
+  AND workspace_id = sqlc.arg('workspace_id')
+  AND author_type = 'system'
+  AND type = 'system'
+  AND source_task_id = sqlc.arg('source_task_id')
+  AND deleted_at IS NULL
+  AND content LIKE sqlc.arg('content_prefix')::text || '%'
+ORDER BY created_at ASC, id ASC
+LIMIT 1;
+
+-- name: ListPendingTerminalRecoveryComments :many
+-- Bounded durable outbox for terminal-recovery receipts that were committed
+-- with a terminal transition but never settled by a dispatch attempt.
+SELECT recovery.* FROM comment recovery
+JOIN agent_task_queue task ON task.id = recovery.source_task_id
+WHERE recovery.author_type = 'system'
+  AND recovery.type = 'system'
+  AND recovery.deleted_at IS NULL
+  AND recovery.recovery_settled_at IS NULL
+  AND recovery.source_task_id IS NOT NULL
+  AND recovery.issue_id = task.issue_id
+  AND recovery.content LIKE sqlc.arg('content_prefix')::text || '%'
+ORDER BY recovery.created_at ASC, recovery.id ASC
+LIMIT sqlc.arg('max_rows')::int;
+
+-- name: ListPendingTerminalRecoveryResetComments :many
+-- Explicit member/agent recovery reset confirmations waiting to lift a
+-- terminal-recovery blocked issue. The marker + settled stamp reuse the
+-- existing comment row; no new table or column is required.
+SELECT * FROM comment
+WHERE author_type IN ('member', 'agent')
+  AND deleted_at IS NULL
+  AND recovery_settled_at IS NULL
+  AND (
+      content ILIKE 'terminal recovery reset:%'
+      OR content LIKE '%确认恢复%'
+      OR content LIKE '%确认复位%'
+  )
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg('max_rows')::int;
+
+-- name: HasTerminalRecoveryEscalationForIssue :one
+SELECT EXISTS (
+    SELECT 1 FROM comment
+    WHERE issue_id = sqlc.arg('issue_id')
+      AND workspace_id = sqlc.arg('workspace_id')
+      AND author_type = 'system'
+      AND type = 'system'
+      AND deleted_at IS NULL
+      AND content LIKE 'terminal recovery escalation:%'
+);
+
+-- name: MarkTerminalRecoveryCommentProcessed :execrows
+UPDATE comment
+SET recovery_settled_at = now()
+WHERE id = sqlc.arg('comment_id')
+  AND recovery_settled_at IS NULL;
+
+-- name: SettleTerminalRecoveryComment :execrows
+-- Marks a terminal-recovery receipt/decision/escalation comment settled. Only
+-- system marker comments are eligible, mirroring ListPendingTerminalRecoveryComments.
+UPDATE comment
+SET recovery_settled_at = now()
+WHERE id = sqlc.arg('comment_id')
+  AND author_type = 'system'
+  AND type = 'system'
+  AND recovery_settled_at IS NULL;
+
 -- name: UpdateComment :one
 WITH locked_issue AS MATERIALIZED (
     -- Keep the global issue -> child lock order used by issue teardown. The

@@ -393,6 +393,27 @@ func (p *runProgress) recordToolUse(tool, callID string, input map[string]any, a
 		return
 	}
 	paths, checkpointOnly := resolveWriteTargets(input, workDir)
+	// M1 authorization roots: a write outside the current workdir and its
+	// authorized unoccupied peer workdirs never counts as progress. The path
+	// itself is not logged; only an aggregate ignored counter moves.
+	if workDir != "" && len(paths) > 0 {
+		wall := wallNow.UTC()
+		authorized := make([]string, 0, len(paths))
+		p.mu.Lock()
+		for _, path := range paths {
+			if sameCheckpointPath(path, "", workDir) {
+				authorized = append(authorized, path)
+				continue
+			}
+			if p.pathWithinAuthorizedRootsLocked(path, wall) {
+				authorized = append(authorized, path)
+				continue
+			}
+			p.recordIgnoredEvidenceLocked("outside_authorized_root")
+		}
+		p.mu.Unlock()
+		paths = authorized
+	}
 	pending := pendingToolWrite{
 		tool:           tool,
 		callID:         callID,
@@ -537,6 +558,10 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	if changed {
 		p.mu.Lock()
 		if !p.stopped {
+			p.evidenceCount++
+			p.effectiveEvidenceKind = evidenceKindWriteTool
+			acceptedAt := wallNow.UTC()
+			p.lastEvidenceAt = &acceptedAt
 			p.applyConfirmedWriteLocked(awakeNow, wallNow)
 		}
 		p.mu.Unlock()

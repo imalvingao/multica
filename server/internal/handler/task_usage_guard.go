@@ -242,6 +242,16 @@ type taskUsageRequest struct {
 	LastEffectiveProgressAt json.RawMessage `json:"last_effective_progress_at"`
 	LastCheckpointAt        json.RawMessage `json:"last_checkpoint_at"`
 	CheckpointExtensions    json.RawMessage `json:"checkpoint_extensions"`
+	// Optional M1 evidence/liveness telemetry. These fields are additive and
+	// never gate cancellation; malformed values are ignored so usage billing
+	// is unaffected.
+	EvidenceCount         json.RawMessage `json:"evidence_count"`
+	EffectiveEvidenceKind json.RawMessage `json:"effective_evidence_kind"`
+	IgnoredEvidenceCount  json.RawMessage `json:"ignored_evidence_count"`
+	LivenessAt            json.RawMessage `json:"liveness_at"`
+	LivenessState         json.RawMessage `json:"liveness_state"`
+	Blocked               json.RawMessage `json:"blocked"`
+	ToolWaitPause         json.RawMessage `json:"tool_wait_pause"`
 }
 
 // taskProgressTelemetry is the parsed, tolerant view of a usage report's
@@ -253,6 +263,13 @@ type taskProgressTelemetry struct {
 	CheckpointExtensions    *int
 	Compactions             int
 	TotalCompactions        int
+	EvidenceCount           int
+	EffectiveEvidenceKind   string
+	IgnoredEvidenceCount    int
+	LivenessAt              *time.Time
+	LivenessState           string
+	Blocked                 bool
+	ToolWaitPause           bool
 	InvalidReason           string
 }
 
@@ -357,7 +374,56 @@ func parseTaskUsageTelemetry(req taskUsageRequest, now time.Time) taskProgressTe
 			telemetry.TotalCompactions = *parsed
 		}
 	}
+	// M1 additive telemetry is strictly informational for the backstop. A
+	// malformed value is dropped rather than invalidating the progress times,
+	// so a bad evidence field can never push cancellation onto the legacy rule
+	// or interfere with usage accounting.
+	if parsed, ok := parseOptionalIntRaw(req.EvidenceCount); ok && parsed != nil && *parsed >= 0 {
+		telemetry.EvidenceCount = *parsed
+	}
+	if parsed, ok := parseOptionalIntRaw(req.IgnoredEvidenceCount); ok && parsed != nil && *parsed >= 0 {
+		telemetry.IgnoredEvidenceCount = *parsed
+	}
+	if parsed, ok := parseOptionalStringRaw(req.EffectiveEvidenceKind); ok {
+		telemetry.EffectiveEvidenceKind = parsed
+	}
+	if parsed, ok := parseOptionalStringRaw(req.LivenessState); ok {
+		telemetry.LivenessState = parsed
+	}
+	if parsed, ok := parseOptionalBoolRaw(req.Blocked); ok {
+		telemetry.Blocked = parsed
+	}
+	if parsed, ok := parseOptionalBoolRaw(req.ToolWaitPause); ok {
+		telemetry.ToolWaitPause = parsed
+	}
+	if parsed, ok := parseOptionalTimeRaw(req.LivenessAt); ok && parsed != nil && !parsed.After(now.Add(progressguard.MaxFutureSkew)) {
+		telemetry.LivenessAt = parsed
+	}
 	return telemetry
+}
+
+func parseOptionalStringRaw(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return "", false
+	}
+	return value, true
+}
+
+func parseOptionalBoolRaw(raw json.RawMessage) (bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false, false
+	}
+	var value bool
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return false, false
+	}
+	return value, true
 }
 
 // enforceTaskNoProgress is the server-side backstop for a run that stopped

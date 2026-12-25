@@ -6900,6 +6900,11 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	progress := newRunProgress(d.cfg.AgentProgressGrace, awakeclock.Now(), time.Now().UTC())
+	progress.configureEvidence(progressEvidenceConfig{
+		WorkspacesRoot: d.cfg.WorkspacesRoot,
+		WorkspaceID:    task.WorkspaceID,
+		AgentID:        task.AgentID,
+	})
 	runCtx = withRunProgress(runCtx, progress)
 
 	// Poll interval is d.cancelPollInterval (5s in production, reduced in tests
@@ -12722,6 +12727,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					n := toolCount.Add(1)
 					inFlightTools.Add(1)
 					progress.recordToolUse(msg.Tool, msg.CallID, msg.Input, awakeNow, observedAt)
+					progress.noteLiveness(awakeNow, observedAt, "tool_wait", false)
 					taskLog.Info(fmt.Sprintf("tool #%d: %s", n, msg.Tool))
 					mu.Lock()
 					sealPendingLocked()
@@ -12768,6 +12774,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					if toolName == "" && msg.CallID != "" {
 						toolName = callIDToTool[msg.CallID]
 					}
+					progress.noteLiveness(awakeNow, observedAt, "active", false)
 					if recorded, outcome := progress.recordToolResult(toolName, msg.CallID, msg.IsError, msg.Status, awakeNow, observedAt); recorded {
 						taskLog.Debug("file-write progress recorded", "tool", toolName)
 					} else if outcome != "" {
