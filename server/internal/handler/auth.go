@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -375,6 +376,18 @@ func (h *Handler) SendCode(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" {
 		writeError(w, http.StatusBadRequest, "email is required")
+		return
+	}
+	// Reject malformed addresses before any lookup, code write, or delivery.
+	// Otherwise a bad address reaches the mail provider and fails only after
+	// a verification_code row has already been stored.
+	if len(email) > 254 {
+		writeError(w, http.StatusBadRequest, "email is too long")
+		return
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email || !strings.Contains(email, "@") {
+		writeError(w, http.StatusBadRequest, "email is invalid")
 		return
 	}
 	if auth.IsTemporarilyDisabledUserEmail(email) {
