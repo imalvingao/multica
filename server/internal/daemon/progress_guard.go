@@ -173,6 +173,12 @@ type runProgress struct {
 	stopReason       string
 	stopGuardTrigger string
 	stopStoppedAt    time.Time
+	// Recent-state refresh bookkeeping. The refresh is throttled, bounded and
+	// asynchronous, and only the single snapshot writer touches the file.
+	stopStateRefreshAt       time.Time
+	stopStateRefreshInFlight bool
+	stopStateRefreshPending  bool
+	stopStateFinalized       bool
 
 	cancelSnapshot  *cancelSnapshot
 	canceledAtAwake time.Duration
@@ -367,6 +373,9 @@ func (p *runProgress) processCheckpointLocked(awakeNow time.Duration, wallNow ti
 	// A blocked checkpoint is an explicit blocked signal: it is recorded for
 	// handoff but never extends progress (M1-R4).
 	p.blockedState = cp.Status == "blocked"
+	// A newly accepted checkpoint is a substantive state change; refresh the
+	// recent persistent snapshot asynchronously through the shared writer.
+	p.scheduleStopStateRefreshLocked(wallNow, true)
 	hardCeiling := p.policy.HardCeiling()
 	quotaRemaining := p.extensionsUsed < p.policy.MaxCheckpointExtensions
 	beforeHardCeiling := p.policy.Grace > 0 && awakeNow-p.segmentStartAwake < hardCeiling
@@ -523,6 +532,10 @@ func (p *runProgress) tick(awakeNow time.Duration, wallNow time.Time) progressTi
 	// progress even when Bash (cat >, python heredoc, sed -i, git commit)
 	// performed the change. The first snapshot per root is a baseline.
 	p.scanEvidenceLocked(awakeNow, wallNow, &result)
+	// Every progress tick refreshes the recent persistent snapshot at the
+	// throttled interval so a server-side hard stop can cite a fresh file
+	// even when the daemon never gets to write a final snapshot.
+	p.scheduleStopStateRefreshLocked(wallNow, false)
 
 	// 2. Hard ceiling (S+K)*G is checked before strikes; a checkpoint can never
 	// extend beyond it.
@@ -604,6 +617,7 @@ func (p *runProgress) tick(awakeNow time.Duration, wallNow time.Time) progressTi
 		p.extensionsUsed,
 	)
 	result.Nudge = &progressNudge{Strike: strike, Reason: reason, Text: text}
+	p.scheduleStopStateRefreshLocked(wallNow, true)
 	return result
 }
 
@@ -633,6 +647,7 @@ type telemetrySnapshot struct {
 	LivenessState           string
 	Blocked                 bool
 	ReportNewFields         bool
+	StopRef                 *protocol.StopSnapshotRef
 }
 
 func (p *runProgress) telemetry(awakeNow time.Duration) telemetrySnapshot {
@@ -663,6 +678,9 @@ func (p *runProgress) telemetry(awakeNow time.Duration) telemetrySnapshot {
 		t := *p.livenessAt
 		snapshot.LivenessAt = &t
 	}
+	if p.stopRef != nil && p.stopRef.Available {
+		snapshot.StopRef = p.stopRef.Clone()
+	}
 	return snapshot
 }
 
@@ -678,6 +696,9 @@ func (s telemetrySnapshot) applyTo(t *taskUsageTelemetry) {
 		t.LastProgressAt = &last
 		t.Compactions = s.Compactions
 		t.TotalCompactions = s.TotalCompactions
+	}
+	if s.StopRef != nil && s.StopRef.Available {
+		t.StopSnapshot = s.StopRef.Clone()
 	}
 	if !s.ReportNewFields {
 		return

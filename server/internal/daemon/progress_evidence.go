@@ -317,6 +317,7 @@ func (p *runProgress) recordEvidenceAcceptLocked(kind, rootID string, awakeNow t
 	acceptedAt := wallNow.UTC()
 	p.lastEvidenceAt = &acceptedAt
 	p.applyConfirmedWriteLocked(awakeNow, wallNow)
+	p.scheduleStopStateRefreshLocked(wallNow, true)
 	if result != nil {
 		result.Events = append(result.Events, progressLogEvent{
 			Level: slog.LevelInfo,

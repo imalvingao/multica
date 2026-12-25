@@ -39,6 +39,13 @@ const (
 	terminalRecoveryMaxChainDepth     = 50
 	terminalRecoveryCommentLimit      = 200
 	terminalRecoveryDecisionReasonCap = 600
+	// recentStopSnapshotContextKey stores the daemon's latest available recent
+	// snapshot reference in the existing agent_task_queue.context JSONB.
+	recentStopSnapshotContextKey = "recent_stop_snapshot"
+	// preStopRefreshStopClass is written by the daemon's periodic refresh
+	// before any stop decision. Server records replace it with the actual
+	// terminal stop class when citing the reference.
+	preStopRefreshStopClass = "in_progress"
 )
 
 // terminalRecoveryAssessment is the pure classification of one terminal row.
@@ -220,17 +227,61 @@ func defaultMissingStopSnapshotRef(task db.AgentTaskQueue) *protocol.StopSnapsho
 	return ref
 }
 
+// recentStopSnapshotRefFromTask reads the daemon-refreshed recent snapshot
+// reference stored in the task context JSONB. It returns nil when absent,
+// malformed, unavailable, or scoped to a different run.
+func recentStopSnapshotRefFromTask(task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	if len(task.Context) == 0 {
+		return nil
+	}
+	var payload struct {
+		RecentStopSnapshot *protocol.StopSnapshotRef `json:"recent_stop_snapshot"`
+	}
+	if err := json.Unmarshal(task.Context, &payload); err != nil || payload.RecentStopSnapshot == nil {
+		return nil
+	}
+	clone := payload.RecentStopSnapshot.Clone()
+	if clone == nil || !clone.Available {
+		return nil
+	}
+	taskID := util.UUIDToString(task.ID)
+	if clone.RunID == "" {
+		clone.RunID = taskID
+	}
+	if taskID != "" && clone.RunID != taskID {
+		return nil
+	}
+	return clone
+}
+
+// applyServiceStopSnapshotDefaults fills identity/class defaults on a cited
+// reference. A daemon periodic refresh carries the pre-stop "in_progress"
+// class; the server terminal row knows the actual stop class and replaces it.
+func applyServiceStopSnapshotDefaults(clone *protocol.StopSnapshotRef, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	if clone == nil {
+		return nil
+	}
+	if clone.RunID == "" {
+		clone.RunID = util.UUIDToString(task.ID)
+	}
+	if clone.StopClass == "" || clone.StopClass == preStopRefreshStopClass {
+		clone.StopClass = serviceStopClassForTask(task)
+	}
+	protocol.SanitizeStopSnapshotRef(clone)
+	return clone
+}
+
 func normalizeServiceStopSnapshotRef(ref *protocol.StopSnapshotRef, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
+	if ref == nil || !ref.Available {
+		if recent := recentStopSnapshotRefFromTask(task); recent != nil {
+			return applyServiceStopSnapshotDefaults(recent.Clone(), task)
+		}
+	}
 	if ref == nil {
 		return defaultMissingStopSnapshotRef(task)
 	}
 	clone := ref.Clone()
-	if clone.RunID == "" {
-		clone.RunID = util.UUIDToString(task.ID)
-	}
-	if clone.StopClass == "" {
-		clone.StopClass = serviceStopClassForTask(task)
-	}
+	clone = applyServiceStopSnapshotDefaults(clone, task)
 	if !clone.Available && clone.MissingReason == "" {
 		clone.MissingReason = "daemon_did_not_report_stop_snapshot"
 		if task.Status == "cancelled" {
@@ -239,6 +290,38 @@ func normalizeServiceStopSnapshotRef(ref *protocol.StopSnapshotRef, task db.Agen
 	}
 	protocol.SanitizeStopSnapshotRef(clone)
 	return clone
+}
+
+// RecordRecentStopSnapshotReference persists the latest daemon-refreshed
+// recent snapshot reference in the existing task context JSONB. Usage
+// telemetry is advisory: malformed or mismatched references are ignored and
+// write failures are returned for the caller to log without failing billing.
+func (s *TaskService) RecordRecentStopSnapshotReference(ctx context.Context, taskID pgtype.UUID, ref *protocol.StopSnapshotRef) error {
+	if s == nil || s.Queries == nil || !taskID.Valid || ref == nil {
+		return nil
+	}
+	clone := ref.Clone()
+	if clone == nil || !clone.Available {
+		return nil
+	}
+	taskIDText := util.UUIDToString(taskID)
+	if clone.RunID == "" {
+		clone.RunID = taskIDText
+	}
+	if clone.RunID != taskIDText {
+		return nil
+	}
+	raw, err := json.Marshal(clone)
+	if err != nil {
+		return fmt.Errorf("encode recent stop snapshot reference: %w", err)
+	}
+	if err := s.Queries.SetAgentTaskRecentStopSnapshot(ctx, db.SetAgentTaskRecentStopSnapshotParams{
+		ID:           taskID,
+		StopSnapshot: raw,
+	}); err != nil {
+		return fmt.Errorf("store recent stop snapshot reference: %w", err)
+	}
+	return nil
 }
 
 func stopSnapshotRefFromComment(content string, task db.AgentTaskQueue) *protocol.StopSnapshotRef {
@@ -749,7 +832,7 @@ func ensureTerminalRecoveryCommentTx(ctx context.Context, q *db.Queries, issue d
 		IssueID:      issue.ID,
 		WorkspaceID:  issue.WorkspaceID,
 		AuthorType:   "system",
-		AuthorID:     pgtype.UUID{},
+		AuthorID:     pgtype.UUID{Valid: true},
 		Content:      content,
 		Type:         "system",
 		ParentID:     terminalRecoveryParentIDForTask(ctx, q, task, issue),
@@ -1124,6 +1207,14 @@ func (s *TaskService) dispatchTerminalRecoveryTx(ctx context.Context, qtx *db.Qu
 }
 
 func (s *TaskService) enqueueTerminalDiagnosisTx(ctx context.Context, qtx *db.Queries, out *terminalRecoveryOutcome, issue db.Issue, agent db.Agent, failed db.AgentTaskQueue, receipt db.Comment, recipientSource string) (*db.AgentTaskQueue, error) {
+	// Triage has no derived executor: a pending Triage issue must not start an
+	// automatic diagnosis run, matching the delegated failure recovery guard.
+	if issue.TriageState.Valid {
+		slog.Info("terminal diagnosis skipped: issue is in triage",
+			"issue_id", util.UUIDToString(issue.ID),
+			"failed_task_id", util.UUIDToString(failed.ID))
+		return nil, nil
+	}
 	existing, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
 		EvidenceKind: terminalDiagnosisEvidenceKind, EvidenceRefID: failed.ID,
 	})
@@ -1236,6 +1327,7 @@ func (s *TaskService) escalateTerminalRecoveryTx(ctx context.Context, qtx *db.Qu
 	// references this run's persisted snapshot, or the nearest earlier chain
 	// run's available snapshot, and otherwise states unavailability explicitly.
 	escalationRef := s.latestTerminalStopSnapshotRef(ctx, qtx, issue, task, receipt, chain)
+	escalationRef = cloneRefWithStopClass(escalationRef, "chain_escalated")
 	escalationText := formatTerminalRecoveryEscalationWithRef(task, chain.Consecutive, escalationRef)
 	comment, created, err := ensureTerminalRecoveryCommentTx(ctx, qtx, issue, task, terminalRecoveryEscalationPrefix, escalationText)
 	if err != nil {
@@ -1298,7 +1390,7 @@ func (s *TaskService) dispatchTerminalDiagnosisFailureTx(ctx context.Context, qt
 			IssueID:      issue.ID,
 			WorkspaceID:  issue.WorkspaceID,
 			AuthorType:   "system",
-			AuthorID:     pgtype.UUID{},
+			AuthorID:     pgtype.UUID{Valid: true},
 			Content:      content,
 			Type:         "system",
 			ParentID:     terminalRecoveryParentIDForTask(ctx, qtx, task, issue),
@@ -1362,6 +1454,106 @@ func replaceStopSnapshotLine(content, line string) string {
 	return lines[0] + "\n" + line + "\n" + strings.Join(lines[1:], "\n")
 }
 
+// updateCommentStopSnapshotRef rewrites the single bounded stop_snapshot line
+// in an existing comment, never downgrading an available reference and using
+// the optimistic revision CAS so a concurrent edit wins.
+func updateCommentStopSnapshotRef(ctx context.Context, qtx *db.Queries, comment db.Comment, ref *protocol.StopSnapshotRef) error {
+	if !comment.ID.Valid || ref == nil {
+		return nil
+	}
+	existing := protocol.ParseStopSnapshotReferenceLine(comment.Content)
+	if existing != nil {
+		if existing.Available && !ref.Available {
+			return nil
+		}
+		if existing.Available && ref.Available && existing.Digest == ref.Digest &&
+			existing.StopSeq == ref.StopSeq && existing.StopClass == ref.StopClass {
+			return nil
+		}
+		if !existing.Available && !ref.Available && existing.MissingReason == ref.MissingReason && existing.StopClass == ref.StopClass {
+			return nil
+		}
+	}
+	newContent := replaceStopSnapshotLine(comment.Content, protocol.StopSnapshotReferenceLine(ref))
+	if newContent == comment.Content {
+		return nil
+	}
+	_, err := qtx.UpdateComment(ctx, db.UpdateCommentParams{
+		ID:               comment.ID,
+		Content:          newContent,
+		SourceTaskID:     comment.SourceTaskID,
+		ExpectedRevision: pgtype.Int8{Int64: comment.Revision, Valid: true},
+		ContentBase:      pgtype.Text{String: comment.Content, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Concurrent edit or update: leave the current version in place.
+		return nil
+	}
+	return err
+}
+
+func updateTerminalRecoveryCommentSnapshotRef(ctx context.Context, qtx *db.Queries, issue db.Issue, task db.AgentTaskQueue, prefix string, ref *protocol.StopSnapshotRef) error {
+	comment, found, err := getTerminalRecoveryComment(ctx, qtx, issue, task.ID, prefix)
+	if err != nil || !found {
+		return err
+	}
+	if err := updateCommentStopSnapshotRef(ctx, qtx, comment, ref); err != nil {
+		return fmt.Errorf("update terminal %s stop snapshot reference: %w", strings.TrimSpace(strings.TrimSuffix(prefix, ":")), err)
+	}
+	return nil
+}
+
+// refreshQueuedRecoveryHandoffSnapshotsTx re-renders handoff notes for already
+// queued recovery runs when a late ack or recent-ref fallback resolves the
+// snapshot reference. Dispatched/running rows are untouched because their
+// claim payload is immutable.
+func (s *TaskService) refreshQueuedRecoveryHandoffSnapshotsTx(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) error {
+	diagnoses, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
+		EvidenceKind:  terminalDiagnosisEvidenceKind,
+		EvidenceRefID: task.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("list queued terminal diagnoses for snapshot backfill: %w", err)
+	}
+	for i := range diagnoses {
+		diagnosis := diagnoses[i]
+		if diagnosis.Status == "queued" {
+			prompt := buildTerminalRecoveryDiagnosisPromptWithRef(task, ref)
+			if !diagnosis.HandoffNote.Valid || diagnosis.HandoffNote.String != prompt {
+				if err := qtx.UpdateQueuedTaskHandoffNote(ctx, db.UpdateQueuedTaskHandoffNoteParams{
+					ID:          diagnosis.ID,
+					HandoffNote: pgtype.Text{String: prompt, Valid: true},
+				}); err != nil {
+					return fmt.Errorf("update queued terminal diagnosis handoff: %w", err)
+				}
+			}
+		}
+		continuations, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
+			EvidenceKind:  terminalContinuationEvidenceKind,
+			EvidenceRefID: diagnosis.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("list queued terminal continuations for snapshot backfill: %w", err)
+		}
+		for j := range continuations {
+			continuation := continuations[j]
+			if continuation.Status != "queued" {
+				continue
+			}
+			prompt := buildTerminalRecoveryResumePromptWithRef(task, diagnosis, ref)
+			if !continuation.HandoffNote.Valid || continuation.HandoffNote.String != prompt {
+				if err := qtx.UpdateQueuedTaskHandoffNote(ctx, db.UpdateQueuedTaskHandoffNoteParams{
+					ID:          continuation.ID,
+					HandoffNote: pgtype.Text{String: prompt, Valid: true},
+				}); err != nil {
+					return fmt.Errorf("update queued terminal continuation handoff: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // RecordTerminalStopSnapshotReference updates the existing abnormal terminal
 // receipt (and any escalation/alert comment created before the daemon ack) with
 // the persisted stop snapshot reference or explicit unavailable reason. It
@@ -1378,11 +1570,18 @@ func (s *TaskService) RecordTerminalStopSnapshotReference(ctx context.Context, t
 		if err != nil {
 			return fmt.Errorf("load task for stop snapshot reference: %w", err)
 		}
-		if !task.IssueID.Valid || skipGenericTerminalRecovery(task) {
+		if !task.IssueID.Valid {
 			return nil
 		}
 		if strings.TrimSpace(task.FailureReason.String) == "" && strings.TrimSpace(failureReason) != "" {
 			task.FailureReason = pgtype.Text{String: strings.TrimSpace(failureReason), Valid: true}
+		}
+		normalized := normalizeServiceStopSnapshotRef(ref, task)
+		if skipGenericTerminalRecovery(task) {
+			if task.Status == "failed" && task.DelegatedFromTaskID.Valid {
+				return s.updateDelegatedFailureStopSnapshotRefs(ctx, qtx, task, normalized)
+			}
+			return nil
 		}
 		issue, err := qtx.GetIssue(ctx, task.IssueID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1391,50 +1590,72 @@ func (s *TaskService) RecordTerminalStopSnapshotReference(ctx context.Context, t
 		if err != nil {
 			return fmt.Errorf("load issue for stop snapshot reference: %w", err)
 		}
-		normalized := normalizeServiceStopSnapshotRef(ref, task)
 		for _, prefix := range []string{terminalRecoveryReceiptPrefix, terminalRecoveryEscalationPrefix, terminalRecoveryAlertPrefix} {
-			if err := updateTerminalRecoveryCommentSnapshotRef(ctx, qtx, issue, task, prefix, normalized); err != nil {
+			refForPrefix := normalized
+			if prefix == terminalRecoveryEscalationPrefix {
+				refForPrefix = cloneRefWithStopClass(normalized, "chain_escalated")
+			}
+			if err := updateTerminalRecoveryCommentSnapshotRef(ctx, qtx, issue, task, prefix, refForPrefix); err != nil {
 				return err
 			}
+		}
+		if err := s.refreshQueuedRecoveryHandoffSnapshotsTx(ctx, qtx, task, normalized); err != nil {
+			return err
 		}
 		return nil
 	})
 }
 
-func updateTerminalRecoveryCommentSnapshotRef(ctx context.Context, qtx *db.Queries, issue db.Issue, task db.AgentTaskQueue, prefix string, ref *protocol.StopSnapshotRef) error {
-	comment, found, err := getTerminalRecoveryComment(ctx, qtx, issue, task.ID, prefix)
-	if err != nil || !found {
-		return err
-	}
-	existing := protocol.ParseStopSnapshotReferenceLine(comment.Content)
-	if existing != nil {
-		if existing.Available && !ref.Available {
-			return nil
-		}
-		if existing.Available && ref.Available && existing.Digest == ref.Digest && existing.StopSeq == ref.StopSeq {
-			return nil
-		}
-		if !existing.Available && !ref.Available && existing.MissingReason == ref.MissingReason {
-			return nil
-		}
-	}
-	newContent := replaceStopSnapshotLine(comment.Content, protocol.StopSnapshotReferenceLine(ref))
-	if newContent == comment.Content {
+func cloneRefWithStopClass(ref *protocol.StopSnapshotRef, stopClass string) *protocol.StopSnapshotRef {
+	if ref == nil {
 		return nil
 	}
-	_, err = qtx.UpdateComment(ctx, db.UpdateCommentParams{
-		ID:               comment.ID,
-		Content:          newContent,
-		SourceTaskID:     comment.SourceTaskID,
-		ExpectedRevision: pgtype.Int8{Int64: comment.Revision, Valid: true},
-		ContentBase:      pgtype.Text{String: comment.Content, Valid: true},
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		// Concurrent edit or update: leave the current version in place.
+	clone := ref.Clone()
+	if clone == nil {
 		return nil
 	}
+	if stopClass != "" {
+		clone.StopClass = stopClass
+	}
+	protocol.SanitizeStopSnapshotRef(clone)
+	return clone
+}
+
+// updateDelegatedFailureStopSnapshotRefs backfills the durable delegated
+// recovery signal and its terminal stop notice with the daemon's reported or
+// recent snapshot reference. The stop notice keeps the retry_exhausted class
+// required by the N-1 stop-class vocabulary.
+func (s *TaskService) updateDelegatedFailureStopSnapshotRefs(ctx context.Context, qtx *db.Queries, task db.AgentTaskQueue, ref *protocol.StopSnapshotRef) error {
+	target, err := loadDelegatedFailureRecoveryTarget(ctx, qtx, task)
 	if err != nil {
-		return fmt.Errorf("update terminal %s stop snapshot reference: %w", strings.TrimSpace(strings.TrimSuffix(prefix, ":")), err)
+		return fmt.Errorf("resolve delegated failure target for stop snapshot: %w", err)
+	}
+	if target == nil {
+		return nil
+	}
+	recoveryComment, err := qtx.GetDelegatedFailureRecoveryComment(ctx, db.GetDelegatedFailureRecoveryCommentParams{
+		IssueID:      target.issue.ID,
+		WorkspaceID:  target.issue.WorkspaceID,
+		SourceTaskID: task.ID,
+	})
+	if err == nil {
+		if updateErr := updateCommentStopSnapshotRef(ctx, qtx, recoveryComment, ref); updateErr != nil {
+			return fmt.Errorf("update delegated recovery signal snapshot reference: %w", updateErr)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("load delegated recovery signal for stop snapshot: %w", err)
+	}
+	stopComment, err := qtx.GetDelegatedFailureRecoveryExhaustionComment(ctx, db.GetDelegatedFailureRecoveryExhaustionCommentParams{
+		IssueID:      target.issue.ID,
+		WorkspaceID:  target.issue.WorkspaceID,
+		SourceTaskID: task.ID,
+	})
+	if err == nil {
+		if updateErr := updateCommentStopSnapshotRef(ctx, qtx, stopComment, cloneRefWithStopClass(ref, "retry_exhausted")); updateErr != nil {
+			return fmt.Errorf("update delegated failure stop snapshot reference: %w", updateErr)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("load delegated failure stop notice for stop snapshot: %w", err)
 	}
 	return nil
 }
@@ -1522,7 +1743,7 @@ func (s *TaskService) processTerminalDiagnosis(ctx context.Context, diagnosisID 
 				IssueID:      issue.ID,
 				WorkspaceID:  issue.WorkspaceID,
 				AuthorType:   "system",
-				AuthorID:     pgtype.UUID{},
+				AuthorID:     pgtype.UUID{Valid: true},
 				Content:      content,
 				Type:         "system",
 				ParentID:     terminalRecoveryParentIDForTask(ctx, qtx, task, issue),
@@ -1601,6 +1822,13 @@ func (s *TaskService) loadTerminalDiagnosisOriginal(ctx context.Context, q *db.Q
 }
 
 func (s *TaskService) enqueueTerminalContinuationTx(ctx context.Context, qtx *db.Queries, out *terminalRecoveryOutcome, issue db.Issue, agent db.Agent, original, diagnosis db.AgentTaskQueue, decisionComment db.Comment, snapshotRef *protocol.StopSnapshotRef) (*db.AgentTaskQueue, error) {
+	// Triage has no derived executor; never automatically continue work there.
+	if issue.TriageState.Valid {
+		slog.Info("terminal continuation skipped: issue is in triage",
+			"issue_id", util.UUIDToString(issue.ID),
+			"diagnosis_task_id", util.UUIDToString(diagnosis.ID))
+		return nil, nil
+	}
 	existing, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
 		EvidenceKind: terminalContinuationEvidenceKind, EvidenceRefID: diagnosis.ID,
 	})

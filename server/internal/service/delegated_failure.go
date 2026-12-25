@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
@@ -162,8 +163,28 @@ func resolveDelegatedFailureFallbackNames(ctx context.Context, q *db.Queries, ta
 }
 
 func delegatedFailureRecoveryContent(ctx context.Context, q *db.Queries, target *delegatedFailureRecoveryTarget) string {
+	return delegatedFailureRecoveryContentWithRef(ctx, q, target, nil)
+}
+
+// delegatedFailureRecoveryContentWithRef renders the durable recovery signal
+// with the bounded N-1 stop_snapshot reference line. A daemon-reported
+// reference wins; otherwise the recent persisted reference from task context
+// is used; otherwise the line states an explicit unavailable reason.
+func delegatedFailureRecoveryContentWithRef(ctx context.Context, q *db.Queries, target *delegatedFailureRecoveryTarget, ref *protocol.StopSnapshotRef) string {
 	failedName, crossIssueIdent, coordName := resolveDelegatedFailureFallbackNames(ctx, q, target)
-	return formatDelegatedFailureRecoveryFallback(failedName, crossIssueIdent, coordName)
+	content := formatDelegatedFailureRecoveryFallback(failedName, crossIssueIdent, coordName)
+	normalized := cloneRefWithStopClass(ref, "")
+	if target != nil {
+		normalized = normalizeServiceStopSnapshotRef(ref, target.failed)
+	}
+	if normalized != nil {
+		// The recovery signal is user-visible comment content, so it keeps the
+		// bounded reference but omits the internal run UUID. Task lineage stays
+		// on source_task_id and the claim-time prompt.
+		normalized = normalized.Clone()
+		normalized.RunID = ""
+	}
+	return content + "\n" + protocol.StopSnapshotReferenceLine(normalized)
 }
 
 func formatDelegatedFailureRecoveryFallback(failedName, issueIdent, coordName string) string {
@@ -182,11 +203,48 @@ func formatDelegatedFailureRecoveryFallback(failedName, issueIdent, coordName st
 }
 
 func delegatedFailureRecoveryStopContent(ctx context.Context, q *db.Queries, target *delegatedFailureRecoveryTarget, stop delegatedRecoveryStop) string {
+	ref := delegatedFailureStopSnapshotRef(target)
+	return delegatedFailureRecoveryStopContentWithRef(ctx, q, target, stop, ref)
+}
+
+// delegatedFailureStopSnapshotRef resolves the reference carried by the
+// delegated failure stop notice. An available reference from the recovery
+// signal wins, then the failed task's latest recent snapshot, otherwise an
+// explicit unavailable reason. The reference is labelled retry_exhausted so
+// the N-1 stop-class vocabulary has a producer for recovery-attempt exhaustion.
+func delegatedFailureStopSnapshotRef(target *delegatedFailureRecoveryTarget) *protocol.StopSnapshotRef {
+	if target == nil {
+		return cloneRefWithStopClass(&protocol.StopSnapshotRef{
+			Available:     false,
+			MissingReason: "snapshot_not_reported",
+		}, "retry_exhausted")
+	}
+	var ref *protocol.StopSnapshotRef
+	if target.comment.ID.Valid {
+		if parsed := protocol.ParseStopSnapshotReferenceLine(target.comment.Content); parsed != nil {
+			ref = parsed
+		}
+	}
+	normalized := normalizeServiceStopSnapshotRef(ref, target.failed)
+	return cloneRefWithStopClass(normalized, "retry_exhausted")
+}
+
+func delegatedFailureRecoveryStopContentWithRef(ctx context.Context, q *db.Queries, target *delegatedFailureRecoveryTarget, stop delegatedRecoveryStop, ref *protocol.StopSnapshotRef) string {
 	failedName, crossIssueIdent, coordName := resolveDelegatedFailureFallbackNames(ctx, q, target)
-	return formatDelegatedFailureStop(stop, failedName, crossIssueIdent, coordName)
+	if ref == nil && target != nil {
+		ref = delegatedFailureStopSnapshotRef(target)
+	}
+	return formatDelegatedFailureStopWithRef(stop, failedName, crossIssueIdent, coordName, ref)
 }
 
 func formatDelegatedFailureStop(stop delegatedRecoveryStop, failedName, issueIdent, coordName string) string {
+	return formatDelegatedFailureStopWithRef(stop, failedName, issueIdent, coordName, nil)
+}
+
+func formatDelegatedFailureStopWithRef(stop delegatedRecoveryStop, failedName, issueIdent, coordName string, ref *protocol.StopSnapshotRef) string {
+	if ref == nil {
+		ref = delegatedFailureStopSnapshotRef(nil)
+	}
 	subject := "the delegated run"
 	switch {
 	case failedName != "" && issueIdent != "":
@@ -200,22 +258,25 @@ func formatDelegatedFailureStop(stop delegatedRecoveryStop, failedName, issueIde
 	if coordName != "" {
 		coordinator = coordName
 	}
+	var content string
 	switch stop {
 	case delegatedRecoveryProviderRefused:
-		return fmt.Sprintf(
+		content = fmt.Sprintf(
 			"Automatic recovery stopped without notifying %s again: %s failed again after the provider refused an earlier attempt over quota or access. Check the provider's quota and sign-in, then retry manually or choose another agent.",
 			coordinator, subject,
 		)
 	case delegatedRecoveryRepeatedFailure:
-		return fmt.Sprintf(
+		content = fmt.Sprintf(
 			"Automatic recovery stopped without notifying %s again: %s failed %d times. Check the failure, then retry manually or choose another agent.",
 			coordinator, subject, delegatedFailureRecoveryMaxWorkerFailures,
 		)
+	default:
+		content = fmt.Sprintf(
+			"Automatic recovery stopped after %d attempts to notify %s about %s. No more automatic retries will be created; please retry or handle the task manually.",
+			delegatedFailureRecoveryMaxTaskAttempts,
+			coordinator,
+			subject,
+		)
 	}
-	return fmt.Sprintf(
-		"Automatic recovery stopped after %d attempts to notify %s about %s. No more automatic retries will be created; please retry or handle the task manually.",
-		delegatedFailureRecoveryMaxTaskAttempts,
-		coordinator,
-		subject,
-	)
+	return content + "\n" + protocol.StopSnapshotReferenceLine(ref)
 }

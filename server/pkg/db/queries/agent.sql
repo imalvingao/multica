@@ -2181,6 +2181,39 @@ UPDATE agent_task_queue
 SET durable_work_dir = COALESCE(durable_work_dir, sqlc.arg('durable_work_dir'))
 WHERE id = sqlc.arg('id') AND status = 'cancelled';
 
+-- name: SetAgentTaskWorkDirIfCancelled :exec
+-- Records the run workdir on a CANCELLED task from the daemon's cancel ack.
+-- Normal runs persist work_dir through PinTaskSession, which is best-effort;
+-- a cancellation before the session pointer lands still needs the
+-- run->work_dir mapping for terminal recovery to locate the bounded stop
+-- snapshot. Never overwrites a recorded value and keeps the same
+-- cancelled-status CAS as the other cancel-ack writes.
+UPDATE agent_task_queue
+SET work_dir = CASE
+    WHEN work_dir IS NULL OR work_dir = '' THEN sqlc.arg('work_dir')
+    ELSE work_dir
+END
+WHERE id = sqlc.arg('id') AND status = 'cancelled';
+
+-- name: SetAgentTaskRecentStopSnapshot :exec
+-- Stores the latest daemon-refreshed recent stop snapshot reference in the
+-- existing task context JSONB. No new column is added; terminal recovery reads
+-- this fallback when a server-side hard stop races ahead of the daemon's final
+-- snapshot write. Sanitized references are passed as JSON by the service.
+UPDATE agent_task_queue
+SET context = COALESCE(context, '{}'::jsonb) ||
+    jsonb_build_object('recent_stop_snapshot', sqlc.arg('stop_snapshot')::jsonb)
+WHERE id = sqlc.arg('id');
+
+-- name: UpdateQueuedTaskHandoffNote :exec
+-- Re-renders the handoff note of a still-queued task (for example a terminal
+-- recovery diagnosis task) after a late daemon cancel ack supplies the real
+-- stop snapshot reference. Dispatched or running tasks already hold an
+-- immutable claim payload and are left untouched.
+UPDATE agent_task_queue
+SET handoff_note = sqlc.arg('handoff_note')
+WHERE id = sqlc.arg('id') AND status = 'queued';
+
 -- name: IsTaskSessionRetired :one
 -- Whether any run of this agent explicitly retired session_id. The
 -- manual-retry claim path resumes from its exact source task instead of

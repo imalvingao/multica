@@ -23,6 +23,11 @@ const (
 	stopStateMaxListItems = 32
 	stopStateMaxItemRunes = 200
 	stopStateMaxNextStep  = 1000
+	// A periodic progress refresh is a recent-state snapshot, not a final
+	// stop decision. The server records the actual stop class when it cites
+	// this snapshot; in_progress keeps the persisted file honest meanwhile.
+	stopStateRecentClass  = "in_progress"
+	stopStateRecentReason = "recent_snapshot"
 )
 
 var (
@@ -30,9 +35,14 @@ var (
 	// The stop decision is never delayed or cancelled because of this timeout;
 	// tests may shorten it through this seam (it is not a business threshold).
 	stopStateWriteTimeout = 2 * time.Second
-	stopStateWriteFile    = writeStopStateFileAtomic
-	stopStateNow          = time.Now
-	stopStateTempSeq      atomic.Uint64
+	// stopStateRefreshInterval throttles periodic recent-state refreshes so a
+	// long run cannot rewrite the file faster than once per interval. A state
+	// change (accepted evidence/checkpoint or a reminder) bypasses the throttle
+	// while still sharing the single in-flight writer.
+	stopStateRefreshInterval = time.Minute
+	stopStateWriteFile       = writeStopStateFileAtomic
+	stopStateNow             = time.Now
+	stopStateTempSeq         atomic.Uint64
 )
 
 type stopStateStage struct {
@@ -107,11 +117,20 @@ type stopStateSnapshot struct {
 	Snapshot              stopStateMeta          `json:"snapshot"`
 }
 
+// stopStateAuthorizedRoot is one M1-authorized worktree scanned for the
+// bounded git summary. RootHint is the public-safe label persisted in the
+// snapshot; Path is never serialized.
+type stopStateAuthorizedRoot struct {
+	Path     string
+	RootHint string
+}
+
 type stopStateBuildInput struct {
 	RunID                 string
 	IssueID               string
 	WorkspaceID           string
 	WorkDir               string
+	AuthorizedRoots       []stopStateAuthorizedRoot
 	StopSeq               int64
 	StoppedAt             time.Time
 	StopClass             string
@@ -162,6 +181,15 @@ func (p *runProgress) currentStopClass() string {
 	return p.stopClass
 }
 
+func (p *runProgress) currentWorkDir() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.workDir
+}
+
 // writeStopStateForGuard synchronously waits (bounded) for the best-effort
 // pre-stop snapshot write before the guard cancels the run.
 func (p *runProgress) writeStopStateForGuard(trigger, reason string) *protocol.StopSnapshotRef {
@@ -175,53 +203,54 @@ func (p *runProgress) writeStopStateForGuard(trigger, reason string) *protocol.S
 	return p.writeForcedStopState(stopClass, reason, trigger)
 }
 
-// writeForcedStopState persists the bounded stop snapshot and returns its
-// reference (available on success, explicit unavailable on any failure/timeout).
-// It never mutates progress timers, strikes, budgets, evidence counters, or the
-// evidence ledger.
-func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string) *protocol.StopSnapshotRef {
-	if p == nil {
-		return unavailableStopSnapshotRef("", stopClass, "no_progress_state")
+// stopStateAuthorizedRootsLocked snapshots the current M1-authorized root set
+// for the bounded git summary. The current run root is always hint "run"; peer
+// roots follow in enumeration order as authorized_2, authorized_3, ... so no
+// absolute path is serialized.
+func (p *runProgress) stopStateAuthorizedRootsLocked() []stopStateAuthorizedRoot {
+	roots := make([]stopStateAuthorizedRoot, 0, len(p.evidenceRoots))
+	seen := map[string]struct{}{}
+	add := func(path, hint string) bool {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return false
+		}
+		clean := filepath.Clean(path)
+		if _, ok := seen[clean]; ok {
+			return false
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, stopStateAuthorizedRoot{Path: clean, RootHint: hint})
+		return true
 	}
-	p.stopStateMu.Lock()
-	defer p.stopStateMu.Unlock()
+	currentAdded := false
+	for _, root := range p.evidenceRoots {
+		if root.current || root.id == "current" {
+			if add(firstNonEmpty(root.path, p.workDir), "run") {
+				currentAdded = true
+			}
+		}
+	}
+	if !currentAdded && p.workDir != "" {
+		add(p.workDir, "run")
+	}
+	next := 2
+	for _, root := range p.evidenceRoots {
+		if root.current || root.id == "current" {
+			continue
+		}
+		if add(root.path, fmt.Sprintf("authorized_%d", next)) {
+			next++
+		}
+	}
+	return roots
+}
 
-	if stopClass == "" {
-		stopClass = "failed"
-	}
-	if stopReason == "" {
-		stopReason = stopClass
-	}
-	now := stopStateNow().UTC()
-
-	// One forced-stop class/sequence per run: a later final write refreshes the
-	// same run snapshot instead of minting a second sequence.
-	p.mu.Lock()
-	if p.stopClass == "" {
-		p.stopClass = stopClass
-		p.stopReason = stopReason
-		p.stopGuardTrigger = trigger
-		p.stopSeq = 1
-		p.stopStoppedAt = now
-	} else {
-		stopClass = p.stopClass
-		stopReason = p.stopReason
-		trigger = p.stopGuardTrigger
-	}
-	if !p.stopStoppedAt.IsZero() {
-		now = p.stopStoppedAt
-	} else {
-		p.stopStoppedAt = now
-	}
-	seq := p.stopSeq
-	if seq <= 0 {
-		seq = 1
-		p.stopSeq = seq
-	}
+// captureStopStateInputLocked reads the consistent snapshot inputs. The caller
+// holds p.mu; no progress timer, budget, strike, or evidence field is changed.
+func (p *runProgress) captureStopStateInputLocked(now time.Time, seq int64, stopClass, stopReason, trigger string) (stopStateBuildInput, string, string) {
 	workDir := p.workDir
 	taskID := p.stopTaskID
-	issueID := p.stopIssueID
-	workspaceID := p.stopWorkspaceID
 	checkpoint := p.accepted
 	var checkpointCopy *acceptedCheckpoint
 	if checkpoint != nil {
@@ -229,9 +258,6 @@ func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string
 		cp.Evidence = append([]string(nil), checkpoint.Evidence...)
 		checkpointCopy = &cp
 	}
-	evidenceCount := p.evidenceCount
-	evidenceKind := p.effectiveEvidenceKind
-	lastEffective := p.lastEffectiveWall
 	lastEvidence := time.Time{}
 	if p.lastEvidenceAt != nil {
 		lastEvidence = *p.lastEvidenceAt
@@ -242,39 +268,107 @@ func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string
 			rootDigest = d
 		}
 	}
-	scan := p.scanRootEvidence
-	p.mu.Unlock()
-
-	if taskID == "" {
-		taskID = p.stopTaskID
-	}
-	if workDir == "" {
-		ref := unavailableStopSnapshotRef(taskID, stopClass, "no_workdir")
-		ref.StopSeq = seq
-		p.rememberStopSnapshotRef(ref)
-		return ref
-	}
-
 	input := stopStateBuildInput{
 		RunID:                 taskID,
-		IssueID:               issueID,
-		WorkspaceID:           workspaceID,
+		IssueID:               p.stopIssueID,
+		WorkspaceID:           p.stopWorkspaceID,
 		WorkDir:               workDir,
+		AuthorizedRoots:       p.stopStateAuthorizedRootsLocked(),
 		StopSeq:               seq,
 		StoppedAt:             now,
 		StopClass:             stopClass,
 		StopReason:            stopReason,
 		GuardTrigger:          trigger,
 		Checkpoint:            checkpointCopy,
-		EvidenceCount:         evidenceCount,
-		EffectiveEvidenceKind: evidenceKind,
-		LastEffectiveAt:       lastEffective,
+		EvidenceCount:         p.evidenceCount,
+		EffectiveEvidenceKind: p.effectiveEvidenceKind,
+		LastEffectiveAt:       p.lastEffectiveWall,
 		LastEvidenceAt:        lastEvidence,
 		EvidenceDigest:        rootDigest,
-		HasEffectiveEvidence:  evidenceCount > 0,
-		Scan:                  scan,
+		HasEffectiveEvidence:  p.evidenceCount > 0,
+		Scan:                  p.scanRootEvidence,
 	}
+	return input, workDir, taskID
+}
 
+// scheduleStopStateRefreshLocked queues a throttled, asynchronous recent-state
+// refresh. The caller holds p.mu. A state change forces a refresh; ordinary
+// progress ticks share the interval throttle. At most one writer is in flight,
+// and a refresh is dropped once a final stop decision is recorded.
+func (p *runProgress) scheduleStopStateRefreshLocked(wallNow time.Time, force bool) {
+	if p == nil || !p.armed || p.workDir == "" || p.stopStateFinalized || p.stopClass != "" {
+		return
+	}
+	if p.stopStateRefreshInFlight {
+		if force {
+			p.stopStateRefreshPending = true
+		}
+		return
+	}
+	if wallNow.IsZero() {
+		wallNow = stopStateNow()
+	}
+	if !force && !p.stopStateRefreshAt.IsZero() && wallNow.Sub(p.stopStateRefreshAt) < stopStateRefreshInterval {
+		return
+	}
+	p.stopStateRefreshInFlight = true
+	p.stopStateRefreshAt = wallNow.UTC()
+	go p.refreshRecentStopState()
+}
+
+// refreshRecentStopState persists the latest run state through the same
+// bounded atomic writer used by final stops. Failures are silent to progress
+// and never replace the last valid reference; tests can shorten the write
+// timeout seam to inject failures.
+func (p *runProgress) refreshRecentStopState() {
+	defer func() {
+		p.mu.Lock()
+		p.stopStateRefreshInFlight = false
+		pending := p.stopStateRefreshPending && !p.stopStateFinalized && p.stopClass == ""
+		if pending {
+			p.stopStateRefreshPending = false
+			p.stopStateRefreshInFlight = true
+			p.stopStateRefreshAt = stopStateNow().UTC()
+		}
+		p.mu.Unlock()
+		if pending {
+			go p.refreshRecentStopState()
+		}
+	}()
+
+	p.stopStateMu.Lock()
+	defer p.stopStateMu.Unlock()
+
+	p.mu.Lock()
+	if p.stopStateFinalized || p.stopClass != "" || !p.armed || p.workDir == "" {
+		p.mu.Unlock()
+		return
+	}
+	seq := p.stopSeq
+	if seq <= 0 {
+		seq = 1
+	}
+	input, workDir, taskID := p.captureStopStateInputLocked(stopStateNow().UTC(), seq, stopStateRecentClass, stopStateRecentReason, "")
+	p.mu.Unlock()
+	if workDir == "" || taskID == "" {
+		return
+	}
+	ref := writeStopStateBounded(input, workDir, taskID, stopStateRecentClass, seq)
+	if ref == nil || !ref.Available {
+		return
+	}
+	p.mu.Lock()
+	if !p.stopStateFinalized && p.stopClass == "" {
+		clone := ref.Clone()
+		p.stopRef = clone
+		if p.cancelSnapshot != nil {
+			p.cancelSnapshot.stopRef = clone.Clone()
+		}
+	}
+	p.mu.Unlock()
+}
+
+func writeStopStateBounded(input stopStateBuildInput, workDir, taskID, stopClass string, seq int64) *protocol.StopSnapshotRef {
 	writeTimeout := stopStateWriteTimeout
 	writeFile := stopStateWriteFile
 	deadline := time.Now().Add(writeTimeout)
@@ -312,7 +406,6 @@ func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string
 			}
 			ref := unavailableStopSnapshotRef(taskID, stopClass, reason)
 			ref.StopSeq = seq
-			p.rememberStopSnapshotRef(ref)
 			return ref
 		}
 		digest := strings.TrimPrefix(res.snap.Snapshot.Digest, "sha256:")
@@ -325,14 +418,77 @@ func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string
 			Ref:       protocol.StopStateRelPath,
 		}
 		protocol.SanitizeStopSnapshotRef(ref)
-		p.rememberStopSnapshotRef(ref)
-		return ref.Clone()
+		return ref
 	case <-timer.C:
 		ref := unavailableStopSnapshotRef(taskID, stopClass, "write_timeout")
+		ref.StopSeq = seq
+		return ref
+	}
+}
+
+// writeForcedStopState persists the bounded stop snapshot and returns its
+// reference (available on success, explicit unavailable on any failure/timeout).
+// It never mutates progress timers, strikes, budgets, evidence counters, or the
+// evidence ledger.
+func (p *runProgress) writeForcedStopState(stopClass, stopReason, trigger string) *protocol.StopSnapshotRef {
+	if p == nil {
+		return unavailableStopSnapshotRef("", stopClass, "no_progress_state")
+	}
+	if stopClass == "" {
+		stopClass = "failed"
+	}
+	if stopReason == "" {
+		stopReason = stopClass
+	}
+	now := stopStateNow().UTC()
+
+	// One forced-stop class/sequence per run: a later final write refreshes the
+	// same run snapshot instead of minting a second sequence. Marking the final
+	// decision before waiting on the writer makes an in-flight refresh skip
+	// instead of overwriting the final snapshot.
+	p.mu.Lock()
+	if p.stopClass == "" {
+		p.stopClass = stopClass
+		p.stopReason = stopReason
+		p.stopGuardTrigger = trigger
+		p.stopSeq = 1
+		p.stopStoppedAt = now
+	} else {
+		stopClass = p.stopClass
+		stopReason = p.stopReason
+		trigger = p.stopGuardTrigger
+	}
+	if !p.stopStoppedAt.IsZero() {
+		now = p.stopStoppedAt
+	} else {
+		p.stopStoppedAt = now
+	}
+	seq := p.stopSeq
+	if seq <= 0 {
+		seq = 1
+		p.stopSeq = seq
+	}
+	p.stopStateFinalized = true
+	p.stopStateRefreshPending = false
+	input, workDir, taskID := p.captureStopStateInputLocked(now, seq, stopClass, stopReason, trigger)
+	p.mu.Unlock()
+
+	p.stopStateMu.Lock()
+	defer p.stopStateMu.Unlock()
+
+	if taskID == "" {
+		taskID = p.stopTaskID
+	}
+	if workDir == "" {
+		ref := unavailableStopSnapshotRef(taskID, stopClass, "no_workdir")
 		ref.StopSeq = seq
 		p.rememberStopSnapshotRef(ref)
 		return ref
 	}
+
+	ref := writeStopStateBounded(input, workDir, taskID, stopClass, seq)
+	p.rememberStopSnapshotRef(ref)
+	return ref.Clone()
 }
 
 func stopStateFailureReason(err error) string {
@@ -388,10 +544,15 @@ func (p *runProgress) writeStopStateFromServerState(state TaskStatusState, state
 		if trigger := p.cancelTrigger(); trigger != "" {
 			return p.writeStopStateForGuard(trigger, "no_progress_timeout")
 		}
-		if ref := p.currentStopSnapshotRef(); ref != nil {
-			return ref
+		// The status lookup itself failed (for example the server became
+		// unreachable after the cancel signal). Still make one bounded,
+		// best-effort write so recovery has an explicit final snapshot rather
+		// than only a stale refresh or no file at all. Preserve a stop class
+		// already recorded by a watchdog/guard write.
+		if class := p.currentStopClass(); class != "" {
+			return p.writeForcedStopState(class, p.currentStopReason(), p.currentGuardTrigger())
 		}
-		return nil
+		return p.writeForcedStopState("system_cancelled", "server_state_unavailable", "")
 	}
 	stopClass, stopReason, forced := stopClassForServerState(state)
 	if !forced {
@@ -603,36 +764,59 @@ func buildStopStateSnapshot(input stopStateBuildInput, deadline time.Time) (*sto
 		snap.MissingFields = append(snap.MissingFields, "stage.source=unknown", "completed=no_checkpoint", "unfinished=no_checkpoint", "next_step=no_checkpoint")
 	}
 
-	// Scan the run workdir for a bounded git state summary. No file contents
-	// are persisted in the snapshot, only counts and digests.
-	var worktree *stopStateWorktree
+	// Scan every M1-authorized worktree for a bounded git state summary. The
+	// current run root uses root_hint "run"; peers use authorized_2, ... in
+	// order. No file contents or absolute paths are persisted in the snapshot,
+	// only counts, labels and digests.
+	roots := input.AuthorizedRoots
+	if len(roots) == 0 && input.WorkDir != "" {
+		roots = []stopStateAuthorizedRoot{{Path: input.WorkDir, RootHint: "run"}}
+	}
+	var runWorktree *stopStateWorktree
+	var firstWorktreeDigest string
 	scan := input.Scan
 	if scan == nil {
 		scan = scanWorktreeEvidence
 	}
-	if input.WorkDir != "" {
-		if snapEvidence, ok, err := scan(input.WorkDir); err == nil && ok && snapEvidence.Digest != "" {
-			branch := readWorktreeBranch(input.WorkDir)
+	for _, root := range roots {
+		if root.Path == "" {
+			continue
+		}
+		hint := strings.TrimSpace(root.RootHint)
+		if hint == "" {
+			hint = "run"
+		}
+		isRun := hint == "run"
+		snapEvidence, ok, err := scan(root.Path)
+		if err == nil && ok && snapEvidence.Digest != "" {
+			branch := readWorktreeBranch(root.Path)
 			digest := "sha256:" + snapEvidence.Digest
-			worktree = &stopStateWorktree{
-				RootHint: "run", Branch: branch, HeadSHA: snapEvidence.Head,
+			worktree := stopStateWorktree{
+				RootHint: hint, Branch: branch, HeadSHA: snapEvidence.Head,
 				DirtyFileCount: snapEvidence.Files, WorkingTreeDigest: digest,
 			}
-			snap.Git.Worktrees = append(snap.Git.Worktrees, *worktree)
-			if snapEvidence.Head != "" {
-				snap.Artifacts = append(snap.Artifacts, stopStateArtifact{Kind: "commit", RootHint: "run", Locator: snapEvidence.Head, Digest: digest})
+			snap.Git.Worktrees = append(snap.Git.Worktrees, worktree)
+			if firstWorktreeDigest == "" {
+				firstWorktreeDigest = digest
 			}
-		} else if err != nil || !ok {
+			if isRun {
+				wt := worktree
+				runWorktree = &wt
+			}
+			if snapEvidence.Head != "" {
+				snap.Artifacts = append(snap.Artifacts, stopStateArtifact{Kind: "commit", RootHint: hint, Locator: snapEvidence.Head, Digest: digest})
+			}
+		} else if isRun && (err != nil || !ok) {
 			// A non-git workdir is valid; record that no git summary exists.
 			snap.MissingFields = append(snap.MissingFields, "git=not_a_worktree")
 		}
-		if worktree == nil && checkpoint == nil && input.HasEffectiveEvidence {
-			snap.Stage = stopStateStage{Name: "worktree_evidence", Source: "evidence"}
-			if snap.NextStep == "unknown" {
-				snap.NextStep = "Inspect the saved worktree/branch state and continue the unfinished task."
-			}
-			snap.MissingFields = append(snap.MissingFields, "completed=unknown", "unfinished=unknown")
+	}
+	if len(roots) > 0 && runWorktree == nil && checkpoint == nil && input.HasEffectiveEvidence {
+		snap.Stage = stopStateStage{Name: "worktree_evidence", Source: "evidence"}
+		if snap.NextStep == "unknown" {
+			snap.NextStep = "Inspect the saved worktree/branch state and continue the unfinished task."
 		}
+		snap.MissingFields = append(snap.MissingFields, "completed=unknown", "unfinished=unknown")
 	}
 
 	// Last effective progress and evidence summary.
@@ -645,8 +829,11 @@ func buildStopStateSnapshot(input stopStateBuildInput, deadline time.Time) (*sto
 		kind = "none"
 	}
 	evidenceDigest := input.EvidenceDigest
-	if worktree != nil && evidenceDigest == "" {
-		evidenceDigest = strings.TrimPrefix(worktree.WorkingTreeDigest, "sha256:")
+	if runWorktree != nil && evidenceDigest == "" {
+		evidenceDigest = strings.TrimPrefix(runWorktree.WorkingTreeDigest, "sha256:")
+	}
+	if evidenceDigest == "" && firstWorktreeDigest != "" {
+		evidenceDigest = strings.TrimPrefix(firstWorktreeDigest, "sha256:")
 	}
 	if evidenceDigest != "" && !strings.HasPrefix(evidenceDigest, "sha256:") {
 		evidenceDigest = "sha256:" + evidenceDigest

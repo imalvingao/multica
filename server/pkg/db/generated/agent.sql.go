@@ -11599,6 +11599,27 @@ func (q *Queries) SetAgentTaskErrorIfEmpty(ctx context.Context, arg SetAgentTask
 	return err
 }
 
+const setAgentTaskRecentStopSnapshot = `-- name: SetAgentTaskRecentStopSnapshot :exec
+UPDATE agent_task_queue
+SET context = COALESCE(context, '{}'::jsonb) ||
+    jsonb_build_object('recent_stop_snapshot', $1::jsonb)
+WHERE id = $2
+`
+
+type SetAgentTaskRecentStopSnapshotParams struct {
+	StopSnapshot []byte      `json:"stop_snapshot"`
+	ID           pgtype.UUID `json:"id"`
+}
+
+// Stores the latest daemon-refreshed recent stop snapshot reference in the
+// existing task context JSONB. No new column is added; terminal recovery reads
+// this fallback when a server-side hard stop races ahead of the daemon's final
+// snapshot write. Sanitized references are passed as JSON by the service.
+func (q *Queries) SetAgentTaskRecentStopSnapshot(ctx context.Context, arg SetAgentTaskRecentStopSnapshotParams) error {
+	_, err := q.db.Exec(ctx, setAgentTaskRecentStopSnapshot, arg.StopSnapshot, arg.ID)
+	return err
+}
+
 const setAgentTaskRetiredSessionIDIfCancelled = `-- name: SetAgentTaskRetiredSessionIDIfCancelled :execrows
 UPDATE agent_task_queue
 SET retired_session_id = COALESCE(retired_session_id, $1)
@@ -11623,6 +11644,31 @@ func (q *Queries) SetAgentTaskRetiredSessionIDIfCancelled(ctx context.Context, a
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setAgentTaskWorkDirIfCancelled = `-- name: SetAgentTaskWorkDirIfCancelled :exec
+UPDATE agent_task_queue
+SET work_dir = CASE
+    WHEN work_dir IS NULL OR work_dir = '' THEN $1
+    ELSE work_dir
+END
+WHERE id = $2 AND status = 'cancelled'
+`
+
+type SetAgentTaskWorkDirIfCancelledParams struct {
+	WorkDir pgtype.Text `json:"work_dir"`
+	ID      pgtype.UUID `json:"id"`
+}
+
+// Records the run workdir on a CANCELLED task from the daemon's cancel ack.
+// Normal runs persist work_dir through PinTaskSession, which is best-effort;
+// a cancellation before the session pointer lands (or with the runtime
+// offline) still needs the run->work_dir mapping for terminal recovery to
+// locate the bounded stop snapshot. Never overwrites a recorded value and
+// keeps the same cancelled-status CAS as the other cancel-ack writes.
+func (q *Queries) SetAgentTaskWorkDirIfCancelled(ctx context.Context, arg SetAgentTaskWorkDirIfCancelledParams) error {
+	_, err := q.db.Exec(ctx, setAgentTaskWorkDirIfCancelled, arg.WorkDir, arg.ID)
+	return err
 }
 
 const setDeferredChannelIssueTaskRuntimeOverlay = `-- name: SetDeferredChannelIssueTaskRuntimeOverlay :execrows
@@ -12212,5 +12258,25 @@ type UpdateAgentTaskSessionParams struct {
 // straggler goroutine can never contradict a terminal report.
 func (q *Queries) UpdateAgentTaskSession(ctx context.Context, arg UpdateAgentTaskSessionParams) error {
 	_, err := q.db.Exec(ctx, updateAgentTaskSession, arg.ID, arg.SessionID, arg.WorkDir)
+	return err
+}
+
+const updateQueuedTaskHandoffNote = `-- name: UpdateQueuedTaskHandoffNote :exec
+UPDATE agent_task_queue
+SET handoff_note = $1
+WHERE id = $2 AND status = 'queued'
+`
+
+type UpdateQueuedTaskHandoffNoteParams struct {
+	HandoffNote pgtype.Text `json:"handoff_note"`
+	ID          pgtype.UUID `json:"id"`
+}
+
+// Re-renders the handoff note of a still-queued task (for example a terminal
+// recovery diagnosis task) after a late daemon cancel ack supplies the real
+// stop snapshot reference. Dispatched or running tasks already hold an
+// immutable claim payload and are left untouched.
+func (q *Queries) UpdateQueuedTaskHandoffNote(ctx context.Context, arg UpdateQueuedTaskHandoffNoteParams) error {
+	_, err := q.db.Exec(ctx, updateQueuedTaskHandoffNote, arg.HandoffNote, arg.ID)
 	return err
 }

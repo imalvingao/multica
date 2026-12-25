@@ -449,9 +449,13 @@ func TestHandleTaskServerCancellationWritesSnapshotAndReportsRef(t *testing.T) {
 	payload, _ := json.Marshal(acks[0])
 	var parsed struct {
 		StopSnapshot *protocol.StopSnapshotRef `json:"stop_snapshot"`
+		WorkDir      string                    `json:"work_dir"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		t.Fatalf("decode cancel-ack payload: %v", err)
+	}
+	if parsed.WorkDir != repo {
+		t.Fatalf("cancel-ack work_dir = %q, want the run workdir %q", parsed.WorkDir, repo)
 	}
 	if parsed.StopSnapshot == nil || !parsed.StopSnapshot.Available {
 		t.Fatalf("cancel-ack stop_snapshot = %+v, want available", parsed.StopSnapshot)

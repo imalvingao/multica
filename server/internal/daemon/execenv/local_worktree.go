@@ -19,6 +19,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // Local worktree mode gives every task on a local_directory resource its own
@@ -1062,7 +1063,11 @@ func deleteLeftoverRefs(gitRoot, branch string, logger *slog.Logger) {
 // commit" case and (false, err) for a real failure — the distinction callers
 // need to decide whether the tree is safe to discard.
 func commitEverything(worktreePath, message string, allowEmpty bool) (bool, error) {
-	if out, err := runGit(worktreePath, "add", "-A"); err != nil {
+	// The N-1 stop-state snapshot is platform bookkeeping, not agent work; a
+	// baseline replay or final delivery must never commit it to the user's
+	// branch. Exclude the fixed file and its temp siblings at any depth.
+	addArgs := append([]string{"add", "-A", "--"}, stopStateSnapshotExcludes()...)
+	if out, err := runGit(worktreePath, addArgs...); err != nil {
 		return false, fmt.Errorf("git add: %s: %w", strings.TrimSpace(out), err)
 	}
 	// --no-verify: the user's commit hooks are written for the user's own
@@ -1438,11 +1443,23 @@ func seedSnapshotIndex(gitRoot, path string) bool {
 // Matched at any depth, because an in_place resource may point at a
 // subdirectory of this repo.
 func snapshotExcludes() []string {
-	specs := make([]string, 0, len(multicaSidecarDirNames))
+	specs := make([]string, 0, len(multicaSidecarDirNames)+3)
 	for _, name := range multicaSidecarDirNames {
 		specs = append(specs, ":(exclude,glob)**/"+name+"/**")
 	}
+	// A snapshot taken while an in_place task runs must not replay the
+	// platform stop-state file or its temp siblings into another worktree.
+	specs = append(specs, stopStateSnapshotExcludes()...)
 	return specs
+}
+
+// stopStateSnapshotExcludes keeps the N-1 persistent stop-state file and its
+// atomic-write temp siblings out of any user snapshot or delivered branch.
+func stopStateSnapshotExcludes() []string {
+	return []string{
+		":(exclude,glob)**/" + protocol.StopStateRelPath,
+		":(exclude,glob)**/" + protocol.StopStateRelPath + ".tmp-*",
+	}
 }
 
 // branchOwner is the conversation a task branch belongs to. Recorded with the
@@ -2379,10 +2396,11 @@ func treeEntryMode(gitRoot, treeish, path string) string {
 	return mode
 }
 
-// stagedWorktreeTree returns the tree `git add -A` would stage in dir, built in
-// a private copy of dir's index so neither the agent's index nor its files
-// change. Errors — including a missing index to seed from, without which the
-// recorded modes cannot be predicted — fail the caller closed.
+// stagedWorktreeTree returns the tree `git add -A` would stage in dir, minus
+// the daemon's stop-state bookkeeping, built in a private copy of dir's index
+// so neither the agent's index nor its files change. Errors — including a
+// missing index to seed from, without which the recorded modes cannot be
+// predicted — fail the caller closed.
 func stagedWorktreeTree(dir string) (string, error) {
 	tmp, err := os.MkdirTemp("", "multica-repair-index-")
 	if err != nil {
@@ -2394,7 +2412,8 @@ func stagedWorktreeTree(dir string) (string, error) {
 		return "", errors.New("execenv: cannot copy the worktree index")
 	}
 	env := []string{"GIT_INDEX_FILE=" + index}
-	if out, err := runGitEnv(dir, env, "add", "-A"); err != nil {
+	addArgs := append([]string{"add", "-A", "--"}, stopStateSnapshotExcludes()...)
+	if out, err := runGitEnv(dir, env, addArgs...); err != nil {
 		return "", fmt.Errorf("execenv: stage worktree in private index: %s: %w", strings.TrimSpace(out), err)
 	}
 	return runGitTrimmedEnv(dir, env, "write-tree")

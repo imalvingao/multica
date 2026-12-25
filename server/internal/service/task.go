@@ -6540,7 +6540,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	delegatedRecoveryHandled := false
 	if retried == nil && failureReason != taskfailure.ReasonProcessCleanupUnconfirmed.String() && failureReason != taskfailure.ReasonProcessCleanupBlocked.String() {
 		var recoveryErr error
-		delegatedRecoveryHandled, recoveryErr = s.recoverDelegatedTaskFailure(ctx, task)
+		delegatedRecoveryHandled, recoveryErr = s.recoverDelegatedTaskFailureWithRef(ctx, task, report.StopSnapshot)
 		if recoveryErr != nil {
 			slog.Warn("delegated task failure recovery failed",
 				"task_id", util.UUIDToString(task.ID),
@@ -7962,6 +7962,10 @@ func canDispatchDelegatedFailureRecoveryAt(ctx context.Context, q *db.Queries, i
 // the comment itself is platform-authored so it does not create subscriber or
 // mention-notification side effects.
 func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context, failedID pgtype.UUID) (*delegatedFailureRecoveryTarget, bool, error) {
+	return s.ensureDelegatedFailureRecoveryCommentWithRef(ctx, failedID, nil)
+}
+
+func (s *TaskService) ensureDelegatedFailureRecoveryCommentWithRef(ctx context.Context, failedID pgtype.UUID, ref *protocol.StopSnapshotRef) (*delegatedFailureRecoveryTarget, bool, error) {
 	var target *delegatedFailureRecoveryTarget
 	var handoff db.ActivityLog
 	created := false
@@ -7981,6 +7985,15 @@ func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context,
 		})
 		if err == nil {
 			target.comment = comment
+			if ref != nil {
+				normalized := normalizeServiceStopSnapshotRef(ref, failed)
+				if updateErr := updateCommentStopSnapshotRef(ctx, qtx, comment, normalized); updateErr != nil {
+					return fmt.Errorf("update recovery comment snapshot reference: %w", updateErr)
+				}
+				if updated, loadErr := qtx.GetComment(ctx, comment.ID); loadErr == nil {
+					target.comment = updated
+				}
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -7993,7 +8006,7 @@ func (s *TaskService) ensureDelegatedFailureRecoveryComment(ctx context.Context,
 			WorkspaceID:  target.issue.WorkspaceID,
 			AuthorType:   "system",
 			AuthorID:     pgtype.UUID{Valid: true},
-			Content:      delegatedFailureRecoveryContent(ctx, qtx, target),
+			Content:      delegatedFailureRecoveryContentWithRef(ctx, qtx, target, ref),
 			Type:         delegatedFailureRecoveryCommentType,
 			ParentID:     parentID,
 			SourceTaskID: failed.ID,
@@ -8092,6 +8105,9 @@ func (s *TaskService) stopDelegatedFailureRecovery(ctx context.Context, target *
 		})
 		if err == nil {
 			stopComment = comment
+			if updateErr := updateCommentStopSnapshotRef(ctx, qtx, stopComment, delegatedFailureStopSnapshotRef(target)); updateErr != nil {
+				return fmt.Errorf("update delegated failure stop snapshot reference: %w", updateErr)
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -8372,7 +8388,11 @@ func (s *TaskService) dispatchDelegatedFailureRecovery(ctx context.Context, targ
 // delegated terminal; the production terminal paths deliberately retain their
 // legacy raw-error notice alongside the richer coordinator recovery signal.
 func (s *TaskService) recoverDelegatedTaskFailure(ctx context.Context, failed db.AgentTaskQueue) (handled bool, err error) {
-	target, _, err := s.ensureDelegatedFailureRecoveryComment(ctx, failed.ID)
+	return s.recoverDelegatedTaskFailureWithRef(ctx, failed, nil)
+}
+
+func (s *TaskService) recoverDelegatedTaskFailureWithRef(ctx context.Context, failed db.AgentTaskQueue, ref *protocol.StopSnapshotRef) (handled bool, err error) {
+	target, _, err := s.ensureDelegatedFailureRecoveryCommentWithRef(ctx, failed.ID, ref)
 	if err != nil || target == nil {
 		return false, err
 	}

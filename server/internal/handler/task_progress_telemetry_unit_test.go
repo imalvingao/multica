@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,55 @@ func TestParseTaskUsageTelemetryToleratesMalformedFields(t *testing.T) {
 			got := parseTaskUsageTelemetry(decodeTaskUsageRequest(t, body), now)
 			if got.InvalidReason != tt.reason {
 				t.Fatalf("invalid reason = %q, want %q", got.InvalidReason, tt.reason)
+			}
+		})
+	}
+}
+
+func TestParseTaskUsageTelemetryStopSnapshotReference(t *testing.T) {
+	now := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	valid := map[string]any{
+		"available":  true,
+		"run_id":     "00000000-0000-0000-0000-000000000901",
+		"digest":     digest,
+		"stop_class": "in_progress",
+		"stop_seq":   3,
+		"ref":        "../../escape",
+	}
+	got := parseTaskUsageTelemetry(decodeTaskUsageRequest(t, map[string]any{"stop_snapshot": valid}), now)
+	if got.InvalidReason != "" {
+		t.Fatalf("valid stop snapshot invalidated telemetry: %q", got.InvalidReason)
+	}
+	if got.StopSnapshot == nil || !got.StopSnapshot.Available || got.StopSnapshot.Digest != digest ||
+		got.StopSnapshot.RunID != "00000000-0000-0000-0000-000000000901" || got.StopSnapshot.StopSeq != 3 ||
+		got.StopSnapshot.StopClass != "in_progress" || got.StopSnapshot.Ref != ".multica-stop-state.json" {
+		t.Fatalf("parsed stop snapshot = %+v, want sanitized available reference", got.StopSnapshot)
+	}
+
+	// Malformed, unavailable, and digest-missing references are dropped
+	// without invalidating the rest of the telemetry report.
+	for name, value := range map[string]any{
+		"malformed":         "not-an-object",
+		"malformed digest":  map[string]any{"available": true, "digest": "bad", "run_id": "00000000-0000-0000-0000-000000000901"},
+		"unavailable":       map[string]any{"available": false, "missing_reason": "write_failed"},
+		"null":              nil,
+		"wrong digest type": map[string]any{"available": true, "digest": 42},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := map[string]any{
+				"last_progress_at": now.Add(-time.Minute).Format(time.RFC3339),
+				"stop_snapshot":    value,
+			}
+			telemetry := parseTaskUsageTelemetry(decodeTaskUsageRequest(t, body), now)
+			if telemetry.InvalidReason != "" {
+				t.Fatalf("dropped stop snapshot invalidated telemetry: %q", telemetry.InvalidReason)
+			}
+			if telemetry.StopSnapshot != nil {
+				t.Fatalf("stop snapshot = %+v, want nil", telemetry.StopSnapshot)
+			}
+			if telemetry.LastProgressAt == nil {
+				t.Fatal("valid progress time was lost alongside the dropped stop snapshot")
 			}
 		})
 	}

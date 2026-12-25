@@ -670,6 +670,11 @@ type TaskCancelAck struct {
 	// path discards the rest of the result, so this ack is the only channel
 	// left to report where that work went.
 	BranchName string
+	// WorkDir is the run workdir for the cancelled execution. Persisting it
+	// on the cancelled task row keeps the run->work_dir mapping available to
+	// terminal recovery even when the run was cancelled before a session
+	// pointer was persisted.
+	WorkDir string
 	// DurableWorkDir is the configured local_directory path that became
 	// authoritative after the disposable task worktree was removed.
 	DurableWorkDir string
@@ -713,6 +718,9 @@ func (c *Client) AckTaskCancelled(ctx context.Context, taskID string, ack TaskCa
 	}
 	if ack.BranchName != "" {
 		body["branch_name"] = ack.BranchName
+	}
+	if ack.WorkDir != "" {
+		body["work_dir"] = ack.WorkDir
 	}
 	if ack.DurableWorkDir != "" {
 		body["durable_work_dir"] = ack.DurableWorkDir
@@ -855,6 +863,10 @@ type taskUsageTelemetry struct {
 	LivenessState            string
 	Blocked                  bool
 	ReportProgressCheckpoint bool
+	// StopSnapshot is the latest available reference to the bounded recent
+	// state snapshot persisted in the run workdir. It lets the server cite a
+	// durable file when a hard stop races ahead of the daemon's final write.
+	StopSnapshot *protocol.StopSnapshotRef
 }
 
 func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
@@ -892,6 +904,9 @@ func addTaskUsageTelemetry(body map[string]any, telemetry taskUsageTelemetry) {
 		}
 		body["blocked"] = telemetry.Blocked
 		body["tool_wait_pause"] = progressToolWaitPauseCandidate
+	}
+	if telemetry.StopSnapshot != nil {
+		body["stop_snapshot"] = telemetry.StopSnapshot.Clone()
 	}
 }
 
@@ -1026,8 +1041,11 @@ func (c *Client) ReportEnvironmentCommandResult(ctx context.Context, runtimeID, 
 }
 
 func (c *Client) ReportTaskUsageSnapshot(ctx context.Context, taskID string, usage []TaskUsageEntry, telemetry taskUsageTelemetry) error {
-	if len(usage) == 0 {
+	if len(usage) == 0 && telemetry.StopSnapshot == nil {
 		return nil
+	}
+	if usage == nil {
+		usage = []TaskUsageEntry{}
 	}
 	body := map[string]any{
 		"usage":    usage,

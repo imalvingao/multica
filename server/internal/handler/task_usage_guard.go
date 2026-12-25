@@ -12,6 +12,7 @@ import (
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/progressguard"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const (
@@ -252,6 +253,11 @@ type taskUsageRequest struct {
 	LivenessState         json.RawMessage `json:"liveness_state"`
 	Blocked               json.RawMessage `json:"blocked"`
 	ToolWaitPause         json.RawMessage `json:"tool_wait_pause"`
+	// StopSnapshot is the daemon's latest available reference to the bounded
+	// recent-state file persisted in the run workdir. Optional and strictly
+	// additive: malformed values are dropped without affecting billing or the
+	// progress guard.
+	StopSnapshot json.RawMessage `json:"stop_snapshot"`
 }
 
 // taskProgressTelemetry is the parsed, tolerant view of a usage report's
@@ -270,6 +276,7 @@ type taskProgressTelemetry struct {
 	LivenessState           string
 	Blocked                 bool
 	ToolWaitPause           bool
+	StopSnapshot            *protocol.StopSnapshotRef
 	InvalidReason           string
 }
 
@@ -398,6 +405,18 @@ func parseTaskUsageTelemetry(req taskUsageRequest, now time.Time) taskProgressTe
 	}
 	if parsed, ok := parseOptionalTimeRaw(req.LivenessAt); ok && parsed != nil && !parsed.After(now.Add(progressguard.MaxFutureSkew)) {
 		telemetry.LivenessAt = parsed
+	}
+	// The recent snapshot reference is a strict opt-in safe field: keep only a
+	// fully valid available reference, and drop anything malformed without
+	// marking the whole telemetry report invalid.
+	if len(bytes.TrimSpace(req.StopSnapshot)) > 0 && !bytes.Equal(bytes.TrimSpace(req.StopSnapshot), []byte("null")) {
+		var raw protocol.StopSnapshotRef
+		if err := json.Unmarshal(req.StopSnapshot, &raw); err == nil && raw.Available {
+			ref := raw.Clone()
+			if ref != nil && ref.Available {
+				telemetry.StopSnapshot = ref
+			}
+		}
 	}
 	return telemetry
 }

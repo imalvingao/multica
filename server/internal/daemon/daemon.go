@@ -6993,6 +6993,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// pointer (MUL-8188).
 		state, stateErr := d.client.GetTaskState(finalCtx, task.ID)
 		ack := taskCancelAcknowledgement(result, err, provider)
+		ack.WorkDir = firstNonEmpty(result.WorkDir, progress.currentWorkDir())
 		ack.StopSnapshot = progress.writeStopStateFromServerState(state, stateErr)
 		ack.Handoff = d.noProgressCancelHandoff(finalCtx, task.ID, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
@@ -7055,6 +7056,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// authoritative channel and a stale run's late ack must not touch
 		// them.
 		ack := taskCancelAcknowledgement(result, nil, provider)
+		ack.WorkDir = firstNonEmpty(result.WorkDir, progress.currentWorkDir())
 		ack.StopSnapshot = progress.writeStopStateFromServerState(state, err)
 		ack.Handoff = noProgressHandoffForCancel(state, err, progress, result)
 		if ackErr := d.client.AckTaskCancelled(finalCtx, task.ID, ack); ackErr != nil {
@@ -12306,17 +12308,20 @@ func (d *Daemon) startUsageFlush(ctx context.Context, taskID string, live *atomi
 				default:
 				}
 				entries, _ := live.Load().([]TaskUsageEntry)
-				if len(entries) == 0 {
+				var telemetry taskUsageTelemetry
+				runProgressFromContext(ctx).telemetry(awakeclock.Now()).applyTo(&telemetry)
+				if len(entries) == 0 && telemetry.StopSnapshot == nil {
 					continue
 				}
-				// An idle agent costs nothing: re-posting the numbers the server
-				// already has is traffic, not information.
+				// An idle agent costs nothing: re-posting the same numbers and
+				// the same recent snapshot reference is traffic, not information.
 				key := fmt.Sprintf("%v", entries)
+				if telemetry.StopSnapshot != nil {
+					key += "|" + telemetry.StopSnapshot.Digest + "|" + telemetry.StopSnapshot.StopClass + "|" + fmt.Sprintf("%d", telemetry.StopSnapshot.StopSeq)
+				}
 				if key == reported {
 					continue
 				}
-				var telemetry taskUsageTelemetry
-				runProgressFromContext(ctx).telemetry(awakeclock.Now()).applyTo(&telemetry)
 				// Preserve ordering with the terminal report even when the run is
 				// cancelled. The HTTP timeout still bounds an in-flight request.
 				if err := d.client.ReportTaskUsageSnapshot(context.WithoutCancel(ctx), taskID, entries, telemetry); err != nil {
