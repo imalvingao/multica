@@ -216,9 +216,13 @@ func (h *Handler) agentTaskActorRun(r *http.Request, actorID, workspaceID string
 	if !run.RuntimeOwnerID.Valid {
 		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
-	// The runtime owner is the identity the token authenticates as; a context
-	// that disagrees with the request identity must fail closed.
-	if runtimeOwnerID, err := util.ParseUUID(requestUserID(r)); err != nil || run.RuntimeOwnerID != runtimeOwnerID {
+	// A task token authenticates as its runtime owner, but recordForTrigger
+	// moves RequireTrigger/PreferTrigger requests onto the run's trigger and
+	// rewrites X-User-ID to them. The TaskRun context keeps the original
+	// runtime owner, so accept either that owner or the trigger the run was
+	// recorded for; any other identity disagreement fails closed.
+	requestUser, err := util.ParseUUID(requestUserID(r))
+	if err != nil || (run.RuntimeOwnerID != requestUser && !run.RecordsFor(requestUser)) {
 		return db.AgentTaskQueue{}, db.Agent{}, middleware.TaskRun{}, false
 	}
 	return task, agent, run, true

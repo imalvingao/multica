@@ -187,3 +187,169 @@ func TestTaskRunRecordedForItsTriggerKeepsTheRoleCap(t *testing.T) {
 	f.want(t, "admin's own run on the owner's runtime deleting the owner's shared view",
 		f.call(t, onOwnerRuntime, http.MethodDelete, "/api/issue-views/"+sharedView(), nil), http.StatusNoContent)
 }
+
+// A member's own agent running on someone else's runtime keeps the member's
+// pinned quick-chat agents: listing, pinning and unpinning all act on the
+// trigger's records, never the runtime owner's. A run of another person's
+// agent stays refused, and two people's own runs keep separate records.
+func TestTaskRunTriggeredAgentManagesOwnPinnedAgents(t *testing.T) {
+	f := newRunAuthorityFixture(t)
+	db := f.db
+	ownAgent := mintRunToken(t, db, db.UserID, f.runtimeID, f.agentB, f.memberB)
+	othersAgent := mintRunToken(t, db, db.UserID, f.runtimeID, f.agentB, f.adminC)
+	adminOwnAgent := mintRunToken(t, db, db.UserID, f.runtimeID, f.agentC, f.adminC)
+
+	const pinsPath = "/api/chat/pinned-agents"
+	type pinnedAgent struct {
+		AgentID  string  `json:"agent_id"`
+		Position float64 `json:"position"`
+	}
+	listPins := func(token string) []pinnedAgent {
+		t.Helper()
+		rec := f.call(t, token, http.MethodGet, pinsPath, nil)
+		f.want(t, "list pinned agents", rec, http.StatusOK)
+		var pins []pinnedAgent
+		if err := json.Unmarshal(rec.Body.Bytes(), &pins); err != nil {
+			t.Fatalf("decode pinned agents: %v", err)
+		}
+		return pins
+	}
+	pinnedIDs := func(pins []pinnedAgent) map[string]bool {
+		ids := make(map[string]bool, len(pins))
+		for _, pin := range pins {
+			ids[pin.AgentID] = true
+		}
+		return ids
+	}
+	countFor := func(userID string) int {
+		t.Helper()
+		return db.Count(t, `SELECT count(*) FROM chat_pinned_agent WHERE workspace_id = $1 AND user_id = $2`, db.WorkspaceID, userID)
+	}
+
+	if pins := listPins(ownAgent); len(pins) != 0 {
+		t.Fatalf("own agent run starts with pinned agents %+v, want none", pins)
+	}
+	f.want(t, "member's own run pinning its agent",
+		f.call(t, ownAgent, http.MethodPost, pinsPath, map[string]any{"agent_id": f.agentB}), http.StatusOK)
+	if pins := listPins(ownAgent); !pinnedIDs(pins)[f.agentB] || len(pins) != 1 {
+		t.Fatalf("member's own run sees pinned agents %+v, want only %s", pins, f.agentB)
+	}
+	if got := countFor(f.memberB); got != 1 {
+		t.Errorf("the member has %d chat pins, want 1", got)
+	}
+	if got := countFor(db.UserID); got != 0 {
+		t.Errorf("the runtime owner has %d chat pins after the member's run, want 0", got)
+	}
+
+	// The admin triggered the member's agent, so it cannot manage anyone's pins.
+	f.want(t, "admin-triggered run of the member's agent listing pinned agents",
+		f.call(t, othersAgent, http.MethodGet, pinsPath, nil), http.StatusForbidden)
+	f.want(t, "admin-triggered run of the member's agent pinning an agent",
+		f.call(t, othersAgent, http.MethodPost, pinsPath, map[string]any{"agent_id": f.agentB}), http.StatusForbidden)
+	f.want(t, "admin-triggered run of the member's agent unpinning an agent",
+		f.call(t, othersAgent, http.MethodDelete, pinsPath+"/"+f.agentB, nil), http.StatusForbidden)
+	if got := countFor(f.adminC); got != 0 {
+		t.Errorf("the admin has %d chat pins after their run of another person's agent, want 0", got)
+	}
+	if got := countFor(db.UserID); got != 0 {
+		t.Errorf("the runtime owner has %d chat pins after refused runs, want 0", got)
+	}
+	if pins := listPins(ownAgent); !pinnedIDs(pins)[f.agentB] || len(pins) != 1 {
+		t.Fatalf("refused runs changed the member's pins: %+v", pins)
+	}
+
+	// The admin's own agent keeps the admin's records, separate from the member.
+	f.want(t, "admin's own run pinning the admin's agent",
+		f.call(t, adminOwnAgent, http.MethodPost, pinsPath, map[string]any{"agent_id": f.agentC}), http.StatusOK)
+	if pins := listPins(adminOwnAgent); !pinnedIDs(pins)[f.agentC] || len(pins) != 1 {
+		t.Fatalf("admin's own run sees pinned agents %+v, want only %s", pins, f.agentC)
+	}
+	if pins := listPins(ownAgent); !pinnedIDs(pins)[f.agentB] || len(pins) != 1 {
+		t.Fatalf("member's own run sees admin's pins: %+v", pins)
+	}
+	if got := countFor(f.memberB); got != 1 {
+		t.Errorf("the member has %d chat pins after the admin pinned, want 1", got)
+	}
+	if got := countFor(f.adminC); got != 1 {
+		t.Errorf("the admin has %d chat pins after pinning their agent, want 1", got)
+	}
+	if got := countFor(db.UserID); got != 0 {
+		t.Errorf("the runtime owner has %d chat pins, want 0", got)
+	}
+
+	f.want(t, "member's own run unpinning its agent",
+		f.call(t, ownAgent, http.MethodDelete, pinsPath+"/"+f.agentB, nil), http.StatusNoContent)
+	if pins := listPins(ownAgent); len(pins) != 0 {
+		t.Fatalf("member's own run still sees pinned agents %+v after unpin", pins)
+	}
+	if pins := listPins(adminOwnAgent); !pinnedIDs(pins)[f.agentC] || len(pins) != 1 {
+		t.Fatalf("member's unpin changed the admin's pins: %+v", pins)
+	}
+	f.want(t, "admin's own run unpinning its agent",
+		f.call(t, adminOwnAgent, http.MethodDelete, pinsPath+"/"+f.agentC, nil), http.StatusNoContent)
+	if got := countFor(f.memberB) + countFor(f.adminC) + countFor(db.UserID); got != 0 {
+		t.Errorf("chat pins remain after both unpins: %d", got)
+	}
+}
+
+// PreferTrigger also runs on doc routes. ListDocTaskRuns checks agent
+// visibility through canAccessPrivateAgent, so a trigger's own agent on
+// another runtime must see its run details just as it does on its own runtime.
+func TestTaskRunTriggeredAgentSeesOwnDocTaskRuns(t *testing.T) {
+	f := newRunAuthorityFixture(t)
+	db := f.db
+	ownAgent := mintRunToken(t, db, db.UserID, f.runtimeID, f.agentB, f.memberB)
+
+	rec := f.call(t, testToken, http.MethodPost, "/api/docs", map[string]any{
+		"title": "Shared runbook", "content": "Synthetic doc for trigger access checks.",
+	})
+	f.want(t, "owner creating a doc", rec, http.StatusCreated)
+	docID := createdID(t, "create doc", rec.Body)
+	// Register the doc cleanup first so the child cleanups (run LIFO) finish before it.
+	db.Cleanup(t, `DELETE FROM doc WHERE id = $1`, docID)
+	db.Cleanup(t, `DELETE FROM doc_comment WHERE doc_id = $1`, docID)
+	db.Cleanup(t, `DELETE FROM doc_revision WHERE doc_id = $1`, docID)
+	db.Cleanup(t, `DELETE FROM doc_collab_state WHERE doc_id = $1`, docID)
+	db.Cleanup(t, `DELETE FROM doc_version WHERE doc_id = $1`, docID)
+
+	threadID := uuid.NewString()
+	runID := db.Task(t, f.agentB, dbfx.Cols{
+		"runtime_id": f.runtimeID, "status": "running",
+		"doc_id": docID, "doc_thread_id": threadID, "doc_comment_id": uuid.NewString(),
+		"originator_user_id": f.memberB, "accountable_user_id": f.memberB,
+		"error": "synthetic doc run error",
+	})
+
+	rec = f.call(t, ownAgent, http.MethodGet, "/api/docs/"+docID+"/task-runs", nil)
+	f.want(t, "member's own run listing doc task runs", rec, http.StatusOK)
+	var resp struct {
+		Tasks []struct {
+			ID        string  `json:"id"`
+			AgentID   string  `json:"agent_id"`
+			Error     *string `json:"error"`
+			CanCancel bool    `json:"can_cancel"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode doc task runs: %v", err)
+	}
+	found := false
+	for _, task := range resp.Tasks {
+		if task.ID != runID {
+			continue
+		}
+		found = true
+		if task.AgentID != f.agentB {
+			t.Errorf("doc task agent is %s, want %s", task.AgentID, f.agentB)
+		}
+		if task.Error == nil || *task.Error != "synthetic doc run error" {
+			t.Errorf("member's own run got error %v on its doc task run, want the run error", task.Error)
+		}
+		if !task.CanCancel {
+			t.Error("member's own run cannot cancel its own running doc task")
+		}
+	}
+	if !found {
+		t.Fatalf("member's own run listing doc task runs omitted %s: %s", runID, rec.Body)
+	}
+}

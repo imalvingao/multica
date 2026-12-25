@@ -76,6 +76,14 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   so personal/project/tenant agents outside the actor's scope fold to
   `__restricted_agents__` instead of exposing real agent IDs, while
   workspace-scope private agents remain visible to workspace admins.
+- **Task-token trigger identity consistency (D-06)**: `agentTaskActorRun`
+  validates the actor against both the TaskRun context's original
+  `runtime_owner_id` and `TaskRun.RecordsFor(requestUser)`. Trigger-wrapped
+  `RequireTrigger`/`PreferTrigger` routes rewrite `X-User-ID` to the run trigger
+  after `ForTrigger()`, so requiring `X-User-ID == runtime_owner_id` rejected
+  valid trigger requests. Unrecorded or unrelated identities still fail closed,
+  and all D-05 principal intersection, role caps, terminal/mismatch/
+  cross-workspace rejection and dashboard folding rules remain unchanged.
 - **Revocation task convergence**: member removal, tenant suspension and
   project-access revocation cancel `queued`, `dispatched`, `deferred` and
   `waiting_local_directory` tasks (marking `running` tasks) and record
@@ -202,6 +210,25 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     workspace agent). Targeted suite passed (1.073s), together with prior D-05
     tests (1.135s); full `go test ./internal/handler/... -count=1` passed
     (148.141s); targeted `-race` on the D-05 tests passed (3.542s).
+  - D-06 remediation regression (product review round 4, isolated DB
+    `multica_i74_197_test`): `TestTaskRunKeepsItsTriggersOwnRecords` now passes
+    with trigger != runtime owner (single run 0.07s, package 1.914s), and new
+    `TestTaskRunTriggeredAgentManagesOwnPinnedAgents` covers `GET/POST/DELETE
+    /api/chat/pinned-agents` for an own agent under `RequireTrigger` (records
+    stored under the trigger, not runtime owner/admin), rejects another
+    trigger's agent with 403 and no stray rows, and verifies separate pins for
+    a second trigger. New `TestTaskRunTriggeredAgentSeesOwnDocTaskRuns` covers
+    `GET /api/docs/{id}/task-runs` under `PreferTrigger`, the only other
+    trigger wrapper route calling agent access helpers; the remaining
+    `RequireTrigger`/`PreferTrigger` handlers do not call
+    `accessibleAgentIDs` or `agentTaskActorRun`. New
+    `TestAgentTaskActorRunAcceptsRecordedTriggerAndRejectsIdentityMismatch`
+    covers recorded trigger and runtime owner acceptance plus unrecorded
+    trigger, unrelated user and other-triggered agent rejection. D-05 probe and
+    six D-05-R1/R2 regressions plus docs/dashboard coverage all passed
+    (12 tests, 1.285s); targeted `-race` passed (3.195s); full
+    `go test ./cmd/server -count=1` passed (21.806s); full
+    `go test ./internal/handler/... -count=1` passed (142.198s).
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after
