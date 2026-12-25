@@ -8343,16 +8343,20 @@ func shouldReusePriorWorkdir(task Task, localAssignment *localDirectoryAssignmen
 		return "", false
 	}
 	var marker struct {
-		ManagedBy     string `json:"managed_by"`
-		AgentID       string `json:"agent_id"`
-		IssueID       string `json:"issue_id"`
-		ChatSessionID string `json:"chat_session_id"`
-		DocID         string `json:"doc_id"`
+		ManagedBy          string `json:"managed_by"`
+		AgentID            string `json:"agent_id"`
+		ExecutionNamespace string `json:"execution_namespace"`
+		IssueID            string `json:"issue_id"`
+		ChatSessionID      string `json:"chat_session_id"`
+		DocID              string `json:"doc_id"`
 	}
 	if json.Unmarshal(data, &marker) != nil {
 		return "", false
 	}
 	if marker.ManagedBy != execenv.TaskContextMarkerManagedBy || marker.AgentID != task.AgentID {
+		return "", false
+	}
+	if !execenv.ReuseNamespaceCompatible(root, filepath.Dir(workdir), task.WorkspaceID, task.ExecutionNamespace, prov.ExecutionNamespace, marker.ExecutionNamespace, true) {
 		return "", false
 	}
 	if task.IssueID != "" {
@@ -8522,6 +8526,9 @@ func shouldReusePriorLocalWorktreeRoot(task Task, localAssignment *localDirector
 		prov.WorkspaceID != task.WorkspaceID ||
 		prov.AgentID != task.AgentID ||
 		prov.LocalWorktreeSource == "" {
+		return "", "", false
+	}
+	if !execenv.ReuseNamespaceCompatible(canonicalWorkspacesRoot, resolvedRoot, task.WorkspaceID, task.ExecutionNamespace, prov.ExecutionNamespace, "", false) {
 		return "", "", false
 	}
 	wantSource := localAssignment.RealPath
@@ -10117,6 +10124,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				// PriorWorkDir instead would re-resolve it, so the directory we
 				// locked and the directory we use could differ.
 				WorkDir:               priorWorkDir,
+				WorkspaceID:           task.WorkspaceID,
+				ExecutionNamespace:    task.ExecutionNamespace,
 				Provider:              provider,
 				CodexVersion:          codexVersion,
 				CodexInheritUserHooks: d.cfg.CodexInheritUserHooks,

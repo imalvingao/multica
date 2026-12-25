@@ -498,6 +498,18 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	if params.TaskID == "" {
 		return nil, fmt.Errorf("execenv: task ID is required")
 	}
+	if params.ExecutionNamespace != "" || params.Task.ExecutionNamespace != "" {
+		pNS := strings.TrimSpace(params.ExecutionNamespace)
+		tNS := strings.TrimSpace(params.Task.ExecutionNamespace)
+		if pNS != "" && tNS != "" && pNS != tNS {
+			return nil, fmt.Errorf("execenv: execution namespace mismatch between prepare params %q and task context %q", pNS, tNS)
+		}
+		if pNS == "" {
+			pNS = tNS
+		}
+		params.ExecutionNamespace = pNS
+		params.Task.ExecutionNamespace = pNS
+	}
 
 	var envRoot string
 	var err error
@@ -729,6 +741,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		}
 		if err := WriteManagedEnvProvenance(envRoot, ManagedEnvProvenance{
 			WorkspaceID:         params.WorkspaceID,
+			ExecutionNamespace:  params.ExecutionNamespace,
 			IssueID:             params.Task.IssueID,
 			ChatSessionID:       params.Task.ChatSessionID,
 			DocID:               params.Task.DocID,
@@ -890,8 +903,13 @@ type ReuseParams struct {
 	// task spawns, not only on the fresh-Prepare path.
 	WorkspacesRoot string
 	WorkDir        string
-	Provider       string
-	CodexVersion   string // only used when Provider == "codex"
+	WorkspaceID    string
+	// ExecutionNamespace mirrors PrepareParams.ExecutionNamespace so a reused
+	// env root cannot belong to a different tenant/workspace/project/agent/
+	// initiator namespace than the task claiming it.
+	ExecutionNamespace string
+	Provider           string
+	CodexVersion       string // only used when Provider == "codex"
 	// ResumeSessionID is the prior Codex thread/session ID this reused task
 	// intends to resume, when any. Only consulted when Provider == "codex" and
 	// only used while migrating a legacy per-task home whose sessions/ still
@@ -977,6 +995,21 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 		// the empty RootDir on reuse is fine for the current callers
 		// (GC writes meta from Prepare's result, not Reuse's).
 		rootDir = ""
+	}
+	expectedNS := strings.TrimSpace(params.ExecutionNamespace)
+	taskNS := strings.TrimSpace(params.Task.ExecutionNamespace)
+	if expectedNS != "" && taskNS != "" && expectedNS != taskNS {
+		return nil
+	}
+	if expectedNS == "" {
+		expectedNS = taskNS
+	}
+	params.ExecutionNamespace = expectedNS
+	if rootDir != "" && !reuseEnvNamespaceCompatible(params.WorkspacesRoot, rootDir, expectedNS, params.WorkspaceID) {
+		if logger != nil {
+			logger.Warn("execenv: reused env root execution namespace mismatch; forcing fresh prepare", "root", rootDir)
+		}
+		return nil
 	}
 	env := &Environment{
 		SkillDirectories: make(map[string]string),
@@ -1367,12 +1400,13 @@ const ManagedEnvProvenanceManagedBy = "multica-daemon-managed-env"
 // safety inside that window. It is written for managed conversation envs and
 // local worktrees, never for an in-place user local_directory.
 type ManagedEnvProvenance struct {
-	ManagedBy     string `json:"managed_by"`
-	WorkspaceID   string `json:"workspace_id"`
-	IssueID       string `json:"issue_id,omitempty"`
-	ChatSessionID string `json:"chat_session_id,omitempty"`
-	DocID         string `json:"doc_id,omitempty"`
-	AgentID       string `json:"agent_id"`
+	ManagedBy          string `json:"managed_by"`
+	WorkspaceID        string `json:"workspace_id"`
+	ExecutionNamespace string `json:"execution_namespace,omitempty"`
+	IssueID            string `json:"issue_id,omitempty"`
+	ChatSessionID      string `json:"chat_session_id,omitempty"`
+	DocID              string `json:"doc_id,omitempty"`
+	AgentID            string `json:"agent_id"`
 	// LocalWorktreeSource records the canonical local_directory path for
 	// worktree-mode tasks. It distinguishes a local-worktree env root from a
 	// standard managed workdir root and prevents reuse if the project's
@@ -1409,6 +1443,75 @@ func ReadManagedEnvProvenance(envRoot string) (*ManagedEnvProvenance, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ReuseNamespaceCompatible reports whether an existing env root may be reused
+// by a task in expectedNS. New roots record the namespace in provenance and the
+// workdir marker; older roots predate those fields and are matched against the
+// task-root record instead. Any disagreement, partial record, malformed root
+// record, or a non-empty namespace claim without a matching namespace record
+// fails closed.
+func ReuseNamespaceCompatible(workspacesRoot, envRoot, workspaceID, expectedNS, provenanceNS, markerNS string, markerChecked bool) bool {
+	expectedNS = strings.TrimSpace(expectedNS)
+	provNS := strings.TrimSpace(provenanceNS)
+	markerVal := strings.TrimSpace(markerNS)
+	if provNS != "" && provNS != expectedNS {
+		return false
+	}
+	if markerChecked {
+		if markerVal != "" && markerVal != expectedNS {
+			return false
+		}
+		// A root carrying only one of the two namespace fields is an
+		// interrupted or tampered Prepare record; fail closed rather than
+		// guessing which side is authoritative.
+		if (provNS == "") != (markerVal == "") {
+			return false
+		}
+	}
+	if provNS != "" {
+		// A fully recorded root carries the namespace in provenance and marker.
+		// When a task-root record also exists it must agree; older roots written
+		// before the record existed remain reusable within their namespace.
+		if strings.TrimSpace(workspacesRoot) != "" {
+			rootNS, found, err := ReadTaskRootNamespace(workspacesRoot, envRoot, workspaceID)
+			if err != nil {
+				return false
+			}
+			if found && strings.TrimSpace(rootNS) != expectedNS {
+				return false
+			}
+		}
+		return true
+	}
+	// Roots without provenance namespace (legacy roots or partial records)
+	// fall back to the task-root record, which is authoritative when present.
+	if strings.TrimSpace(workspacesRoot) == "" {
+		return expectedNS == ""
+	}
+	rootNS, found, err := ReadTaskRootNamespace(workspacesRoot, envRoot, workspaceID)
+	if err != nil {
+		return false
+	}
+	if found {
+		return strings.TrimSpace(rootNS) == expectedNS
+	}
+	return expectedNS == ""
+}
+
+// reuseEnvNamespaceCompatible verifies that envRoot still belongs to expectedNS
+// using the provenance record read from disk.
+func reuseEnvNamespaceCompatible(workspacesRoot, envRoot, expectedNS, workspaceID string) bool {
+	prov, err := ReadManagedEnvProvenance(envRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		// Environments that never carried provenance (e.g. legacy partial
+		// prepares) still have to satisfy the task-root namespace record.
+		return ReuseNamespaceCompatible(workspacesRoot, envRoot, workspaceID, expectedNS, "", "", false)
+	}
+	if err != nil {
+		return false
+	}
+	return ReuseNamespaceCompatible(workspacesRoot, envRoot, workspaceID, expectedNS, prov.ExecutionNamespace, "", false)
 }
 
 // Cleanup tears down the execution environment.

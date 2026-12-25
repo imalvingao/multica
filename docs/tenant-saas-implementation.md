@@ -126,14 +126,42 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   any tenant governance read or write, so removed/left admins cannot rename or
   create workspaces, read members/directory/audit/invitations, or call other
   tenant console routes (D-01 regression).
+- **Unified SMTP transport (D-10)**: login, onboarding and notification email
+  all use `internal/smtptransport` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`
+  with `RESEND_FROM_EMAIL` fallback, `SMTP_USERNAME`, `SMTP_PASSWORD`,
+  `SMTP_TLS`, `SMTP_TLS_INSECURE`, `SMTP_EHLO_NAME`). Strict certificate verification stays the default;
+  `SMTP_TLS_INSECURE=true` is the only explicit opt-out. `SMTP_TLS=implicit`
+  supports SMTPS (auto on port 465), STARTTLS upgrades when advertised, PLAIN
+  falls back to LOGIN only when rejected, and send errors omit credentials and
+  verification codes.
+- **Hermes session namespace sharding (D-11)**: Hermes session store paths use
+  the same `ns_<sha256[:8]>` shard as Hermes memory and Codex session stores,
+  with namespace-less legacy tasks keeping the legacy layout. Pruning walks
+  both sharded and legacy layouts and leaves malformed or active stores alone.
+  Per architecture §3.4 D8, only an unchanged legacy task that still carries an
+  empty execution namespace can mount pre-existing unsharded local data. Any
+  task with a non-empty namespace, including after personal-to-tenant expansion,
+  scope change or transfer, mounts only its own namespace shard and never reads
+  another namespace's transcript or unsharded legacy data; old unsharded stores
+  are left for operator retention and cleanup instead of being migrated into a
+  new namespace.
+- **Namespace-safe workdir reuse (D-12)**: `execution_namespace` is recorded in
+  managed-env provenance, the task context marker and task-root `root.json`.
+  Prior workdir and local-worktree reuse require the current task namespace to
+  match every recorded namespace field and fail closed when namespace evidence
+  is missing, malformed, or partial; mismatches receive a fresh isolated
+  directory. Legacy roots written before provenance/marker namespace fields
+  existed are accepted only when the task-root record matches, and tenant mode
+  still refuses runs with a missing namespace.
 - **C5 integration**: workspace closed-by-default join requests and access
   conversion; members-only project default and legacy access preservation;
   agent scope-change/transfer/pause flows; task claim fixes
   `execution_namespace`/tenant/scope and binds task tokens to epoch; workspace
   member removal cascades project membership; daemon injects
   `MULTICA_EXECUTION_NAMESPACE`/`MULTICA_PROJECT_ID`/`MULTICA_TENANT_ID` and
-  shards Hermes memory, Codex session stores and task roots by namespace,
-  failing closed in `tenant` mode when the namespace is missing.
+  shards Hermes memory, Hermes session stores, Codex session stores and task
+  roots by namespace, failing closed in `tenant` mode when the namespace is
+  missing.
 - **C6 tooling**: `cmd/tenant-migrate` (`inventory/preflight/apply/verify/
   rollback`), default tenant creation, backfill, conflicts, readiness checks,
   JSON/Markdown reports.
@@ -270,6 +298,26 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
     reachable/manageable) 38/38 passed. Full `internal/handler`,
     `internal/service`, `internal/authz`, `cmd/server` and targeted
     tenant/agent/project/scope/migration/lifecycle tests passed.
+  - D-10/D-11/D-12 remediation regression: `go test ./internal/smtptransport
+    ./internal/notify -count=1`, targeted `./internal/service` email/SMTP tests
+    and `go test ./internal/verification -count=1` passed (TLS strict reject,
+    insecure opt-in, implicit TLS, STARTTLS, EHLO name, PLAIN→LOGIN fallback, no
+    code/secret leakage). Isolated real-SMTP probes against a built server and
+    isolated DB passed 31/31 checks on both STARTTLS port 25 and implicit TLS
+    port 465: login and onboarding sends returned HTTP 200, self-recipient mail
+    was read via POP3 and verified, external-recipient onboarding send returned
+    200, and server logs contained no credentials or codes. Full `go test
+    ./internal/daemon/execenv -count=1` passed (43s), including
+    `TestHermesSessionStorePathNamespaceIsolation`,
+    `TestPrepareHermesSessionNamespaceDoesNotMountOldTranscript`,
+    `TestPruneHermesSessionStoresNamespacedAndLegacy`, existing Codex
+    session-store isolation tests, and real Hermes ACP smoke
+    `TestHermesManagedHomeRealACPNamespaceIsolation` (real Hermes ACP binary,
+    passed in 9.57s). Full `go test ./internal/daemon -count=1` passed (128s),
+    including workdir/local-worktree reuse regressions (namespace mismatch,
+    missing/malformed records fail closed, legacy root compatibility,
+    same-namespace reuse, real `runTask` cross-namespace fresh workdir, and
+    tenant-mode missing-namespace refusal).
 - Integration fix found during the E2E re-run: the web client sends
   `X-Tenant-ID` once a tenant context is active; it was missing from the CORS
   allowlist, so preflight failed and tenant project pages rendered blank after
@@ -305,8 +353,11 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - Search and some legacy endpoints honor project visibility/tenant membership
   via shared queries, but cross-tenant search-collection enforcement has not
   been covered by a dedicated automated test.
-- Real SMTP/Resend/Aliyun/Tencent delivery was not exercised (no provider
-  credentials); log mode, channel resolution, masking and production guards
+- Real SMTP delivery was verified against an isolated test server and database
+  for STARTTLS and implicit TLS (credentials were supplied only via test
+  environment variables and were not stored or logged). Resend, Aliyun/Tencent
+  SMS and real external SMS delivery were not exercised (no provider
+  credentials); SMS log mode, channel resolution, masking and production guards
   are covered by `internal/notify` and `internal/verification` tests.
 - A long-running soak against the booted dual/tenant processes was not
   performed; full server boot (tenant/dual/legacy), fail-closed startup before

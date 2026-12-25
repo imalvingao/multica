@@ -18,13 +18,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/smtp"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/smtptransport"
 )
 
 // Channel mode names.
@@ -226,32 +227,13 @@ func (d *Dispatcher) logCode(channel, target, purpose, code, requestID string) {
 	}
 }
 
+func verificationEmailBody(code string) string {
+	return fmt.Sprintf("Your verification code is %s. This code expires in 10 minutes.", code)
+}
+
 func (d *Dispatcher) sendSMTP(to, purpose, code string) error {
-	host := os.Getenv("SMTP_HOST")
-	port := os.Getenv("SMTP_PORT")
-	if port == "" {
-		port = "587"
-	}
-	from := os.Getenv("SMTP_FROM_EMAIL")
-	if from == "" {
-		from = os.Getenv("SMTP_USERNAME")
-	}
-	subject := "Your Multica verification code"
-	body := fmt.Sprintf("Your verification code is %s. It expires in 10 minutes.", code)
-	msg := strings.Join([]string{
-		"From: " + from,
-		"To: " + to,
-		"Subject: " + subject,
-		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8",
-		"",
-		body,
-	}, "\r\n")
-	var auth smtp.Auth
-	if user, pass := os.Getenv("SMTP_USERNAME"), os.Getenv("SMTP_PASSWORD"); user != "" {
-		auth = smtp.PlainAuth("", user, pass, host)
-	}
-	return smtp.SendMail(host+":"+port, auth, from, []string{to}, []byte(msg))
+	cfg, _ := smtptransport.ConfigFromEnv("25")
+	return cfg.SendPlain(to, "Your Multica verification code", verificationEmailBody(code))
 }
 
 func (d *Dispatcher) sendResend(ctx context.Context, to, purpose, code string) error {
@@ -259,7 +241,7 @@ func (d *Dispatcher) sendResend(ctx context.Context, to, purpose, code string) e
 		"from":    os.Getenv("RESEND_FROM_EMAIL"),
 		"to":      []string{to},
 		"subject": "Your Multica verification code",
-		"text":    fmt.Sprintf("Your verification code is %s. It expires in 10 minutes.", code),
+		"text":    verificationEmailBody(code),
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(payload))
 	if err != nil {

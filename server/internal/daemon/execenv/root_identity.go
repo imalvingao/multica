@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 const (
@@ -194,6 +196,67 @@ func validateTaskRootRecord(params RootDirParams, recordDir string, record taskR
 		return "", fmt.Errorf("execenv: task root record %s points at %q, which does not match its stable identity", recordDir, record.RelativePath)
 	}
 	return filepath.Join(params.WorkspacesRoot, relative), nil
+}
+
+// ReadTaskRootNamespace returns the execution namespace recorded for the task
+// root at envRoot. It is used to validate legacy roots whose prepare-time
+// provenance and workdir marker predate execution_namespace fields. found is
+// false when no index record points at envRoot; malformed or ambiguous records
+// return an error so callers fail closed.
+func ReadTaskRootNamespace(workspacesRoot, envRoot, workspaceID string) (namespace string, found bool, err error) {
+	if strings.TrimSpace(workspacesRoot) == "" || strings.TrimSpace(envRoot) == "" {
+		return "", false, errors.New("execenv: workspaces root and env root are required")
+	}
+	rootForCompare := workspacesRoot
+	if resolved, resolveErr := util.ResolveSymlinks(workspacesRoot); resolveErr == nil {
+		rootForCompare = resolved
+	}
+	envForCompare := envRoot
+	if resolved, resolveErr := util.ResolveSymlinks(envRoot); resolveErr == nil {
+		envForCompare = resolved
+	}
+	rel, err := filepath.Rel(rootForCompare, envForCompare)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false, fmt.Errorf("execenv: env root %s is not below workspaces root %s", envRoot, workspacesRoot)
+	}
+	rel = filepath.Clean(rel)
+	indexDir := filepath.Join(rootForCompare, taskRootIndexDir)
+	entries, err := os.ReadDir(indexDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("execenv: read task root index: %w", err)
+	}
+	matched := false
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), taskRootPendingPrefix) {
+			continue
+		}
+		recordPath := filepath.Join(indexDir, entry.Name())
+		record, readErr := readTaskRootRecord(recordPath)
+		if readErr != nil {
+			return "", false, fmt.Errorf("execenv: read task root record %s: %w", recordPath, readErr)
+		}
+		if filepath.Clean(record.RelativePath) != rel {
+			continue
+		}
+		if record.WorkspaceID == "" || record.TaskID == "" {
+			return "", false, fmt.Errorf("execenv: task root record %s has incomplete identity", recordPath)
+		}
+		if workspaceID != "" && record.WorkspaceID != workspaceID {
+			continue
+		}
+		if matched {
+			return "", false, fmt.Errorf("execenv: multiple task root records point at %s", rel)
+		}
+		matched = true
+		namespace = record.ExecutionNamespace
+	}
+	if !matched {
+		return "", false, nil
+	}
+	return namespace, true, nil
 }
 
 func validTaskRootSegment(segment, id string, workspace bool) bool {

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,11 +30,17 @@ const hermesSessionStoreRoot = "hermes-sessions"
 const hermesSessionDBEntry = "state.db"
 
 // HermesSessionStorePath returns the persistent session store for
-// (daemonProfile, agentID, sourceHome, conversation), or "" when the session
-// database must stay task-local — no agent to key on, no conversation to key
-// on (neither an issue nor a chat session), or an unresolvable Multica profile
-// dir. The daemon marks the returned path in-use for the task's duration so
-// PruneHermesSessionStores never reclaims it mid-mount.
+// (daemonProfile, execution namespace, agentID, sourceHome, conversation), or
+// "" when the session database must stay task-local — no agent to key on, no
+// conversation to key on (neither an issue nor a chat session), or an
+// unresolvable Multica profile dir. The daemon marks the returned path in-use
+// for the task's duration so PruneHermesSessionStores never reclaims it
+// mid-mount.
+//
+// A non-empty execution namespace shards the store under the same deterministic
+// namespace hash as Hermes memory and Codex session stores, so a scope change
+// or transfer cannot mount another namespace's transcript. Empty namespace
+// keeps the legacy unsharded layout for single-tenant/legacy runs.
 func HermesSessionStorePath(daemonProfile, agentID, sourceHome string, task TaskContextForEnv) string {
 	agent := sanitizePathSegment(agentID)
 	if agent == "" {
@@ -47,8 +54,12 @@ func HermesSessionStorePath(daemonProfile, agentID, sourceHome string, task Task
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(profileDir, hermesSessionStoreRoot, agent,
-		hermesMemoryProfileSegment(sourceHome), conversation)
+	segments := []string{profileDir, hermesSessionStoreRoot}
+	if ns := strings.TrimSpace(task.ExecutionNamespace); ns != "" {
+		segments = append(segments, namespaceShardSegment(ns))
+	}
+	segments = append(segments, agent, hermesMemoryProfileSegment(sourceHome), conversation)
+	return filepath.Join(segments...)
 }
 
 // hermesConversationSegment maps a task to the conversation its transcript
@@ -328,80 +339,129 @@ func PruneHermesSessionStores(daemonProfile string, retention time.Duration, now
 		return 0, 0
 	}
 	root := filepath.Join(profileDir, hermesSessionStoreRoot)
-	agents, err := os.ReadDir(root)
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return 0, 0 // not created yet, or unreadable — nothing to prune
 	}
-	for _, a := range agents {
-		if !a.IsDir() {
+	for _, entry := range entries {
+		if !entry.IsDir() {
 			continue
 		}
-		agentDir := filepath.Join(root, a.Name())
-		profiles, err := os.ReadDir(agentDir)
-		if err != nil {
+		top := filepath.Join(root, entry.Name())
+		// Current layout: hermes-sessions/<ns_xxx>/<agent>/<profile>/<conversation>.
+		// Legacy single-tenant layout: hermes-sessions/<agent>/<profile>/<conversation>.
+		// Recognize namespace shards by their reserved prefix and never descend
+		// through an unknown prefix-shaped directory as if it were an agent.
+		if strings.HasPrefix(entry.Name(), "ns_") {
+			if !isHermesNamespaceShardName(entry.Name()) {
+				continue
+			}
+			agents, readErr := os.ReadDir(top)
+			if readErr != nil {
+				continue
+			}
+			keptAgents := 0
+			for _, a := range agents {
+				if !a.IsDir() {
+					continue
+				}
+				if pruneHermesAgentSessionStores(filepath.Join(top, a.Name()), retention, now, reserve, logger, &removed, &bytesFreed) {
+					keptAgents++
+				}
+			}
+			if keptAgents == 0 {
+				_ = os.Remove(top)
+			}
 			continue
 		}
-		keptProfiles := 0
-		for _, p := range profiles {
-			if !p.IsDir() {
-				continue
-			}
-			profileStoreDir := filepath.Join(agentDir, p.Name())
-			conversations, err := os.ReadDir(profileStoreDir)
-			if err != nil {
-				keptProfiles++
-				continue
-			}
-			kept := 0
-			for _, conv := range conversations {
-				if !conv.IsDir() {
-					continue
-				}
-				storeDir := filepath.Join(profileStoreDir, conv.Name())
-				// Same "newest mtime is last activity, plus total size" walk the
-				// memory store prunes on; SQLite bumps the database's mtime on
-				// every commit, so an advancing conversation keeps its shard fresh.
-				newest, size := hermesMemoryStoreStat(storeDir)
-				if newest.IsZero() || now.Sub(newest) <= retention {
-					kept++
-					continue
-				}
-				var commit func()
-				if reserve != nil {
-					c, ok := reserve(storeDir)
-					if !ok {
-						kept++
-						continue
-					}
-					commit = c
-				}
-				err := os.RemoveAll(storeDir)
-				if commit != nil {
-					commit()
-				}
-				if err != nil {
-					logger.Warn("execenv: prune hermes session store failed", "store", storeDir, "error", err)
-					kept++
-					continue
-				}
-				removed++
-				bytesFreed += size
-			}
-			// Drop the profile dir once its last conversation is gone, then the
-			// agent dir once its last profile is, so the tree does not leave
-			// empty shells behind. os.Remove only succeeds on an empty
-			// directory, so anything still holding content keeps its parents.
-			if kept > 0 {
-				keptProfiles++
-				continue
-			}
-			if err := os.Remove(profileStoreDir); err != nil {
-				keptProfiles++
-			}
-		}
-		if keptProfiles == 0 {
-			_ = os.Remove(agentDir)
-		}
+		_ = pruneHermesAgentSessionStores(top, retention, now, reserve, logger, &removed, &bytesFreed)
 	}
 	return removed, bytesFreed
+}
+
+// isHermesNamespaceShardName matches namespaceShardSegment's exact format so a
+// legacy agent directory can never be mistaken for a namespace shard.
+func isHermesNamespaceShardName(name string) bool {
+	if len(name) != len("ns_")+16 || !strings.HasPrefix(name, "ns_") {
+		return false
+	}
+	for _, r := range name[len("ns_"):] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// pruneHermesAgentSessionStores prunes the conversations under one agent dir
+// and removes empty profile/agent shells. It returns true when anything under
+// the agent survived.
+func pruneHermesAgentSessionStores(agentDir string, retention time.Duration, now time.Time, reserve func(storeDir string) (commit func(), ok bool), logger *slog.Logger, removed *int, bytesFreed *int64) bool {
+	profiles, err := os.ReadDir(agentDir)
+	if err != nil {
+		return true
+	}
+	keptProfiles := 0
+	for _, p := range profiles {
+		if !p.IsDir() {
+			continue
+		}
+		profileStoreDir := filepath.Join(agentDir, p.Name())
+		conversations, err := os.ReadDir(profileStoreDir)
+		if err != nil {
+			keptProfiles++
+			continue
+		}
+		kept := 0
+		for _, conv := range conversations {
+			if !conv.IsDir() {
+				continue
+			}
+			storeDir := filepath.Join(profileStoreDir, conv.Name())
+			// Same "newest mtime is last activity, plus total size" walk the
+			// memory store prunes on; SQLite bumps the database's mtime on
+			// every commit, so an advancing conversation keeps its shard fresh.
+			newest, size := hermesMemoryStoreStat(storeDir)
+			if newest.IsZero() || now.Sub(newest) <= retention {
+				kept++
+				continue
+			}
+			var commit func()
+			if reserve != nil {
+				c, ok := reserve(storeDir)
+				if !ok {
+					kept++
+					continue
+				}
+				commit = c
+			}
+			err := os.RemoveAll(storeDir)
+			if commit != nil {
+				commit()
+			}
+			if err != nil {
+				logger.Warn("execenv: prune hermes session store failed", "store", storeDir, "error", err)
+				kept++
+				continue
+			}
+			*removed = *removed + 1
+			*bytesFreed += size
+		}
+		// Drop the profile dir once its last conversation is gone, then the
+		// agent dir once its last profile is, so the tree does not leave empty
+		// shells behind. os.Remove only succeeds on an empty directory, so
+		// anything still holding content keeps its parents.
+		if kept > 0 {
+			keptProfiles++
+			continue
+		}
+		if err := os.Remove(profileStoreDir); err != nil {
+			keptProfiles++
+		}
+	}
+	if keptProfiles == 0 {
+		_ = os.Remove(agentDir)
+		return false
+	}
+	return true
 }

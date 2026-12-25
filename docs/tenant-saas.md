@@ -36,9 +36,17 @@ Email channel:
 
 | Variable | Description |
 | --- | --- |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP delivery |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP delivery |
+| `SMTP_FROM_EMAIL` | Envelope and header sender; falls back to `RESEND_FROM_EMAIL` |
+| `SMTP_TLS` | `implicit` (aliases `smtps`, `ssl`) starts TLS on connect; `starttls` upgrades when advertised; defaults to `implicit` on port `465` and `starttls` otherwise |
+| `SMTP_TLS_INSECURE` | Set `true` only to skip TLS certificate verification (strict verification is the default) |
+| `SMTP_EHLO_NAME` | EHLO/HELO name announced to strict relays |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Resend delivery (used when SMTP is absent) |
 | `SMTP_USE_LOG_MODE` | Force email log mode |
+
+The same SMTP transport and configuration apply to login, onboarding and
+notification email delivery; SMTP delivery authenticates with `PLAIN` and falls
+back to `LOGIN` when the relay rejects `PLAIN`.
 
 SMS channel:
 

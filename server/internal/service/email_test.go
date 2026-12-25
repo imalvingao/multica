@@ -433,7 +433,7 @@ func TestBuildInvitationParams_ToAndFromPassedThrough(t *testing.T) {
 // --- loginAuth.Start security tests ---
 
 func TestLoginAuth_Start_RefusesUnencryptedRemote(t *testing.T) {
-	auth := &loginAuth{username: "user", password: "pass", host: "smtp.office365.com"}
+	auth := &loginAuth{Username: "user", Password: "pass", Host: "smtp.office365.com"}
 	_, _, err := auth.Start(&smtp.ServerInfo{
 		Name: "smtp.office365.com",
 		TLS:  false,
@@ -447,7 +447,7 @@ func TestLoginAuth_Start_RefusesUnencryptedRemote(t *testing.T) {
 }
 
 func TestLoginAuth_Start_AllowsTLS(t *testing.T) {
-	auth := &loginAuth{username: "user", password: "pass", host: "smtp.office365.com"}
+	auth := &loginAuth{Username: "user", Password: "pass", Host: "smtp.office365.com"}
 	_, _, err := auth.Start(&smtp.ServerInfo{
 		Name: "smtp.office365.com",
 		TLS:  true,
@@ -458,7 +458,7 @@ func TestLoginAuth_Start_AllowsTLS(t *testing.T) {
 }
 
 func TestLoginAuth_Start_AllowsLocalhost(t *testing.T) {
-	auth := &loginAuth{username: "user", password: "pass", host: "localhost"}
+	auth := &loginAuth{Username: "user", Password: "pass", Host: "localhost"}
 	_, _, err := auth.Start(&smtp.ServerInfo{
 		Name: "localhost",
 		TLS:  false,
@@ -469,7 +469,7 @@ func TestLoginAuth_Start_AllowsLocalhost(t *testing.T) {
 }
 
 func TestLoginAuth_Start_RejectsWrongHost(t *testing.T) {
-	auth := &loginAuth{username: "user", password: "pass", host: "smtp.office365.com"}
+	auth := &loginAuth{Username: "user", Password: "pass", Host: "smtp.office365.com"}
 	_, _, err := auth.Start(&smtp.ServerInfo{
 		Name: "evil-relay.example.com",
 		TLS:  true,
@@ -484,7 +484,7 @@ func TestLoginAuth_Start_RejectsWrongHost(t *testing.T) {
 
 func TestLoginAuth_Start_AllowsLoopbackIPs(t *testing.T) {
 	for _, name := range []string{"127.0.0.1", "::1"} {
-		auth := &loginAuth{username: "user", password: "pass", host: name}
+		auth := &loginAuth{Username: "user", Password: "pass", Host: name}
 		_, _, err := auth.Start(&smtp.ServerInfo{
 			Name: name,
 			TLS:  false,
@@ -799,9 +799,9 @@ func TestSendSMTP_LoginAuthRejectsUnencryptedRemote(t *testing.T) {
 	// Since the connection is not TLS and not localhost, loginAuth.Start
 	// must refuse to send credentials.
 	auth := &loginAuth{
-		username: "user",
-		password: "pass",
-		host:     "smtp.remote.example.com",
+		Username: "user",
+		Password: "pass",
+		Host:     "smtp.remote.example.com",
 	}
 	_, _, err := auth.Start(&smtp.ServerInfo{
 		Name: "smtp.remote.example.com",
