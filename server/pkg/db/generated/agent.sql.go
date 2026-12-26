@@ -7119,7 +7119,8 @@ SELECT id, agent_id, issue_id, status, priority, dispatched_at, started_at,
        channel_context_revision, comment_thread_id, cancelled_by_type,
        cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step,
        usage_squad_id, doc_id, doc_thread_id, doc_comment_id,
-       transcript_purged_at, transcript_purged_by, first_dispatched_at
+       transcript_purged_at, transcript_purged_by, first_dispatched_at,
+       tenant_id, project_id, execution_scope, execution_namespace, stopped_reason
 FROM agent_task_queue
 WHERE agent_id = $1
   -- Apply visibility before LIMIT so hidden fallbacks cannot end a page early.
@@ -7206,6 +7207,11 @@ type ListAgentTasksRow struct {
 	TranscriptPurgedAt        pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy        pgtype.UUID        `json:"transcript_purged_by"`
 	FirstDispatchedAt         pgtype.Timestamptz `json:"first_dispatched_at"`
+	TenantID                  pgtype.UUID        `json:"tenant_id"`
+	ProjectID                 pgtype.UUID        `json:"project_id"`
+	ExecutionScope            string             `json:"execution_scope"`
+	ExecutionNamespace        string             `json:"execution_namespace"`
+	StoppedReason             pgtype.Text        `json:"stopped_reason"`
 }
 
 // result is selected as NULL: run history does not return a run's final output,
@@ -7295,6 +7301,11 @@ func (q *Queries) ListAgentTasks(ctx context.Context, arg ListAgentTasksParams) 
 			&i.TranscriptPurgedAt,
 			&i.TranscriptPurgedBy,
 			&i.FirstDispatchedAt,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.ExecutionScope,
+			&i.ExecutionNamespace,
+			&i.StoppedReason,
 		); err != nil {
 			return nil, err
 		}

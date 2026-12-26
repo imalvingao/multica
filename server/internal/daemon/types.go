@@ -133,7 +133,6 @@ type Task struct {
 	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`            // whether the server serves Docs; current servers always send true. Absent on servers predating it, or false where an older server's docs_v1 flag was off: the brief leaves out the `multica doc` and mention://doc lines
 	AgentQuestionsEnabled         bool                   `json:"agent_questions_enabled,omitempty"` // whether the server takes agent questions (MUL-7067); current servers always send true. Absent on older servers, or false where an older server's agent_questions flag was off: the brief leaves out `multica issue question ask`
 	ReplyActionsEnabled           bool                   `json:"reply_actions_enabled,omitempty"`   // whether the server takes built-in reply actions (MUL-11939); current servers always send true. Absent on older servers: the brief leaves out `--action`
-	ReplyActionsEnabled           bool                   `json:"reply_actions_enabled,omitempty"`   // whether the server takes built-in reply actions (MUL-11939); current servers always send true. Absent on older servers: the brief leaves out `--action`
 	PriorSessionID                string                 `json:"prior_session_id,omitempty"`        // Claude session ID from a previous task on this issue
 	IsProjectMainChat             bool                   `json:"is_project_main_chat,omitempty"`
 	PriorWorkDir                  string                 `json:"prior_work_dir,omitempty"`                   // work_dir from a previous task on this issue
