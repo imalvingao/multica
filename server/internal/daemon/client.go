@@ -543,18 +543,19 @@ const (
 
 var errStartClaimRejected = errors.New("task start claim rejected")
 
-// StartTaskOutcome is the negotiated capability and progress policy returned
-// by the task start endpoint. ProgressPolicy is non-nil only when the server
-// echoed progress-checkpoint-v1 and supplied a valid policy.
+// StartTaskOutcome is the negotiated capabilities and progress policy returned
+// by the task start endpoint. ProgressPublished means the server announced
+// the launch itself. ProgressPolicy is non-nil only when the server echoed
+// progress-checkpoint-v1 and supplied a valid policy.
 type StartTaskOutcome struct {
 	SupplementNegotiated        bool
+	ProgressPublished           bool
 	ProgressPolicy              *progressguard.Policy
 	ProgressPolicyInvalidReason string
 }
 
-func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...string) (bool, error) {
-	outcome, err := c.StartTaskWithOutcome(ctx, task, capabilities...)
-	return outcome.SupplementNegotiated, err
+func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...string) (StartTaskOutcome, error) {
+	return c.StartTaskWithOutcome(ctx, task, capabilities...)
 }
 
 func (c *Client) StartTaskWithOutcome(ctx context.Context, task Task, capabilities ...string) (StartTaskOutcome, error) {
@@ -573,6 +574,7 @@ func (c *Client) StartTaskWithOutcome(ctx context.Context, task Task, capabiliti
 			ProcessCleanupCapability string          `json:"process_cleanup_capability"`
 			ProgressPolicyCapability string          `json:"progress_policy_capability"`
 			ProgressPolicy           json.RawMessage `json:"progress_policy"`
+			StartProgressPublished   bool            `json:"start_progress_published"`
 		}
 		// Empty acknowledgements start the task without negotiating supplements.
 		// Invalid JSON fails without retrying; transport read failures can retry.
@@ -582,6 +584,7 @@ func (c *Client) StartTaskWithOutcome(ctx context.Context, task Task, capabiliti
 			}
 		}
 		outcome.SupplementNegotiated = response.SupplementCapability == protocol.DaemonCapabilityTaskSupplementV1
+		outcome.ProgressPublished = response.StartProgressPublished
 		outcome.ProgressPolicy = nil
 		outcome.ProgressPolicyInvalidReason = ""
 		if wantsProgressPolicy {
@@ -1290,8 +1293,9 @@ func (c *Client) RenewToken(ctx context.Context) (*RenewTokenResponse, error) {
 
 // ListWorkspaces fetches the minimal workspace membership set used by the
 // daemon. New servers expose a daemon-specific endpoint with ETag support;
-// when an installed daemon talks to an older server, the first 404 switches
-// this process to the legacy full-workspace endpoint for compatibility.
+// when an installed daemon talks to an older server, the first 404 that the
+// legacy full-workspace endpoint can stand in for switches this process to it.
+// A proxy without a backend answers 404 to both, which must not switch it.
 func (c *Client) ListWorkspaces(ctx context.Context) ([]WorkspaceInfo, error) {
 	c.workspaceMu.Lock()
 	defer c.workspaceMu.Unlock()
@@ -1321,11 +1325,15 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]WorkspaceInfo, error) {
 
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, resp.Body)
+		workspaces, err := c.listLegacyWorkspaces(ctx)
+		if err != nil {
+			return nil, err
+		}
 		c.legacyWorkspaceEndpointEnabled = true
 		c.workspaceETag = ""
 		c.workspaceCache = nil
 		c.workspaceCacheValid = false
-		return c.listLegacyWorkspaces(ctx)
+		return workspaces, nil
 	}
 	if resp.StatusCode == http.StatusNotModified {
 		if !c.workspaceCacheValid {
