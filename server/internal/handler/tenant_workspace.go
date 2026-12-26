@@ -597,14 +597,14 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 			}
 			continue
 		}
+		if !tenantmigrate.IsSupportedDecision(c.Type, item.Decision) {
+			res = map[string]any{"conflict_id": item.ConflictID, "status": "error", "code": "validation_failed"}
+			results = append(results, res)
+			httpStatus = http.StatusUnprocessableEntity
+			continue
+		}
 		switch c.Type {
 		case "guest_membership":
-			if item.Decision != "promote_member" && item.Decision != "keep_guest" {
-				res = map[string]any{"conflict_id": item.ConflictID, "status": "error", "code": "validation_failed"}
-				results = append(results, res)
-				httpStatus = http.StatusUnprocessableEntity
-				continue
-			}
 			if item.Decision == "promote_member" {
 				if err := authz.AssertNotSelfGrant(actor.UserID, c.UserID); err != nil && !asPlatform {
 					auditSelfGrantDenied(ctx, tx, r, actor, tenantID, "tenant.member.guest_promoted", "user", c.UserID)
@@ -656,12 +656,6 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		case "legacy_project_visibility", "legacy_private_project_admin_access":
-			if item.Decision != "convert_project" && item.Decision != "keep_legacy" {
-				res = map[string]any{"conflict_id": item.ConflictID, "status": "error", "code": "validation_failed"}
-				results = append(results, res)
-				httpStatus = http.StatusUnprocessableEntity
-				continue
-			}
 			if item.Decision == "convert_project" {
 				plan, err := h.computeProjectConversionPlan(ctx, c.WorkspaceID, c.ObjectID, actor.UserID)
 				if err != nil {
@@ -688,12 +682,8 @@ func (h *Handler) resolveMigrationConflicts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		default:
-			if item.Decision != "keep_legacy" {
-				res = map[string]any{"conflict_id": item.ConflictID, "status": "error", "code": "validation_failed"}
-				results = append(results, res)
-				httpStatus = http.StatusUnprocessableEntity
-				continue
-			}
+			// Types with no dedicated handler accept keep_legacy only (see
+			// tenantmigrate.SupportedDecisions): record the decision and audit it.
 			if err := recordConflictResolution(ctx, tx, c, item.Decision, actor); err != nil {
 				writeSAASError(w, err)
 				return

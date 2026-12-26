@@ -292,13 +292,30 @@
       "previewTitle": "Aperçu de la conversion des accès",
       "willAdd": "Sera ajouté",
       "willRemove": "Sera retiré",
-      "selfGrantBlocked": "La conversion vous ajouterait comme membre. Un autre administrateur doit la confirmer, ou retirez-vous de la liste.",
+      "selfGrantBlocked": "Cette conversion vous ajouterait comme membre et ne peut pas être exécutée par votre propre compte. Demandez à un autre administrateur de l’entreprise d’effectuer la conversion ou choisissez Conserver l’accès hérité.",
       "confirmApply": "Confirmer la conversion",
       "resolveSelected": "Appliquer les décisions",
       "resolveSuccess": "Décisions de migration enregistrées.",
       "expectedHashMismatch": "Les données sous-jacentes ont changé. Actualisez et relancez l'aperçu.",
       "statusPending": "En attente",
-      "statusResolved": "Résolu"
+      "statusResolved": "Résolu",
+      "conflictTypes": {
+        "legacy_project_visibility": "Visibilité héritée du projet",
+        "legacy_private_project_admin_access": "Accès administrateur hérité du projet privé",
+        "guest_membership": "Appartenance d’invité restreint",
+        "private_agent_scope": "Portée privée de l’agent",
+        "agent_member_targets": "Cibles de membres de l’agent",
+        "orphan_private_agent": "Agent privé orphelin",
+        "orphan_runtime": "Exécution orpheline",
+        "multi_workspace_owner": "Propriétaire multi-espaces de travail",
+        "other": "Autre conflit"
+      },
+      "impacts": {
+        "would_lose_access": "Perdrait l’accès",
+        "behavior_unchanged_but_flagged": "Comportement inchangé, signalé pour confirmation"
+      },
+      "keepLegacyOnly": "Ce type de conflit ne prend en charge que la conservation de l’accès hérité.",
+      "resolveFailuresTitle": "Certaines décisions n’ont pas pu être enregistrées"
     }
   },
   "apply": {

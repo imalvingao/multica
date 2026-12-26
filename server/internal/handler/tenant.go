@@ -894,16 +894,17 @@ func (h *Handler) ListTenantAgents(w http.ResponseWriter, r *http.Request) {
 // report for tenant admins. Workspaces, guests and projects outside the
 // tenant are never scanned or reported.
 func (h *Handler) ListTenantMigrationReports(w http.ResponseWriter, r *http.Request) {
-	_, _, tenant, ok := h.requireTenantAdmin(w, r)
+	actor, _, tenant, ok := h.requireTenantAdmin(w, r)
 	if !ok {
 		return
 	}
-	h.writeMigrationReport(w, r, tenant.ID)
+	h.writeMigrationReport(w, r, tenant.ID, actor.UserID)
 }
 
 // PlatformMigrationReports is the super-admin proxy for one tenant's report.
 func (h *Handler) PlatformMigrationReports(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requirePlatformAdmin(w, r); !ok {
+	actor, ok := h.requirePlatformAdmin(w, r)
+	if !ok {
 		return
 	}
 	tid := chi.URLParam(r, "tid")
@@ -919,11 +920,11 @@ func (h *Handler) PlatformMigrationReports(w http.ResponseWriter, r *http.Reques
 		writeSAASError(w, authz.ErrNotFound)
 		return
 	}
-	h.writeMigrationReport(w, r, tid)
+	h.writeMigrationReport(w, r, tid, actor.UserID)
 }
 
-func (h *Handler) writeMigrationReport(w http.ResponseWriter, r *http.Request, tenantID string) {
-	resp, err := h.buildMigrationReport(r.Context(), tenantID)
+func (h *Handler) writeMigrationReport(w http.ResponseWriter, r *http.Request, tenantID, actorUserID string) {
+	resp, err := h.buildMigrationReport(r.Context(), tenantID, actorUserID)
 	if err != nil {
 		writeSAASError(w, err)
 		return
@@ -931,7 +932,7 @@ func (h *Handler) writeMigrationReport(w http.ResponseWriter, r *http.Request, t
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) buildMigrationReport(ctx context.Context, tenantID string) (map[string]any, error) {
+func (h *Handler) buildMigrationReport(ctx context.Context, tenantID, actorUserID string) (map[string]any, error) {
 	inv, conf, err := tenantmigrate.Inventory(ctx, h.pool(), tenantmigrate.Options{TenantID: tenantID})
 	if err != nil {
 		return nil, err
@@ -947,7 +948,7 @@ func (h *Handler) buildMigrationReport(ctx context.Context, tenantID string) (ma
 			pendingProjects++
 		}
 	}
-	conflicts := h.serializeConflictItems(ctx, tenantID, conf.Items)
+	conflicts := h.serializeConflictItems(ctx, tenantID, actorUserID, conf.Items)
 	blockers := make([]string, 0, len(conf.Readiness.Blockers))
 	for _, b := range conf.Readiness.Blockers {
 		if b.Message != "" {
@@ -986,8 +987,10 @@ func (h *Handler) buildMigrationReport(ctx context.Context, tenantID string) (ma
 
 // serializeConflictItems decorates raw tenantmigrate conflict items with the
 // display and hash fields the migration UI consumes (and keeps expected_hash
-// for conflict resolution callers).
-func (h *Handler) serializeConflictItems(ctx context.Context, tenantID string, items []tenantmigrate.ConflictItem) []map[string]any {
+// for conflict resolution callers). supported_decisions comes from the same
+// mapping the resolver validates against; self_grant_blocked mirrors
+// computeProjectConversionPlan for the current actor on project conflicts.
+func (h *Handler) serializeConflictItems(ctx context.Context, tenantID, actorUserID string, items []tenantmigrate.ConflictItem) []map[string]any {
 	wsNames := map[string]string{}
 	if rows, err := h.DB.Query(ctx, `SELECT id::text, name FROM workspace WHERE tenant_id=$1::uuid`, tenantID); err == nil {
 		for rows.Next() {
@@ -1032,6 +1035,14 @@ func (h *Handler) serializeConflictItems(ctx context.Context, tenantID string, i
 		if c.Type == "guest_membership" {
 			summary = "guest_membership"
 		}
+		supportedDecisions := tenantmigrate.SupportedDecisions(c.Type)
+		recommendedResolution := tenantmigrate.RecommendedResolution(c.Type)
+		selfGrantBlocked := false
+		if c.Type == "legacy_project_visibility" || c.Type == "legacy_private_project_admin_access" {
+			if plan, err := h.computeProjectConversionPlan(ctx, c.WorkspaceID, c.ObjectID, actorUserID); err == nil {
+				selfGrantBlocked = plan.SelfBlocked
+			}
+		}
 		out = append(out, map[string]any{
 			"id":                           c.ID,
 			"type":                         c.Type,
@@ -1052,7 +1063,9 @@ func (h *Handler) serializeConflictItems(ctx context.Context, tenantID string, i
 			"current_effective_access":     c.CurrentEffectiveAccess,
 			"target_rule_effective_access": c.TargetRuleEffectiveAccess,
 			"impact":                       c.Impact,
-			"recommended_resolution":       c.RecommendedResolution,
+			"recommended_resolution":       recommendedResolution,
+			"supported_decisions":          supportedDecisions,
+			"self_grant_blocked":           selfGrantBlocked,
 			"resolved_by":                  c.ResolvedBy,
 			"resolution":                   c.Resolution,
 			"member_count":                 len(c.CurrentEffectiveAccess),

@@ -292,13 +292,30 @@
       "previewTitle": "Vista previa de conversión de acceso",
       "willAdd": "Se añadirá",
       "willRemove": "Se eliminará",
-      "selfGrantBlocked": "La conversión te añadiría como miembro. Otro administrador debe confirmarla o debes quitarte de la lista.",
+      "selfGrantBlocked": "Esta conversión te añadiría como miembro y no puede ejecutarla tu propia cuenta. Pide a otro administrador de la empresa que realice la conversión o elige Conservar acceso heredado.",
       "confirmApply": "Confirmar conversión",
       "resolveSelected": "Aplicar decisiones",
       "resolveSuccess": "Decisiones de migración guardadas.",
       "expectedHashMismatch": "Los datos subyacentes han cambiado. Actualiza y genera la vista previa de nuevo.",
       "statusPending": "Pendiente",
-      "statusResolved": "Resuelto"
+      "statusResolved": "Resuelto",
+      "conflictTypes": {
+        "legacy_project_visibility": "Visibilidad heredada del proyecto",
+        "legacy_private_project_admin_access": "Acceso heredado de administrador de proyecto privado",
+        "guest_membership": "Membresía de invitado restringido",
+        "private_agent_scope": "Alcance privado del agente",
+        "agent_member_targets": "Destinatarios de miembros del agente",
+        "orphan_private_agent": "Agente privado huérfano",
+        "orphan_runtime": "Entorno de ejecución huérfano",
+        "multi_workspace_owner": "Propietario de varios espacios de trabajo",
+        "other": "Otro conflicto"
+      },
+      "impacts": {
+        "would_lose_access": "Se perdería el acceso",
+        "behavior_unchanged_but_flagged": "El comportamiento no cambia, marcado para confirmación"
+      },
+      "keepLegacyOnly": "Esta clase de conflicto solo admite conservar el acceso heredado.",
+      "resolveFailuresTitle": "No se pudieron guardar algunas decisiones"
     }
   },
   "apply": {

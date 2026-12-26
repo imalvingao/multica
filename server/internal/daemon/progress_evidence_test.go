@@ -267,6 +267,21 @@ func TestProgressEvidenceAuthorizationRoots(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
+	// Hold the env root lock for the occupied peer before the progress tracker
+	// seeds its authorized roots. Root enumeration excludes only peers whose
+	// lock is held, so the lock must be in place before construction for the
+	// first roots assertion to exercise occupied-peer exclusion.
+	wsRoot, err := os.OpenRoot(workspaces)
+	if err != nil {
+		t.Fatalf("open workspaces root: %v", err)
+	}
+	defer wsRoot.Close()
+	claim, _, err := execenv.LockEnvRootForReuse(wsRoot, filepath.ToSlash(filepath.Join(wsSeg, "task-occupied")), occupiedEnv)
+	if err != nil || claim == nil {
+		t.Fatalf("lock occupied env root: claim=%v err=%v", claim, err)
+	}
+	defer claim.Release()
+
 	p := newEvidenceProgress(t, currentWorkdir, progressEvidenceConfig{
 		WorkspacesRoot: workspaces,
 		WorkspaceID:    "ws-1",
@@ -283,18 +298,6 @@ func TestProgressEvidenceAuthorizationRoots(t *testing.T) {
 			t.Fatalf("unauthorized root admitted: %s", root.path)
 		}
 	}
-
-	// Hold the env root lock for the occupied peer while writing its file.
-	wsRoot, err := os.OpenRoot(workspaces)
-	if err != nil {
-		t.Fatalf("open workspaces root: %v", err)
-	}
-	defer wsRoot.Close()
-	claim, _, err := execenv.LockEnvRootForReuse(wsRoot, filepath.ToSlash(filepath.Join(wsSeg, "task-occupied")), occupiedEnv)
-	if err != nil || claim == nil {
-		t.Fatalf("lock occupied env root: claim=%v err=%v", claim, err)
-	}
-	defer claim.Release()
 
 	writeAndConfirm := func(callID, target string, at time.Duration, secret string, materialize bool) (bool, string) {
 		p.recordToolUse("Write", callID, map[string]any{"file_path": target}, at, testWallBase.Add(at))

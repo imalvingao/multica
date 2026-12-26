@@ -61,7 +61,9 @@ const (
 	// healthy turns the watchdog killed. 60s clears that evidence with margin
 	// while keeping the fast-fail value (MUL-5542).
 	defaultCodexFirstTurnNoProgressTimeout = 60 * time.Second
-	defaultCodexHandshakeTimeout           = 30 * time.Second
+	// Hard cap on first-turn window restarts, whatever retry count Codex reports.
+	codexFirstTurnReconnectRearmLimit = 5
+	defaultCodexHandshakeTimeout      = 30 * time.Second
 	// defaultCodexTurnInterruptTimeout gives app-server a short, bounded window to
 	// finish an interrupted turn and report its final token usage before the
 	// process is torn down. This mirrors the native Codex stop flow without
@@ -803,7 +805,92 @@ func normalizeCodexMcpServerConfig(server map[string]any) map[string]any {
 		}
 	}
 	normalized["experimental_use_rmcp_client"] = true
+	if _, native := server["http_headers"]; !native {
+		translateCodexEnvHeaders(normalized)
+	}
 	return normalized
+}
+
+// codexEnvRefRe matches a header value that is exactly one environment
+// reference without a default.
+var codexEnvRefRe = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
+
+// translateCodexEnvHeaders moves `${NAME}` header references into the keys
+// Codex resolves from its environment. The canonical config is written for
+// Claude Code, which expands `${NAME}` in headers; Codex sends `http_headers`
+// verbatim, so a bearer token written that way reaches the server as the
+// literal placeholder and the MCP handshake fails with 401.
+//
+//   - `Authorization: Bearer ${NAME}` becomes `bearer_token_env_var = "NAME"`.
+//   - A value that is exactly `${NAME}` becomes an `env_http_headers` entry.
+//   - Anything else stays static: text mixed with a reference, and references
+//     with a default (`${NAME:-default}`, `${NAME:-}`), which Codex cannot
+//     express.
+//
+// Keys the server config already sets explicitly win: a reference for the same
+// header, compared case-insensitively as Codex does, is dropped.
+//
+// Call it only for `http_headers` that came from the canonical `headers`.
+// Native `http_headers`, such as those merged in from the user's own Codex
+// config, are literal by definition.
+func translateCodexEnvHeaders(server map[string]any) {
+	headers, ok := server["http_headers"].(map[string]any)
+	if !ok || len(headers) == 0 {
+		return
+	}
+	envHeaders := map[string]any{}
+	taken := map[string]bool{}
+	if raw, exists := server["env_http_headers"]; exists {
+		existing, ok := raw.(map[string]any)
+		if !ok {
+			return
+		}
+		for name, variable := range existing {
+			envHeaders[name] = variable
+			taken[strings.ToLower(name)] = true
+		}
+	}
+	if _, ok := server["bearer_token_env_var"]; ok {
+		taken["authorization"] = true
+	}
+
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	static := make(map[string]any, len(headers))
+	for _, name := range names {
+		value, _ := headers[name].(string)
+		key := strings.ToLower(name)
+		ref, bearer := value, false
+		if key == "authorization" {
+			ref, bearer = strings.CutPrefix(value, "Bearer ")
+		}
+		match := codexEnvRefRe.FindStringSubmatch(ref)
+		switch {
+		case match == nil:
+			static[name] = headers[name]
+			continue
+		case taken[key]:
+			continue
+		case bearer:
+			server["bearer_token_env_var"] = match[1]
+		default:
+			envHeaders[name] = match[1]
+		}
+		taken[key] = true
+	}
+
+	if len(static) == 0 {
+		delete(server, "http_headers")
+	} else {
+		server["http_headers"] = static
+	}
+	if len(envHeaders) > 0 {
+		server["env_http_headers"] = envHeaders
+	}
 }
 
 func isMulticaMcpSelectorKey(k string) bool {
@@ -1377,9 +1464,9 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			b.cfg.Logger.Debug("codex semantic activity observed", "activity", description)
 			trySendWatchdogEvent(semanticActivityCh, codexWatchdogEvent{activity: description})
 		},
-		onReconnect: func(reason string) {
+		onReconnect: func(reason string, counted bool) {
 			semanticObserved.Store(true)
-			trySendWatchdogEvent(semanticActivityCh, codexWatchdogEvent{reconnect: reason})
+			trySendWatchdogEvent(semanticActivityCh, codexWatchdogEvent{reconnect: reason, counted: counted})
 		},
 		onTurnDone: func(aborted bool) {
 			select {
@@ -1657,9 +1744,10 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		turnStartedAt := lastSemanticActivity
 		lastSemanticActivityDescription := "turn/start"
 		// lastReconnect is the latest reconnect reason since the last progress.
-		// Reconnects never reset a watchdog; a bounded reconnect grace extends the
-		// first-turn deadline once from turn start while the app-server is actively
-		// trying to reach the model service, and only explains a timeout after that.
+		// Reconnects never reset the semantic timer. Counted reconnects before
+		// first progress restart the first-turn window (bounded), and a configured
+		// reconnect grace extends the first-turn deadline once from turn start
+		// while the app-server is actively trying to reach the model service.
 		lastReconnect := ""
 		semanticTimer := time.NewTimer(semanticInactivityTimeout)
 		defer semanticTimer.Stop()
@@ -1672,6 +1760,9 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		var firstTurnNoProgressTimer *time.Timer
 		var firstTurnNoProgressTimerC <-chan time.Time
 		firstTurnProgressObserved := false
+		firstTurnArmedAt := time.Now()
+		firstTurnRearmsLeft := codexFirstTurnReconnectRearmLimit
+		firstTurnRearmed := false
 		if waitingForTurn {
 			firstTurnNoProgressTimer = time.NewTimer(firstTurnNoProgressTimeout)
 			firstTurnNoProgressTimerC = firstTurnNoProgressTimer.C
@@ -1700,12 +1791,29 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			case event := <-semanticActivityCh:
 				if event.reconnect != "" {
 					lastReconnect = event.reconnect
-					if reconnectGrace > 0 && !firstTurnProgressObserved && firstTurnNoProgressTimerC != nil {
-						// A single fixed extension from turn start: repeated
-						// reconnects cannot keep the first turn alive forever.
-						if remaining := time.Until(turnStartedAt.Add(firstTurnNoProgressTimeout + reconnectGrace)); remaining > 0 {
-							resetTimer(firstTurnNoProgressTimer, remaining)
+					// Counted reconnects before first progress restart the first-turn
+					// window, bounded by the rearm cap and staying inside both the
+					// semantic-inactivity backstop and any execution deadline.
+					var rearmTarget time.Time
+					if firstTurnNoProgressTimerC != nil && event.counted && opts.FirstTurnNoProgressTimeout <= 0 && firstTurnRearmsLeft > 0 {
+						end := time.Now().Add(firstTurnNoProgressTimeout)
+						deadline, hasDeadline := runCtx.Deadline()
+						// Strictly inside both, so this watchdog still fires first.
+						if end.Before(lastSemanticActivity.Add(semanticInactivityTimeout)) && (!hasDeadline || end.Before(deadline)) {
+							firstTurnRearmsLeft--
+							firstTurnRearmed = true
+							rearmTarget = end
 						}
+					}
+					// A single fixed extension from turn start: repeated reconnects
+					// cannot keep the first turn alive forever.
+					if reconnectGrace > 0 && !firstTurnProgressObserved && firstTurnNoProgressTimerC != nil {
+						if graceTarget := turnStartedAt.Add(firstTurnNoProgressTimeout + reconnectGrace); graceTarget.After(rearmTarget) {
+							rearmTarget = graceTarget
+						}
+					}
+					if target := time.Until(rearmTarget); !rearmTarget.IsZero() && target > 0 {
+						resetTimer(firstTurnNoProgressTimer, target)
 					}
 					break
 				}
@@ -1732,13 +1840,15 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 				finishFirstItemWait("no_progress_timeout")
 				finalStatus = "timeout"
 				turnID := c.activeTurnID()
-				firstTurnTimeout := firstTurnNoProgressTimeout
-				if lastReconnect != "" {
-					firstTurnTimeout += reconnectGrace
+				waited := firstTurnNoProgressTimeout
+				if firstTurnRearmed {
+					waited = time.Since(firstTurnArmedAt).Round(time.Millisecond)
+				} else if lastReconnect != "" {
+					waited += reconnectGrace
 				}
 				timeoutDiagnostic = codexTimeoutDiagnostic{
 					Kind:          codexTimeoutFirstTurnNoProgress,
-					Timeout:       firstTurnTimeout,
+					Timeout:       waited,
 					LastActivity:  lastSemanticActivityDescription,
 					LastReconnect: lastReconnect,
 					ThreadID:      threadID,
@@ -1749,8 +1859,10 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 					"pid", proc.cmd.Process.Pid,
 					"thread_id", threadID,
 					"turn_id", turnID,
-					"timeout", firstTurnTimeout.String(),
+					"timeout", waited.String(),
+					"base_timeout", firstTurnNoProgressTimeout.String(),
 					"reconnect_grace", reconnectGrace.String(),
+					"waited", waited.String(),
 					"last_activity", lastSemanticActivityDescription,
 					"last_reconnect", lastReconnect,
 				)
@@ -2530,12 +2642,13 @@ func (s *codexSleep) expiry(normal time.Duration) (remaining, waited time.Durati
 	return max(0, normal-waited), waited, false
 }
 
-// codexWatchdogEvent is one observation for the turn watchdogs. Exactly one
-// field is set: activity describes semantic activity, reconnect carries the
-// reason of a retrying error notification.
+// codexWatchdogEvent is one observation for the turn watchdogs: activity
+// describes semantic activity, reconnect carries the reason of a retrying
+// error notification, and counted marks a reconnect with an N/M attempt count.
 type codexWatchdogEvent struct {
 	activity  string
 	reconnect string
+	counted   bool
 }
 
 func trySendWatchdogEvent(ch chan<- codexWatchdogEvent, event codexWatchdogEvent) {
@@ -2704,7 +2817,7 @@ type codexClient struct {
 	// onReconnect receives the reason of each retrying error notification.
 	// A reconnect proves the app-server is alive, not that the model made
 	// progress, so it is reported apart from onSemanticActivity.
-	onReconnect              func(reason string)
+	onReconnect              func(reason string, counted bool)
 	onTurnDone               func(aborted bool)
 	guardianRateLimitCircuit *codexGuardianRateLimitCircuit
 	onGuardianRateLimit      func()
@@ -4152,7 +4265,7 @@ func (c *codexClient) handleRawNotification(method string, params map[string]any
 			c.cfg.Logger.Warn("codex error notification", "message", errMsg, "will_retry", willRetry)
 			if willRetry {
 				if c.onReconnect != nil {
-					c.onReconnect(codexReconnectReason(errMsg, params))
+					c.onReconnect(codexReconnectReason(errMsg, params), codexReconnectCounted(errMsg))
 				}
 			} else {
 				if c.onSemanticActivity != nil {
@@ -4681,6 +4794,15 @@ func codexReconnectReason(message string, params map[string]any) string {
 		reason += "; " + details
 	}
 	return sanitizeCodexDiagnostic(reason)
+}
+
+// codexReconnectCounted matches "Reconnecting... N/M" with 1 <= N <= M.
+func codexReconnectCounted(message string) bool {
+	rest, ok := strings.CutPrefix(message, "Reconnecting... ")
+	n, m, _ := strings.Cut(rest, "/")
+	attempt, errN := strconv.ParseUint(n, 10, 64)
+	limit, errM := strconv.ParseUint(m, 10, 64)
+	return ok && errN == nil && errM == nil && 1 <= attempt && attempt <= limit
 }
 
 func describeCodexItemProgressActivity(method, itemType, itemID string) string {

@@ -123,7 +123,7 @@ func (h *Handler) taskTokenExecutionParams(ctx context.Context, task *db.AgentTa
 	}
 	epoch, err := h.userAuthzEpoch(ctx, uuidToString(rt.OwnerID))
 	if err != nil {
-		epoch = 1
+		epoch = authz.DefaultUserAuthzEpoch
 	}
 	out.AuthzEpoch = pgtype.Int8{Int64: epoch, Valid: true}
 	scope := map[string]any{

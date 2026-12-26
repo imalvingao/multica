@@ -16,23 +16,6 @@ import type { DaemonInstallPrep } from "./update-install-gate";
 import { classifyUpdaterError } from "./updater-errors";
 import { type DialogLocale, resolveDialogLocale } from "./dialog-locale";
 
-// Silent background updates: electron-updater downloads on its own as soon
-// as `update-available` fires; we only surface UI when the package is fully
-// downloaded and ready to install on next quit.
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
-
-// Windows arm64 ships its own update metadata channel because
-// electron-builder's `latest.yml` is not arch-suffixed on Windows — both
-// arches would otherwise collide on the same file in the GitHub Release.
-// See scripts/package.mjs (builderArgsForTarget) for the publish-side half
-// of this pact. Pin the channel here so arm64 clients fetch
-// `latest-arm64.yml` instead of the x64 metadata.
-if (process.platform === "win32" && process.arch === "arm64") {
-  autoUpdater.channel = "latest-arm64";
-  autoUpdater.allowDowngrade = false;
-}
-
 interface ChannelConfigurableUpdater {
   channel: string | null;
   allowDowngrade: boolean;
@@ -52,10 +35,47 @@ export function configureMacX64UpdateChannel(
   updater.allowDowngrade = false;
 }
 
-// electron-builder does not architecture-suffix macOS update metadata.
-// package.mjs publishes macOS x64 as `latest-x64-mac.yml`; the established
-// arm64 feed and runtime path remain unchanged.
-configureMacX64UpdateChannel(autoUpdater);
+// electron-updater exposes `autoUpdater` as a lazy getter that constructs an
+// AppUpdater on first access. AppUpdater parses app.getVersion() as semver and
+// throws for non-semver versions (such as four-part self-hosted versions like
+// 0.17.3.01) during module evaluation, before any window exists. Auto-update
+// is disabled in self-hosted builds (see setupAutoUpdater), so only touch the
+// updater at module load when the running version is a semver AppUpdater can
+// construct. Official builds keep the same initialization.
+function configureAutoUpdaterDefaults(): void {
+  // Silent background updates: electron-updater downloads on its own as soon
+  // as `update-available` fires; we only surface UI when the package is fully
+  // downloaded and ready to install on next quit.
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  // Windows arm64 ships its own update metadata channel because
+  // electron-builder's `latest.yml` is not arch-suffixed on Windows — both
+  // arches would otherwise collide on the same file in the GitHub Release.
+  // See scripts/package.mjs (builderArgsForTarget) for the publish-side half
+  // of this pact. Pin the channel here so arm64 clients fetch
+  // `latest-arm64.yml` instead of the x64 metadata.
+  if (process.platform === "win32" && process.arch === "arm64") {
+    autoUpdater.channel = "latest-arm64";
+    autoUpdater.allowDowngrade = false;
+  }
+
+  // electron-builder does not architecture-suffix macOS update metadata.
+  // package.mjs publishes macOS x64 as `latest-x64-mac.yml`; the established
+  // arm64 feed and runtime path remain unchanged.
+  configureMacX64UpdateChannel(autoUpdater);
+}
+
+const SEMVER_VERSION_PATTERN =
+  /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function isSemverVersion(version: string): boolean {
+  return SEMVER_VERSION_PATTERN.test(version.trim());
+}
+
+if (isSemverVersion(app.getVersion())) {
+  configureAutoUpdaterDefaults();
+}
 
 const STARTUP_CHECK_DELAY_MS = 5_000;
 const PERIODIC_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
@@ -81,6 +101,8 @@ export interface SetupAutoUpdaterOptions {
 }
 
 export interface AutoUpdaterController {
+  quitUpdate: () => "manual" | "automatic" | undefined;
+  quitAfterConfirmation: (install: boolean) => void;
   checkForUpdates: () => Promise<ManualUpdateCheckResult>;
   installUpdate: () => Promise<void>;
   getDownloadState: () => UpdaterDownloadState;
@@ -244,6 +266,7 @@ export function setupAutoUpdater(
     },
     getDownloadState: () => ({ status: "idle" }),
   };
+  configureAutoUpdaterDefaults();
   // Every main window mounts the update banner, so each one hears progress.
   const broadcast = (channel: RendererChannel, payload: unknown) => {
     for (const win of getMainWindows()) sendToLiveRenderer(win, channel, payload);
@@ -469,13 +492,14 @@ export function setupAutoUpdater(
     }
   };
 
+  let restarting = false;
   let updateReadyToInstall = false;
   let installFlow: Promise<void> | null = null;
   let quitRequested = false;
   let finishing = false;
   let appQuitting = false;
 
-  const finish = (install: boolean, manual: boolean): void => {
+  const finish = (install: boolean): void => {
     finishing = true;
     const previousAutoInstall = autoUpdater.autoInstallOnAppQuit;
     if (!install) autoUpdater.autoInstallOnAppQuit = false;
@@ -486,13 +510,13 @@ export function setupAutoUpdater(
       autoUpdater.autoInstallOnAppQuit = previousAutoInstall;
       daemonGate?.resumeAfterAbortedInstall();
     }, INSTALL_QUIT_WATCHDOG_MS);
-    if (install && manual) autoUpdater.quitAndInstall(false, true);
+    if (install) autoUpdater.quitAndInstall(false, true);
     else app.quit();
   };
 
   // All entry points join this promise. Once stopping starts, nobody cancels
   // or replaces its PID wait, and no other flow can resume the daemon.
-  const installWithDaemonGate = (manual: boolean): Promise<void> => {
+  const installWithDaemonGate = (): Promise<void> => {
     if (installFlow) return installFlow;
     if (finishing || !daemonGate) return Promise.resolve();
     installFlow = (async () => {
@@ -500,17 +524,17 @@ export function setupAutoUpdater(
       try {
         const prep = await daemonGate.prepare({ interruptActiveTasks: false });
         if (prep.kind === "busy") {
-          install = manual && await daemonGate.confirmInstallWhileBusy(prep.activeTasks);
+          install = await daemonGate.confirmInstallWhileBusy(prep.activeTasks);
           if (install) await daemonGate.prepare({ interruptActiveTasks: true });
         }
       } catch (err) {
         // Preserve the existing installer fallback if preparation fails.
         console.error("[updater] daemon preparation failed; installing anyway:", err);
       }
-      if (install) finish(true, manual);
+      if (install) finish(true);
       else {
         daemonGate.resumeAfterAbortedInstall();
-        if (quitRequested) finish(false, false);
+        if (quitRequested) finish(false);
       }
     })().finally(() => { installFlow = null; });
     return installFlow;
@@ -519,12 +543,11 @@ export function setupAutoUpdater(
   if (daemonGate) {
     app.on("will-quit", () => { appQuitting = true; });
     app.on("before-quit", (event) => {
-      if (finishing || !updateReadyToInstall || !autoUpdater.autoInstallOnAppQuit) return;
+      // Only an already-running install takes precedence. Ordinary quit
+      // must go through the desktop confirmation before stopping anything.
+      if (finishing || !installFlow) return;
       event.preventDefault();
       quitRequested = true;
-      void installWithDaemonGate(false).catch((err) => {
-        console.error("[updater] quit-time installation failed:", err);
-      });
     });
   }
 
@@ -571,6 +594,7 @@ export function setupAutoUpdater(
   });
 
   autoUpdater.on("error", (err) => {
+    restarting = false;
     console.error("Auto-updater error:", err);
     reportDownloadFailure(err);
   });
@@ -644,10 +668,12 @@ export function setupAutoUpdater(
 
   const installUpdate = async () => {
     if (!daemonGate) {
+      restarting = true;
+      setTimeout(() => { restarting = false; }, INSTALL_QUIT_WATCHDOG_MS);
       autoUpdater.quitAndInstall(false, true);
       return;
     }
-    await installWithDaemonGate(true);
+    await installWithDaemonGate();
   };
 
   ipcMain.handle("updater:install", installUpdate);
@@ -723,6 +749,16 @@ export function setupAutoUpdater(
   scheduleBackgroundChecks();
 
   return {
+    quitUpdate: () => {
+      if (restarting) return "manual";
+      return daemonGate && updateReadyToInstall && autoUpdater.autoInstallOnAppQuit ? "automatic" : undefined;
+    },
+    quitAfterConfirmation: (install) => {
+      // The quit flow already stopped the daemon for an approved install. Also
+      // exclude a Windows download that completed during the prompt.
+      if (daemonGate && !install) autoUpdater.autoInstallOnAppQuit = false;
+      app.quit();
+    },
     checkForUpdates: runManualUpdateCheck,
     installUpdate,
     getDownloadState: () => downloadState,

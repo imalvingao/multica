@@ -30,6 +30,9 @@ type CreateWorkspaceParams struct {
 	IssuePrefix string      `json:"issue_prefix"`
 }
 
+// tenant_id is NOT NULL after migration 993. Callers that manage tenants pass
+// the resolved tenant through an update in the same transaction; legacy
+// creation falls back to the migration default tenant (or the oldest tenant).
 func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams) (Workspace, error) {
 	row := q.db.QueryRow(ctx, createWorkspace,
 		arg.Name,

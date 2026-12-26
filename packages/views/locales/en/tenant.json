@@ -292,13 +292,30 @@
       "previewTitle": "Access conversion preview",
       "willAdd": "Will be added",
       "willRemove": "Will be removed",
-      "selfGrantBlocked": "The conversion would add you as a member. Another administrator must confirm it, or remove yourself from the list.",
+      "selfGrantBlocked": "This conversion would add you as a member and cannot be run by your own account. Have another enterprise administrator run the conversion, or choose Keep legacy access.",
       "confirmApply": "Confirm conversion",
       "resolveSelected": "Apply decisions",
       "resolveSuccess": "Migration decisions saved.",
       "expectedHashMismatch": "The underlying data changed. Refresh and preview again.",
       "statusPending": "Pending",
-      "statusResolved": "Resolved"
+      "statusResolved": "Resolved",
+      "conflictTypes": {
+        "legacy_project_visibility": "Legacy project visibility",
+        "legacy_private_project_admin_access": "Legacy private project access",
+        "guest_membership": "Restricted guest",
+        "private_agent_scope": "Private agent scope",
+        "agent_member_targets": "Agent member targets",
+        "orphan_private_agent": "Orphan private agent",
+        "orphan_runtime": "Orphan runtime",
+        "multi_workspace_owner": "Multi-workspace owner",
+        "other": "Other conflict"
+      },
+      "impacts": {
+        "would_lose_access": "Would lose access",
+        "behavior_unchanged_but_flagged": "Behavior unchanged, flagged for confirmation"
+      },
+      "keepLegacyOnly": "Only keeping legacy access is supported for this conflict type.",
+      "resolveFailuresTitle": "Some decisions could not be saved"
     }
   },
   "apply": {

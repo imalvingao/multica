@@ -159,6 +159,7 @@ type InsertWorkspaceMemberIfMissingParams struct {
 	Role        string      `json:"role"`
 }
 
+// Takes the workspace write fence (see LockWorkspaceForDelete).
 func (q *Queries) InsertWorkspaceMemberIfMissing(ctx context.Context, arg InsertWorkspaceMemberIfMissingParams) error {
 	_, err := q.db.Exec(ctx, insertWorkspaceMemberIfMissing, arg.WorkspaceID, arg.UserID, arg.Role)
 	return err

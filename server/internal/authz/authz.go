@@ -47,6 +47,11 @@ var (
 	ErrConflict           = &Error{http.StatusConflict, "conflict", "conflict"}
 )
 
+// DefaultUserAuthzEpoch is the authorization epoch assumed for a user with no
+// user_authz_epoch row. Token minting and task-token verification must agree
+// on this value, otherwise a freshly minted token is rejected as revoked.
+const DefaultUserAuthzEpoch int64 = 1
+
 // Actor types and credential sources.
 const (
 	ActorUser          = "user"

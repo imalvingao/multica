@@ -292,13 +292,30 @@
       "previewTitle": "Pré-visualização da conversão de acesso",
       "willAdd": "Será adicionado",
       "willRemove": "Será removido",
-      "selfGrantBlocked": "A conversão adicionaria você como membro. Outro administrador deve confirmá-la ou remova você mesmo da lista.",
+      "selfGrantBlocked": "Esta conversão adicionaria você como membro e não pode ser executada pela sua própria conta. Peça a outro administrador da empresa para executar a conversão ou escolha Manter acesso herdado.",
       "confirmApply": "Confirmar conversão",
       "resolveSelected": "Aplicar decisões",
       "resolveSuccess": "Decisões de migração salvas.",
       "expectedHashMismatch": "Os dados subjacentes mudaram. Atualize e pré-visualize novamente.",
       "statusPending": "Pendente",
-      "statusResolved": "Resolvido"
+      "statusResolved": "Resolvido",
+      "conflictTypes": {
+        "legacy_project_visibility": "Visibilidade herdada do projeto",
+        "legacy_private_project_admin_access": "Acesso herdado de administrador de projeto privado",
+        "guest_membership": "Associação de convidado restrito",
+        "private_agent_scope": "Escopo privado do agente",
+        "agent_member_targets": "Destinos de membros do agente",
+        "orphan_private_agent": "Agente privado órfão",
+        "orphan_runtime": "Runtime órfão",
+        "multi_workspace_owner": "Proprietário de vários workspaces",
+        "other": "Outro conflito"
+      },
+      "impacts": {
+        "would_lose_access": "Perderia o acesso",
+        "behavior_unchanged_but_flagged": "Comportamento inalterado, sinalizado para confirmação"
+      },
+      "keepLegacyOnly": "Este tipo de conflito só permite manter o acesso herdado.",
+      "resolveFailuresTitle": "Algumas decisões não puderam ser salvas"
     }
   },
   "apply": {
