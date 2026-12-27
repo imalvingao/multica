@@ -1111,13 +1111,20 @@ func main() {
 	logger.Init()
 
 	if len(os.Args) < 2 {
-		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>]")
+		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>] | collab <up|down> [--to <version>]")
 		os.Exit(1)
+	}
+	if os.Args[1] == "collab" {
+		if err := runCollabCommand(os.Args[2:]); err != nil {
+			slog.Error("collab migration run failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	direction := os.Args[1]
 	if direction != "up" && direction != "down" {
-		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>]")
+		fmt.Println("Usage: go run ./cmd/migrate <up|down> [--to <version>] | collab <up|down> [--to <version>]")
 		os.Exit(1)
 	}
 	targetVersion, err := parseTargetVersionArg(os.Args[2:])

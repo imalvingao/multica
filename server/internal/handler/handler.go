@@ -25,6 +25,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/collab"
+	"github.com/multica-ai/multica/server/internal/collabv1"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
 	"github.com/multica-ai/multica/server/internal/dbreader"
@@ -288,6 +289,25 @@ type Handler struct {
 	// Collab is the live co-editing service for docs. Nil turns live editing
 	// off: docs save through the REST autosave path.
 	Collab *collab.Client
+	// CollabV1 is the collaboration domain v0.1 router handle mounted on the
+	// authenticated REST group. Implementation slices register contract
+	// endpoints onto it.
+	CollabV1 *collabv1.Router
+	// CollabV1GateConfig is the trusted server-side gate configuration source
+	// owned by the template/gate slice. Nil means no gate is exempt, no node
+	// mode override applies and resolution evaluates gate.vote.
+	CollabV1GateConfig collabv1.GateConfigReader
+	// CollabV1Requirements is the authoritative requirement read port owned by
+	// the requirement slice (T-01a integration). Nil fails closed for people
+	// resolution and nomination routes until the upstream reader is wired.
+	CollabV1Requirements collabv1.RequirementReader
+	// CollabV1ReleaseContent is the authoritative reader for non-iteration
+	// release content references (baseline, change, story, fix). Nil fails
+	// closed for writes that reference those kinds and hides them on reads.
+	CollabV1ReleaseContent collabv1.ReleaseContentReader
+	// CollabV1SyncWorker consumes execution-destination outbox rows and applies
+	// immutable planning events to read-only execution projections.
+	CollabV1SyncWorker *collabv1.SyncWorker
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.
