@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// Template lifecycle states. Draft versions may be edited and then activated;
-// active versions are immutable and participate in effective resolution;
-// archived versions are retained for history but never resolved.
+// Template lifecycle states. Draft versions may be edited and then activated
+// or archived; active versions are immutable and participate in effective
+// resolution until archived; archived versions are terminal, retained for
+// history, and never resolved.
 const (
 	TemplateVersionDraft    = "draft"
 	TemplateVersionActive   = "active"

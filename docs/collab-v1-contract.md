@@ -454,7 +454,7 @@ Audit records:
 | Story type | `user_story`, `enabler_story` | Creation input |
 | Requirement state (default set) | `draft`, `clarifying`, `reviewing`, `to_baseline_confirm`, `baselined`, `handing_over`, `in_development`, `accepting`, `done`, `closed` | Transition input validated by the pinned template and guards |
 | Template default state values | same codes as the requirement state set; templates may override codes but must keep a state equivalent to baseline-confirmed | Template configuration |
-| Template version state | `draft`, `active`, `archived` | System-managed lifecycle. Creation starts in `draft`; `POST /templates/{id}/activate` moves `draft` to `active`; `DELETE /templates/{id}` archives a `draft` version as `archived`. Only `draft` versions may be edited or archived and `active` versions are immutable. |
+| Template version state | `draft`, `active`, `archived` | System-managed lifecycle. Creation starts in `draft`; `POST /templates/{id}/activate` moves `draft` to `active`; `DELETE /templates/{id}` archives a `draft` version and `POST /templates/{id}/archive` moves an `active` version to `archived`. Only `draft` versions may be edited; `active` versions are immutable; `archived` is terminal (no edits, activation, or re-archiving). Only `active` versions resolve, so archiving an active version stops its resolution and falls back to the highest remaining active version in the same scope or the nearest wider scope. |
 | Template field type | `text`, `textarea`, `number`, `date`, `select`, `multiselect`, `user`, `boolean` | Template configuration input |
 | Gate countersign mode | `all`, `any`, `sequential` | Template configuration input; defaults to `all` |
 | Gate return target | `current`, `previous` | Template configuration input; defaults to `current` |
@@ -504,7 +504,7 @@ Shared value shapes:
 
 | Slice | Request fields | Result |
 | --- | --- | --- |
-| 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `templates/{id}/activate`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template versions move `draft` → `active` or `archived`; only active versions resolve. `GET /templates` defaults to `view=effective` (project → workspace → tenant inheritance, nearest scope with the highest active version per type) and accepts `view=versions` or `state=draft\|active\|archived` for one exact scope. Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
+| 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `templates/{id}/activate`; `templates/{id}/archive`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template versions move `draft` → `active` or `archived`, and `active` → `archived` (stopping effective resolution and falling back to the highest remaining same-scope active version or the nearest wider scope); only active versions resolve. `GET /templates` defaults to `view=effective` (project → workspace → tenant inheritance, nearest scope with the highest active version per type) and accepts `view=versions` or `state=draft\|active\|archived` for one exact scope. Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev}`. |
 | 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
@@ -1222,7 +1222,8 @@ A template version configures one requirement type's workflow data. Template
 creation requires `template.create` on the requested scope (admin or project
 lead by default, or an explicit grant); reads require `template.read`;
 `PATCH /templates/{id}` and `POST /templates/{id}/activate` require
-`template.update`; `DELETE /templates/{id}` (draft archiving) requires only
+`template.update`; `DELETE /templates/{id}` (draft archiving) and
+`POST /templates/{id}/archive` (active-version deactivation) require only
 `template.archive`. These write grants are checked independently, and an
 explicit policy deny takes precedence. Configuration content is validated by
 the handler; invalid configurations are rejected with `400 INVALID_FIELD`
@@ -1250,7 +1251,15 @@ complete result, and increments `rev`; it never allows a `draft` to become
 `active` without the activation endpoint. `POST /templates/{id}/activate`
 accepts an empty body and moves a `draft` version to `active`; once active,
 the version is immutable. `DELETE /templates/{id}` archives only a `draft`
-version and retains it for version history.
+version and `POST /templates/{id}/archive` accepts an empty body or `{}` and
+moves an `active` version to `archived`; both retain the version for history.
+`archived` is terminal: archived versions no longer participate in effective
+resolution and cannot be edited, activated, or archived again. Calling
+`POST /templates/{id}/archive` on a `draft` or `archived` version, or
+`DELETE /templates/{id}` on an `active` or `archived` version, returns
+`422 INVALID_EDGE`; `POST /templates/{id}/activate` on a non-draft version
+also returns `422 INVALID_EDGE`. Archiving an active version does not rewrite
+requirements pinned to that version.
 
 Create request (`POST /templates`, body scope):
 
@@ -1361,9 +1370,10 @@ Create/update/activate/archive response (`201 Created` for create, `200 OK`
 otherwise; `allowed_actions` is the intersection of lifecycle actions for the
 version state and the caller's effective permissions: a `draft` may include
 `update` and `activate` (both require `template.update`) and `archive`
-(requires `template.archive`) in that order, while `active` and `archived`
-versions always return `[]`; configuration arrays are abbreviated here and
-echo the normalized request values):
+(requires `template.archive`) in that order; an `active` version includes
+`archive` only when the caller has `template.archive`, otherwise `[]`; an
+`archived` version always returns `[]`; configuration arrays are abbreviated
+here and echo the normalized request values):
 
 ```json
 {
@@ -1498,6 +1508,13 @@ Resolution rules:
   workspace or project never affects sibling workspaces/projects or another
   tenant, and unauthorized overrides are rejected by `template.create` /
   `template.update` on the target scope.
+- Archiving an `active` version removes it from resolution: if it was the
+  effective winner, resolution falls back to the highest remaining `active`
+  version in the same scope when one exists, otherwise to the nearest wider
+  scope with an `active` version. `inherited`, `source_scope`, and `shadowed`
+  are recomputed accordingly; `draft` and `archived` versions never
+  participate. Existing requirements pinned to the archived version keep their
+  historical reference.
 - `view=versions` lists every version state for the exact requested scope,
   with optional `type` and `state` filters; `state` is rejected with
   `view=effective`. Both views paginate with `limit`/`cursor` bound to the
@@ -1659,7 +1676,7 @@ project lead. Scope admins receive every permission on default.
 | Create release | `release.create` | `POST /releases` | Primary permission on the requested scope. |
 | Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, it is the target new scope (not a requested visibility scope); the public guard checks the independent `release.scope_change` on the old and new scopes, same tenant, sync lock, and all associated edge scopes; audits distinguish authorized and applied phases. |
 | Decide acceptance | `acceptance.decide` or `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Primary on the target. For a `user_final` acceptance, `acceptance.user_confirm` replaces `acceptance.decide` (section 7). |
-| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `POST /templates/{id}/activate`, `DELETE /templates/{id}` | Primary on the template scope; configuration content and lifecycle transitions are validated by the handler and audited (`template.create`, `template.update`, `template.activate`, `template.archive`). |
+| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `POST /templates/{id}/activate`, `DELETE /templates/{id}`, `POST /templates/{id}/archive` | Primary on the template scope; `PATCH` and `activate` use `template.update`; `DELETE` (draft) and `POST /archive` (active) use `template.archive`. Configuration content and lifecycle transitions are validated by the handler and audited (`template.create`, `template.update`, `template.activate`, `template.archive`). |
 | Read resources and lists | The resource's `.read` key, for example `requirement.read`, `iteration.read`, `release.read` | Corresponding `GET` endpoints | Primary on scope; object reads check visibility first; list endpoints filter unauthorized items before pagination. |
 | Read or export events | `event.read` | `GET /events` and `GET /events?format=csv` | Primary; returns authorized change/process history only. |
 | Read audit | `audit.read` | `GET /audit` | Primary; audit data only. |
@@ -1742,6 +1759,7 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | GET | `/templates/{id}` | `template.read` | resource | Get template |
 | PATCH | `/templates/{id}` | `template.update` | resource | Update template config (fields, states, transitions, stage gates, acceptance, custom fields) |
 | DELETE | `/templates/{id}` | `template.archive` | resource | Archive an unreferenced template draft |
+| POST | `/templates/{id}/archive` | `template.archive` | resource | Archive an active template version (active → archived; stops participating in effective resolution) |
 | POST | `/templates/{id}/activate` | `template.update` | resource | Activate template draft version (draft → active; active versions are immutable) |
 | GET | `/requirements` | `requirement.read` | query | List requirements (view=all\|participating\|created\|pending\|stale, per-item authorization) |
 | POST | `/requirements` | `requirement.create` | body | Create requirement |
@@ -2333,10 +2351,15 @@ Envelope and baseline event sample:
   `MemoryTemplateStore` mirrors the PostgreSQL store for contract tests.
   Draft edits and lifecycle transitions increment `rev` and require
   `If-Match`; concurrent version allocation retries on unique conflict.
-  Template writes record desensitized audit metadata (`scope_kind`, `type`,
-  `version`, `state`, `rev`, and `from_state`/`to_state` for lifecycle
-  transitions) under actions `template.create`, `template.update`,
-  `template.activate`, and `template.archive`.
+  Lifecycle transitions are `draft → active` via activation, `draft → archived`
+  via `DELETE /templates/{id}`, and `active → archived` via
+  `POST /templates/{id}/archive`; archived versions are terminal and excluded
+  from effective resolution, which falls back to the highest remaining active
+  version in the same scope or the nearest wider scope. Template writes record
+  desensitized audit metadata (`scope_kind`, `type`, `version`, `state`, `rev`,
+  and `from_state`/`to_state` for lifecycle transitions) under actions
+  `template.create`, `template.update`, `template.activate`, and
+  `template.archive`.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2447,8 +2470,9 @@ The test suite is self-contained and runs against in-memory stores
   `template_integration_test.go`: template configuration validation
   (fields, states, edges/transition matrix, stage gates, acceptance stages,
   built-in fields, handover/receiver scope rules), memory and PostgreSQL
-  template stores, draft/active/archived lifecycle and immutable active
-  versions, automatic version allocation, scope inheritance and override
+  template stores, draft/active/archived lifecycle (including active-version
+  archiving and resolution fallback) and immutable active versions,
+  automatic version allocation, scope inheritance and override
   resolution with shadowed versions, effective/version list views and cursor
   pagination, HTTP authorization/audit/idempotency/If-Match flows, and
   destructive-migration/DB-constraint checks against an isolated

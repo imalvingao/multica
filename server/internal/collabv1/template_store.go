@@ -122,6 +122,10 @@ func invalidTemplateStateError(state, action string) *Error {
 	return ErrInvalidEdge(fmt.Sprintf("template in state %q cannot be %s; only draft versions can be %s", state, action, action))
 }
 
+func invalidActiveArchiveStateError(state string) *Error {
+	return ErrInvalidEdge(fmt.Sprintf("template in state %q cannot be archived; only active versions can be archived", state))
+}
+
 // TemplateStore persists template versions and enforces optimistic
 // concurrency on rev, lifecycle state transitions, and per-scope type version
 // allocation.

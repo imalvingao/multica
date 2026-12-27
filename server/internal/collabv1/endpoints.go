@@ -76,6 +76,7 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodGet, "/templates/{id}", PermTemplateRead, ScopeFromResource, "Get template"),
 	ep(http.MethodPatch, "/templates/{id}", PermTemplateUpdate, ScopeFromResource, "Update template config (fields, states, transitions, stage gates, acceptance, custom fields)"),
 	ep(http.MethodDelete, "/templates/{id}", PermTemplateArchive, ScopeFromResource, "Archive an unreferenced template draft"),
+	ep(http.MethodPost, "/templates/{id}/archive", PermTemplateArchive, ScopeFromResource, "Archive an active template version (active → archived; stops participating in effective resolution)"),
 	ep(http.MethodPost, "/templates/{id}/activate", PermTemplateUpdate, ScopeFromResource, "Activate template draft version (draft → active; active versions are immutable)"),
 	ep(http.MethodGet, "/requirements", PermRequirementRead, ScopeFromQuery, "List requirements (view=all|participating|created|pending|stale, per-item authorization)"),
 	ep(http.MethodPost, "/requirements", PermRequirementCreate, ScopeFromBody, "Create requirement"),

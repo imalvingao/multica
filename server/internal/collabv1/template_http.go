@@ -65,10 +65,14 @@ type EffectiveTemplateView struct {
 // allowedActions returns the intersection of the lifecycle-allowed actions for
 // the template version state and the caller's effective permissions on the
 // template scope. Draft versions may offer update, activate, and archive;
-// active and archived versions are immutable and always yield an empty list.
+// active versions may offer archive; archived versions are terminal and always
+// yield an empty list.
 func (s *TemplateService) allowedActions(ctx context.Context, id Identity, rec TemplateRecord) []string {
 	actions := []string{}
-	if s == nil || s.authz == nil || rec.State != TemplateVersionDraft {
+	if s == nil || s.authz == nil {
+		return actions
+	}
+	if rec.State != TemplateVersionDraft && rec.State != TemplateVersionActive {
 		return actions
 	}
 	a := s.authz
@@ -101,7 +105,7 @@ func (s *TemplateService) allowedActions(ctx context.Context, id Identity, rec T
 		allowed, allowErr := a.allowed(ctx, id, access, scope, perm)
 		return allowErr == nil && allowed
 	}
-	if can(PermTemplateUpdate) {
+	if rec.State == TemplateVersionDraft && can(PermTemplateUpdate) {
 		actions = append(actions, "update", "activate")
 	}
 	if can(PermTemplateArchive) {
@@ -149,6 +153,7 @@ func RegisterTemplateRoutes(rt *Router, store TemplateStore) *TemplateService {
 	rt.RegisterEndpoint(http.MethodPatch, "/templates/{id}", loader, nil, svc.handlePatch)
 	rt.RegisterEndpoint(http.MethodPost, "/templates/{id}/activate", loader, nil, svc.handleActivate)
 	rt.RegisterEndpoint(http.MethodDelete, "/templates/{id}", loader, nil, svc.handleArchive)
+	rt.RegisterEndpoint(http.MethodPost, "/templates/{id}/archive", loader, nil, svc.handleArchiveActive)
 	return svc
 }
 
@@ -377,6 +382,35 @@ func (s *TemplateService) handleArchive(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.archive", updated, TemplateVersionDraft)
+	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), id, updated))
+}
+
+func (s *TemplateService) handleArchiveActive(w http.ResponseWriter, r *http.Request) {
+	id, _ := IdentityFromContext(r.Context())
+	scope, ok := ScopeFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	meta, ok := ResourceFromContext(r.Context())
+	if !ok || meta == nil {
+		WriteError(w, r, ErrNotFound())
+		return
+	}
+	if err := decodeOptionalEmptyBody(r); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if meta.State != TemplateVersionActive {
+		WriteError(w, r, invalidActiveArchiveStateError(meta.State))
+		return
+	}
+	updated, err := s.Store.UpdateState(r.Context(), scope.TenantID, meta.ID, meta.Rev, TemplateVersionActive, TemplateVersionArchived, id.ActorID(), s.now())
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	s.auditConfigChange(r.Context(), r, id, "template.archive", updated, TemplateVersionActive)
 	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), id, updated))
 }
 

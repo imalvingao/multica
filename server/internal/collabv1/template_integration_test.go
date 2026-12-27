@@ -552,8 +552,8 @@ func TestTemplatePostgresStoreIntegration(t *testing.T) {
 		rec = do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", leadA, "",
 			map[string]string{HeaderIdempotencyKey: "pg-http-activate-project", HeaderIfMatch: "2"})
 		activatedEnvelope := decodeSuccess(t, rec, http.StatusOK)
-		if got := templateActions(t, activatedEnvelope); len(got) != 0 {
-			t.Errorf("activated allowed_actions = %v, want empty", got)
+		if got := strings.Join(templateActions(t, activatedEnvelope), ","); got != "archive" {
+			t.Errorf("activated allowed_actions = [%s], want [archive]", got)
 		}
 		activated := templateData(t, activatedEnvelope)
 		if activated["state"] != TemplateVersionActive || activated["rev"] != float64(3) {
@@ -616,6 +616,41 @@ func TestTemplatePostgresStoreIntegration(t *testing.T) {
 		}
 		if rowCount != 3 {
 			t.Errorf("tenant template row count = %d, want 3", rowCount)
+		}
+
+		// Active archive through HTTP persists active -> archived and effective
+		// resolution falls back to the inherited workspace version.
+		rec = do(http.MethodGet, APIPrefix+"/templates/"+id, leadA, "", nil)
+		if got := strings.Join(templateActions(t, decodeSuccess(t, rec, http.StatusOK)), ","); got != "archive" {
+			t.Errorf("lead active GET allowed_actions = [%s], want [archive]", got)
+		}
+		rec = do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", leadA, "",
+			map[string]string{HeaderIdempotencyKey: "pg-http-archive-active", HeaderIfMatch: "3"})
+		archivedEnvelope := decodeSuccess(t, rec, http.StatusOK)
+		if got := templateActions(t, archivedEnvelope); len(got) != 0 {
+			t.Errorf("archived allowed_actions = %v, want empty", got)
+		}
+		archivedData := templateData(t, archivedEnvelope)
+		if archivedData["state"] != TemplateVersionArchived || archivedData["rev"] != float64(4) {
+			t.Errorf("archived active = %#v", archivedData)
+		}
+		if err := pool.QueryRow(ctx, `SELECT state, rev FROM collab.template WHERE id = $1::uuid`, id).Scan(&storedState, &storedRev); err != nil {
+			t.Fatalf("query archived template row: %v", err)
+		}
+		if storedState != TemplateVersionArchived || storedRev != 4 {
+			t.Errorf("archived row = %s/rev%d", storedState, storedRev)
+		}
+		rec = do(http.MethodGet, APIPrefix+"/templates?"+queryScope(proj1), guestA, "", nil)
+		body = decodeSuccess(t, rec, http.StatusOK)
+		items = body["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("project1 effective after archive items = %#v", items)
+		}
+		fallbackEff := items[0].(map[string]any)
+		if fallbackEff["id"] == id || fallbackEff["inherited"] != true ||
+			fallbackEff["source_scope"].(map[string]any)["kind"] != "workspace" ||
+			len(fallbackEff["shadowed"].([]any)) != 1 {
+			t.Errorf("project1 fallback after archive = %#v", fallbackEff)
 		}
 	})
 }

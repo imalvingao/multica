@@ -402,8 +402,8 @@ func TestTemplateHTTPValidationAndLifecycle(t *testing.T) {
 	if activated["state"] != TemplateVersionActive || activated["rev"] != float64(4) {
 		t.Errorf("activated = %#v", activated)
 	}
-	if got := templateActions(t, body); len(got) != 0 {
-		t.Errorf("active allowed_actions = %v, want empty", got)
+	if got := strings.Join(templateActions(t, body), ","); got != "archive" {
+		t.Errorf("active allowed_actions = [%s], want [archive]", got)
 	}
 
 	// Active versions are immutable: activation again, PATCH, and DELETE fail.
@@ -917,7 +917,18 @@ func TestTemplateHTTPAllowedActionsAndPermissionSeparation(t *testing.T) {
 
 		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.adminA, "",
 			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "2"})
-		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "archive")
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "archive")
+
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-active"), HeaderIfMatch: "3"})
+		archivedBody := decodeSuccess(t, rec, http.StatusOK)
+		expectActions(t, archivedBody, "")
+		if state := templateData(t, archivedBody)["state"]; state != TemplateVersionArchived {
+			t.Errorf("active archive state = %v", state)
+		}
 
 		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
 		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
@@ -969,5 +980,284 @@ func TestTemplateHTTPAllowedActionsAndPermissionSeparation(t *testing.T) {
 			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
 		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
 		assertUnchanged(t, h, id, TemplateVersionArchived, 2)
+	})
+}
+
+func TestTemplateHTTPActiveArchivePermissionsFallbackAndErrors(t *testing.T) {
+	expectActions := func(t *testing.T, body map[string]any, want string) {
+		t.Helper()
+		if got := strings.Join(templateActions(t, body), ","); got != want {
+			t.Errorf("allowed_actions = [%s], want [%s]", got, want)
+		}
+	}
+	assertState := func(t *testing.T, h *templateHarness, id, wantState string, wantRev int64) {
+		t.Helper()
+		rec, err := h.store.GetByID(t.Context(), id)
+		if err != nil {
+			t.Fatalf("reload template: %v", err)
+		}
+		if rec.State != wantState || rec.Rev != wantRev {
+			t.Errorf("stored template = state %s rev %d, want state %s rev %d", rec.State, rec.Rev, wantState, wantRev)
+		}
+	}
+	policySeq := 760
+	addPolicy := func(t *testing.T, h *templateHarness, scope Scope, action Permission, user string, effect Effect) {
+		t.Helper()
+		policySeq++
+		h.policies.Add(Policy{
+			ID:          testUUID(t, policySeq),
+			TenantID:    h.tenantA,
+			Scope:       scope,
+			Action:      action,
+			SubjectKind: SubjectUser,
+			SubjectID:   user,
+			Effect:      effect,
+		})
+	}
+
+	t.Run("active archive lifecycle audit replay and wrong-state errors", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		draft := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Workflow", validTemplateConfig(t))
+		id := draft["id"].(string)
+
+		// Active archive rejects draft versions without writes.
+		rec := h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-draft"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		assertState(t, h, id, TemplateVersionDraft, 1)
+
+		// Archive writes still require Idempotency-Key and If-Match.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIfMatch: "1"})
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != HeaderIdempotencyKey {
+			t.Errorf("missing key field = %q", e.Field)
+		}
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-no-if-match")})
+		e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != HeaderIfMatch {
+			t.Errorf("missing If-Match field = %q", e.Field)
+		}
+
+		// Activate to rev 2.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "1"})
+		activated := decodeSuccess(t, rec, http.StatusOK)
+		expectActions(t, activated, "archive")
+		if templateData(t, activated)["state"] != TemplateVersionActive {
+			t.Fatalf("activated = %#v", activated)
+		}
+		assertState(t, h, id, TemplateVersionActive, 2)
+
+		// Non-empty unknown body is rejected on active archive.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, `{"force":true}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-unknown"), HeaderIfMatch: "2"})
+		assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		assertState(t, h, id, TemplateVersionActive, 2)
+
+		// Archive active -> archived at rev 3.
+		archiveKey := "archive-active-primary"
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: archiveKey, HeaderIfMatch: "2"})
+		archived := decodeSuccess(t, rec, http.StatusOK)
+		expectActions(t, archived, "")
+		if data := templateData(t, archived); data["state"] != TemplateVersionArchived || data["rev"] != float64(3) {
+			t.Fatalf("archived active = %#v", data)
+		}
+		assertState(t, h, id, TemplateVersionArchived, 3)
+
+		// The same key and body replay the stored response without a new write or audit.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: archiveKey, HeaderIfMatch: "2"})
+		replayed := decodeSuccess(t, rec, http.StatusOK)
+		if rec.Header().Get(HeaderReplayed) != "true" {
+			t.Errorf("replay header = %q, want true", rec.Header().Get(HeaderReplayed))
+		}
+		if templateData(t, replayed)["state"] != TemplateVersionArchived {
+			t.Errorf("replayed state = %#v", replayed["data"])
+		}
+		assertState(t, h, id, TemplateVersionArchived, 3)
+
+		var archiveAudits []AuditRecord
+		for _, a := range h.audit.Records() {
+			if a.Result == "success" && a.Action == "template.archive" && a.TargetID == id {
+				archiveAudits = append(archiveAudits, a)
+			}
+		}
+		if len(archiveAudits) != 1 {
+			t.Fatalf("active archive audit count = %d, want 1", len(archiveAudits))
+		}
+		audit := archiveAudits[0]
+		if audit.TargetType != "template" || audit.Category != AuditCategoryCollab ||
+			audit.TenantID != h.tenantA || audit.WorkspaceID != h.wsA1 || audit.ProjectID != h.projA1 {
+			t.Errorf("active archive audit target/scope = %+v", audit)
+		}
+		if audit.Metadata["from_state"] != TemplateVersionActive ||
+			audit.Metadata["to_state"] != TemplateVersionArchived ||
+			audit.Metadata["state"] != TemplateVersionArchived ||
+			audit.Metadata["type"] != "requirement" ||
+			fmt.Sprint(audit.Metadata["version"]) != "1" ||
+			fmt.Sprint(audit.Metadata["rev"]) != "3" {
+			t.Errorf("active archive audit metadata = %#v", audit.Metadata)
+		}
+
+		// Repeated archive and every write on archived return 422 INVALID_EDGE.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-repeat"), HeaderIfMatch: "3"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+id, h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("delete-archived"), HeaderIfMatch: "3"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA, `{"name":"Too late"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch-archived"), HeaderIfMatch: "3"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate-archived"), HeaderIfMatch: "3"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		assertState(t, h, id, TemplateVersionArchived, 3)
+
+		// DELETE on an active version still rejects draft-only archiving.
+		second := h.createActiveViaHTTP(t, h.adminA, proj1, "requirement", "Active two")
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+second["id"].(string), h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("delete-active"), HeaderIfMatch: "2"})
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		assertState(t, h, second["id"].(string), TemplateVersionActive, 2)
+
+		// POST archive also accepts an empty JSON object body.
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+second["id"].(string)+"/archive", h.adminA, `{}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-empty-object"), HeaderIfMatch: "2"})
+		archivedSecond := decodeSuccess(t, rec, http.StatusOK)
+		if templateData(t, archivedSecond)["state"] != TemplateVersionArchived {
+			t.Errorf("empty-object archive state = %#v", archivedSecond["data"])
+		}
+		assertState(t, h, second["id"].(string), TemplateVersionArchived, 3)
+	})
+
+	t.Run("active archive permissions and explicit deny", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		active := h.createActiveViaHTTP(t, h.adminA, proj1, "requirement", "Active")
+		id := active["id"].(string)
+
+		// Read-only callers cannot archive and see no actions.
+		for _, caller := range []string{h.memberA, h.guestA} {
+			rec := h.do(http.MethodGet, APIPrefix+"/templates/"+id, caller, "", nil)
+			expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+			rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", caller, "",
+				map[string]string{HeaderIdempotencyKey: h.nextKey("archive-denied"), HeaderIfMatch: "2"})
+			assertError(t, rec, http.StatusForbidden, CodeDenied)
+			assertState(t, h, id, TemplateVersionActive, 2)
+		}
+
+		// Granting only template.archive exposes and permits archive.
+		addPolicy(t, h, proj1, PermTemplateArchive, h.memberA, EffectAllow)
+		rec := h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.memberA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "archive")
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/archive", h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-member"), HeaderIfMatch: "2"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		assertState(t, h, id, TemplateVersionArchived, 3)
+
+		// Explicit deny wins over admin defaults for active versions too.
+		denied := h.createActiveViaHTTP(t, h.adminA, proj1, "bug", "Denied active")
+		deniedID := denied["id"].(string)
+		addPolicy(t, h, h.tenantScope(), PermTemplateArchive, h.adminA, EffectDeny)
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+deniedID, h.adminA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+deniedID+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-explicit-deny"), HeaderIfMatch: "2"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertState(t, h, deniedID, TemplateVersionActive, 2)
+	})
+
+	t.Run("archiving effective version falls back to older same-scope version", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		tenant := h.tenantScope()
+		v1 := h.createActiveViaHTTP(t, h.adminA, tenant, "requirement", "Tenant v1")
+		v2 := h.createActiveViaHTTP(t, h.adminA, tenant, "requirement", "Tenant v2")
+
+		body := h.list(t, h.memberA, tenant, "type=requirement")
+		items := body["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != v2["id"] || items[0].(map[string]any)["version"] != float64(2) {
+			t.Fatalf("before archive effective = %#v", items)
+		}
+
+		rec := h.do(http.MethodPost, APIPrefix+"/templates/"+v2["id"].(string)+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-v2"), HeaderIfMatch: "2"})
+		decodeSuccess(t, rec, http.StatusOK)
+
+		body = h.list(t, h.memberA, tenant, "type=requirement")
+		items = body["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("after archive effective items = %#v", items)
+		}
+		eff := items[0].(map[string]any)
+		if eff["id"] != v1["id"] || eff["version"] != float64(1) || eff["inherited"] != false || len(eff["shadowed"].([]any)) != 0 {
+			t.Errorf("fallback effective = %#v", eff)
+		}
+		if scope := eff["source_scope"].(map[string]any); scope["kind"] != "tenant" || scope["tenant_id"] != h.tenantA {
+			t.Errorf("fallback source_scope = %#v", scope)
+		}
+
+		// Archived version remains visible in the exact-scope version history.
+		body = h.list(t, h.memberA, tenant, "view=versions&type=requirement&state=archived")
+		archivedItems := body["items"].([]any)
+		if len(archivedItems) != 1 || archivedItems[0].(map[string]any)["id"] != v2["id"] {
+			t.Errorf("archived versions list = %#v", archivedItems)
+		}
+	})
+
+	t.Run("archiving project override falls back to workspace then tenant", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		tenant := h.tenantScope()
+		ws1 := h.ws1Scope()
+		proj1 := h.proj1Scope()
+		tenantReq := h.createActiveViaHTTP(t, h.adminA, tenant, "requirement", "Tenant requirement")
+		wsReq := h.createActiveViaHTTP(t, h.adminA, ws1, "requirement", "Workspace requirement")
+		projReq := h.createActiveViaHTTP(t, h.leadA, proj1, "requirement", "Project requirement")
+
+		body := h.list(t, h.guestA, proj1, "type=requirement")
+		eff := body["items"].([]any)[0].(map[string]any)
+		if eff["id"] != projReq["id"] || eff["inherited"] != false || len(eff["shadowed"].([]any)) != 2 {
+			t.Fatalf("project override effective = %#v", eff)
+		}
+
+		rec := h.do(http.MethodPost, APIPrefix+"/templates/"+projReq["id"].(string)+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-project"), HeaderIfMatch: "2"})
+		decodeSuccess(t, rec, http.StatusOK)
+
+		body = h.list(t, h.guestA, proj1, "type=requirement")
+		eff = body["items"].([]any)[0].(map[string]any)
+		if eff["id"] != wsReq["id"] || eff["inherited"] != true ||
+			eff["source_scope"].(map[string]any)["kind"] != "workspace" ||
+			eff["source_scope"].(map[string]any)["workspace_id"] != h.wsA1 {
+			t.Errorf("fallback to workspace = %#v", eff)
+		}
+		shadowed := eff["shadowed"].([]any)
+		if len(shadowed) != 1 || shadowed[0].(map[string]any)["template_id"] != tenantReq["id"] ||
+			shadowed[0].(map[string]any)["scope"].(map[string]any)["kind"] != "tenant" {
+			t.Errorf("workspace fallback shadowed = %#v", shadowed)
+		}
+
+		// Archived project version stays in exact-scope history but never resolves.
+		body = h.list(t, h.memberA, proj1, "view=versions&type=requirement&state=archived")
+		archived := body["items"].([]any)
+		if len(archived) != 1 || archived[0].(map[string]any)["id"] != projReq["id"] {
+			t.Errorf("project archived versions = %#v", archived)
+		}
+
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+wsReq["id"].(string)+"/archive", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive-workspace"), HeaderIfMatch: "2"})
+		decodeSuccess(t, rec, http.StatusOK)
+
+		body = h.list(t, h.guestA, proj1, "type=requirement")
+		eff = body["items"].([]any)[0].(map[string]any)
+		if eff["id"] != tenantReq["id"] || eff["inherited"] != true ||
+			eff["source_scope"].(map[string]any)["kind"] != "tenant" ||
+			len(eff["shadowed"].([]any)) != 0 {
+			t.Errorf("fallback to tenant = %#v", eff)
+		}
 	})
 }

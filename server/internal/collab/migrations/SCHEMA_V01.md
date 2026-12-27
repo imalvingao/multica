@@ -290,9 +290,9 @@ Constraints: `template_pkey`, `template_tenant_id_id_key`,
 `template_type_version_unique` (`UNIQUE (tenant_id, scope_kind, scope_key,
 type, version)`), and `template_config_arrays_check` (JSONB type `array` for
 each configuration column). Lifecycle and configuration invariants (draft-only
-edits, immutable active versions, validation of states/edges/gates/acceptances)
-are enforced by the `internal/collabv1` service in addition to the table
-constraints.
+edits, immutable active versions until archived, terminal archived versions,
+and validation of states/edges/gates/acceptances) are enforced by the
+`internal/collabv1` service in addition to the table constraints.
 
 Indexes: `template_scope_list_idx` on `(tenant_id, scope_kind, scope_key,
 state, updated_at DESC, id)`.
