@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -872,4 +873,50 @@ func TestTemplateScopeChainAndEffectiveResolution(t *testing.T) {
 			t.Errorf("tenant isolation violated: %+v", eff.Template)
 		}
 	}
+}
+
+func TestTemplateStoryStateLinkageValidation(t *testing.T) {
+	t.Run("normalizes keys and values without preserving dirty keys", func(t *testing.T) {
+		cfg := validTemplateConfig(t)
+		cfg.StoryStateLinkage = map[string]string{" done ": " active ", "in_progress": "active"}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("valid linkage rejected: %+v", err)
+		}
+		if len(cfg.StoryStateLinkage) != 2 || cfg.StoryStateLinkage["done"] != "active" || cfg.StoryStateLinkage["in_progress"] != "active" {
+			t.Errorf("normalized linkage = %#v", cfg.StoryStateLinkage)
+		}
+		if _, exists := cfg.StoryStateLinkage[" done "]; exists {
+			t.Errorf("dirty key preserved in %#v", cfg.StoryStateLinkage)
+		}
+	})
+
+	t.Run("rejects more than 100 entries", func(t *testing.T) {
+		cfg := validTemplateConfig(t)
+		cfg.StoryStateLinkage = map[string]string{}
+		for i := 0; i <= maxStoryStateLinks; i++ {
+			cfg.StoryStateLinkage[fmt.Sprintf("s%d", i)] = "done"
+		}
+		err := cfg.Validate()
+		if err == nil || err.Code != CodeInvalidField || err.Field != "story_state_linkage" {
+			t.Fatalf("over-limit linkage error = %+v", err)
+		}
+	})
+
+	t.Run("rejects duplicate keys after trimming", func(t *testing.T) {
+		cfg := validTemplateConfig(t)
+		cfg.StoryStateLinkage = map[string]string{"done": "active", " done ": "planned"}
+		err := cfg.Validate()
+		if err == nil || err.Code != CodeInvalidField || err.Field != "story_state_linkage" {
+			t.Fatalf("duplicate normalized linkage error = %+v", err)
+		}
+	})
+
+	t.Run("rejects invalid slugs", func(t *testing.T) {
+		cfg := validTemplateConfig(t)
+		cfg.StoryStateLinkage = map[string]string{"Done!": "active"}
+		err := cfg.Validate()
+		if err == nil || err.Code != CodeInvalidField || err.Field != "story_state_linkage" {
+			t.Fatalf("invalid linkage error = %+v", err)
+		}
+	})
 }

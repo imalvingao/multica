@@ -262,16 +262,26 @@ func (c *TemplateConfig) Validate() *Error {
 	if c == nil {
 		return ErrInvalidField("", "template configuration is required")
 	}
-	for storyState, epicState := range c.StoryStateLinkage {
-		storyState = strings.TrimSpace(storyState)
-		epicState = strings.TrimSpace(epicState)
-		if !configSlugRe.MatchString(storyState) {
-			return ErrInvalidField("story_state_linkage", "story state keys must match ^[a-z][a-z0-9_-]{0,63}$")
+	if len(c.StoryStateLinkage) > maxStoryStateLinks {
+		return ErrInvalidField("story_state_linkage", "story_state_linkage must contain at most 100 entries")
+	}
+	if len(c.StoryStateLinkage) > 0 {
+		normalized := make(map[string]string, len(c.StoryStateLinkage))
+		for storyState, epicState := range c.StoryStateLinkage {
+			storyKey := strings.TrimSpace(storyState)
+			epicValue := strings.TrimSpace(epicState)
+			if !configSlugRe.MatchString(storyKey) {
+				return ErrInvalidField("story_state_linkage", "story state keys must match ^[a-z][a-z0-9_-]{0,63}$")
+			}
+			if !configSlugRe.MatchString(epicValue) {
+				return ErrInvalidField("story_state_linkage", "epic state values must match ^[a-z][a-z0-9_-]{0,63}$")
+			}
+			if _, exists := normalized[storyKey]; exists {
+				return ErrInvalidField("story_state_linkage", "duplicate story state key after normalization")
+			}
+			normalized[storyKey] = epicValue
 		}
-		if !configSlugRe.MatchString(epicState) {
-			return ErrInvalidField("story_state_linkage", "epic state values must match ^[a-z][a-z0-9_-]{0,63}$")
-		}
-		c.StoryStateLinkage[storyState] = epicState
+		c.StoryStateLinkage = normalized
 	}
 	fieldTypes := map[string]string{}
 	fieldOptions := map[string][]string{}

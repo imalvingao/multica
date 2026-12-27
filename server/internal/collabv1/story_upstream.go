@@ -114,18 +114,26 @@ func (p *PGStoryUpstreamPort) table(name string) string {
 }
 
 func (p *PGStoryUpstreamPort) LookupIssue(ctx context.Context, tenantID, issueID string) (StoryIssue, *Error) {
-	if p == nil || p.db == nil {
+	return p.lookupIssueWith(ctx, p.db, tenantID, issueID, false)
+}
+
+func (p *PGStoryUpstreamPort) lookupIssueWith(ctx context.Context, db PGExecutor, tenantID, issueID string, forShare bool) (StoryIssue, *Error) {
+	if p == nil || db == nil {
 		return StoryIssue{}, ErrInternal()
 	}
 	if !ValidUUID(tenantID) || !ValidUUID(issueID) {
 		return StoryIssue{}, withNotFoundField(ErrNotFound(), "issue")
 	}
+	lockClause := ""
+	if forShare {
+		lockClause = " FOR SHARE OF i"
+	}
 	query := fmt.Sprintf(`SELECT i.id::text, w.tenant_id::text, i.workspace_id::text, COALESCE(i.project_id::text, ''),
 		i.title, i.status, i.number, COALESCE(i.assignee_type, ''), COALESCE(i.assignee_id::text, ''), COALESCE(i.parent_issue_id::text, '')
 		FROM %s i JOIN %s w ON w.id = i.workspace_id
-		WHERE i.id = $1::uuid AND w.tenant_id = $2::uuid`, p.table("issue"), p.table("workspace"))
+		WHERE i.id = $1::uuid AND w.tenant_id = $2::uuid%s`, p.table("issue"), p.table("workspace"), lockClause)
 	var issue StoryIssue
-	err := p.db.QueryRow(ctx, query, issueID, tenantID).Scan(
+	err := db.QueryRow(ctx, query, issueID, tenantID).Scan(
 		&issue.ID, &issue.TenantID, &issue.WorkspaceID, &issue.ProjectID,
 		&issue.Title, &issue.Status, &issue.Number, &issue.AssigneeType, &issue.AssigneeID, &issue.ParentIssueID,
 	)
@@ -139,7 +147,11 @@ func (p *PGStoryUpstreamPort) LookupIssue(ctx context.Context, tenantID, issueID
 }
 
 func (p *PGStoryUpstreamPort) LookupRun(ctx context.Context, tenantID, runID string) (StoryRun, *Error) {
-	if p == nil || p.db == nil {
+	return p.lookupRunWith(ctx, p.db, tenantID, runID)
+}
+
+func (p *PGStoryUpstreamPort) lookupRunWith(ctx context.Context, db PGExecutor, tenantID, runID string) (StoryRun, *Error) {
+	if p == nil || db == nil {
 		return StoryRun{}, ErrInternal()
 	}
 	if !ValidUUID(tenantID) || !ValidUUID(runID) {
@@ -151,7 +163,7 @@ func (p *PGStoryUpstreamPort) LookupRun(ctx context.Context, tenantID, runID str
 		WHERE t.id = $1::uuid AND w.tenant_id = $2::uuid`, p.table("agent_task_queue"), p.table("issue"), p.table("workspace"))
 	var run StoryRun
 	var resultJSON []byte
-	err := p.db.QueryRow(ctx, query, runID, tenantID).Scan(
+	err := db.QueryRow(ctx, query, runID, tenantID).Scan(
 		&run.ID, &run.TenantID, &run.IssueID, &run.AgentID, &run.Status, &run.Error, &resultJSON, &run.CreatedAt,
 	)
 	if err != nil {
@@ -167,7 +179,11 @@ func (p *PGStoryUpstreamPort) LookupRun(ctx context.Context, tenantID, runID str
 }
 
 func (p *PGStoryUpstreamPort) LookupPullRequest(ctx context.Context, tenantID, prID string) (StoryPullRequest, *Error) {
-	if p == nil || p.db == nil {
+	return p.lookupPullRequestWith(ctx, p.db, tenantID, prID)
+}
+
+func (p *PGStoryUpstreamPort) lookupPullRequestWith(ctx context.Context, db PGExecutor, tenantID, prID string) (StoryPullRequest, *Error) {
+	if p == nil || db == nil {
 		return StoryPullRequest{}, ErrInternal()
 	}
 	if !ValidUUID(tenantID) || !ValidUUID(prID) {
@@ -188,7 +204,7 @@ func (p *PGStoryUpstreamPort) LookupPullRequest(ctx context.Context, tenantID, p
 	for _, query := range queries {
 		var pr StoryPullRequest
 		var mergedAt *time.Time
-		err := p.db.QueryRow(ctx, query, prID, tenantID).Scan(
+		err := db.QueryRow(ctx, query, prID, tenantID).Scan(
 			&pr.ID, &pr.TenantID, &pr.IssueID, &pr.WorkspaceID, &pr.Provider,
 			&pr.Title, &pr.State, &pr.URL, &pr.Number, &mergedAt, &pr.UpdatedAt,
 		)

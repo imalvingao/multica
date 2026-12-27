@@ -717,8 +717,9 @@ func scanStoryRow(row interface{ Scan(dest ...any) error }) (StoryRecord, *Error
 // PGStoryStore persists stories, links, dispatch, and evidence in the
 // isolated collab schema.
 type PGStoryStore struct {
-	db PGExecutor
-	tx PGTxBeginner
+	db       PGExecutor
+	tx       PGTxBeginner
+	upstream *PGStoryUpstreamPort
 }
 
 var _ StoryDeliveryStore = (*PGStoryStore)(nil)
@@ -733,6 +734,14 @@ func NewPGStoryStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGStoryStore {
 		}
 	}
 	return &PGStoryStore{db: db, tx: bindTxStarter(tx)}
+}
+
+// SetUpstreamPort wires the read-only PostgreSQL upstream adapter so story
+// transactions can revalidate mutable issue targets after taking the epic lock.
+func (s *PGStoryStore) SetUpstreamPort(port *PGStoryUpstreamPort) {
+	if s != nil {
+		s.upstream = port
+	}
 }
 
 func (s *PGStoryStore) Create(ctx context.Context, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
@@ -795,6 +804,9 @@ func (s *PGStoryStore) Create(ctx context.Context, rec StoryRecord, actor string
 	}
 	if epicArchivedAt.Valid {
 		return StoryRecord{}, epicArchivedError()
+	}
+	if refErr := validateStorySolutionRefsTx(ctx, tx, rec.Scope.TenantID, rec.EpicID, rec.SolutionRefs); refErr != nil {
+		return StoryRecord{}, refErr
 	}
 	row := tx.QueryRow(ctx, `INSERT INTO collab.story (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,

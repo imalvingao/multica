@@ -283,7 +283,7 @@ func (s *TemplateService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	if req.Name == nil && req.Fields == nil && req.States == nil && req.Edges == nil && req.Gates == nil && req.Acceptances == nil {
+	if req.Name == nil && req.Fields == nil && req.States == nil && req.Edges == nil && req.Gates == nil && req.Acceptances == nil && req.StoryStateLinkage == nil {
 		WriteError(w, r, ErrInvalidField("", "at least one template field must be provided"))
 		return
 	}

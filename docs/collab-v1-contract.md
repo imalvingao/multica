@@ -1483,7 +1483,9 @@ pair `(from, to)` is unique, and only configured edges are allowed when a
 requirement transitions. Template configuration also accepts an optional
 top-level `story_state_linkage` object mapping story state slugs to epic state
 slugs (both matching `^[a-z][a-z0-9_-]{0,63}$`, at most 100 entries, defaults to
-`{}`); it configures story-to-epic state linkage (§6.10). `fields`, `states`,
+`{}`); keys and values are trimmed during validation and duplicate keys after
+trimming are rejected with `400 INVALID_FIELD` (`field=story_state_linkage`).
+It configures story-to-epic state linkage (§6.10). `fields`, `states`,
 `edges`, `gates`, and `acceptances` are always arrays in responses (never
 `null`), and `story_state_linkage` is always an object (never `null`). `PATCH`
 accepts any subset of `name`, `fields`, `states`, `edges`, `gates`,
@@ -2609,12 +2611,16 @@ Archiving a solution version referenced by a story:
 ### 6.10 Story delivery, state linkage, links, dispatch, and traceability
 
 `POST /stories` (`story.create`, body scope) creates a story under an
-unarchived epic. The parent epic's pinned baseline must be confirmed by a
-readable requirement; unknown, draft/unconfirmed, or missing-association
-baselines return `409 BASELINE_REQUIRED` (`field=baseline`) and no story row is
-written. A missing, malformed, or archived parent epic follows §6.9: unknown
-or cross-tenant epics return `404 NOT_FOUND` (`field=epic`), archived epics
-return `422 INVALID_EDGE`, and scope mismatches return `422 SCOPE_MISMATCH`.
+unarchived epic. The parent epic's pinned baseline must have been confirmed by
+a readable requirement (state `confirmed`, or `superseded` after a confirmed
+change, with `confirmed_at` set); unknown, draft/unconfirmed, or
+missing-association baselines return `409 BASELINE_REQUIRED` (`field=baseline`)
+and no story row is written. A superseded pinned baseline stays fixed on the
+existing epic and remains usable for delivery; epic creation still requires a
+currently `confirmed` baseline (§6.9). A missing, malformed, or archived parent
+epic follows §6.9: unknown or cross-tenant epics return `404 NOT_FOUND`
+(`field=epic`), archived epics return `422 INVALID_EDGE`, and scope mismatches
+return `422 SCOPE_MISMATCH`.
 
 | Request field | Type | Required | Rule |
 | --- | --- | --- | --- |
@@ -2686,19 +2692,28 @@ one:
 | `evidence` | object | At least one of `issue`, `run`, `pr`, `test` (alias `test_ref`), or `delivery` (alias `delivery_note`). IDs must be canonical UUIDs. `issue` must already be linked to the story; a `run` or `pr` must resolve through the upstream port to an issue linked to the story; otherwise `422 INVALID_EDGE` with the offending `evidence.*` field. Unknown/cross-tenant targets return `404 NOT_FOUND`. Text values are limited to 4000 bytes. |
 
 At least one of `issue`, `iteration`, `release`, or `evidence` must be
-provided. Link writes require the caller to read the parent epic and reject
-archived epics or stories. Issue, run, and pull-request references are
-validated through the upstream port; nonexistent or unreadable
+provided. Link writes require the caller to read the parent epic, reject
+archived epics or stories, and pass the same pinned-baseline gate as story
+creation (`confirmed` or `superseded` with `confirmed_at`; draft/unconfirmed
+returns `409 BASELINE_REQUIRED`, `field=baseline`, with no link/evidence
+writes). Issue, run, and pull-request references are validated through the
+upstream port; nonexistent, unreadable, cross-tenant, or out-of-scope
 issues/iterations/releases render as `unavailable: true` in detail links
-instead of failing reads. Evidence rows are deduplicated per story by the
-tuple `(issue, run, pr, test, delivery)`; submitting the same tuple updates the
-existing record, incrementing its own revision, rather than inserting a
-duplicate. Link writes in PostgreSQL lock the parent epic then the story row
-in the same transaction.
+instead of failing reads, and unreachable or unreadable targets never satisfy
+evidence, trace, gaps, or reverse filters. Evidence rows are deduplicated per
+story by the tuple `(issue, run, pr, test, delivery)`; submitting the same
+tuple updates the existing record, incrementing its own revision, rather than
+inserting a duplicate. Link writes in PostgreSQL lock the parent epic then the
+story row in the same transaction and revalidate the issue, iteration, release,
+and evidence targets after acquiring those locks; an iteration or release
+archived or moved out of scope after precheck returns `422 INVALID_EDGE` or
+`422 SCOPE_MISMATCH` with no writes.
 
 `POST /stories/{id}/dispatch` (`If-Match`, `story.dispatch`) binds the main
-issue, execution sub-issues, assignee, and stage. The parent epic baseline must
-still be confirmed (`409 BASELINE_REQUIRED`, `field=baseline`).
+issue, execution sub-issues, assignee, and stage. The parent epic pinned
+baseline must pass the same pinned-baseline gate as create and links
+(`confirmed` or `superseded` with `confirmed_at`; draft/unconfirmed returns
+`409 BASELINE_REQUIRED`, `field=baseline`, with no dispatch or link writes).
 
 | Request field | Type | Rule |
 | --- | --- | --- |
@@ -2712,27 +2727,38 @@ At least one dispatch field must be provided. Dispatch returns the updated
 detail view with `dispatch` fields (`assignee_type`, `assignee_id`, `stage`,
 `dispatched_by`, `dispatched_at`) and links. Dispatch writes serialize with
 parent epic locking and story row locking in PostgreSQL, using lock order epic
-then story. Archived epics or stories reject dispatch with `422 INVALID_EDGE`.
+then story, and revalidate the main issue and execution sub-issues after those
+locks. Archived epics or stories reject dispatch with `422 INVALID_EDGE`;
+issue targets moved out of scope are rejected with `422 SCOPE_MISMATCH` without
+side effects.
 
 Evidence and traceability projection:
 
 - `links` lists each work link (`id`, `kind` = `issue`/`iteration`/`release`,
   target IDs, `primary`, `rev`, `unavailable`, and resolved `target_title`/
-  `target_state`, plus `issue_number` for issues).
+  `target_state`, plus `issue_number` for issues). Only targets readable by the
+  caller in the matching scope resolve metadata; unreadable, cross-tenant, or
+  out-of-scope issues and unreadable/moved iterations or releases keep the
+  placeholder with `unavailable: true` and omit target details.
 - `evidence` lists explicit evidence records (`source: "explicit"`, `kind`
   `run`/`pr`/`test`/`delivery` by precedence run, pr, test, delivery; target
   IDs, `test_ref`, `delivery_note`, timestamps) followed by upstream runs and
   pull requests discovered through linked issues (`source: "upstream"`, kind
   `run`/`pr`, including `status`, `title`, `url`), excluding explicit run/PR
-  records already present.
+  records already present. Explicit records whose issue/run/PR target is no
+  longer readable or in scope are omitted; upstream runs and pull requests are
+  expanded only for readable, in-scope linked issues.
 - `missing_evidence` reports gaps in the fixed order `run`, `pr`, `test`,
-  `delivery`; a category is covered by explicit evidence or upstream evidence
-  for runs/pull requests. All categories present yields `[]`.
+  `delivery`; a category is covered only by visible explicit evidence or
+  upstream evidence for readable linked issues. All categories present yields
+  `[]`.
 - `trace` links `requirement_id` (and `requirement_title` when readable),
   `baseline_id`, `epic_id`, `solution_refs`, nullable `iteration`/`release`,
   `issues`, `runs`, `pull_requests`, and `evidence_ids` (explicit evidence
-  record IDs only). Cross-tenant or unreadable satisfying objects are omitted
-  or hidden with the same desensitized denial rules as §3.
+  record IDs only). Cross-tenant, unreadable, or out-of-scope satisfying
+  objects are omitted from trace arrays/fields (or hidden with the same
+  desensitized denial rules as §3); reverse list filters for hidden issue,
+  run, pull-request, iteration, or release targets match nothing.
 - `allowed_actions` returns write actions actually permitted for the caller
   (`update` with `story.update`, `archive` with `story.archive`, `dispatch`
   with `story.dispatch`) and `[]` for archived stories; `view` is never
@@ -4025,19 +4051,34 @@ Envelope and baseline event sample:
   create/update/archive/links/dispatch run in one transaction and lock the
   parent epic then the story row; creation inherits the pinned template's
   `story_state_linkage` when omitted and story-to-epic linkage is applied
-  atomically on create and state-changing updates. Parent baseline confirmation
-  gates create and dispatch (`409 BASELINE_REQUIRED`). Upstream issue, run, and
-  pull-request resolution uses a read-only `StoryIssuePort` over the existing
-  workspace/issue/agent_task_queue/github_pull_request/vcs_pull_request tables
-  (`PGStoryUpstreamPort`, cross-tenant hidden as `404 NOT_FOUND`, scope
+  atomically on create and state-changing updates. Story create, links, and
+  dispatch validate the epic's pinned baseline (`confirmed` or `superseded`
+  with `confirmed_at`; draft/unconfirmed returns `409 BASELINE_REQUIRED`,
+  `field=baseline`), while epic creation remains limited to currently confirmed
+  baselines. PostgreSQL create/update transactions revalidate all written
+  solution references after locking the epic; links/dispatch revalidate issue,
+  iteration, release, and evidence targets inside the same transaction after
+  taking the epic and story locks, so archived or moved targets return
+  `422 INVALID_EDGE`/`422 SCOPE_MISMATCH` without side effects. Upstream issue,
+  run, and pull-request resolution uses a read-only `StoryIssuePort` over the
+  existing workspace/issue/agent_task_queue/github_pull_request/vcs_pull_request
+  tables (`PGStoryUpstreamPort`, cross-tenant hidden as `404 NOT_FOUND`, scope
   mismatches `422 SCOPE_MISMATCH`); the default port is association-only, and
   `generate_issue` requires an optional `StoryIssueCreator` port, otherwise
-  returning `400 INVALID_FIELD` (`field=issue`). Evidence gaps report `run`,
+  returning `400 INVALID_FIELD` (`field=issue`). Story detail and reverse
+  filters only expose/expand evidence and trace for issues, iterations,
+  releases, and explicit evidence readable by the caller in scope; hidden
+  targets remain `unavailable: true` placeholders and produce no restricted
+  details, reverse-filter hits, or evidence-gap coverage. Template
+  `story_state_linkage` validation trims keys/values, rejects duplicates after
+  normalization, and enforces the 100-entry limit. Evidence gaps report `run`,
   `pr`, `test`, and `delivery`; upstream runs and pull requests are merged
   read-only into story evidence views and trace. List reverse filters combine
   with AND in both the memory and PostgreSQL stores. Memory store and handler
   unit tests and PostgreSQL integration coverage run against the isolated
-  `collab` schema with migrations `0076`–`0088`.
+  `collab` schema with migrations `0076`–`0088`, including pinned-baseline
+  change flow, transaction target revalidation races, and visibility/revocation
+  scenarios.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):

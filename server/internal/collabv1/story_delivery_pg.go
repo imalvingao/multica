@@ -70,6 +70,124 @@ func lockStoryForMutationTx(ctx context.Context, tx pgx.Tx, tenantID, storyID st
 	return rec, nil
 }
 
+// validateStorySolutionRefsTx rechecks every solution reference after the
+// parent epic lock is held, serializing with solution archival.
+func validateStorySolutionRefsTx(ctx context.Context, tx pgx.Tx, tenantID, epicID string, refs []string) *Error {
+	for _, ref := range refs {
+		if !ValidUUID(ref) {
+			return ErrNotFoundWithField("solution_refs", "solution reference not found")
+		}
+		var refTenant, refEpic string
+		var archivedAt pgtype.Timestamptz
+		err := tx.QueryRow(ctx, `SELECT tenant_id::text, epic_id::text, archived_at FROM collab.solution
+			WHERE id = $1::uuid FOR SHARE`, ref).Scan(&refTenant, &refEpic, &archivedAt)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFoundWithField("solution_refs", "solution reference not found")
+			}
+			return ErrInternal()
+		}
+		if refTenant != tenantID {
+			return ErrNotFoundWithField("solution_refs", "solution reference not found")
+		}
+		if archivedAt.Valid {
+			return ErrInvalidEdge("solution reference is archived")
+		}
+		if refEpic != epicID {
+			return ErrInvalidEdge("solution reference must belong to the story epic")
+		}
+	}
+	return nil
+}
+
+// validateStoryPlanningTargetTx rechecks an iteration or release target after
+// the story/epic locks are held, serializing with planning archival.
+func validateStoryPlanningTargetTx(ctx context.Context, tx pgx.Tx, field string, storyScope Scope, targetID string) *Error {
+	table := "collab.iteration"
+	if field == "release" {
+		table = "collab.release"
+	}
+	var tenantID, scopeKind, workspaceID, projectID string
+	var archived bool
+	err := tx.QueryRow(ctx, `SELECT tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''),
+		COALESCE(project_id::text, ''), archived_at IS NOT NULL FROM `+table+` WHERE id = $1::uuid FOR SHARE`, targetID).
+		Scan(&tenantID, &scopeKind, &workspaceID, &projectID, &archived)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFoundWithField(field, field+" not found")
+		}
+		return ErrInternal()
+	}
+	if tenantID != storyScope.TenantID {
+		return ErrNotFoundWithField(field, field+" not found")
+	}
+	targetScope := Scope{Kind: ScopeKind(scopeKind), TenantID: tenantID, WorkspaceID: workspaceID, ProjectID: projectID}
+	if targetScope.Validate() != nil {
+		return ErrNotFoundWithField(field, field+" not found")
+	}
+	if !ScopeCovers(targetScope, storyScope) {
+		scoped := ErrScopeMismatch(field + " is outside the story scope")
+		scoped.Field = field
+		return scoped
+	}
+	if archived {
+		return ErrInvalidEdge(field + " is archived")
+	}
+	return nil
+}
+
+func (s *PGStoryStore) validateStoryIssueTx(ctx context.Context, tx pgx.Tx, storyScope Scope, issueID, field string) *Error {
+	if s.upstream == nil {
+		return nil
+	}
+	issue, err := s.upstream.lookupIssueWith(ctx, tx, storyScope.TenantID, issueID, true)
+	if err != nil {
+		if err.Code == CodeNotFound {
+			return ErrNotFoundWithField(field, field+" not found")
+		}
+		return err
+	}
+	if issue.TenantID != storyScope.TenantID || !ScopeCovers(storyScope, issue.Scope()) {
+		scoped := ErrScopeMismatch(field + " is outside the story scope")
+		scoped.Field = field
+		return scoped
+	}
+	return nil
+}
+
+func (s *PGStoryStore) validateStoryEvidenceTargetsTx(ctx context.Context, tx pgx.Tx, storyScope Scope, in StoryEvidenceInput) *Error {
+	if in.IssueID != "" {
+		if err := s.validateStoryIssueTx(ctx, tx, storyScope, in.IssueID, "evidence.issue"); err != nil {
+			return err
+		}
+	}
+	if in.RunID != "" && s.upstream != nil {
+		run, err := s.upstream.lookupRunWith(ctx, tx, storyScope.TenantID, in.RunID)
+		if err != nil {
+			if err.Code == CodeNotFound {
+				return ErrNotFoundWithField("evidence.run", "evidence.run not found")
+			}
+			return err
+		}
+		if err := s.validateStoryIssueTx(ctx, tx, storyScope, run.IssueID, "evidence.run"); err != nil {
+			return err
+		}
+	}
+	if in.PRID != "" && s.upstream != nil {
+		pr, err := s.upstream.lookupPullRequestWith(ctx, tx, storyScope.TenantID, in.PRID)
+		if err != nil {
+			if err.Code == CodeNotFound {
+				return ErrNotFoundWithField("evidence.pr", "evidence.pr not found")
+			}
+			return err
+		}
+		if err := s.validateStoryIssueTx(ctx, tx, storyScope, pr.IssueID, "evidence.pr"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return StoryRecord{}, ErrInternal()
@@ -102,6 +220,9 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 		current, lockErr := lockStoryForMutationTx(ctx, tx, tenantID, id, expectedRev)
 		if lockErr != nil {
 			return lockErr
+		}
+		if refErr := validateStorySolutionRefsTx(ctx, tx, tenantID, current.EpicID, rec.SolutionRefs); refErr != nil {
+			return refErr
 		}
 		updated, scanErr := scanStory(tx.QueryRow(ctx, `UPDATE collab.story SET
 			type = $3::text, title = $4::text, description = $5::text, state = $6::text,
@@ -286,6 +407,26 @@ func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string,
 		if lockErr != nil {
 			return lockErr
 		}
+		if mutation.SetIssue && mutation.IssueID != "" {
+			if err := s.validateStoryIssueTx(ctx, tx, current.Scope, mutation.IssueID, "issue"); err != nil {
+				return err
+			}
+		}
+		if mutation.SetIteration && mutation.IterationID != "" {
+			if err := validateStoryPlanningTargetTx(ctx, tx, "iteration", current.Scope, mutation.IterationID); err != nil {
+				return err
+			}
+		}
+		if mutation.SetRelease && mutation.ReleaseID != "" {
+			if err := validateStoryPlanningTargetTx(ctx, tx, "release", current.Scope, mutation.ReleaseID); err != nil {
+				return err
+			}
+		}
+		if mutation.Evidence != nil {
+			if err := s.validateStoryEvidenceTargetsTx(ctx, tx, current.Scope, *mutation.Evidence); err != nil {
+				return err
+			}
+		}
 		if mutation.SetIssue {
 			if mutation.IssueID == "" {
 				if _, err := tx.Exec(ctx, `DELETE FROM collab.work_link WHERE tenant_id = $1::uuid AND story_id = $2::uuid AND issue_id IS NOT NULL`, tenantID, storyID); err != nil {
@@ -344,6 +485,19 @@ func (s *PGStoryStore) ApplyDispatch(ctx context.Context, tenantID, storyID stri
 		current, lockErr := lockStoryForMutationTx(ctx, tx, tenantID, storyID, expectedRev)
 		if lockErr != nil {
 			return lockErr
+		}
+		if mutation.PrimaryIssueID != "" {
+			if err := s.validateStoryIssueTx(ctx, tx, current.Scope, mutation.PrimaryIssueID, "issue"); err != nil {
+				return err
+			}
+		}
+		for _, subID := range mutation.SubIssueIDs {
+			if subID == mutation.PrimaryIssueID {
+				continue
+			}
+			if err := s.validateStoryIssueTx(ctx, tx, current.Scope, subID, "sub_issues"); err != nil {
+				return err
+			}
 		}
 		for _, subID := range mutation.SubIssueIDs {
 			if subID == mutation.PrimaryIssueID {

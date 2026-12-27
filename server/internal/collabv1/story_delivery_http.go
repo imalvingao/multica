@@ -244,6 +244,11 @@ func RegisterStoryRoutes(rt *Router, deps StoryDeps) *StoryService {
 		panic("collabv1: epic store is required for story routes")
 	}
 	svc := NewStoryService(deps)
+	if pgStore, ok := deps.Stories.(*PGStoryStore); ok {
+		if port, ok := deps.Upstream.(*PGStoryUpstreamPort); ok {
+			pgStore.SetUpstreamPort(port)
+		}
+	}
 	if a := rt.Authorizer(); a != nil {
 		svc.authz = a
 		if a.Audit != nil {
@@ -341,7 +346,11 @@ func (s *StoryService) loadParentEpic(ctx context.Context, ident Identity, story
 	return epic, nil
 }
 
-func (s *StoryService) loadConfirmedBaseline(ctx context.Context, ident Identity, baselineID string, scope Scope) (BaselineRecord, RequirementRecord, *Error) {
+// loadPinnedBaseline validates the baseline pinned by an existing epic for
+// story delivery writes. A pinned baseline remains usable after a confirmed
+// change supersedes it, as long as it was confirmed by a human (confirmed_at
+// is set) and its requirement is still readable and unarchived.
+func (s *StoryService) loadPinnedBaseline(ctx context.Context, ident Identity, baselineID string, scope Scope) (BaselineRecord, RequirementRecord, *Error) {
 	if s.Baselines == nil || s.Requirements == nil {
 		return BaselineRecord{}, RequirementRecord{}, ErrInternal()
 	}
@@ -361,7 +370,8 @@ func (s *StoryService) loadConfirmedBaseline(ctx context.Context, ident Identity
 	if assocErr := ValidateAssociationScopes(scope, baseline.Scope); assocErr != nil {
 		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
-	if baseline.State != "confirmed" || strings.TrimSpace(baseline.RequirementID) == "" {
+	pinnedStateOK := baseline.State == "confirmed" || baseline.State == "superseded"
+	if !pinnedStateOK || baseline.ConfirmedAt == nil || strings.TrimSpace(baseline.RequirementID) == "" {
 		return BaselineRecord{}, RequirementRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
 	}
 	requirement, reqErr := s.Requirements.GetByID(ctx, baseline.RequirementID)
@@ -531,7 +541,7 @@ func (s *StoryService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, assocErr)
 		return
 	}
-	baseline, requirement, baseErr := s.loadConfirmedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope)
+	baseline, requirement, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope)
 	if baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
@@ -1157,12 +1167,17 @@ func (s *StoryService) handleLinks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	if _, epicErr := s.loadParentEpic(r.Context(), ident, current); epicErr != nil {
+	epicRec, epicErr := s.loadParentEpic(r.Context(), ident, current)
+	if epicErr != nil {
 		WriteError(w, r, epicErr)
 		return
 	}
 	if current.Archived() {
 		WriteError(w, r, storyArchivedError())
+		return
+	}
+	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+		WriteError(w, r, baseErr)
 		return
 	}
 	var req storyLinkRequest
@@ -1308,7 +1323,7 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, storyArchivedError())
 		return
 	}
-	if _, _, baseErr := s.loadConfirmedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
 	}
@@ -1469,6 +1484,108 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 // ---- detail projection: links, evidence gaps, and trace ----
 
+func storyIssueResourceMeta(issue StoryIssue) *ResourceMeta {
+	return &ResourceMeta{
+		ID: issue.ID, Kind: "issue", Subtype: "issue",
+		Scope: issue.Scope(), State: issue.Status,
+	}
+}
+
+// resolveVisibleIssue returns the upstream issue only when it belongs to the
+// tenant, falls within the supplied containment scope (story scope for detail
+// reads or requested scope for list reverse filters), and is readable by the
+// caller under the story read permission used for execution targets.
+func (s *StoryService) resolveVisibleIssue(ctx context.Context, ident Identity, containment Scope, issueID string) (StoryIssue, bool) {
+	if s.Upstream == nil || issueID == "" {
+		return StoryIssue{}, false
+	}
+	issue, err := s.Upstream.LookupIssue(ctx, containment.TenantID, issueID)
+	if err != nil || issue.TenantID != containment.TenantID || !ScopeCovers(containment, issue.Scope()) {
+		return StoryIssue{}, false
+	}
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermStoryRead, issue.Scope(), storyIssueResourceMeta(issue)); authErr != nil {
+		return StoryIssue{}, false
+	}
+	return issue, true
+}
+
+func (s *StoryService) readVisibleIteration(ctx context.Context, ident Identity, tenantID, iterationID string) (Iteration, *ResourceMeta, bool) {
+	if s.Planning == nil {
+		return Iteration{}, nil, false
+	}
+	parsed, err := uuid.Parse(iterationID)
+	if err != nil {
+		return Iteration{}, nil, false
+	}
+	iter, aerr := s.Planning.GetIteration(ctx, parsed)
+	if aerr != nil || iter.TenantID.String() != tenantID {
+		return Iteration{}, nil, false
+	}
+	meta, metaErr := iterationMetaFor(iter)
+	if metaErr != nil || meta.Scope.TenantID != tenantID {
+		return Iteration{}, nil, false
+	}
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermIterationRead, meta.Scope, meta); authErr != nil {
+		return Iteration{}, nil, false
+	}
+	return iter, meta, true
+}
+
+func (s *StoryService) readVisibleRelease(ctx context.Context, ident Identity, tenantID, releaseID string) (Release, *ResourceMeta, bool) {
+	if s.Planning == nil {
+		return Release{}, nil, false
+	}
+	parsed, err := uuid.Parse(releaseID)
+	if err != nil {
+		return Release{}, nil, false
+	}
+	rel, aerr := s.Planning.GetRelease(ctx, parsed)
+	if aerr != nil || rel.TenantID.String() != tenantID {
+		return Release{}, nil, false
+	}
+	meta, metaErr := releaseMetaFor(rel)
+	if metaErr != nil || meta.Scope.TenantID != tenantID {
+		return Release{}, nil, false
+	}
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermReleaseRead, meta.Scope, meta); authErr != nil {
+		return Release{}, nil, false
+	}
+	return rel, meta, true
+}
+
+func (s *StoryService) visibleExplicitEvidence(ctx context.Context, ident Identity, storyScope Scope, ev EvidenceRecord) bool {
+	if ev.IssueID != "" {
+		if _, ok := s.resolveVisibleIssue(ctx, ident, storyScope, ev.IssueID); !ok {
+			return false
+		}
+	}
+	if ev.RunID != "" {
+		if s.Upstream == nil {
+			return false
+		}
+		run, err := s.Upstream.LookupRun(ctx, storyScope.TenantID, ev.RunID)
+		if err != nil || run.TenantID != storyScope.TenantID {
+			return false
+		}
+		if _, ok := s.resolveVisibleIssue(ctx, ident, storyScope, run.IssueID); !ok {
+			return false
+		}
+	}
+	if ev.PRID != "" {
+		if s.Upstream == nil {
+			return false
+		}
+		pr, err := s.Upstream.LookupPullRequest(ctx, storyScope.TenantID, ev.PRID)
+		if err != nil || pr.TenantID != storyScope.TenantID {
+			return false
+		}
+		if _, ok := s.resolveVisibleIssue(ctx, ident, storyScope, pr.IssueID); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *StoryService) detailView(ctx context.Context, ident Identity, rec StoryRecord) (StoryView, *Error) {
 	refs, refErr := loadReferenceState(ctx, s.Solutions, s.Stories, rec.Scope.TenantID)
 	if refErr != nil {
@@ -1484,45 +1601,43 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 		return StoryView{}, evErr
 	}
 	linkViews := make([]WorkLinkView, 0, len(links))
-	issueIDs := make([]string, 0)
+	visibleIssueIDs := make([]string, 0)
+	visibleIssueSet := map[string]bool{}
+	visibleIteration, visibleRelease := "", ""
 	for _, link := range links {
 		lv := storyLinkRecordToView(link)
 		switch {
 		case link.IssueID != "":
-			issueIDs = append(issueIDs, link.IssueID)
-			if s.Upstream == nil {
-				lv.Unavailable = true
-			} else {
-				issue, err := s.Upstream.LookupIssue(ctx, rec.Scope.TenantID, link.IssueID)
-				if err != nil || issue.TenantID != rec.Scope.TenantID || !ScopeCovers(rec.Scope, issue.Scope()) {
-					lv.Unavailable = true
-				} else {
-					lv.TargetTitle = issue.Title
-					lv.TargetState = issue.Status
-					lv.IssueNumber = issue.Number
+			if issue, ok := s.resolveVisibleIssue(ctx, ident, rec.Scope, link.IssueID); ok {
+				lv.TargetTitle = issue.Title
+				lv.TargetState = issue.Status
+				lv.IssueNumber = issue.Number
+				if !visibleIssueSet[issue.ID] {
+					visibleIssueSet[issue.ID] = true
+					visibleIssueIDs = append(visibleIssueIDs, issue.ID)
 				}
+			} else {
+				lv.Unavailable = true
 			}
 		case link.IterationID != "":
-			if s.Planning == nil {
-				lv.Unavailable = true
-			} else if parsed, parseErr := uuid.Parse(link.IterationID); parseErr != nil {
-				lv.Unavailable = true
-			} else if iter, err := s.Planning.GetIteration(ctx, parsed); err != nil || iter.TenantID.String() != rec.Scope.TenantID {
-				lv.Unavailable = true
-			} else {
+			if iter, meta, ok := s.readVisibleIteration(ctx, ident, rec.Scope.TenantID, link.IterationID); ok && ScopeCovers(meta.Scope, rec.Scope) {
 				lv.TargetTitle = iter.Name
 				lv.TargetState = iter.State
+				if visibleIteration == "" {
+					visibleIteration = link.IterationID
+				}
+			} else {
+				lv.Unavailable = true
 			}
 		case link.ReleaseID != "":
-			if s.Planning == nil {
-				lv.Unavailable = true
-			} else if parsed, parseErr := uuid.Parse(link.ReleaseID); parseErr != nil {
-				lv.Unavailable = true
-			} else if rel, err := s.Planning.GetRelease(ctx, parsed); err != nil || rel.TenantID.String() != rec.Scope.TenantID {
-				lv.Unavailable = true
-			} else {
+			if rel, meta, ok := s.readVisibleRelease(ctx, ident, rec.Scope.TenantID, link.ReleaseID); ok && ScopeCovers(meta.Scope, rec.Scope) {
 				lv.TargetTitle = strings.TrimSpace(rel.Number + " " + rel.Name)
 				lv.TargetState = rel.State
+				if visibleRelease == "" {
+					visibleRelease = link.ReleaseID
+				}
+			} else {
+				lv.Unavailable = true
 			}
 		}
 		linkViews = append(linkViews, lv)
@@ -1532,7 +1647,12 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 	explicitPRs := map[string]bool{}
 	hasRun, hasPR, hasTest, hasDelivery := false, false, false, false
 	evidenceIDs := make([]string, 0, len(explicit))
+	visibleExplicit := make([]EvidenceRecord, 0, len(explicit))
 	for _, ev := range explicit {
+		if !s.visibleExplicitEvidence(ctx, ident, rec.Scope, ev) {
+			continue
+		}
+		visibleExplicit = append(visibleExplicit, ev)
 		evidenceIDs = append(evidenceIDs, ev.ID)
 		vv := storyEvidenceRecordToView(ev)
 		evidenceViews = append(evidenceViews, vv)
@@ -1553,15 +1673,15 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 	}
 	runsTrace := make([]string, 0)
 	prTrace := make([]string, 0)
-	if s.Upstream != nil && len(issueIDs) > 0 {
-		upstream, err := s.Upstream.ListEvidenceForIssues(ctx, rec.Scope.TenantID, issueIDs)
+	if s.Upstream != nil && len(visibleIssueIDs) > 0 {
+		upstream, err := s.Upstream.ListEvidenceForIssues(ctx, rec.Scope.TenantID, visibleIssueIDs)
 		if err == nil {
 			for _, run := range upstream.Runs {
-				if run.ID == "" || explicitRuns[run.ID] {
+				if run.ID == "" || explicitRuns[run.ID] || run.TenantID != rec.Scope.TenantID || !visibleIssueSet[run.IssueID] {
 					continue
 				}
 				hasRun = true
-				runsTrace = append(runsTrace, run.ID)
+				runsTrace = appendUniqueString(runsTrace, run.ID)
 				issueID := run.IssueID
 				runID := run.ID
 				evidenceViews = append(evidenceViews, EvidenceView{
@@ -1571,11 +1691,11 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 				})
 			}
 			for _, pr := range upstream.PullRequests {
-				if pr.ID == "" || explicitPRs[pr.ID] {
+				if pr.ID == "" || explicitPRs[pr.ID] || pr.TenantID != rec.Scope.TenantID || !visibleIssueSet[pr.IssueID] {
 					continue
 				}
 				hasPR = true
-				prTrace = append(prTrace, pr.ID)
+				prTrace = appendUniqueString(prTrace, pr.ID)
 				issueID := pr.IssueID
 				prID := pr.ID
 				evidenceViews = append(evidenceViews, EvidenceView{
@@ -1586,8 +1706,8 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 			}
 		}
 	}
-	// Explicit run/pr IDs also appear in trace lists.
-	for _, ev := range explicit {
+	// Explicit run/pr IDs also appear in trace lists when their evidence is visible.
+	for _, ev := range visibleExplicit {
 		if ev.RunID != "" {
 			runsTrace = appendUniqueString(runsTrace, ev.RunID)
 		}
@@ -1610,7 +1730,7 @@ func (s *StoryService) detailView(ctx context.Context, ident Identity, rec Story
 	if !hasDelivery {
 		missing = append(missing, "delivery")
 	}
-	trace := s.buildTrace(ctx, ident, rec, links, evidenceIDs, runsTrace, prTrace)
+	trace := s.buildTrace(ctx, ident, rec, visibleIssueIDs, visibleIteration, visibleRelease, evidenceIDs, runsTrace, prTrace)
 	view.Links = &linkViews
 	view.Evidence = &evidenceViews
 	view.MissingEvidence = &missing
@@ -1627,15 +1747,18 @@ func appendUniqueString(list []string, value string) []string {
 	return append(list, value)
 }
 
-func (s *StoryService) buildTrace(ctx context.Context, ident Identity, rec StoryRecord, links []WorkLinkRecord, evidenceIDs, runs, prs []string) StoryTraceView {
+func (s *StoryService) buildTrace(ctx context.Context, ident Identity, rec StoryRecord, issueIDs []string, iterationID, releaseID string, evidenceIDs, runs, prs []string) StoryTraceView {
 	trace := StoryTraceView{
 		BaselineID: rec.BaselineID, EpicID: rec.EpicID,
 		SolutionRefs: append([]string{}, rec.SolutionRefs...),
-		Issues:       []string{}, Runs: append([]string{}, runs...), PullRequests: append([]string{}, prs...),
+		Issues:       append([]string{}, issueIDs...), Runs: append([]string{}, runs...), PullRequests: append([]string{}, prs...),
 		EvidenceIDs: append([]string{}, evidenceIDs...),
 	}
 	if trace.SolutionRefs == nil {
 		trace.SolutionRefs = []string{}
+	}
+	if trace.Issues == nil {
+		trace.Issues = []string{}
 	}
 	if trace.Runs == nil {
 		trace.Runs = []string{}
@@ -1646,18 +1769,13 @@ func (s *StoryService) buildTrace(ctx context.Context, ident Identity, rec Story
 	if trace.EvidenceIDs == nil {
 		trace.EvidenceIDs = []string{}
 	}
-	for _, link := range links {
-		if link.IssueID != "" {
-			trace.Issues = append(trace.Issues, link.IssueID)
-		}
-		if link.IterationID != "" && trace.Iteration == nil {
-			v := link.IterationID
-			trace.Iteration = &v
-		}
-		if link.ReleaseID != "" && trace.Release == nil {
-			v := link.ReleaseID
-			trace.Release = &v
-		}
+	if iterationID != "" {
+		v := iterationID
+		trace.Iteration = &v
+	}
+	if releaseID != "" {
+		v := releaseID
+		trace.Release = &v
 	}
 	if s.Epics != nil {
 		if epic, err := s.Epics.GetByID(ctx, rec.EpicID); err == nil && epic.Scope.TenantID == rec.Scope.TenantID {
@@ -1791,21 +1909,77 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if filter.RunID != "" && s.Upstream != nil {
-		if run, err := s.Upstream.LookupRun(r.Context(), scope.TenantID, filter.RunID); err == nil {
-			filter.RunIssueID = run.IssueID
-		} else if err.Code != CodeNotFound {
-			WriteError(w, r, err)
+	var filterIssueScopes []Scope
+	var filterIterationScope, filterReleaseScope *Scope
+	if filter.IssueID != "" {
+		issue, visible := s.resolveVisibleIssue(r.Context(), ident, scope, filter.IssueID)
+		if !visible {
+			WriteList(w, r, []StoryView{}, "")
 			return
 		}
+		filterIssueScopes = append(filterIssueScopes, issue.Scope())
 	}
-	if filter.PRID != "" && s.Upstream != nil {
-		if pr, err := s.Upstream.LookupPullRequest(r.Context(), scope.TenantID, filter.PRID); err == nil {
-			filter.PRIssueID = pr.IssueID
-		} else if err.Code != CodeNotFound {
-			WriteError(w, r, err)
+	if filter.IterationID != "" {
+		_, meta, visible := s.readVisibleIteration(r.Context(), ident, scope.TenantID, filter.IterationID)
+		if !visible {
+			WriteList(w, r, []StoryView{}, "")
 			return
 		}
+		targetScope := meta.Scope
+		filterIterationScope = &targetScope
+	}
+	if filter.ReleaseID != "" {
+		_, meta, visible := s.readVisibleRelease(r.Context(), ident, scope.TenantID, filter.ReleaseID)
+		if !visible {
+			WriteList(w, r, []StoryView{}, "")
+			return
+		}
+		targetScope := meta.Scope
+		filterReleaseScope = &targetScope
+	}
+	if filter.RunID != "" {
+		if s.Upstream == nil {
+			WriteList(w, r, []StoryView{}, "")
+			return
+		}
+		run, runErr := s.Upstream.LookupRun(r.Context(), scope.TenantID, filter.RunID)
+		if runErr != nil {
+			if runErr.Code == CodeNotFound {
+				WriteList(w, r, []StoryView{}, "")
+				return
+			}
+			WriteError(w, r, runErr)
+			return
+		}
+		issue, visible := s.resolveVisibleIssue(r.Context(), ident, scope, run.IssueID)
+		if !visible {
+			WriteList(w, r, []StoryView{}, "")
+			return
+		}
+		filter.RunIssueID = run.IssueID
+		filterIssueScopes = append(filterIssueScopes, issue.Scope())
+	}
+	if filter.PRID != "" {
+		if s.Upstream == nil {
+			WriteList(w, r, []StoryView{}, "")
+			return
+		}
+		pr, prErr := s.Upstream.LookupPullRequest(r.Context(), scope.TenantID, filter.PRID)
+		if prErr != nil {
+			if prErr.Code == CodeNotFound {
+				WriteList(w, r, []StoryView{}, "")
+				return
+			}
+			WriteError(w, r, prErr)
+			return
+		}
+		issue, visible := s.resolveVisibleIssue(r.Context(), ident, scope, pr.IssueID)
+		if !visible {
+			WriteList(w, r, []StoryView{}, "")
+			return
+		}
+		filter.PRIssueID = pr.IssueID
+		filterIssueScopes = append(filterIssueScopes, issue.Scope())
 	}
 	records, err := s.Stories.List(r.Context(), scope.TenantID, scope, filter)
 	if err != nil {
@@ -1823,6 +1997,22 @@ func (s *StoryService) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]storyListItem, 0, len(records))
 	for _, rec := range records {
+		visibleTarget := true
+		for _, issueScope := range filterIssueScopes {
+			if !ScopeCovers(rec.Scope, issueScope) {
+				visibleTarget = false
+				break
+			}
+		}
+		if !visibleTarget {
+			continue
+		}
+		if filterIterationScope != nil && !ScopeCovers(*filterIterationScope, rec.Scope) {
+			continue
+		}
+		if filterReleaseScope != nil && !ScopeCovers(*filterReleaseScope, rec.Scope) {
+			continue
+		}
 		if s.authz != nil {
 			if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermStoryRead, scope, storyResourceMeta(rec)); authErr != nil {
 				continue

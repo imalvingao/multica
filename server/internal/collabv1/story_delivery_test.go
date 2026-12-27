@@ -151,9 +151,10 @@ type storyHarness struct {
 
 func newStoryHarness(t *testing.T) *storyHarness {
 	t.Helper()
+	rh := newReqHarness(t)
 	h := &storyHarness{
-		reqHarness: newReqHarness(t),
-		baseStore:  NewMemoryBaselineStore(nil, NewMemoryEventStore()),
+		reqHarness: rh,
+		baseStore:  NewMemoryBaselineStore(rh.reqStore, NewMemoryEventStore()),
 		epicStore:  NewMemoryEpicStore(),
 		solStore:   NewMemorySolutionStore(),
 		storyStore: NewMemoryStoryStore(),
@@ -202,6 +203,9 @@ func (h *storyHarness) seedReqBaseline(t *testing.T, scope Scope, title, templat
 		ID: reqID, Scope: scope, Type: "requirement", TemplateID: templateID, Title: title, State: "baseline_confirmed",
 		Rev: 2, CreatedBy: h.memberA, UpdatedBy: h.memberA, CreatedAt: now, UpdatedAt: now,
 	}
+	if baselineState == "confirmed" || baselineState == "superseded" {
+		req.CurrentBaseline = baselineID
+	}
 	if archived {
 		at := now
 		req.ArchivedAt = &at
@@ -212,8 +216,18 @@ func (h *storyHarness) seedReqBaseline(t *testing.T, scope Scope, title, templat
 	h.reqStore.mu.Unlock()
 	base := BaselineRecord{
 		ID: baselineID, Scope: scope, RequirementID: reqID, No: 1, State: baselineState,
-		Title: title + " baseline", Snapshot: map[string]any{"title": title + " baseline"},
+		Title: title + " baseline", Target: "baseline_confirmed",
+		Snapshot: map[string]any{
+			"title": title + " baseline", "goal": "Ship baseline store", "target": "baseline_confirmed",
+			"scope_boundary": "Store only", "acceptance_criteria": []any{"Persisted"},
+			"priority": "high", "constraints": []any{"No schema rewrite"}, "roles": []any{"reviewer"},
+			"dependency_risks": []any{"Event retention"}, "expected_at": "2027-01-15",
+		},
 		Rev: 2, CreatedBy: h.memberA, UpdatedBy: h.memberA, CreatedAt: now, UpdatedAt: now,
+	}
+	if baselineState == "confirmed" || baselineState == "superseded" {
+		confirmedAt := now
+		base.ConfirmedAt = &confirmedAt
 	}
 	h.baseStore.mu.Lock()
 	h.baseStore.records[baselineID] = base
@@ -765,4 +779,378 @@ func TestStoryGenerationPortAndEvidenceGaps(t *testing.T) {
 	if len(storyLinkList(t, cleared)) != 0 {
 		t.Errorf("cleared links = %#v", cleared["links"])
 	}
+}
+
+func TestStoryPinnedBaselineSupersededAndDraftGates(t *testing.T) {
+	h := newStoryHarness(t)
+	scope := h.proj1Scope()
+	reqID, baselineID := h.seedReqBaseline(t, scope, "Pinned baseline requirement", "", "confirmed", false)
+	epic := h.createEpic(t, h.memberA, baselineID)
+	epicID := epic["id"].(string)
+
+	// A confirmed change supersedes the pinned baseline. Existing epics keep
+	// referencing the fixed baseline and remain deliverable.
+	changeStore := NewMemoryChangeStore()
+	h.baseStore.SetChangeStore(changeStore)
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, time.UTC)
+	change, cerr := changeStore.Create(context.Background(), ChangeRecord{
+		Scope: scope, RequirementID: reqID, FromID: baselineID, Kind: "standard",
+		Reason: "Expand approved scope", Delta: map[string]any{"scope_boundary": "Expanded baseline boundary"},
+		Impact: map[string]any{"affected_acceptance_criteria": []any{"Persisted"}}, State: "draft",
+	}, h.memberA, now)
+	if cerr != nil {
+		t.Fatalf("create memory change: %+v", cerr)
+	}
+	change, cerr = changeStore.Update(context.Background(), scope.TenantID, change.ID, change.Rev, ChangeRecord{
+		Reason: change.Reason, Delta: change.Delta, Impact: change.Impact, State: "pending_confirm",
+	}, h.memberA, now.Add(time.Second))
+	if cerr != nil || change.State != "pending_confirm" {
+		t.Fatalf("pending memory change = %+v err=%+v", change, cerr)
+	}
+	approved, aerr := h.baseStore.SupersedeForChange(context.Background(), ChangeApproveInput{
+		ChangeID: change.ID, ChangeRev: change.Rev, RequirementID: reqID, SourceBaselineID: baselineID,
+		Delta: change.Delta, Impact: change.Impact, Kind: change.Kind,
+		Proof: Proof{Type: "file", Ref: "memory-change-proof"}, ActorID: h.memberA, ActorType: "user",
+		TraceID: "memory-change-trace", Now: now.Add(2 * time.Second),
+	})
+	if aerr != nil || approved.Baseline.State != "confirmed" {
+		t.Fatalf("approve memory change = %+v err=%+v", approved, aerr)
+	}
+	superseded, berr := h.baseStore.GetByID(context.Background(), baselineID)
+	if berr != nil || superseded.State != "superseded" || superseded.ConfirmedAt == nil {
+		t.Fatalf("memory baseline after change = %+v err=%+v", superseded, berr)
+	}
+
+	rec := h.createStory(h.memberA, map[string]any{
+		"scope": scope, "epic": epicID, "title": "Deliver under superseded pinned baseline",
+	})
+	story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	if story["baseline_id"] != baselineID {
+		t.Errorf("story baseline_id = %v, want pinned %s", story["baseline_id"], baselineID)
+	}
+	storyID := story["id"].(string)
+	issue := h.upstream.addIssue(scope, "Pinned baseline issue", "todo")
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/dispatch", h.memberA, jsonBody(map[string]any{
+		"issue": issue.ID, "stage": "dev",
+	}), writeHeaders(h.nextKey("pinned-dispatch"), "1"))
+	dispatched := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if dispatch, _ := dispatched["dispatch"].(map[string]any); dispatch["stage"] != "dev" {
+		t.Errorf("dispatch under superseded baseline = %#v", dispatched["dispatch"])
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/links", h.memberA, jsonBody(map[string]any{
+		"evidence": map[string]any{"test": "unit", "delivery": "done"},
+	}), writeHeaders(h.nextKey("pinned-link"), "2"))
+	linked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if len(storyEvidenceList(t, linked)) != 1 {
+		t.Errorf("links under superseded baseline evidence = %#v", linked["evidence"])
+	}
+
+	// A draft or unconfirmed baseline still rejects create, dispatch, and links
+	// with no story, dispatch, or link side effects.
+	_, draftBaseline := h.seedReqBaseline(t, scope, "Draft gate requirement", "", "confirmed", false)
+	epic2 := h.createEpic(t, h.memberA, draftBaseline)
+	epic2ID := epic2["id"].(string)
+	rec = h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epic2ID, "title": "Existing story before draft flip"})
+	live := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	liveID := live["id"].(string)
+	h.baseStore.mu.Lock()
+	draft := h.baseStore.records[draftBaseline]
+	draft.State = "draft"
+	draft.ConfirmedAt = nil
+	h.baseStore.records[draftBaseline] = draft
+	h.baseStore.mu.Unlock()
+
+	storiesBefore := len(h.storyStore.records)
+	rec = h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epic2ID, "title": "Blocked by draft baseline"})
+	e := assertError(t, rec, http.StatusConflict, CodeBaselineRequired)
+	if e.Field != "baseline" {
+		t.Errorf("create draft gate field = %q", e.Field)
+	}
+	if len(h.storyStore.records) != storiesBefore {
+		t.Errorf("create draft gate inserted story: before=%d after=%d", storiesBefore, len(h.storyStore.records))
+	}
+
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+liveID+"/dispatch", h.memberA, jsonBody(map[string]any{
+		"stage": "dev",
+	}), writeHeaders(h.nextKey("draft-dispatch"), "1"))
+	e = assertError(t, rec, http.StatusConflict, CodeBaselineRequired)
+	if e.Field != "baseline" {
+		t.Errorf("dispatch draft gate field = %q", e.Field)
+	}
+	afterDispatch, _ := h.storyStore.GetByID(context.Background(), liveID)
+	if afterDispatch.Rev != 1 || afterDispatch.DispatchStage != "" || afterDispatch.DispatchedAt != nil {
+		t.Errorf("dispatch draft gate side effects = %#v", afterDispatch)
+	}
+
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+liveID+"/links", h.memberA, jsonBody(map[string]any{
+		"evidence": map[string]any{"test": "blocked"},
+	}), writeHeaders(h.nextKey("draft-link"), "1"))
+	e = assertError(t, rec, http.StatusConflict, CodeBaselineRequired)
+	if e.Field != "baseline" {
+		t.Errorf("links draft gate field = %q", e.Field)
+	}
+	links, _ := h.storyStore.ListLinks(context.Background(), scope.TenantID, liveID)
+	afterLink, _ := h.storyStore.GetByID(context.Background(), liveID)
+	if len(links) != 0 || afterLink.Rev != 1 {
+		t.Errorf("links draft gate side effects links=%d rev=%d", len(links), afterLink.Rev)
+	}
+}
+
+func TestStoryStateLinkageNullMappingOnlyAndEpicProjection(t *testing.T) {
+	h := newStoryHarness(t)
+	scope := h.proj1Scope()
+	_, baselineID := h.seedReqBaseline(t, scope, "Linkage requirement", "", "confirmed", false)
+	epic := h.createEpic(t, h.memberA, baselineID)
+	epicID := epic["id"].(string)
+	rec := h.createStory(h.memberA, map[string]any{
+		"scope": scope, "epic": epicID, "title": "Linkage behavior", "state": "draft",
+		"state_linkage": map[string]string{"in_progress": "active", "done": "done"},
+	})
+	story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	storyID := story["id"].(string)
+	epicBefore, _ := h.epicStore.GetByID(context.Background(), epicID)
+
+	// Changing only the mapping does not rewrite the epic state or revision.
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{
+		"state_linkage": map[string]string{"done": "closed"},
+	}), writeHeaders(h.nextKey("linkage-only"), "1"))
+	mapped := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	epicAfterMapping, _ := h.epicStore.GetByID(context.Background(), epicID)
+	if epicAfterMapping.State != epicBefore.State || epicAfterMapping.Rev != epicBefore.Rev {
+		t.Errorf("mapping-only patch rewrote epic: before=%#v after=%#v", epicBefore, epicAfterMapping)
+	}
+	if linkage, _ := mapped["state_linkage"].(map[string]any); linkage["done"] != "closed" {
+		t.Errorf("mapping-only state_linkage = %#v", mapped["state_linkage"])
+	}
+
+	// A mapped state change projects the newly configured epic state.
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "done"}),
+		writeHeaders(h.nextKey("linkage-done"), "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	epicAfterDone, _ := h.epicStore.GetByID(context.Background(), epicID)
+	if epicAfterDone.State != "closed" || epicAfterDone.Rev != epicAfterMapping.Rev+1 {
+		t.Errorf("epic after mapped story transition = %#v", epicAfterDone)
+	}
+
+	// state_linkage: null clears the mapping without rewriting the epic.
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state_linkage": nil}),
+		writeHeaders(h.nextKey("linkage-null"), "3"))
+	cleared := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	clearedLinkage, ok := cleared["state_linkage"].(map[string]any)
+	if !ok || len(clearedLinkage) != 0 {
+		t.Errorf("state_linkage:null response = %#v", cleared["state_linkage"])
+	}
+	epicAfterNull, _ := h.epicStore.GetByID(context.Background(), epicID)
+	if epicAfterNull.State != epicAfterDone.State || epicAfterNull.Rev != epicAfterDone.Rev {
+		t.Errorf("state_linkage null rewrote epic: before=%#v after=%#v", epicAfterDone, epicAfterNull)
+	}
+	rec = h.do(http.MethodPatch, APIPrefix+"/stories/"+storyID, h.memberA, jsonBody(map[string]any{"state": "in_progress"}),
+		writeHeaders(h.nextKey("linkage-clear-transition"), "4"))
+	decodeSuccess(t, rec, http.StatusOK)
+	epicAfterClearTransition, _ := h.epicStore.GetByID(context.Background(), epicID)
+	if epicAfterClearTransition.State != epicAfterNull.State || epicAfterClearTransition.Rev != epicAfterNull.Rev {
+		t.Errorf("cleared mapping still projected epic: %#v", epicAfterClearTransition)
+	}
+}
+
+func TestStoryVisibilityFilteringDetailAndList(t *testing.T) {
+	h := newStoryHarness(t)
+	scope := h.proj1Scope()
+	_, baselineID := h.seedReqBaseline(t, scope, "Visibility requirement", "", "confirmed", false)
+	epic := h.createEpic(t, h.memberA, baselineID)
+	epicID := epic["id"].(string)
+	rec := h.createStory(h.memberA, map[string]any{"scope": scope, "epic": epicID, "title": "Visibility story"})
+	story := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	storyID := story["id"].(string)
+
+	mainIssue := h.upstream.addIssue(scope, "Visible issue", "in_progress")
+	run := h.upstream.addRun(scope.TenantID, mainIssue.ID, "completed")
+	pr := h.upstream.addPR(scope.TenantID, mainIssue.ID, "Visible PR", "open")
+	iterID := h.seedPlanningIteration(scope, "Visible sprint", false)
+	releaseID := h.seedPlanningRelease(scope, "V1", "Visible release", false)
+
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/links", h.memberA, jsonBody(map[string]any{
+		"issue": mainIssue.ID, "primary": true, "iteration": iterID, "release": releaseID,
+	}), writeHeaders(h.nextKey("visibility-link"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/links", h.memberA, jsonBody(map[string]any{
+		"evidence": map[string]any{"issue": mainIssue.ID, "test": "go test", "delivery": "handoff"},
+	}), writeHeaders(h.nextKey("visibility-evidence"), "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+
+	linkByKind := func(data map[string]any, kind string) map[string]any {
+		for _, link := range storyLinkList(t, data) {
+			if link["kind"] == kind {
+				return link
+			}
+		}
+		return nil
+	}
+	traceMap := func(data map[string]any) map[string]any {
+		trace, _ := data["trace"].(map[string]any)
+		return trace
+	}
+	listContainsStory := func(user, query string) bool {
+		rec := h.do(http.MethodGet, APIPrefix+"/stories?"+h.scopeQuery(scope)+query, user, "", nil)
+		for _, item := range listItems(t, decodeSuccess(t, rec, http.StatusOK)) {
+			if item["id"] == storyID {
+				return true
+			}
+		}
+		return false
+	}
+
+	rec = h.do(http.MethodGet, APIPrefix+"/stories/"+storyID, h.memberA, "", nil)
+	baselineDetail := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if issueLink := linkByKind(baselineDetail, "issue"); issueLink == nil || issueLink["unavailable"] == true || issueLink["target_title"] != "Visible issue" {
+		t.Errorf("baseline issue link = %#v", issueLink)
+	}
+	if iterLink := linkByKind(baselineDetail, "iteration"); iterLink == nil || iterLink["unavailable"] == true || iterLink["target_title"] != "Visible sprint" {
+		t.Errorf("baseline iteration link = %#v", iterLink)
+	}
+	if relLink := linkByKind(baselineDetail, "release"); relLink == nil || relLink["unavailable"] == true || relLink["target_title"] != "V1 Visible release" {
+		t.Errorf("baseline release link = %#v", relLink)
+	}
+	baselineEvidence := storyEvidenceList(t, baselineDetail)
+	sources := map[string]int{}
+	for _, ev := range baselineEvidence {
+		sources[ev["source"].(string)+":"+ev["kind"].(string)]++
+	}
+	if sources["explicit:test"] != 1 || sources["upstream:run"] != 1 || sources["upstream:pr"] != 1 {
+		t.Errorf("baseline evidence sources = %#v", sources)
+	}
+	if missing := storyMissingEvidence(t, baselineDetail); len(missing) != 0 {
+		t.Errorf("baseline missing evidence = %v", missing)
+	}
+	baselineTrace := traceMap(baselineDetail)
+	if baselineTrace["iteration"] != iterID || baselineTrace["release"] != releaseID ||
+		!storyContainsString(baselineTrace["issues"], mainIssue.ID) ||
+		!storyContainsString(baselineTrace["runs"], run.ID) ||
+		!storyContainsString(baselineTrace["pull_requests"], pr.ID) ||
+		len(baselineTrace["evidence_ids"].([]any)) != 1 {
+		t.Errorf("baseline trace = %#v", baselineTrace)
+	}
+	for _, query := range []string{"&issue=" + mainIssue.ID, "&run=" + run.ID, "&pr=" + pr.ID, "&iteration=" + iterID, "&release=" + releaseID} {
+		if !listContainsStory(h.memberA, query) {
+			t.Errorf("authorized reverse filter %s did not find story", query)
+		}
+	}
+
+	// Move the linked issue to another project scope in the same tenant. The
+	// caller can still read the story, but must not see restricted issue data.
+	otherScope := h.proj2Scope()
+	h.upstream.mu.Lock()
+	moved := h.upstream.issues[mainIssue.ID]
+	moved.WorkspaceID = otherScope.WorkspaceID
+	moved.ProjectID = otherScope.ProjectID
+	h.upstream.issues[mainIssue.ID] = moved
+	h.upstream.mu.Unlock()
+
+	rec = h.do(http.MethodGet, APIPrefix+"/stories/"+storyID, h.memberA, "", nil)
+	hiddenDetail := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	hiddenIssueLink := linkByKind(hiddenDetail, "issue")
+	if hiddenIssueLink == nil || hiddenIssueLink["unavailable"] != true {
+		t.Errorf("moved issue link = %#v", hiddenIssueLink)
+	}
+	if _, leaked := hiddenIssueLink["target_title"]; leaked {
+		t.Errorf("moved issue link leaked title: %#v", hiddenIssueLink)
+	}
+	if _, leaked := hiddenIssueLink["target_state"]; leaked {
+		t.Errorf("moved issue link leaked state: %#v", hiddenIssueLink)
+	}
+	if _, leaked := hiddenIssueLink["issue_number"]; leaked {
+		t.Errorf("moved issue link leaked number: %#v", hiddenIssueLink)
+	}
+	if evs := storyEvidenceList(t, hiddenDetail); len(evs) != 0 {
+		t.Errorf("moved issue leaked evidence: %#v", evs)
+	}
+	if missing := storyMissingEvidence(t, hiddenDetail); strings.Join(missing, ",") != "run,pr,test,delivery" {
+		t.Errorf("moved issue missing evidence = %v", missing)
+	}
+	hiddenTrace := traceMap(hiddenDetail)
+	if len(hiddenTrace["issues"].([]any)) != 0 || len(hiddenTrace["runs"].([]any)) != 0 ||
+		len(hiddenTrace["pull_requests"].([]any)) != 0 || len(hiddenTrace["evidence_ids"].([]any)) != 0 {
+		t.Errorf("moved issue trace leaked targets: %#v", hiddenTrace)
+	}
+	if hiddenTrace["iteration"] != iterID || hiddenTrace["release"] != releaseID {
+		t.Errorf("moved issue hid unrelated planning links: %#v", hiddenTrace)
+	}
+	for _, query := range []string{"&issue=" + mainIssue.ID, "&run=" + run.ID, "&pr=" + pr.ID} {
+		if listContainsStory(h.memberA, query) {
+			t.Errorf("hidden reverse filter %s still matched story", query)
+		}
+	}
+	for _, query := range []string{"&iteration=" + iterID, "&release=" + releaseID} {
+		if !listContainsStory(h.memberA, query) {
+			t.Errorf("unrelated reverse filter %s should still match", query)
+		}
+	}
+
+	// Restore the authorized control and revoke planning read permissions.
+	h.upstream.mu.Lock()
+	restored := h.upstream.issues[mainIssue.ID]
+	restored.WorkspaceID = scope.WorkspaceID
+	restored.ProjectID = scope.ProjectID
+	h.upstream.issues[mainIssue.ID] = restored
+	h.upstream.mu.Unlock()
+	rec = h.do(http.MethodGet, APIPrefix+"/stories/"+storyID, h.memberA, "", nil)
+	restoredDetail := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if evs := storyEvidenceList(t, restoredDetail); len(evs) != 3 {
+		t.Errorf("restored evidence = %#v", evs)
+	}
+
+	h.policies.Add(Policy{ID: uuid.NewString(), TenantID: h.tenantA, Scope: scope, Action: PermIterationRead, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny})
+	h.policies.Add(Policy{ID: uuid.NewString(), TenantID: h.tenantA, Scope: scope, Action: PermReleaseRead, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny})
+
+	rec = h.do(http.MethodGet, APIPrefix+"/stories/"+storyID, h.memberA, "", nil)
+	revokedDetail := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	for _, kind := range []string{"iteration", "release"} {
+		link := linkByKind(revokedDetail, kind)
+		if link == nil || link["unavailable"] != true {
+			t.Errorf("revoked %s link = %#v", kind, link)
+		}
+		if _, leaked := link["target_title"]; leaked {
+			t.Errorf("revoked %s leaked title: %#v", kind, link)
+		}
+	}
+	revokedTrace := traceMap(revokedDetail)
+	if revokedTrace["iteration"] != nil || revokedTrace["release"] != nil {
+		t.Errorf("revoked planning targets in trace = %#v", revokedTrace)
+	}
+	for _, query := range []string{"&iteration=" + iterID, "&release=" + releaseID} {
+		if listContainsStory(h.memberA, query) {
+			t.Errorf("revoked reverse filter %s still matched story", query)
+		}
+	}
+	// Authorized control caller still resolves both planning links.
+	rec = h.do(http.MethodGet, APIPrefix+"/stories/"+storyID, h.adminA, "", nil)
+	controlDetail := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	for _, kind := range []string{"iteration", "release"} {
+		link := linkByKind(controlDetail, kind)
+		if link == nil || link["unavailable"] == true || link["target_title"] == nil {
+			t.Errorf("control %s link = %#v", kind, link)
+		}
+	}
+	controlTrace := traceMap(controlDetail)
+	if controlTrace["iteration"] != iterID || controlTrace["release"] != releaseID {
+		t.Errorf("control trace = %#v", controlTrace)
+	}
+	for _, query := range []string{"&iteration=" + iterID, "&release=" + releaseID} {
+		if !listContainsStory(h.adminA, query) {
+			t.Errorf("control reverse filter %s did not find story", query)
+		}
+	}
+}
+
+func storyContainsString(raw any, want string) bool {
+	items, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range items {
+		if s, ok := item.(string); ok && s == want {
+			return true
+		}
+	}
+	return false
 }
