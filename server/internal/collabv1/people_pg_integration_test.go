@@ -335,7 +335,7 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 		t.Fatalf("resolution audits = %d, want 1", len(resolvedAudits))
 	}
 	lastAudit := resolvedAudits[0]
-	if lastAudit.Result != "allowed" || lastAudit.ReasonCode != "resolved" || lastAudit.TargetType != "requirement" {
+	if lastAudit.Result != "success" || lastAudit.ReasonCode != "resolved" || lastAudit.TargetType != "requirement" {
 		t.Fatalf("resolution audit = %+v", lastAudit)
 	}
 	if got, _ := lastAudit.Metadata["source"].(string); got != "project" {
@@ -514,7 +514,7 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 	}
 	t.Logf("Exempt Resolve response: source=%s exempt=%v allow_basis=%s users=%v", exemptView.Source, exemptView.Exempt, exemptView.AllowBasis, exemptView.Users)
 	exemptAudits := peoplePGAuditForRequest(audit.Records(), exemptReq)
-	if len(exemptAudits) != 1 || exemptAudits[0].Result != "allowed" || exemptAudits[0].ReasonCode != "exempt" {
+	if len(exemptAudits) != 1 || exemptAudits[0].Result != "success" || exemptAudits[0].ReasonCode != "exempt" {
 		t.Fatalf("exempt audits = %+v", exemptAudits)
 	}
 	if got, _ := exemptAudits[0].Metadata["allow_basis"].(string); got != "exempt" {

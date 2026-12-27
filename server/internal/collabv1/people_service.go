@@ -839,7 +839,7 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		if mode == "" {
 			mode = shared.BindingModeAll
 		}
-		audit("allowed", "exempt", map[string]any{
+		audit("success", "exempt", map[string]any{
 			"exempt":      true,
 			"allow_basis": "exempt",
 			"source":      "exempt",
@@ -1022,7 +1022,7 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 	if resolver == "executors" {
 		resolvedAudit["preview"] = true
 	}
-	audit("allowed", "resolved", resolvedAudit)
+	audit("success", "resolved", resolvedAudit)
 	return ResolveView{
 		Users:         users,
 		Source:        source,

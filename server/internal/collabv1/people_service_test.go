@@ -988,7 +988,7 @@ func TestPeopleResolverExemptAndPolicyRev(t *testing.T) {
 		t.Fatal("missing exempt resolution audit")
 	}
 	last := audits[len(audits)-1]
-	if last.Result != "allowed" || last.ReasonCode != "exempt" {
+	if last.Result != "success" || last.ReasonCode != "exempt" {
 		t.Errorf("exempt audit = %q/%q, want allowed/exempt", last.Result, last.ReasonCode)
 	}
 	if got, _ := last.Metadata["allow_basis"].(string); got != "exempt" {
@@ -1026,7 +1026,7 @@ func TestPeopleResolverExemptAndPolicyRev(t *testing.T) {
 	}
 	audits = f.resolutionAudits(f.h.reqA)
 	last = audits[len(audits)-1]
-	if last.Result != "allowed" || last.ReasonCode != "resolved" || last.Action != string(PermBindingRead) {
+	if last.Result != "success" || last.ReasonCode != "resolved" || last.Action != string(PermBindingRead) {
 		t.Errorf("resolved audit = %+v", last)
 	}
 	for key, want := range map[string]any{

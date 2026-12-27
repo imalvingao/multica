@@ -660,8 +660,8 @@ required because it is read-only):
 ```json
 {
   "data": {
-    "users": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
-    "source": "project",
+    "users": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+    "source": "requirement",
     "mode": "all",
     "blocked_reason": null,
     "policy_rev": 7,
@@ -761,8 +761,12 @@ resolution attempt writes an audit record carrying `stage`, `role`,
 `permission`, `policy_rev`, `policy_count`, `policy_versions`,
 `policy_fingerprint`, `source`, `resolver` (`executors`, `nomination`,
 `binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
-`forbidden_count`, `exempt`, and `allow_basis`; denied branches keep `users`
-empty and never expose candidate identities.
+`forbidden_count`, `exempt`, and `allow_basis`. Audit records use the canonical
+`audit_event.result` values: allowed resolutions (including explicit
+exemptions) are written with `result="success"` and blocked branches with
+`result="denied"`. Denied branches keep `users` empty and never expose
+candidate identities. A failure to persist an audit record is logged with its
+category, action, result and error so missing audit coverage is observable.
 
 ### 6.3 Iteration and release master data
 
