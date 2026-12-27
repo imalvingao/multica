@@ -197,6 +197,7 @@ var concurrentIndexCleanups = map[string]string{
 	"1018_tenant_workspace_tenant_idx":                          "idx_workspace_tenant",
 	"1019_tenant_agent_runtime_tenant_idx":                      "idx_agent_runtime_tenant",
 	"1020_tenant_agent_lifecycle_idx":                           "idx_agent_tenant_lifecycle",
+	"1130_tenant_verification_code_lookup_idx":                  "idx_tenant_verification_code_lookup",
 	"1125_project_member_chat_workspace_idx":                    "idx_project_member_chat_workspace",
 	"1122_agent_task_queue_claim_rank_idx":                      "idx_agent_task_queue_claim_rank",
 	"1119_project_member_chat_checkin_due_idx":                  "idx_project_member_chat_checkin_due",
