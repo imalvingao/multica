@@ -25,6 +25,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/collab"
+	"github.com/multica-ai/multica/server/internal/collabv1"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
 	"github.com/multica-ai/multica/server/internal/dbreader"
@@ -288,6 +289,10 @@ type Handler struct {
 	// Collab is the live co-editing service for docs. Nil turns live editing
 	// off: docs save through the REST autosave path.
 	Collab *collab.Client
+	// CollabV1 is the collaboration domain v0.1 router handle mounted on the
+	// authenticated REST group. Implementation slices register contract
+	// endpoints onto it.
+	CollabV1 *collabv1.Router
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.
