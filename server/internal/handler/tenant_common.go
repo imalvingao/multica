@@ -18,49 +18,46 @@ import (
 	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/tenantgov"
 	"github.com/multica-ai/multica/server/internal/tenantmigrate"
 	"github.com/multica-ai/multica/server/internal/verification"
 )
 
-// tenantSaaSEnabled reports whether tenant-aware endpoints are available. In
-// legacy mode (the default) new tenant routes stay hidden, matching the design
-// requirement that new rules never activate implicitly.
+// tenantSaaSEnabled reports whether tenant-aware endpoints are available. The
+// rollout-mode rules live in internal/tenantgov so route guards and replay use
+// the same source of truth.
 func tenantSaaSEnabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
-	return mode == "dual" || mode == "tenant"
+	return tenantgov.ModeFromEnv().SaaSEnabled()
 }
 
 // tenantModeEnforced mirrors middleware.tenantModeEnforced for handler code.
 func tenantModeEnforced() bool { return tenantSaaSEnabled() }
 
 func tenantModeIsTenant() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")), "tenant")
+	return tenantgov.ModeFromEnv().IsTenant()
 }
 
 func platformConsoleEnabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("PLATFORM_CONSOLE_ENABLED")))
-	return v == "" || v == "1" || v == "true" || v == "yes" || v == "on"
+	return tenantgov.PlatformConsoleEnabled()
 }
 
 // onboardingEnabled reports whether self-service tenant onboarding is on.
-// The documented switch is TENANT_ONBOARDING_ENABLED; the legacy
-// ONBOARDING_ENABLED name is still honoured only when the documented variable
-// is unset, so operators can migrate without a flag flip.
 func onboardingEnabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("TENANT_ONBOARDING_ENABLED")))
-	if v == "" {
-		v = strings.ToLower(strings.TrimSpace(os.Getenv("ONBOARDING_ENABLED")))
-	}
-	return v == "" || v == "1" || v == "true" || v == "yes" || v == "on"
+	return tenantgov.OnboardingEnabled()
 }
 
 // tenantModeName returns the normalized MULTICA_TENANT_MODE value.
 func tenantModeName() string {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("MULTICA_TENANT_MODE")))
-	if mode == "" {
-		return "legacy"
+	return tenantgov.NameFromEnv()
+}
+
+// tenantGovError converts a governance decision into the handler error type so
+// existing response helpers emit the same status, code and message.
+func tenantGovError(d tenantgov.Decision) error {
+	if d.Allow {
+		return nil
 	}
-	return mode
+	return &authz.Error{Status: d.Status, Code: d.Code, Message: d.Message}
 }
 
 // writeSAASError maps authz/verification errors to the response envelope.
@@ -273,7 +270,7 @@ func (h *Handler) requirePlatformAdmin(w http.ResponseWriter, r *http.Request) (
 		return authz.Actor{}, false
 	}
 	if actor.ActorType != authz.ActorUser {
-		writeSAASError(w, authz.ErrPlatformRequired)
+		writeSAASError(w, tenantGovError(tenantgov.DecidePlatformAdmin(false, false)))
 		return authz.Actor{}, false
 	}
 	ok, grantedAt, err := h.isPlatformAdmin(r.Context(), actor.UserID)
@@ -281,8 +278,8 @@ func (h *Handler) requirePlatformAdmin(w http.ResponseWriter, r *http.Request) (
 		writeSAASError(w, err)
 		return authz.Actor{}, false
 	}
-	if !ok {
-		writeSAASError(w, authz.ErrPlatformRequired)
+	if d := tenantgov.DecidePlatformAdmin(true, ok); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return authz.Actor{}, false
 	}
 	actor.ActorType = authz.ActorPlatformAdmin
@@ -367,76 +364,43 @@ func pageParams(r *http.Request) (int, string) {
 	return limit, r.URL.Query().Get("cursor")
 }
 
-// requireTenantModeFull guards endpoints that only exist in full tenant mode.
-// Legacy hides the route (404); dual answers 403 tenant_mode_unavailable.
-func requireTenantModeFull(next http.Handler) http.Handler {
+// enforceTenantGuard applies a tenantgov route guard for the current request.
+func enforceTenantGuard(guard tenantgov.Guard, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tenantModeIsTenant() {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if tenantSaaSEnabled() {
-			writeSAASError(w, authz.ErrTenantModeUnavail)
-			return
-		}
-		writeSAASError(w, authz.ErrNotFound)
-	})
-}
-
-// requireTenantSaaSEnabled hides the route entirely in legacy mode. Dual and
-// tenant keep the existing handler-level checks.
-func requireTenantSaaSEnabled(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !tenantSaaSEnabled() {
-			writeSAASError(w, authz.ErrNotFound)
+		if d := tenantgov.RouteGuard(tenantgov.ModeFromEnv(), guard, r.Method, r.URL.Path); !d.Allow {
+			writeSAASError(w, tenantGovError(d))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+// requireTenantModeFull guards endpoints that only exist in full tenant mode.
+// Legacy hides the route (404); dual answers 403 tenant_mode_unavailable.
+func requireTenantModeFull(next http.Handler) http.Handler {
+	return enforceTenantGuard(tenantgov.GuardTenantModeFull, next)
+}
+
+// requireTenantSaaSEnabled hides the route entirely in legacy mode. Dual and
+// tenant keep the existing handler-level checks.
+func requireTenantSaaSEnabled(next http.Handler) http.Handler {
+	return enforceTenantGuard(tenantgov.GuardPlatformSaaS, next)
+}
+
 // requireTenantOnboardingMode allows self-service onboarding only in full
 // tenant mode. Legacy hides it; dual reports the documented 403.
 func requireTenantOnboardingMode(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tenantModeIsTenant() {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if tenantSaaSEnabled() {
-			writeSAASError(w, authz.ErrTenantModeUnavail)
-			return
-		}
-		writeSAASError(w, authz.ErrNotFound)
-	})
+	return enforceTenantGuard(tenantgov.GuardOnboarding, next)
 }
 
-// requireTenantControlPlaneMode gates /api/tenants/*: legacy hides the routes;
-// dual is the migration validation period, so read endpoints and migration
-// confirmation writes stay open while other new writes answer 403
-// tenant_mode_unavailable; tenant mode opens everything.
+// requireTenantControlPlaneMode gates /api/tenants/* through tenantgov's shared
+// control-plane rule: legacy hides the routes; dual keeps reads and migration
+// confirmations open; tenant mode opens everything.
 func requireTenantControlPlaneMode(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tenantModeIsTenant() {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if !tenantSaaSEnabled() {
-			writeSAASError(w, authz.ErrNotFound)
-			return
-		}
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			next.ServeHTTP(w, r)
-			return
-		}
-		p := r.URL.Path
-		if strings.HasSuffix(p, "/migration/conflicts/resolve") || strings.HasSuffix(p, "/migration/access-conversion/batch") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		writeSAASError(w, authz.ErrTenantModeUnavail)
-	})
+	return enforceTenantGuard(tenantgov.GuardTenantControlPlane, next)
 }
+
+var _ = strings.TrimSpace
 
 // publicBaseURL returns the configured app origin for links in emails.
 func publicBaseURL() string {

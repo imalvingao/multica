@@ -15,6 +15,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/tenantgov"
 	"github.com/multica-ai/multica/server/internal/tenantmigrate"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -711,14 +712,11 @@ func (h *Handler) PlatformActivateTenant(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"tenant": tenant})
 		return
 	}
-	if status != authz.TenantPendingAdmin && status != authz.TenantPendingReview {
-		writeSAASError(w, authz.ErrConflict)
-		return
-	}
 	var admins int
 	_ = tx.QueryRow(ctx, `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND role='admin' AND status='active'`, tenantID).Scan(&admins)
-	if admins < 1 {
-		writeSAASError(w, authz.ErrTenantAdminReq)
+	d, _ := tenantgov.DecideTenantActivate(status, admins)
+	if !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	if _, err := tx.Exec(ctx, `UPDATE tenant SET status='active', activated_at=now(), updated_at=now() WHERE id=$1::uuid`, tenantID); err != nil {
@@ -747,11 +745,12 @@ func (h *Handler) PlatformSuspendTenant(w http.ResponseWriter, r *http.Request) 
 		writeSAASError(w, err)
 		return
 	}
-	req.Reason = strings.TrimSpace(req.Reason)
-	if req.Reason == "" {
-		writeSAASError(w, authz.ErrValidation)
+	reason, d := tenantgov.RequireReason(req.Reason)
+	if !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
+	req.Reason = reason
 	ctx := r.Context()
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
@@ -768,8 +767,8 @@ func (h *Handler) PlatformSuspendTenant(w http.ResponseWriter, r *http.Request) 
 		writeSAASError(w, err)
 		return
 	}
-	if status != authz.TenantActive {
-		writeSAASError(w, authz.ErrConflict)
+	if d := tenantgov.DecideTenantSuspend(status); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	if _, err := tx.Exec(ctx, `
@@ -831,14 +830,10 @@ func (h *Handler) PlatformResumeTenant(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	if status != authz.TenantSuspended {
-		writeSAASError(w, authz.ErrConflict)
-		return
-	}
 	var admins int
 	_ = tx.QueryRow(ctx, `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND role='admin' AND status='active'`, tenantID).Scan(&admins)
-	if admins < 1 {
-		writeSAASError(w, authz.ErrTenantAdminReq)
+	if d := tenantgov.DecideTenantResume(status, admins); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	if _, err := tx.Exec(ctx, `UPDATE tenant SET status='active', suspended_at=NULL, suspend_reason=NULL, authz_version=authz_version+1, updated_at=now() WHERE id=$1::uuid`, tenantID); err != nil {
@@ -854,38 +849,10 @@ func (h *Handler) PlatformResumeTenant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": tenant})
 }
 
-// suspendTenantConvergence cancels queued work and revokes live task tokens for
-// every agent in the tenant. Running tasks observe revoked tokens on their next
-// protected call and stop.
+// suspendTenantConvergence delegates to the tenantgov use case; the caller owns
+// the transaction and tenant row lock.
 func suspendTenantConvergence(ctx context.Context, tx pgx.Tx, tenantID string) (int, error) {
-	tag, err := tx.Exec(ctx, `
-		UPDATE agent_task_queue q SET status='cancelled', stopped_reason='tenant_suspended',
-			completed_at=COALESCE(completed_at, now()), error=COALESCE(error, 'stopped: tenant suspended'),
-			failure_reason=COALESCE(failure_reason, 'tenant_suspended'),
-			cancelled_by_type=COALESCE(cancelled_by_type, 'system'),
-			prepare_lease_expires_at=NULL
-		WHERE q.status IN ('queued','dispatched','deferred','waiting_local_directory')
-		  AND q.agent_id IN (SELECT id FROM agent WHERE tenant_id=$1::uuid)
-	`, tenantID)
-	if err != nil {
-		return 0, err
-	}
-	stopped := int(tag.RowsAffected())
-	running, err := tx.Exec(ctx, `
-		UPDATE agent_task_queue q SET stopped_reason='tenant_suspended'
-		WHERE q.status IN ('running','claimed')
-		  AND q.agent_id IN (SELECT id FROM agent WHERE tenant_id=$1::uuid)
-	`, tenantID)
-	if err == nil {
-		stopped += int(running.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE task_token SET revoked_at=now()
-		WHERE revoked_at IS NULL AND (tenant_id=$1::uuid OR agent_id IN (SELECT id FROM agent WHERE tenant_id=$1::uuid))
-	`, tenantID); err != nil {
-		return 0, err
-	}
-	return stopped, nil
+	return tenantgov.SuspendConvergence(ctx, tx, tenantID)
 }
 
 // ---------------------------------------------------------------------------
@@ -992,16 +959,16 @@ func (h *Handler) PlatformApproveApplication(w http.ResponseWriter, r *http.Requ
 		writeSAASError(w, err)
 		return
 	}
-	if source != authz.TenantSourceSelfService || status != authz.TenantPendingReview {
-		writeSAASError(w, authz.ErrConflict)
-		return
-	}
-	if emailVerified == nil || phoneVerified == nil {
-		writeSAASError(w, authz.ErrValidation)
-		return
-	}
-	if applicantID == nil || *applicantID == "" {
-		writeSAASError(w, authz.ErrTenantAdminReq)
+	applicantFound := applicantID != nil && *applicantID != ""
+	if d := tenantgov.DecideApplicationApprove(tenantgov.ApplicationFacts{
+		Exists:         true,
+		Source:         source,
+		Status:         status,
+		EmailVerified:  emailVerified != nil,
+		PhoneVerified:  phoneVerified != nil,
+		ApplicantFound: applicantFound,
+	}); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	if _, err := tx.Exec(ctx, `
@@ -1044,9 +1011,9 @@ func (h *Handler) PlatformRejectApplication(w http.ResponseWriter, r *http.Reque
 		writeSAASError(w, err)
 		return
 	}
-	req.Reason = strings.TrimSpace(req.Reason)
-	if req.Reason == "" {
-		writeSAASError(w, authz.ErrValidation)
+	reason, d := tenantgov.RequireReason(req.Reason)
+	if !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	ctx := r.Context()
@@ -1065,10 +1032,11 @@ func (h *Handler) PlatformRejectApplication(w http.ResponseWriter, r *http.Reque
 		writeSAASError(w, err)
 		return
 	}
-	if source != authz.TenantSourceSelfService || status != authz.TenantPendingReview {
-		writeSAASError(w, authz.ErrConflict)
+	if _, d := tenantgov.DecideApplicationReject(true, source, status, reason); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
+	req.Reason = reason
 	if _, err := tx.Exec(ctx, `UPDATE tenant SET status='rejected', review_note=$2, reviewed_by=$3::uuid, reviewed_at=now(), updated_at=now() WHERE id=$1::uuid`, id, req.Reason, actor.UserID); err != nil {
 		writeSAASError(w, err)
 		return
@@ -1159,8 +1127,8 @@ func (h *Handler) listAuditEvents(w http.ResponseWriter, r *http.Request, f audi
 // read-only content namespace with 405 method_not_allowed.
 func contentReadOnlyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			writeErrorCode(w, http.StatusMethodNotAllowed, "method_not_allowed", "platform content namespace is read-only")
+		if d := tenantgov.DecideContentRead(r.Method); !d.Allow {
+			writeSAASError(w, tenantGovError(d))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -1235,7 +1203,9 @@ func (h *Handler) platformRead(w http.ResponseWriter, r *http.Request, tenantID 
 	}
 	if err := recordAudit(ctx, h.DB, r, ev); err != nil {
 		// Fail closed: never write business content when audit fails.
-		writeErrorCode(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable; request refused")
+		if d := tenantgov.DecidePlatformReadAudit(true); !d.Allow {
+			writeSAASError(w, tenantGovError(d))
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
