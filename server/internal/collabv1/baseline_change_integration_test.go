@@ -15,7 +15,20 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	reviewStore := NewPGReviewStore(pool)
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	actor := pgActor(100)
+	reviewer := pgActor(101)
 	scope := pgTemplateScope(ScopeKindProject, 1, 10, 20)
+	dir := NewMemoryDirectory()
+	dir.AddTenant(TenantRecord{ID: scope.TenantID})
+	dir.AddWorkspace(WorkspaceRecord{ID: scope.WorkspaceID, TenantID: scope.TenantID})
+	dir.AddProject(ProjectRecord{ID: scope.ProjectID, WorkspaceID: scope.WorkspaceID, TenantID: scope.TenantID, Visibility: "members", LeadUserID: actor})
+	for _, user := range []string{actor, reviewer} {
+		dir.AddMembership(MembershipRecord{TenantID: scope.TenantID, UserID: user, Role: "member"})
+		dir.AddUserEpoch(user, 1)
+		dir.AddWorkspaceMember(scope.WorkspaceID, user, "member")
+		dir.AddProjectMember(scope.ProjectID, user)
+	}
+	authz := &Authorizer{Directory: dir, Policies: NewMemoryPolicyStore(), Audit: NewMemoryAuditSink(), TenantModeOn: true, Now: func() time.Time { return now }}
+	baseStore.SetConfirmerResolver(NewPeopleService(authz, NewMemoryPeopleStore(), nil, nil, func() time.Time { return now }))
 	tpl, tplErr := templateStore.Create(ctx, TemplateRecord{
 		Scope: scope, Type: "requirement", Name: "PG baseline workflow", State: TemplateVersionActive,
 		States: []StateDef{
@@ -32,6 +45,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 		Scope: scope, Type: "requirement", TemplateID: tpl.ID, TemplateVersion: tpl.Version, TemplateRev: tpl.Rev,
 		Title: "PG baseline requirement", Owner: actor, Priority: "high", State: "draft",
 		Values: map[string]any{"goal": "Ship baseline store", "category": "feature"},
+		Roles:  []RequirementRole{{Role: "reviewer", Users: []string{actor, reviewer}}},
 	}, actor, now)
 	if err != nil {
 		t.Fatalf("create requirement: %+v", err)
@@ -76,6 +90,26 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 		Opinion: "Scope and acceptance reviewed", ReviewerID: actor, ReviewerType: "user",
 	}, actor, now.Add(600*time.Millisecond)); rerr != nil {
 		t.Fatalf("create review: %+v", rerr)
+	}
+	// All-countersign gate rejects confirmation while one resolved defender has
+	// not passed a review, without advancing the pointer or emitting events.
+	if _, missingErr := baseStore.Confirm(ctx, BaseConfirmInput{
+		BaselineID: draft.ID, ExpectedRev: draft.Rev, Proof: Proof{Type: "file", Ref: "pg-proof"},
+		ActorID: actor, ActorType: "user", TraceID: "pg-trace", Now: now.Add(650 * time.Millisecond),
+	}); missingErr == nil || missingErr.Code != CodeEvidenceRequired {
+		t.Fatalf("confirm with incomplete countersign = %+v, want EVIDENCE_REQUIRED", missingErr)
+	}
+	if reqBefore, rerr := reqStore.GetByID(ctx, req.ID); rerr != nil || reqBefore.CurrentBaseline != "" {
+		t.Fatalf("incomplete countersign moved pointer: %+v err=%+v", reqBefore, rerr)
+	}
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 0 {
+		t.Fatalf("incomplete countersign emitted event: count=%d err=%v", totalEvents, e)
+	}
+	if _, rerr := reviewStore.Create(ctx, ReviewRecord{
+		Scope: scope, RequirementID: req.ID, Result: ReviewResultPassed,
+		Opinion: "Second reviewer approved", ReviewerID: reviewer, ReviewerType: "user",
+	}, reviewer, now.Add(700*time.Millisecond)); rerr != nil {
+		t.Fatalf("create second review: %+v", rerr)
 	}
 	confirmed, err := baseStore.Confirm(ctx, BaseConfirmInput{
 		BaselineID: draft.ID, ExpectedRev: draft.Rev, Proof: Proof{Type: "file", Ref: "pg-proof"},

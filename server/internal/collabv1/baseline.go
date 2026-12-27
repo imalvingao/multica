@@ -748,6 +748,16 @@ func acceptanceRefsValueAt(v any, path string) ([]AcceptanceRef, *Error) {
 
 // ---- memory baseline store ----
 
+const baselineReviewStage = "baseline_review"
+
+// BaselineConfirmerResolver resolves the eligible human confirmer candidates
+// for one enabled baseline_review gate role. PeopleService implements it on
+// top of the shared T-04a resolution pipeline and checks every candidate
+// against baseline.confirm.
+type BaselineConfirmerResolver interface {
+	ResolveBaselineConfirmers(ctx context.Context, actor Identity, scope Scope, req RequirementRecord, role string, audit bool) (ResolveView, *Error)
+}
+
 type MemoryBaselineStore struct {
 	mu        sync.Mutex
 	records   map[string]BaselineRecord
@@ -755,6 +765,7 @@ type MemoryBaselineStore struct {
 	events    *MemoryEventStore
 	reviews   ReviewStore
 	templates TemplateStore
+	resolver  BaselineConfirmerResolver
 	changes   *MemoryChangeStore
 }
 
@@ -775,6 +786,17 @@ func (s *MemoryBaselineStore) SetGovernance(reviews ReviewStore, templates Templ
 	defer s.mu.Unlock()
 	s.reviews = reviews
 	s.templates = templates
+}
+
+// SetConfirmerResolver wires the trusted T-04a role resolution adapter used by
+// enabled baseline_review confirmation gates.
+func (s *MemoryBaselineStore) SetConfirmerResolver(resolver BaselineConfirmerResolver) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resolver = resolver
 }
 
 // SetChangeStore wires the change store whose pending request is atomically
@@ -947,14 +969,43 @@ func validateBaselineTemplateState(req RequirementRecord, cfg TemplateConfig) *E
 	return ErrInvalidEdge(fmt.Sprintf("pinned template has no transition from state %q to a baseline-confirmed state", req.State))
 }
 
-func validateBaselineReviewGate(ctx context.Context, reviews ReviewStore, req RequirementRecord) *Error {
-	if reviews == nil {
-		return ErrInternal()
+func enabledBaselineReviewGate(cfg TemplateConfig) *GateDef {
+	for i := range cfg.Gates {
+		g := cfg.Gates[i]
+		if strings.EqualFold(strings.TrimSpace(g.Stage), baselineReviewStage) && (g.Enabled == nil || *g.Enabled) {
+			copyGate := g
+			return &copyGate
+		}
 	}
-	records, err := reviews.ListByRequirement(ctx, req.Scope.TenantID, req.ID)
-	if err != nil {
-		return err
+	return nil
+}
+
+func baselineActorIdentity(scope Scope, actorID string) Identity {
+	return Identity{
+		TenantID:        scope.TenantID,
+		UserID:          actorID,
+		EffectiveUserID: actorID,
+		ActorType:       "user",
 	}
+}
+
+func confirmActorIsHuman(actorType string) bool {
+	return !strings.EqualFold(strings.TrimSpace(actorType), "agent")
+}
+
+type baselineConfirmGovernance struct {
+	reviews   ReviewStore
+	templates TemplateStore
+	resolver  BaselineConfirmerResolver
+}
+
+type baselineConfirmPlan struct {
+	FinalSnapshot map[string]any
+	Gate          *GateDef
+	Candidates    []string
+}
+
+func validateBaselineReviewRecords(records []ReviewRecord) *Error {
 	if len(records) == 0 {
 		return ErrEvidenceRequired("baseline confirmation requires a passed review")
 	}
@@ -968,70 +1019,170 @@ func validateBaselineReviewGate(ctx context.Context, reviews ReviewStore, req Re
 	return nil
 }
 
-func validateBaselineConfirmer(req RequirementRecord, cfg TemplateConfig, actorID string) *Error {
-	var gate *GateDef
-	for i := range cfg.Gates {
-		g := cfg.Gates[i]
-		if strings.EqualFold(strings.TrimSpace(g.Stage), "baseline_review") && (g.Enabled == nil || *g.Enabled) {
-			gate = &g
-			break
+func isPassedHumanReview(record ReviewRecord) bool {
+	if record.Result != ReviewResultPassed || strings.TrimSpace(record.Opinion) == "" || strings.TrimSpace(record.ReviewerID) == "" {
+		return false
+	}
+	reviewerType := strings.ToLower(strings.TrimSpace(record.ReviewerType))
+	return reviewerType == "" || reviewerType == "user"
+}
+
+func validateBaselineCountersignEvidence(records []ReviewRecord, candidates []string, mode string) *Error {
+	candidateSet := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		candidateSet[strings.ToLower(strings.TrimSpace(candidate))] = true
+	}
+	paired := make(map[string]bool, len(candidates))
+	for _, record := range records {
+		if !isPassedHumanReview(record) {
+			continue
+		}
+		reviewer := strings.ToLower(strings.TrimSpace(record.ReviewerID))
+		if candidateSet[reviewer] {
+			paired[reviewer] = true
 		}
 	}
-	actor := strings.ToLower(strings.TrimSpace(actorID))
-	owner := strings.ToLower(strings.TrimSpace(req.Owner))
-	if gate != nil {
-		roles := map[string]bool{}
-		for _, raw := range gate.Roles {
-			role := strings.ToLower(strings.TrimSpace(raw))
-			if role != "" {
-				roles[role] = true
+	switch mode {
+	case GateModeAll:
+		for _, candidate := range candidates {
+			if !paired[strings.ToLower(strings.TrimSpace(candidate))] {
+				return ErrEvidenceRequired("baseline confirmation requires a passed review from every configured confirmer")
 			}
 		}
-		if len(roles) == 0 {
-			return ErrRoleUnmapped("baseline_review gate has no roles configured")
+	case GateModeAny:
+		if len(paired) == 0 {
+			return ErrEvidenceRequired("baseline confirmation requires a passed review from at least one configured confirmer")
 		}
-		if owner != "" && actor == owner {
-			return nil
-		}
-		for _, rr := range req.Roles {
-			if !roles[strings.ToLower(strings.TrimSpace(rr.Role))] {
+	case GateModeSequential:
+		next := 0
+		for _, record := range records {
+			if !isPassedHumanReview(record) {
 				continue
 			}
-			for _, user := range rr.Users {
-				if strings.ToLower(strings.TrimSpace(user)) == actor {
-					return nil
+			reviewer := strings.ToLower(strings.TrimSpace(record.ReviewerID))
+			if reviewer == strings.ToLower(strings.TrimSpace(candidates[next])) {
+				next++
+				if next == len(candidates) {
+					break
 				}
 			}
 		}
-		return ErrRoleForbidden("actor is not an eligible baseline confirmer under the pinned template")
-	}
-	if owner == "" {
-		return ErrRoleUnmapped("requirement owner is not set and no baseline_review gate is configured")
-	}
-	if actor != owner {
-		return ErrRoleForbidden("only the requirement owner may confirm a baseline when no baseline_review gate is configured")
+		if next != len(candidates) {
+			return ErrEvidenceRequired("baseline confirmation requires passed reviews from every configured confirmer in order")
+		}
+	default:
+		return ErrInternal()
 	}
 	return nil
 }
 
-func validateInitialBaselineConfirm(ctx context.Context, reviews ReviewStore, templates TemplateStore, req RequirementRecord, actorID string) (TemplateConfig, *Error) {
-	if req.CurrentBaseline != "" {
-		return TemplateConfig{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
+// evaluateBaselineConfirm is the single side-effect-free gate evaluation used
+// by both confirmation writes and allowed_actions responses. It checks
+// requirement state/lock/scope, the final snapshot, the current baseline
+// pointer, the pinned template state and edge, the latest review, T-04a
+// confirmer resolution and countersign evidence. Callers must still recheck
+// concurrency state under their write lock/transaction before mutating rows.
+func evaluateBaselineConfirm(ctx context.Context, gov baselineConfirmGovernance, req RequirementRecord, b BaselineRecord, actorID string, actorHuman bool, auditResolution bool) (baselineConfirmPlan, *Error) {
+	if !actorHuman {
+		return baselineConfirmPlan{}, ErrHumanRequired("baseline confirmation requires a human principal")
 	}
-	cfg, err := loadPinnedTemplateForBaseline(ctx, templates, req)
+	if req.Archived() {
+		return baselineConfirmPlan{}, requirementArchivedError()
+	}
+	if req.HandoverLockID != "" {
+		return baselineConfirmPlan{}, requirementLockedError()
+	}
+	if !baselineScopeMatches(b.Scope, req.Scope) {
+		return baselineConfirmPlan{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	finalSnap, serr := validateFinalBaselineSnapshot(b.Snapshot)
+	if serr != nil {
+		return baselineConfirmPlan{}, serr
+	}
+	if req.CurrentBaseline != "" {
+		return baselineConfirmPlan{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
+	}
+	cfg, err := loadPinnedTemplateForBaseline(ctx, gov.templates, req)
 	if err != nil {
-		return TemplateConfig{}, err
+		return baselineConfirmPlan{}, err
 	}
 	if err := validateBaselineTemplateState(req, cfg); err != nil {
-		return TemplateConfig{}, err
+		return baselineConfirmPlan{}, err
 	}
-	if err := validateBaselineReviewGate(ctx, reviews, req); err != nil {
-		return TemplateConfig{}, err
+	if gov.reviews == nil {
+		return baselineConfirmPlan{}, ErrInternal()
 	}
-	if err := validateBaselineConfirmer(req, cfg, actorID); err != nil {
-		return TemplateConfig{}, err
+	reviews, err := gov.reviews.ListByRequirement(ctx, req.Scope.TenantID, req.ID)
+	if err != nil {
+		return baselineConfirmPlan{}, err
 	}
-	return cfg, nil
+	if err := validateBaselineReviewRecords(reviews); err != nil {
+		return baselineConfirmPlan{}, err
+	}
+
+	actor := strings.ToLower(strings.TrimSpace(actorID))
+	gate := enabledBaselineReviewGate(cfg)
+	if gate == nil {
+		owner := strings.ToLower(strings.TrimSpace(req.Owner))
+		if owner == "" {
+			return baselineConfirmPlan{}, ErrRoleUnmapped("requirement owner is not set and no baseline_review gate is configured")
+		}
+		if actor != owner {
+			return baselineConfirmPlan{}, ErrRoleForbidden("only the requirement owner may confirm a baseline when no baseline_review gate is configured")
+		}
+		return baselineConfirmPlan{FinalSnapshot: finalSnap}, nil
+	}
+
+	roles := make([]string, 0, len(gate.Roles))
+	for _, raw := range gate.Roles {
+		role := strings.ToLower(strings.TrimSpace(raw))
+		if role != "" {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return baselineConfirmPlan{}, ErrRoleUnmapped("baseline_review gate has no roles configured")
+	}
+	if gov.resolver == nil {
+		return baselineConfirmPlan{}, ErrInternal()
+	}
+	mode := strings.ToLower(strings.TrimSpace(gate.CountersignMode))
+	if mode == "" {
+		mode = GateModeAll
+	}
+	if mode != GateModeAll && mode != GateModeAny && mode != GateModeSequential {
+		return baselineConfirmPlan{}, ErrInternal()
+	}
+
+	candidates := make([]string, 0)
+	seen := map[string]bool{}
+	for _, role := range roles {
+		view, rerr := gov.resolver.ResolveBaselineConfirmers(ctx, baselineActorIdentity(req.Scope, actorID), req.Scope, req, role, auditResolution)
+		if rerr != nil {
+			return baselineConfirmPlan{}, rerr
+		}
+		if len(view.Users) == 0 {
+			return baselineConfirmPlan{}, ErrRoleUnmapped("角色未分配：baseline_review role has no eligible confirmer")
+		}
+		for _, user := range view.Users {
+			key := strings.ToLower(strings.TrimSpace(user))
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			candidates = append(candidates, strings.TrimSpace(user))
+		}
+	}
+	if len(candidates) == 0 {
+		return baselineConfirmPlan{}, ErrRoleUnmapped("角色未分配：baseline_review role has no eligible confirmer")
+	}
+	if !seen[actor] {
+		return baselineConfirmPlan{}, ErrRoleForbidden("actor is not an eligible baseline confirmer under the pinned template")
+	}
+	if err := validateBaselineCountersignEvidence(reviews, candidates, mode); err != nil {
+		return baselineConfirmPlan{}, err
+	}
+	return baselineConfirmPlan{FinalSnapshot: finalSnap, Gate: gate, Candidates: candidates}, nil
 }
 
 func (s *MemoryBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) (BaseConfirmResult, *Error) {
@@ -1054,26 +1205,17 @@ func (s *MemoryBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) 
 	if err != nil {
 		return BaseConfirmResult{}, err
 	}
-	if req.Archived() {
-		return BaseConfirmResult{}, requirementArchivedError()
-	}
-	if req.HandoverLockID != "" {
-		return BaseConfirmResult{}, requirementLockedError()
-	}
-	if !baselineScopeMatches(b.Scope, req.Scope) {
-		return BaseConfirmResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
-	}
-	snapshot := b.Snapshot
+	evalBaseline := b.clone()
 	if len(in.SnapshotOverride) > 0 {
-		snapshot = in.SnapshotOverride
+		evalBaseline.Snapshot = in.SnapshotOverride
 	}
-	finalSnap, serr := validateFinalBaselineSnapshot(snapshot)
-	if serr != nil {
-		return BaseConfirmResult{}, serr
-	}
-	if _, gerr := validateInitialBaselineConfirm(ctx, s.reviews, s.templates, req, in.ActorID); gerr != nil {
+	plan, gerr := evaluateBaselineConfirm(ctx, baselineConfirmGovernance{
+		reviews: s.reviews, templates: s.templates, resolver: s.resolver,
+	}, req, evalBaseline, in.ActorID, confirmActorIsHuman(in.ActorType), true)
+	if gerr != nil {
 		return BaseConfirmResult{}, gerr
 	}
+	finalSnap := plan.FinalSnapshot
 	s.reqStore.mu.Lock()
 	defer s.reqStore.mu.Unlock()
 	req, ok = s.reqStore.records[b.RequirementID]
@@ -1232,8 +1374,9 @@ func (s *MemoryBaselineStore) SupersedeForChange(ctx context.Context, in ChangeA
 // ---- PostgreSQL baseline store ----
 
 type PGBaselineStore struct {
-	db PGExecutor
-	tx PGTxBeginner
+	db       PGExecutor
+	tx       PGTxBeginner
+	resolver BaselineConfirmerResolver
 }
 
 func NewPGBaselineStore(db PGExecutor) *PGBaselineStore { return NewPGBaselineStoreWithTx(db, nil) }
@@ -1244,6 +1387,15 @@ func NewPGBaselineStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGBaselineStore {
 		}
 	}
 	return &PGBaselineStore{db: db, tx: tx}
+}
+
+// SetConfirmerResolver wires the trusted T-04a role resolution adapter used by
+// enabled baseline_review confirmation gates.
+func (s *PGBaselineStore) SetConfirmerResolver(resolver BaselineConfirmerResolver) {
+	if s == nil {
+		return
+	}
+	s.resolver = resolver
 }
 
 const baselineColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
@@ -1453,35 +1605,17 @@ func (s *PGBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) (Bas
 	if b.Rev != in.ExpectedRev {
 		return BaseConfirmResult{}, ErrRevConflict("")
 	}
-	snapshot := b.Snapshot
+	evalBaseline := b.clone()
 	if len(in.SnapshotOverride) > 0 {
-		snapshot = in.SnapshotOverride
+		evalBaseline.Snapshot = in.SnapshotOverride
 	}
-	finalSnap, serr := validateFinalBaselineSnapshot(snapshot)
-	if serr != nil {
-		return BaseConfirmResult{}, serr
+	plan, gerr := evaluateBaselineConfirm(ctx, baselineConfirmGovernance{
+		reviews: NewPGReviewStore(tx), templates: NewPGTemplateStore(tx), resolver: s.resolver,
+	}, req, evalBaseline, in.ActorID, confirmActorIsHuman(in.ActorType), true)
+	if gerr != nil {
+		return BaseConfirmResult{}, gerr
 	}
-	if req.CurrentBaseline != "" {
-		return BaseConfirmResult{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
-	}
-	tpl, tplErr := NewPGTemplateStore(tx).GetByID(ctx, req.TemplateID)
-	if tplErr != nil {
-		if tplErr.Code == CodeNotFound {
-			return BaseConfirmResult{}, ErrInternal()
-		}
-		return BaseConfirmResult{}, tplErr
-	}
-	cfg := tpl.TemplateConfig()
-	cfg.Normalize()
-	if terr := validateBaselineTemplateState(req, cfg); terr != nil {
-		return BaseConfirmResult{}, terr
-	}
-	if rerr := validateBaselineReviewGate(ctx, NewPGReviewStore(tx), req); rerr != nil {
-		return BaseConfirmResult{}, rerr
-	}
-	if cerr := validateBaselineConfirmer(req, cfg, in.ActorID); cerr != nil {
-		return BaseConfirmResult{}, cerr
-	}
+	finalSnap := plan.FinalSnapshot
 	var maxNo int64
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(no), 0) FROM collab.baseline WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, req.Scope.TenantID, req.ID).Scan(&maxNo); err != nil {
 		return BaseConfirmResult{}, ErrInternal()

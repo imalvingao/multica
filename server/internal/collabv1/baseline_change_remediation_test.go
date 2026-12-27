@@ -393,9 +393,25 @@ func TestChangeAllowedActionsMatchPermissionsMemory(t *testing.T) {
 	}
 
 	// Baseline actions also hide confirm from agents and allow confirm for a human member.
-	baselineDraft := h.draftBaselineFull(t, reqID, fullTestBaselineSnapshot(h.memberA), nil)
-	baseDraftID := baselineDraft["id"].(string)
+	// A second initial draft after an active baseline must never advertise confirm.
+	activeDraft := h.draftBaselineFull(t, reqID, fullTestBaselineSnapshot(h.memberA), nil)
+	activeDraftID := activeDraft["id"].(string)
 	h.passReview(t, reqID, h.memberA)
+	activeBody := decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/baselines/"+activeDraftID, h.memberA, "", nil), http.StatusOK)
+	if hasAction(actionsFromBody(t, activeBody), "confirm") {
+		t.Fatalf("draft with active baseline exposed confirm: %#v", activeBody)
+	}
+	// A fresh requirement with passed review exposes confirm to an eligible human.
+	eligibleReq := h.createRequirement(t, h.memberA, map[string]any{
+		"scope": h.proj1Scope(), "type": "requirement", "title": "Eligible baseline actions",
+		"owner": h.memberA, "priority": "high",
+		"values": map[string]any{"category": "feature", "goal": "Let auditors export", "expected_at": "2027-01-15"},
+		"roles":  []any{map[string]any{"role": "reviewer", "users": []any{h.memberA}}},
+	})
+	eligibleReqID := eligibleReq["id"].(string)
+	baselineDraft := h.draftBaselineFull(t, eligibleReqID, fullTestBaselineSnapshot(h.memberA), nil)
+	baseDraftID := baselineDraft["id"].(string)
+	h.passReview(t, eligibleReqID, h.memberA)
 	humanBaseBody := decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/baselines/"+baseDraftID, h.memberA, "", nil), http.StatusOK)
 	if !hasAction(actionsFromBody(t, humanBaseBody), "confirm") {
 		t.Fatalf("human member baseline actions missing confirm: %#v", humanBaseBody)

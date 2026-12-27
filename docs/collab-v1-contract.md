@@ -763,8 +763,8 @@ project → workspace → tenant. Trusted gate configuration may disable the
 upward fallback chain so only the requested scope binding is considered.
 Candidates are jointly checked against RBAC for the target scope using the
 trusted operation action from gate configuration or the `ResolveForPermission`
-caller: `gate.vote` (default), `acceptance.decide`, or
-`acceptance.user_confirm`. Required permissions never derive from role names or
+caller: `gate.vote` (default), `acceptance.decide`,
+`acceptance.user_confirm`, or `baseline.confirm`. Required permissions never derive from role names or
 substrings; organization membership never grants access, and any candidate
 lacking the permission blocks the whole resolution with a generic
 `422 ROLE_FORBIDDEN` (`候选人员无权限`) that does not name the permission.
@@ -776,7 +776,7 @@ a deterministic `policy_fingerprint` over the full tenant policy set. Every
 resolution attempt writes an audit record carrying `stage`, `role`,
 `permission`, `policy_rev`, `policy_count`, `policy_versions`,
 `policy_fingerprint`, `source`, `resolver` (`executors`, `nomination`,
-`binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
+`requirement_roles`, `binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
 `forbidden_count`, `exempt`, and `allow_basis`. Audit records use the canonical
 `audit_event.result` values: allowed resolutions (including explicit
 exemptions) are written with `result="success"` and blocked branches with
@@ -1975,13 +1975,26 @@ applies all gates before writing anything:
 - The latest review for the requirement (ordered by `created_at`, then `id`)
   exists, has result `passed`, and has non-empty `opinion` and `reviewer_id`;
   otherwise confirmation fails with `422 EVIDENCE_REQUIRED`.
-- Confirmer eligibility is derived from the pinned template: when an enabled
-  stage gate named `baseline_review` is configured, the actor must be the
-  requirement owner or a user assigned to a requirement role listed in that
-  gate's `roles` (an empty gate role list fails with `422 ROLE_UNMAPPED`);
-  when no such gate is configured, only the requirement owner may confirm (an
-  unset owner fails with `422 ROLE_UNMAPPED`, another actor with
-  `422 ROLE_FORBIDDEN`).
+- Confirmer eligibility is resolved through the T-04a people-resolution path.
+  When the pinned template has an enabled stage gate named `baseline_review`,
+  each role listed in that gate's `roles` is resolved from stored requirement
+  nominations, then requirement role assignments, then the first active
+  binding fallback project -> workspace -> tenant. An empty gate role list or
+  a role with no candidates fails with `422 ROLE_UNMAPPED`. Every candidate
+  must be a human identity holding `baseline.confirm` for the baseline scope
+  via RBAC; a candidate lacking it blocks with `422 ROLE_FORBIDDEN`. The
+  requirement owner is not exempt while the gate is enabled and must resolve
+  as a candidate. When no enabled `baseline_review` gate exists, only the
+  requirement owner may confirm (an unset owner fails with
+  `422 ROLE_UNMAPPED`, another actor with `422 ROLE_FORBIDDEN`). The actor
+  must be one of the resolved candidates (`422 ROLE_FORBIDDEN` otherwise).
+- Countersign evidence uses immutable human passed review records for the
+  requirement (`reviewer_type=user`, non-empty `opinion` and `reviewer_id`).
+  Following the gate's `countersign_mode`: `all` requires a passed human review
+  from every resolved candidate; `any` requires one from at least one
+  candidate; `sequential` requires the records to contain all candidates in
+  resolved order (an out-of-order pass may be followed by a later in-order
+  pass). Missing or out-of-order evidence fails with `422 EVIDENCE_REQUIRED`.
 - The merged draft snapshot must contain every required table field above
   (`400 INVALID_FIELD` named as `snapshot.<field>` otherwise).
 
@@ -2036,8 +2049,16 @@ add `update` or `archive` only when the caller holds the corresponding
 permission; `pending_confirm` adds `decide` only for an allowed human caller
 (agents never receive `decide`, and direct requests still fail with
 `403 HUMAN_REQUIRED`); archived requests expose only `view`. Baseline drafts
-expose `confirm` only to an allowed human caller. Read-only or guest callers
-receive only actions their direct requests would permit.
+expose `confirm` only when the caller is human, holds `baseline.confirm`, and
+would pass the same side-effect-free eligibility, template state, review,
+countersign, and current-pointer evaluation as the write. Non-owner callers
+with no enabled gate, callers outside resolved gate candidates or lacking
+permission, drafts created after an active baseline exists, and drafts with
+missing or incomplete review evidence therefore never advertise `confirm`.
+Creation and detail responses share this evaluation, while the write path
+repeats state, revision, pointer, and gate checks transactionally under lock.
+Read-only or guest callers receive only actions their direct requests would
+permit.
 
 ## 7. Acceptance decision mapping
 
@@ -3002,9 +3023,13 @@ Envelope and baseline event sample:
   trusted caller in `ResolveForPermission`); role names and substrings are
   never mapped to permissions. HTTP requests carrying `exempt` or `permission`
   fail strict decoding with `400 INVALID_FIELD`. The resolver uses
-  `gate.vote` by default; trusted configuration selects `acceptance.decide` or
-  `acceptance.user_confirm`, and role configuration may disallow upward scope
-  fallback. Candidate denial always returns the generic `422 ROLE_FORBIDDEN`
+  `gate.vote` by default; trusted configuration selects `acceptance.decide`,
+  `acceptance.user_confirm`, or `baseline.confirm`, and role configuration may
+  disallow upward scope fallback. Baseline confirmation resolves the
+  `baseline_review` gate roles through this resolver with trusted
+  `baseline.confirm`, after baseline route authorization and still checking
+  every candidate against RBAC; public `ResolveForPermission` keeps its caller
+  `requirement.read` and `binding.read` checks. Candidate denial always returns the generic `422 ROLE_FORBIDDEN`
   without permission details; the permission and counts are written only to
   the controlled audit record.
 - Server wiring in `server/internal/handler/collabv1_routes.go` accepts

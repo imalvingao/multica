@@ -13,9 +13,10 @@ import (
 // GateConfig is the stage-gate configuration that affects role resolution.
 // Exempt marks an explicitly configured check-exempt gate; Mode overrides the
 // multi-assignee mode of a scope binding for the current stage node; Action is
-// the trusted operation permission supplied by the stage-gate or acceptance
-// domain (gate.vote, acceptance.decide, or acceptance.user_confirm). An empty
-// Action defaults to gate.vote.
+// the trusted operation permission supplied by the stage-gate, acceptance, or
+// baseline-confirmation domain (gate.vote, acceptance.decide,
+// acceptance.user_confirm, or baseline.confirm). An empty Action defaults to
+// gate.vote.
 type GateConfig struct {
 	Exempt bool
 	Mode   string
@@ -39,7 +40,7 @@ type GateConfigReader interface {
 // operation permissions a resolution may evaluate candidates against.
 func isResolutionAction(perm Permission) bool {
 	switch perm {
-	case PermGateVote, PermAcceptanceDecide, PermAcceptanceUserConfirm:
+	case PermGateVote, PermAcceptanceDecide, PermAcceptanceUserConfirm, PermBaselineConfirm:
 		return true
 	}
 	return false
@@ -721,8 +722,10 @@ func (s *PeopleService) Resolve(ctx context.Context, id Identity, scope Scope, r
 }
 
 // ResolveForPermission resolves like Resolve but checks candidates against an
-// explicit trusted operation permission chosen by the gate or acceptance
-// slice: gate.vote, acceptance.decide, or acceptance.user_confirm.
+// explicit trusted operation permission chosen by a server-side slice:
+// gate.vote, acceptance.decide, acceptance.user_confirm, or baseline.confirm.
+// The caller-side RBAC checks (requirement.read and binding.read) remain in
+// force for this public-style resolution adapter.
 func (s *PeopleService) ResolveForPermission(ctx context.Context, id Identity, scope Scope, req ResolveRequest, perm Permission) (ResolveView, *Error) {
 	if !isResolutionAction(perm) {
 		return ResolveView{}, ErrInternal()
@@ -730,7 +733,29 @@ func (s *PeopleService) ResolveForPermission(ctx context.Context, id Identity, s
 	return s.resolveWithPermission(ctx, id, scope, req, perm)
 }
 
+// resolveInternalOptions carries trusted server-side resolution inputs. The
+// zero value keeps the public /resolve isolation and RBAC checks.
+type resolveInternalOptions struct {
+	// trusted marks an internal caller that has already loaded and authorized
+	// the authoritative requirement (for example baseline confirmation). It
+	// still resolves candidates through the same nominations, bindings, mode
+	// and per-candidate RBAC checks as public resolution.
+	trusted bool
+	// requirementCandidates supplies authoritative requirement-level role
+	// assignees. It is considered after stored nominations and before scope
+	// bindings, matching the requirement-designation priority.
+	requirementCandidates []string
+	// audit records resolution audit rows. Callers performing a read-only
+	// allowed_actions evaluation pass false so eligibility checks have no side
+	// effects.
+	audit bool
+}
+
 func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, scope Scope, req ResolveRequest, perm Permission) (ResolveView, *Error) {
+	return s.resolveInternal(ctx, id, scope, req, perm, resolveInternalOptions{audit: true})
+}
+
+func (s *PeopleService) resolveInternal(ctx context.Context, id Identity, scope Scope, req ResolveRequest, perm Permission, opts resolveInternalOptions) (ResolveView, *Error) {
 	sharedScope, aerr := sharedScopeFromContract(scope)
 	if aerr != nil {
 		return ResolveView{}, aerr
@@ -759,26 +784,39 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		executors = append(executors, resolveCandidate{userID: userID.String()})
 	}
 	executors = dedupeCandidates(executors)
+	roleCandidates := make([]resolveCandidate, 0, len(opts.requirementCandidates))
+	for _, raw := range opts.requirementCandidates {
+		userID, aerr := parseUUIDField("requirement_candidates", raw)
+		if aerr != nil {
+			return ResolveView{}, aerr
+		}
+		roleCandidates = append(roleCandidates, resolveCandidate{userID: userID.String()})
+	}
+	roleCandidates = dedupeCandidates(roleCandidates)
 
 	if s.authz == nil {
 		return ResolveView{}, ErrInternal()
 	}
 
-	// Requirement isolation comes first: load the authoritative requirement,
-	// verify tenant/scope isolation and requirement readability before reading
-	// gate configuration, nominations or bindings.
-	reqInfo, aerr := s.loadAuthoritativeRequirement(ctx, id, reqID)
-	if aerr != nil {
-		return ResolveView{}, aerr
-	}
-	if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqInfo.Scope, requirementMeta(reqInfo)); aerr != nil {
-		return ResolveView{}, aerr
-	}
-	if aerr := ensureRequirementScope(scope, reqInfo); aerr != nil {
-		return ResolveView{}, aerr
-	}
-	if _, aerr := s.authz.AuthorizeScope(ctx, id, PermBindingRead, scope); aerr != nil {
-		return ResolveView{}, aerr
+	// Requirement isolation comes first: public resolution loads the
+	// authoritative requirement and verifies caller visibility and binding.read
+	// before reading gate configuration, nominations or bindings. A trusted
+	// internal caller (baseline confirmation) has already loaded and
+	// authorized its own authoritative requirement snapshot.
+	if !opts.trusted {
+		reqInfo, aerr := s.loadAuthoritativeRequirement(ctx, id, reqID)
+		if aerr != nil {
+			return ResolveView{}, aerr
+		}
+		if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqInfo.Scope, requirementMeta(reqInfo)); aerr != nil {
+			return ResolveView{}, aerr
+		}
+		if aerr := ensureRequirementScope(scope, reqInfo); aerr != nil {
+			return ResolveView{}, aerr
+		}
+		if _, aerr := s.authz.AuthorizeScope(ctx, id, PermBindingRead, scope); aerr != nil {
+			return ResolveView{}, aerr
+		}
 	}
 
 	var cfg GateConfig
@@ -811,6 +849,9 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 	policyRev := snapshot.Rev
 
 	audit := func(result, reason string, extras map[string]any) {
+		if !opts.audit {
+			return
+		}
 		base := map[string]any{
 			"stage":              stage,
 			"role":               role,
@@ -836,8 +877,9 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 	}
 
 	// Explicitly configured check-exempt gate: pass without requiring a mapped
-	// person, still recording the resolution audit event and basis.
-	if cfg.Exempt {
+	// person, still recording the resolution audit event and basis. Trusted
+	// baseline confirmation never treats its confirmer gate as exempt.
+	if cfg.Exempt && !opts.trusted {
 		mode := cfgMode
 		if mode == "" {
 			mode = shared.BindingModeAll
@@ -883,6 +925,10 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 				candidates = append(candidates, resolveCandidate{userID: nominationUser.String()})
 			}
 			candidates = dedupeCandidates(candidates)
+		} else if len(roleCandidates) > 0 {
+			source = "requirement"
+			resolver = "requirement_roles"
+			candidates = roleCandidates
 		} else {
 			chain := scopeFallbackChain(sharedScope)
 			if cfg.DisallowUpwardFallback {
@@ -1035,4 +1081,29 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		Exempt:        false,
 		AllowBasis:    "resolved",
 	}, nil
+}
+
+// ResolveBaselineConfirmers resolves the eligible human confirmer candidates
+// for one enabled baseline_review gate role using the same T-04a resolution
+// pipeline: stored requirement nominations, then requirement-level role
+// assignees, then active scope bindings along project -> workspace -> tenant.
+// Every candidate is checked against the trusted baseline.confirm permission
+// with the regular RBAC kernel. audit controls whether a resolution audit row
+// is written; read-only allowed_actions checks pass false.
+func (s *PeopleService) ResolveBaselineConfirmers(ctx context.Context, actor Identity, scope Scope, req RequirementRecord, role string, audit bool) (ResolveView, *Error) {
+	role = strings.TrimSpace(role)
+	roleUsers := make([]string, 0)
+	for _, assignment := range req.Roles {
+		if strings.EqualFold(strings.TrimSpace(assignment.Role), role) {
+			roleUsers = append(roleUsers, assignment.Users...)
+			break
+		}
+	}
+	return s.resolveInternal(ctx, actor, scope, ResolveRequest{
+		Req: req.ID, Stage: baselineReviewStage, Role: role,
+	}, PermBaselineConfirm, resolveInternalOptions{
+		trusted:               true,
+		requirementCandidates: roleUsers,
+		audit:                 audit,
+	})
 }

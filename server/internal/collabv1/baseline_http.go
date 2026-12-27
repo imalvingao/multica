@@ -8,22 +8,30 @@ import (
 )
 
 type BaselineDeps struct {
-	Requirements RequirementStore
-	Baselines    BaselineStore
-	Reviews      ReviewStore
-	Templates    TemplateStore
+	Requirements      RequirementStore
+	Baselines         BaselineStore
+	Reviews           ReviewStore
+	Templates         TemplateStore
+	ConfirmerResolver BaselineConfirmerResolver
 }
 
 type BaselineService struct {
-	Requirements RequirementStore
-	Baselines    BaselineStore
-	Audit        AuditSink
-	Now          func() time.Time
-	authz        *Authorizer
+	Requirements      RequirementStore
+	Baselines         BaselineStore
+	Reviews           ReviewStore
+	Templates         TemplateStore
+	ConfirmerResolver BaselineConfirmerResolver
+	Audit             AuditSink
+	Now               func() time.Time
+	authz             *Authorizer
 }
 
 func NewBaselineService(deps BaselineDeps) *BaselineService {
-	return &BaselineService{Requirements: deps.Requirements, Baselines: deps.Baselines, Audit: NopAuditSink{}, Now: time.Now}
+	return &BaselineService{
+		Requirements: deps.Requirements, Baselines: deps.Baselines, Reviews: deps.Reviews,
+		Templates: deps.Templates, ConfirmerResolver: deps.ConfirmerResolver,
+		Audit: NopAuditSink{}, Now: time.Now,
+	}
 }
 
 func (s *BaselineService) now() time.Time {
@@ -324,13 +332,33 @@ func (s *BaselineService) allowedActions(ctx context.Context, ident Identity, b 
 	actions = append(actions, "view")
 	if b.State == "draft" {
 		if can, ok := s.authz.allowed(ctx, ident, access, scope, PermBaselineConfirm); ok == nil && can && ident.IsHuman() {
-			actions = append(actions, "confirm")
+			if s.canConfirm(ctx, ident, b) {
+				actions = append(actions, "confirm")
+			}
 		}
 	}
 	if b.State == "confirmed" {
 		actions = append(actions, "history")
 	}
 	return actions
+}
+
+// canConfirm runs the same side-effect-free confirmation eligibility, state,
+// review and current-pointer evaluation as writes so allowed_actions never
+// advertises an action the caller's confirmation request would reject. It does
+// not write audit, events, outbox rows or baseline/requirement state.
+func (s *BaselineService) canConfirm(ctx context.Context, ident Identity, b BaselineRecord) bool {
+	if s == nil || s.Requirements == nil || s.Reviews == nil || s.Templates == nil || !ident.IsHuman() {
+		return false
+	}
+	req, err := s.Requirements.GetByID(ctx, b.RequirementID)
+	if err != nil {
+		return false
+	}
+	_, gerr := evaluateBaselineConfirm(ctx, baselineConfirmGovernance{
+		reviews: s.Reviews, templates: s.Templates, resolver: s.ConfirmerResolver,
+	}, req, b, ident.ActorID(), ident.IsHuman(), false)
+	return gerr == nil
 }
 
 func RegisterBaselineRoutes(rt *Router, deps BaselineDeps) *BaselineService {
@@ -340,8 +368,17 @@ func RegisterBaselineRoutes(rt *Router, deps BaselineDeps) *BaselineService {
 	if deps.Requirements == nil || deps.Baselines == nil {
 		panic("collabv1: baseline stores are required")
 	}
+	resolver := deps.ConfirmerResolver
+	if resolver == nil {
+		resolver = rt.people
+	}
+	deps.ConfirmerResolver = resolver
 	if mem, ok := deps.Baselines.(*MemoryBaselineStore); ok {
 		mem.SetGovernance(deps.Reviews, deps.Templates)
+		mem.SetConfirmerResolver(resolver)
+	}
+	if pg, ok := deps.Baselines.(*PGBaselineStore); ok {
+		pg.SetConfirmerResolver(resolver)
 	}
 	svc := NewBaselineService(deps)
 	if a := rt.Authorizer(); a != nil {

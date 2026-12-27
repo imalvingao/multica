@@ -76,6 +76,7 @@ func (h *baselineHarness) setupRequirement(t *testing.T, cfg TemplateConfig) map
 		"scope": h.proj1Scope(), "type": "requirement", "title": "Audit export",
 		"owner": h.memberA, "priority": "high",
 		"values": map[string]any{"category": "feature", "goal": "Let auditors export", "expected_at": "2027-01-15"},
+		"roles":  []any{map[string]any{"role": "reviewer", "users": []any{h.memberA}}},
 	})
 }
 

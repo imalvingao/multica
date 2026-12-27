@@ -56,7 +56,7 @@ func (r *GateConfigRegistry) SetGateConfig(scope Scope, reqID, stage, role strin
 	}
 	cfg.Mode = mode
 	if cfg.Action != "" && !isResolutionAction(cfg.Action) {
-		return ErrInvalidField("action", "action must be gate.vote, acceptance.decide or acceptance.user_confirm")
+		return ErrInvalidField("action", "action must be gate.vote, acceptance.decide, acceptance.user_confirm or baseline.confirm")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
