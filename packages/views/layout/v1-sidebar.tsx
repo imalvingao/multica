@@ -1200,6 +1200,7 @@ function V1WorkspaceSidebarContent({
   const onInbox = isPathWithin(pathname, p.inbox());
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isPathWithin(pathname, p.collabTemplates());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -1896,6 +1897,14 @@ function V1WorkspaceSidebarContent({
               onContextMenu={(event) => openSidebarMenu(event, { kind: "top", item: "automation" })}
             />
           ) : null}
+          {wsId && !layoutLoading && !guest ? (
+            <TopNavRow
+              href={p.collabTemplates()}
+              icon={Layers}
+              label={t(($) => $.nav.collab_templates)}
+              active={onCollab}
+            />
+          ) : null}
         </ul>
 
         {!layoutLoading && readySections(orderedSections, hiddenSectionSet, {
@@ -2222,6 +2231,7 @@ function V1CollapsedRailContent({
   const onIssues = isV1IssuesPath(pathname, p);
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isPathWithin(pathname, p.collabTemplates());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -2554,6 +2564,18 @@ function V1CollapsedRailContent({
               className={railItemClass(onAutomation)}
             >
               <Zap aria-hidden="true" className="size-[16px]" />
+            </AppLink>
+          </TooltipHint>
+        ) : null}
+        {wsId && !layoutLoading && !guest ? (
+          <TooltipHint label={t(($) => $.nav.collab_templates)} side="right">
+            <AppLink
+              href={p.collabTemplates()}
+              aria-label={t(($) => $.nav.collab_templates)}
+              aria-current={onCollab ? "page" : undefined}
+              className={railItemClass(onCollab)}
+            >
+              <Layers aria-hidden="true" className="size-[16px]" />
             </AppLink>
           </TooltipHint>
         ) : null}

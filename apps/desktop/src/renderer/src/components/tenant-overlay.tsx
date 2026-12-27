@@ -12,6 +12,7 @@ import {
   TenantWorkspacesPage,
   TenantsHomePage,
 } from "@multica/views/tenant";
+import { TenantCollabTemplatesPage } from "@multica/views/collab";
 import type { WindowOverlay } from "@/stores/window-overlay-store";
 import { parseTenantOverlayPath, type TenantOverlayRoute } from "./tenant-overlay-path";
 
@@ -29,6 +30,8 @@ function TenantRouteContent({ route }: { route: TenantOverlayRoute }) {
       return <TenantInvitationsPage tenantId={route.tenantId} />;
     case "workspaces":
       return <TenantWorkspacesPage tenantId={route.tenantId} />;
+    case "collab/templates":
+      return <TenantCollabTemplatesPage tenantId={route.tenantId} />;
     case "agents":
       return <TenantAgentsPage tenantId={route.tenantId} />;
     case "audit":

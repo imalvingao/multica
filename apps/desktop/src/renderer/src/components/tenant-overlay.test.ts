@@ -27,6 +27,7 @@ describe("parseTenantOverlayPath", () => {
       "audit",
       "migration",
       "settings",
+      "collab/templates",
     ]) {
       expect(parseTenantOverlayPath(`/tenants/ten%201/${section}?tab=x`)).toEqual({
         kind: "tenant",

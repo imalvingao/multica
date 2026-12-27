@@ -171,6 +171,7 @@ vi.mock("@multica/core/paths", () => ({
     views: () => "/acme/views",
     docs: () => "/acme/docs",
     autopilots: () => "/acme/autopilots",
+    collabTemplates: () => "/acme/collab/templates",
     settings: () => "/acme/settings",
     runtimes: () => "/acme/runtimes",
     runtimeSettings: (machineId: string, runtimeId: string) =>
@@ -783,7 +784,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation", "Requirement templates"]);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -897,7 +898,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat"]),
+      ).toEqual(["Inbox", "Chat", "Requirement templates"]),
     );
 
     // Hide Issues section via switch
@@ -942,7 +943,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Docs", "Automation"]),
+      ).toEqual(["Inbox", "Chat", "Docs", "Automation", "Requirement templates"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1007,6 +1008,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       ["Chat", "/acme/chat"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
+      ["Requirement templates", "/acme/collab/templates"],
     ]);
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) => el.getAttribute("aria-label")),
@@ -1351,6 +1353,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const projectLink = (await screen.findByText("Multica 1.0")).closest("a")!;
     expect(screen.queryByText("JSquad")).toBeNull();
     expect(screen.queryByText("Automation")).toBeNull();
+    expect(screen.queryByText("Requirement templates")).toBeNull();
     expect(screen.queryByText("Docs")).toBeNull();
     expect(screen.queryByText("Needs Review")).toBeNull();
     expect(screen.queryByText("All views")).toBeNull();

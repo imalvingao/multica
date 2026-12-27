@@ -32,6 +32,7 @@ const AttachmentPreviewRoute = lazy(() => import("./pages/attachment-preview-pag
 const ProjectsPage = lazy(() => import("@multica/views/projects/components").then((m) => ({ default: m.ProjectsPage })));
 const DashboardPage = lazy(() => import("@multica/views/dashboard").then((m) => ({ default: m.DashboardPage })));
 const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components").then((m) => ({ default: m.AutopilotsPage })));
+const WorkspaceCollabTemplatesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.WorkspaceCollabTemplatesPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
 const SkillsPage = lazy(() => import("@multica/views/skills").then((m) => ({ default: m.SkillsPage })));
 const AppsPage = lazy(() => import("@multica/views/apps").then((m) => ({ default: m.AppsPage })));
@@ -128,6 +129,7 @@ export const appRoutes: RouteObject[] = [
           { path: "projects/:id", element: <ProjectDetailPage /> },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
+          { path: "collab/templates", element: <WorkspaceCollabTemplatesPage /> },
           {
             path: "my-issues",
             element: (

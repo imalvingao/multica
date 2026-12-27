@@ -17,5 +17,9 @@ export function parseTenantOverlayPath(path: string): TenantOverlayRoute {
     // Use the raw segment so a malformed id still renders the shell's
     // permission/error state instead of crashing the overlay.
   }
-  return { kind: "tenant", tenantId, section: segments[2] ?? "overview" };
+  return {
+    kind: "tenant",
+    tenantId,
+    section: segments.slice(2).join("/") || "overview",
+  };
 }

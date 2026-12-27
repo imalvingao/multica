@@ -15,7 +15,8 @@
     "apps": "Apps",
     "settings": "Configurações",
     "views": "Visualizações",
-    "docs": "Documentos"
+    "docs": "Documentos",
+    "collab_templates": "Modelos de requisitos"
   },
   "tab": {
     "issue": "Tarefa",

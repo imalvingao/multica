@@ -53,6 +53,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   views: ["views", "saved", "filters", "视图", "筛选"],
   projects: ["projects", "kanban", "项目"],
   autopilots: ["autopilot", "autopilots", "automation", "schedule", "cron", "webhook", "自动化", "定时"],
+  collabTemplates: ["templates", "requirements", "workflow", "collab", "需求模板", "模板", "流转"],
   agents: ["agents", "bots", "ai", "智能体"],
   squads: ["squads", "teams", "小队", "团队"],
   usage: ["usage", "analytics", "stats", "metrics", "统计", "分析", "用量"],
