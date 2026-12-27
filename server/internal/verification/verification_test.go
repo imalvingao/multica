@@ -30,9 +30,10 @@ func TestSendAndVerifySingleUseWithLogMode(t *testing.T) {
 	t.Cleanup(func() { notify.SetLogHook(nil) })
 
 	s := New(pool, notify.NewDispatcher())
-	target := "verify-" + strings.ReplaceAll(t.Name(), "/", "-") + "@example.test"
+	target := "verify-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + "@example.test"
 	purpose := "tenant_apply_email"
 	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
 		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
 		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
 	})
@@ -43,6 +44,16 @@ func TestSendAndVerifySingleUseWithLogMode(t *testing.T) {
 	}
 	if res.ExpiresIn <= 0 || captured == "" || len(captured) != 6 {
 		t.Fatalf("expected 6-digit code and positive ttl, got code=%q ttl=%d", captured, res.ExpiresIn)
+	}
+	var tenantRows, upstreamRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&tenantRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&upstreamRows); err != nil {
+		t.Fatal(err)
+	}
+	if tenantRows != 1 || upstreamRows != 0 {
+		t.Fatalf("tenant code storage: tenant_verification_code=%d verification_code=%d, want 1 and 0", tenantRows, upstreamRows)
 	}
 	if err := s.Verify(ctx, "email", target, purpose, "000000", "req-test-2"); !errors.Is(err, ErrInvalidCode) {
 		t.Fatalf("wrong code: got %v want ErrInvalidCode", err)
@@ -74,6 +85,7 @@ func TestSendDeliveryFailureRollsBackForImmediateRetry(t *testing.T) {
 	target := "+8613800000999"
 	purpose := "tenant_apply_phone"
 	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
 		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
 		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
 	})
@@ -85,15 +97,18 @@ func TestSendDeliveryFailureRollsBackForImmediateRetry(t *testing.T) {
 	if _, err := New(pool, bad).Send(ctx, "phone", target, purpose, "req-fail-1"); err == nil {
 		t.Fatal("expected delivery failure for unsupported sms provider")
 	}
-	var codes, throttles int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&codes); err != nil {
+	var codes, upstreamCodes, throttles int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&codes); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&upstreamCodes); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&throttles); err != nil {
 		t.Fatal(err)
 	}
-	if codes != 0 || throttles != 0 {
-		t.Fatalf("failed delivery left code/throttle rows: codes=%d throttles=%d", codes, throttles)
+	if codes != 0 || upstreamCodes != 0 || throttles != 0 {
+		t.Fatalf("failed delivery left code/throttle rows: codes=%d upstreamCodes=%d throttles=%d", codes, upstreamCodes, throttles)
 	}
 
 	var captured string
@@ -112,5 +127,81 @@ func TestSendDeliveryFailureRollsBackForImmediateRetry(t *testing.T) {
 	}
 	if err := New(pool, good).Verify(ctx, "phone", target, purpose, captured, "req-retry-2"); err != nil {
 		t.Fatalf("verify retried code: %v", err)
+	}
+}
+
+func TestInvalidPurposeIsRejectedBeforeStorage(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping verification DB test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	target := "invalid-purpose-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + "@example.test"
+	purpose := "not_a_verification_purpose"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
+	})
+
+	s := New(pool, notify.NewDispatcher())
+	if _, err := s.Send(ctx, "email", target, purpose, "req-bad-purpose-1"); !errors.Is(err, ErrBadPurpose) {
+		t.Fatalf("send with invalid purpose: got %v want ErrBadPurpose", err)
+	}
+	if err := s.Verify(ctx, "email", target, purpose, "123456", "req-bad-purpose-2"); !errors.Is(err, ErrBadPurpose) {
+		t.Fatalf("verify with invalid purpose: got %v want ErrBadPurpose", err)
+	}
+	var tenantRows, upstreamRows, throttleRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1`, target).Scan(&tenantRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1`, target).Scan(&upstreamRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_throttle WHERE target=$1`, target).Scan(&throttleRows); err != nil {
+		t.Fatal(err)
+	}
+	if tenantRows != 0 || upstreamRows != 0 || throttleRows != 0 {
+		t.Fatalf("invalid purpose wrote rows: tenant=%d upstream=%d throttle=%d", tenantRows, upstreamRows, throttleRows)
+	}
+}
+
+func TestUpstreamPurposesKeepUpstreamStore(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping verification DB test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	target := "upstream-purpose-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + "@example.test"
+	purpose := "login"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
+	})
+
+	s := New(pool, notify.NewDispatcher())
+	if _, err := s.Send(ctx, "email", target, purpose, "req-upstream-1"); err != nil {
+		t.Fatalf("send upstream purpose: %v", err)
+	}
+	var tenantRows, upstreamRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&tenantRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&upstreamRows); err != nil {
+		t.Fatal(err)
+	}
+	if tenantRows != 0 || upstreamRows != 1 {
+		t.Fatalf("upstream purpose storage: tenant_verification_code=%d verification_code=%d, want 0 and 1", tenantRows, upstreamRows)
 	}
 }
