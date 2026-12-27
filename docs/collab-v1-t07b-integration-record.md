@@ -152,7 +152,7 @@ Downgrade rejection (422, trace `...-000039`):
 
 ### Database before/after snapshots
 
-Captured from the isolated `collab` schema before lifecycle/merge operations and after the primary scenario; full snapshots remain in the local integration scratch archive used for this report (not committed; synthetic data only).
+Captured from the isolated `collab` schema before lifecycle/merge operations and after the primary scenario; snapshots were captured locally for this report and are not committed (synthetic data only).
 
 | Table / evidence | Before | After |
 | --- | --- | --- |
