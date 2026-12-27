@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -14,29 +15,35 @@ import (
 // side. EventID is the stable idempotency key; retries reuse the same event ID
 // and only advance attempt counters.
 type SyncRecord struct {
-	ID            uuid.UUID
-	TenantID      uuid.UUID
-	Scope         shared.Scope
-	Rev           int64
-	CreatedBy     uuid.UUID
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	EventID       uuid.UUID
-	ObjectType    string
-	ObjectID      uuid.UUID
-	EventType     string
-	SourceVersion int64
-	Status        string
-	Attempt       int
-	AttemptOffset int
-	LastError     *string
-	BlockedOn     *uuid.UUID
-	RetryReason   *string
-	RetriedBy     *uuid.UUID
-	RetriedAt     *time.Time
-	ScheduledAt   time.Time
-	LastAttemptAt *time.Time
-	SyncedAt      *time.Time
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	Scope      shared.Scope
+	Rev        int64
+	CreatedBy  uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	EventID    uuid.UUID
+	ObjectType string
+	ObjectID   uuid.UUID
+	EventType  string
+	// SnapshotAction and SnapshotState are read-only values extracted from the
+	// immutable planning event payload for this event_id. They are never stored
+	// on collab.sync_record and are only used to derive the normalized GET
+	// /sync business action without reading current master data.
+	SnapshotAction string
+	SnapshotState  string
+	SourceVersion  int64
+	Status         string
+	Attempt        int
+	AttemptOffset  int
+	LastError      *string
+	BlockedOn      *uuid.UUID
+	RetryReason    *string
+	RetriedBy      *uuid.UUID
+	RetriedAt      *time.Time
+	ScheduledAt    time.Time
+	LastAttemptAt  *time.Time
+	SyncedAt       *time.Time
 }
 
 func cloneSyncRecord(r SyncRecord) SyncRecord {
@@ -193,7 +200,31 @@ func (s *MemorySyncStore) recordPublished(record planningEventRecord) {
 	s.recordPublishedLocked(record)
 }
 
+// planningPayloadSnapshot extracts the business action and resulting master
+// state recorded in an immutable planning event payload. Missing or malformed
+// payloads return empty strings so legacy records surface no action.
+func planningPayloadSnapshot(payload []byte) (string, string) {
+	if len(payload) == 0 {
+		return "", ""
+	}
+	var snapshot struct {
+		Action string `json:"action"`
+		Master *struct {
+			State string `json:"state"`
+		} `json:"master"`
+	}
+	if err := json.Unmarshal(payload, &snapshot); err != nil {
+		return "", ""
+	}
+	state := ""
+	if snapshot.Master != nil {
+		state = snapshot.Master.State
+	}
+	return snapshot.Action, state
+}
+
 func (s *MemorySyncStore) recordPublishedLocked(record planningEventRecord) {
+	action, state := planningPayloadSnapshot(record.Payload)
 	objectType := record.ObjectType
 	objectID := record.ObjectID
 	if objectType == "" {
@@ -215,22 +246,24 @@ func (s *MemorySyncStore) recordPublishedLocked(record planningEventRecord) {
 		return
 	}
 	s.records[record.ID] = SyncRecord{
-		ID:            uuid.New(),
-		TenantID:      record.TenantID,
-		Scope:         record.Scope,
-		Rev:           1,
-		CreatedBy:     record.CreatedBy,
-		CreatedAt:     record.At.UTC(),
-		UpdatedAt:     record.At.UTC(),
-		EventID:       record.ID,
-		ObjectType:    objectType,
-		ObjectID:      objectID,
-		EventType:     record.Type,
-		SourceVersion: record.SourceVersion,
-		Status:        SyncStatusPending,
-		Attempt:       0,
-		AttemptOffset: 0,
-		ScheduledAt:   record.At.UTC(),
+		ID:             uuid.New(),
+		TenantID:       record.TenantID,
+		Scope:          record.Scope,
+		Rev:            1,
+		CreatedBy:      record.CreatedBy,
+		CreatedAt:      record.At.UTC(),
+		UpdatedAt:      record.At.UTC(),
+		EventID:        record.ID,
+		ObjectType:     objectType,
+		ObjectID:       objectID,
+		EventType:      record.Type,
+		SnapshotAction: action,
+		SnapshotState:  state,
+		SourceVersion:  record.SourceVersion,
+		Status:         SyncStatusPending,
+		Attempt:        0,
+		AttemptOffset:  0,
+		ScheduledAt:    record.At.UTC(),
 	}
 }
 

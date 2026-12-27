@@ -1144,8 +1144,65 @@ Retry response (HTTP 202):
 
 `GET /sync` returns sync records with `event_id`, `rev`, `object_type`
 (`iteration`, `release`, or other synced type), `object_id`, `event_type`,
+`action` (string, optional), `target_state` (string, optional),
 `source_version`, `status` (`SyncStatus`), `attempt`, `last_error` (string
-nullable), and `updated_at`. Retrying is idempotent: the same event ID and
+nullable), and `updated_at`.
+
+`action` is the normalized business action computed only from the immutable
+planning event snapshot of the same `event_id` (never from current master
+data, and without exposing the full event payload): `create` for raw
+`created`, `change` for raw `updated`/`scope_changed` or `state_changed` whose
+resulting state is neither a completion nor a cancellation, `complete` for
+`state_changed` with iteration state `completed` or release state `closed`,
+`cancel` for `state_changed` with state `cancelled`, and `archive` for raw
+`archived`. `target_state` is the event snapshot's `master.state` (for example
+`in_progress`, `published`, or `cancelled`). Both fields are omitted when the
+record has no resolvable historical event snapshot (for example legacy records
+or unknown event types); clients show the action as unknown in that case. The
+action and target state of an earlier event never change when the object's
+current state changes. `event_type` and all existing fields keep their
+original meaning.
+
+`GET /sync` list response:
+
+```json
+{
+  "items": [
+    {
+      "event_id": "66666666-6666-4666-8666-666666666673",
+      "rev": 1,
+      "object_type": "iteration",
+      "object_id": "44444444-4444-4444-8444-444444444444",
+      "event_type": "planning.iteration.changed",
+      "action": "create",
+      "target_state": "plan",
+      "source_version": 1,
+      "status": "pending",
+      "attempt": 0,
+      "last_error": null,
+      "updated_at": "2027-01-04T09:00:00Z"
+    },
+    {
+      "event_id": "66666666-6666-4666-8666-666666666674",
+      "rev": 1,
+      "object_type": "release",
+      "object_id": "55555555-5555-4555-8555-555555555555",
+      "event_type": "planning.release.changed",
+      "action": "cancel",
+      "target_state": "cancelled",
+      "source_version": 5,
+      "status": "success",
+      "attempt": 1,
+      "last_error": null,
+      "updated_at": "2027-01-08T09:00:00Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Retrying is idempotent: the same event ID and
 new attempt are recorded without creating a duplicate object on the execution
 side. A successful retry advances the sync record `rev`; a request carrying an
 old `If-Match` value returns `409 REV_CONFLICT` without changing the record.
