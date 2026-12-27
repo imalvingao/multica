@@ -160,7 +160,16 @@
     "users_group": "メンバー",
     "agents_group": "エージェント",
     "config_fallback": "テンプレートにハンドオーバー設定がないため、目標ステータスを手動入力します。",
-    "no_receivers": "設定された範囲に受信者がいません。"
+    "no_receivers": "設定された範囲に受信者がいません。",
+    "receivers_invalid_id": "有効な小文字の UUID を入力してください。",
+    "receiver_kind_user": "ユーザー",
+    "receiver_kind_agent": "エージェント",
+    "manual_receiver_label": "{{kind}} の受信者 ID",
+    "manual_receiver_placeholder": "正規の UUID を入力",
+    "add_receiver": "受信者を追加",
+    "selected_receivers": "選択した受信者",
+    "remove": "削除",
+    "remove_receiver": "{{id}} を削除"
   },
   "subject": {
     "initiate": "ハンドオーバーを開始",
@@ -179,7 +188,9 @@
     "no_handovers": "この対象オブジェクトのハンドオーバーはまだありません。",
     "open_detail": "ハンドオーバーを開く",
     "error": "この対象オブジェクトのハンドオーバーを読み込めませんでした。",
-    "retry": "再試行"
+    "retry": "再試行",
+    "no_available_edge": "テンプレートには現在の状態から利用できる引き継ぎ遷移がありません。",
+    "roles_error": "受信者範囲のロール割り当てを読み込めませんでした。"
   },
   "errors": {
     "invalid_field": "リクエストに無効な項目があります。",

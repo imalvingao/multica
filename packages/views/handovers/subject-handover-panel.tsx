@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@multica/ui/components
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { useWorkspacePaths } from "@multica/core/paths";
 import {
+  configNeedsRequirementRoles,
   handoverConfigQueryOptions,
   handoverKeys,
   handoverRequirementRolesQueryOptions,
@@ -32,6 +33,12 @@ export interface SubjectHandoverPanelProps {
   subjectType?: string | null;
   /** Current workflow state, shown in the template requirement notice. */
   currentState?: string;
+  /**
+   * Whether the current actor may initiate handovers, when the host knows the
+   * actor's handover permissions. The server remains authoritative (guest
+   * actors receive 403 DENIED).
+   */
+  canInitiate?: boolean;
   onChangeState?: () => void;
   onEditBaseline?: () => void;
   onDeleteReceivers?: () => void;
@@ -46,6 +53,7 @@ export function SubjectHandoverPanel({
   projectId,
   subjectType,
   currentState,
+  canInitiate = true,
   onChangeState,
   onEditBaseline,
   onDeleteReceivers,
@@ -71,7 +79,7 @@ export function SubjectHandoverPanel({
   const config = configQuery.data;
   const needsRequirementRoles = Boolean(
     config &&
-      (config.roles?.length ?? 0) > 0 &&
+      configNeedsRequirementRoles(config) &&
       subject.kind === "requirement",
   );
   const requirementRolesQuery = useQuery({
@@ -94,6 +102,23 @@ export function SubjectHandoverPanel({
   };
 
   const locked = lock.isLocked || lock.isLoading;
+  const rolesLoading = needsRequirementRoles && requirementRolesQuery.isLoading;
+  const rolesError = needsRequirementRoles && requirementRolesQuery.isError;
+  const hasUsableConfiguredEdge = Boolean(
+    config &&
+      config.configured &&
+      config.requires_handover &&
+      config.to_states.length > 0,
+  );
+  const startDisabled =
+    !scope ||
+    !effectiveConfig ||
+    !actorId ||
+    !canInitiate ||
+    locked ||
+    rolesLoading ||
+    rolesError ||
+    (Boolean(config?.configured) && !hasUsableConfiguredEdge);
   const targetStates = config?.to_states.length
     ? config.to_states.join(", ")
     : currentState ?? "—";
@@ -110,7 +135,7 @@ export function SubjectHandoverPanel({
             type="button"
             size="sm"
             onClick={() => setCreateOpen(true)}
-            disabled={!scope || !config || !actorId || locked}
+            disabled={startDisabled}
             data-slot="start-handover-button"
           >
             <Plus />
@@ -145,6 +170,29 @@ export function SubjectHandoverPanel({
                 states: targetStates,
               })}
             </AlertDescription>
+          </Alert>
+        ) : config?.configured ? (
+          <p
+            className="text-label text-muted-foreground"
+            data-slot="handover-no-edge-hint"
+          >
+            {t(($) => $.subject.no_available_edge)}
+          </p>
+        ) : null}
+        {rolesError ? (
+          <Alert variant="destructive" data-slot="handover-roles-error">
+            <AlertCircle />
+            <AlertDescription>{t(($) => $.subject.roles_error)}</AlertDescription>
+            <div className="col-start-2 mt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void requirementRolesQuery.refetch()}
+              >
+                {t(($) => $.subject.retry)}
+              </Button>
+            </div>
           </Alert>
         ) : null}
 

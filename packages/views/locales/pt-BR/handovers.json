@@ -160,7 +160,16 @@
     "users_group": "Pessoas",
     "agents_group": "Agentes",
     "config_fallback": "Nenhuma configuração de transferência encontrada no modelo; a entrada manual do estado de destino é exibida.",
-    "no_receivers": "Nenhum destinatário disponível no escopo configurado."
+    "no_receivers": "Nenhum destinatário disponível no escopo configurado.",
+    "receivers_invalid_id": "Informe um UUID válido em minúsculas.",
+    "receiver_kind_user": "Usuário",
+    "receiver_kind_agent": "Agente",
+    "manual_receiver_label": "ID de destinatário ({{kind}})",
+    "manual_receiver_placeholder": "Informe um UUID canônico",
+    "add_receiver": "Adicionar destinatário",
+    "selected_receivers": "Destinatários selecionados",
+    "remove": "Remover",
+    "remove_receiver": "Remover {{id}}"
   },
   "subject": {
     "initiate": "Iniciar transferência",
@@ -179,7 +188,9 @@
     "no_handovers": "Nenhuma transferência iniciada para este objeto.",
     "open_detail": "Abrir transferência",
     "error": "Não foi possível carregar as transferências deste objeto.",
-    "retry": "Tentar novamente"
+    "retry": "Tentar novamente",
+    "no_available_edge": "O modelo não tem nenhuma transição de repasse disponível a partir do estado atual.",
+    "roles_error": "Não foi possível carregar as atribuições de papel para o escopo de destinatários."
   },
   "errors": {
     "invalid_field": "A solicitação contém um campo inválido.",

@@ -10,6 +10,8 @@ import {
   type HandoverConfig,
   type HandoverDecision,
   type HandoverReceiverCandidate,
+  type HandoverTargetConfig,
+  type HandoverTargetScope,
   type ParsedReceiverDecisionStatus,
   type ReceiverDecision,
   type ReceiverKind,
@@ -89,6 +91,9 @@ export function allowedActionsForHandover(
   actorId: string,
   serverAllowed?: readonly string[] | null,
 ): HandoverAction[] {
+  // Unknown or terminal statuses must never expose actions, even if a newer
+  // server sent a non-empty allowed_actions list we cannot interpret safely.
+  if (!isInFlightStatus(handover.status)) return [];
   if (serverAllowed) {
     const seen = new Set<HandoverAction>();
     for (const action of serverAllowed) {
@@ -96,7 +101,6 @@ export function allowedActionsForHandover(
     }
     return HANDOVER_ACTIONS.filter((action) => seen.has(action));
   }
-  if (!isInFlightStatus(handover.status)) return [];
   const actions = new Set<HandoverAction>();
   if (isPendingReceiver(handover, actorId)) {
     actions.add("accept");
@@ -200,6 +204,7 @@ export type HandoverDraftError =
   | "not_allowed"
   | "empty"
   | "duplicate"
+  | "invalid_id"
   | "kind_not_allowed"
   | "out_of_scope";
 
@@ -214,40 +219,223 @@ export interface HandoverDraftErrors {
   receivers?: HandoverDraftError;
 }
 
-function candidateMatches(
+const CANONICAL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function isCanonicalReceiverId(value: string): boolean {
+  return CANONICAL_UUID_RE.test(value);
+}
+
+export interface HandoverReceiverOptions {
+  /** Receiver kinds that can actually be submitted for the selected target. */
+  allowedKinds: ReceiverKind[];
+  users: HandoverReceiverCandidate[];
+  agents: HandoverReceiverCandidate[];
+  /** Kinds the UI may accept by entering a canonical UUID manually. */
+  manualKinds: ReceiverKind[];
+}
+
+interface TargetScopeInfo {
+  found: boolean;
+  scope: HandoverTargetScope | null;
+}
+
+function targetScopeInfo(
+  config: HandoverConfig,
+  toState?: string,
+): TargetScopeInfo {
+  if (config.targets && config.targets.length > 0) {
+    const state = toState?.trim() ?? "";
+    let target = state
+      ? config.targets.find((item) => item.to_state === state)
+      : undefined;
+    if (!target && state.length === 0 && config.targets.length === 1) {
+      target = config.targets[0];
+    }
+    if (!target) return { found: false, scope: null };
+    return { found: true, scope: target.scope };
+  }
+  return {
+    found: true,
+    scope: {
+      kinds: config.allowed_kinds,
+      roles: config.roles ?? [],
+      user_ids: config.user_ids ?? [],
+      users: config.users,
+      agents: config.agents,
+      role_users: config.role_users,
+    },
+  };
+}
+
+function dedupeCandidates(
   candidates: readonly HandoverReceiverCandidate[],
-  receiver: { kind: ReceiverKind; id: string },
-): boolean {
-  if (candidates.length === 0) return true;
-  return candidates.some(
-    (candidate) =>
-      candidate.kind === receiver.kind && candidate.id === receiver.id,
-  );
+): HandoverReceiverCandidate[] {
+  const seen = new Set<string>();
+  const result: HandoverReceiverCandidate[] = [];
+  for (const candidate of candidates) {
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    result.push(candidate);
+  }
+  return result;
+}
+
+function scopeRoleUsers(
+  scope: HandoverTargetScope,
+  names: readonly HandoverReceiverCandidate[],
+): HandoverReceiverCandidate[] {
+  return dedupeCandidates(scope.role_users ?? []).map((candidate) => {
+    const named = names.find((item) => item.id === candidate.id);
+    return named?.name && !candidate.name
+      ? { ...candidate, name: named.name }
+      : candidate;
+  });
 }
 
 /**
- * Client-side receiver-scope validation (P2-HO-03), mirroring the create
- * contract ("each recipient must be in the allowed receiver scope"). The
- * server stays authoritative; this gives immediate feedback and is the piece
- * the contract mock exercises.
+ * Derive the exact receiver choices for one target edge.
+ *
+ * Mirrors the server: `roles` and `user_ids` restrict users and combine as an
+ * intersection; agents are only allowed when both restrictions are empty. A
+ * configured kind without candidates (e.g. `kinds: ["agent"]`) stays open for
+ * manual canonical UUID entry instead of turning into an empty list.
+ */
+export function receiverOptionsForTarget(
+  config: HandoverConfig,
+  toState?: string,
+): HandoverReceiverOptions {
+  if (!config.configured) {
+    return {
+      allowedKinds: [...config.allowed_kinds],
+      users: [],
+      agents: [],
+      manualKinds: [],
+    };
+  }
+  const info = targetScopeInfo(config, toState);
+  if (!info.found) {
+    return { allowedKinds: [], users: [], agents: [], manualKinds: [] };
+  }
+  const scope = info.scope;
+  const baseKinds: ReceiverKind[] = scope
+    ? scope.kinds.length > 0
+      ? scope.kinds
+      : ["user", "agent"]
+    : ["user", "agent"];
+  const roles = scope?.roles ?? [];
+  const userIds = scope?.user_ids ?? [];
+  const explicitUsers = scope?.users ?? [];
+  const explicitAgents = scope?.agents ?? [];
+  const restrictedByRoles = roles.length > 0;
+  const restrictedByIds = userIds.length > 0;
+  const restrictedUsers = restrictedByRoles || restrictedByIds;
+  const agentAllowed =
+    baseKinds.includes("agent") && !restrictedUsers;
+  const allowedKinds = baseKinds.filter(
+    (kind) => kind !== "agent" || agentAllowed,
+  );
+
+  let users: HandoverReceiverCandidate[] = [];
+  if (restrictedByRoles && restrictedByIds) {
+    const roleById = new Map(
+      scopeRoleUsers(scope!, explicitUsers).map((user) => [user.id, user]),
+    );
+    users = userIds
+      .map((id) => roleById.get(id))
+      .filter((user): user is HandoverReceiverCandidate => Boolean(user));
+  } else if (restrictedByRoles) {
+    users = scopeRoleUsers(scope!, explicitUsers);
+  } else if (restrictedByIds) {
+    const names = new Map(explicitUsers.map((user) => [user.id, user]));
+    users = userIds.map((id) => names.get(id) ?? { kind: "user", id });
+  } else {
+    users = [...explicitUsers];
+  }
+  if (restrictedUsers && users.length > 0) {
+    const names = new Map(
+      explicitUsers.map((user) => [user.id, user.name]),
+    );
+    users = users.map((user) => {
+      const name = names.get(user.id);
+      return name && !user.name ? { ...user, name } : user;
+    });
+  }
+  const agents = agentAllowed ? [...explicitAgents] : [];
+
+  const manualKinds: ReceiverKind[] = [];
+  if (
+    baseKinds.includes("user") &&
+    !restrictedUsers &&
+    explicitUsers.length === 0
+  ) {
+    manualKinds.push("user");
+  }
+  if (agentAllowed && explicitAgents.length === 0) {
+    manualKinds.push("agent");
+  }
+  return { allowedKinds, users, agents, manualKinds };
+}
+
+/**
+ * Client-side receiver-scope validation (P2-HO-03), mirroring the server's
+ * per-edge create contract. The server stays authoritative; this gives
+ * immediate feedback and is the piece the contract mock exercises.
  */
 export function validateReceiverScope(
   receivers: readonly { kind: ReceiverKind; id: string }[],
   config: HandoverConfig,
+  toState?: string,
 ): HandoverDraftError | null {
   if (receivers.length === 0) return "empty";
+  const info = targetScopeInfo(config, toState);
+  if (config.configured && !info.found) return "kind_not_allowed";
+  const scope = info.found ? info.scope : null;
+  const options = receiverOptionsForTarget(config, toState);
+  const baseKinds: ReceiverKind[] = !config.configured
+    ? config.allowed_kinds
+    : scope
+      ? scope.kinds.length > 0
+        ? scope.kinds
+        : ["user", "agent"]
+      : ["user", "agent"];
+  const restrictedByRolesOrIds = Boolean(
+    scope &&
+      ((scope.roles?.length ?? 0) > 0 || (scope.user_ids?.length ?? 0) > 0),
+  );
+  const explicitUsersRestricted = Boolean(
+    scope &&
+      (scope.roles?.length ?? 0) === 0 &&
+      (scope.user_ids?.length ?? 0) === 0 &&
+      (scope.users?.length ?? 0) > 0,
+  );
+  const explicitAgentsRestricted = Boolean(
+    scope && (scope.agents?.length ?? 0) > 0,
+  );
   const seen = new Set<string>();
   for (const receiver of receivers) {
     const key = receiverKey(receiver);
     if (seen.has(key)) return "duplicate";
     seen.add(key);
-    if (!config.allowed_kinds.includes(receiver.kind)) return "kind_not_allowed";
-  }
-  if (!config.configured) return null;
-  if (config.users.length === 0 && config.agents.length === 0) return null;
-  for (const receiver of receivers) {
-    const candidates = receiver.kind === "user" ? config.users : config.agents;
-    if (!candidateMatches(candidates, receiver)) return "out_of_scope";
+    if (!isCanonicalReceiverId(receiver.id)) return "invalid_id";
+    if (!baseKinds.includes(receiver.kind)) return "kind_not_allowed";
+    if (!config.configured) continue;
+    if (receiver.kind === "agent") {
+      if (restrictedByRolesOrIds) return "kind_not_allowed";
+      if (
+        explicitAgentsRestricted &&
+        !options.agents.some((agent) => agent.id === receiver.id)
+      ) {
+        return "out_of_scope";
+      }
+    } else {
+      if (
+        (restrictedByRolesOrIds || explicitUsersRestricted) &&
+        !options.users.some((user) => user.id === receiver.id)
+      ) {
+        return "out_of_scope";
+      }
+    }
   }
   return null;
 }
@@ -266,7 +454,11 @@ export function validateHandoverDraft(
   ) {
     errors.to_state = "not_allowed";
   }
-  const receiverError = validateReceiverScope(draft.receivers, config);
+  const receiverError = validateReceiverScope(
+    draft.receivers,
+    config,
+    toState,
+  );
   if (receiverError) errors.receivers = receiverError;
   return errors;
 }
@@ -337,6 +529,70 @@ export function isSubjectKind(value: string): value is SubjectKind {
 
 export function isContractHandoverStatus(value: string): boolean {
   return (HANDOVER_STATUSES as readonly string[]).includes(value);
+}
+
+
+function readCandidateList(
+  value: unknown,
+  kind: ReceiverKind,
+): HandoverReceiverCandidate[] {
+  if (!Array.isArray(value)) return [];
+  const result: HandoverReceiverCandidate[] = [];
+  const seen = new Set<string>();
+  for (const candidate of value) {
+    if (typeof candidate === "string" && candidate.length > 0) {
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        result.push({ kind, id: candidate });
+      }
+      continue;
+    }
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+      continue;
+    }
+    const row = candidate as Record<string, unknown>;
+    if (row.kind !== undefined && row.kind !== kind) continue;
+    if (typeof row.id !== "string" || row.id.length === 0 || seen.has(row.id)) {
+      continue;
+    }
+    seen.add(row.id);
+    result.push({
+      kind,
+      id: row.id,
+      name: typeof row.name === "string" ? row.name : undefined,
+    });
+  }
+  return result;
+}
+
+function readEdgeReceiverScope(raw: unknown): HandoverTargetScope | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const rawKinds = Array.isArray(row.kinds)
+    ? row.kinds
+    : Array.isArray(row.allowed_kinds)
+      ? row.allowed_kinds
+      : [];
+  const kinds = rawKinds.filter(
+    (kind): kind is ReceiverKind => kind === "user" || kind === "agent",
+  );
+  const roles = Array.isArray(row.roles)
+    ? row.roles.filter(
+        (role): role is string => typeof role === "string" && role.length > 0,
+      )
+    : [];
+  const userIds = Array.isArray(row.user_ids)
+    ? row.user_ids.filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      )
+    : [];
+  return {
+    kinds: [...new Set(kinds)],
+    roles: [...new Set(roles)],
+    user_ids: [...new Set(userIds)],
+    users: readCandidateList(row.users, "user"),
+    agents: readCandidateList(row.agents, "agent"),
+  };
 }
 
 /**
@@ -425,66 +681,71 @@ export function readHandoverConfigFromTemplate(
       ? edges.filter((edge) => edge.from === currentState)
       : edges;
     if (edges.length > 0) {
-      const toStates: string[] = [];
+      const targets: HandoverTargetConfig[] = [];
+      const seenTargets = new Set<string>();
       const allowedKinds = new Set<ReceiverKind>();
       const roles = new Set<string>();
       const userIDs = new Set<string>();
+      const explicitUsers: HandoverReceiverCandidate[] = [];
+      const explicitAgents: HandoverReceiverCandidate[] = [];
       let sawScope = false;
       let unrestricted = false;
       for (const edge of applicable) {
-        if (typeof edge.to === "string" && !toStates.includes(edge.to)) {
-          toStates.push(edge.to);
+        const toState = typeof edge.to === "string" ? edge.to : "";
+        const scope = readEdgeReceiverScope(edge.receiver_scope);
+        if (toState.length > 0 && !seenTargets.has(toState)) {
+          seenTargets.add(toState);
+          targets.push({ to_state: toState, scope });
         }
-        const scope = edge.receiver_scope;
-        if (scope && typeof scope === "object" && !Array.isArray(scope)) {
-          sawScope = true;
-          const row = scope as Record<string, unknown>;
-          const kinds = Array.isArray(row.kinds)
-            ? row.kinds
-            : Array.isArray(row.allowed_kinds)
-              ? row.allowed_kinds
-              : [];
-          for (const kind of kinds) {
-            if (kind === "user" || kind === "agent") allowedKinds.add(kind);
-          }
-          if (Array.isArray(row.roles)) {
-            for (const role of row.roles) {
-              if (typeof role === "string" && role.length > 0) roles.add(role);
-            }
-          }
-          if (Array.isArray(row.user_ids)) {
-            for (const id of row.user_ids) {
-              if (typeof id === "string" && id.length > 0) userIDs.add(id);
-            }
-          }
-        } else {
+        if (!scope) {
           unrestricted = true;
+          continue;
+        }
+        sawScope = true;
+        for (const kind of scope.kinds) allowedKinds.add(kind);
+        for (const role of scope.roles) roles.add(role);
+        for (const id of scope.user_ids) userIDs.add(id);
+        for (const candidate of scope.users) {
+          if (!explicitUsers.some((item) => item.id === candidate.id)) {
+            explicitUsers.push(candidate);
+          }
+        }
+        for (const candidate of scope.agents) {
+          if (!explicitAgents.some((item) => item.id === candidate.id)) {
+            explicitAgents.push(candidate);
+          }
         }
       }
-      const users: HandoverReceiverCandidate[] = [];
-      for (const id of userIDs) users.push({ kind: "user", id });
-      // Preserve legacy explicit candidate lists when a fixture still carries them.
       const legacy = normalizeHandoverConfig(
         selected.handover ?? selected.handover_config ?? {},
         subjectKind,
       );
-      const mergedUsers = [...users];
-      for (const candidate of legacy.users) {
+      const mergedUsers: HandoverReceiverCandidate[] = [];
+      for (const id of userIDs) mergedUsers.push({ kind: "user", id });
+      for (const candidate of [...explicitUsers, ...legacy.users]) {
         if (!mergedUsers.some((item) => item.id === candidate.id)) {
           mergedUsers.push(candidate);
+        }
+      }
+      const mergedAgents: HandoverReceiverCandidate[] = [];
+      for (const candidate of [...explicitAgents, ...legacy.agents]) {
+        if (!mergedAgents.some((item) => item.id === candidate.id)) {
+          mergedAgents.push(candidate);
         }
       }
       return {
         subject_kind: subjectKind,
         requires_handover: (currentState ? applicable.length : edges.length) > 0,
-        to_states: toStates,
+        to_states: targets.map((target) => target.to_state),
         allowed_kinds:
           sawScope && !unrestricted
             ? [...allowedKinds]
             : (["user", "agent"] as ReceiverKind[]),
         users: mergedUsers,
-        agents: legacy.agents,
+        agents: mergedAgents,
         roles: roles.size > 0 ? [...roles] : legacy.roles,
+        user_ids: userIDs.size > 0 ? [...userIDs] : legacy.user_ids,
+        targets,
         configured: true,
       };
     }
@@ -558,12 +819,15 @@ export function normalizeHandoverConfig(
     }
     return result;
   };
+  const userIds = Array.isArray(scope.user_ids)
+    ? scope.user_ids.filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      )
+    : [];
   const users = readCandidates(scope.users, "user");
-  if (Array.isArray(scope.user_ids)) {
-    for (const id of scope.user_ids) {
-      if (typeof id === "string" && id.length > 0 && !users.some((u) => u.id === id)) {
-        users.push({ kind: "user", id });
-      }
+  for (const id of userIds) {
+    if (!users.some((u) => u.id === id)) {
+      users.push({ kind: "user", id });
     }
   }
   return {
@@ -574,32 +838,80 @@ export function normalizeHandoverConfig(
     users,
     agents: readCandidates(scope.agents, "agent"),
     roles,
+    user_ids: userIds,
     configured,
   };
 }
 
+/** True when any target edge restricts receivers by role name. */
+export function configNeedsRequirementRoles(config: HandoverConfig): boolean {
+  if ((config.roles?.length ?? 0) > 0) return true;
+  return Boolean(
+    config.targets?.some((target) => (target.scope?.roles.length ?? 0) > 0),
+  );
+}
+
+function resolveRoleUsers(
+  allowedRoleNames: readonly string[],
+  assignments: readonly { role: string; users: readonly string[] }[],
+  names: readonly HandoverReceiverCandidate[],
+): HandoverReceiverCandidate[] {
+  const allowed = new Set(allowedRoleNames);
+  if (allowed.size === 0 || assignments.length === 0) return [];
+  const seen = new Set<string>();
+  const result: HandoverReceiverCandidate[] = [];
+  for (const assignment of assignments) {
+    if (!allowed.has(assignment.role)) continue;
+    for (const userId of assignment.users) {
+      if (seen.has(userId)) continue;
+      seen.add(userId);
+      const named = names.find((candidate) => candidate.id === userId);
+      result.push({
+        kind: "user",
+        id: userId,
+        ...(named?.name ? { name: named.name } : {}),
+      });
+    }
+  }
+  return result;
+}
+
 /**
- * Merge users assigned to allowed roles (from the requirement's role
- * assignments) into a template-derived config. The template only names roles;
- * the requirement carries the concrete user IDs.
+ * Resolve requirement role assignments into per-target `role_users` without
+ * flattening them into `user_ids` or `users`. Candidate derivation and
+ * validation intersect role users with `user_ids` per selected target edge.
  */
 export function mergeRoleUsersIntoConfig(
   config: HandoverConfig,
   roles: readonly { role: string; users: readonly string[] }[],
 ): HandoverConfig {
-  const allowedRoles = new Set(config.roles ?? []);
-  if (allowedRoles.size === 0 || roles.length === 0) return config;
-  const users = [...config.users];
-  for (const assignment of roles) {
-    if (!allowedRoles.has(assignment.role)) continue;
-    for (const userId of assignment.users) {
-      if (users.some((user) => user.kind === "user" && user.id === userId)) {
-        continue;
-      }
-      users.push({ kind: "user", id: userId });
-    }
+  if (roles.length === 0) return config;
+  if (config.targets && config.targets.length > 0) {
+    const targets = config.targets.map((target) => {
+      const scope = target.scope;
+      if (!scope || scope.roles.length === 0) return target;
+      const names = [...scope.users, ...config.users];
+      return {
+        ...target,
+        scope: {
+          ...scope,
+          role_users: resolveRoleUsers(scope.roles, roles, names),
+        },
+      };
+    });
+    const topRoles = config.roles ?? [];
+    const topNames = [...config.users];
+    const role_users =
+      topRoles.length > 0
+        ? resolveRoleUsers(topRoles, roles, topNames)
+        : config.role_users;
+    return { ...config, targets, role_users };
   }
-  return { ...config, users };
+  if ((config.roles?.length ?? 0) === 0) return config;
+  return {
+    ...config,
+    role_users: resolveRoleUsers(config.roles ?? [], roles, config.users),
+  };
 }
 
 export function defaultHandoverConfig(

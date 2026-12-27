@@ -13,6 +13,8 @@ interface LiveConfig {
   projectId: string;
   leadId: string;
   memberId: string;
+  guestId: string;
+  agentId: string;
   leadToken: string;
   memberToken: string;
   adminToken: string;
@@ -30,6 +32,8 @@ function loadConfig(): LiveConfig | null {
     projectId: readEnv("COLLAB_E2E_PROJECT_ID"),
     leadId: readEnv("COLLAB_E2E_LEAD_ID"),
     memberId: readEnv("COLLAB_E2E_MEMBER_ID"),
+    guestId: readEnv("COLLAB_E2E_GUEST_ID"),
+    agentId: readEnv("COLLAB_E2E_AGENT_ID"),
     leadToken: readEnv("COLLAB_E2E_LEAD_TOKEN"),
     memberToken: readEnv("COLLAB_E2E_MEMBER_TOKEN"),
     adminToken: readEnv("COLLAB_E2E_ADMIN_TOKEN"),
@@ -204,6 +208,47 @@ function templateFixture(receiverScope: Record<string, unknown>): Record<string,
 
 const describeLive = live ? describe : describe.skip;
 
+function multiTargetTemplateFixture(cfg: LiveConfig): Record<string, unknown> {
+  const fixture = templateFixture({
+    kinds: ["user"],
+    roles: ["owner"],
+    user_ids: [cfg.memberId, cfg.guestId],
+  });
+  const states = [...(fixture.states as Record<string, unknown>[])];
+  states.push({
+    code: "returned",
+    name: "Returned",
+    initial: false,
+    terminal: false,
+    baseline_confirmed: false,
+    editable_fields: ["title"],
+    visible_fields: ["title"],
+  });
+  const edges = [...(fixture.edges as Record<string, unknown>[])];
+  edges.push({
+    from: "approved",
+    to: "returned",
+    label: "Return for changes",
+    required_fields: [],
+    defaults: {},
+    editable_fields: ["title"],
+    comment_required: false,
+    handover_required: true,
+    receiver_scope: { kinds: ["user"], roles: ["reviewer"] },
+  });
+  edges.push({
+    from: "returned",
+    to: "closed",
+    label: "Close returned",
+    required_fields: [],
+    defaults: {},
+    editable_fields: ["title"],
+    comment_required: false,
+    handover_required: false,
+  });
+  return { ...fixture, states, edges };
+}
+
 describeLive("live UI + API integration against running collaboration API", () => {
   const cfg: LiveConfig = live ?? {
     baseUrl: "",
@@ -213,6 +258,8 @@ describeLive("live UI + API integration against running collaboration API", () =
     projectId: "",
     leadId: "",
     memberId: "",
+    guestId: "",
+    agentId: "",
     leadToken: "",
     memberToken: "",
     adminToken: "",
@@ -274,15 +321,57 @@ describeLive("live UI + API integration against running collaboration API", () =
     return `UI ${label} ${runId}-${sequence}`;
   }
 
-  async function createApprovedRequirement(label: string): Promise<{ id: string; title: string }> {
+  async function createActiveTemplate(
+    templateType: string,
+    fixture: Record<string, unknown>,
+  ): Promise<{ id: string; rev: number }> {
+    const created = await raw(
+      "POST",
+      "/templates",
+      "admin",
+      {
+        scope: scopeBody(),
+        type: templateType,
+        name: `T10b ${templateType}`,
+        ...fixture,
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(created.status).toBe(201);
+    const createdData = asRecord(asRecord(created.body).data);
+    const activated = await raw(
+      "POST",
+      `/templates/${String(createdData.id)}/activate`,
+      "admin",
+      undefined,
+      {
+        "Idempotency-Key": createIdempotencyKey(),
+        "If-Match": String(createdData.rev),
+      },
+    );
+    expect(activated.status).toBe(200);
+    const activatedData = asRecord(asRecord(activated.body).data);
+    return {
+      id: String(createdData.id),
+      rev: Number(activatedData.rev),
+    };
+  }
+
+  async function createApprovedRequirement(
+    label: string,
+    options: {
+      type?: string;
+      roles?: { role: string; users: string[] }[];
+    } = {},
+  ): Promise<{ id: string; title: string }> {
     const title = uniqueTitle(label);
     const created = await raw("POST", "/requirements", "lead", {
       scope: scopeBody(),
-      type,
+      type: options.type ?? type,
       title,
       owner: cfg.leadId,
       priority: "p1",
-      roles: [{ role: "owner", users: [cfg.leadId, cfg.memberId] }],
+      roles: options.roles ?? [{ role: "owner", users: [cfg.leadId, cfg.memberId] }],
     }, { "Idempotency-Key": createIdempotencyKey() });
     expect(created.status).toBe(201);
     const createdData = asRecord(asRecord(created.body).data);
@@ -331,12 +420,31 @@ describeLive("live UI + API integration against running collaboration API", () =
     return asRecord(asRecord(res.body).data);
   }
 
+  async function handoverData(
+    id: string,
+    actor: "lead" | "member" | "admin" = "lead",
+  ): Promise<Record<string, unknown>> {
+    const res = await raw("GET", `/handovers/${id}`, actor);
+    expect(res.status).toBe(200);
+    return asRecord(asRecord(res.body).data);
+  }
+
+  function receiverKeys(receivers: unknown): string[] {
+    if (!Array.isArray(receivers)) return [];
+    return receivers.map((item) => {
+      const row = asRecord(item);
+      return `${String(row.kind)}:${String(row.id)}`;
+    });
+  }
+
   beforeEach(async () => {
     state.actorId = cfg.leadId;
     state.tenantId = cfg.tenantId;
     state.workspaceId = cfg.workspaceId;
     NAMES[cfg.leadId] = "Lee Lead";
     NAMES[cfg.memberId] = "Mina Member";
+    NAMES[cfg.guestId] = "Gina Guest";
+    NAMES[cfg.agentId] = "Ivy Agent";
     client = new ApiClient(cfg.baseUrl);
     setApiInstance(client);
     setActor("lead");
@@ -581,5 +689,227 @@ describeLive("live UI + API integration against running collaboration API", () =
     await user.click(within(dialog).getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("Handover revoked")).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  });
+
+  it("T-10-C01 @10b-J: formal multi-target template derives role ∩ user_ids per edge, clears selection on switch and creates via UI", async () => {
+    const user = userEvent.setup();
+    const multiType = `ui_multi_${runId}`;
+    await createActiveTemplate(multiType, multiTargetTemplateFixture(cfg));
+    const req = await createApprovedRequirement("multi target ui", {
+      type: multiType,
+      roles: [
+        { role: "owner", users: [cfg.leadId, cfg.memberId] },
+        { role: "reviewer", users: [cfg.guestId] },
+      ],
+    });
+
+    setActor("lead");
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={{ kind: "requirement", id: req.id }}
+        subjectType={multiType}
+        currentState="approved"
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The template requires a handover before this business object can move to: closed, returned.",
+      ),
+    ).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Target state")).toHaveValue("closed");
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Mina Member/ }),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Lee Lead/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Gina Guest/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText("Agents")).toBeNull();
+    expect(within(dialog).queryByLabelText("Agent receiver ID")).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Mina Member/ }),
+    );
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Mina Member/ }),
+    ).toBeChecked();
+    fireEvent.change(within(dialog).getByLabelText("Target state"), {
+      target: { value: "returned" },
+    });
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Gina Guest/ }),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Mina Member/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Gina Guest/ }),
+    ).not.toBeChecked();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("Choose at least one receiver."),
+    ).toBeInTheDocument();
+    expect((await requirementState(req.id)).handover_locked).toBe(false);
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Gina Guest/ }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    const notice = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-slot="handover-in-flight-notice"]',
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const handoverId = notice.getAttribute("data-handover-id");
+    expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const detail = await handoverData(String(handoverId));
+    expect(detail.to_state).toBe("returned");
+    expect(detail.created_by).toBe(cfg.leadId);
+    expect(receiverKeys(detail.receivers)).toEqual([`user:${cfg.guestId}`]);
+    const locked = await requirementState(req.id);
+    expect(locked.state).toBe("approved");
+    expect(locked.handover_locked).toBe(true);
+    expect(locked.handover_id).toBe(handoverId);
+  });
+
+  it("T-10-C03 @10b-J: agent-only formal template accepts canonical agent UUID entry and creates via UI", async () => {
+    const user = userEvent.setup();
+    const agentOnlyType = `ui_agentonly_${runId}`;
+    await createActiveTemplate(agentOnlyType, templateFixture({ kinds: ["agent"] }));
+    const req = await createApprovedRequirement("agent only ui", {
+      type: agentOnlyType,
+    });
+
+    setActor("lead");
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={{ kind: "requirement", id: req.id }}
+        subjectType={agentOnlyType}
+        currentState="approved"
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    const agentInput = within(dialog).getByLabelText("Agent receiver ID");
+    expect(within(dialog).queryByLabelText("User receiver ID")).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(
+      within(dialog).queryByText(
+        "No receivers are available in the configured scope.",
+      ),
+    ).toBeNull();
+
+    await user.type(agentInput, cfg.agentId.toUpperCase());
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    expect(
+      await within(dialog).findByText("Enter a valid lowercase UUID."),
+    ).toBeInTheDocument();
+    await user.clear(agentInput);
+    await user.type(agentInput, cfg.agentId);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    expect(
+      dialog.querySelector(
+        `[data-receiver-kind="agent"][data-receiver-id="${cfg.agentId}"]`,
+      ),
+    ).not.toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    const notice = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-slot="handover-in-flight-notice"]',
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const handoverId = notice.getAttribute("data-handover-id");
+    expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const detail = await handoverData(String(handoverId));
+    expect(detail.to_state).toBe("closed");
+    expect(detail.created_by).toBe(cfg.leadId);
+    expect(receiverKeys(detail.receivers)).toEqual([`agent:${cfg.agentId}`]);
+    const locked = await requirementState(req.id);
+    expect(locked.handover_locked).toBe(true);
+    expect(locked.handover_id).toBe(handoverId);
+  });
+
+  it("T-10-C03 @10b-J: user-only formal template with no fixed users creates via canonical user UUID entry", async () => {
+    const user = userEvent.setup();
+    const userOnlyType = `ui_useronly_${runId}`;
+    await createActiveTemplate(userOnlyType, templateFixture({ kinds: ["user"] }));
+    const req = await createApprovedRequirement("user only ui", {
+      type: userOnlyType,
+    });
+
+    setActor("lead");
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={{ kind: "requirement", id: req.id }}
+        subjectType={userOnlyType}
+        currentState="approved"
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    const userInput = within(dialog).getByLabelText("User receiver ID");
+    expect(within(dialog).queryByLabelText("Agent receiver ID")).toBeNull();
+    await user.type(userInput, cfg.memberId);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    expect(
+      dialog.querySelector(
+        `[data-receiver-kind="user"][data-receiver-id="${cfg.memberId}"]`,
+      ),
+    ).not.toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    const notice = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-slot="handover-in-flight-notice"]',
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const handoverId = notice.getAttribute("data-handover-id");
+    expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    const detail = await handoverData(String(handoverId));
+    expect(detail.to_state).toBe("closed");
+    expect(detail.created_by).toBe(cfg.leadId);
+    expect(receiverKeys(detail.receivers)).toEqual([`user:${cfg.memberId}`]);
   });
 });

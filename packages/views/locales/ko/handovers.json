@@ -160,7 +160,16 @@
     "users_group": "멤버",
     "agents_group": "에이전트",
     "config_fallback": "템플릿 응답에 인수인계 설정이 없어 대상 상태를 직접 입력합니다.",
-    "no_receivers": "설정된 범위에 수신자가 없습니다."
+    "no_receivers": "설정된 범위에 수신자가 없습니다.",
+    "receivers_invalid_id": "유효한 소문자 UUID를 입력하세요.",
+    "receiver_kind_user": "사용자",
+    "receiver_kind_agent": "에이전트",
+    "manual_receiver_label": "{{kind}} 수신자 ID",
+    "manual_receiver_placeholder": "정규 UUID를 입력하세요",
+    "add_receiver": "수신자 추가",
+    "selected_receivers": "선택한 수신자",
+    "remove": "제거",
+    "remove_receiver": "{{id}} 제거"
   },
   "subject": {
     "initiate": "인수인계 시작",
@@ -179,7 +188,9 @@
     "no_handovers": "이 업무 객체에 시작된 인수인계가 없습니다.",
     "open_detail": "인수인계 열기",
     "error": "이 업무 객체의 인수인계를 불러오지 못했습니다.",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "no_available_edge": "템플릿에 현재 상태에서 사용할 수 있는 인계 전이가 없습니다.",
+    "roles_error": "수신자 범위의 역할 할당을 불러오지 못했습니다."
   },
   "errors": {
     "invalid_field": "요청에 잘못된 필드가 있습니다.",

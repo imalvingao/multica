@@ -160,7 +160,16 @@
     "users_group": "People",
     "agents_group": "Agents",
     "config_fallback": "No handover configuration was found in the template response; default target-state entry is shown.",
-    "no_receivers": "No receivers are available in the configured scope."
+    "no_receivers": "No receivers are available in the configured scope.",
+    "receivers_invalid_id": "Enter a valid lowercase UUID.",
+    "receiver_kind_user": "User",
+    "receiver_kind_agent": "Agent",
+    "manual_receiver_label": "{{kind}} receiver ID",
+    "manual_receiver_placeholder": "Enter a canonical UUID",
+    "add_receiver": "Add receiver",
+    "selected_receivers": "Selected receivers",
+    "remove": "Remove",
+    "remove_receiver": "Remove {{id}}"
   },
   "subject": {
     "initiate": "Start handover",
@@ -179,7 +188,9 @@
     "no_handovers": "No handovers have been started for this business object.",
     "open_detail": "Open handover",
     "error": "Couldn't load handovers for this business object.",
-    "retry": "Retry"
+    "retry": "Retry",
+    "no_available_edge": "The template has no handover edge available from the current state.",
+    "roles_error": "Couldn't load role assignments for receiver scope."
   },
   "errors": {
     "invalid_field": "The request contains an invalid field.",

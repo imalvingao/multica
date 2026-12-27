@@ -160,7 +160,16 @@
     "users_group": "Personnes",
     "agents_group": "Agents",
     "config_fallback": "Aucune configuration de transfert trouvée dans le modèle ; la saisie manuelle de l'état cible est affichée.",
-    "no_receivers": "Aucun destinataire disponible dans le périmètre configuré."
+    "no_receivers": "Aucun destinataire disponible dans le périmètre configuré.",
+    "receivers_invalid_id": "Entrez un UUID valide en minuscules.",
+    "receiver_kind_user": "Utilisateur",
+    "receiver_kind_agent": "Agent",
+    "manual_receiver_label": "ID de destinataire ({{kind}})",
+    "manual_receiver_placeholder": "Saisissez un UUID canonique",
+    "add_receiver": "Ajouter un destinataire",
+    "selected_receivers": "Destinataires sélectionnés",
+    "remove": "Retirer",
+    "remove_receiver": "Retirer {{id}}"
   },
   "subject": {
     "initiate": "Lancer un transfert",
@@ -179,7 +188,9 @@
     "no_handovers": "Aucun transfert lancé pour cet objet.",
     "open_detail": "Ouvrir le transfert",
     "error": "Impossible de charger les transferts de cet objet.",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "no_available_edge": "Le modèle n'offre aucune transition de transfert depuis l'état actuel.",
+    "roles_error": "Impossible de charger les attributions de rôle pour le périmètre des destinataires."
   },
   "errors": {
     "invalid_field": "La requête contient un champ invalide.",

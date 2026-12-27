@@ -9,6 +9,7 @@ import {
   decideHandover,
   getHandover,
   getHandoverConfig,
+  getRequirementRoles,
   listHandovers,
   type HandoverScope,
 } from "./api";
@@ -16,6 +17,8 @@ import {
   deriveReceiverRows,
   findInFlightHandoverForSubject,
   isInFlightStatus,
+  mergeRoleUsersIntoConfig,
+  receiverOptionsForTarget,
   validateHandoverDraft,
 } from "./logic";
 import type { Handover, ReceiverKind } from "./schema";
@@ -361,11 +364,59 @@ describeLive("live joint integration T-10-C01..C03", () => {
     type: string,
     receiverScope: Record<string, unknown>,
   ): Promise<{ id: string; rev: number }> {
+    return createActiveTemplateWithFixture(type, templateFixture(receiverScope));
+  }
+
+  function multiTargetTemplateFixture(cfg: LiveConfig): Record<string, unknown> {
+    const fixture = templateFixture({
+      kinds: ["user"],
+      roles: ["owner"],
+      user_ids: [cfg.memberId, cfg.guestId],
+    });
+    const states = [...(fixture.states as Record<string, unknown>[])];
+    states.push({
+      code: "returned",
+      name: "Returned",
+      initial: false,
+      terminal: false,
+      baseline_confirmed: false,
+      editable_fields: ["title"],
+      visible_fields: ["title"],
+    });
+    const edges = [...(fixture.edges as Record<string, unknown>[])];
+    edges.push({
+      from: "approved",
+      to: "returned",
+      label: "Return for changes",
+      required_fields: [],
+      defaults: {},
+      editable_fields: ["title"],
+      comment_required: false,
+      handover_required: true,
+      receiver_scope: { kinds: ["user"], roles: ["reviewer"] },
+    });
+    edges.push({
+      from: "returned",
+      to: "closed",
+      label: "Close returned",
+      required_fields: [],
+      defaults: {},
+      editable_fields: ["title"],
+      comment_required: false,
+      handover_required: false,
+    });
+    return { ...fixture, states, edges };
+  }
+
+  async function createActiveTemplateWithFixture(
+    type: string,
+    fixture: Record<string, unknown>,
+  ): Promise<{ id: string; rev: number }> {
     const created = await raw("POST", "/templates", "admin", {
       scope: scopeBody(),
       type,
       name: `T10b ${type}`,
-      ...templateFixture(receiverScope),
+      ...fixture,
     }, { "Idempotency-Key": createIdempotencyKey() });
     expect(created.status).toBe(201);
     const createdData = asRecord(asRecord(created.body).data);
@@ -410,6 +461,9 @@ describeLive("live joint integration T-10-C01..C03", () => {
     type: string,
     label: string,
     scope: HandoverScope = workspaceScope,
+    roles: { role: string; users: string[] }[] = [
+      { role: "owner", users: [cfg.leadId, cfg.memberId] },
+    ],
   ): Promise<{ id: string; rev: number }> {
     const title = uniq(label);
     const created = await raw("POST", "/requirements", "lead", {
@@ -418,7 +472,7 @@ describeLive("live joint integration T-10-C01..C03", () => {
       title,
       owner: cfg.leadId,
       priority: "p1",
-      roles: [{ role: "owner", users: [cfg.leadId, cfg.memberId] }],
+      roles,
     }, { "Idempotency-Key": createIdempotencyKey() });
     expect(created.status).toBe(201);
     const createdData = asRecord(asRecord(created.body).data);
@@ -532,6 +586,13 @@ describeLive("live joint integration T-10-C01..C03", () => {
     });
     await createActiveTemplate(`agentok_${runId}`, {
       kinds: ["user", "agent"],
+    });
+    await createActiveTemplateWithFixture(
+      `edges_${runId}`,
+      multiTargetTemplateFixture(cfg),
+    );
+    await createActiveTemplate(`agentonly_${runId}`, {
+      kinds: ["agent"],
     });
   });
 
@@ -1425,6 +1486,319 @@ describeLive("live joint integration T-10-C01..C03", () => {
     const reqCFinal = await getRequirement(reqC.id);
     expect(reqCFinal.state).toBe("closed");
     expect(reqCFinal.handover_locked).toBe(false);
+  });
+
+  it("T-10-C01/C03 supplement: per-edge receiver_scope intersects roles and user_ids and rejects agents", async () => {
+    const edgesType = `edges_${runId}`;
+    const req = await createApprovedRequirement(
+      edgesType,
+      "C01 per-edge",
+      workspaceScope,
+      [
+        { role: "owner", users: [cfg.leadId, cfg.memberId] },
+        { role: "reviewer", users: [cfg.guestId] },
+      ],
+    );
+
+    actAs("lead");
+    const config = await getHandoverConfig(workspaceScope, "requirement", {
+      templateType: edgesType,
+      currentState: "approved",
+    });
+    expect(config.configured).toBe(true);
+    expect(config.to_states).toEqual(["closed", "returned"]);
+    expect(config.targets?.map((target) => target.to_state)).toEqual([
+      "closed",
+      "returned",
+    ]);
+    expect(config.targets?.[0]?.scope).toMatchObject({
+      kinds: ["user"],
+      roles: ["owner"],
+      user_ids: [cfg.memberId, cfg.guestId],
+    });
+    expect(config.targets?.[1]?.scope).toMatchObject({
+      kinds: ["user"],
+      roles: ["reviewer"],
+      user_ids: [],
+    });
+    record({
+      step: "edges.config.read",
+      actor: "lead",
+      method: "GET",
+      path: "/templates?view=effective",
+      requirementId: req.id,
+      details: { toStates: config.to_states, targets: config.targets },
+    });
+
+    const roles = await getRequirementRoles(req.id);
+    expect(roles).toEqual([
+      { role: "owner", users: [cfg.leadId, cfg.memberId] },
+      { role: "reviewer", users: [cfg.guestId] },
+    ]);
+    record({
+      step: "edges.roles.read",
+      actor: "lead",
+      method: "GET",
+      path: `/requirements/${req.id}`,
+      requirementId: req.id,
+      details: { roles },
+    });
+    const merged = mergeRoleUsersIntoConfig(config, roles);
+    const closedOptions = receiverOptionsForTarget(merged, "closed");
+    expect(closedOptions.users.map((user) => user.id)).toEqual([cfg.memberId]);
+    expect(closedOptions.allowedKinds).toEqual(["user"]);
+    expect(closedOptions.manualKinds).toEqual([]);
+    const returnedOptions = receiverOptionsForTarget(merged, "returned");
+    expect(returnedOptions.users.map((user) => user.id)).toEqual([cfg.guestId]);
+    expect(returnedOptions.allowedKinds).toEqual(["user"]);
+    expect(returnedOptions.manualKinds).toEqual([]);
+    record({
+      step: "edges.receiver_options",
+      details: {
+        closed: closedOptions.users.map((user) => user.id),
+        returned: returnedOptions.users.map((user) => user.id),
+      },
+    });
+
+    const attempts = [
+      {
+        label: "lead_role_only",
+        receiver: { kind: "user", id: cfg.leadId },
+      },
+      {
+        label: "guest_user_ids_only",
+        receiver: { kind: "user", id: cfg.guestId },
+      },
+      {
+        label: "agent_with_restrictions",
+        receiver: { kind: "agent", id: cfg.agentId },
+      },
+    ];
+    for (const attempt of attempts) {
+      const rejected = await raw(
+        "POST",
+        "/handovers",
+        "lead",
+        {
+          scope: scopeBody(),
+          subject: { kind: "requirement", id: req.id },
+          to_state: "closed",
+          receivers: [attempt.receiver],
+          comment: attempt.label,
+        },
+        { "Idempotency-Key": createIdempotencyKey() },
+      );
+      expect(rejected.status).toBe(400);
+      expect(responseErrorCode(rejected.body)).toBe("INVALID_FIELD");
+      expect(responseField(rejected.body)).toBe("receivers");
+      record({
+        step: `edges.closed_${attempt.label}_rejected`,
+        actor: "lead",
+        method: "POST",
+        path: "/handovers",
+        status: rejected.status,
+        code: responseErrorCode(rejected.body),
+        field: responseField(rejected.body),
+        requirementId: req.id,
+        traceId: responseTrace(rejected.body, rejected.headers),
+        details: { receiver: attempt.receiver },
+      });
+    }
+
+    const closedCreated = await raw(
+      "POST",
+      "/handovers",
+      "lead",
+      {
+        scope: scopeBody(),
+        subject: { kind: "requirement", id: req.id },
+        to_state: "closed",
+        receivers: [{ kind: "user", id: cfg.memberId }],
+        comment: "closed edge intersection",
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(closedCreated.status).toBe(201);
+    const closedData = asRecord(asRecord(closedCreated.body).data);
+    expect(closedData.to_state).toBe("closed");
+    expect(closedData.source_state).toBe("approved");
+    expect(receiverKeys(closedData.receivers)).toEqual([
+      `user:${cfg.memberId}`,
+    ]);
+    record({
+      step: "edges.closed_member_created",
+      actor: "lead",
+      method: "POST",
+      path: "/handovers",
+      status: closedCreated.status,
+      handoverId: String(closedData.id),
+      requirementId: req.id,
+      traceId: responseTrace(closedCreated.body, closedCreated.headers),
+      details: { receivers: closedData.receivers },
+    });
+    const closedRevoked = await raw(
+      "POST",
+      `/handovers/${String(closedData.id)}/decide`,
+      "lead",
+      { action: "revoke", reason: "edge cleanup" },
+      {
+        "Idempotency-Key": createIdempotencyKey(),
+        "If-Match": String(closedData.rev),
+      },
+    );
+    expect(closedRevoked.status).toBe(200);
+
+    const returnedCreated = await raw(
+      "POST",
+      "/handovers",
+      "lead",
+      {
+        scope: scopeBody(),
+        subject: { kind: "requirement", id: req.id },
+        to_state: "returned",
+        receivers: [{ kind: "user", id: cfg.guestId }],
+        comment: "returned edge reviewer",
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(returnedCreated.status).toBe(201);
+    const returnedData = asRecord(asRecord(returnedCreated.body).data);
+    expect(returnedData.to_state).toBe("returned");
+    expect(returnedData.source_state).toBe("approved");
+    expect(receiverKeys(returnedData.receivers)).toEqual([
+      `user:${cfg.guestId}`,
+    ]);
+    record({
+      step: "edges.returned_guest_created",
+      actor: "lead",
+      method: "POST",
+      path: "/handovers",
+      status: returnedCreated.status,
+      handoverId: String(returnedData.id),
+      requirementId: req.id,
+      traceId: responseTrace(returnedCreated.body, returnedCreated.headers),
+      details: { receivers: returnedData.receivers },
+    });
+    const returnedRevoked = await raw(
+      "POST",
+      `/handovers/${String(returnedData.id)}/decide`,
+      "lead",
+      { action: "revoke", reason: "edge cleanup" },
+      {
+        "Idempotency-Key": createIdempotencyKey(),
+        "If-Match": String(returnedData.rev),
+      },
+    );
+    expect(returnedRevoked.status).toBe(200);
+    const finalState = await getRequirement(req.id);
+    expect(finalState.state).toBe("approved");
+    expect(finalState.handover_locked).toBe(false);
+
+    const agentOnlyType = `agentonly_${runId}`;
+    const reqAgent = await createApprovedRequirement(
+      agentOnlyType,
+      "C03 agent only",
+    );
+    const agentOnlyConfig = await getHandoverConfig(
+      workspaceScope,
+      "requirement",
+      { templateType: agentOnlyType, currentState: "approved" },
+    );
+    expect(agentOnlyConfig.allowed_kinds).toEqual(["agent"]);
+    expect(agentOnlyConfig.roles).toEqual([]);
+    expect(agentOnlyConfig.user_ids).toEqual([]);
+    expect(agentOnlyConfig.targets?.[0]?.scope).toMatchObject({
+      kinds: ["agent"],
+      roles: [],
+      user_ids: [],
+    });
+    const agentOnlyOptions = receiverOptionsForTarget(
+      agentOnlyConfig,
+      "closed",
+    );
+    expect(agentOnlyOptions.allowedKinds).toEqual(["agent"]);
+    expect(agentOnlyOptions.users).toEqual([]);
+    expect(agentOnlyOptions.agents).toEqual([]);
+    expect(agentOnlyOptions.manualKinds).toEqual(["agent"]);
+    record({
+      step: "edges.agent_only_config",
+      actor: "lead",
+      method: "GET",
+      path: "/templates?view=effective",
+      requirementId: reqAgent.id,
+      details: { config: agentOnlyConfig, options: agentOnlyOptions },
+    });
+
+    const userRejected = await raw(
+      "POST",
+      "/handovers",
+      "lead",
+      {
+        scope: scopeBody(),
+        subject: { kind: "requirement", id: reqAgent.id },
+        to_state: "closed",
+        receivers: [{ kind: "user", id: cfg.memberId }],
+        comment: "user on agent-only edge",
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(userRejected.status).toBe(400);
+    expect(responseErrorCode(userRejected.body)).toBe("INVALID_FIELD");
+    expect(responseField(userRejected.body)).toBe("receivers");
+    record({
+      step: "edges.agent_only_user_rejected",
+      actor: "lead",
+      method: "POST",
+      path: "/handovers",
+      status: userRejected.status,
+      code: responseErrorCode(userRejected.body),
+      field: responseField(userRejected.body),
+      requirementId: reqAgent.id,
+      traceId: responseTrace(userRejected.body, userRejected.headers),
+    });
+
+    const agentCreated = await raw(
+      "POST",
+      "/handovers",
+      "lead",
+      {
+        scope: scopeBody(),
+        subject: { kind: "requirement", id: reqAgent.id },
+        to_state: "closed",
+        receivers: [{ kind: "agent", id: cfg.agentId }],
+        comment: "agent only",
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(agentCreated.status).toBe(201);
+    const agentData = asRecord(asRecord(agentCreated.body).data);
+    expect(agentData.to_state).toBe("closed");
+    expect(agentData.created_by).toBe(cfg.leadId);
+    expect(receiverKeys(agentData.receivers)).toEqual([
+      `agent:${cfg.agentId}`,
+    ]);
+    record({
+      step: "edges.agent_only_agent_created",
+      actor: "lead",
+      method: "POST",
+      path: "/handovers",
+      status: agentCreated.status,
+      handoverId: String(agentData.id),
+      requirementId: reqAgent.id,
+      traceId: responseTrace(agentCreated.body, agentCreated.headers),
+      details: { receivers: agentData.receivers, createdBy: agentData.created_by },
+    });
+    const agentRevoked = await raw(
+      "POST",
+      `/handovers/${String(agentData.id)}/decide`,
+      "lead",
+      { action: "revoke", reason: "agent-only cleanup" },
+      {
+        "Idempotency-Key": createIdempotencyKey(),
+        "If-Match": String(agentData.rev),
+      },
+    );
+    expect(agentRevoked.status).toBe(200);
   });
 
   it("C01 supplement: remind cooldown rate limit and revoke terminate pending receivers", async () => {

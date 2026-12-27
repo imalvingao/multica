@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/errors";
-import { applyDecisionToHandover, allowedActionsForHandover, deriveReceiverRows, findInFlightHandoverForSubject, matchesHandoverSearch, mergeRoleUsersIntoConfig, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
+import { applyDecisionToHandover, allowedActionsForHandover, configNeedsRequirementRoles, deriveReceiverRows, findInFlightHandoverForSubject, isCanonicalReceiverId, matchesHandoverSearch, mergeRoleUsersIntoConfig, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, receiverOptionsForTarget, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
 import type { Handover, HandoverConfig } from "./schema";
 
 const ACTOR = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -94,6 +94,23 @@ describe("handover partitioning and actions", () => {
       "revoke",
     ]);
     expect(allowedActionsForHandover(handover, RECEIVER, [])).toEqual([]);
+  });
+
+  it("never exposes actions for unknown or terminal statuses even with server actions", () => {
+    expect(
+      allowedActionsForHandover(
+        makeHandover({ status: "mystery" as Handover["status"] }),
+        CREATOR,
+        ["revoke", "remind"],
+      ),
+    ).toEqual([]);
+    expect(
+      allowedActionsForHandover(
+        makeHandover({ status: "accepted", remaining_receivers: [] }),
+        CREATOR,
+        ["revoke"],
+      ),
+    ).toEqual([]);
   });
 
   it("normalizes receiver rows from decisions, receivers or remaining only", () => {
@@ -488,6 +505,279 @@ describe("handover cache folding helpers", () => {
   });
 });
 
+describe("per-target receiver scope", () => {
+  const perTargetConfig: HandoverConfig = {
+    subject_kind: "requirement",
+    requires_handover: true,
+    to_states: ["B", "C"],
+    allowed_kinds: ["user", "agent"],
+    users: [],
+    agents: [],
+    configured: true,
+    targets: [
+      {
+        to_state: "B",
+        scope: {
+          kinds: ["user"],
+          roles: ["owner"],
+          user_ids: [RECEIVER, CREATOR],
+          users: [],
+          agents: [],
+        },
+      },
+      {
+        to_state: "C",
+        scope: {
+          kinds: ["user", "agent"],
+          roles: ["reviewer"],
+          user_ids: [],
+          users: [],
+          agents: [],
+        },
+      },
+    ],
+  };
+  const withRoles = mergeRoleUsersIntoConfig(perTargetConfig, [
+    { role: "owner", users: [ACTOR, RECEIVER] },
+    { role: "reviewer", users: [CREATOR] },
+  ]);
+
+  it("computes candidates per selected edge and intersects roles with user_ids", () => {
+    const optionsB = receiverOptionsForTarget(withRoles, "B");
+    expect(optionsB.allowedKinds).toEqual(["user"]);
+    expect(optionsB.users.map((u) => u.id)).toEqual([RECEIVER]);
+    expect(optionsB.agents).toEqual([]);
+    expect(optionsB.manualKinds).toEqual([]);
+
+    const optionsC = receiverOptionsForTarget(withRoles, "C");
+    expect(optionsC.allowedKinds).toEqual(["user"]);
+    expect(optionsC.users.map((u) => u.id)).toEqual([CREATOR]);
+    expect(optionsC.agents).toEqual([]);
+    expect(optionsC.manualKinds).toEqual([]);
+
+    expect(receiverOptionsForTarget(withRoles, "D")).toEqual({
+      allowedKinds: [],
+      users: [],
+      agents: [],
+      manualKinds: [],
+    });
+    expect(configNeedsRequirementRoles(withRoles)).toBe(true);
+  });
+
+  it("validates receivers against the selected edge only", () => {
+    expect(
+      validateReceiverScope([{ kind: "user", id: RECEIVER }], withRoles, "B"),
+    ).toBeNull();
+    expect(
+      validateReceiverScope([{ kind: "user", id: ACTOR }], withRoles, "B"),
+    ).toBe("out_of_scope");
+    expect(
+      validateReceiverScope([{ kind: "user", id: CREATOR }], withRoles, "B"),
+    ).toBe("out_of_scope");
+    expect(
+      validateReceiverScope([{ kind: "user", id: RECEIVER }], withRoles, "C"),
+    ).toBe("out_of_scope");
+    expect(
+      validateReceiverScope([{ kind: "user", id: CREATOR }], withRoles, "C"),
+    ).toBeNull();
+    expect(
+      validateReceiverScope([{ kind: "agent", id: ACTOR }], withRoles, "C"),
+    ).toBe("kind_not_allowed");
+    expect(
+      validateReceiverScope([{ kind: "user", id: ACTOR }], withRoles, "D"),
+    ).toBe("kind_not_allowed");
+    expect(
+      validateHandoverDraft(
+        { to_state: "B", receivers: [{ kind: "user", id: ACTOR }] },
+        withRoles,
+      ),
+    ).toEqual({ receivers: "out_of_scope" });
+  });
+
+  it("does not fall back to unrestricted candidates when roles or ids match nobody", () => {
+    const emptyIntersection = mergeRoleUsersIntoConfig(perTargetConfig, [
+      { role: "owner", users: [] },
+      { role: "reviewer", users: [] },
+    ]);
+    expect(receiverOptionsForTarget(emptyIntersection, "B").users).toEqual([]);
+    expect(
+      validateReceiverScope(
+        [{ kind: "user", id: RECEIVER }],
+        emptyIntersection,
+        "B",
+      ),
+    ).toBe("out_of_scope");
+    const emptyRolesOnly = mergeRoleUsersIntoConfig(
+      {
+        ...perTargetConfig,
+        targets: [
+          {
+            to_state: "C",
+            scope: {
+              kinds: ["user"],
+              roles: ["reviewer"],
+              user_ids: [],
+              users: [],
+              agents: [],
+            },
+          },
+        ],
+      },
+      [{ role: "reviewer", users: [] }],
+    );
+    expect(receiverOptionsForTarget(emptyRolesOnly, "C")).toMatchObject({
+      users: [],
+      manualKinds: [],
+    });
+    expect(
+      validateReceiverScope(
+        [{ kind: "user", id: ACTOR }],
+        emptyRolesOnly,
+        "C",
+      ),
+    ).toBe("out_of_scope");
+  });
+
+  it("offers manual canonical UUID entry for restricted kinds without fixed lists", () => {
+    const agentOnly: HandoverConfig = {
+      ...perTargetConfig,
+      configured: true,
+      targets: [
+        {
+          to_state: "done",
+          scope: {
+            kinds: ["agent"],
+            roles: [],
+            user_ids: [],
+            users: [],
+            agents: [],
+          },
+        },
+      ],
+    };
+    expect(receiverOptionsForTarget(agentOnly, "done")).toEqual({
+      allowedKinds: ["agent"],
+      users: [],
+      agents: [],
+      manualKinds: ["agent"],
+    });
+    expect(
+      validateReceiverScope([{ kind: "agent", id: ACTOR }], agentOnly, "done"),
+    ).toBeNull();
+    expect(
+      validateReceiverScope([{ kind: "user", id: ACTOR }], agentOnly, "done"),
+    ).toBe("kind_not_allowed");
+
+    const userOnly: HandoverConfig = {
+      ...agentOnly,
+      targets: [
+        {
+          to_state: "done",
+          scope: {
+            kinds: ["user"],
+            roles: [],
+            user_ids: [],
+            users: [],
+            agents: [],
+          },
+        },
+      ],
+    };
+    expect(receiverOptionsForTarget(userOnly, "done").manualKinds).toEqual([
+      "user",
+    ]);
+    expect(
+      validateReceiverScope([{ kind: "user", id: RECEIVER }], userOnly, "done"),
+    ).toBeNull();
+  });
+
+  it("rejects uppercase or malformed receiver ids and keeps agent restricted", () => {
+    expect(isCanonicalReceiverId(RECEIVER)).toBe(true);
+    expect(isCanonicalReceiverId(RECEIVER.toUpperCase())).toBe(false);
+    expect(
+      validateReceiverScope([{ kind: "user", id: "not-a-uuid" }], config),
+    ).toBe("invalid_id");
+    expect(
+      validateReceiverScope(
+        [{ kind: "agent", id: ACTOR }],
+        {
+          ...perTargetConfig,
+          targets: [
+            {
+              to_state: "B",
+              scope: {
+                kinds: ["user", "agent"],
+                roles: ["owner"],
+                user_ids: [],
+                users: [],
+                agents: [],
+              },
+            },
+          ],
+        },
+        "B",
+      ),
+    ).toBe("kind_not_allowed");
+  });
+
+  it("keeps each handover-required template edge as a distinct target scope", () => {
+    const raw = {
+      items: [
+        {
+          type: "workflow",
+          edges: [
+            { from: "initial", to: "approved", handover_required: false },
+            {
+              from: "approved",
+              to: "closed",
+              handover_required: true,
+              receiver_scope: {
+                kinds: ["user"],
+                roles: ["owner"],
+                user_ids: [RECEIVER, CREATOR],
+              },
+            },
+            {
+              from: "approved",
+              to: "returned",
+              handover_required: true,
+              receiver_scope: {
+                kinds: ["agent"],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = readHandoverConfigFromTemplate(raw, "requirement", {
+      currentState: "approved",
+    });
+    expect(parsed?.targets).toEqual([
+      {
+        to_state: "closed",
+        scope: {
+          kinds: ["user"],
+          roles: ["owner"],
+          user_ids: [RECEIVER, CREATOR],
+          users: [],
+          agents: [],
+        },
+      },
+      {
+        to_state: "returned",
+        scope: {
+          kinds: ["agent"],
+          roles: [],
+          user_ids: [],
+          users: [],
+          agents: [],
+        },
+      },
+    ]);
+    expect(parsed?.to_states).toEqual(["closed", "returned"]);
+  });
+});
+
 describe("mergeRoleUsersIntoConfig", () => {
   const base: HandoverConfig = {
     subject_kind: "requirement",
@@ -500,14 +790,20 @@ describe("mergeRoleUsersIntoConfig", () => {
     configured: true,
   };
 
-  it("adds users from allowed role assignments without duplicates", () => {
+  it("resolves role assignments into role_users without flattening into users", () => {
     const merged = mergeRoleUsersIntoConfig(base, [
       { role: "owner", users: [RECEIVER, ACTOR] },
       { role: "reviewer", users: [CREATOR] },
     ]);
-    expect(merged.users.map((u) => u.id)).toEqual([RECEIVER, ACTOR]);
+    expect(merged.role_users?.map((u) => u.id)).toEqual([RECEIVER, ACTOR]);
+    expect(merged.role_users?.[0]?.name).toBe("Receiver");
+    expect(merged.users.map((u) => u.id)).toEqual([RECEIVER]);
     expect(merged.roles).toEqual(["owner"]);
     expect(base.users).toHaveLength(1);
+    expect(receiverOptionsForTarget(merged, "closed").users.map((u) => u.id)).toEqual([
+      RECEIVER,
+      ACTOR,
+    ]);
   });
 
   it("returns the same config when there are no role constraints or no assignments", () => {
@@ -519,9 +815,14 @@ describe("mergeRoleUsersIntoConfig", () => {
   });
 
   it("skips empty role assignments and handles configs without roles", () => {
-    expect(
-      mergeRoleUsersIntoConfig(base, [{ role: "owner", users: [] }]).users,
-    ).toEqual([{ kind: "user", id: RECEIVER, name: "Receiver" }]);
+    const emptyAssignments = mergeRoleUsersIntoConfig(base, [
+      { role: "owner", users: [] },
+    ]);
+    expect(emptyAssignments.role_users).toEqual([]);
+    expect(emptyAssignments.users).toEqual([
+      { kind: "user", id: RECEIVER, name: "Receiver" },
+    ]);
+    expect(receiverOptionsForTarget(emptyAssignments, "closed").users).toEqual([]);
     const noRoles = { ...base, roles: [] };
     expect(mergeRoleUsersIntoConfig(noRoles, [{ role: "owner", users: [ACTOR] }])).toBe(
       noRoles,

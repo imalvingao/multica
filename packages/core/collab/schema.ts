@@ -327,6 +327,29 @@ export const HandoverTemplateConfigSchema = z
 
 export type TemplateHandoverConfig = z.infer<typeof HandoverTemplateConfigSchema>;
 
+/**
+ * Exact receiver scope of one handover-required template edge. `roles` and
+ * `user_ids` are enforced server-side as an intersection for users; an agent
+ * is only eligible when neither restriction is present. `role_users` is
+ * filled at runtime from the requirement's role assignments.
+ */
+export interface HandoverTargetScope {
+  kinds: ReceiverKind[];
+  roles: string[];
+  user_ids: string[];
+  /** Explicit candidates carried by legacy template fixtures. */
+  users: HandoverReceiverCandidate[];
+  agents: HandoverReceiverCandidate[];
+  /** Users resolved from the requirement's assignments for `roles`. */
+  role_users?: HandoverReceiverCandidate[];
+}
+
+/** Per-target handover rule. `scope: null` means the edge has no receiver scope. */
+export interface HandoverTargetConfig {
+  to_state: string;
+  scope: HandoverTargetScope | null;
+}
+
 /** Normalized handover config consumed by the UI. */
 export interface HandoverConfig {
   subject_kind: SubjectKind;
@@ -337,6 +360,12 @@ export interface HandoverConfig {
   agents: HandoverReceiverCandidate[];
   /** Role names allowed by receiver_scope; resolved server-side. */
   roles?: string[];
+  /** Explicit receiver_scope.user_ids (users only). */
+  user_ids?: string[];
+  /** Users resolved from `roles` via the requirement's role assignments. */
+  role_users?: HandoverReceiverCandidate[];
+  /** Per-target exact scopes parsed from T-10a handover-required edges. */
+  targets?: HandoverTargetConfig[];
   /** True when the template came from the server; false for the fallback. */
   configured: boolean;
 }

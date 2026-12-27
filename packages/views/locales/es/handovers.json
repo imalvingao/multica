@@ -160,7 +160,16 @@
     "users_group": "Personas",
     "agents_group": "Agentes",
     "config_fallback": "No se encontró configuración de traspaso en la plantilla; se muestra la entrada manual de estado destino.",
-    "no_receivers": "No hay receptores disponibles en el alcance configurado."
+    "no_receivers": "No hay receptores disponibles en el alcance configurado.",
+    "receivers_invalid_id": "Introduce un UUID válido en minúsculas.",
+    "receiver_kind_user": "Usuario",
+    "receiver_kind_agent": "Agente",
+    "manual_receiver_label": "ID de receptor ({{kind}})",
+    "manual_receiver_placeholder": "Introduce un UUID canónico",
+    "add_receiver": "Añadir receptor",
+    "selected_receivers": "Receptores seleccionados",
+    "remove": "Quitar",
+    "remove_receiver": "Quitar {{id}}"
   },
   "subject": {
     "initiate": "Iniciar traspaso",
@@ -179,7 +188,9 @@
     "no_handovers": "Aún no se ha iniciado ningún traspaso para este objeto.",
     "open_detail": "Abrir traspaso",
     "error": "No se pudieron cargar los traspasos de este objeto.",
-    "retry": "Reintentar"
+    "retry": "Reintentar",
+    "no_available_edge": "La plantilla no tiene ninguna transición de handover disponible desde el estado actual.",
+    "roles_error": "No se pudieron cargar las asignaciones de rol para el alcance de receptores."
   },
   "errors": {
     "invalid_field": "La solicitud contiene un campo no válido.",

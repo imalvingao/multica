@@ -659,6 +659,498 @@ describe("subject handover panel (T-10b contract simulation)", () => {
   });
 });
 
+describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
+  const resolveUrl = (input: RequestInfo | URL): string =>
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+
+  it("derives candidates per selected target edge as role ∩ user_ids and clears selection on switch", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed", "returned"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            comment_required: true,
+            receiver_scope: {
+              kinds: ["user"],
+              roles: ["owner"],
+              user_ids: [
+                CONTRACT_MOCK_IDS.receiverId,
+                CONTRACT_MOCK_IDS.unknownReceiverId,
+              ],
+            },
+          },
+          {
+            from: "approved",
+            to: "returned",
+            handover_required: true,
+            receiver_scope: { kinds: ["user"], roles: ["reviewer"] },
+          },
+        ],
+      },
+    });
+    mock.setRequirementRoles(subjectA.id, [
+      {
+        role: "owner",
+        users: [CONTRACT_MOCK_IDS.actorId, CONTRACT_MOCK_IDS.receiverId],
+      },
+      { role: "reviewer", users: [CONTRACT_MOCK_IDS.unknownReceiverId] },
+    ]);
+
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="approved" />,
+    );
+    const start = await screen.findByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Target state")).toHaveValue("closed");
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Riley Mock/ }),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Casey Mock/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Out Of Scope Mock/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Ivy Agent/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText("Agents")).toBeNull();
+    expect(within(dialog).queryByLabelText("Agent receiver ID")).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Riley Mock/ }),
+    );
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Riley Mock/ }),
+    ).toBeChecked();
+
+    fireEvent.change(within(dialog).getByLabelText("Target state"), {
+      target: { value: "returned" },
+    });
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Out Of Scope Mock/ }),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Riley Mock/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Out Of Scope Mock/ }),
+    ).not.toBeChecked();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("Choose at least one receiver."),
+    ).toBeInTheDocument();
+    expect(mock.listHandoverRecords()).toHaveLength(0);
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Out Of Scope Mock/ }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    await waitFor(() => expect(mock.listHandoverRecords()).toHaveLength(1));
+    const record = mock.listHandoverRecords()[0]!;
+    expect(record.to_state).toBe("returned");
+    expect(record.receivers).toEqual([
+      { kind: "user", id: CONTRACT_MOCK_IDS.unknownReceiverId },
+    ]);
+    const createRequest = mock.requests.find(
+      (r) => r.method === "POST" && r.path === "/api/collab/v1/handovers",
+    );
+    expect(createRequest?.body).toMatchObject({
+      to_state: "returned",
+      receivers: [
+        { kind: "user", id: CONTRACT_MOCK_IDS.unknownReceiverId },
+      ],
+    });
+  });
+
+  it("keeps an empty role ∩ user_ids intersection empty and never falls back to unrestricted receivers", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            receiver_scope: {
+              kinds: ["user", "agent"],
+              roles: ["owner"],
+              user_ids: [CONTRACT_MOCK_IDS.unknownReceiverId],
+            },
+          },
+        ],
+      },
+    });
+    mock.setRequirementRoles(subjectA.id, [
+      { role: "owner", users: [CONTRACT_MOCK_IDS.actorId] },
+    ]);
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="approved" />,
+    );
+    const start = await screen.findByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(
+        "No receivers are available in the configured scope.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(within(dialog).queryByText("Agents")).toBeNull();
+    expect(within(dialog).queryByLabelText("User receiver ID")).toBeNull();
+    expect(within(dialog).queryByLabelText("Agent receiver ID")).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("Choose at least one receiver."),
+    ).toBeInTheDocument();
+    expect(mock.listHandoverRecords()).toHaveLength(0);
+  });
+
+  it("accepts a canonical agent UUID for an agent-only edge and submits it through the UI", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            receiver_scope: { kinds: ["agent"] },
+          },
+        ],
+      },
+    });
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectB} currentState="approved" />,
+    );
+    const start = await screen.findByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    const agentInput = within(dialog).getByLabelText("Agent receiver ID");
+    expect(within(dialog).queryByLabelText("User receiver ID")).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(
+      within(dialog).queryByText(
+        "No receivers are available in the configured scope.",
+      ),
+    ).toBeNull();
+
+    await user.type(agentInput, CONTRACT_MOCK_IDS.agentId.toUpperCase());
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    expect(
+      await within(dialog).findByText("Enter a valid lowercase UUID."),
+    ).toBeInTheDocument();
+    expect(
+      dialog.querySelector('[data-slot="handover-selected-receivers"]'),
+    ).toBeNull();
+
+    await user.clear(agentInput);
+    await user.type(agentInput, CONTRACT_MOCK_IDS.agentId);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    const selectedRow = dialog.querySelector(
+      `[data-receiver-kind="agent"][data-receiver-id="${CONTRACT_MOCK_IDS.agentId}"]`,
+    );
+    expect(selectedRow).not.toBeNull();
+    expect(
+      within(dialog).queryByText("Enter a valid lowercase UUID."),
+    ).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    await waitFor(() => expect(mock.listHandoverRecords()).toHaveLength(1));
+    expect(mock.listHandoverRecords()[0]!.receivers).toEqual([
+      { kind: "agent", id: CONTRACT_MOCK_IDS.agentId },
+    ]);
+    const createRequest = mock.requests.find(
+      (r) => r.method === "POST" && r.path === "/api/collab/v1/handovers",
+    );
+    expect(createRequest?.body).toMatchObject({
+      to_state: "closed",
+      receivers: [{ kind: "agent", id: CONTRACT_MOCK_IDS.agentId }],
+    });
+  });
+
+  it("accepts a canonical user UUID for a user-only edge with no fixed candidate list", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            receiver_scope: { kinds: ["user"] },
+          },
+        ],
+      },
+    });
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectC} currentState="approved" />,
+    );
+    const start = await screen.findByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    const userInput = within(dialog).getByLabelText("User receiver ID");
+    expect(within(dialog).queryByLabelText("Agent receiver ID")).toBeNull();
+    await user.type(userInput, CONTRACT_MOCK_IDS.receiverId);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add receiver" }),
+    );
+    expect(
+      dialog.querySelector(
+        `[data-receiver-kind="user"][data-receiver-id="${CONTRACT_MOCK_IDS.receiverId}"]`,
+      ),
+    ).not.toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    await waitFor(() => expect(mock.listHandoverRecords()).toHaveLength(1));
+    expect(mock.listHandoverRecords()[0]!.receivers).toEqual([
+      { kind: "user", id: CONTRACT_MOCK_IDS.receiverId },
+    ]);
+  });
+
+  it("disables Start when the template has no usable handover edge for the current state", async () => {
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            receiver_scope: { kinds: ["user"] },
+          },
+        ],
+      },
+    });
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="draft" />,
+    );
+    expect(
+      await screen.findByText(
+        "The template has no handover edge available from the current state.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start handover" }),
+    ).toBeDisabled();
+  });
+
+  it("disables Start when the host knows the actor cannot initiate handovers", async () => {
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={subjectB}
+        currentState="draft"
+        canInitiate={false}
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start handover" }),
+    ).toBeDisabled();
+  });
+
+  it("surfaces requirement-role load failures and recovers after Retry", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            receiver_scope: { kinds: ["user"], roles: ["owner"] },
+          },
+        ],
+      },
+    });
+    mock.setRequirementRoles(subjectA.id, [
+      { role: "owner", users: [CONTRACT_MOCK_IDS.receiverId] },
+    ]);
+    const baseFetch = mock.fetch;
+    let failRoles = true;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (failRoles && resolveUrl(input).includes(`/requirements/${subjectA.id}`)) {
+          return new Response(
+            JSON.stringify({
+              code: "SYNC_UNAVAILABLE",
+              message: "temporarily unavailable",
+              trace_id: "trace-roles-offline",
+            }),
+            {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="approved" />,
+    );
+    expect(
+      await screen.findByText(
+        "Couldn't load role assignments for receiver scope.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start handover" }),
+    ).toBeDisabled();
+
+    failRoles = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start handover" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.queryByText("Couldn't load role assignments for receiver scope."),
+    ).toBeNull();
+  });
+
+  it("maps both RATE_LIMITED and RATE_LIMIT errors to the localized rate-limit message", async () => {
+    const user = userEvent.setup();
+    const handover = mock.seedHandover({
+      subject: subjectA,
+      to_state: "in_review",
+      actor_id: CONTRACT_MOCK_IDS.actorId,
+      receivers: [{ kind: "user", id: CONTRACT_MOCK_IDS.receiverId }],
+    });
+    renderWithProviders(<HandoverDetailPage handoverId={handover.id} />);
+    await screen.findByText("Handover in progress");
+
+    await user.click(screen.getByRole("button", { name: "Remind" }));
+    const dialog = await screen.findByRole("dialog");
+    mock.failNext({
+      status: 429,
+      code: "RATE_LIMITED",
+      message: "too many requests",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Send reminder" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Too many requests. Wait a moment and try again.",
+      ),
+    ).toBeInTheDocument();
+
+    mock.failNext({
+      status: 429,
+      code: "RATE_LIMIT",
+      message: "too many requests",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Send reminder" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).getByText(
+          "Too many requests. Wait a moment and try again.",
+        ),
+      ).toBeInTheDocument(),
+    );
+    expect(mock.getHandoverRecord(handover.id)?.reminds ?? []).toHaveLength(0);
+  });
+
+  it("ignores non-empty server allowed_actions when the status degrades to unknown", async () => {
+    const handover = mock.seedHandover({
+      subject: subjectA,
+      to_state: "in_review",
+      actor_id: CONTRACT_MOCK_IDS.receiverId,
+      receivers: [{ kind: "user", id: CONTRACT_MOCK_IDS.actorId }],
+    });
+    const baseFetch = mock.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = resolveUrl(input);
+        if (
+          (init?.method ?? "GET") === "GET" &&
+          url.includes(`/handovers/${handover.id}`)
+        ) {
+          const response = await baseFetch(input, init);
+          const json = (await response.json()) as {
+            data: Record<string, unknown>;
+            [key: string]: unknown;
+          };
+          return new Response(
+            JSON.stringify({
+              ...json,
+              data: { ...json.data, status: "future_status" },
+              allowed_actions: ["accept", "reject", "remind", "revoke"],
+            }),
+            {
+              status: response.status,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    );
+    renderWithProviders(<HandoverDetailPage handoverId={handover.id} />);
+    expect(await screen.findByText("Unknown status")).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "No actions are available for you on this handover.",
+    );
+    for (const name of ["Accept", "Reject", "Remind", "Revoke"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(
+      document.querySelectorAll('[data-slot="handover-detail-action"]'),
+    ).toHaveLength(0);
+  });
+});
+
 describe("handover pending badge", () => {
   it("shows a localized count and clamps overflow at 99+", () => {
     const { unmount } = renderWithProviders(<HandoverPendingBadge count={3} />);

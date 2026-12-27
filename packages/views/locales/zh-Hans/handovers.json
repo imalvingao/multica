@@ -160,7 +160,16 @@
     "users_group": "成员",
     "agents_group": "智能体",
     "config_fallback": "模板响应中未找到交接配置，已回退为手动输入目标状态。",
-    "no_receivers": "配置范围内没有可用接收人。"
+    "no_receivers": "配置范围内没有可用接收人。",
+    "receivers_invalid_id": "请输入有效的小写 UUID。",
+    "receiver_kind_user": "用户",
+    "receiver_kind_agent": "智能体",
+    "manual_receiver_label": "{{kind}}接收人 ID",
+    "manual_receiver_placeholder": "输入规范 UUID",
+    "add_receiver": "添加接收人",
+    "selected_receivers": "已选接收人",
+    "remove": "移除",
+    "remove_receiver": "移除 {{id}}"
   },
   "subject": {
     "initiate": "发起交接",
@@ -179,7 +188,9 @@
     "no_handovers": "该业务对象尚未发起过交接。",
     "open_detail": "打开交接单",
     "error": "加载该业务对象的交接单失败。",
-    "retry": "重试"
+    "retry": "重试",
+    "no_available_edge": "模板在当前状态下没有可用的交接流转。",
+    "roles_error": "加载接收人范围的角色分配失败。"
   },
   "errors": {
     "invalid_field": "请求包含无效字段。",

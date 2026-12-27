@@ -54,15 +54,38 @@ export interface ContractMockOptions {
   clockStart?: string;
 }
 
+export interface TemplateReceiverScopeInput {
+  allowed_kinds?: ReceiverKind[];
+  kinds?: ReceiverKind[];
+  roles?: string[];
+  user_ids?: string[];
+  users?: { kind?: "user"; id: string; name?: string }[];
+  agents?: { kind?: "agent"; id: string; name?: string }[];
+}
+
+export interface TemplateEdgeInput {
+  from: string;
+  to: string;
+  label?: string;
+  required_fields?: string[];
+  defaults?: Record<string, unknown>;
+  editable_fields?: string[];
+  comment_required?: boolean;
+  handover_required?: boolean;
+  receiver_scope?: TemplateReceiverScopeInput;
+}
+
 export interface TemplateHandoverConfigInput {
   require_handover?: boolean;
   to_states?: string[];
-  receiver_scope?: {
-    allowed_kinds?: ReceiverKind[];
-    roles?: string[];
-    users?: { kind?: "user"; id: string; name?: string }[];
-    agents?: { kind?: "agent"; id: string; name?: string }[];
-  };
+  receiver_scope?: TemplateReceiverScopeInput;
+  /** Optional explicit edges, used to model per-target receiver scopes. */
+  edges?: TemplateEdgeInput[];
+}
+
+export interface RequirementRoleAssignmentInput {
+  role: string;
+  users: string[];
 }
 
 export interface MockRequestRecord {
@@ -140,6 +163,10 @@ export interface HandoverContractMock {
   setPermissions: (permissions: ContractMockPermissions) => void;
   setReadModel: (mode: "extended" | "contract-only") => void;
   setTemplateConfig: (config: TemplateHandoverConfigInput | null) => void;
+  setRequirementRoles: (
+    requirementId: string,
+    roles: RequirementRoleAssignmentInput[],
+  ) => void;
   /** Directly seed a handover, bypassing HTTP (for setup of其他人的 records). */
   seedHandover: (input: SeedHandoverInput) => Handover;
   getHandoverRecord: (id: string) => Handover | undefined;
@@ -316,6 +343,7 @@ export function createHandoverContractMock(
 
   let handovers = new Map<string, Handover>();
   const subjectStates = new Map<string, string>();
+  const requirementRoles = new Map<string, RequirementRoleAssignmentInput[]>();
   let idempotency = new Map<string, IdempotencyEntry>();
   let pendingFailure: MockFailure | null = null;
 
@@ -362,6 +390,7 @@ export function createHandoverContractMock(
   const reset = () => {
     handovers = new Map();
     subjectStates.clear();
+    requirementRoles.clear();
     idempotency = new Map();
     pendingFailure = null;
     requests.length = 0;
@@ -377,22 +406,81 @@ export function createHandoverContractMock(
     resetTemplateConfig();
   };
 
-  const normalizeReceiverScope = () => {
-    const scope = templateConfig?.receiver_scope;
-    const users = scope?.users ?? [];
-    const agents = scope?.agents ?? [];
+  const resolveTargetScope = (
+    toState: string,
+  ):
+    | {
+        rawKinds: ReceiverKind[] | undefined;
+        roles: string[];
+        userIds: string[];
+        users: { id: string }[];
+        agents: { id: string }[];
+      }
+    | null => {
+    const explicitEdges = templateConfig?.edges;
+    if (explicitEdges && explicitEdges.length > 0) {
+      const edge = explicitEdges.find(
+        (item) => item.to === toState && item.handover_required === true,
+      );
+      if (!edge) return null;
+      const scope = edge.receiver_scope ?? templateConfig?.receiver_scope ?? {};
+      return {
+        rawKinds: scope.kinds ?? scope.allowed_kinds,
+        roles: scope.roles ?? [],
+        userIds: scope.user_ids ?? [],
+        users: scope.users ?? [],
+        agents: scope.agents ?? [],
+      };
+    }
+    const scope = templateConfig?.receiver_scope ?? {};
     return {
-      allowedKinds: scope?.allowed_kinds ?? (["user", "agent"] as ReceiverKind[]),
-      users,
-      agents,
+      rawKinds: scope.kinds ?? scope.allowed_kinds,
+      roles: scope.roles ?? [],
+      userIds: scope.user_ids ?? [],
+      users: scope.users ?? [],
+      agents: scope.agents ?? [],
     };
   };
 
-  const isReceiverInScope = (receiver: { kind: ReceiverKind; id: string }) => {
-    const scope = normalizeReceiverScope();
-    if (scope.users.length === 0 && scope.agents.length === 0) return true;
-    const list = receiver.kind === "user" ? scope.users : scope.agents;
-    return list.some((candidate) => candidate.id === receiver.id);
+  const isReceiverInScope = (
+    receiver: { kind: ReceiverKind; id: string },
+    toState: string,
+    subjectId: string,
+  ) => {
+    const scope = resolveTargetScope(toState);
+    if (!scope) return false;
+    const kinds =
+      scope.rawKinds && scope.rawKinds.length > 0
+        ? scope.rawKinds
+        : (["user", "agent"] as ReceiverKind[]);
+    if (!kinds.includes(receiver.kind)) return false;
+    const restrictedUsers = scope.roles.length > 0 || scope.userIds.length > 0;
+    if (receiver.kind === "agent") {
+      if (restrictedUsers) return false;
+      if (scope.agents.length === 0) return true;
+      return scope.agents.some((candidate) => candidate.id === receiver.id);
+    }
+    if (restrictedUsers) {
+      let allowed: Set<string> | null = null;
+      if (scope.roles.length > 0) {
+        const roleNames = new Set(scope.roles);
+        const allowedByRole = new Set<string>();
+        for (const assignment of requirementRoles.get(subjectId) ?? []) {
+          if (!roleNames.has(assignment.role)) continue;
+          for (const userId of assignment.users) allowedByRole.add(userId);
+        }
+        allowed = allowedByRole;
+      }
+      if (scope.userIds.length > 0) {
+        const allowedById = new Set(scope.userIds);
+        allowed = allowed
+          ? new Set([...allowed].filter((id) => allowedById.has(id)))
+          : allowedById;
+      }
+      return allowed ? allowed.has(receiver.id) : false;
+    }
+    if (scope.users.length === 0) return true;
+    return scope.users.some((candidate) => candidate.id === receiver.id);
   };
 
   const isInFlight = (status: string) =>
@@ -563,7 +651,7 @@ export function createHandoverContractMock(
     return result;
   };
 
-  const validateReceivers = (raw: unknown) => {
+  const validateReceivers = (raw: unknown, toState: string, subjectId: string) => {
     if (!Array.isArray(raw) || raw.length === 0) {
       throw new MockHttpError(
         400,
@@ -574,7 +662,6 @@ export function createHandoverContractMock(
     }
     const seen = new Set<string>();
     const receivers: { kind: ReceiverKind; id: string }[] = [];
-    const scope = normalizeReceiverScope();
     for (const item of raw) {
       if (!isPlainObject(item)) {
         throw new MockHttpError(400, "INVALID_FIELD", "invalid receiver", "receivers");
@@ -592,15 +679,7 @@ export function createHandoverContractMock(
         throw new MockHttpError(400, "INVALID_FIELD", "duplicate receiver", "receivers");
       }
       seen.add(key);
-      if (!scope.allowedKinds.includes(kind)) {
-        throw new MockHttpError(
-          400,
-          "INVALID_FIELD",
-          "receiver kind is not allowed by handover template",
-          "receivers",
-        );
-      }
-      if (!isReceiverInScope({ kind, id })) {
+      if (!isReceiverInScope({ kind, id }, toState, subjectId)) {
         // Contract does not pin the out-of-scope receiver code; see the
         // delivery report's contract gaps (G4). 400 INVALID_FIELD field=receivers.
         throw new MockHttpError(
@@ -820,18 +899,44 @@ export function createHandoverContractMock(
           .filter((type) => !filterType || type === filterType)
           .map((type) => {
             const toStates = templateConfig?.to_states ?? [];
-            const kinds =
-              templateConfig?.receiver_scope?.allowed_kinds ?? [
+            const wireScope = (scope: TemplateReceiverScopeInput) => {
+              const kinds = scope.kinds ?? scope.allowed_kinds ?? [
                 "user",
                 "agent",
               ];
-            const roles = templateConfig?.receiver_scope?.roles ?? [];
-            const userIds = (templateConfig?.receiver_scope?.users ?? []).map(
-              (user) => user.id,
-            );
-            const requires = templateConfig?.require_handover ?? false;
-            const edges =
-              templateConfig && toStates.length > 0
+              const roles = scope.roles ?? [];
+              const userIds =
+                scope.user_ids ??
+                (scope.users ?? []).map((user) => user.id);
+              return {
+                kinds,
+                ...(roles.length > 0 ? { roles } : {}),
+                ...(userIds.length > 0 ? { user_ids: userIds } : {}),
+              };
+            };
+            const config = templateConfig;
+            const requires = config?.require_handover ?? false;
+            const edges = config?.edges
+              ? config.edges.map((edge) => ({
+                  from: edge.from,
+                  to: edge.to,
+                  label: edge.label ?? edge.to,
+                  required_fields: edge.required_fields ?? [],
+                  defaults: edge.defaults ?? {},
+                  editable_fields: edge.editable_fields ?? [],
+                  comment_required: edge.comment_required ?? false,
+                  handover_required: edge.handover_required ?? false,
+                  ...(edge.handover_required
+                    ? {
+                        receiver_scope: wireScope(
+                          edge.receiver_scope ??
+                            config.receiver_scope ??
+                            {},
+                        ),
+                      }
+                    : {}),
+                }))
+              : config && toStates.length > 0
                 ? toStates.map((to) => ({
                     from: "draft",
                     to,
@@ -843,11 +948,9 @@ export function createHandoverContractMock(
                     handover_required: requires,
                     ...(requires
                       ? {
-                          receiver_scope: {
-                            kinds,
-                            ...(roles.length > 0 ? { roles } : {}),
-                            ...(userIds.length > 0 ? { user_ids: userIds } : {}),
-                          },
+                          receiver_scope: wireScope(
+                            config.receiver_scope ?? {},
+                          ),
                         }
                       : {}),
                   }))
@@ -905,6 +1008,23 @@ export function createHandoverContractMock(
         return respondSuccess(200, {
           items,
           next_cursor: "",
+          trace_id: traceId,
+        });
+      }
+
+      const requirementMatch = url.pathname.match(
+        new RegExp(`^${base}/requirements/([^/]+)$`),
+      );
+      if (method === "GET" && requirementMatch) {
+        if (!permissions.read) {
+          throw new MockHttpError(403, "DENIED", "read permission required");
+        }
+        const id = decodeURIComponent(requirementMatch[1] ?? "");
+        return respondSuccess(200, {
+          data: {
+            id,
+            roles: requirementRoles.get(id) ?? [],
+          },
           trace_id: traceId,
         });
       }
@@ -1172,7 +1292,7 @@ export function createHandoverContractMock(
             "to_state",
           );
         }
-        const receivers = validateReceivers(body.receivers);
+        const receivers = validateReceivers(body.receivers, toState, subjectId);
         let comment: string | undefined;
         if (body.comment !== undefined) {
           if (typeof body.comment !== "string") {
@@ -1637,6 +1757,9 @@ export function createHandoverContractMock(
     },
     setTemplateConfig: (config) => {
       templateConfig = config;
+    },
+    setRequirementRoles: (requirementId, roles) => {
+      requirementRoles.set(requirementId, roles);
     },
     seedHandover,
     getHandoverRecord: (id) => handovers.get(id),

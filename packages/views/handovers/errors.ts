@@ -46,6 +46,7 @@ export function useHandoverErrorText(): (err: unknown) => string {
         case "EVIDENCE_REQUIRED":
           return t(($) => $.errors.evidence_required);
         case "RATE_LIMIT":
+        case "RATE_LIMITED":
           return t(($) => $.errors.rate_limit);
         case "SYNC_UNAVAILABLE":
           return t(($) => $.errors.sync_unavailable);

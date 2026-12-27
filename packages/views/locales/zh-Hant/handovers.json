@@ -160,7 +160,16 @@
     "users_group": "成員",
     "agents_group": "智慧體",
     "config_fallback": "範本回應中未找到交接設定，已回退為手動輸入目標狀態。",
-    "no_receivers": "設定範圍內沒有可用接收人。"
+    "no_receivers": "設定範圍內沒有可用接收人。",
+    "receivers_invalid_id": "請輸入有效的小寫 UUID。",
+    "receiver_kind_user": "使用者",
+    "receiver_kind_agent": "智慧體",
+    "manual_receiver_label": "{{kind}}接收人 ID",
+    "manual_receiver_placeholder": "輸入標準 UUID",
+    "add_receiver": "新增接收人",
+    "selected_receivers": "已選接收人",
+    "remove": "移除",
+    "remove_receiver": "移除 {{id}}"
   },
   "subject": {
     "initiate": "發起交接",
@@ -179,7 +188,9 @@
     "no_handovers": "此業務物件尚未發起過交接。",
     "open_detail": "開啟交接單",
     "error": "載入此業務物件的交接單失敗。",
-    "retry": "重試"
+    "retry": "重試",
+    "no_available_edge": "範本在目前狀態下沒有可用的交接流轉。",
+    "roles_error": "載入接收人範圍的角色指派失敗。"
   },
   "errors": {
     "invalid_field": "請求包含無效欄位。",
