@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 26 versions:
+- The v01 plan has 27 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -22,6 +22,9 @@ database.
   - `v01.0026_template_scope_list_idx` creates the
     `template_scope_list_idx` index in its own concurrent single-statement
     migration.
+  - `v01.0027_event_trace_id` adds the `trace_id` column to `collab.event` so the
+    v0.1 event envelope round-trips the originating trace identifier; the down
+    migration drops the column.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -161,6 +164,7 @@ new events.
 | `refs` | `JSONB` | Required, default `{}`. |
 | `at` | `TIMESTAMPTZ` | Required, default `now()`. |
 | `payload` | `JSONB` | Required, default `{}`. |
+| `trace_id` | `TEXT` | Not null, default `''` (added by `v01.0027_event_trace_id`); trace identifier from the event envelope. |
 
 Constraints: `event_stream_seq_unique`, `event_seq_positive_check`,
 `event_actor_object_check`, `event_non_empty_check`.
@@ -371,8 +375,9 @@ Every explicit index in v01 is created and dropped concurrently:
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The base migration `v01.0001_shared_foundation` and the transactional table
-  increment `v01.0025_template_config` contain no explicit index DDL.
+- The base migration `v01.0001_shared_foundation` and the transactional
+  increments `v01.0025_template_config` and `v01.0027_event_trace_id` contain no
+  explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does

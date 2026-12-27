@@ -13,8 +13,15 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 26 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 26 (base + 23 shared indexes + template table + template index)", len(plan))
+	if len(plan) != 27 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 27 (base + 23 shared indexes + template table + template index + trace_id increment)", len(plan))
+	}
+	traceMigration := plan[len(plan)-1]
+	if traceMigration.Version != "v01.0027_event_trace_id" || traceMigration.ConcurrentIndex != nil {
+		t.Fatalf("last migration = %+v, want non-index v01.0027_event_trace_id", traceMigration)
+	}
+	if !strings.Contains(traceMigration.UpSQL, "ADD COLUMN trace_id") || !strings.Contains(traceMigration.DownSQL, "DROP COLUMN trace_id") {
+		t.Errorf("trace_id migration must add on up and drop on down")
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -45,7 +52,7 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
-		if migration.Version == "v01.0025_template_config" {
+		if migration.Version == "v01.0025_template_config" || migration.Version == traceMigration.Version {
 			// Incremental domain migration: transactional table migration, not
 			// a concurrent index migration.
 			if migration.ConcurrentIndex != nil {

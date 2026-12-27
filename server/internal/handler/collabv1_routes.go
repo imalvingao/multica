@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"time"
+
 	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
 
@@ -25,4 +28,14 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		TenantModeOn: tenantSaaSEnabled,
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
+	auditSink := collabv1.NewDBAuditSink(h.DB)
+	traceSvc := trace.NewService(
+		trace.NewPGEventStore(h.DB, h.TxStarter),
+		trace.NewPGRelationStore(h.DB),
+		trace.NewPGAuditQuery(h.DB),
+		auditSink,
+		nil,
+	)
+	traceSvc.Now = time.Now
+	trace.RegisterHandlers(h.CollabV1, traceSvc)
 }
