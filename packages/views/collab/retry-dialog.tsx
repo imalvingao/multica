@@ -21,10 +21,11 @@ import {
   isCollabForbiddenError,
   isCollabRetryableError,
 } from "@multica/core/collab/errors";
-import type {
-  SyncRecord,
-  SyncRetryActionKind,
-  SyncRetryEnvelope,
+import {
+  codePointLength,
+  type SyncRecord,
+  type SyncRetryActionKind,
+  type SyncRetryEnvelope,
 } from "@multica/core/collab/schema";
 import { useT } from "../i18n";
 import { InlineSpinner, useCollabErrorText } from "./shared";
@@ -59,18 +60,20 @@ export function SyncRetryDialog({
   const [submitError, setSubmitError] = React.useState<unknown>(null);
   const [result, setResult] = React.useState<SyncRetryEnvelope | null>(null);
   // Reuse the same Idempotency-Key across retries of the same uncertain
-  // attempt (contract §3.3: timeout retries reuse the key); a changed reason
-  // is a different request body and needs a fresh key.
+  // attempt (contract §4: timeout/network retries reuse the key); a changed
+  // reason is a different request body and needs a fresh key.
   const keyRef = React.useRef<{ key: string; reason: string } | null>(null);
+  const submitSeqRef = React.useRef(0);
 
   const eventId = record?.event_id ?? "";
   React.useEffect(() => {
+    submitSeqRef.current += 1;
     setReason("");
     setValidation(null);
     setSubmitError(null);
     setResult(null);
     keyRef.current = null;
-  }, [eventId]);
+  }, [eventId, cacheCtx]);
 
   const isPending = retry.isPending;
   const isDenied = isCollabForbiddenError(submitError);
@@ -84,11 +87,12 @@ export function SyncRetryDialog({
   async function handleSubmit() {
     if (!record || !canSubmit) return;
     const trimmed = reason.trim();
-    if (trimmed.length === 0) {
+    const trimmedLength = codePointLength(trimmed);
+    if (trimmedLength === 0) {
       setValidation("required");
       return;
     }
-    if (trimmed.length > SYNC_RETRY_REASON_MAX) {
+    if (trimmedLength > SYNC_RETRY_REASON_MAX) {
       setValidation("too_long");
       return;
     }
@@ -97,6 +101,7 @@ export function SyncRetryDialog({
     if (!keyRef.current || keyRef.current.reason !== trimmed) {
       keyRef.current = { key: createIdempotencyKey(), reason: trimmed };
     }
+    const seq = ++submitSeqRef.current;
     try {
       const envelope = await retry.mutateAsync({
         eventId: record.event_id,
@@ -104,10 +109,14 @@ export function SyncRetryDialog({
         rev: record.rev,
         idempotencyKey: keyRef.current.key,
       });
+      if (seq !== submitSeqRef.current) return;
       setResult(envelope);
       onApplied(record.event_id, envelope);
     } catch (error) {
+      if (seq !== submitSeqRef.current) return;
       if (isCollabForbiddenError(error)) onDenied();
+      // Network failures and retryable errors leave the outcome unknown, so
+      // keep the key for a replay; deterministic 4xx rejections released it.
       if (!isCollabRetryableError(error)) keyRef.current = null;
       setSubmitError(error);
     }

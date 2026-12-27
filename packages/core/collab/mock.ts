@@ -1,5 +1,5 @@
 import { COLLAB_API_PREFIX } from "./api";
-import type { CollabErrorEnvelope, CollabScope, SyncRecord } from "./schema";
+import { codePointLength, type CollabErrorEnvelope, type CollabScope, type SyncRecord } from "./schema";
 
 /**
  * In-memory contract simulation for the sync endpoints of contract v0.1
@@ -605,7 +605,8 @@ export class CollabContractMock {
     }
     const reasonRaw = (body as { reason?: unknown }).reason;
     const reason = typeof reasonRaw === "string" ? reasonRaw.trim() : "";
-    if (reason.length < 1 || reason.length > 500) {
+    const reasonLength = codePointLength(reason);
+    if (reasonLength < 1 || reasonLength > 500) {
       return this.invalid("reason", "reason must be 1-500 characters");
     }
 

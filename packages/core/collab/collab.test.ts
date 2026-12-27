@@ -395,6 +395,36 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(3);
   });
 
+  it("counts the trimmed retry reason in Unicode code points", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+
+    const tooLongEmoji = await expectApiError(
+      collabSyncApi.retrySync(
+        MOCK_EVENT_ITERATION_CREATE,
+        { reason: `  ${"😀".repeat(501)}  `, rev: 1 },
+        "key-emoji-long",
+      ),
+    );
+    expect(tooLongEmoji.status).toBe(400);
+    expect((tooLongEmoji.body as { code?: string; field?: string }).code).toBe("INVALID_FIELD");
+    expect((tooLongEmoji.body as { field?: string }).field).toBe("reason");
+    expect(mock.retryHistory).toHaveLength(0);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(3);
+
+    const trimmed = "😀".repeat(500);
+    const accepted = await collabSyncApi.retrySync(
+      MOCK_EVENT_ITERATION_CREATE,
+      { reason: `  ${trimmed}  `, rev: 1 },
+      "key-emoji-ok",
+    );
+    expect(accepted.data.attempt).toBe(4);
+    expect(accepted.data.reason).toBe(trimmed);
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]?.reason).toBe(trimmed);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(4);
+  });
+
   it("paginates with filter-bound cursors and rejects tampered or mismatched cursors", async () => {
     const mock = new CollabContractMock();
     installMock(mock);

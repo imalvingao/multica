@@ -114,10 +114,30 @@ export function CollabSyncPage({
   const [retryDenied, setRetryDenied] = React.useState(false);
   const [retryResults, setRetryResults] = React.useState<Record<string, SyncRetryEnvelope>>({});
 
-  // A permission refresh (or context switch) clears a runtime 403 denial.
-  React.useEffect(() => {
+  // Switching user/tenant/workspace/project/permission context clears every
+  // operational state synchronously (selection, dialog, filters, retry
+  // results and runtime denial) instead of carrying it into the new context.
+  const stateResetKey = JSON.stringify([
+    cacheCtx.userId,
+    cacheCtx.tenantId,
+    cacheCtx.workspaceId,
+    cacheCtx.projectId,
+    cacheCtx.permissionVersion ?? null,
+    canRead,
+    canRetryFromProps,
+  ]);
+  const [prevStateResetKey, setPrevStateResetKey] = React.useState(stateResetKey);
+  if (prevStateResetKey !== stateResetKey) {
+    setPrevStateResetKey(stateResetKey);
+    setStatusFilter("");
+    setObjectTypeFilter("");
+    setSelectedEventId(null);
+    setRetryTargetId(null);
     setRetryDenied(false);
-  }, [canRetryFromProps, canRead, userId, tenantId, workspaceId, projectId, permissionVersion]);
+    setRetryResults({});
+  }
+  const stateResetKeyRef = React.useRef(stateResetKey);
+  stateResetKeyRef.current = stateResetKey;
 
   // Switching user/tenant/workspace/project/permission context cancels any
   // in-flight request for the previous context; late responses are discarded
@@ -166,11 +186,14 @@ export function CollabSyncPage({
   }
 
   function handleDenied() {
+    // Ignore late responses from a previous user/tenant/scope context.
+    if (stateResetKeyRef.current !== stateResetKey) return;
     setRetryDenied(true);
     onPermissionRefresh?.();
   }
 
   function handleRetryApplied(eventId: string, envelope: SyncRetryEnvelope) {
+    if (stateResetKeyRef.current !== stateResetKey) return;
     setRetryResults((current) => ({ ...current, [eventId]: envelope }));
     setSelectedEventId(eventId);
   }
@@ -355,6 +378,7 @@ export function CollabSyncPage({
       )}
 
       <SyncRetryDialog
+        key={stateResetKey}
         record={retryRecord}
         actionKind={retryRecord ? syncRetryActionKind(retryRecord.status) : null}
         cacheCtx={cacheCtx}

@@ -34,6 +34,11 @@ const nonNegativeNumberWithDefault = (fallback: number) =>
     z.number(),
   );
 
+/** Count Unicode code points (not UTF-16 units) to match the server's rune limit. */
+export function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
 export const COLLAB_SCOPE_KINDS = ["tenant", "workspace", "project"] as const;
 export type CollabScopeKind = (typeof COLLAB_SCOPE_KINDS)[number];
 

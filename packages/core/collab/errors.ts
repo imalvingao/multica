@@ -33,6 +33,9 @@ export function isCollabForbiddenError(error: unknown): boolean {
 
 /** Network failure or `retryable: true` contract errors (429/503/500). */
 export function isCollabRetryableError(error: unknown): boolean {
+  // fetch() rejects with a TypeError when the connection fails or the
+  // response is lost after the server may already have applied the write.
+  if (error instanceof TypeError) return true;
   if (!(error instanceof ApiError)) return false;
   if (error.status === 0 || error.status >= 500 || error.status === 429) return true;
   const body = error.body;

@@ -370,6 +370,145 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
     expect(mock.retryHistory).toHaveLength(1);
     expect(mock.retryHistory[0]?.attempt).toBe(4);
   });
+
+  it("keeps the Idempotency-Key when the response is lost after the server accepted, so the same retry replays once", async () => {
+    const mock = new CollabContractMock();
+    let loseFirstResponse = true;
+    const calls = installMock(mock, async (base, input, init) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        "https://api.example.test",
+      );
+      if (
+        (init?.method ?? "GET").toUpperCase() === "POST" &&
+        url.pathname.endsWith("/retry") &&
+        loseFirstResponse
+      ) {
+        loseFirstResponse = false;
+        // The server accepts and stores the 202 before the response is lost.
+        const accepted = await base(input, init);
+        expect(accepted.status).toBe(202);
+        throw new TypeError("Failed to fetch");
+      }
+      return base(input, init);
+    });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Retry after lost response" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Network error. Check your connection and try again.",
+      );
+    });
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(4);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(2);
+    expect(within(dialog).queryByTestId("sync-retry-result")).not.toBeInTheDocument();
+
+    // The same event and body retries with the same key and replays the 202.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+    expect(within(dialog).getByText(/was re-queued as attempt 4\./)).toBeInTheDocument();
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.idempotencyKey).toBeTruthy();
+    expect(posts[1]?.idempotencyKey).toBe(posts[0]?.idempotencyKey);
+    expect(posts[0]?.ifMatch).toBe("1");
+    expect(posts[1]?.ifMatch).toBe("1");
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(4);
+    expect(mock.audit.some((entry) => entry.action === "sync.retry" && entry.result === "replayed")).toBe(true);
+  });
+
+  it("uses a new Idempotency-Key when the reason changes after an uncertain network failure", async () => {
+    const mock = new CollabContractMock();
+    let failFirst = true;
+    const calls = installMock(mock, async (base, input, init) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        "https://api.example.test",
+      );
+      if (
+        (init?.method ?? "GET").toUpperCase() === "POST" &&
+        url.pathname.endsWith("/retry") &&
+        failFirst
+      ) {
+        failFirst = false;
+        throw new TypeError("Failed to fetch");
+      }
+      return base(input, init);
+    });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "First reason" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Network error. Check your connection and try again.",
+      );
+    });
+
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Changed reason" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.idempotencyKey).toBeTruthy();
+    expect(posts[1]?.idempotencyKey).toBeTruthy();
+    expect(posts[1]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
+    expect(JSON.parse(posts[1]?.body ?? "{}")).toEqual({ reason: "Changed reason" });
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]).toMatchObject({ reason: "Changed reason", attempt: 4 });
+  });
+
+  it("validates the trimmed reason by Unicode code points: 500 emoji pass and 501 are rejected", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: `  ${"😀".repeat(501)}  ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "The reason must be 500 characters or fewer.",
+    );
+    expect(mock.retryHistory).toHaveLength(0);
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+
+    const allowed = "😀".repeat(500);
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: `  ${allowed}  ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0]?.body ?? "{}")).toEqual({ reason: allowed });
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]?.reason).toBe(allowed);
+  });
 });
 
 describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope isolation", () => {
@@ -488,6 +627,148 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
     await screen.findByTestId(`sync-row-${MOCK_EVENT_TENANT_B}`);
     expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
     expect(calls.some((call) => call.path.includes(`tenant_id=${MOCK_TENANT_B}`))).toBe(true);
+  });
+
+  it("clears selection, dialog and retry state on a user switch and ignores a late 403", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+    });
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    installMock(mock, async (base, input, init) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+        await gate.promise;
+      }
+      return base(input, init);
+    });
+    const onPermissionRefresh = vi.fn();
+    const { queryClient, rerender } = renderPage({
+      userId: "user-a",
+      permissionVersion: "1",
+      onPermissionRefresh,
+    });
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Old context retry" },
+    });
+    let release: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Retrying/ })).toBeDisabled();
+    });
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          {...DEFAULT_PROPS}
+          userId="user-b"
+          permissionVersion="1"
+          onPermissionRefresh={onPermissionRefresh}
+        />
+      </QueryClientProvider>,
+    );
+    // Selection and dialog are cleared synchronously for the new user.
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    const newRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(newRow).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+
+    gate.release();
+    gate = null;
+    await waitFor(() => {
+      expect(
+        mock.audit.some((entry) => entry.action === "sync.retry" && entry.result === "denied"),
+      ).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onPermissionRefresh).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+    ).not.toBeDisabled();
+    expect(
+      screen.queryByText(
+        "Retrying sync events requires the sync.retry permission, so retry is disabled.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears retry results on a permission-version switch and ignores a late 202", async () => {
+    const mock = new CollabContractMock();
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    installMock(mock, async (base, input, init) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+        await gate.promise;
+      }
+      return base(input, init);
+    });
+    const { queryClient, rerender } = renderPage({
+      userId: "user-a",
+      permissionVersion: "1",
+    });
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Late 202 reason" },
+    });
+    let release: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Retrying/ })).toBeDisabled();
+    });
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          {...DEFAULT_PROPS}
+          userId="user-a"
+          permissionVersion="2"
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    const newRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(newRow).getByText("Failed")).toBeInTheDocument();
+
+    gate.release();
+    gate = null;
+    await waitFor(() => {
+      expect(mock.retryHistory).toHaveLength(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The late 202 from the old permission context must not select a record
+    // or carry a retry result into the new context.
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail-retry-result")).not.toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByText("Failed")).toBeInTheDocument();
+
+    // Reopening the same event in the new context starts with a clean dialog.
+    fireEvent.click(
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+    );
+    const freshDialog = await screen.findByTestId("sync-retry-dialog");
+    expect(within(freshDialog).getByLabelText("Reason")).toHaveValue("");
+    expect(within(freshDialog).queryByTestId("sync-retry-result")).not.toBeInTheDocument();
+    expect(within(freshDialog).getByRole("button", { name: "Retry" })).not.toBeDisabled();
   });
 });
 

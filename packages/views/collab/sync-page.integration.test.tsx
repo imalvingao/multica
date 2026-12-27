@@ -203,8 +203,14 @@ async function apiCall(
   return { status: res.status, headers: res.headers, body, text };
 }
 
+type FetchWrapper = (
+  base: typeof fetch,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
 /** Only page/API-client requests are recorded; harness control calls use realFetch. */
-function installRecordingFetch(): CapturedCall[] {
+function installRecordingFetch(wrap?: FetchWrapper): CapturedCall[] {
   const calls: CapturedCall[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl =
@@ -218,7 +224,7 @@ function installRecordingFetch(): CapturedCall[] {
       ifMatch: headers.get("If-Match") ?? undefined,
       body: typeof init?.body === "string" ? init.body : undefined,
     });
-    return realFetch(input, init);
+    return wrap ? wrap(realFetch, input, init) : realFetch(input, init);
   }) as typeof fetch;
   vi.stubGlobal("fetch", fetchImpl);
   return calls;
@@ -585,6 +591,9 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
     expect(patched.source_version).toBe(2);
     expect(patched.sync_event_id).not.toBe(iter.sync_event_id);
 
+    // Advance the isolated clock so the next event on the same iteration stream
+    // has a strictly later outbox schedule and claims in sequence.
+    await ctrl("POST", "/__j/clock", { advance_seconds: 1 });
     const cancelled = await transitionIteration(iter.id, patched.rev, "cancelled");
     expect(cancelled.id).toBe(iter.id);
     expect(cancelled.rev).toBe(3);
@@ -1191,6 +1200,171 @@ describe.skipIf(!J_BASE_URL)("T-06-C04@06b-J: failed record retry, preconditions
       final_status: "success",
     });
   });
+
+  it("replays the same retry after a lost response so the real backend increments attempt once", async () => {
+    const faultMessage = "simulated execution consumer outage";
+    await ctrl("POST", "/__j/fault", { enabled: true, message: faultMessage });
+    const iter = await createIteration();
+    expect((await workerRun()).processed).toBe(1);
+
+    let loseFirstResponse = true;
+    const calls = installRecordingFetch(async (base, input, init) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      if (
+        (init?.method ?? "GET").toUpperCase() === "POST" &&
+        url.pathname === `/api/collab/v1/sync/${iter.sync_event_id}/retry` &&
+        loseFirstResponse
+      ) {
+        loseFirstResponse = false;
+        // The real backend accepts and stores the 202 before the response is lost.
+        const accepted = await base(input, init);
+        expect(accepted.status).toBe(202);
+        throw new TypeError("Failed to fetch");
+      }
+      return base(input, init);
+    });
+    renderPage(fixture.admin_a);
+
+    const failedRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Lost response retry" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Network error. Check your connection and try again.",
+      );
+    });
+    const afterLost = await stateForEvent(iter.sync_event_id);
+    expect(afterLost.sync_record).toMatchObject({
+      status: "pending",
+      attempt: 2,
+      attempt_offset: 1,
+      rev: 2,
+      retry_reason: "Lost response retry",
+      retried_by: fixture.admin_a,
+    });
+    const postsAfterLost = calls.filter((call) => call.method === "POST");
+    expect(postsAfterLost).toHaveLength(1);
+    const firstKey = postsAfterLost[0]?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    // Same event and body reuses the key, so the backend replays the 202.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+    expect(within(dialog).getByText(/was re-queued as attempt 2\./)).toBeInTheDocument();
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.idempotencyKey).toBe(firstKey);
+    expect(posts[1]?.idempotencyKey).toBe(firstKey);
+    expect(posts[0]?.ifMatch).toBe("1");
+    expect(posts[1]?.ifMatch).toBe("1");
+    const afterReplay = await stateForEvent(iter.sync_event_id);
+    expect(afterReplay.sync_record).toMatchObject({
+      status: "pending",
+      attempt: 2,
+      rev: 2,
+      retry_reason: "Lost response retry",
+    });
+    const replayAudit = await fetchAudit({
+      tenant_id: fixture.tenant_a,
+      action: "sync.retry",
+      result: "success",
+      target_id: iter.sync_event_id,
+    });
+    expect(replayAudit.length).toBeGreaterThanOrEqual(1);
+    expect(
+      replayAudit.every((item) => asRecord(item.metadata).attempt === 2),
+    ).toBe(true);
+
+    await ctrl("POST", "/__j/fault", { enabled: false });
+    expect((await workerRun()).processed).toBe(1);
+    const recovered = await stateForEvent(iter.sync_event_id);
+    expect(recovered.sync_record).toMatchObject({
+      status: "success",
+      attempt: 2,
+      rev: 2,
+      last_error: null,
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(within(rowFor(iter.sync_event_id)).getByText("Synced")).toBeInTheDocument();
+    });
+
+    evidence("T-06-C04", {
+      event_id: iter.sync_event_id,
+      lost_response_attempt: 2,
+      replayed_attempt: 2,
+      same_idempotency_key: true,
+      record_rev: 2,
+      replay_audit_entries: replayAudit.length,
+      final_status: "success",
+    });
+  });
+
+  it("accepts a 500-code-point emoji reason and rejects 501 before calling the real backend", async () => {
+    await ctrl("POST", "/__j/fault", { enabled: true });
+    const iter = await createIteration();
+    expect((await workerRun()).processed).toBe(1);
+
+    const calls = installRecordingFetch();
+    renderPage(fixture.admin_a);
+    const failedRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: `  ${"😀".repeat(501)}  ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "The reason must be 500 characters or fewer.",
+    );
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+
+    const allowed = "😀".repeat(500);
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: `  ${allowed}  ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+    expect(within(dialog).getByText(/was re-queued as attempt 2\./)).toBeInTheDocument();
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.ifMatch).toBe("1");
+    expect(JSON.parse(posts[0]?.body ?? "{}")).toEqual({ reason: allowed });
+    const pending = await stateForEvent(iter.sync_event_id);
+    expect(pending.sync_record).toMatchObject({
+      status: "pending",
+      attempt: 2,
+      rev: 2,
+      retry_reason: allowed,
+    });
+
+    evidence("T-06-C04", {
+      event_id: iter.sync_event_id,
+      rejected_501_code_points: true,
+      accepted_500_code_points: true,
+      attempt: 2,
+      record_rev: 2,
+    });
+  });
 });
 
 describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J: permission gating, denial handling and scope isolation", () => {
@@ -1359,6 +1533,181 @@ describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J: permission gating, denial handling
       read_denied_audits: readAudits.length,
       scope_switch_empty: true,
       scoped_get_seen: true,
+    });
+  });
+
+  it("clears state on a permission-version switch and ignores a late real 403", async () => {
+    await ctrl("POST", "/__j/fault", { enabled: true });
+    const iter = await createIteration();
+    expect((await workerRun()).processed).toBe(1);
+
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    installRecordingFetch(async (base, input, init) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+        await gate.promise;
+      }
+      return base(input, init);
+    });
+    const onPermissionRefresh = vi.fn();
+    const { queryClient, rerender } = renderPage(fixture.member_a, {
+      permissionVersion: "1",
+      onPermissionRefresh,
+    });
+    const failedRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Old context member retry" },
+    });
+    let release: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Retrying/ })).toBeDisabled();
+    });
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          workspaceId={fixture.workspace_a1}
+          tenantId={fixture.tenant_a}
+          projectId={fixture.project_a}
+          userId={fixture.member_a}
+          permissionVersion="2"
+          onPermissionRefresh={onPermissionRefresh}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    const newRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    expect(within(newRow).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+
+    gate.release();
+    gate = null;
+    await waitFor(
+      async () => {
+        const deniedAudit = await fetchAudit({
+          tenant_id: fixture.tenant_a,
+          action: "sync.retry",
+          result: "denied",
+          target_id: iter.sync_event_id,
+        });
+        expect(deniedAudit).toHaveLength(1);
+      },
+      { timeout: 5000 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onPermissionRefresh).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(
+      within(rowFor(iter.sync_event_id)).getByRole("button", { name: "Retry" }),
+    ).not.toBeDisabled();
+    const unchanged = await stateForEvent(iter.sync_event_id);
+    expect(unchanged.sync_record).toMatchObject({
+      status: "failed",
+      attempt: 1,
+      rev: 1,
+      retried_by: null,
+    });
+
+    evidence("T-06-C05", {
+      event_id: iter.sync_event_id,
+      permission_version_switch: "1->2",
+      late_403_ignored: true,
+      permission_refresh_calls: 0,
+      record_attempt: 1,
+      record_rev: 1,
+    });
+  });
+
+  it("clears retry results on a permission-version switch and ignores a late real 202", async () => {
+    await ctrl("POST", "/__j/fault", { enabled: true });
+    const iter = await createIteration();
+    expect((await workerRun()).processed).toBe(1);
+
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    installRecordingFetch(async (base, input, init) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+        await gate.promise;
+      }
+      return base(input, init);
+    });
+    const { queryClient, rerender } = renderPage(fixture.admin_a, {
+      permissionVersion: "1",
+    });
+    const failedRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Late 202 J reason" },
+    });
+    let release: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Retrying/ })).toBeDisabled();
+    });
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          workspaceId={fixture.workspace_a1}
+          tenantId={fixture.tenant_a}
+          projectId={fixture.project_a}
+          userId={fixture.admin_a}
+          permissionVersion="2"
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    const newRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    expect(within(newRow).getByText("Failed")).toBeInTheDocument();
+
+    gate.release();
+    gate = null;
+    await waitFor(
+      async () => {
+        const applied = await stateForEvent(iter.sync_event_id);
+        expect(applied.sync_record).toMatchObject({
+          status: "pending",
+          attempt: 2,
+          rev: 2,
+          retry_reason: "Late 202 J reason",
+        });
+      },
+      { timeout: 5000 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail-retry-result")).not.toBeInTheDocument();
+    expect(within(rowFor(iter.sync_event_id)).getByText("Failed")).toBeInTheDocument();
+
+    fireEvent.click(within(rowFor(iter.sync_event_id)).getByRole("button", { name: "Retry" }));
+    const freshDialog = await screen.findByTestId("sync-retry-dialog");
+    expect(within(freshDialog).getByLabelText("Reason")).toHaveValue("");
+    expect(within(freshDialog).queryByTestId("sync-retry-result")).not.toBeInTheDocument();
+
+    evidence("T-06-C05", {
+      event_id: iter.sync_event_id,
+      permission_version_switch: "1->2",
+      late_202_ignored: true,
+      backend_attempt: 2,
+      backend_rev: 2,
+      new_context_still_failed: true,
     });
   });
 });
