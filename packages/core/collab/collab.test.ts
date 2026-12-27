@@ -214,6 +214,7 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
       [3, "change"],
       [4, "cancel"],
     ]);
+    expect(iterationHistory[2]?.target_state).toBe("cancelled");
     const releaseHistory = list.items
       .filter((item) => item.object_id === "55555555-5555-4555-8555-555555555555")
       .sort((a, b) => a.source_version - b.source_version);
@@ -221,6 +222,7 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
       [1, "create"],
       [5, "archive"],
     ]);
+    expect(releaseHistory[0]?.target_state).toBe("plan");
     // Newer lifecycle records do not rewrite earlier history rows.
     expect(iterationHistory[0]?.action).toBe("create");
     expect(iterationHistory[1]?.action).toBe("change");

@@ -511,9 +511,9 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
     const iterRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
     const relRow = await screen.findByTestId(`sync-row-${rel.sync_event_id}`);
     expect(within(iterRow).getByText("Pending")).toBeInTheDocument();
-    expect(within(iterRow).getByText("Iteration")).toBeInTheDocument();
+    expect(within(iterRow).getByText("Iteration · Create")).toBeInTheDocument();
     expect(within(relRow).getByText("Pending")).toBeInTheDocument();
-    expect(within(relRow).getByText("Release")).toBeInTheDocument();
+    expect(within(relRow).getByText("Release · Create")).toBeInTheDocument();
 
     const run1 = await workerRun();
     expect(run1.processed).toBe(2);
@@ -564,6 +564,7 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
     await screen.findByTestId("sync-detail");
     expect(detailValue("Event ID")).toBe(iter.sync_event_id);
     expect(detailValue("Object stable ID")).toBe(`Iteration · ${iter.id}`);
+    expect(detailValue("Business action")).toBe("Create");
     expect(detailValue("Event type")).toBe("planning.iteration.changed");
     expect(detailValue("Source version")).toBe("1");
     expect(detailValue("Attempts")).toBe("1");
@@ -671,10 +672,46 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
         expect(within(rowFor(eventId)).getByText("Synced")).toBeInTheDocument();
       }
     });
+    expect(within(rowFor(iter.sync_event_id)).getByText("Iteration · Create")).toBeInTheDocument();
+    expect(within(rowFor(patched.sync_event_id)).getByText("Iteration · Change")).toBeInTheDocument();
+    expect(within(rowFor(cancelled.sync_event_id)).getByText("Iteration · Cancel")).toBeInTheDocument();
+    expect(within(rowFor(rel.sync_event_id)).getByText("Release · Create")).toBeInTheDocument();
+    expect(within(rowFor(archived.sync_event_id)).getByText("Release · Archive")).toBeInTheDocument();
+
+    // The real GET /sync items carry normalized action and target_state from the
+    // immutable event snapshot, and earlier rows keep their original action.
+    const actionList = itemsOf(await apiCall("GET", syncQuery(), fixture.admin_a));
+    const actionFor = (eventId: string) => actionList.find((item) => item.event_id === eventId);
+    expect(actionFor(iter.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "create",
+      target_state: "plan",
+    });
+    expect(actionFor(patched.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "change",
+    });
+    expect(typeof actionFor(patched.sync_event_id)?.target_state).toBe("string");
+    expect(actionFor(cancelled.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "cancel",
+      target_state: "cancelled",
+    });
+    expect(actionFor(rel.sync_event_id)).toMatchObject({
+      event_type: "planning.release.changed",
+      action: "create",
+      target_state: "plan",
+    });
+    expect(actionFor(archived.sync_event_id)).toMatchObject({
+      event_type: "planning.release.changed",
+      action: "archive",
+    });
+    expect(typeof actionFor(archived.sync_event_id)?.target_state).toBe("string");
 
     fireEvent.click(within(rowFor(cancelled.sync_event_id)).getByRole("button", { name: "Details" }));
     await screen.findByTestId("sync-detail");
     expect(detailValue("Object stable ID")).toBe(`Iteration · ${iter.id}`);
+    expect(detailValue("Business action")).toBe("Cancel");
     expect(detailValue("Event type")).toBe("planning.iteration.changed");
     expect(detailValue("Source version")).toBe("3");
     expect(detailValue("Last error")).toBe("No error");
@@ -682,6 +719,7 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
     fireEvent.click(within(rowFor(archived.sync_event_id)).getByRole("button", { name: "Details" }));
     await screen.findByTestId("sync-detail");
     expect(detailValue("Object stable ID")).toBe(`Release · ${rel.id}`);
+    expect(detailValue("Business action")).toBe("Archive");
     expect(detailValue("Event type")).toBe("planning.release.changed");
     expect(detailValue("Source version")).toBe("2");
     expect(detailValue("Last error")).toBe("No error");
@@ -694,10 +732,12 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
       iteration_applied_source_version: 3,
       iteration_projection_rev: 3,
       iteration_state: "cancelled",
+      iteration_actions: ["create", "change", "cancel"],
       release_events: finalRelObj.events.length,
       release_applied_source_version: 2,
       release_projection_rev: 2,
-      release_action: "archived",
+      release_event_action: "archived",
+      release_actions: ["create", "archive"],
       client_requests: calls.length,
     });
   });
@@ -782,9 +822,13 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
 
     const iter = await createIteration();
     expect((await workerRun()).processed).toBe(1);
-    const cancelled = await transitionIteration(iter.id, iter.rev, "cancelled");
-    expect(cancelled.source_version).toBe(2);
-    expect((await workerRun()).processed).toBe(1);
+    const patched = await patchIteration(iter.id, iter.rev, { name: "J C03 Iter v2" });
+    expect(patched.id).toBe(iter.id);
+    expect(patched.source_version).toBe(2);
+    await ctrl("POST", "/__j/clock", { advance_seconds: 1 });
+    const cancelled = await transitionIteration(iter.id, patched.rev, "cancelled");
+    expect(cancelled.source_version).toBe(3);
+    expect((await workerRun()).processed).toBe(2);
 
     const relHistory = await stateForObject(rel.id);
     expect(relHistory.events).toHaveLength(2);
@@ -798,15 +842,48 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
       rev: 2,
     });
     const iterHistory = await stateForObject(iter.id);
-    expect(iterHistory.events).toHaveLength(2);
-    expect(iterHistory.sync_records).toHaveLength(2);
+    expect(iterHistory.events).toHaveLength(3);
+    expect(iterHistory.sync_records).toHaveLength(3);
+    const patchedEvent = iterHistory.events.find((event) => event.id === patched.sync_event_id);
+    expect(asRecord(patchedEvent?.payload).action).toBe("updated");
     const cancelledEvent = iterHistory.events.find((event) => event.id === cancelled.sync_event_id);
     expect(asRecord(cancelledEvent?.payload).action).toBe("state_changed");
     expect(iterHistory.iteration_projection).toMatchObject({
-      applied_source_version: 2,
-      applied_seq: 2,
+      applied_source_version: 3,
+      applied_seq: 3,
       state: "cancelled",
-      rev: 2,
+      rev: 3,
+    });
+
+    // Real GET /sync exposes normalized action + target_state per event snapshot:
+    // same object versions distinguish change, cancel and archive, while older
+    // rows keep the action they were recorded with.
+    const actionList = itemsOf(await apiCall("GET", syncQuery(), fixture.admin_a));
+    const actionFor = (eventId: string) => actionList.find((item) => item.event_id === eventId);
+    expect(actionFor(rel.sync_event_id)).toMatchObject({
+      event_type: "planning.release.changed",
+      action: "create",
+      target_state: "plan",
+      status: "skipped_stale",
+    });
+    expect(actionFor(archived.sync_event_id)).toMatchObject({
+      event_type: "planning.release.changed",
+      action: "archive",
+    });
+    expect(actionFor(iter.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "create",
+      target_state: "plan",
+    });
+    expect(actionFor(patched.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "change",
+    });
+    expect(typeof actionFor(patched.sync_event_id)?.target_state).toBe("string");
+    expect(actionFor(cancelled.sync_event_id)).toMatchObject({
+      event_type: "planning.iteration.changed",
+      action: "cancel",
+      target_state: "cancelled",
     });
 
     installRecordingFetch();
@@ -814,20 +891,31 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
 
     const staleRow = await screen.findByTestId(`sync-row-${rel.sync_event_id}`);
     expect(within(staleRow).getByText("Skipped (stale)")).toBeInTheDocument();
+    expect(within(staleRow).getByText("Release · Create")).toBeInTheDocument();
     expect(
       within(staleRow).getByText("duplicate event delivery acknowledged without overwrite"),
     ).toBeInTheDocument();
     expect(within(staleRow).queryByRole("button", { name: /Retry|Resend/ })).not.toBeInTheDocument();
     expect(await screen.findByTestId(`sync-row-${archived.sync_event_id}`)).toBeInTheDocument();
     expect(within(rowFor(archived.sync_event_id)).getByText("Synced")).toBeInTheDocument();
+    expect(within(rowFor(archived.sync_event_id)).getByText("Release · Archive")).toBeInTheDocument();
     expect(await screen.findByTestId(`sync-row-${iter.sync_event_id}`)).toBeInTheDocument();
+    expect(within(rowFor(iter.sync_event_id)).getByText("Iteration · Create")).toBeInTheDocument();
+    expect(await screen.findByTestId(`sync-row-${patched.sync_event_id}`)).toBeInTheDocument();
+    expect(within(rowFor(patched.sync_event_id)).getByText("Iteration · Change")).toBeInTheDocument();
     expect(await screen.findByTestId(`sync-row-${cancelled.sync_event_id}`)).toBeInTheDocument();
     expect(within(rowFor(cancelled.sync_event_id)).getByText("Synced")).toBeInTheDocument();
+    expect(within(rowFor(cancelled.sync_event_id)).getByText("Iteration · Cancel")).toBeInTheDocument();
+    expect(
+      within(rowFor(cancelled.sync_event_id)).queryByRole("button", { name: /Retry|Resend/ }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(within(staleRow).getByRole("button", { name: "Details" }));
     await screen.findByTestId("sync-detail");
     expect(detailValue("Event ID")).toBe(rel.sync_event_id);
     expect(detailValue("Object stable ID")).toBe(`Release · ${rel.id}`);
+    expect(detailValue("Business action")).toBe("Create");
+    expect(detailValue("Event type")).toBe("planning.release.changed");
     expect(detailValue("Source version")).toBe("1");
     expect(detailValue("Attempts")).toBe("2");
     expect(detailValue("Last error")).toBe(
@@ -844,12 +932,16 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
     await screen.findByTestId("sync-detail");
     expect(detailValue("Event ID")).toBe(archived.sync_event_id);
     expect(detailValue("Object stable ID")).toBe(`Release · ${rel.id}`);
+    expect(detailValue("Business action")).toBe("Archive");
+    expect(detailValue("Event type")).toBe("planning.release.changed");
     expect(detailValue("Source version")).toBe("2");
 
     fireEvent.click(within(rowFor(cancelled.sync_event_id)).getByRole("button", { name: "Details" }));
     await screen.findByTestId("sync-detail");
     expect(detailValue("Object stable ID")).toBe(`Iteration · ${iter.id}`);
-    expect(detailValue("Source version")).toBe("2");
+    expect(detailValue("Business action")).toBe("Cancel");
+    expect(detailValue("Event type")).toBe("planning.iteration.changed");
+    expect(detailValue("Source version")).toBe("3");
 
     evidence("T-06-C03", {
       stale_event: rel.sync_event_id,
@@ -861,9 +953,12 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
       filtered_success_count: 0,
       invalid_status_code: filteredInvalid.status,
       release_history_records: relHistory.sync_records.length,
+      release_actions: ["create", "archive"],
       iteration_history_records: iterHistory.sync_records.length,
+      iteration_actions: ["create", "change", "cancel"],
       archive_event: archived.sync_event_id,
       cancel_event: cancelled.sync_event_id,
+      change_event: patched.sync_event_id,
     });
   });
 });
