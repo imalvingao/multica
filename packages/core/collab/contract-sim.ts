@@ -37,6 +37,7 @@ interface SimAttachment {
   size: number;
   bytes: Uint8Array;
   scope: Record<string, unknown>;
+  requirementId: string;
 }
 
 interface SimEpic {
@@ -54,6 +55,8 @@ interface SimEpic {
   progress: number;
   created_at: string;
   updated_at: string;
+  archived: boolean;
+  archived_at: string | null;
 }
 
 interface SimSolution {
@@ -67,6 +70,11 @@ interface SimSolution {
   reason: string;
   file: string | null;
   active: boolean;
+  archived: boolean;
+  archived_at: string | null;
+  activated_by: string | null;
+  activated_at: string | null;
+  activation_reason: string | null;
   created_by: string;
   created_at: string;
 }
@@ -111,6 +119,7 @@ const EPIC_WRITE_FIELDS = new Set(["scope", "title", "baseline", "owner", "follo
 const EPIC_PATCH_FIELDS = new Set(["title", "owner", "followers"]);
 const SOLUTION_WRITE_FIELDS = new Set(["scope", "epic", "type", "no", "tag", "reason", "file"]);
 const ACTIVATE_FIELDS = new Set(["reason"]);
+const SOLUTION_PATCH_FIELDS = new Set(["no", "tag", "reason", "file"]);
 
 function isErr(value: unknown): value is ErrorSpec {
   return !!value && typeof value === "object" && "code" in value && "status" in value;
@@ -127,7 +136,7 @@ export class CollabContractSimulator {
   private seq = 1000;
   private trace = 0;
   /** Every request the simulator answered, for assertions (headers etc.). */
-  readonly requests: Array<{ method: string; path: string; headers: Record<string, string> }> = [];
+  readonly requests: Array<{ method: string; path: string; headers: Record<string, string>; form?: FormData }> = [];
 
   constructor(options: ContractSimulatorOptions = {}) {
     this.options = options;
@@ -224,7 +233,7 @@ export class CollabContractSimulator {
     const req: SimRequest = { method, path, headers, query: parsed.searchParams, body, rawBody, form };
     const resp = await this.handle(req);
     const traceId = `sim-trace-${++this.trace}`;
-    this.requests.push({ method, path, headers: Object.fromEntries(headers.entries()) });
+    this.requests.push({ method, path, headers: Object.fromEntries(headers.entries()), ...(form ? { form } : {}) });
     const payload = typeof resp.body === "string" ? resp.body : JSON.stringify(resp.body);
     const responseHeaders = new Headers(resp.headers);
     if (resp.status !== 204 && resp.status !== 205) {
@@ -364,25 +373,36 @@ export class CollabContractSimulator {
 
   private solutionView(s: SimSolution): Record<string, unknown> {
     const referenced = this.referencedSolutionIds().has(s.id);
-    const currentActive = [...this.solutions.values()].find((v) => v.epic === s.epic && v.type === s.type && v.active);
-    const stale = referenced && !s.active && !!currentActive;
+    const currentActive = [...this.solutions.values()].find(
+      (v) => v.epic === s.epic && v.type === s.type && v.active && !v.archived,
+    );
+    const stale = referenced && !s.active && !s.archived && !!currentActive;
     const file = s.file ? this.attachments.get(s.file) : null;
     return {
       id: s.id,
       scope: s.scope,
       rev: s.rev,
+      epic_id: s.epic,
       epic: s.epic,
       type: s.type,
       no: s.no,
+      version_no: s.no,
       tag: s.tag,
       reason: s.reason,
       file: s.file,
       file_id: s.file,
       file_name: file?.name ?? null,
+      file_content_type: file?.contentType ?? null,
       file_size: file?.size ?? null,
       active: s.active,
+      is_active: s.active,
+      state: s.archived ? "archived" : s.active ? "active" : "inactive",
       stale,
       stale_reason: stale ? "non_current_reference" : null,
+      ...(s.activated_by ? { activated_by: s.activated_by } : {}),
+      ...(s.activated_at ? { activated_at: s.activated_at } : {}),
+      ...(s.activation_reason ? { activation_reason: s.activation_reason } : {}),
+      ...(s.archived_at ? { archived_at: s.archived_at } : {}),
       created_by: s.created_by,
       created_at: s.created_at,
     };
@@ -406,17 +426,38 @@ export class CollabContractSimulator {
       progress: e.progress,
       created_at: e.created_at,
       updated_at: e.updated_at,
+      ...(e.archived_at ? { archived_at: e.archived_at } : {}),
       ...(includeRefs
         ? {
-            solutions: [...this.solutions.values()].filter((s) => s.epic === e.id).map((s) => s.id),
+            solutions: [...this.solutions.values()]
+              .filter((s) => s.epic === e.id && !s.archived)
+              .map((s) => s.id),
             stories: [...this.stories.values()].filter((s) => s.epic === e.id).map((s) => s.id),
           }
         : {}),
     };
   }
 
-  private epicPermissions(): string[] {
-    return ["epic.read", "epic.create", "epic.update", "epic.archive"];
+  private canRun(permission: string): boolean {
+    return !this.options.allow || this.options.allow(permission);
+  }
+
+  private epicAllowedActions(): string[] {
+    const actions: string[] = [];
+    if (this.canRun("epic.update")) actions.push("update");
+    if (this.canRun("epic.archive")) actions.push("archive");
+    return actions;
+  }
+
+  private solutionAllowedActions(s: SimSolution): string[] {
+    if (s.archived) return [];
+    const actions: string[] = [];
+    if (this.canRun("solution.update")) {
+      actions.push("update");
+      if (!s.active) actions.push("activate");
+    }
+    if (this.canRun("solution.archive")) actions.push("archive");
+    return actions;
   }
 
   async handle(req: SimRequest): Promise<{ status: number; body: unknown; headers?: Record<string, string> }> {
@@ -431,7 +472,9 @@ export class CollabContractSimulator {
       if (method === "GET" && !id) {
         const denied = this.authorize("epic.read");
         if (denied) return this.error(denied);
+        const includeArchived = req.query.get("include_archived") === "true";
         const items = [...this.epics.values()]
+          .filter((e) => includeArchived || !e.archived)
           .filter((e) => this.scopeMatches(e.scope, req.query))
           .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
           .map((e) => this.epicView(e, false));
@@ -442,7 +485,7 @@ export class CollabContractSimulator {
         if (denied) return this.error(denied);
         const epic = this.epics.get(id);
         if (!epic) return this.error({ status: 404, code: "NOT_FOUND", message: "epic not found" });
-        return this.ok(this.epicView(epic, true), this.epicPermissions());
+        return this.ok(this.epicView(epic, true), epic.archived ? [] : this.epicAllowedActions());
       }
       if (method === "POST" && !id) {
         const denied = this.authorize("epic.create");
@@ -484,9 +527,11 @@ export class CollabContractSimulator {
           progress: 0,
           created_at: this.now(),
           updated_at: this.now(),
+          archived: false,
+          archived_at: null,
         };
         this.epics.set(epic.id, epic);
-        const resp = this.ok(this.epicView(epic, true), this.epicPermissions());
+        const resp = this.ok(this.epicView(epic, true), this.epicAllowedActions());
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -500,11 +545,27 @@ export class CollabContractSimulator {
         if (replay) return replay;
         const epic = this.epics.get(id);
         if (!epic) return this.error({ status: 404, code: "NOT_FOUND", message: "epic not found" });
+        if (epic.archived) {
+          return this.error({ status: 422, code: "INVALID_EDGE", message: "epic is archived" });
+        }
         const conflict = this.ifMatch(req, epic.rev);
         if (conflict) return this.error(conflict);
         if (method === "DELETE") {
-          this.epics.delete(id);
-          const resp = { status: 204, body: "" };
+          const hasChildren =
+            [...this.solutions.values()].some((s) => s.epic === id && !s.archived) ||
+            [...this.stories.values()].some((s) => s.epic === id);
+          if (hasChildren) {
+            return this.error({
+              status: 422,
+              code: "INVALID_EDGE",
+              message: "epic has associated solution versions or stories and cannot be archived",
+            });
+          }
+          epic.archived = true;
+          epic.archived_at = this.now();
+          epic.rev += 1;
+          epic.updated_at = this.now();
+          const resp = this.ok(this.epicView(epic, true), []);
           this.store(guard.idemKey!, req, resp);
           return resp;
         }
@@ -524,7 +585,7 @@ export class CollabContractSimulator {
         }
         epic.rev += 1;
         epic.updated_at = this.now();
-        const resp = this.ok(this.epicView(epic, true), this.epicPermissions());
+        const resp = this.ok(this.epicView(epic, true), this.epicAllowedActions());
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -537,7 +598,9 @@ export class CollabContractSimulator {
         if (denied) return this.error(denied);
         const epicFilter = req.query.get("epic");
         const typeFilter = req.query.get("type");
+        const includeArchived = req.query.get("include_archived") === "true";
         const items = [...this.solutions.values()]
+          .filter((s) => includeArchived || !s.archived)
           .filter((s) => this.scopeMatches(s.scope, req.query))
           .filter((s) => !epicFilter || s.epic === epicFilter)
           .filter((s) => !typeFilter || s.type === typeFilter)
@@ -550,7 +613,49 @@ export class CollabContractSimulator {
         if (denied) return this.error(denied);
         const solution = this.solutions.get(id);
         if (!solution) return this.error({ status: 404, code: "NOT_FOUND", message: "solution not found" });
-        return this.ok(this.solutionView(solution), ["solution.read", "solution.update", "solution.archive"]);
+        return this.ok(this.solutionView(solution), this.solutionAllowedActions(solution));
+      }
+      if (method === "PATCH" && id && !action) {
+        const denied = this.authorize("solution.update");
+        if (denied) return this.error(denied);
+        const guard = this.writeGuard(req);
+        if (guard.error) return this.error(guard.error);
+        const replay = this.replay(guard.idemKey!);
+        if (replay) return replay;
+        const solution = this.solutions.get(id);
+        if (!solution) return this.error({ status: 404, code: "NOT_FOUND", message: "solution not found" });
+        if (solution.archived) {
+          return this.error({ status: 422, code: "INVALID_EDGE", message: "solution version is archived" });
+        }
+        const conflict = this.ifMatch(req, solution.rev);
+        if (conflict) return this.error(conflict);
+        const unknown = this.unknownFields(req.body, SOLUTION_PATCH_FIELDS);
+        if (unknown) return this.error(unknown);
+        const body = req.body as Record<string, unknown>;
+        if (!["no", "tag", "reason", "file"].some((k) => body[k] !== undefined)) {
+          return this.error({ status: 400, code: "INVALID_FIELD", message: "at least one editable field must be provided" });
+        }
+        for (const field of ["no", "tag", "reason"] as const) {
+          if (body[field] !== undefined) {
+            if (typeof body[field] !== "string" || !(body[field] as string).trim()) {
+              return this.error({ status: 400, code: "INVALID_FIELD", message: `${field} is required`, field });
+            }
+            solution[field] = (body[field] as string).trim();
+          }
+        }
+        if (body.file !== undefined) {
+          if (body.file === null || body.file === "") {
+            solution.file = null;
+          } else if (typeof body.file === "string" && this.attachments.has(body.file)) {
+            solution.file = body.file;
+          } else {
+            return this.error({ status: 400, code: "INVALID_FIELD", message: "file must reference an uploaded attachment", field: "file" });
+          }
+        }
+        solution.rev += 1;
+        const resp = this.ok(this.solutionView(solution), this.solutionAllowedActions(solution));
+        this.store(guard.idemKey!, req, resp);
+        return resp;
       }
       if (method === "POST" && !id) {
         const denied = this.authorize("solution.create");
@@ -567,6 +672,10 @@ export class CollabContractSimulator {
         if (typeof body.epic !== "string" || !this.epics.has(body.epic)) {
           return this.error({ status: 404, code: "NOT_FOUND", message: "epic not found", field: "epic" });
         }
+        const parentEpic = this.epics.get(body.epic)!;
+        if (parentEpic.archived) {
+          return this.error({ status: 422, code: "INVALID_EDGE", message: "epic is archived" });
+        }
         if (body.type !== "product" && body.type !== "tech") {
           return this.error({ status: 400, code: "INVALID_FIELD", message: "type must be product or tech", field: "type" });
         }
@@ -577,10 +686,15 @@ export class CollabContractSimulator {
         }
         let fileId: string | null = null;
         if (body.file !== undefined && body.file !== null) {
-          if (typeof body.file !== "string" || !this.attachments.has(body.file)) {
+          const fileRef = typeof body.file === "string" ? body.file : null;
+          const attachment = fileRef ? this.attachments.get(fileRef) : null;
+          if (!fileRef || !attachment) {
             return this.error({ status: 400, code: "INVALID_FIELD", message: "file must reference an uploaded attachment", field: "file" });
           }
-          fileId = body.file;
+          if (!parentEpic.requirement_id || attachment.requirementId !== parentEpic.requirement_id) {
+            return this.error({ status: 400, code: "INVALID_FIELD", message: "file must belong to the epic requirement", field: "file" });
+          }
+          fileId = fileRef;
         }
         const solution: SimSolution = {
           id: this.nextId("sol"),
@@ -593,11 +707,16 @@ export class CollabContractSimulator {
           reason: (body.reason as string).trim(),
           file: fileId,
           active: false,
+          archived: false,
+          archived_at: null,
+          activated_by: null,
+          activated_at: null,
+          activation_reason: null,
           created_by: "user-1",
           created_at: this.now(),
         };
         this.solutions.set(solution.id, solution);
-        const resp = this.ok(this.solutionView(solution), ["solution.read", "solution.update", "solution.archive"]);
+        const resp = this.ok(this.solutionView(solution), this.solutionAllowedActions(solution));
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -610,6 +729,9 @@ export class CollabContractSimulator {
         if (replay) return replay;
         const solution = this.solutions.get(id);
         if (!solution) return this.error({ status: 404, code: "NOT_FOUND", message: "solution not found" });
+        if (solution.archived) {
+          return this.error({ status: 422, code: "INVALID_EDGE", message: "archived solution version cannot be activated" });
+        }
         const conflict = this.ifMatch(req, solution.rev);
         if (conflict) return this.error(conflict);
         const unknown = this.unknownFields(req.body, ACTIVATE_FIELDS);
@@ -625,8 +747,11 @@ export class CollabContractSimulator {
           }
         }
         solution.active = true;
+        solution.activated_by = "user-1";
+        solution.activated_at = this.now();
+        solution.activation_reason = body.reason.trim();
         solution.rev += 1;
-        const resp = this.ok(this.solutionView(solution), ["solution.read", "solution.update", "solution.archive"]);
+        const resp = this.ok(this.solutionView(solution), this.solutionAllowedActions(solution));
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -639,15 +764,29 @@ export class CollabContractSimulator {
         if (replay) return replay;
         const solution = this.solutions.get(id);
         if (!solution) return this.error({ status: 404, code: "NOT_FOUND", message: "solution not found" });
+        if (solution.archived) {
+          return this.error({ status: 422, code: "INVALID_EDGE", message: "solution version is already archived" });
+        }
+        if (solution.active || solution.activated_at) {
+          return this.error({
+            status: 422,
+            code: "INVALID_EDGE",
+            message: "only unactivated draft solution versions can be archived",
+          });
+        }
         const conflict = this.ifMatch(req, solution.rev);
         if (conflict) return this.error(conflict);
         if (this.referencedSolutionIds().has(id)) {
-          // Assumption: the contract says only unreferenced versions may be
-          // archived but names no dedicated code; T-08a/architect to confirm.
-          return this.error({ status: 409, code: "SOLUTION_REFERENCED", message: "solution version is referenced by a story" });
+          return this.error({
+            status: 422,
+            code: "INVALID_EDGE",
+            message: "solution version is referenced by stories and cannot be archived",
+          });
         }
-        this.solutions.delete(id);
-        const resp = { status: 204, body: "" };
+        solution.archived = true;
+        solution.archived_at = this.now();
+        solution.rev += 1;
+        const resp = this.ok(this.solutionView(solution), []);
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -665,8 +804,10 @@ export class CollabContractSimulator {
           const staleRefs = s.solution_refs.some((refId) => {
             const sol = this.solutions.get(refId);
             if (!sol) return false;
-            const current = [...this.solutions.values()].find((v) => v.epic === sol.epic && v.type === sol.type && v.active);
-            return !sol.active && !!current;
+            const current = [...this.solutions.values()].find(
+              (v) => v.epic === sol.epic && v.type === sol.type && v.active && !v.archived,
+            );
+            return !sol.active && !sol.archived && !!current;
           });
           const missingRef = s.solution_refs.some((refId) => !this.solutions.has(refId));
           const stale = staleRefs || missingRef;
@@ -724,6 +865,23 @@ export class CollabContractSimulator {
         if (!form || !file || typeof file === "string") {
           return this.error({ status: 400, code: "INVALID_FIELD", message: "file is required", field: "file" });
         }
+        const allowedFields = new Set([
+          "scope_kind", "tenant_id", "workspace_id", "project_id", "requirement_id", "note_id",
+        ]);
+        for (const key of form.keys()) {
+          if (key !== "file" && !allowedFields.has(key)) {
+            return this.error({ status: 400, code: "INVALID_FIELD", message: "unknown multipart field", field: key });
+          }
+        }
+        const requirementId = String(form.get("requirement_id") ?? "").trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requirementId)) {
+          return this.error({
+            status: 400,
+            code: "INVALID_FIELD",
+            message: "requirement_id must be a canonical UUID",
+            field: "requirement_id",
+          });
+        }
         const name = "name" in file && typeof (file as File).name === "string" ? (file as File).name : "file";
         const type = file.type || "application/octet-stream";
         if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -737,9 +895,18 @@ export class CollabContractSimulator {
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
         const id = this.nextId("att");
-        const attachment: SimAttachment = { id, name, contentType: type, size: file.size, bytes, scope: {} };
+        const attachment: SimAttachment = {
+          id, name, contentType: type, size: file.size, bytes, scope: {},
+          requirementId,
+        };
         this.attachments.set(id, attachment);
-        const resp = this.ok({ id, name, content_type: type, size: file.size }, ["attachment.read"]);
+        const resp = this.ok({
+          id,
+          filename: name,
+          content_type: type,
+          size_bytes: file.size,
+          requirement_id: requirementId,
+        }, ["download"]);
         this.store(guard.idemKey!, req, resp);
         return resp;
       }
@@ -759,7 +926,13 @@ export class CollabContractSimulator {
         if (denied) return this.error(denied);
         const attachment = this.attachments.get(id);
         if (!attachment) return this.error({ status: 404, code: "NOT_FOUND", message: "attachment not found" });
-        return this.ok({ id, name: attachment.name, content_type: attachment.contentType, size: attachment.size }, ["attachment.read"]);
+        return this.ok({
+          id,
+          filename: attachment.name,
+          content_type: attachment.contentType,
+          size_bytes: attachment.size,
+          requirement_id: attachment.requirementId,
+        }, ["download"]);
       }
     }
 

@@ -100,7 +100,7 @@
     "archive": "Archiver",
     "archive_denied": "Seuls les administrateurs de l'espace de travail peuvent archiver des versions",
     "archive_confirm_title": "Archiver cette version ?",
-    "archive_confirm_desc": "La version {{version}} sera archivée. Les histoires qui la référencent recevront une invite de rattachement.",
+    "archive_confirm_desc": "La version {{version}} sera archivée. Seules les versions brouillon non référencées peuvent être archivées.",
     "archive_confirm": "Archiver",
     "archive_cancel": "Annuler",
     "archiving": "Archivage...",
@@ -108,7 +108,8 @@
     "archive_conflict": "Cette version a changé depuis votre chargement. Actualisez et réessayez.",
     "archive_error_fallback": "Impossible d'archiver la version",
     "stale_title": "Cette version est référencée mais n'est plus actuelle",
-    "stale_hint": "Les histoires rattachées afficheront une invite de référence obsolète jusqu'à leur passage à la version actuelle."
+    "stale_hint": "Les histoires rattachées afficheront une invite de référence obsolète jusqu'à leur passage à la version actuelle.",
+    "archive_invalid_edge": "Seules les versions brouillon non référencées peuvent être archivées."
   },
   "upload": {
     "title": "Importer une version de solution",
@@ -132,7 +133,8 @@
     "submitting": "Importation...",
     "cancel": "Annuler",
     "created": "Version de solution importée",
-    "error_fallback": "Impossible d'importer la version de solution"
+    "error_fallback": "Impossible d'importer la version de solution",
+    "requirement_missing": "Cet epic n'est lié à aucune exigence : l'ajout d'une pièce jointe est impossible."
   },
   "activate": {
     "title": "Définir la version actuelle",
@@ -152,11 +154,11 @@
     "rev_conflict": "Cet élément a changé depuis votre chargement. Actualisez et réessayez.",
     "key_reused": "Cette requête a déjà été traitée avec un contenu différent. Actualisez et réessayez.",
     "baseline_required": "Une épopée nécessite une base d'exigences confirmée",
-    "solution_referenced": "Cette version est encore référencée par des histoires. Retirez ces références avant de l'archiver.",
     "denied": "Vous n'avez pas la permission d'effectuer cette action",
     "human_required": "Cette action nécessite une approbation pour continuer",
     "not_found": "Élément introuvable ou accès refusé",
     "invalid_field": "Certains champs sont invalides. Vérifiez la saisie et réessayez.",
-    "request_failed": "La requête a échoué. Réessayez."
+    "request_failed": "La requête a échoué. Réessayez.",
+    "invalid_edge": "Cette action n'est pas autorisée dans l'état actuel."
   }
 }

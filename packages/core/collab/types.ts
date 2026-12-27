@@ -58,8 +58,11 @@ export interface SolutionVersion {
   reason: string;
   fileId: string | null;
   fileName: string | null;
+  fileContentType: string | null;
   fileSize: number | null;
   active: boolean;
+  /** Server lifecycle state: `inactive`, `active`, or `archived`. */
+  state: string | null;
   /**
    * True when the version is referenced by a story and is no longer the
    * current (active) version for its epic + type. The server marks it; the
@@ -67,6 +70,10 @@ export interface SolutionVersion {
    */
   stale: boolean;
   staleReason: string | null;
+  activatedBy: string | null;
+  activatedAt: string | null;
+  activationReason: string | null;
+  archivedAt: string | null;
   createdBy: string | null;
   createdAt: string | null;
   allowedActions: string[];

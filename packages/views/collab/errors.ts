@@ -19,8 +19,9 @@ export function useCollabErrorMessage(): (err: unknown) => string {
         return t(($) => $.errors.key_reused);
       case "BASELINE_REQUIRED":
         return t(($) => $.errors.baseline_required);
+      case "INVALID_EDGE":
       case "SOLUTION_REFERENCED":
-        return t(($) => $.errors.solution_referenced);
+        return t(($) => $.errors.invalid_edge);
       case "DENIED":
       case "ROLE_FORBIDDEN":
       case "ROLE_UNMAPPED":

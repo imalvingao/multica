@@ -333,11 +333,11 @@ export class CollabClient {
 
   // ----------------------------------------------------------- Attachments
 
-  async uploadAttachment(file: File, scope: CollabScope): Promise<AttachmentInfo> {
+  async uploadAttachment(file: File, scope: CollabScope, requirementId: string): Promise<AttachmentInfo> {
     const check = validateAttachmentFile(file);
     if (!check.ok) {
       throw new CollabError({
-        code: check.reason === "too_large" ? "INVALID_FIELD" : "INVALID_FIELD",
+        code: "INVALID_FIELD",
         message: check.reason === "too_large"
           ? "File exceeds the 50 MB attachment limit"
           : check.reason === "svg" ? "SVG files are not accepted" : "File is empty",
@@ -346,12 +346,24 @@ export class CollabClient {
         status: 400,
       });
     }
+    const requirement = requirementId.trim();
+    if (!requirement) {
+      throw new CollabError({
+        code: "INVALID_FIELD",
+        message: "requirement_id is required for attachment uploads",
+        field: "requirement_id",
+        retryable: false,
+        status: 400,
+      });
+    }
+    // The contract parses flat multipart fields (not a JSON `scope` part) and
+    // requires the owning requirement so the attachment can back its solutions.
     const form = new FormData();
-    form.append("scope", JSON.stringify(scope));
     form.append("scope_kind", scope.kind);
     if (scope.tenant_id) form.append("tenant_id", scope.tenant_id);
     if (scope.workspace_id) form.append("workspace_id", scope.workspace_id);
     if (scope.project_id) form.append("project_id", scope.project_id);
+    form.append("requirement_id", requirement);
     form.append("file", file, file.name);
     try {
       const raw = await this.http.requestMultipart(`${COLLAB_API_BASE}/attachments`, {

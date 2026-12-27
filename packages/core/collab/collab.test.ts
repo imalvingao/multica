@@ -8,6 +8,7 @@ import { parseEpicEnvelope, parseEpicList, parseSolutionList, parseStoryList } f
 import { workspaceScope } from "./mutations";
 
 const WS = "ws-1";
+const REQUIREMENT_EPIC = "33333333-3333-4333-8333-333333333333";
 const CONFIRMED_BASELINE = "22222222-2222-4222-8222-222222222222";
 const DRAFT_BASELINE = "22222222-2222-4222-8222-222222222999";
 
@@ -54,7 +55,7 @@ describe("collab contract simulation — epics", () => {
     expect(created.requirementTitle).toBe("史诗与方案版本管理");
     expect(created.followers).toEqual(["user-2"]);
     expect(created.rev).toBe(1);
-    expect(created.allowedActions).toContain("epic.update");
+    expect(created.allowedActions).toContain("update");
 
     const list = await client.listEpics({ scope_kind: "workspace", workspace_id: WS });
     expect(list.items.map((e) => e.id)).toEqual([created.id]);
@@ -65,7 +66,7 @@ describe("collab contract simulation — epics", () => {
 
     const fetched = await client.getEpic(created.id);
     expect(fetched.id).toBe(created.id);
-    expect(fetched.allowedActions).toEqual(expect.arrayContaining(["epic.read", "epic.update"]));
+    expect(fetched.allowedActions).toEqual(expect.arrayContaining(["update"]));
   });
 
   it("updates with If-Match and rejects stale rev with REV_CONFLICT", async () => {
@@ -204,11 +205,34 @@ describe("collab contract simulation — solution versions", () => {
     const v1Fresh = product.find((s) => s.id === v1.id)!;
     const techFresh = tech[0]!;
     await expect(client.archiveSolution(v1Fresh.id, v1Fresh.rev)).rejects.toMatchObject({
-      info: { code: "SOLUTION_REFERENCED", status: 409 },
+      info: { code: "INVALID_EDGE", status: 422 },
     });
     await client.archiveSolution(techFresh.id, techFresh.rev);
     const afterArchive = await client.listSolutions({ workspace_id: WS, epic: epic.id });
     expect(afterArchive.items.map((s) => s.id)).not.toContain(tech1.id);
+  });
+
+  it("rejects archiving active or previously activated versions with INVALID_EDGE", async () => {
+    const { client } = setup();
+    const epic = await seedEpic(client);
+    const v1 = await client.createSolution({
+      scope: workspaceScope(WS), epic: epic.id, type: "product", no: "v1", tag: "t", reason: "r",
+    });
+    const v2 = await client.createSolution({
+      scope: workspaceScope(WS), epic: epic.id, type: "product", no: "v2", tag: "t", reason: "r",
+    });
+    await client.activateSolution(v1.id, v1.rev, "first");
+    const active = (await client.listSolutions({ workspace_id: WS, epic: epic.id })).items.find((s) => s.id === v1.id)!;
+    await expect(client.archiveSolution(active.id, active.rev)).rejects.toMatchObject({
+      info: { code: "INVALID_EDGE", status: 422 },
+    });
+    await client.activateSolution(v2.id, v2.rev, "switch");
+    const previous = (await client.listSolutions({ workspace_id: WS, epic: epic.id })).items.find((s) => s.id === v1.id)!;
+    expect(previous).toMatchObject({ active: false, state: "inactive" });
+    expect(previous.activatedAt).toBeTruthy();
+    await expect(client.archiveSolution(previous.id, previous.rev)).rejects.toMatchObject({
+      info: { code: "INVALID_EDGE", status: 422 },
+    });
   });
 
   it("requires a non-empty reason to activate and validates solution fields", async () => {
@@ -240,10 +264,13 @@ describe("collab contract simulation — solution versions", () => {
 
 describe("collab contract simulation — attachments and permissions", () => {
   it("uploads and downloads an attachment through the contract boundary", async () => {
-    const { client } = setup();
+    const { sim, client } = setup();
     const file = new File(["方案正文内容"], "solution.md", { type: "text/markdown" });
-    const uploaded = await client.uploadAttachment(file, workspaceScope(WS));
+    const uploaded = await client.uploadAttachment(file, workspaceScope(WS), REQUIREMENT_EPIC);
     expect(uploaded).toMatchObject({ name: "solution.md", contentType: "text/markdown", size: file.size });
+    const upload = [...sim.requests].reverse().find((r) => r.method === "POST" && r.path === "/attachments");
+    expect(upload?.form?.get("requirement_id")).toBe(REQUIREMENT_EPIC);
+    expect(upload?.form?.has("scope")).toBe(false);
     const blob = await client.downloadAttachment(uploaded.id);
     expect(await blob.text()).toBe("方案正文内容");
 
@@ -267,7 +294,9 @@ describe("collab contract simulation — attachments and permissions", () => {
     expect(validateAttachmentFile(new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }))).toEqual({ ok: false, reason: "svg" });
     expect(validateAttachmentFile({ name: "big.zip", type: "application/zip", size: 50 * 1024 * 1024 + 1 } as File)).toEqual({ ok: false, reason: "too_large" });
 
-    await expect(client.uploadAttachment(new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }), workspaceScope(WS))).rejects.toMatchObject({
+    await expect(
+      client.uploadAttachment(new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }), workspaceScope(WS), REQUIREMENT_EPIC),
+    ).rejects.toMatchObject({
       info: { code: "INVALID_FIELD", field: "file" },
     });
 

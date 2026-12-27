@@ -86,15 +86,21 @@ const RawSolutionSchema = z.object({
   file: RawFileSchema.nullable().optional(),
   file_id: nullableString,
   file_name: nullableString,
+  file_content_type: nullableString,
   file_size: nullableNumber,
   active: z.boolean().optional(),
   is_active: z.boolean().optional(),
   state: nullableString,
   stale: z.boolean().optional(),
   stale_reason: nullableString,
+  activated_by: idLike.nullable().optional(),
+  activated_at: nullableString,
+  activation_reason: nullableString,
+  archived_at: nullableString,
   created_by: idLike.nullable().optional(),
   creator: idLike.nullable().optional(),
   created_at: nullableString,
+  updated_at: nullableString,
 });
 
 const RawSolutionEnvelopeSchema = z.object({
@@ -145,6 +151,7 @@ const RawAttachmentSchema = z.object({
   content_type: nullableString,
   mime_type: nullableString,
   size: nullableNumber,
+  size_bytes: nullableNumber,
 });
 
 const RawAttachmentEnvelopeSchema = z.object({
@@ -233,7 +240,7 @@ function normalizeAttachment(raw: z.infer<typeof RawAttachmentSchema>): Attachme
     id: raw.id,
     name: attachmentName(raw),
     contentType: nonEmpty(raw.content_type, raw.mime_type),
-    size: raw.size ?? null,
+    size: raw.size ?? raw.size_bytes ?? null,
   };
 }
 
@@ -258,10 +265,16 @@ function normalizeSolution(raw: RawSolution, allowedActions: string[] = []): Sol
     reason: nonEmpty(raw.reason, raw.change_note, raw.description) ?? "",
     fileId,
     fileName: nonEmpty(file?.name, file?.filename, file?.file_name, raw.file_name),
+    fileContentType: nonEmpty(file?.content_type, file?.mime_type, raw.file_content_type),
     fileSize: file?.size ?? raw.file_size ?? null,
     active,
+    state: nonEmpty(raw.state) ?? (active ? "active" : null),
     stale: raw.stale ?? (!active && !!raw.stale_reason),
     staleReason: nonEmpty(raw.stale_reason),
+    activatedBy: nonEmpty(idOf(raw.activated_by)),
+    activatedAt: nonEmpty(raw.activated_at),
+    activationReason: nonEmpty(raw.activation_reason),
+    archivedAt: nonEmpty(raw.archived_at),
     createdBy: nonEmpty(idOf(raw.created_by), idOf(raw.creator)),
     createdAt: nonEmpty(raw.created_at),
     allowedActions,

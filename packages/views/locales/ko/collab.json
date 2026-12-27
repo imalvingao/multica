@@ -100,7 +100,7 @@
     "archive": "보관",
     "archive_denied": "워크스페이스 관리자만 버전을 보관할 수 있습니다",
     "archive_confirm_title": "이 버전을 보관할까요?",
-    "archive_confirm_desc": "버전 {{version}}이(가) 보관됩니다. 계속 참조하는 스토리에는 재지정 안내가 표시됩니다.",
+    "archive_confirm_desc": "버전 {{version}}이(가) 보관됩니다. 참조되지 않은 초안 버전만 보관할 수 있습니다.",
     "archive_confirm": "보관",
     "archive_cancel": "취소",
     "archiving": "보관 중...",
@@ -108,7 +108,8 @@
     "archive_conflict": "불러온 뒤 이 버전이 변경되었습니다. 새로고침 후 다시 시도하세요.",
     "archive_error_fallback": "버전을 보관하지 못했습니다",
     "stale_title": "이 버전은 참조 중이지만 더 이상 현재 유효 버전이 아닙니다",
-    "stale_hint": "이 버전을 참조하는 스토리는 현재 유효 버전으로 바꿀 때까지 만료된 참조 안내를 계속 표시합니다."
+    "stale_hint": "이 버전을 참조하는 스토리는 현재 유효 버전으로 바꿀 때까지 만료된 참조 안내를 계속 표시합니다.",
+    "archive_invalid_edge": "참조되지 않은 초안 버전만 보관할 수 있습니다."
   },
   "upload": {
     "title": "안 버전 업로드",
@@ -132,7 +133,8 @@
     "submitting": "업로드 중...",
     "cancel": "취소",
     "created": "안 버전이 업로드되었습니다",
-    "error_fallback": "안 버전을 업로드하지 못했습니다"
+    "error_fallback": "안 버전을 업로드하지 못했습니다",
+    "requirement_missing": "이 에픽에 연결된 요구사항이 없어 첨부 파일을 업로드할 수 없습니다."
   },
   "activate": {
     "title": "현재 유효 버전으로 설정",
@@ -152,11 +154,11 @@
     "rev_conflict": "불러온 뒤 항목이 변경되었습니다. 새로고침 후 다시 시도하세요.",
     "key_reused": "같은 요청이 다른 내용으로 이미 처리되었습니다. 새로고침 후 다시 시도하세요.",
     "baseline_required": "에픽에는 확정된 요구사항 기준선이 필요합니다",
-    "solution_referenced": "이 버전은 아직 스토리에서 참조 중입니다. 참조를 정리한 후 보관하세요.",
     "denied": "이 작업을 수행할 권한이 없습니다",
     "human_required": "이 작업은 승인 후 계속할 수 있습니다",
     "not_found": "항목을 찾을 수 없거나 접근 권한이 없습니다",
     "invalid_field": "일부 입력값이 올바르지 않습니다. 확인 후 다시 시도하세요.",
-    "request_failed": "요청에 실패했습니다. 다시 시도하세요."
+    "request_failed": "요청에 실패했습니다. 다시 시도하세요.",
+    "invalid_edge": "현재 상태에서는 이 작업을 수행할 수 없습니다."
   }
 }

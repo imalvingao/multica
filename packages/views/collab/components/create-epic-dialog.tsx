@@ -33,7 +33,7 @@ import {
 import { useCollabErrorMessage } from "../errors";
 
 const SELECT_CLASS =
-  "h-8 w-full rounded-md border border-input bg-background px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50";
+  "h-8 w-full rounded-md border border-input bg-background px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 export function CreateEpicDialog({
   open,

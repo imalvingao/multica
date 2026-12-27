@@ -100,7 +100,7 @@
     "archive": "封存",
     "archive_denied": "僅工作區管理員可以封存版本",
     "archive_confirm_title": "封存此版本？",
-    "archive_confirm_desc": "版本 {{version}} 將被封存。仍引用此版本的故事會收到重新綁定提示。",
+    "archive_confirm_desc": "版本 {{version}} 將被封存。僅未被引用的草稿版本可以封存。",
     "archive_confirm": "封存",
     "archive_cancel": "取消",
     "archiving": "封存中...",
@@ -108,7 +108,8 @@
     "archive_conflict": "此版本在你載入後已發生變化，請重新整理後重試。",
     "archive_error_fallback": "無法封存此版本",
     "stale_title": "此版本被故事引用但已非目前生效版本",
-    "stale_hint": "仍綁定此版本的故事會持續顯示過期引用提示，直到切換至目前生效版本。"
+    "stale_hint": "仍綁定此版本的故事會持續顯示過期引用提示，直到切換至目前生效版本。",
+    "archive_invalid_edge": "僅未被引用的草稿版本可以封存。"
   },
   "upload": {
     "title": "上傳方案版本",
@@ -132,7 +133,8 @@
     "submitting": "上傳中...",
     "cancel": "取消",
     "created": "方案版本已上傳",
-    "error_fallback": "無法上傳方案版本"
+    "error_fallback": "無法上傳方案版本",
+    "requirement_missing": "此史詩未關聯需求，無法上傳附件。"
   },
   "activate": {
     "title": "設為目前生效版本",
@@ -152,11 +154,11 @@
     "rev_conflict": "此內容在你載入後已發生變化，請重新整理後重試。",
     "key_reused": "此請求已以不同內容處理過，請重新整理後重試。",
     "baseline_required": "史詩必須關聯已確認的需求基線",
-    "solution_referenced": "此版本仍被故事引用，請先處理引用後再封存。",
     "denied": "你沒有執行此操作的權限",
     "human_required": "此操作需要核准後才能繼續",
     "not_found": "找不到此內容，或你沒有存取權限",
     "invalid_field": "部分欄位無效，請檢查輸入後重試。",
-    "request_failed": "請求失敗，請重試。"
+    "request_failed": "請求失敗，請重試。",
+    "invalid_edge": "目前狀態下不允許執行此操作。"
   }
 }

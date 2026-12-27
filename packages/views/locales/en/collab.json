@@ -100,7 +100,7 @@
     "archive": "Archive",
     "archive_denied": "Only workspace admins can archive versions",
     "archive_confirm_title": "Archive this version?",
-    "archive_confirm_desc": "Version {{version}} will be archived. Stories still referencing it will be prompted to re-pin.",
+    "archive_confirm_desc": "Version {{version}} will be archived. Only unreferenced draft versions can be archived.",
     "archive_confirm": "Archive",
     "archive_cancel": "Cancel",
     "archiving": "Archiving...",
@@ -108,7 +108,8 @@
     "archive_conflict": "This version changed since you loaded it. Refresh and try again.",
     "archive_error_fallback": "Could not archive the version",
     "stale_title": "This version is referenced but no longer current",
-    "stale_hint": "Stories pinned to it will show a stale reference prompt until they switch to the current version."
+    "stale_hint": "Stories pinned to it will show a stale reference prompt until they switch to the current version.",
+    "archive_invalid_edge": "Only unreferenced draft versions can be archived."
   },
   "upload": {
     "title": "Upload solution version",
@@ -132,7 +133,8 @@
     "submitting": "Uploading...",
     "cancel": "Cancel",
     "created": "Solution version uploaded",
-    "error_fallback": "Could not upload the solution version"
+    "error_fallback": "Could not upload the solution version",
+    "requirement_missing": "This epic has no linked requirement, so attachments cannot be uploaded."
   },
   "activate": {
     "title": "Set current version",
@@ -152,11 +154,11 @@
     "rev_conflict": "This item changed since you loaded it. Refresh and try again.",
     "key_reused": "This request was already processed with different content. Refresh and try again.",
     "baseline_required": "An epic requires a confirmed requirement baseline",
-    "solution_referenced": "This version is still referenced by stories. Resolve those references before archiving.",
     "denied": "You do not have permission to do this",
     "human_required": "This action needs approval before it can continue",
     "not_found": "The item was not found or you do not have access",
     "invalid_field": "Some fields are invalid. Check the input and try again.",
-    "request_failed": "The request failed. Try again."
+    "request_failed": "The request failed. Try again.",
+    "invalid_edge": "This action isn't allowed in the current state."
   }
 }

@@ -100,7 +100,7 @@
     "archive": "Archivar",
     "archive_denied": "Solo los administradores del espacio de trabajo pueden archivar versiones",
     "archive_confirm_title": "¿Archivar esta versión?",
-    "archive_confirm_desc": "La versión {{version}} se archivará. Las historias que aún la referencian recibirán un aviso para volver a vincular.",
+    "archive_confirm_desc": "La versión {{version}} se archivará. Solo se pueden archivar versiones borrador sin referencias.",
     "archive_confirm": "Archivar",
     "archive_cancel": "Cancelar",
     "archiving": "Archivando...",
@@ -108,7 +108,8 @@
     "archive_conflict": "Esta versión cambió desde que la cargaste. Actualiza e inténtalo de nuevo.",
     "archive_error_fallback": "No se pudo archivar la versión",
     "stale_title": "Esta versión está referenciada pero ya no está vigente",
-    "stale_hint": "Las historias vinculadas a ella mostrarán un aviso de referencia obsoleta hasta que cambien a la versión vigente."
+    "stale_hint": "Las historias vinculadas a ella mostrarán un aviso de referencia obsoleta hasta que cambien a la versión vigente.",
+    "archive_invalid_edge": "Solo se pueden archivar versiones borrador sin referencias."
   },
   "upload": {
     "title": "Subir versión de solución",
@@ -132,7 +133,8 @@
     "submitting": "Subiendo...",
     "cancel": "Cancelar",
     "created": "Versión de solución subida",
-    "error_fallback": "No se pudo subir la versión de solución"
+    "error_fallback": "No se pudo subir la versión de solución",
+    "requirement_missing": "Este epic no tiene un requisito vinculado, así que no se pueden subir archivos adjuntos."
   },
   "activate": {
     "title": "Establecer versión vigente",
@@ -152,11 +154,11 @@
     "rev_conflict": "Este elemento cambió desde que lo cargaste. Actualiza e inténtalo de nuevo.",
     "key_reused": "Esta solicitud ya se procesó con contenido diferente. Actualiza e inténtalo de nuevo.",
     "baseline_required": "Una épica requiere una línea base de requisitos confirmada",
-    "solution_referenced": "Las historias aún hacen referencia a esta versión. Resuelve esas referencias antes de archivarla.",
     "denied": "No tienes permiso para hacer esto",
     "human_required": "Esta acción necesita aprobación para continuar",
     "not_found": "No se encontró el elemento o no tienes acceso",
     "invalid_field": "Algunos campos no son válidos. Revisa la entrada e inténtalo de nuevo.",
-    "request_failed": "La solicitud falló. Inténtalo de nuevo."
+    "request_failed": "La solicitud falló. Inténtalo de nuevo.",
+    "invalid_edge": "Esta acción no está permitida en el estado actual."
   }
 }

@@ -33,11 +33,13 @@ export function UploadSolutionDialog({
   open,
   onOpenChange,
   epicId,
+  requirementId,
   defaultType = "product",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   epicId: string;
+  requirementId?: string | null;
   defaultType?: SolutionType;
 }) {
   const { t } = useT("collab");
@@ -118,13 +120,21 @@ export function UploadSolutionDialog({
         setFileError(fileErrorText(check.reason));
         return;
       }
+      if (!requirementId) {
+        setError(t(($) => $.upload.requirement_missing));
+        return;
+      }
     }
     setError(null);
     setSubmitting(true);
     try {
       let fileId: string | null = null;
       if (file) {
-        const attachment = await client.uploadAttachment(file, writeScope);
+        const attachment = await client.uploadAttachment(
+          file,
+          writeScope,
+          requirementId ?? "",
+        );
         fileId = attachment.id;
       }
       await createSolution.mutateAsync({
@@ -160,7 +170,7 @@ export function UploadSolutionDialog({
               <Label htmlFor="collab-upload-type">{t(($) => $.upload.type_label)}</Label>
               <select
                 id="collab-upload-type"
-                className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
                 value={type}
                 onChange={(e) => setType(e.target.value === "tech" ? "tech" : "product")}
                 disabled={submitting}

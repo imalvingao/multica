@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 const USER_ID = "user-1";
 const WS = "ws-1";
+const TENANT = "tenant-1";
+const REQUIREMENT_EPIC = "33333333-3333-4333-8333-333333333333";
 const CONFIRMED_BASELINE = "22222222-2222-4222-8222-222222222222";
 
 vi.mock("@multica/core/auth", () => {
@@ -52,6 +54,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
   return {
     ...actual,
     useWorkspacePaths: () => actual.paths.workspace("acme"),
+    useCurrentWorkspace: () => ({ id: WS, tenant_id: TENANT }),
   };
 });
 
@@ -81,7 +84,7 @@ function setupSim(options?: ConstructorParameters<typeof CollabContractSimulator
   vi.stubGlobal("fetch", sim.fetch);
   const http = new ApiClient("http://sim.local");
   const client = new CollabClient(http);
-  return { sim, client };
+  return { sim, http, client };
 }
 
 function renderPage(ui: ReactNode, client: CollabClient) {
@@ -108,7 +111,7 @@ function renderPage(ui: ReactNode, client: CollabClient) {
 
 async function seedEpic(client: CollabClient, title = "结算史诗") {
   return client.createEpic({
-    scope: workspaceScope(WS),
+    scope: workspaceScope(WS, TENANT),
     title,
     baseline: CONFIRMED_BASELINE,
     owner: USER_ID,
@@ -218,7 +221,7 @@ describe("EpicDetailPage", () => {
     const { sim, client } = setupSim();
     const epic = await seedEpic(client);
     const s1 = await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v1",
@@ -226,7 +229,7 @@ describe("EpicDetailPage", () => {
       reason: "首版方案",
     });
     const s2 = await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v2",
@@ -288,7 +291,7 @@ describe("SolutionVersionsTab", () => {
   ) {
     const epic = await seedEpic(client);
     const s1 = await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v1",
@@ -296,7 +299,7 @@ describe("SolutionVersionsTab", () => {
       reason: "首版方案",
     });
     const s2 = await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v2",
@@ -320,8 +323,10 @@ describe("SolutionVersionsTab", () => {
     expect(screen.getByText("Current")).toBeInTheDocument();
     expect(screen.getByText("首版方案")).toBeInTheDocument();
     expect(screen.getByText(/No Technical solution versions yet/)).toBeInTheDocument();
-
+    const v1Card = screen.getByText("Version v1").closest("li")!;
+    expect(within(v1Card).queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
     const v2Card = screen.getByText("Version v2").closest("li")!;
+    expect(within(v2Card).getByRole("button", { name: "Archive" })).toBeInTheDocument();
     await user.click(within(v2Card).getByRole("button", { name: "Set current" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Set current" }));
@@ -345,7 +350,10 @@ describe("SolutionVersionsTab", () => {
     const user = userEvent.setup();
     const { sim, client } = setupSim();
     const epic = await seedEpic(client);
-    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+    renderPage(
+      <SolutionVersionsTab epicId={epic.id} requirementId={epic.requirementId} />,
+      client,
+    );
 
     expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Upload version" }));
@@ -380,7 +388,11 @@ describe("SolutionVersionsTab", () => {
     await user.click(within(dialog).getByRole("button", { name: "Upload" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"));
-    expect(sim.requests.some((r) => r.method === "POST" && r.path === "/attachments")).toBe(true);
+    const uploadRequest = sim.requests.find((r) => r.method === "POST" && r.path === "/attachments");
+    expect(uploadRequest).toBeTruthy();
+    expect(uploadRequest?.form?.get("requirement_id")).toBe(REQUIREMENT_EPIC);
+    expect(uploadRequest?.form?.get("tenant_id")).toBe(TENANT);
+    expect(uploadRequest?.form?.has("scope")).toBe(false);
     expect(sim.requests.some((r) => r.method === "POST" && r.path === "/solutions")).toBe(true);
     expect(await screen.findByText("Version v1")).toBeInTheDocument();
     expect(screen.getByText(/solution\.pdf/)).toBeInTheDocument();
@@ -395,7 +407,7 @@ describe("SolutionVersionsTab", () => {
     const { sim, client } = setupSim();
     const epic = await seedEpic(client);
     const referenced = await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v1",
@@ -403,7 +415,7 @@ describe("SolutionVersionsTab", () => {
       reason: "被故事引用",
     });
     await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v2",
@@ -418,9 +430,7 @@ describe("SolutionVersionsTab", () => {
     let dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Archive" }));
     expect(
-      await within(dialog).findByText(
-        "This version is still referenced by stories. Resolve those references before archiving.",
-      ),
+      await within(dialog).findByText("Only unreferenced draft versions can be archived."),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
@@ -436,12 +446,20 @@ describe("SolutionVersionsTab", () => {
   it("shows a rev-conflict message when a version changes concurrently", async () => {
     const user = userEvent.setup();
     setRole("admin");
-    const { client } = setupSim();
+    const { http, client } = setupSim();
     const { epic, s2 } = await seedTwoVersions(client);
     renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
     await screen.findByText("Version v2");
-    // Move the version's rev behind the loaded list so If-Match fails.
-    await client.activateSolution(s2.id, s2.rev, "后台切换");
+    // Another editor updates the draft's rev behind the loaded list.
+    await http.request(`/api/collab/v1/solutions/${s2.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "rev-conflict-patch",
+        "If-Match": String(s2.rev),
+      },
+      body: JSON.stringify({ tag: "edited elsewhere" }),
+    });
     await user.click(
       within(screen.getByText("Version v2").closest("li")!).getByRole("button", { name: "Archive" }),
     );
@@ -458,10 +476,11 @@ describe("SolutionVersionsTab", () => {
     const epic = await seedEpic(client);
     const uploaded = await client.uploadAttachment(
       new File(["hello"], "solution.pdf", { type: "application/pdf" }),
-      workspaceScope(WS),
+      workspaceScope(WS, TENANT),
+      REQUIREMENT_EPIC,
     );
     await client.createSolution({
-      scope: workspaceScope(WS),
+      scope: workspaceScope(WS, TENANT),
       epic: epic.id,
       type: "product",
       no: "v1",
@@ -482,7 +501,10 @@ describe("SolutionVersionsTab", () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     try {
-      renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+      renderPage(
+        <SolutionVersionsTab epicId={epic.id} requirementId={epic.requirementId} />,
+        client,
+      );
       const card = (await screen.findByText("Version v1")).closest("li")!;
       await user.click(within(card).getByRole("button", { name: "Download" }));
       await waitFor(() => expect(downloadSpy).toHaveBeenCalledWith(uploaded.id));

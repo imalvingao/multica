@@ -78,9 +78,11 @@ function formatDateTime(value: string | null): string | null {
 
 export function SolutionVersionsTab({
   epicId,
+  requirementId,
   onReload,
 }: {
   epicId: string;
+  requirementId?: string | null;
   onReload?: () => void;
 }) {
   const { t } = useT("collab");
@@ -168,7 +170,9 @@ export function SolutionVersionsTab({
       setArchiveError(
         code === "REV_CONFLICT"
           ? t(($) => $.solutions.archive_conflict)
-          : errorMessage(err) || t(($) => $.solutions.archive_error_fallback),
+          : code === "INVALID_EDGE"
+            ? t(($) => $.solutions.archive_invalid_edge)
+            : errorMessage(err) || t(($) => $.solutions.archive_error_fallback),
       );
     }
   };
@@ -271,6 +275,12 @@ export function SolutionVersionsTab({
                     const created = formatDateTime(sol.createdAt);
                     const fileSize = formatBytes(sol.fileSize);
                     const activateDisabled = sol.active || !canActivate;
+                    // The server archives only unactivated drafts: active and
+                    // previously activated versions are rejected with INVALID_EDGE.
+                    const archivable =
+                      sol.state !== "archived" &&
+                      !sol.activatedAt &&
+                      sol.state !== "active";
                     const archiveDisabled = !canArchive;
 
                     const activateButton = (
@@ -384,18 +394,20 @@ export function SolutionVersionsTab({
                                 </Tooltip>
                               )
                             ) : null}
-                            {canArchive ? (
-                              archiveButton
-                            ) : (
-                              <Tooltip>
-                                <TooltipTrigger render={<span className="inline-flex" />}>
-                                  {archiveButton}
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  {t(($) => $.solutions.archive_denied)}
-                                </TooltipContent>
-                              </Tooltip>
-                            )}
+                            {archivable ? (
+                              canArchive ? (
+                                archiveButton
+                              ) : (
+                                <Tooltip>
+                                  <TooltipTrigger render={<span className="inline-flex" />}>
+                                    {archiveButton}
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    {t(($) => $.solutions.archive_denied)}
+                                  </TooltipContent>
+                                </Tooltip>
+                              )
+                            ) : null}
                           </div>
                         </div>
 
@@ -424,6 +436,7 @@ export function SolutionVersionsTab({
         open={uploadOpen}
         onOpenChange={setUploadOpen}
         epicId={epicId}
+        requirementId={requirementId}
         defaultType={uploadType}
       />
 

@@ -100,7 +100,7 @@
     "archive": "归档",
     "archive_denied": "仅工作区管理员可以归档版本",
     "archive_confirm_title": "归档该版本？",
-    "archive_confirm_desc": "版本 {{version}} 将被归档。仍引用该版本的故事会收到重新绑定提示。",
+    "archive_confirm_desc": "版本 {{version}} 将被归档。仅未被引用的草稿版本可以归档。",
     "archive_confirm": "归档",
     "archive_cancel": "取消",
     "archiving": "归档中...",
@@ -108,7 +108,8 @@
     "archive_conflict": "该版本在你加载后已发生变化，请刷新后重试。",
     "archive_error_fallback": "无法归档该版本",
     "stale_title": "该版本被故事引用但已非当前生效版本",
-    "stale_hint": "仍绑定到该版本的故事会持续显示过期引用提示，直到切换到当前生效版本。"
+    "stale_hint": "仍绑定到该版本的故事会持续显示过期引用提示，直到切换到当前生效版本。",
+    "archive_invalid_edge": "仅未被引用的草稿版本可以归档。"
   },
   "upload": {
     "title": "上传方案版本",
@@ -132,7 +133,8 @@
     "submitting": "上传中...",
     "cancel": "取消",
     "created": "方案版本已上传",
-    "error_fallback": "无法上传方案版本"
+    "error_fallback": "无法上传方案版本",
+    "requirement_missing": "该史诗未关联需求，无法上传附件。"
   },
   "activate": {
     "title": "设为当前生效版本",
@@ -152,11 +154,11 @@
     "rev_conflict": "该内容在你加载后已发生变化，请刷新后重试。",
     "key_reused": "该请求已以不同内容处理过，请刷新后重试。",
     "baseline_required": "史诗必须关联已确认的需求基线",
-    "solution_referenced": "该版本仍被故事引用，请先处理引用后再归档。",
     "denied": "你没有执行该操作的权限",
     "human_required": "该操作需要审批后才能继续",
     "not_found": "未找到该内容，或你没有访问权限",
     "invalid_field": "部分字段无效，请检查输入后重试。",
-    "request_failed": "请求失败，请重试。"
+    "request_failed": "请求失败，请重试。",
+    "invalid_edge": "当前状态下不允许执行该操作。"
   }
 }

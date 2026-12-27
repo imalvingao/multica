@@ -347,6 +347,7 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
               <TabsContent value="solutions">
                 <SolutionVersionsTab
                   epicId={epicId}
+                  requirementId={epic.requirementId}
                   onReload={() => {
                     void epicQuery.refetch();
                     void storiesQuery.refetch();
