@@ -718,6 +718,20 @@ func TestSolutionActivationStaleAndArchive(t *testing.T) {
 	referencedDraftStory := h.seedStory(t, scope, epicID, "Story using draft v4", []string{productV4["id"].(string)})
 	_ = referencedDraftStory
 
+	// Stale judgment requires an unarchived story reference: an unreferenced
+	// older draft with an active sibling stays fresh, while a referenced draft
+	// is reported stale without rewriting the story reference.
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+productV3["id"].(string), h.memberA, "", nil)
+	unreferencedDraft := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if unreferencedDraft["active"] != false || unreferencedDraft["stale"] != false || unreferencedDraft["stale_reason"] != nil {
+		t.Errorf("unreferenced draft stale flag = %#v", unreferencedDraft)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+productV4["id"].(string), h.memberA, "", nil)
+	referencedDraft := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if referencedDraft["active"] != false || referencedDraft["stale"] != true || referencedDraft["stale_reason"] != StaleReasonNonCurrentReference {
+		t.Errorf("referenced draft stale flag = %#v", referencedDraft)
+	}
+
 	// Active and ever-activated versions are rejected even without story refs.
 	archive := func(user, solID, ifMatch string) *httptest.ResponseRecorder {
 		return h.do(http.MethodDelete, APIPrefix+"/solutions/"+solID, user, "", writeHeaders(h.nextKey("sol-del"), ifMatch))
