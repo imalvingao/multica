@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@multica/ui/components/ui/button";
 import { Card, CardContent } from "@multica/ui/components/ui/card";
 import { Input } from "@multica/ui/components/ui/input";
+import { Textarea } from "@multica/ui/components/ui/textarea";
 import {
   DEFAULT_ITERATION_DAYS,
   useCreateIteration,
@@ -22,6 +23,7 @@ import {
 } from "./context";
 import { CollabPageShell, ErrorAlert, PermissionHint } from "./components/common";
 import { FormErrorsSummary, FormField } from "./components/form";
+import { RequirementIdsEditor } from "./components/requirement-ids-editor";
 import { ScopeSelector } from "./components/scope-selector";
 
 /**
@@ -41,6 +43,8 @@ export function IterationCreatePage({
   const ctx = useCollabPageContext(tenantIdProp, pathsProp);
   const [draft, setDraft] = useState<ScopeDraft | null>(null);
   const [name, setName] = useState("");
+  const [goal, setGoal] = useState("");
+  const [requirementIds, setRequirementIds] = useState<string[]>([]);
   const [startAtLocal, setStartAtLocal] = useState("");
   const [endAtLocal, setEndAtLocal] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -63,6 +67,8 @@ export function IterationCreatePage({
     const result = validateIterationForm({
       scope,
       name,
+      goal,
+      requirementIds,
       startAtLocal,
       endAtLocal,
     });
@@ -111,6 +117,28 @@ export function IterationCreatePage({
                 onChange={(event) => setName(event.target.value)}
               />
             </FormField>
+
+            <FormField
+              id="iteration-goal"
+              label={t(($) => $.iterations.fields.goal)}
+              error={errors.goal}
+              hint={t(($) => $.iterations.goal_hint)}
+            >
+              <Textarea
+                id="iteration-goal"
+                value={goal}
+                aria-invalid={errors.goal ? true : undefined}
+                data-testid="iteration-goal-input"
+                onChange={(event) => setGoal(event.target.value)}
+              />
+            </FormField>
+
+            <RequirementIdsEditor
+              rows={requirementIds}
+              onChange={setRequirementIds}
+              errors={errors}
+              disabled={create.isPending}
+            />
 
             <div className="grid gap-4 md:grid-cols-2">
               <FormField

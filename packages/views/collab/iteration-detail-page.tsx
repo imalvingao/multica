@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@multica/ui/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@multica/ui/components/ui/card";
 import { Input } from "@multica/ui/components/ui/input";
+import { Textarea } from "@multica/ui/components/ui/textarea";
 import {
   isNotFoundOrHidden,
   isScopeChangeLocked,
@@ -40,6 +41,7 @@ import {
   formatDateTime,
 } from "./components/common";
 import { FormErrorsSummary, FormField } from "./components/form";
+import { RequirementIdsEditor } from "./components/requirement-ids-editor";
 import { ScopeSelector } from "./components/scope-selector";
 import { TransitionPanel } from "./components/transition-panel";
 
@@ -146,6 +148,26 @@ export function IterationDetailPage({
         <CardContent>
           <dl className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             <DetailField label={t(($) => $.iterations.fields.name)}>{iteration.name}</DetailField>
+            <DetailField label={t(($) => $.iterations.fields.goal)}>
+              {iteration.goal ? (
+                <span className="whitespace-pre-wrap" data-testid="iteration-goal-value">{iteration.goal}</span>
+              ) : (
+                t(($) => $.common.not_set)
+              )}
+            </DetailField>
+            <DetailField label={t(($) => $.iterations.fields.requirement_ids)}>
+              {iteration.requirement_ids.length === 0 ? (
+                <span className="text-muted-foreground">{t(($) => $.iterations.requirements_empty)}</span>
+              ) : (
+                <ul className="flex flex-col gap-1">
+                  {iteration.requirement_ids.map((reqId) => (
+                    <li key={reqId} className="font-mono text-caption break-all" data-testid={`iteration-requirement-${reqId}`}>
+                      {reqId}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </DetailField>
             <DetailField label={t(($) => $.iterations.fields.state)}>
               <IterationStateBadge state={iteration.state} />
             </DetailField>
@@ -253,6 +275,8 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
   const update = useUpdateIteration(ctx.tenantId);
   const [draft, setDraft] = useState<ScopeDraft>(scopeDraftFromScope(iteration.scope));
   const [name, setName] = useState(iteration.name);
+  const [goal, setGoal] = useState(iteration.goal);
+  const [requirementIds, setRequirementIds] = useState<string[]>(iteration.requirement_ids);
   const [startAtLocal, setStartAtLocal] = useState(toDatetimeLocal(iteration.start_at));
   const [endAtLocal, setEndAtLocal] = useState(toDatetimeLocal(iteration.end_at));
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -263,6 +287,8 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
     const result = validateIterationEdit(iteration, {
       scope: scopeDraftToScope(draft),
       name,
+      goal,
+      requirementIds,
       startAtLocal,
       endAtLocal,
     });
@@ -297,6 +323,27 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
           onChange={(event) => setName(event.target.value)}
         />
       </FormField>
+      <FormField
+        id="iteration-edit-goal"
+        label={t(($) => $.iterations.fields.goal)}
+        error={errors.goal}
+        hint={t(($) => $.iterations.goal_hint)}
+      >
+        <Textarea
+          id="iteration-edit-goal"
+          value={goal}
+          aria-invalid={errors.goal ? true : undefined}
+          data-testid="iteration-edit-goal-input"
+          onChange={(event) => setGoal(event.target.value)}
+        />
+      </FormField>
+      <RequirementIdsEditor
+        rows={requirementIds}
+        onChange={setRequirementIds}
+        errors={errors}
+        disabled={update.isPending}
+      />
+      <p className="text-caption text-muted-foreground">{t(($) => $.iterations.requirements_filter_hint)}</p>
       <div className="grid gap-4 md:grid-cols-2">
         <FormField
           id="iteration-edit-start-at"

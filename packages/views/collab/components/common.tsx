@@ -31,6 +31,7 @@ export function errorMessage(t: CollabT, error: unknown): string {
   switch (info.code) {
     case "INVALID_FIELD":
       if (info.field === "scope") message = t(($) => $.errors.scope_locked);
+      else if (info.field === "parent") message = t(($) => $.errors.parent_invalid);
       else if (info.field === "X-Tenant-ID") message = t(($) => $.errors.tenant_selection);
       else message = t(($) => $.errors.invalid_field);
       break;
@@ -94,7 +95,13 @@ export function errorMessage(t: CollabT, error: unknown): string {
   if (info.field && info.code !== "INVALID_FIELD" && info.code !== "UNKNOWN") {
     return `${message} (${t(($) => $.errors.field, { field: info.field })})`;
   }
-  if (info.field && info.code === "INVALID_FIELD" && info.field !== "scope" && info.field !== "X-Tenant-ID") {
+  if (
+    info.field &&
+    info.code === "INVALID_FIELD" &&
+    info.field !== "scope" &&
+    info.field !== "parent" &&
+    info.field !== "X-Tenant-ID"
+  ) {
     return `${message} (${t(($) => $.errors.field, { field: info.field })})`;
   }
   return message;
@@ -356,5 +363,5 @@ export function CollabPageShell({
 }
 
 export function itemTitle(item: Iteration | Release): string {
-  return "name" in item ? item.name : item.number;
+  return "number" in item ? item.number : item.name;
 }

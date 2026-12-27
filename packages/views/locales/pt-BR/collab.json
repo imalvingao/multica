@@ -81,11 +81,13 @@
       "updated_at": "Updated at",
       "rev": "Revision",
       "id": "ID",
-      "period": "Period"
+      "period": "Period",
+      "goal": "Goal",
+      "requirement_ids": "Related requirements"
     },
     "create": {
       "title": "New iteration",
-      "subtitle": "Name the iteration and set its period. The end defaults to 21 days after the start.",
+      "subtitle": "Name the iteration, set its goal and period, and optionally link related requirements. The end defaults to 21 days after the start.",
       "submit": "Create iteration",
       "created": "Iteration created."
     },
@@ -119,7 +121,13 @@
       "in_progress": "In progress",
       "completed": "Completed",
       "cancelled": "Cancelled"
-    }
+    },
+    "goal_hint": "Optional. Up to 2,000 characters.",
+    "requirements_hint": "Enter requirement IDs in order. Saving replaces the whole list, and removing every row clears it.",
+    "requirements_filter_hint": "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
+    "requirements_empty": "No related requirements.",
+    "requirements_add": "Add requirement",
+    "requirements_remove": "Remove requirement"
   },
   "releases": {
     "title": "Releases",
@@ -128,7 +136,7 @@
     "empty": "No releases yet",
     "empty_hint": "Create the first release for the selected scope.",
     "load_error": "Could not load releases.",
-    "parent_hint": "Patch and temporary versions require a parent version. Major versions may link a parent or leave it empty.",
+    "parent_hint": "Patch and temporary versions require a parent version. A major version may omit its parent when created; an existing parent cannot be removed.",
     "parent_none": "No parent",
     "must_merge_hint": "Patch and temporary versions must merge by default; major versions do not.",
     "content_hint": "Each content item is a kind and ID pair. Duplicate pairs are not allowed.",
@@ -155,7 +163,8 @@
       "created_at": "Created at",
       "updated_at": "Updated at",
       "rev": "Revision",
-      "id": "ID"
+      "id": "ID",
+      "name": "Release name"
     },
     "create": {
       "title": "New release",
@@ -204,7 +213,9 @@
       "published": "Published",
       "closed": "Closed",
       "cancelled": "Cancelled"
-    }
+    },
+    "name_hint": "Optional. Up to 200 characters.",
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
   "sync": {
     "pending": "Pending",
@@ -233,7 +244,7 @@
     "merge_required": "Changes must be merged before closing.",
     "gate_pending": "A gate is still pending.",
     "invalid_edge": "This transition is not allowed.",
-    "scope_mismatch": "The scope does not match.",
+    "scope_mismatch": "The target scope must cover all existing and new references (requirements, content, parent and child releases). Adjust or clear out-of-scope references before changing scope.",
     "role_unmapped": "Your role is not mapped for this action.",
     "role_forbidden": "Your role is not allowed to perform this action.",
     "evidence_required": "Evidence is required.",
@@ -241,7 +252,8 @@
     "sync_unavailable": "Sync is temporarily unavailable.",
     "internal": "Something went wrong. Try again later.",
     "field": "Field: {{field}}",
-    "unknown": "The request failed."
+    "unknown": "The request failed.",
+    "parent_invalid": "Parent version cannot be cleared or is invalid."
   },
   "form_errors": {
     "required": "This field is required.",
@@ -252,6 +264,8 @@
     "invalid_uuid": "Enter a valid ID.",
     "parent_required": "Select a parent version.",
     "duplicate_content": "Remove duplicate content references.",
-    "no_changes": "Change at least one field before saving."
+    "no_changes": "Change at least one field before saving.",
+    "parent_cannot_clear": "An existing parent version cannot be removed.",
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   }
 }

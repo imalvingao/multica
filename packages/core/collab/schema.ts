@@ -30,6 +30,9 @@ const BaseRecord = {
 export const IterationSchema = z.object({
   ...BaseRecord,
   name: z.string(),
+  // Added in contract v0.1.1; default keeps older payloads readable.
+  goal: z.string().default(""),
+  requirement_ids: z.array(z.string()).default([]),
   start_at: z.string(),
   end_at: z.string(),
   state: z.string(),
@@ -43,6 +46,8 @@ export const ReleaseContentRefSchema = z.object({
 export const ReleaseSchema = z.object({
   ...BaseRecord,
   number: z.string(),
+  // Added in contract v0.1.1; default keeps older payloads readable.
+  name: z.string().default(""),
   kind: z.string(),
   parent: z.string().nullish(),
   main: z.string(),
@@ -94,6 +99,8 @@ export function normalizeIteration(raw: z.infer<typeof IterationSchema>): Iterat
   return {
     ...raw,
     scope: normalizeScope(raw.scope),
+    goal: raw.goal ?? "",
+    requirement_ids: raw.requirement_ids ?? [],
     state: raw.state as Iteration["state"],
     sync_status: raw.sync_status as Iteration["sync_status"],
     sync_event_id: raw.sync_event_id ?? null,
@@ -109,6 +116,7 @@ export function normalizeRelease(raw: z.infer<typeof ReleaseSchema>): Release {
   return {
     ...raw,
     scope: normalizeScope(raw.scope),
+    name: raw.name ?? "",
     kind: raw.kind as Release["kind"],
     state: raw.state as Release["state"],
     parent: raw.parent ?? null,

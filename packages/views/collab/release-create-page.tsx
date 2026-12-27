@@ -55,6 +55,7 @@ export function ReleaseCreatePage({
   const ctx = useCollabPageContext(tenantIdProp, pathsProp);
   const [scopeDraft, setScopeDraft] = useState<ScopeDraft | null>(null);
   const [number, setNumber] = useState("");
+  const [name, setName] = useState("");
   const [kind, setKind] = useState<ReleaseKind>("major");
   const [parent, setParent] = useState("");
   const [main, setMain] = useState("main");
@@ -100,6 +101,7 @@ export function ReleaseCreatePage({
     const result = validateReleaseForm({
       scope,
       number,
+      name,
       kind,
       parent,
       main,
@@ -151,6 +153,20 @@ export function ReleaseCreatePage({
                   value={number}
                   aria-invalid={errors.number ? true : undefined}
                   onChange={(event) => setNumber(event.target.value)}
+                />
+              </FormField>
+
+              <FormField
+                id="release-name"
+                label={t(($) => $.releases.fields.name)}
+                error={errors.name}
+                hint={t(($) => $.releases.name_hint)}
+              >
+                <Input
+                  id="release-name"
+                  value={name}
+                  aria-invalid={errors.name ? true : undefined}
+                  onChange={(event) => setName(event.target.value)}
                 />
               </FormField>
 

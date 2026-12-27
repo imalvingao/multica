@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, setApiInstance } from "@multica/core/api";
@@ -25,6 +25,8 @@ const IDS = vi.hoisted(() => ({
   PARENT: "55555555-5555-4555-8555-555555555551",
   CONTENT: "22222222-2222-4222-8222-222222222222",
   CONTENT2: "22222222-2222-4222-8222-222222222223",
+  REQ: "11111111-1111-4111-8111-111111111111",
+  REQ2: "11111111-1111-4111-8111-111111111112",
   USER: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
   SYNC: "66666666-6666-4666-8666-666666666673",
 }));
@@ -117,6 +119,8 @@ function iteration(overrides: Record<string, unknown> = {}) {
     scope: PROJECT_SCOPE,
     rev: 1,
     name: "Sprint 12",
+    goal: "Deliver the planning increment",
+    requirement_ids: [IDS.REQ],
     start_at: "2027-01-04T00:00:00Z",
     end_at: "2027-01-25T00:00:00Z",
     state: "plan",
@@ -146,6 +150,7 @@ function release(overrides: Record<string, unknown> = {}) {
     scope: PROJECT_SCOPE,
     rev: 1,
     number: "1.2.0",
+    name: "Payments patch",
     kind: "patch",
     parent: IDS.PARENT,
     main: "main",
@@ -251,6 +256,21 @@ function renderPage(ui: ReactElement) {
   return { ...result, pushes, queryClient };
 }
 
+async function chooseWorkspace(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByTestId("scope-workspace-select"));
+  await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+  // Wait for the Base UI select popup and its option to unmount so the next
+  // field interaction does not race with the closing menu.
+  await waitFor(() =>
+    expect(screen.queryByRole("option", { name: "Acme (acme)" })).not.toBeInTheDocument(),
+  );
+  // Let any pending focus restoration from the closed popup settle before the
+  // caller focuses its next field.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 function wsPaths(): CollabPaths {
   return workspaceCollabPaths(paths.workspace("acme"));
 }
@@ -293,6 +313,15 @@ describe("iterations list page", () => {
     expect(screen.getByText(/only be created from the demand side/i)).toBeInTheDocument();
     expect(screen.getByTestId("new-iteration-button")).toBeEnabled();
     expect(container.querySelector("h1")).toHaveTextContent("Iterations");
+  });
+
+  it("renders goal and the readable requirement count from the list payload", async () => {
+    collabHandler = () => jsonResponse({ items: [iteration()], next_cursor: null });
+    renderPage(<IterationsPage tenantId={IDS.T} paths={wsPaths()} />);
+
+    expect(await screen.findByText("Sprint 12")).toBeInTheDocument();
+    expect(screen.getByText("Deliver the planning increment")).toBeInTheDocument();
+    expect(screen.getByTestId(`iteration-requirement-count-${IDS.ITER}`)).toHaveTextContent("1");
   });
 
   it("loads the next page with the returned cursor and filters by state", async () => {
@@ -391,8 +420,7 @@ describe("iteration create page", () => {
     expect(screen.getByTestId("error-iteration-start-at")).toBeInTheDocument();
     expect(collabRequestsMatching("POST", "/api/collab/v1/iterations")).toHaveLength(0);
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Name"), "Sprint 12");
     await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
     await user.click(screen.getByTestId("submit-iteration"));
@@ -411,6 +439,84 @@ describe("iteration create page", () => {
     });
   });
 
+  it("posts goal and ordered requirement_ids with the create payload", async () => {
+    const user = userEvent.setup();
+    collabHandler = (req) => {
+      if (req.method === "POST" && req.url.pathname === "/api/collab/v1/iterations") {
+        return jsonResponse(
+          iterationEnvelope({
+            goal: "Ship planning increment",
+            requirement_ids: [IDS.REQ, IDS.REQ2],
+          }),
+          201,
+        );
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    const { pushes } = renderPage(<IterationCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-iteration");
+
+    await chooseWorkspace(user);
+    await user.type(screen.getByLabelText("Name"), "Sprint 12");
+    await user.type(screen.getByLabelText("Goal"), "Ship planning increment");
+    await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-0"), IDS.REQ);
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-1"), IDS.REQ2);
+    await user.click(screen.getByTestId("submit-iteration"));
+
+    await waitFor(() => expect(pushes).toHaveLength(1));
+    const post = collabRequestsMatching("POST", "/api/collab/v1/iterations")[0]!;
+    expect(bodyOf(post)).toEqual({
+      scope: WORKSPACE_SCOPE,
+      name: "Sprint 12",
+      goal: "Ship planning increment",
+      requirement_ids: [IDS.REQ, IDS.REQ2],
+      start_at: new Date("2027-01-04T09:00").toISOString(),
+    });
+  });
+
+  it("rejects invalid and duplicate requirement IDs without calling the server", async () => {
+    const user = userEvent.setup();
+    renderPage(<IterationCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-iteration");
+
+    await chooseWorkspace(user);
+    await user.type(screen.getByLabelText("Name"), "Sprint 12");
+    await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-0"), "not-a-uuid");
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-1"), IDS.REQ);
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-2"), IDS.REQ);
+    await user.click(screen.getByTestId("submit-iteration"));
+
+    expect(await screen.findByTestId("error-requirement-0")).toHaveTextContent("Enter a valid ID.");
+    expect(await screen.findByTestId("error-requirement-ids")).toHaveTextContent(
+      "Remove duplicate requirement IDs.",
+    );
+    expect(collabRequestsMatching("POST", "/api/collab/v1/iterations")).toHaveLength(0);
+  });
+
+  it("rejects a goal over 2000 characters before submitting", async () => {
+    const user = userEvent.setup();
+    renderPage(<IterationCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-iteration");
+
+    await chooseWorkspace(user);
+    await user.type(screen.getByLabelText("Name"), "Sprint 12");
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "g".repeat(2001) } });
+    await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
+    await user.click(screen.getByTestId("submit-iteration"));
+
+    expect(await screen.findByTestId("error-iteration-goal")).toHaveTextContent(
+      "This value is too long.",
+    );
+    expect(collabRequestsMatching("POST", "/api/collab/v1/iterations")).toHaveLength(0);
+  });
+
   it("keeps the form when the server denies creation and shows the localized error", async () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
@@ -420,8 +526,7 @@ describe("iteration create page", () => {
     const { pushes } = renderPage(<IterationCreatePage tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByTestId("submit-iteration");
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Name"), "Sprint 12");
     await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
     await user.click(screen.getByTestId("submit-iteration"));
@@ -437,8 +542,7 @@ describe("iteration create page", () => {
     renderPage(<IterationCreatePage tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByTestId("submit-iteration");
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Name"), "Sprint 12");
     await user.type(screen.getByLabelText("Start"), "2027-01-04T09:00");
     await user.type(screen.getByLabelText("End"), "2027-01-04T09:00");
@@ -474,6 +578,8 @@ describe("iteration detail page", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Sprint 12" })).toBeInTheDocument();
+    expect(screen.getByTestId("iteration-goal-value")).toHaveTextContent("Deliver the planning increment");
+    expect(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).toBeInTheDocument();
     expect(screen.getByText("21 days")).toBeInTheDocument();
     expect(screen.getByTestId("permission-hint")).toBeInTheDocument();
     expect(screen.queryByTestId("new-iteration-button")).not.toBeInTheDocument();
@@ -517,6 +623,90 @@ describe("iteration detail page", () => {
     expect(transition.headers["Idempotency-Key"]).toBeTruthy();
     expect(bodyOf(transition)).toEqual({ to: "in_progress" });
     expect((await screen.findAllByText("In progress")).length).toBeGreaterThan(0);
+  });
+
+  it("replaces requirement_ids as a whole set and clears it with []", async () => {
+    const user = userEvent.setup();
+    let patchCount = 0;
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        return jsonResponse(iterationEnvelope({ rev: 1, requirement_ids: [IDS.REQ] }));
+      }
+      if (req.method === "PATCH" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        patchCount += 1;
+        return jsonResponse(iterationEnvelope({ ...bodyOf(req), rev: patchCount + 1 }));
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<IterationDetailPage id={IDS.ITER} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "Sprint 12" });
+
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-1"), IDS.REQ2);
+    await user.click(screen.getByTestId("save-iteration"));
+    await waitFor(() =>
+      expect(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)).toHaveLength(1),
+    );
+    expect(bodyOf(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)[0])).toEqual({
+      requirement_ids: [IDS.REQ, IDS.REQ2],
+    });
+
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Remove requirement" })).toHaveLength(2),
+    );
+    await user.click(screen.getAllByRole("button", { name: "Remove requirement" })[1]!);
+    await user.click(screen.getByRole("button", { name: "Remove requirement" }));
+    await user.click(screen.getByTestId("save-iteration"));
+    await waitFor(() =>
+      expect(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)).toHaveLength(2),
+    );
+    expect(bodyOf(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)[1])).toEqual({
+      requirement_ids: [],
+    });
+  });
+
+  it("shows only readable requirement references and preserves them on unrelated edits", async () => {
+    const user = userEvent.setup();
+    let patchCount = 0;
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        // The server filtered an unreadable stored reference; only REQ comes back.
+        return jsonResponse(iterationEnvelope({ rev: 1, requirement_ids: [IDS.REQ] }));
+      }
+      if (req.method === "PATCH" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        patchCount += 1;
+        if (patchCount === 1) {
+          return jsonResponse(iterationEnvelope({ ...bodyOf(req), rev: 2, requirement_ids: [IDS.REQ] }));
+        }
+        return errorResponse("DENIED", 403);
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<IterationDetailPage id={IDS.ITER} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "Sprint 12" });
+    expect(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`iteration-requirement-${IDS.REQ2}`)).not.toBeInTheDocument();
+
+    // Editing an unrelated field omits requirement_ids so hidden associations survive.
+    await user.type(screen.getByLabelText("Name"), " edited");
+    await user.click(screen.getByTestId("save-iteration"));
+    await waitFor(() =>
+      expect(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)).toHaveLength(1),
+    );
+    expect(bodyOf(collabRequestsMatching("PATCH", `/api/collab/v1/iterations/${IDS.ITER}`)[0])).toEqual({
+      name: "Sprint 12 edited",
+    });
+
+    // Replacing the list is rejected by the server while hidden associations exist.
+    await waitFor(() =>
+      expect(screen.getByTestId("add-requirement")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByTestId("add-requirement"));
+    await user.type(screen.getByTestId("requirement-id-1"), IDS.REQ2);
+    await user.click(screen.getByTestId("save-iteration"));
+    expect(await screen.findByTestId("collab-error")).toHaveTextContent(
+      "You do not have permission to perform this action.",
+    );
   });
 
   it("locks the scope after sync and maps scope-change and revision conflicts", async () => {
@@ -620,7 +810,7 @@ describe("releases list page", () => {
         return jsonResponse({
           items: [
             release(),
-            release({ id: "55555555-5555-4555-8555-555555555559", number: "2.0.0", kind: "major", parent: null, target: "release/2.0.0", state: "published" }),
+            release({ id: "55555555-5555-4555-8555-555555555559", number: "2.0.0", name: "Version 2", kind: "major", parent: null, target: "release/2.0.0", state: "published" }),
           ],
           next_cursor: null,
         });
@@ -630,6 +820,8 @@ describe("releases list page", () => {
     const { pushes } = renderPage(<ReleasesPage tenantId={IDS.T} paths={wsPaths()} />);
 
     expect(await screen.findByText("1.2.0")).toBeInTheDocument();
+    expect(screen.getByText("Payments patch")).toBeInTheDocument();
+    expect(screen.getByText("Version 2")).toBeInTheDocument();
     expect(screen.getByTestId(`release-row-${IDS.REL}`)).toHaveTextContent(IDS.PARENT);
     expect(screen.getByText("2.0.0")).toBeInTheDocument();
     expect(screen.getByText("Published")).toBeInTheDocument();
@@ -685,8 +877,7 @@ describe("release create page", () => {
     expect(screen.getByTestId("error-release-target")).toBeInTheDocument();
     expect(collabRequestsMatching("POST", "/api/collab/v1/releases")).toHaveLength(0);
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Version number"), "1.2.0");
     await user.click(screen.getByTestId("release-kind-select"));
     await user.click(await screen.findByRole("option", { name: "Patch" }));
@@ -720,8 +911,7 @@ describe("release create page", () => {
       expect(parentReq!.url.searchParams.get("limit")).toBe("200");
     });
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Version number"), "1.2.0");
     await user.click(screen.getByTestId("release-kind-select"));
     await user.click(await screen.findByRole("option", { name: "Patch" }));
@@ -749,6 +939,51 @@ describe("release create page", () => {
     });
   });
 
+  it("posts an independent release name and validates its length", async () => {
+    const user = userEvent.setup();
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      if (req.method === "POST" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse(releaseEnvelope({ kind: "major", name: "Version 2", parent: null, content: [] }), 201);
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-release");
+
+    await chooseWorkspace(user);
+    await user.type(screen.getByLabelText("Version number"), "2.0.0");
+    await user.type(screen.getByLabelText("Release name"), "Version 2");
+    await user.type(screen.getByLabelText("Target branch"), "release/2.0.0");
+    await user.click(screen.getByTestId("submit-release"));
+    await waitFor(() =>
+      expect(collabRequestsMatching("POST", "/api/collab/v1/releases")).toHaveLength(1),
+    );
+    expect(bodyOf(collabRequestsMatching("POST", "/api/collab/v1/releases")[0])).toMatchObject({
+      number: "2.0.0",
+      name: "Version 2",
+    });
+  });
+
+  it("rejects a release name over 200 characters", async () => {
+    const user = userEvent.setup();
+    renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-release");
+
+    await chooseWorkspace(user);
+    await user.type(screen.getByLabelText("Version number"), "2.0.0");
+    fireEvent.change(screen.getByLabelText("Release name"), { target: { value: "n".repeat(201) } });
+    await user.type(screen.getByLabelText("Target branch"), "release/2.0.0");
+    await user.click(screen.getByTestId("submit-release"));
+
+    expect(await screen.findByTestId("error-release-name")).toHaveTextContent(
+      "This value is too long.",
+    );
+    expect(collabRequestsMatching("POST", "/api/collab/v1/releases")).toHaveLength(0);
+  });
+
   it("defaults a major release to optional parent and must_merge off", async () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
@@ -763,8 +998,7 @@ describe("release create page", () => {
     const { pushes } = renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByTestId("submit-release");
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     expect(screen.getByRole("switch", { name: "Must merge" })).not.toBeChecked();
     await user.type(screen.getByLabelText("Version number"), "2.0.0");
     await user.type(screen.getByLabelText("Target branch"), "release/2.0.0");
@@ -793,8 +1027,7 @@ describe("release create page", () => {
     renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByTestId("submit-release");
 
-    await user.click(screen.getByTestId("scope-workspace-select"));
-    await user.click(await screen.findByRole("option", { name: "Acme (acme)" }));
+    await chooseWorkspace(user);
     await user.type(screen.getByLabelText("Version number"), "2.0.0");
     await user.type(screen.getByLabelText("Target branch"), "release/2.0.0");
     await user.click(screen.getByRole("button", { name: "Add reference" }));
@@ -852,6 +1085,7 @@ describe("release detail page", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "1.2.0" })).toBeInTheDocument();
+    expect(screen.getByText("Payments patch")).toBeInTheDocument();
     expect(screen.getByTestId(`release-content-baseline-${IDS.CONTENT}`)).toBeInTheDocument();
     expect(screen.getByText("Scope is locked after sync and can no longer be changed.")).toBeInTheDocument();
     expect(screen.getByTestId("scope-kind-select")).toBeDisabled();
@@ -897,6 +1131,117 @@ describe("release detail page", () => {
     expect(transition.headers["If-Match"]).toBe("4");
     expect(bodyOf(transition)).toEqual({ to: "in_development" });
     expect((await screen.findAllByText("In development")).length).toBeGreaterThan(0);
+  });
+
+  it("hides detaching an existing parent and maps parent validation errors", async () => {
+    const user = userEvent.setup();
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse({
+          items: [
+            release({ id: IDS.PARENT, number: "1.1.0", name: "Base", parent: null }),
+            release({ id: "55555555-5555-4555-8555-555555555550", number: "1.0.0", name: "Older", parent: null }),
+          ],
+          next_cursor: null,
+        });
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return jsonResponse(releaseEnvelope({ rev: 2 }));
+      }
+      if (req.method === "PATCH" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return errorResponse("INVALID_FIELD", 400, "parent");
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+
+    await user.click(screen.getByTestId("release-edit-parent-select"));
+    expect(await screen.findByRole("option", { name: "1.0.0" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "No parent" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "1.0.0" }));
+    await user.click(screen.getByTestId("save-release"));
+
+    expect(await screen.findByTestId("collab-error")).toHaveTextContent(
+      "Parent version cannot be cleared or is invalid.",
+    );
+    expect(bodyOf(collabRequestsMatching("PATCH", `/api/collab/v1/releases/${IDS.REL}`)[0])).toEqual({
+      parent: "55555555-5555-4555-8555-555555555550",
+    });
+  });
+
+  it("shows the synced scope rejection hint for release edits", async () => {
+    const user = userEvent.setup();
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return jsonResponse(releaseEnvelope({ rev: 4, sync_status: "success", synced_at: "2026-12-27T11:00:00Z" }));
+      }
+      if (req.method === "PATCH" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return errorResponse("INVALID_FIELD", 400, "scope");
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+    expect(
+      screen.getByText("Scope is locked after sync and can no longer be changed."),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Release name"), " updated");
+    await user.click(screen.getByTestId("save-release"));
+    expect(await screen.findByTestId("collab-error")).toHaveTextContent(
+      "Scope is locked after sync and can no longer be changed.",
+    );
+  });
+
+  it("filters unreadable parent and content references and keeps them on unrelated edits", async () => {
+    const user = userEvent.setup();
+    let patchCount = 0;
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        // Server filtered the hidden parent and hidden content reference.
+        return jsonResponse(releaseEnvelope({ rev: 2, parent: null, content: [] }));
+      }
+      if (req.method === "PATCH" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        patchCount += 1;
+        if (patchCount === 1) {
+          return jsonResponse(releaseEnvelope({ ...bodyOf(req), rev: 3, parent: null, content: [] }));
+        }
+        return errorResponse("DENIED", 403);
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+    expect(screen.getAllByText("No content references yet.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("No parent").length).toBeGreaterThan(0);
+
+    const targetInput = screen.getByLabelText("Target branch");
+    await user.clear(targetInput);
+    await user.type(targetInput, "release/1.2.1");
+    await user.click(screen.getByTestId("save-release"));
+    await waitFor(() =>
+      expect(collabRequestsMatching("PATCH", `/api/collab/v1/releases/${IDS.REL}`)).toHaveLength(1),
+    );
+    expect(bodyOf(collabRequestsMatching("PATCH", `/api/collab/v1/releases/${IDS.REL}`)[0])).toEqual({
+      target: "release/1.2.1",
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Add reference" })).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "Add reference" }));
+    await user.type(screen.getByTestId("content-id-0"), IDS.CONTENT2);
+    await user.click(screen.getByTestId("save-release"));
+    expect(await screen.findByTestId("collab-error")).toHaveTextContent(
+      "You do not have permission to perform this action.",
+    );
   });
 
   it("maps merge and gate errors when closing a published release", async () => {

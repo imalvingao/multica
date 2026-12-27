@@ -155,6 +155,8 @@ export function IterationsPage({
           <TableHeader>
             <TableRow>
               <TableHead>{t(($) => $.iterations.fields.name)}</TableHead>
+              <TableHead>{t(($) => $.iterations.fields.goal)}</TableHead>
+              <TableHead>{t(($) => $.iterations.fields.requirement_ids)}</TableHead>
               <TableHead>{t(($) => $.iterations.fields.state)}</TableHead>
               <TableHead>{t(($) => $.iterations.fields.start_at)}</TableHead>
               <TableHead>{t(($) => $.iterations.fields.end_at)}</TableHead>
@@ -168,6 +170,14 @@ export function IterationsPage({
                   <AppLink href={paths.iterationDetail(item.id)} className="font-medium hover:underline">
                     {item.name}
                   </AppLink>
+                </TableCell>
+                <TableCell className="max-w-64 truncate" title={item.goal}>
+                  {item.goal || (
+                    <span className="text-muted-foreground">{t(($) => $.common.not_set)}</span>
+                  )}
+                </TableCell>
+                <TableCell data-testid={`iteration-requirement-count-${item.id}`}>
+                  {item.requirement_ids.length}
                 </TableCell>
                 <TableCell>
                   <IterationStateBadge state={item.state} />

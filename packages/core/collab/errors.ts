@@ -78,6 +78,7 @@ export function collabErrorInfo(err: unknown): CollabErrorInfo {
 export function collabErrorKey(err: unknown): string {
   const info = collabErrorInfo(err);
   if (info.code === "INVALID_FIELD" && info.field === "scope") return "errors.scope_locked";
+  if (info.code === "INVALID_FIELD" && info.field === "parent") return "errors.parent_invalid";
   if (info.code === "INVALID_FIELD" && info.field === "X-Tenant-ID") return "errors.tenant_selection";
   if (info.code === "INVALID_FIELD" && info.field) return "errors.invalid_field";
   if (info.code === "INVALID_FIELD") return "errors.invalid_field";

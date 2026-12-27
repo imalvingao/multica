@@ -22,8 +22,12 @@ export function validationMessage(t: CollabT, code: ValidationCode): string {
       return t(($) => $.form_errors.invalid_uuid);
     case "parent_required":
       return t(($) => $.form_errors.parent_required);
+    case "parent_cannot_clear":
+      return t(($) => $.form_errors.parent_cannot_clear);
     case "duplicate_content":
       return t(($) => $.form_errors.duplicate_content);
+    case "duplicate_requirement":
+      return t(($) => $.form_errors.duplicate_requirement);
     case "no_changes":
       return t(($) => $.form_errors.no_changes);
   }

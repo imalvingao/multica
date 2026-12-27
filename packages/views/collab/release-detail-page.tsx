@@ -178,6 +178,9 @@ export function ReleaseDetailPage({
         <CardContent>
           <dl className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             <DetailField label={t(($) => $.releases.fields.number)}>{release.number}</DetailField>
+            <DetailField label={t(($) => $.releases.fields.name)}>
+              {release.name || t(($) => $.common.not_set)}
+            </DetailField>
             <DetailField label={t(($) => $.releases.fields.kind)}>
               <ReleaseKindBadge kind={release.kind} />
             </DetailField>
@@ -309,6 +312,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
   const initial = toReleaseFormValues(release);
   const [scopeDraft, setScopeDraft] = useState<ScopeDraft>(scopeDraftFromScope(release.scope));
   const [number, setNumber] = useState(initial.number);
+  const [name, setName] = useState(initial.name);
   const [parent, setParent] = useState(initial.parent);
   const [main, setMain] = useState(initial.main);
   const [target, setTarget] = useState(initial.target);
@@ -321,9 +325,17 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
     ...releaseParentOptionsOptions(ctx.tenantId),
     enabled: !!ctx.tenantId,
   });
+  const parentOptions = parentPage?.items ?? [];
   const parentItems = [
-    { value: "__none__", label: t(($) => $.releases.parent_none) },
-    ...(parentPage?.items ?? []).map((item) => ({ value: item.id, label: item.number })),
+    // Contract v0.1.1: an existing parent cannot be detached (PATCH null/"" is
+    // rejected), so the "no parent" option only appears when none is linked.
+    ...(release.parent
+      ? []
+      : [{ value: "__none__", label: t(($) => $.releases.parent_none) }]),
+    ...(release.parent && !parentOptions.some((item) => item.id === release.parent)
+      ? [{ value: release.parent, label: release.parent }]
+      : []),
+    ...parentOptions.map((item) => ({ value: item.id, label: item.number })),
   ];
 
   async function handleSubmit(event: React.FormEvent) {
@@ -331,6 +343,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
     const result = validateReleaseEdit(release, {
       scope: scopeDraftToScope(scopeDraft),
       number,
+      name,
       kind: release.kind,
       parent,
       main,
@@ -369,6 +382,20 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
             value={number}
             aria-invalid={errors.number ? true : undefined}
             onChange={(event) => setNumber(event.target.value)}
+          />
+        </FormField>
+
+        <FormField
+          id="release-edit-name"
+          label={t(($) => $.releases.fields.name)}
+          error={errors.name}
+          hint={t(($) => $.releases.name_hint)}
+        >
+          <Input
+            id="release-edit-name"
+            value={name}
+            aria-invalid={errors.name ? true : undefined}
+            onChange={(event) => setName(event.target.value)}
           />
         </FormField>
 
@@ -441,6 +468,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
         errors={errors}
         disabled={update.isPending}
       />
+      <p className="text-caption text-muted-foreground">{t(($) => $.releases.references_filter_hint)}</p>
 
       <FormErrorsSummary errors={errors} />
       <PermissionHint>{t(($) => $.permission.scope_change_hint)}</PermissionHint>

@@ -61,6 +61,8 @@ export interface Iteration {
   scope: CollabScope;
   rev: number;
   name: string;
+  goal: string;
+  requirement_ids: string[];
   start_at: string;
   end_at: string;
   state: IterationStatus;
@@ -79,6 +81,7 @@ export interface Release {
   scope: CollabScope;
   rev: number;
   number: string;
+  name: string;
   kind: ReleaseKind;
   parent: string | null;
   main: string;
@@ -101,12 +104,20 @@ export interface Release {
 export interface IterationCreateInput {
   scope: CollabScope;
   name: string;
+  /** Optional 0-2000 character goal; omitted means the server default "". */
+  goal?: string;
+  /** Optional requirement UUIDs; omitted means the server default []. */
+  requirement_ids?: string[];
   start_at: string;
   end_at?: string;
 }
 
 export interface IterationUpdateInput {
   name?: string;
+  /** Omitted keeps the stored goal; "" clears it. */
+  goal?: string;
+  /** Whole-set replacement; [] clears all associations. */
+  requirement_ids?: string[];
   start_at?: string;
   end_at?: string;
   /** Target new scope (contract §6.3); locked after sync. */
@@ -122,6 +133,8 @@ export interface IterationTransitionInput {
 export interface ReleaseCreateInput {
   scope: CollabScope;
   number: string;
+  /** Optional independent 0-200 character name; omitted means "". */
+  name?: string;
   kind: ReleaseKind;
   parent?: string;
   main: string;
@@ -132,6 +145,12 @@ export interface ReleaseCreateInput {
 
 export interface ReleaseUpdateInput {
   number?: string;
+  /** Omitted keeps the stored name; "" clears it. */
+  name?: string;
+  /**
+   * Omitted keeps the stored parent. A valid UUID replaces it; null and ""
+   * are rejected by the contract (`400 INVALID_FIELD`, field=parent).
+   */
   parent?: string;
   main?: string;
   target?: string;
@@ -164,8 +183,10 @@ export interface CollabErrorBody {
 
 export const ITERATION_NAME_MIN = 1;
 export const ITERATION_NAME_MAX = 200;
+export const ITERATION_GOAL_MAX = 2000;
 export const RELEASE_NUMBER_MIN = 1;
 export const RELEASE_NUMBER_MAX = 64;
+export const RELEASE_NAME_MAX = 200;
 export const BRANCH_NAME_MIN = 1;
 export const BRANCH_NAME_MAX = 255;
 export const DEFAULT_ITERATION_WEEKS = 3;

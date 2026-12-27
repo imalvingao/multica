@@ -159,6 +159,7 @@ export function ReleasesPage({
           <TableHeader>
             <TableRow>
               <TableHead>{t(($) => $.releases.fields.number)}</TableHead>
+              <TableHead>{t(($) => $.releases.fields.name)}</TableHead>
               <TableHead>{t(($) => $.releases.fields.kind)}</TableHead>
               <TableHead>{t(($) => $.releases.fields.state)}</TableHead>
               <TableHead>{t(($) => $.releases.fields.parent)}</TableHead>
@@ -173,6 +174,11 @@ export function ReleasesPage({
                   <AppLink href={paths.releaseDetail(item.id)} className="font-medium hover:underline">
                     {item.number}
                   </AppLink>
+                </TableCell>
+                <TableCell>
+                  {item.name || (
+                    <span className="text-muted-foreground">{t(($) => $.common.not_set)}</span>
+                  )}
                 </TableCell>
                 <TableCell>
                   <ReleaseKindBadge kind={item.kind} />

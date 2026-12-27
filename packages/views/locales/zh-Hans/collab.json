@@ -81,11 +81,13 @@
       "updated_at": "更新时间",
       "rev": "修订号",
       "id": "ID",
-      "period": "周期"
+      "period": "周期",
+      "goal": "目标",
+      "requirement_ids": "关联需求"
     },
     "create": {
       "title": "新建迭代",
-      "subtitle": "填写迭代名称并设置周期。结束时间默认为开始时间后 21 天。",
+      "subtitle": "填写迭代名称、目标与周期，并可关联需求。结束时间默认为开始时间后 21 天。",
       "submit": "创建迭代",
       "created": "迭代已创建。"
     },
@@ -119,7 +121,13 @@
       "in_progress": "进行中",
       "completed": "已完成",
       "cancelled": "已取消"
-    }
+    },
+    "goal_hint": "可选，最多 2000 个字符。",
+    "requirements_hint": "按顺序填写需求 ID。保存时整组替换关联需求，移除全部行即清空关联。",
+    "requirements_filter_hint": "仅显示你可读取的需求；如存在不可见关联，替换关联列表将被服务端拒绝。",
+    "requirements_empty": "暂无关联需求。",
+    "requirements_add": "添加需求",
+    "requirements_remove": "移除需求"
   },
   "releases": {
     "title": "版本发布",
@@ -128,7 +136,7 @@
     "empty": "暂无版本",
     "empty_hint": "为所选作用域创建第一个版本。",
     "load_error": "加载版本失败。",
-    "parent_hint": "补丁版本和临时版本必须选择父版本；主版本可关联父版本，也可留空。",
+    "parent_hint": "补丁版本和临时版本必须选择父版本；主版本创建时可省略父版本，已关联的父版本不可移除。",
     "parent_none": "无父版本",
     "must_merge_hint": "补丁版本和临时版本默认必须合并；主版本默认不强制合并。",
     "content_hint": "每条内容包括类型与 ID 两项，不允许重复。",
@@ -155,7 +163,8 @@
       "created_at": "创建时间",
       "updated_at": "更新时间",
       "rev": "修订号",
-      "id": "ID"
+      "id": "ID",
+      "name": "版本名称"
     },
     "create": {
       "title": "新建版本",
@@ -204,7 +213,9 @@
       "published": "已发布",
       "closed": "已关闭",
       "cancelled": "已取消"
-    }
+    },
+    "name_hint": "可选，最多 200 个字符。",
+    "references_filter_hint": "仅显示你可读取的父版本与内容引用；如存在隐藏引用，替换内容将被服务端拒绝。"
   },
   "sync": {
     "pending": "待同步",
@@ -233,7 +244,7 @@
     "merge_required": "关闭前必须先完成合并。",
     "gate_pending": "仍有检查项未通过。",
     "invalid_edge": "不允许执行该状态流转。",
-    "scope_mismatch": "作用域不匹配。",
+    "scope_mismatch": "目标作用域须覆盖全部现有及新增关联（需求、内容、父版本与子版本）；请先清除或调整越界关联后再修改作用域。",
     "role_unmapped": "当前角色未映射到该操作。",
     "role_forbidden": "当前角色无权执行该操作。",
     "evidence_required": "缺少所需证据。",
@@ -241,7 +252,8 @@
     "sync_unavailable": "同步服务暂时不可用。",
     "internal": "服务出现异常，请稍后重试。",
     "field": "字段：{{field}}",
-    "unknown": "请求失败。"
+    "unknown": "请求失败。",
+    "parent_invalid": "父版本不能清空或无效。"
   },
   "form_errors": {
     "required": "该字段为必填项。",
@@ -252,6 +264,8 @@
     "invalid_uuid": "请输入有效的 ID。",
     "parent_required": "请选择父版本。",
     "duplicate_content": "请移除重复的内容引用。",
-    "no_changes": "请至少修改一个字段后再保存。"
+    "no_changes": "请至少修改一个字段后再保存。",
+    "parent_cannot_clear": "已关联的父版本不能移除。",
+    "duplicate_requirement": "请移除重复的需求 ID。"
   }
 }

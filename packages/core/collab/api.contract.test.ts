@@ -22,6 +22,8 @@ function iterationResponse(overrides: Record<string, unknown> = {}) {
       scope: SCOPE_JSON,
       rev: 1,
       name: "Sprint 12",
+      goal: "Deliver the first planning increment",
+      requirement_ids: ["11111111-1111-4111-8111-111111111111"],
       start_at: "2027-01-04T00:00:00Z",
       end_at: "2027-01-25T00:00:00Z",
       state: "plan",
@@ -47,6 +49,7 @@ function releaseResponse(overrides: Record<string, unknown> = {}) {
       scope: SCOPE_JSON,
       rev: 1,
       number: "1.2.0",
+      name: "Payments patch",
       kind: "patch",
       parent: PARENT,
       main: "main",
@@ -123,10 +126,60 @@ describe("collab contract simulation: iterations", () => {
     expect(res.data.id).toBe(ITER);
     expect(res.data.scope).toEqual(scope);
     expect(res.data.state).toBe("plan");
+    expect(res.data.goal).toBe("Deliver the first planning increment");
+    expect(res.data.requirement_ids).toEqual(["11111111-1111-4111-8111-111111111111"]);
     expect(res.data.source).toBe("demand");
     expect(res.data.synced_at).toBeNull();
     expect(res.allowed_actions).toEqual(["update", "transition", "archive"]);
     expect(res.trace_id).toBe("7d1f1a7c2f4e4a9c");
+  });
+
+  it("POST /iterations sends goal and requirement_ids per contract v0.1.1", async () => {
+    const reqId = "11111111-1111-4111-8111-111111111111";
+    fetchMock.mockResolvedValue(
+      jsonResponse(iterationResponse({ goal: "Ship v0.1.1", requirement_ids: [reqId] }), 201),
+    );
+    const input = {
+      scope,
+      name: "Sprint 12",
+      goal: "Ship v0.1.1",
+      requirement_ids: [reqId],
+      start_at: "2027-01-04T00:00:00Z",
+    };
+    const res = await collabApi.createIteration(input, { idempotencyKey: "idem-v011" });
+    expect(JSON.parse(String(lastCall().init.body))).toEqual(input);
+    expect(res.data.goal).toBe("Ship v0.1.1");
+    expect(res.data.requirement_ids).toEqual([reqId]);
+  });
+
+  it("PATCH /iterations/{id} sends whole-set requirement_ids replacements and [] to clear", async () => {
+    const req1 = "11111111-1111-4111-8111-111111111111";
+    const req2 = "11111111-1111-4111-8111-111111111112";
+    fetchMock.mockResolvedValue(jsonResponse(iterationResponse({ rev: 2, requirement_ids: [req2, req1] })));
+    await collabApi.updateIteration(ITER, { requirement_ids: [req2, req1] }, 1);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ requirement_ids: [req2, req1] });
+
+    fetchMock.mockResolvedValue(jsonResponse(iterationResponse({ rev: 3, requirement_ids: [] })));
+    const cleared = await collabApi.updateIteration(ITER, { requirement_ids: [] }, 2);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ requirement_ids: [] });
+    expect(cleared.data.requirement_ids).toEqual([]);
+  });
+
+  it("PATCH /iterations/{id} sends goal updates including clearing to an empty string", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(iterationResponse({ rev: 2, goal: "" })));
+    const res = await collabApi.updateIteration(ITER, { goal: "" }, 1);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({ goal: "" });
+    expect(res.data.goal).toBe("");
+  });
+
+  it("tolerates older payloads without goal or requirement_ids", async () => {
+    const legacy = iterationResponse().data as Record<string, unknown>;
+    delete legacy.goal;
+    delete legacy.requirement_ids;
+    fetchMock.mockResolvedValue(jsonResponse({ data: legacy, allowed_actions: [], trace_id: "t-old" }));
+    const res = await collabApi.getIteration(ITER);
+    expect(res.data.goal).toBe("");
+    expect(res.data.requirement_ids).toEqual([]);
   });
 
   it("generates an Idempotency-Key when the caller does not supply one", async () => {
@@ -308,6 +361,7 @@ describe("collab contract simulation: releases", () => {
     const input = {
       scope,
       number: "1.2.0",
+      name: "Payments patch",
       kind: "patch" as const,
       parent: PARENT,
       main: "main",
@@ -326,6 +380,7 @@ describe("collab contract simulation: releases", () => {
     expect(headersOf(init)["Idempotency-Key"]).toBe("idem-rel-1");
     expect(JSON.parse(String(init.body))).toEqual(input);
     expect(res.data.number).toBe("1.2.0");
+    expect(res.data.name).toBe("Payments patch");
     expect(res.data.kind).toBe("patch");
     expect(res.data.parent).toBe(PARENT);
     expect(res.data.must_merge).toBe(true);
@@ -342,6 +397,53 @@ describe("collab contract simulation: releases", () => {
     expect(res.data.kind).toBe("major");
     expect(res.data.must_merge).toBe(false);
     expect(res.data.content).toEqual([]);
+  });
+
+  it("PATCH /releases/{id} sends release name and a valid parent UUID", async () => {
+    const parent2 = "55555555-5555-4555-8555-555555555552";
+    fetchMock.mockResolvedValue(
+      jsonResponse(releaseResponse({ rev: 2, name: "Payments hotfix", parent: parent2 })),
+    );
+    const res = await collabApi.updateRelease(REL, { name: "Payments hotfix", parent: parent2 }, 1);
+    expect(JSON.parse(String(lastCall().init.body))).toEqual({
+      name: "Payments hotfix",
+      parent: parent2,
+    });
+    expect(res.data.name).toBe("Payments hotfix");
+    expect(res.data.parent).toBe(parent2);
+  });
+
+  it("maps 400 INVALID_FIELD field=parent to the parent error key", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          code: "INVALID_FIELD",
+          message: "parent must be a UUID",
+          field: "parent",
+          trace_id: "t-parent",
+          retryable: false,
+        },
+        400,
+      ),
+    );
+    let thrown: unknown;
+    try {
+      await collabApi.updateRelease(REL, { parent: "" }, 2);
+    } catch (err) {
+      thrown = err;
+    }
+    const info = collabErrorInfo(thrown);
+    expect(info.code).toBe("INVALID_FIELD");
+    expect(info.field).toBe("parent");
+    expect(collabErrorKey(thrown)).toBe("errors.parent_invalid");
+  });
+
+  it("tolerates an older release payload without name", async () => {
+    const legacy = releaseResponse().data as Record<string, unknown>;
+    delete legacy.name;
+    fetchMock.mockResolvedValue(jsonResponse({ data: legacy, allowed_actions: [], trace_id: "t-old" }));
+    const res = await collabApi.getRelease(REL);
+    expect(res.data.name).toBe("");
   });
 
   it("POST /releases/{id}/transition surfaces 409 MERGE_REQUIRED on close", async () => {
