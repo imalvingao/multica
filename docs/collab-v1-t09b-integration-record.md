@@ -311,3 +311,85 @@ To address the review note that an empty linkage map only proves the empty state
 
 - The first-run note that the isolated template had an empty `story_state_linkage` remains true for that first scenario; the non-empty linkage scenario above now verifies projection and detail display end to end.
 - Still not exercised in a live multi-user matrix: role-limited UI behavior beyond the mock/unit tests and server-authoritative `403`/`allowed_actions` contract, archived-epic mutation matrix, and live external run/PR services.
+
+## Product/interaction review remediation addendum (2026-12-28)
+
+Product/interaction review on the second-round delivery raised blocking P1 F-01 (owner and dispatch assignee selection/display unusable), required U-01 (template-inherited non-empty state linkage verification), and listed non-blocking F-02 to F-09 for disposition. F-01 and U-01 were addressed without changing the API contract, server code, or permissions in fixed code commit `82809c982a77e281f63e7d9081916e90dbe56b37` (this document addendum is a separate follow-up commit). The original record and the second-round review addendum above are preserved.
+
+### F-01 — searchable member/Agent picker and resolved names
+
+Implementation:
+
+- Added `packages/views/collab/actor-picker.tsx` with `useCollabActorDirectory`, which reads the existing workspace queries `memberListOptions(wsId)` and `agentListOptions(wsId)`. `ActorPicker` is a searchable popover (matches name, email, and ID), shows People and Agents sections with a Person/Agent badge, displays the member email as auxiliary text, supports clearing the selection, and shows loading/empty states.
+- Reused the same picker for create/edit story owner (`story-form.tsx`), dispatch assignee (`story-detail-page.tsx`), and the list owner filter (`story-list-page.tsx`). The wire format is unchanged: `owner` and dispatch `assignee` serialize as `{ "type": "user" | "agent", "id": "..." }`; create omits `owner` when unselected, and clearing an existing owner sends `owner: null`.
+- `OwnerLabel` in `shared.tsx` resolves member and Agent names from the workspace directories. Followers also resolve names (the contract carries follower IDs only). When an ID cannot be resolved, the full UUID is shown in monospace with wrapping, a tooltip repeating the full UUID, and a copy-full-ID action that reports `ID copied`; resolved values show name, email when present, and the ID in a tooltip with the same copy action.
+- Added `actorPicker` strings to all nine `collab.json` locales and adjusted validation so owner is optional on create/edit.
+
+Tests added or updated in `packages/views/collab/collab-pages.test.tsx`:
+
+- Selecting a member and an Agent in create/edit/detail/dispatch serializes the correct `{type,id}` wire values, and the list/detail render resolved names, including followers.
+- Clearing an owner sends `owner: null`, and switching an owner to an Agent sends `{type:"agent", id}` and renders the Agent name.
+- An unresolved owner renders the full UUID, exposes the full-ID tooltip, and copies the UUID on demand.
+- The list owner filter searches by name and applies/clears the selected owner ID.
+- Existing create/dispatch/validation tests were updated to use the picker and verify dispatch to an Agent.
+
+Re-executed checks after F-01 changes (no tests skipped):
+
+- `pnpm --filter @multica/core exec vitest run collab/collab.contract.test.ts paths/route-icons.test.ts paths/spaces.test.ts --reporter=dot` — 3 files, **44 tests passed** (contract suite: 20).
+- `pnpm --filter @multica/views exec vitest run collab/collab-pages.test.tsx locales/parity.test.ts locales/copy-hygiene.test.ts --reporter=dot` — 3 files, **506 tests passed** (page suite: **22 tests**, three added; locale parity/hygiene: 484).
+- `pnpm --filter @multica/views exec vitest run search/search-command.test.tsx search/search-command.visibility.test.tsx layout/panels/work-panel.test.tsx layout/global-shortcuts.chat.test.tsx --reporter=dot` — 4 files, **205 tests passed** (140 + 65).
+- `pnpm --filter @multica/desktop exec vitest run src/renderer/src/routes.test.ts --reporter=dot` — 1 file, **40 tests passed**.
+- `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck`, `pnpm --filter @multica/web typecheck` — all passed.
+- `pnpm lint` — passed (0 errors; 20 pre-existing warnings, none in the collab change set).
+- `pnpm check:ui-tokens` and `pnpm check:ui-motion` — clean (1736 source files checked each).
+- `git diff --check` — clean.
+
+Real environment F-01 verification (isolated PostgreSQL 16 + Go server built from T-09a commit `79b3a094b` + Next.js dev server):
+
+- Workspace `e8b757c9-c906-490f-b181-94bb119213f3` (tenant `85877b83-35ce-47ac-beb9-c967b78fad97`) was a fresh isolated synthetic workspace. The member was the real workspace owner returned by `GET /api/workspaces/{workspace_id}/members` (`admin`, user ID `4dc7ffbc-8906-4c81-8e2e-ba04f5359aac`). The Agent was `Synthetic Delivery Agent` (ID `5a30ffea-5274-428a-ab80-15c74cb20764`), created through the real `POST /api/agents` endpoint (201) in the isolated environment using a synthetic runtime fixture row; no external Agent execution was triggered.
+
+| Browser scenario | Real API request/result | Trace ID | Screenshot (synthetic only, inspected) |
+| --- | --- | --- | --- |
+| Create story through New story dialog, open Owner picker showing People (`admin`, `admin@example.test`) and Agents (`Synthetic Delivery Agent`), select Person `admin`, submit | `POST /api/collab/v1/stories` 201, body `owner: {"type":"user","id":"4dc7ffbc-8906-4c81-8e2e-ba04f5359aac"}`; detail shows `Person admin` | `5c38df0a268a/3SmkUnB5pM-000612` | `owner-picker-dropdown.png` |
+| Edit owner in Edit story dialog: picker shows current `Person admin` and Agent option; select Agent and save | `PATCH /api/collab/v1/stories/954618b9-6d1f-49d8-adfb-7e500af6f3a1` 200, body `owner: {"type":"agent","id":"5a30ffea-5274-428a-ab80-15c74cb20764"}`; detail shows `Agent Synthetic Delivery Agent` | `5c38df0a268a/3SmkUnB5pM-000617` | `owner-picker-agent.png`, `detail-owner-agent.png` |
+| Dispatch dialog: Assignee picker shows member and Agent; select Agent, stage `review`, submit | `POST /api/collab/v1/stories/954618b9-6d1f-49d8-adfb-7e500af6f3a1/dispatch` 200, body `assignee: {"type":"agent","id":"5a30ffea-5274-428a-ab80-15c74cb20764"}`; detail shows `Agent Synthetic Delivery Agent`, stage `review` | `5c38df0a268a/3SmkUnB5pM-000618` | `dispatch-agent-dropdown.png`, `detail-dispatched-agent.png` |
+| Edit owner back to the real member and dispatch to the same member, stage `build` | `PATCH` 200 `owner: {"type":"user","id":"4dc7ffbc-8906-4c81-8e2e-ba04f5359aac"}`; `POST .../dispatch` 200 `assignee: {"type":"user","id":"4dc7ffbc-8906-4c81-8e2e-ba04f5359aac"}`; detail shows `Person admin` as owner and dispatch assignee with stage `build` | `5c38df0a268a/3SmkUnB5pM-000780`, `-000782` | `detail-owner-dispatch-member.png` |
+| Story list row for the created story | Resolves and displays `Synthetic Delivery Agent` in the Owner column; includes the copy-full-ID icon | GET trace `5c38df0a268a/3SmkUnB5pM-000641` | `list-owner-agent.png` |
+| Unresolved owner fallback on story `28ed1d34-e100-4c4e-8c6f-e7156a40433c` | Owner `99999999-9999-4999-8999-999999999991` renders in full without clipping; hover tooltip shows the same UUID; copy action shows `ID copied` and clipboard equals the UUID | GET trace `5c38df0a268a/3SmkUnB5pM-000680` | `detail-owner-fallback-tooltip.png`, `detail-owner-fallback-copied.png` |
+
+The browser run reported 0 page errors and 0 console errors. All attached screenshots were inspected and contain synthetic data only.
+
+### U-01 — template-inherited non-empty `story_state_linkage` verification
+
+A fresh template was created and activated through the real API in the same isolated environment, then a requirement/baseline/epic/story chain inherited the linkage without passing `state_linkage` on story creation:
+
+| Entity / step | Real result | Trace ID / ID |
+| --- | --- | --- |
+| Template with `story_state_linkage: {"done":"done","in_progress":"active"}` activated | Activated; mapping returned by API | Template `07847b97-a0c8-4039-b2c1-5cc17df05712`; trace `5c38df0a268a/3SmkUnB5pM-000335` |
+| Requirement, confirmed baseline | Requirement `2ecad4da-a1b5-4e83-9e80-1278f562ab58`; baseline `6018c7f6-b7e5-4250-b8b7-13b4df2a0d62` confirmed | Confirmation event `c9f96753-0c13-434c-b8b5-a6d594529695` |
+| Epic before story PATCH | `state: draft`, `rev: 1` | Epic `3c72cb60-c957-4a7c-9051-de58d9c2ce78`; trace `5c38df0a268a/3SmkUnB5pM-000344` |
+| Create story without explicit `state_linkage` | 201; rev 1; inherited `state_linkage: {"done":"done","in_progress":"active"}` | Story `a26bd176-2272-4a00-9279-aeeb17752e58`; trace `5c38df0a268a/3SmkUnB5pM-000343` |
+| PATCH story state to `in_progress` at rev 1 | 200; rev 2; state `in_progress`; mapping preserved | Trace `5c38df0a268a/3SmkUnB5pM-000345` |
+| Epic after story PATCH | `state: active`, `rev: 2` (linkage projection applied once) | Trace `5c38df0a268a/3SmkUnB5pM-000346` |
+| GET story detail | 200; rev 2; non-empty mapping returned | Trace `5c38df0a268a/3SmkUnB5pM-000347` |
+| Database snapshot before PATCH | Epic `draft|1`; story `draft|1|{"done": "done", "in_progress": "active"}`; template mapping preserved | — |
+| Database snapshot after PATCH | Epic `active|2`; story `in_progress|2|{"done": "done", "in_progress": "active"}`; template mapping preserved | — |
+| Open detail in real browser | Displayed `in_progress` and `State link done → done, in_progress → active`; 0 page/console errors | Screenshot `detail-state-linkage-u01.png` inspected |
+
+### Non-blocking review items F-02 to F-09 — dispositions
+
+| Item | Disposition | Decision / owner |
+| --- | --- | --- |
+| F-02 (P2) reference UUIDs and story-level stale reason | Deferred | Resolving epic/requirement/baseline/solution names and per-reference stale reasons requires additional reference queries and contract fields beyond T-09b's current scope; recorded as follow-up interaction/tech debt for a later story-reference display task. |
+| F-03 (P2) remaining manual UUID/text inputs (epic, links, dispatch stage) | Partially fixed / deferred | Owner, dispatch assignee, and list owner filter were fixed by F-01. Epic, link-dialog issue/iteration/release, and dispatch stage remain direct inputs under the current contract; recorded as interaction debt. |
+| F-04 (P2) followers read-only in detail | Deferred | Followers resolve names when displayed; editing followers is supported by PATCH but a multi-select editor was not in T-09b's acceptance scope; recorded as interaction debt. |
+| F-05 (P3) localized state badge plus raw key | Deferred | Existing detail shows the localized badge and raw state key; unifying the label/tooltip treatment is UI polish follow-up. |
+| F-06 (P3) aggregate required validation | Deferred | Submit-level required error remains; field-level validation hints are UI polish follow-up. |
+| F-07 (P3) invalid UUID entered in list owner filter | Fixed by F-01 | The owner filter is now a directory selector instead of free-text UUID input, so an invalid owner UUID cannot be submitted from the UI; contract-level validation remains covered by mock tests. |
+| F-08 (P3) sidebar independent entry | Not a T-09b defect | Owned by parallel commit `d9dcbff79` on branch `agent/mini/bb167145a798`; no change made here. |
+| F-09 (P3) no standalone run route | Accepted note | `Open run` continues to navigate to the issue detail because no standalone run route exists in this scope. |
+
+### Third-round limits
+
+- F-01 real verification used one isolated synthetic workspace with one real member and one real Agent fixture; multi-member/multi-Agent permission matrices and archived member/Agent edge cases remain covered by unit/mock tests rather than a live matrix.
+- F-02 to F-06 and F-08/F-09 are recorded dispositions, not hidden fixes; no user acceptance is claimed by this addendum. Re-review and final acceptance remain with the architecture/product reviewers and user.
