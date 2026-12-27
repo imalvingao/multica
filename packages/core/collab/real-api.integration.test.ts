@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CollabApiError, CollabClient, isCollabError, type CollabRequest, type CollabTransport } from "./client";
-import { buildChangeDelta, deriveBaselineGate } from "./index";
+import { buildChangeDelta, compareBaselines, deriveBaselineGate } from "./index";
 import type { BaselineSnapshot, ChangeImpactAssessment } from "./types";
 
 const BASE_URL = process.env.COLLAB_REAL_API_URL?.replace(/\/$/, "") ?? "";
@@ -15,8 +15,11 @@ const TOKENS = {
   reviewer1: process.env.COLLAB_REAL_REVIEWER1_TOKEN ?? "",
   reviewer2: process.env.COLLAB_REAL_REVIEWER2_TOKEN ?? "",
   agent: process.env.COLLAB_REAL_AGENT_TOKEN ?? "",
+  agentReadable: process.env.COLLAB_REAL_AGENT_READABLE_TOKEN ?? "",
 } as const;
 type Actor = keyof typeof TOKENS;
+const READABLE_AGENT_ID =
+  process.env.COLLAB_REAL_AGENT_READABLE_ID ?? "77777777-7777-4777-8777-777777777777";
 
 const PG = {
   container: process.env.COLLAB_REAL_PG_CONTAINER ?? "",
@@ -142,6 +145,32 @@ function dbSnapshot(requirementId: string) {
   };
 }
 
+function auditRows(targetId: string) {
+  const tid = targetId.replace(/[^0-9a-f-]/gi, "");
+  return pgQuery(
+    `SELECT row_to_json(t) FROM (SELECT id, occurred_at, category, action, actor_type, actor_id, target_type, target_id, result, reason_code, metadata, request_id FROM public.audit_event WHERE target_id='${tid}'::uuid ORDER BY occurred_at, id) t`,
+  );
+}
+
+function noteRows(requirementId: string) {
+  const rid = requirementId.replace(/[^0-9a-f-]/gi, "");
+  return pgQuery(
+    `SELECT row_to_json(t) FROM (SELECT id, requirement_id, kind, body, created_by, created_at FROM collab.note WHERE requirement_id='${rid}'::uuid ORDER BY created_at, id) t`,
+  );
+}
+
+type AuditRow = {
+  id: string;
+  action: string;
+  actor_type: string | null;
+  actor_id: string | null;
+  target_id: string | null;
+  result: string;
+  reason_code: string | null;
+  metadata: Record<string, unknown>;
+  request_id: string | null;
+};
+
 async function expectApiError(promise: Promise<unknown>, status: number, code: string) {
   try {
     await promise;
@@ -168,13 +197,41 @@ async function captureApiError(promise: Promise<unknown>) {
 
 type CapturedApiError = Awaited<ReturnType<typeof captureApiError>>;
 
-function humanRequiredViolation(label: string, result: CapturedApiError): string | null {
-  if (result.threw && result.status === 403 && result.code === "HUMAN_REQUIRED") return null;
+function expectedErrorViolation(
+  label: string,
+  result: CapturedApiError,
+  status: number,
+  code: string,
+): string | null {
+  if (result.threw && result.status === status && result.code === code) return null;
   const actual = result.threw ? `${result.status} ${result.code}` : "success";
-  return `${label}: expected 403 HUMAN_REQUIRED, got ${actual}`;
+  return `${label}: expected ${status} ${code}, got ${actual}`;
 }
 
-const describeReal = BASE_URL && TENANT_ID && WORKSPACE_ID && PROJECT_ID && Object.values(TOKENS).every(Boolean) ? describe : describe.skip;
+function humanRequiredViolation(label: string, result: CapturedApiError): string | null {
+  return expectedErrorViolation(label, result, 403, "HUMAN_REQUIRED");
+}
+
+function notFoundViolation(label: string, result: CapturedApiError): string | null {
+  return expectedErrorViolation(label, result, 404, "NOT_FOUND");
+}
+
+function assertNoBusinessSideEffects(
+  before: ReturnType<typeof dbSnapshot>,
+  after: ReturnType<typeof dbSnapshot>,
+  label: string,
+) {
+  expect(after.requirement, `${label}: requirement unchanged`).toEqual(before.requirement);
+  expect(after.baselines, `${label}: baselines unchanged`).toEqual(before.baselines);
+  expect(after.changes, `${label}: changes unchanged`).toEqual(before.changes);
+  expect(after.events, `${label}: events unchanged`).toEqual(before.events);
+  expect(after.outbox, `${label}: outbox unchanged`).toEqual(before.outbox);
+}
+
+const describeReal =
+  BASE_URL && TENANT_ID && WORKSPACE_ID && PROJECT_ID && TOKENS.owner && TOKENS.reviewer1 && TOKENS.reviewer2 && TOKENS.agent
+    ? describe
+    : describe.skip;
 
 describeReal("real /api/collab/v1 integration (T-03b)", () => {
   it("runs review -> baseline confirm -> change approval/rejection with real auth, PostgreSQL, events and outbox", async () => {
@@ -215,12 +272,44 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
             {
               code: "baseline_confirmed",
               name: "Baseline confirmed",
+              terminal: false,
               baseline_confirmed: true,
               editable_fields: ["title"],
               visible_fields: [],
             },
+            {
+              code: "in_development",
+              name: "In development",
+              terminal: false,
+              baseline_confirmed: false,
+              editable_fields: ["title"],
+              visible_fields: [],
+            },
+            {
+              code: "done",
+              name: "Done",
+              terminal: true,
+              baseline_confirmed: false,
+              editable_fields: [],
+              visible_fields: [],
+            },
+            {
+              code: "closed",
+              name: "Closed",
+              terminal: false,
+              baseline_confirmed: false,
+              editable_fields: [],
+              visible_fields: [],
+            },
           ],
-          edges: [{ from: "draft", to: "baseline_confirmed", label: "Confirm baseline", required_fields: [], defaults: {}, editable_fields: [] }],
+          edges: [
+            { from: "draft", to: "baseline_confirmed", label: "Confirm baseline", required_fields: [], defaults: {}, editable_fields: [] },
+            { from: "baseline_confirmed", to: "in_development", label: "Start development", required_fields: [], defaults: {}, editable_fields: [] },
+            { from: "in_development", to: "done", label: "Finish", required_fields: [], defaults: {}, editable_fields: [] },
+            { from: "baseline_confirmed", to: "closed", label: "Close", required_fields: [], defaults: {}, editable_fields: [] },
+            { from: "in_development", to: "closed", label: "Close", required_fields: [], defaults: {}, editable_fields: [] },
+            { from: "closed", to: "in_development", label: "Reopen", required_fields: [], defaults: {}, editable_fields: [] },
+          ],
           gates: [{ stage: "baseline_review", name: "Baseline review", roles: ["reviewer"], countersign_mode: "all", return_to: "current" }],
           acceptances: [],
         },
@@ -247,6 +336,51 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       gates: (await rawRequest("owner", "GET", `/templates/${template.id}`, undefined)).body.data,
     };
 
+    // Unverified-A preparation: when a readable-agent token is configured, the
+    // owner grants only baseline.read/change.read for the target project scope.
+    // The default agent token remains an unreadable 404 control.
+    let readableAgentReady = false;
+    if (TOKENS.agentReadable) {
+      const policies: unknown[] = [];
+      for (const action of ["baseline.read", "change.read"]) {
+        const query = new URLSearchParams({
+          scope_kind: "project",
+          tenant_id: TENANT_ID,
+          workspace_id: WORKSPACE_ID,
+          project_id: PROJECT_ID,
+          action,
+          subject_kind: "agent",
+          subject_id: READABLE_AGENT_ID,
+        });
+        const listed = await rawRequest("owner", "GET", `/policies?${query.toString()}`, undefined);
+        expect(listed.status, `list policies for ${action}`).toBe(200);
+        const items = (listed.body.items ?? []) as Array<Record<string, unknown>>;
+        let policy = items.find(
+          (item) => item.action === action && item.subject_id === READABLE_AGENT_ID && item.effect === "allow",
+        );
+        if (!policy) {
+          const created = await rawRequest(
+            "owner",
+            "POST",
+            "/policies",
+            {
+              scope,
+              action,
+              subject_kind: "agent",
+              subject_id: READABLE_AGENT_ID,
+              effect: "allow",
+            },
+            { "Idempotency-Key": `t03b-policy-${action}-${Date.now()}` },
+          );
+          expect(created.status, `create policy for ${action}: ${JSON.stringify(created.body)}`).toBe(201);
+          policy = created.body.data as Record<string, unknown>;
+        }
+        policies.push(policy);
+      }
+      evidence.readable_agent_policies = policies;
+      readableAgentReady = true;
+    }
+
     async function createRequirement(title: string, roles: { role: string; users: string[] }[]) {
       const created = await rawRequest(
         "owner",
@@ -268,6 +402,36 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     }
 
     const suffix = Date.now();
+    // T-03-C01 / P2-DOM-01: the demand domain rejects architecture/technical-design fields.
+    const architectureField = await rawRequest(
+      "owner",
+      "POST",
+      "/requirements",
+      {
+        scope,
+        type: "requirement",
+        title: `T03B Architecture Boundary ${suffix}`,
+        owner: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        priority: "high",
+        values: {
+          goal: "Provide audited export for compliance",
+          scope: "Workspace audit log export only",
+          architecture_design: "must not be accepted in the demand domain",
+        },
+        roles: [],
+      },
+      { "Idempotency-Key": `t03b-c01-domain-${Date.now()}` },
+    );
+    expect(architectureField.status).toBe(400);
+    expect(architectureField.body.code).toBe("INVALID_FIELD");
+    evidence.c01_domain_boundary = {
+      expected: "400 INVALID_FIELD for architecture_design in demand values",
+      status: architectureField.status,
+      code: architectureField.body.code,
+      field: architectureField.body.field,
+      trace_id: architectureField.body.trace_id,
+    };
+
     const requirement = await createRequirement(`T03B Real Audit Export ${suffix}`, [
       {
         role: "reviewer",
@@ -321,7 +485,8 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     );
     evidence.unbaselined_transition = { status: unbaselineTransition.status, code: unbaselineTransition.code, trace_id: unbaselineTransition.traceId };
     expect(reqBeforeConfirm.current_baseline).toBeNull();
-    evidence.db_before_confirm = dbSnapshot(reqId);
+    const dbBeforeConfirm = dbSnapshot(reqId);
+    evidence.db_before_confirm = dbBeforeConfirm;
 
     // C06: no passed review -> EVIDENCE_REQUIRED, no side effects.
     const noReview = await expectApiError(
@@ -394,6 +559,19 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       rev: requirementAfterConfirm.rev,
       allowed_actions: requirementAfterConfirm.allowed_actions,
     };
+    const dbAfterConfirm = dbSnapshot(reqId);
+    evidence.db_after_confirm = dbAfterConfirm;
+    const eventsAfterConfirm = (dbAfterConfirm as { events: Array<Record<string, unknown>> }).events;
+    expect(eventsAfterConfirm).toHaveLength(1);
+    expect(eventsAfterConfirm[0]?.type).toBe("demand.baseline.confirmed");
+    expect(eventsAfterConfirm[0]?.id).toBe(confirmed.data.event_id);
+    expect((dbAfterConfirm as typeof dbBeforeConfirm).outbox).toHaveLength(1);
+    expect((dbAfterConfirm as typeof dbBeforeConfirm).outbox[0]).toMatchObject({
+      event_id: confirmed.data.event_id,
+      destination: "webhook",
+      status: "pending",
+      attempt: 0,
+    });
     const baselineByState = deriveBaselineGate(
       (await clients.owner.listBaselines({ requirementId: reqId, scope })).items,
     );
@@ -422,16 +600,61 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       confirm_error: { status: secondDraftConfirm.status, code: secondDraftConfirm.code, trace_id: secondDraftConfirm.traceId },
     };
 
-    // C07: agent direct confirm -> HUMAN_REQUIRED, no side effects.
+    // C07 / Unverified-A control: an agent without read policy is indistinguishable from a
+    // missing object and must get 404 NOT_FOUND (no allowed_actions required on 404).
     const agentConfirm = await captureApiError(
       clients.agent.confirmBaseline(secondDraft.id, { type: "file", ref: "agent-proof" }, { ifMatch: secondDraft.rev }),
     );
     evidence.agent_confirm = {
-      expected: "403 HUMAN_REQUIRED",
+      actor: "unreadable_agent_control",
+      expected: "404 NOT_FOUND",
       actual: agentConfirm,
     };
-    const agentConfirmViolation = humanRequiredViolation("agent baseline confirm", agentConfirm);
+    const agentConfirmViolation = notFoundViolation("unreadable agent baseline confirm", agentConfirm);
     if (agentConfirmViolation) contractViolations.push(agentConfirmViolation);
+
+    // Unverified-A positive: same explicit readable agent token gets 200 detail
+    // without confirm action, then confirm returns 403 HUMAN_REQUIRED with no side effects.
+    if (readableAgentReady) {
+      const readableDraftDetail = (await clients.agentReadable.getBaseline(secondDraft.id)).data;
+      expect(readableDraftDetail.id).toBe(secondDraft.id);
+      expect(readableDraftDetail.allowed_actions ?? []).not.toContain("confirm");
+      const dbBeforeReadableConfirm = dbSnapshot(reqId);
+      const auditBeforeReadableConfirm = auditRows(secondDraft.id);
+      const readableConfirm = await captureApiError(
+        clients.agentReadable.confirmBaseline(
+          secondDraft.id,
+          { type: "file", ref: "readable-agent-proof" },
+          { ifMatch: secondDraft.rev },
+        ),
+      );
+      const readableConfirmViolation = humanRequiredViolation("readable agent baseline confirm", readableConfirm);
+      if (readableConfirmViolation) contractViolations.push(readableConfirmViolation);
+      const dbAfterReadableConfirm = dbSnapshot(reqId);
+      assertNoBusinessSideEffects(dbBeforeReadableConfirm, dbAfterReadableConfirm, "readable agent baseline confirm");
+      const auditAfterReadableConfirm = auditRows(secondDraft.id) as AuditRow[];
+      const deniedAudit = auditAfterReadableConfirm.find(
+        (row) =>
+          row.result === "denied" &&
+          row.reason_code === "HUMAN_REQUIRED" &&
+          row.actor_id === READABLE_AGENT_ID &&
+          row.action === "baseline.confirm",
+      );
+      expect(deniedAudit, "readable agent baseline confirm writes denied HUMAN_REQUIRED audit").toBeTruthy();
+      evidence.readable_agent_baseline = {
+        detail_status: 200,
+        baseline_id: readableDraftDetail.id,
+        allowed_actions: readableDraftDetail.allowed_actions,
+        expected: "403 HUMAN_REQUIRED",
+        actual: readableConfirm,
+        denied_audit: deniedAudit,
+        audit_count_before: auditBeforeReadableConfirm.length,
+        audit_count_after: auditAfterReadableConfirm.length,
+        db_unchanged: true,
+      };
+    } else {
+      evidence.readable_agent_baseline = { skipped: "COLLAB_REAL_AGENT_READABLE_TOKEN not configured" };
+    }
 
     // C02: create change from current baseline, advance to pending_confirm, approve -> new version.
     const changeImpact: ChangeImpactAssessment = {
@@ -444,6 +667,8 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     };
     const proposedNext = { ...proposedSnapshot, acceptance_criteria: ["Export completes within 3 minutes", "All rows are authorized", "Exports are logged"] };
     const delta = buildChangeDelta(proposedSnapshot, proposedNext);
+    const dbBeforeChange = dbSnapshot(reqId);
+    evidence.db_before_change = dbBeforeChange;
     const change = (
       await clients.owner.createChange({
         scope,
@@ -472,6 +697,12 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       impact: pending.data.impact,
       allowed_actions: pending.data.allowed_actions,
     };
+    const dbAfterChangePending = dbSnapshot(reqId);
+    evidence.db_after_change_pending = dbAfterChangePending;
+    expect((dbAfterChangePending as typeof dbBeforeChange).events).toEqual((dbBeforeChange as typeof dbBeforeChange).events);
+    expect((dbAfterChangePending as typeof dbBeforeChange).outbox).toEqual((dbBeforeChange as typeof dbBeforeChange).outbox);
+    expect((dbAfterChangePending as typeof dbBeforeChange).baselines).toEqual((dbBeforeChange as typeof dbBeforeChange).baselines);
+    expect((dbAfterChangePending as typeof dbBeforeChange).requirement).toEqual((dbBeforeChange as typeof dbBeforeChange).requirement);
 
     // Stale If-Match must conflict without side effects.
     const stalePatch = await expectApiError(
@@ -481,16 +712,59 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     );
     evidence.stale_change_patch = { status: stalePatch.status, code: stalePatch.code, trace_id: stalePatch.traceId };
 
-    // C07: agent direct decide -> HUMAN_REQUIRED.
+    // C07 / Unverified-A control: unreadable agent change approve -> 404 NOT_FOUND.
     const agentDecide = await captureApiError(
       clients.agent.decideChange(change.id, "approve", { type: "file", ref: "agent-approval" }, { ifMatch: pending.data.rev }),
     );
     evidence.agent_decide = {
-      expected: "403 HUMAN_REQUIRED",
+      actor: "unreadable_agent_control",
+      expected: "404 NOT_FOUND",
       actual: agentDecide,
     };
-    const agentDecideViolation = humanRequiredViolation("agent change approve", agentDecide);
+    const agentDecideViolation = notFoundViolation("unreadable agent change approve", agentDecide);
     if (agentDecideViolation) contractViolations.push(agentDecideViolation);
+
+    if (readableAgentReady) {
+      const readableChangeDetail = (await clients.agentReadable.getChange(change.id)).data;
+      expect(readableChangeDetail.id).toBe(change.id);
+      expect(readableChangeDetail.allowed_actions ?? []).not.toContain("decide");
+      const dbBeforeReadableApprove = dbSnapshot(reqId);
+      const auditBeforeReadableApprove = auditRows(change.id);
+      const readableApprove = await captureApiError(
+        clients.agentReadable.decideChange(
+          change.id,
+          "approve",
+          { type: "file", ref: "readable-agent-approve" },
+          { ifMatch: pending.data.rev },
+        ),
+      );
+      const readableApproveViolation = humanRequiredViolation("readable agent change approve", readableApprove);
+      if (readableApproveViolation) contractViolations.push(readableApproveViolation);
+      const dbAfterReadableApprove = dbSnapshot(reqId);
+      assertNoBusinessSideEffects(dbBeforeReadableApprove, dbAfterReadableApprove, "readable agent change approve");
+      const auditAfterReadableApprove = auditRows(change.id) as AuditRow[];
+      const deniedAudit = auditAfterReadableApprove.find(
+        (row) =>
+          row.result === "denied" &&
+          row.reason_code === "HUMAN_REQUIRED" &&
+          row.actor_id === READABLE_AGENT_ID &&
+          row.action === "change.decide",
+      );
+      expect(deniedAudit, "readable agent change approve writes denied HUMAN_REQUIRED audit").toBeTruthy();
+      evidence.readable_agent_change_approve = {
+        detail_status: 200,
+        change_id: readableChangeDetail.id,
+        allowed_actions: readableChangeDetail.allowed_actions,
+        expected: "403 HUMAN_REQUIRED",
+        actual: readableApprove,
+        denied_audit: deniedAudit,
+        audit_count_before: auditBeforeReadableApprove.length,
+        audit_count_after: auditAfterReadableApprove.length,
+        db_unchanged: true,
+      };
+    } else {
+      evidence.readable_agent_change_approve = { skipped: "COLLAB_REAL_AGENT_READABLE_TOKEN not configured" };
+    }
 
     const dbBeforeApprove = dbSnapshot(reqId);
     evidence.db_before_approve = dbBeforeApprove;
@@ -521,10 +795,105 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     expect(baselineV1After.state).toBe("superseded");
     const requirementAfterApprove = (await clients.owner.getRequirement(reqId)).data;
     expect(requirementAfterApprove.current_baseline).toBe(approved.data.baseline_id);
-    evidence.db_after_approve = dbSnapshot(reqId);
+    const dbAfterApprove = dbSnapshot(reqId);
+    evidence.db_after_approve = dbAfterApprove;
+    const eventsAfterApprove = (dbAfterApprove as { events: Array<Record<string, unknown>> }).events;
+    expect(eventsAfterApprove).toHaveLength(2);
+    expect(eventsAfterApprove[1]?.id).toBe(approved.data.event_id);
+    expect(eventsAfterApprove[1]?.type).toBe("demand.baseline.confirmed");
+    expect((dbAfterApprove as typeof dbBeforeApprove).outbox).toHaveLength(2);
+    expect((dbAfterApprove as typeof dbBeforeApprove).outbox[1]).toMatchObject({
+      event_id: approved.data.event_id,
+      destination: "webhook",
+      status: "pending",
+      attempt: 0,
+    });
     evidence.baseline_v1_after_approve = { id: baselineV1After.id, state: baselineV1After.state, no: baselineV1After.no };
     evidence.baseline_v2_after_approve = { id: baselineV2.id, state: baselineV2.state, no: baselineV2.no, source_baseline_id: baselineV2.source_baseline_id, source_change_id: baselineV2.source_change_id };
     evidence.requirement_after_approve = requirementAfterApprove;
+
+    // Real version list + detail fields + field-by-field comparison (v1 superseded -> v2 confirmed).
+    const baselinesAfterApprove = await clients.owner.listBaselines({ requirementId: reqId, scope });
+    expect(baselinesAfterApprove.items).toHaveLength(3);
+    const statesAfterApprove = Object.fromEntries(
+      baselinesAfterApprove.items.map((item) => [item.id, `${item.state}:${item.no}`]),
+    );
+    expect(statesAfterApprove[baselineV1After.id]).toBe("superseded:1");
+    expect(statesAfterApprove[baselineV2.id]).toBe("confirmed:2");
+    const v1Detail = (await clients.owner.getBaseline(baselineV1After.id)).data;
+    const v2Detail = (await clients.owner.getBaseline(baselineV2.id)).data;
+    expect(v1Detail.snapshot.acceptance_criteria).toEqual(["Export completes within 5 minutes", "All rows are authorized"]);
+    expect(v2Detail.snapshot.acceptance_criteria).toEqual([
+      "Export completes within 3 minutes",
+      "All rows are authorized",
+      "Exports are logged",
+    ]);
+    expect(v2Detail.source_baseline_id).toBe(v1Detail.id);
+    expect(v2Detail.source_change_id).toBe(change.id);
+    const comparison = compareBaselines(v1Detail, v2Detail);
+    const acceptanceDiff = comparison.rows.find((row) => row.field === "acceptance_criteria");
+    expect(acceptanceDiff?.changed).toBe(true);
+    expect(acceptanceDiff?.before).toContain("5 minutes");
+    expect(acceptanceDiff?.after).toContain("3 minutes");
+    expect(comparison.changedCount).toBeGreaterThanOrEqual(1);
+    evidence.version_view_compare = {
+      list: baselinesAfterApprove.items.map((item) => ({
+        id: item.id,
+        no: item.no,
+        state: item.state,
+        title: item.title,
+        source_baseline_id: item.source_baseline_id ?? null,
+        source_change_id: item.source_change_id ?? null,
+      })),
+      from: {
+        id: v1Detail.id,
+        no: v1Detail.no,
+        state: v1Detail.state,
+        snapshot: v1Detail.snapshot,
+        acceptance_refs: v1Detail.acceptance_refs,
+        allowed_actions: v1Detail.allowed_actions,
+      },
+      to: {
+        id: v2Detail.id,
+        no: v2Detail.no,
+        state: v2Detail.state,
+        snapshot: v2Detail.snapshot,
+        acceptance_refs: v2Detail.acceptance_refs,
+        allowed_actions: v2Detail.allowed_actions,
+      },
+      comparison: { changedCount: comparison.changedCount, acceptance_diff: acceptanceDiff ?? null },
+    };
+
+    // T-03-C07: event + outbox snapshots at each confirmed transition. Outbox
+    // pending proves enqueue only; dispatch/consumption belongs to T-06a.
+    evidence.c07_event_outbox = {
+      before_confirm: {
+        events: (dbBeforeConfirm as ReturnType<typeof dbSnapshot>).events.length,
+        outbox: (dbBeforeConfirm as ReturnType<typeof dbSnapshot>).outbox.length,
+      },
+      after_confirm: {
+        events: (dbAfterConfirm as ReturnType<typeof dbSnapshot>).events.map((event) => ({
+          id: (event as Record<string, unknown>).id,
+          seq: (event as Record<string, unknown>).seq,
+          type: (event as Record<string, unknown>).type,
+        })),
+        outbox: (dbAfterConfirm as ReturnType<typeof dbSnapshot>).outbox,
+      },
+      before_approve: {
+        events: (dbBeforeApprove as ReturnType<typeof dbSnapshot>).events.length,
+        outbox: (dbBeforeApprove as ReturnType<typeof dbSnapshot>).outbox.length,
+        pending_change_events_unchanged: true,
+      },
+      after_approve: {
+        events: (dbAfterApprove as ReturnType<typeof dbSnapshot>).events.map((event) => ({
+          id: (event as Record<string, unknown>).id,
+          seq: (event as Record<string, unknown>).seq,
+          type: (event as Record<string, unknown>).type,
+        })),
+        outbox: (dbAfterApprove as ReturnType<typeof dbSnapshot>).outbox,
+      },
+      outbox_semantics: "pending only proves enqueue; dispatch/consumption is outside T-03b scope",
+    };
 
     // Repeating the decision with the old If-Match must conflict without extra rows.
     const repeatDecide = await expectApiError(
@@ -552,15 +921,64 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     ).data;
     const c2Assess = await clients.owner.updateChange(change2.id, { state: "assessing" }, { ifMatch: change2.rev });
     const c2Pending = await clients.owner.updateChange(change2.id, { state: "pending_confirm" }, { ifMatch: c2Assess.data.rev });
+    const dbAfterChange2Pending = dbSnapshot(reqId);
+    evidence.db_after_change2_pending = dbAfterChange2Pending;
+    expect((dbAfterChange2Pending as typeof dbAfterApprove).events).toEqual((dbAfterApprove as typeof dbAfterApprove).events);
+    expect((dbAfterChange2Pending as typeof dbAfterApprove).outbox).toEqual((dbAfterApprove as typeof dbAfterApprove).outbox);
+
     const agentReject = await captureApiError(
       clients.agent.decideChange(change2.id, "reject", { type: "file", ref: "agent-reject" }, { ifMatch: c2Pending.data.rev }),
     );
     evidence.agent_reject_attempt = {
-      expected: "403 HUMAN_REQUIRED",
+      actor: "unreadable_agent_control",
+      expected: "404 NOT_FOUND",
       actual: agentReject,
     };
-    const agentRejectViolation = humanRequiredViolation("agent change reject", agentReject);
+    const agentRejectViolation = notFoundViolation("unreadable agent change reject", agentReject);
     if (agentRejectViolation) contractViolations.push(agentRejectViolation);
+
+    if (readableAgentReady) {
+      const readableChange2Detail = (await clients.agentReadable.getChange(change2.id)).data;
+      expect(readableChange2Detail.id).toBe(change2.id);
+      expect(readableChange2Detail.allowed_actions ?? []).not.toContain("decide");
+      const dbBeforeReadableReject = dbSnapshot(reqId);
+      const auditBeforeReadableReject = auditRows(change2.id);
+      const readableReject = await captureApiError(
+        clients.agentReadable.decideChange(
+          change2.id,
+          "reject",
+          { type: "file", ref: "readable-agent-reject" },
+          { ifMatch: c2Pending.data.rev },
+        ),
+      );
+      const readableRejectViolation = humanRequiredViolation("readable agent change reject", readableReject);
+      if (readableRejectViolation) contractViolations.push(readableRejectViolation);
+      const dbAfterReadableReject = dbSnapshot(reqId);
+      assertNoBusinessSideEffects(dbBeforeReadableReject, dbAfterReadableReject, "readable agent change reject");
+      const auditAfterReadableReject = auditRows(change2.id) as AuditRow[];
+      const deniedAudit = auditAfterReadableReject.find(
+        (row) =>
+          row.result === "denied" &&
+          row.reason_code === "HUMAN_REQUIRED" &&
+          row.actor_id === READABLE_AGENT_ID &&
+          row.action === "change.decide",
+      );
+      expect(deniedAudit, "readable agent change reject writes denied HUMAN_REQUIRED audit").toBeTruthy();
+      evidence.readable_agent_change_reject = {
+        detail_status: 200,
+        change_id: readableChange2Detail.id,
+        allowed_actions: readableChange2Detail.allowed_actions,
+        expected: "403 HUMAN_REQUIRED",
+        actual: readableReject,
+        denied_audit: deniedAudit,
+        audit_count_before: auditBeforeReadableReject.length,
+        audit_count_after: auditAfterReadableReject.length,
+        db_unchanged: true,
+      };
+    } else {
+      evidence.readable_agent_change_reject = { skipped: "COLLAB_REAL_AGENT_READABLE_TOKEN not configured" };
+    }
+
     const dbBeforeReject = dbSnapshot(reqId);
     const rejected = await clients.reviewer1.decideChange(
       change2.id,
@@ -610,19 +1028,187 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       db_snapshot: dbSnapshot(unmappedReq.id),
     };
 
+    // T-03-C06: legal reopen, illegal edge rejection, and retention of audit/business history.
+    const reqBeforeC06 = (await clients.owner.getRequirement(reqId)).data;
+    expect(reqBeforeC06.state).toBe("draft");
+    const transition = (to: string, rev: number, comment?: string) =>
+      rawRequest(
+        "owner",
+        "POST",
+        `/requirements/${reqId}/transition`,
+        { to, ...(comment ? { comment } : {}) },
+        {
+          "If-Match": String(rev),
+          "Idempotency-Key": `t03b-transition-${to}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        },
+      );
+    const toBaselineConfirmed = await transition("baseline_confirmed", reqBeforeC06.rev);
+    expect(toBaselineConfirmed.status, `transition to baseline_confirmed: ${JSON.stringify(toBaselineConfirmed.body)}`).toBe(200);
+    const reqAtBaselineConfirmed = toBaselineConfirmed.body.data as { state: string; rev: number };
+    expect(reqAtBaselineConfirmed.state).toBe("baseline_confirmed");
+    const toDevelopment = await transition("in_development", reqAtBaselineConfirmed.rev);
+    expect(toDevelopment.status, `transition to in_development: ${JSON.stringify(toDevelopment.body)}`).toBe(200);
+    const reqAtDevelopment = toDevelopment.body.data as { state: string; rev: number };
+    expect(reqAtDevelopment.state).toBe("in_development");
+    const toClosed = await transition("closed", reqAtDevelopment.rev, "Closed after review");
+    expect(toClosed.status, `transition to closed: ${JSON.stringify(toClosed.body)}`).toBe(200);
+    const reqAtClosed = toClosed.body.data as { state: string; rev: number; current_baseline?: string | null };
+    expect(reqAtClosed.state).toBe("closed");
+    expect(reqAtClosed.current_baseline).toBe(baselineV2.id);
+
+    const dbBeforeIllegal = dbSnapshot(reqId);
+    const notesBeforeIllegal = noteRows(reqId);
+    const auditBeforeIllegal = auditRows(reqId);
+    const illegalEdge = await transition("done", reqAtClosed.rev);
+    expect(illegalEdge.status, `illegal edge closed->done: ${JSON.stringify(illegalEdge.body)}`).toBe(422);
+    expect(illegalEdge.body.code).toBe("INVALID_EDGE");
+    const illegalTraceId = illegalEdge.body.trace_id as string;
+    const reqAfterIllegal = (await clients.owner.getRequirement(reqId)).data;
+    expect(reqAfterIllegal.state).toBe("closed");
+    expect(reqAfterIllegal.rev).toBe(reqAtClosed.rev);
+    expect(noteRows(reqId)).toEqual(notesBeforeIllegal);
+    expect(auditRows(reqId)).toEqual(auditBeforeIllegal);
+    expect(dbSnapshot(reqId)).toEqual(dbBeforeIllegal);
+
+    const reopen = await transition("in_development", reqAtClosed.rev, "Reopen after verification");
+    expect(reopen.status, `legal reopen closed->in_development: ${JSON.stringify(reopen.body)}`).toBe(200);
+    const reopenData = reopen.body.data as {
+      state: string;
+      rev: number;
+      current_baseline?: string | null;
+      allowed_actions?: string[];
+    };
+    expect(reopenData.state).toBe("in_development");
+    expect(reopenData.rev).toBeGreaterThan(reqAtClosed.rev);
+    const reopenTraceId = reopen.body.trace_id as string;
+    const reqAfterReopen = (await clients.owner.getRequirement(reqId)).data;
+    expect(reqAfterReopen.state).toBe("in_development");
+    expect(reqAfterReopen.current_baseline).toBe(baselineV2.id);
+    expect(reqAfterReopen.rev).toBe(reopenData.rev);
+    const notesAfterReopen = noteRows(reqId) as Array<Record<string, unknown>>;
+    const reopenNote = notesAfterReopen.find(
+      (note) => note.kind === "transition" && note.body === "Reopen after verification",
+    );
+    expect(reopenNote, "reopen transition comment retained in collab.note").toBeTruthy();
+    const auditAfterReopen = auditRows(reqId) as AuditRow[];
+    const reopenAudit = auditAfterReopen.find(
+      (row) => row.request_id === reopenTraceId && row.action === "requirement.transition",
+    );
+    expect(reopenAudit, "reopen writes audited requirement.transition row").toBeTruthy();
+    expect(reopenAudit?.result).toBe("success");
+    expect(reopenAudit?.actor_type).toBe("user");
+    expect(reopenAudit?.actor_id).toBe("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1");
+    expect(reopenAudit?.metadata).toMatchObject({
+      reopen: true,
+      from_state: "closed",
+      to_state: "in_development",
+      has_comment: true,
+    });
+    expect(reopenAudit?.metadata.note_id).toBe(reopenNote?.id);
+    const dbAfterReopen = dbSnapshot(reqId);
+    expect((dbAfterReopen as typeof dbBeforeIllegal).requirement).not.toEqual(
+      (dbBeforeIllegal as typeof dbBeforeIllegal).requirement,
+    );
+    expect((dbAfterReopen as typeof dbBeforeIllegal).baselines).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).baselines);
+    expect((dbAfterReopen as typeof dbBeforeIllegal).changes).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).changes);
+    expect((dbAfterReopen as typeof dbBeforeIllegal).events).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).events);
+    expect((dbAfterReopen as typeof dbBeforeIllegal).outbox).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).outbox);
+    expect((dbAfterReopen as typeof dbBeforeIllegal).baselines).toHaveLength(3);
+    evidence.c06_reopen = {
+      path: [
+        { from: reqBeforeC06.state, to: reqAtBaselineConfirmed.state, trace_id: toBaselineConfirmed.body.trace_id },
+        { from: reqAtBaselineConfirmed.state, to: reqAtDevelopment.state, trace_id: toDevelopment.body.trace_id },
+        { from: reqAtDevelopment.state, to: reqAtClosed.state, trace_id: toClosed.body.trace_id },
+        { from: reqAtClosed.state, to: reopenData.state, trace_id: reopenTraceId, reopen: true },
+      ],
+      requirement_before: reqBeforeC06,
+      requirement_after: reqAfterReopen,
+      illegal_edge: {
+        from: "closed",
+        to: "done",
+        status: illegalEdge.status,
+        code: illegalEdge.body.code,
+        trace_id: illegalTraceId,
+        requirement_unchanged: true,
+        notes_unchanged: true,
+        audit_unchanged: true,
+        business_rows_unchanged: true,
+      },
+      audit_marker: reopenAudit,
+      audit_row_count_before_illegal: auditBeforeIllegal.length,
+      audit_row_count_after_reopen: auditAfterReopen.length,
+      note: reopenNote,
+      history_retention: {
+        prior_baselines: ((dbAfterReopen as typeof dbBeforeIllegal).baselines as Array<Record<string, unknown>>).map((b) => ({
+          id: b.id,
+          state: b.state,
+          no: b.no,
+        })),
+        prior_changes: ((dbAfterReopen as typeof dbBeforeIllegal).changes as Array<Record<string, unknown>>).map((c) => ({
+          id: c.id,
+          state: c.state,
+        })),
+        notes: notesAfterReopen,
+        business_timeline_events_outbox_unchanged: true,
+      },
+      audit_vs_business_timeline:
+        "audit_event records requirement.transition with metadata.reopen=true; collab.event/outbox timeline stays unchanged because requirement transitions do not emit sync events",
+    };
+
+    const eventsRequired = process.env.COLLAB_REAL_EVENTS_REQUIRED === "1";
     const eventsResponse = await fetch(
       `${BASE_URL}/api/collab/v1/events?scope_kind=project&tenant_id=${TENANT_ID}&workspace_id=${WORKSPACE_ID}&project_id=${PROJECT_ID}`,
       { headers: { Authorization: `Bearer ${TOKENS.owner}`, "X-Tenant-ID": TENANT_ID, "X-Workspace-ID": WORKSPACE_ID } },
     );
     const eventsText = await eventsResponse.text();
+    let eventsParsed: Record<string, unknown> | null = null;
+    if (eventsResponse.status === 200) {
+      try {
+        eventsParsed = JSON.parse(eventsText) as Record<string, unknown>;
+      } catch {
+        eventsParsed = null;
+      }
+      expect(Array.isArray(eventsParsed?.items), "GET /events returns {items, next_cursor, trace_id}").toBe(true);
+    }
     evidence.events_endpoint = {
       expected_status: 200,
       actual_status: eventsResponse.status,
-      response_body: eventsText.slice(0, 300),
+      response_body: eventsResponse.status === 200 ? undefined : eventsText.slice(0, 300),
+      parsed_summary:
+        eventsParsed && Array.isArray(eventsParsed.items)
+          ? {
+              items: eventsParsed.items.length,
+              event_ids: (eventsParsed.items as Array<Record<string, unknown>>).slice(0, 5).map((item) => item.id),
+              next_cursor: eventsParsed.next_cursor,
+              trace_id: eventsParsed.trace_id,
+            }
+          : undefined,
+      required_in_this_run: eventsRequired,
     };
-    if (eventsResponse.status !== 200) {
+    evidence.unverified_b = {
+      status: eventsResponse.status === 200 ? "executed" : "pending_t13a_composition_sha",
+      endpoint_status: eventsResponse.status,
+      passed: eventsResponse.status === 200,
+    };
+    if (eventsRequired && eventsResponse.status !== 200) {
       contractViolations.push(`GET /events: expected 200, got ${eventsResponse.status}`);
     }
+
+    evidence.unverified_a = readableAgentReady
+      ? {
+          status: "executed_in_this_run",
+          readable_agent_id: READABLE_AGENT_ID,
+          policies: evidence.readable_agent_policies,
+          baseline_confirm: evidence.readable_agent_baseline,
+          change_approve: evidence.readable_agent_change_approve,
+          change_reject: evidence.readable_agent_change_reject,
+          unreadable_control: {
+            baseline_confirm: evidence.agent_confirm,
+            change_approve: evidence.agent_decide,
+            change_reject: evidence.agent_reject_attempt,
+          },
+        }
+      : { status: "pending_readable_agent_token" };
 
     evidence.exchanges = exchanges;
     evidence.contract_violations = contractViolations;

@@ -6,7 +6,12 @@ import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import type { Workspace } from "@multica/core/types";
 import { CollabClient, type CollabRequest, type CollabTransport } from "@multica/core/collab";
-import { CollabClientProvider, RequirementWorkbenchPage } from "./index";
+import {
+  BaselineComparePage,
+  BaselineDetailPage,
+  CollabClientProvider,
+  RequirementWorkbenchPage,
+} from "./index";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import { renderWithI18n } from "../test/i18n";
 
@@ -92,7 +97,7 @@ async function rawPost(path: string, body: unknown, token: string) {
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-function renderWorkbench(client: CollabClient, requirementId: string) {
+function renderPage(client: CollabClient, ui: React.ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -111,13 +116,15 @@ function renderWorkbench(client: CollabClient, requirementId: string) {
     <QueryClientProvider client={queryClient}>
       <NavigationProvider value={navigation}>
         <WorkspaceSlugProvider slug={WORKSPACE_SLUG}>
-          <CollabClientProvider client={client}>
-            <RequirementWorkbenchPage requirementId={requirementId} />
-          </CollabClientProvider>
+          <CollabClientProvider client={client}>{ui}</CollabClientProvider>
         </WorkspaceSlugProvider>
       </NavigationProvider>
     </QueryClientProvider>,
   );
+}
+
+function renderWorkbench(client: CollabClient, requirementId: string) {
+  return renderPage(client, <RequirementWorkbenchPage requirementId={requirementId} />);
 }
 
 async function fillBaselineFields(dialog: HTMLElement) {
@@ -210,7 +217,67 @@ describeReal("real collab workbench page flow", () => {
       expect(screen.getByTestId("baseline-gate")).toHaveAttribute("data-gate", "open"),
     );
     expect(screen.getByTestId("current-baseline")).toHaveTextContent("Baseline v1 is current");
-    // GET /events is catalogued in the contract but not mounted by the T-03a
-    // server yet; DB event/outbox verification lives in the real API test.
+
+    const baselinesAfterConfirm = await client.listBaselines({ requirementId, scope });
+    const v1 = baselinesAfterConfirm.items.find((item) => item.state === "confirmed" && item.no === 1);
+    expect(v1).toBeTruthy();
+
+    // T-03b real version flow: create a change from v1 and approve it into v2,
+    // then render the real detail and compare pages against the live API.
+    activeToken = TOKENS.owner;
+    const change = (
+      await client.createChange({
+        scope,
+        requirement_id: requirementId,
+        from_id: v1!.id,
+        reason: "Tighten export SLA from real UI",
+        delta: {
+          acceptance_criteria: [
+            "Export completes within 3 minutes",
+            "All rows are authorized",
+            "Exports are logged",
+          ],
+        },
+        impact: {
+          affected_acceptance_criteria: ["Export completes within 5 minutes"],
+          affected_epics: ["Epic A"],
+          affected_stories: [],
+          affected_iterations: [],
+          affected_versions: ["v-next"],
+          affected_duration: "2 days",
+        },
+      })
+    ).data;
+    const assessing = await client.updateChange(change.id, { state: "assessing" }, { ifMatch: change.rev });
+    const pending = await client.updateChange(change.id, { state: "pending_confirm" }, { ifMatch: assessing.data.rev });
+    activeToken = TOKENS.reviewer1;
+    const approved = await client.decideChange(
+      change.id,
+      "approve",
+      { type: "file", ref: "real-ui-change-proof-v2" },
+      { ifMatch: pending.data.rev },
+    );
+    expect(approved.data.state).toBe("confirmed");
+    expect(approved.data.no).toBe(2);
+    const v2Id = approved.data.baseline_id;
+    expect(v2Id).toBeTruthy();
+    const versions = (await client.listBaselines({ requirementId, scope })).items;
+    expect(versions.find((item) => item.id === v1!.id)).toMatchObject({ state: "superseded", no: 1 });
+    expect(versions.find((item) => item.id === v2Id)).toMatchObject({ state: "confirmed", no: 2 });
+
+    cleanup();
+    renderPage(client, <BaselineDetailPage baselineId={v1!.id} />);
+    expect(await screen.findByRole("heading", { name: "Baseline v1" })).toBeInTheDocument();
+    expect((await screen.findAllByText("Compare with current baseline")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Superseded by baseline v2")).length).toBeGreaterThan(0);
+
+    cleanup();
+    renderPage(client, <BaselineComparePage fromId={v1!.id} toId={v2Id!} />);
+    expect(await screen.findByRole("heading", { name: "Baseline comparison" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("compare-count")).toHaveTextContent("1 fields changed"));
+    const changedRow = document.querySelector('tr[data-field="acceptance_criteria"]');
+    expect(changedRow).toHaveAttribute("data-changed", "true");
+    expect(changedRow).toHaveTextContent("Export completes within 5 minutes");
+    expect(changedRow).toHaveTextContent("Export completes within 3 minutes");
   }, 60_000);
 });

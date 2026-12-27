@@ -212,6 +212,9 @@ describe("collab contract simulation through the UI", () => {
     }
     expect(within(openGate).getAllByText("Available in a later slice")).toHaveLength(3);
 
+    // Simulator-only History evidence: the in-memory simulator is not real
+    // GET /events integration evidence. Real History verification is tracked
+    // separately as Unverified-B until the T-13a composition SHA is available.
     await user.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("Baseline confirmed")).toBeInTheDocument();
     expect(screen.getByText("Sync event")).toBeInTheDocument();
