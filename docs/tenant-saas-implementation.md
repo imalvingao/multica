@@ -362,14 +362,19 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   queries, removes every non-account query root (`me`, `app-config` stay), and
   wipes the local search index; late responses cannot repopulate the cache.
 - **Verification (2026-12-27)**: `@multica/core` 350 files / 4841 passed / 1
-  skipped; targeted core/views/desktop tests cover route parsing, surface
-  selection, menu/cleanup registration, overlay routing, switcher context and
-  cache clearing; `pnpm lint`, `check:ui-tokens`, `check:ui-motion` pass.
-  Isolated real-server Playwright checks passed for the tenant switcher and
-  platform console routes (`E2E-02`). Full onboarding registration E2E
-  (`E2E-01`) remains blocked by the pre-existing `verification_code_purpose_check`
-  conflict between migrations 988 and 1110 (documented in T-16g), not by the
-  frontend routes. Desktop packaging/installers were not built. Existing
+  skipped; targeted core/views/desktop/web tests (14 files, 138 tests) cover
+  route parsing, surface selection, menu/cleanup registration, overlay routing,
+  switcher context and cache clearing; `pnpm lint`, `check:ui-tokens`,
+  `check:ui-motion` pass. The pre-existing onboarding verification-code blocker
+  was fixed by the server-owned `tenant_verification_code` migration/routing
+  change (commit `90111dd95`, integrated as `70c6162e9`), and the E2E onboarding
+  helper now stamps the matching table (`7b9db7e26`). On an isolated PostgreSQL
+  database migrated through `1130` in `tenant` mode with a real server and Next
+  web app, Playwright passed `E2E-01` (onboarding email/phone verification and
+  submission), the tenant switcher cache-clear case and `E2E-02` (platform
+  console): 3 passed. Email and phone send/verify returned 200 and the issued
+  codes were stored in `tenant_verification_code` with no tenant-purpose rows in
+  `verification_code`. Desktop packaging/installers were not built. Existing
   unrelated test/typecheck baseline failures remain in `@multica/web` /
   `@multica/views` tab tests and `@multica/desktop` updater/diagnostic files.
 
