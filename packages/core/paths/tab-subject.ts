@@ -98,6 +98,8 @@ export function parseTabSubject(url: string): TabSubject {
       return id ? { kind: "project", id } : { kind: "page", page: "projects" };
     case "autopilots":
       return id ? { kind: "autopilot", id } : { kind: "page", page: "autopilots" };
+    case "collab":
+      return { kind: "page", page: "collab" };
     case "agents":
       if (id === "new") return { kind: "flow", flow: "create-agent" };
       return id

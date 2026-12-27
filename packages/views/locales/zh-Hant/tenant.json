@@ -100,7 +100,8 @@
     "migration": "遷移",
     "settings": "設定",
     "backToApp": "返回應用",
-    "apply": "申請企業入駐"
+    "apply": "申請企業入駐",
+    "collab": "Iterations & releases"
   },
   "config": {
     "logModeBanner": "一個或多個驗證管道目前以日誌模式運作。此模式僅供受控試運行——正式開放入駐前請設定真實管道。",

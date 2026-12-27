@@ -241,6 +241,7 @@
     "./runtimes/qoder": "./runtimes/qoder.ts",
     "./undo": "./undo/index.ts",
     "./docs": "./docs/index.ts",
+    "./collab": "./collab/index.ts",
     "./time/natural": "./time/natural.ts"
   },
   "dependencies": {

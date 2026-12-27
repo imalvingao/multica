@@ -1,5 +1,5 @@
 import { lazy, useLayoutEffect } from "react";
-import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, useLocation, useParams } from "react-router-dom";
 import type { RouteObject } from "react-router-dom";
 import { CreateIssueTab } from "./components/create-issue-tab";
 import { WorkspaceRouteLayout } from "./components/workspace-route-layout";
@@ -46,6 +46,22 @@ const AllViewsPage = lazy(() => import("@multica/views/issue-views").then((m) =>
 const InboxPage = lazy(() => import("@multica/views/inbox").then((m) => ({ default: m.InboxPage })));
 const ChatPage = lazy(() => import("@multica/views/chat").then((m) => ({ default: m.ChatPage })));
 const DesktopSettingsRoute = lazy(() => import("./pages/settings-page").then((m) => ({ default: m.DesktopSettingsRoute })));
+const CollabIterationsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.IterationsPage })));
+const CollabIterationCreatePage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.IterationCreatePage })));
+const CollabIterationDetailPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.IterationDetailPage })));
+const CollabReleasesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.ReleasesPage })));
+const CollabReleaseCreatePage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.ReleaseCreatePage })));
+const CollabReleaseDetailPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.ReleaseDetailPage })));
+
+function CollabIterationDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabIterationDetailPage id={id} />;
+}
+
+function CollabReleaseDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabReleaseDetailPage id={id} />;
+}
 
 const WORKSPACE_VIEW_SCOPE = { scope_type: "workspace" } as const;
 const MY_VIEW_SCOPE = { scope_type: "my" } as const;
@@ -124,6 +140,13 @@ export const appRoutes: RouteObject[] = [
             path: "issues/:id/deliverables/:name",
             element: <IssueDetailPage />,
           },
+          { path: "collab", element: <CollabIterationsPage /> },
+          { path: "collab/iterations", element: <CollabIterationsPage /> },
+          { path: "collab/iterations/new", element: <CollabIterationCreatePage /> },
+          { path: "collab/iterations/:id", element: <CollabIterationDetailRoute /> },
+          { path: "collab/releases", element: <CollabReleasesPage /> },
+          { path: "collab/releases/new", element: <CollabReleaseCreatePage /> },
+          { path: "collab/releases/:id", element: <CollabReleaseDetailRoute /> },
           { path: "projects", element: <ProjectsPage /> },
           { path: "projects/:id", element: <ProjectDetailPage /> },
           { path: "autopilots", element: <AutopilotsPage /> },
