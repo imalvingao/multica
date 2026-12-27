@@ -39,6 +39,7 @@
     "./collab/mutations": "./collab/mutations.ts",
     "./collab/errors": "./collab/errors.ts",
     "./collab/mock": "./collab/mock.ts",
+    "./collab/nav": "./collab/nav.ts",
     "./account-deletion": "./account-deletion/index.ts",
     "./auth": "./auth/index.ts",
     "./two-factor": "./two-factor/index.ts",

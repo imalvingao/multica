@@ -29,6 +29,7 @@ import {
 import { useMarkAllInboxRead } from "@multica/core/inbox/mutations";
 import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
 import { useSidebarTreeStore } from "@multica/core/issues/stores/sidebar-tree-store";
+import { collabEntryHref } from "@multica/core/collab/nav";
 import { resolveRailOrder, useRailOrderStore } from "@multica/core/navigation";
 import { useCurrentMember } from "@multica/core/permissions";
 import type { ShortcutActionId } from "@multica/core/shortcuts";
@@ -392,7 +393,7 @@ function SortableRailItem({ id, children }: { id: RailSpaceId; children: React.R
 const DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
 
 /**
- * The app rail: workspaces, New issue and search, the four spaces in the
+ * The app rail: workspaces, New issue and search, the spaces in the
  * user's order (drag to reorder), then help, settings and the account. It
  * sits on the app shell, outside the content card, and stays put while the
  * panel beside it collapses.
@@ -412,7 +413,8 @@ export function AppRail({
   const { t } = useT("layout");
   const p = useWorkspacePaths();
   const shell = useAppShell();
-  const wsId = useCurrentWorkspace()?.id;
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id;
   // A guest (MUL-9420) has only the Work space and cannot create issues.
   const { role, isLoading } = useCurrentMember(wsId ?? "");
   const guest = role === "guest";
@@ -447,6 +449,12 @@ export function AppRail({
       icon: routeIconForPath(p.issues()),
       label: t(($) => $.rail.work),
       fullLabel: t(($) => $.spaces.work),
+    },
+    collab: {
+      href: workspace?.slug ? collabEntryHref(workspace.slug) : p.collabSync(),
+      icon: routeIconForPath(p.collabSync()),
+      label: t(($) => $.rail.collab),
+      fullLabel: t(($) => $.nav.collab),
     },
     docs: {
       href: p.docs(),

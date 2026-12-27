@@ -20,6 +20,8 @@ describe("parseTabSubject", () => {
     ["/acme/runtimes", { kind: "page", page: "runtimes" }],
     ["/acme/skills", { kind: "page", page: "skills" }],
     ["/acme/apps", { kind: "page", page: "apps" }],
+    ["/acme/collab", { kind: "page", page: "collab" }],
+    ["/acme/collab/sync", { kind: "page", page: "collab" }],
     ["/acme/settings", { kind: "page", page: "settings" }],
     // Resource details
     ["/acme/issues/bug-1", { kind: "issue", id: "bug-1" }],

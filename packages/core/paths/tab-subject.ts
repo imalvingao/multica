@@ -136,6 +136,8 @@ export function parseTabSubject(url: string): TabSubject {
       return id ? { kind: "skill", id } : { kind: "page", page: "skills" };
     case "apps":
       return id ? { kind: "app", slug: id } : { kind: "page", page: "apps" };
+    case "collab":
+      return { kind: "page", page: "collab" };
     case "settings":
       return { kind: "page", page: "settings" };
     case "attachments":

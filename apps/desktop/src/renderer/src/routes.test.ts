@@ -29,4 +29,11 @@ describe("appRoutes titles", () => {
   it("finds the workspace routes", () => {
     expect(workspacePaths.length).toBeGreaterThan(20);
   });
+
+  it("registers the collab layout and its sync subroute", () => {
+    const collab = workspaceRoute?.children?.find((route) => route.path === "collab");
+    expect(collab).toBeDefined();
+    expect((collab?.children ?? []).map((route) => route.path)).toEqual(["sync"]);
+    expect(parseTabSubject("/acme/collab/sync")).toEqual({ kind: "page", page: "collab" });
+  });
 });

@@ -1,5 +1,9 @@
 {
   "title": "Enregistrements de synchronisation",
+  "nav": {
+    "label": "Collaboration sur la demande",
+    "sync": "Enregistrements de synchronisation"
+  },
   "subtitle": "Données maîtresses des itérations et versions synchronisées depuis la gestion des exigences. Multica affiche des projections en lecture seule et permet de relancer les livraisons échouées.",
   "readOnly": {
     "badge": "Source : gestion des exigences · lecture seule",

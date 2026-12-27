@@ -87,6 +87,7 @@ import { issueViewTarget } from "@multica/core/issue-views/view-target";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
 import { issueDetailOptions } from "@multica/core/issues/queries";
 import { subscribedIssueIdsOptions } from "@multica/core/issues/subscribed";
+import { collabEntryHref, isCollabPath } from "@multica/core/collab/nav";
 import { useModalStore } from "@multica/core/modals";
 import { issueRouteRef, useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useCurrentMember, useIsGuest } from "@multica/core/permissions";
@@ -653,6 +654,7 @@ function V1CustomizeSidebarPopover({
   const fixedEntries = [
     { key: "inbox", icon: Inbox, label: t(($) => $.nav.inbox) },
     { key: "chat", icon: MessageSquare, label: t(($) => $.nav.chat) },
+    { key: "collab", icon: Layers, label: t(($) => $.nav.collab) },
   ];
 
   const sectionMeta = useMemo<Record<V1SidebarSectionKey, { label: string; subtitle: string }>>(
@@ -1198,11 +1200,13 @@ function V1WorkspaceSidebarContent({
   );
 
   const onInbox = isPathWithin(pathname, p.inbox());
+  const onCollab = isCollabPath(pathname);
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
+  const collabHref = collabEntryHref(workspace?.slug ?? "");
   const onRuntimes = isPathWithin(pathname, p.runtimes());
   const onUsage = isPathWithin(pathname, p.usage());
   const onSettings = isPathWithin(pathname, p.settings());
@@ -1793,7 +1797,7 @@ function V1WorkspaceSidebarContent({
         </DropdownMenu>
       ) : null}
 
-      {/* Main scrollable navigation: Top Global Block (Inbox, Chat, Docs, Automation) + Configurable & Reorderable Sections */}
+      {/* Main scrollable navigation: Top Global Block (Inbox, Chat, Collab, Docs, Automation) + Configurable & Reorderable Sections */}
       <nav
         aria-label={t(($) => $.rail.label)}
         onContextMenu={(event) => openSidebarMenu(event, { kind: "blank" })}
@@ -1876,6 +1880,14 @@ function V1WorkspaceSidebarContent({
                   </span>
                 ) : null
               }
+            />
+          ) : null}
+          {wsId && !roleLoading && !guest ? (
+            <TopNavRow
+              href={collabHref}
+              icon={Layers}
+              label={t(($) => $.nav.collab)}
+              active={onCollab}
             />
           ) : null}
           {wsId && !layoutLoading && !guest && prefs.showDocs ? (
@@ -2220,11 +2232,13 @@ function V1CollapsedRailContent({
   const onAllAgents = pathname === p.agents() || pathname === p.squads();
   const onAllProjects = pathname === p.projects();
   const onIssues = isV1IssuesPath(pathname, p);
+  const onCollab = isCollabPath(pathname);
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
+  const collabHref = collabEntryHref(workspace?.slug ?? "");
 
   const isBuiltinActive = (key: BuiltinViewKey) => {
     if (effectiveActivePinnedRoute) return false;
@@ -2480,7 +2494,7 @@ function V1CollapsedRailContent({
         ) : null}
       </div>
 
-      {/* Scrollable primary icons: Top Global Block (Inbox, Chat, Docs, Automation) + Ordered Visible Sections */}
+      {/* Scrollable primary icons: Top Global Block (Inbox, Chat, Collab, Docs, Automation) + Ordered Visible Sections */}
       <nav
         aria-label={t(($) => $.rail.label)}
         className="no-scrollbar flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto px-1.5 pt-0.5 pb-1"
@@ -2530,6 +2544,18 @@ function V1CollapsedRailContent({
                   </span>
                 </span>
               ) : null}
+            </AppLink>
+          </TooltipHint>
+        ) : null}
+        {wsId && !roleLoading && !guest ? (
+          <TooltipHint label={t(($) => $.nav.collab)} side="right">
+            <AppLink
+              href={collabHref}
+              aria-label={t(($) => $.nav.collab)}
+              aria-current={onCollab ? "page" : undefined}
+              className={railItemClass(onCollab)}
+            >
+              <Layers aria-hidden="true" className="size-[16px]" />
             </AppLink>
           </TooltipHint>
         ) : null}

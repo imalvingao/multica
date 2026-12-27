@@ -1,5 +1,9 @@
 {
   "title": "Sync records",
+  "nav": {
+    "label": "Demand collaboration",
+    "sync": "Sync records"
+  },
   "subtitle": "Iteration and release master data synced from demand management. Multica shows read-only projections and lets you retry failed deliveries.",
   "readOnly": {
     "badge": "Source: demand management · read-only",

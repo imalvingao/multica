@@ -181,11 +181,28 @@ describe("AppRail global actions", () => {
 describe("AppRail order", () => {
   it("lists the spaces in the default order", () => {
     renderRail();
-    expect(railOrder()).toEqual(["work", "docs", "team", "chat", "autopilots"]);
+    expect(railOrder()).toEqual(["work", "collab", "docs", "team", "chat", "autopilots"]);
+  });
+
+  it("registers the collab entry with its sync destination", () => {
+    renderRail();
+    const collab = link("/acme/collab/sync");
+    expect(collab).not.toBeNull();
+    expect(collab).toHaveAttribute("data-space", "collab");
+    expect(collab).toHaveAccessibleName("Demand collaboration");
+    expect(collab).not.toHaveAttribute("aria-current");
+  });
+
+  it("marks the collab entry active on collab routes", () => {
+    const { visit } = renderRail();
+    visit("/acme/collab/sync");
+    const collab = link("/acme/collab/sync");
+    expect(collab).toHaveAttribute("aria-current", "page");
+    expect(link("/acme/issues")).not.toHaveAttribute("aria-current");
   });
 
   it("follows the saved order", () => {
-    const order = ["chat", "work", "docs", "team", "autopilots"] as const;
+    const order = ["chat", "work", "collab", "docs", "team", "autopilots"] as const;
     useRailOrderStore.getState().setOrder(order);
     renderRail();
     expect(railOrder()).toEqual(order);

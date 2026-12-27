@@ -16,7 +16,7 @@ import { createIdempotencyKey } from "@multica/core/collab/mutations";
  * Requires the isolated T-06a harness/database:
  *   COLLAB_J_BASE_URL=http://127.0.0.1:18080 \
  *     pnpm --filter @multica/web exec vitest run \
- *     'app/[workspaceSlug]/collab/sync/page.integration.test.tsx'
+ *     'app/[workspaceSlug]/(dashboard)/collab/sync/page.integration.test.tsx'
  */
 
 const J_BASE_URL = (process.env.COLLAB_J_BASE_URL ?? "").replace(/\/+$/, "");

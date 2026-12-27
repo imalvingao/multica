@@ -46,6 +46,7 @@ describe("pageForSegment", () => {
     expect(pageForSegment("projects")).toBe("projects");
     expect(pageForSegment("my-issues")).toBe("myIssues");
     expect(pageForSegment("settings")).toBe("settings");
+    expect(pageForSegment("collab")).toBe("collab");
   });
 
   it("returns null for an unknown segment", () => {
@@ -62,6 +63,7 @@ describe("resolveRouteIconName", () => {
     expect(resolveRouteIconName("/acme/squads")).toBe("Users");
     expect(resolveRouteIconName("/acme/usage")).toBe("BarChart3");
     expect(resolveRouteIconName("/acme/my-issues")).toBe("CircleUser");
+    expect(resolveRouteIconName("/acme/collab/sync")).toBe("Layers");
   });
 
   it("gives sub-routes their parent page icon (sidebar semantics)", () => {

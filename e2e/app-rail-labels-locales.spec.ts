@@ -19,7 +19,7 @@ import { TestApiClient } from "./fixtures";
 interface LayoutLocale {
   rail: Record<RailSpaceId, string>;
   spaces: { work: string; team: string };
-  nav: { docs: string; chat: string; autopilots: string };
+  nav: { docs: string; chat: string; autopilots: string; collab: string };
 }
 
 const localeLabels = Object.fromEntries(
@@ -29,6 +29,7 @@ const localeLabels = Object.fromEntries(
     ) as LayoutLocale;
     const full: Record<RailSpaceId, string> = {
       work: layout.spaces.work,
+      collab: layout.nav.collab,
       docs: layout.nav.docs,
       team: layout.spaces.team,
       chat: layout.nav.chat,

@@ -17,6 +17,17 @@ vi.mock("@multica/core/permissions", async (importOriginal) => ({
 }));
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ pathname: navigation.pathname }),
+  useOptionalNavigation: () => ({ pathname: navigation.pathname }),
+  AppLink: ({
+    children,
+    href,
+    newTabTitle: _newTabTitle,
+    ...props
+  }: { children: React.ReactNode; href: string; newTabTitle?: string } & React.ComponentProps<"a">) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock("./panels/work-panel", () => ({
   WorkPanel: () => <div data-testid="work-panel" />,
@@ -79,6 +90,19 @@ describe("SpacePanel", () => {
     navigation.pathname = "/acme/inbox";
     renderPanel();
     expect(screen.getByTestId("work-panel")).toBeInTheDocument();
+  });
+
+  it("renders the collab panel with its sync destination", () => {
+    navigation.pathname = "/acme/collab/sync";
+    renderPanel();
+    const collabLink = document.querySelector<HTMLAnchorElement>(
+      '[data-slot="space-panel"] a[data-collab-destination="sync"]',
+    );
+    expect(collabLink).not.toBeNull();
+    expect(collabLink).toHaveAttribute("href", "/acme/collab/sync");
+    expect(collabLink).toHaveAttribute("data-permission", "sync.read");
+    expect(collabLink).toHaveAttribute("aria-current", "page");
+    expect(collabLink).toHaveTextContent("Sync records");
   });
 
   it("collapses from a click on its edge and keeps its content out of reach", () => {

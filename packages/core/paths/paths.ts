@@ -118,6 +118,8 @@ function workspaceScoped(slug: string) {
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,
     attachmentPreview: (id: string) => `${ws}/attachments/${encode(id)}/preview`,
+    // Demand collaboration workspace; subroutes live below `/collab/<segment>`.
+    collab: () => `${ws}/collab`,
     // Read-only collab sync records. Project-scoped entry carries project_id
     // so the route can hand the project context to GET /sync; without it the
     // page uses the workspace scope.

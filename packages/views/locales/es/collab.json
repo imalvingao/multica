@@ -1,5 +1,9 @@
 {
   "title": "Registros de sincronización",
+  "nav": {
+    "label": "Colaboración de demandas",
+    "sync": "Registros de sincronización"
+  },
   "subtitle": "Datos maestros de iteraciones y versiones sincronizados desde la gestión de requisitos. Multica muestra proyecciones de solo lectura y permite reintentar entregas fallidas.",
   "readOnly": {
     "badge": "Origen: gestión de requisitos · solo lectura",

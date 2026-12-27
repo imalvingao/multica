@@ -15,7 +15,8 @@
     "apps": "Приложения",
     "settings": "Настройки",
     "views": "Представления",
-    "docs": "Документы"
+    "docs": "Документы",
+    "collab": "Совместная работа с требованиями"
   },
   "tab": {
     "issue": "Задача",
@@ -98,7 +99,8 @@
     "workspace_meta_few": "{{slug}} · {{count}} участника",
     "workspace_meta_many": "{{slug}} · {{count}} участников",
     "workspace_meta_other": "{{slug}} · {{count}} участника",
-    "docs": "Доки"
+    "docs": "Доки",
+    "collab": "Совм."
   },
   "bottom_bar": {
     "label": "Строка состояния",

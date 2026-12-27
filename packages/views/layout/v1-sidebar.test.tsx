@@ -783,7 +783,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Docs", "Automation"]);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -807,7 +807,9 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       ['[data-slot="v1-sidebar-content"]', '[data-slot="v1-sidebar-rail"]'].map((root) => {
         const nav = container.querySelector(`${root} nav`)!;
         return {
-          top: ["inbox", "chat", "docs", "autopilots"].filter((path) => nav.querySelector(`a[href="/acme/${path}"]`)),
+          top: ["inbox", "chat", "collab", "docs", "autopilots"].filter((path) =>
+            nav.querySelector(path === "collab" ? `a[href="/acme/collab/sync"]` : `a[href="/acme/${path}"]`),
+          ),
           sections: Array.from(nav.querySelectorAll('section[aria-label], [data-slot^="v1-rail-section-"]')).map((el) =>
             (el.getAttribute("aria-label") ?? el.getAttribute("data-slot")!.replace("v1-rail-section-", "")).toLowerCase(),
           ),
@@ -838,11 +840,13 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         sectionOrder: ["issues", "projects", "agents", "pinned"],
       };
       const { container, release } = await renderWithLatePrefs();
-      expect(layouts(container)).toEqual(both({ top: ["inbox", "chat"], sections: [] }));
+      expect(layouts(container)).toEqual(both({ top: ["inbox", "chat", "collab"], sections: [] }));
 
       await act(async () => release());
       await waitFor(() =>
-        expect(layouts(container)).toEqual(both({ top: ["inbox", "chat"], sections: ["issues", "projects", "agents"] })),
+        expect(layouts(container)).toEqual(
+          both({ top: ["inbox", "chat", "collab"], sections: ["issues", "projects", "agents"] }),
+        ),
       );
     });
 
@@ -864,7 +868,10 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       await act(async () => fail(new Error("offline")));
       await waitFor(() =>
         expect(layouts(container)).toEqual(
-          both({ top: ["inbox", "chat", "docs", "autopilots"], sections: ["agents", "projects", "issues"] }),
+          both({
+            top: ["inbox", "chat", "collab", "docs", "autopilots"],
+            sections: ["agents", "projects", "issues"],
+          }),
         ),
       );
     });
@@ -887,7 +894,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     // Open Customize Sidebar from Workspace menu hook
     fireEvent.click(screen.getByTestId("open-customize-sidebar"));
     expect(await screen.findByText("Customize sidebar")).toBeInTheDocument();
-    expect(screen.getAllByText("Always shown")).toHaveLength(2);
+    expect(screen.getAllByText("Always shown")).toHaveLength(3);
 
     // Toggle Docs & Automation off
     fireEvent.click(screen.getByRole("switch", { name: "Toggle Docs" }));
@@ -897,7 +904,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration"]),
     );
 
     // Hide Issues section via switch
@@ -942,7 +949,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Docs", "Automation"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Docs", "Automation"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -967,6 +974,10 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     );
     const rail = collapsed.container.querySelector('[data-slot="v1-sidebar-rail"]')!;
     expect(rail.querySelector('a[aria-label="Inbox"]')).not.toBeNull();
+    expect(rail.querySelector('a[aria-label="Demand collaboration"]')).toHaveAttribute(
+      "href",
+      "/acme/collab/sync",
+    );
     expect(rail.querySelector('a[aria-label="Docs"]')).toBeNull();
     expect(rail.querySelector('a[aria-label="Automation"]')).not.toBeNull();
     expect(rail.querySelector('[data-slot="v1-rail-section-agents"]')).toBeNull();
@@ -1005,6 +1016,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(topLinks).toEqual([
       ["Inbox", "/acme/inbox"],
       ["Chat", "/acme/chat"],
+      ["Demand collaboration", "/acme/collab/sync"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
     ]);
@@ -1036,6 +1048,8 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
 
   it.each([
     ["/acme/chat", "Chat"],
+    ["/acme/collab", "Demand collaboration"],
+    ["/acme/collab/sync", "Demand collaboration"],
     ["/acme/agents", "Agents & squads"],
     ["/acme/agents/ag-1", "Agents & squads"],
     ["/acme/squads", "Agents & squads"],
@@ -1080,12 +1094,12 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     );
   });
 
-  it("offers no agents row under Customize sidebar and marks Inbox and Chat as fixed", async () => {
+  it("offers no agents row under Customize sidebar and marks Inbox, Chat and Collab as fixed", async () => {
     renderV1Sidebar();
     await screen.findByText("Multica 1.0");
     fireEvent.click(screen.getByTestId("open-customize-sidebar"));
     await screen.findByText("Customize sidebar");
-    expect(screen.getAllByText("Always shown")).toHaveLength(2);
+    expect(screen.getAllByText("Always shown")).toHaveLength(3);
     expect(screen.queryByRole("switch", { name: "Toggle Agents" })).toBeNull();
     expect(screen.getByRole("switch", { name: "Toggle Projects" })).toBeInTheDocument();
   });
@@ -1352,6 +1366,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(screen.queryByText("JSquad")).toBeNull();
     expect(screen.queryByText("Automation")).toBeNull();
     expect(screen.queryByText("Docs")).toBeNull();
+    expect(screen.queryByText("Demand collaboration")).toBeNull();
     expect(screen.queryByText("Needs Review")).toBeNull();
     expect(screen.queryByText("All views")).toBeNull();
     expect(screen.getByText("All issues")).toBeInTheDocument();

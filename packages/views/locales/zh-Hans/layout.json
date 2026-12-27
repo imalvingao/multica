@@ -15,7 +15,8 @@
     "apps": "应用",
     "settings": "设置",
     "views": "视图",
-    "docs": "知识库"
+    "docs": "知识库",
+    "collab": "需求协作"
   },
   "tab": {
     "issue": "任务",
@@ -186,7 +187,8 @@
     "reset_order": "恢复默认顺序",
     "copy_workspace_link": "复制工作区链接",
     "workspace_meta_other": "{{slug}} · {{count}} 位成员",
-    "docs": "知识库"
+    "docs": "知识库",
+    "collab": "协同"
   },
   "bottom_bar": {
     "label": "状态栏",

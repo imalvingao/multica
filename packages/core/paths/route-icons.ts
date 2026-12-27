@@ -61,6 +61,7 @@ export type NavLabelKey =
   | "docs"
   | "skills"
   | "apps"
+  | "collab"
   | "settings";
 
 /** Stable identifier for each workspace navigation page. */
@@ -79,6 +80,7 @@ export type WorkspacePageKey =
   | "docs"
   | "skills"
   | "apps"
+  | "collab"
   | "settings";
 
 export interface WorkspacePage {
@@ -109,6 +111,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   docs: { segment: "docs", icon: "FileText", navKey: "docs" },
   skills: { segment: "skills", icon: "BookOpenText", navKey: "skills" },
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },
+  collab: { segment: "collab", icon: "Layers", navKey: "collab" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },
 };
 
