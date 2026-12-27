@@ -31,8 +31,20 @@ type Deps struct {
 	// the action defaults to gate.vote.
 	GateConfig GateConfigReader
 	// Requirements is the authoritative requirement read port used by resolve
-	// isolation and requirement nomination endpoints. Nil fails closed.
+	// isolation, requirement nomination endpoints and iteration requirement
+	// reference validation. Nil fails closed.
 	Requirements RequirementReader
+	// ReleaseContent resolves release content references owned by domains
+	// outside the planning slice (baseline, change, story, fix). Nil fails
+	// closed for writes that include those reference kinds.
+	ReleaseContent ReleaseContentReader
+	// Planning is the iteration/release master store used by the slice-05
+	// routes. Nil defaults to an in-memory store.
+	Planning PlanningStore
+	// PolicyAdmin is the explicit policy administration store. Nil defaults to
+	// the in-memory policy store backing Policies when it supports admin CRUD,
+	// otherwise an empty in-memory store.
+	PolicyAdmin PolicyAdminStore
 	// TenantModeOn reports whether the tenant-aware collaboration domain is
 	// available. Nil enables it; production passes the tenant mode check so
 	// legacy mode closes the new domain.
@@ -59,10 +71,12 @@ type RouteSpec struct {
 // Router mounts the collaboration v1 subrouter with the unified identity
 // middleware and registers routes whose guards enforce the contract.
 type Router struct {
-	r      chi.Router
-	deps   Deps
-	authz  *Authorizer
-	people *PeopleService
+	r        chi.Router
+	deps     Deps
+	authz    *Authorizer
+	people   *PeopleService
+	planning *PlanningService
+	policy   *PolicyService
 }
 
 // Mount attaches /api/collab/v1 to r. The caller must already have run the
@@ -85,6 +99,16 @@ func Mount(r chi.Router, deps Deps) *Router {
 	if deps.People == nil {
 		deps.People = NewMemoryPeopleStore()
 	}
+	if deps.Planning == nil {
+		deps.Planning = NewMemoryPlanningStore()
+	}
+	if deps.PolicyAdmin == nil {
+		if admin, ok := deps.Policies.(PolicyAdminStore); ok {
+			deps.PolicyAdmin = admin
+		} else {
+			deps.PolicyAdmin = NewMemoryPolicyStore()
+		}
+	}
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -100,9 +124,11 @@ func Mount(r chi.Router, deps Deps) *Router {
 		Now:          deps.Now,
 	}
 	rt := &Router{
-		deps:   deps,
-		authz:  authz,
-		people: NewPeopleService(authz, deps.People, deps.GateConfig, deps.Requirements, deps.Now),
+		deps:     deps,
+		authz:    authz,
+		people:   NewPeopleService(authz, deps.People, deps.GateConfig, deps.Requirements, deps.Now),
+		planning: NewPlanningService(authz, deps.Planning, deps.Requirements, deps.ReleaseContent, deps.Now),
+		policy:   NewPolicyService(authz, deps.PolicyAdmin, deps.Now),
 	}
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)

@@ -24,18 +24,26 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	//     error instead of trusting client-supplied requirement data.
 	//   - GateConfig: trusted stage-gate config from the template/gate slice.
 	//     Nil means no gate is exempt and resolution evaluates gate.vote.
-	//   - Policies and Idempotency remain the shared-foundation in-memory
-	//     stores until the durable policy/idempotency slice supplies PG
-	//     implementations through the same Deps fields.
+	//   - Policies and Planning use the durable collab tables from the slice-05
+	//     migration (collab.policy, collab.iteration, collab.release).
+	//     Idempotency remains the shared-foundation in-memory store.
+	policyStore := collabv1.NewPGPolicyStore(h.DB)
+	requirements := h.CollabV1Requirements
+	if requirements == nil {
+		requirements = collabv1.NewPGRequirementReader(h.DB)
+	}
 	h.CollabV1 = collabv1.Mount(r, collabv1.Deps{
-		Directory:    collabv1.NewPGDirectory(h.DB),
-		Policies:     collabv1.NewMemoryPolicyStore(),
-		Idempotency:  collabv1.NewMemoryIdempotencyStore(),
-		Audit:        collabv1.NewDBAuditSink(h.DB),
-		People:       collabv1.NewPGPeopleStore(h.DB),
-		GateConfig:   h.CollabV1GateConfig,
-		Requirements: h.CollabV1Requirements,
-		TenantModeOn: tenantSaaSEnabled,
+		Directory:      collabv1.NewPGDirectory(h.DB),
+		Policies:       policyStore,
+		PolicyAdmin:    policyStore,
+		Idempotency:    collabv1.NewMemoryIdempotencyStore(),
+		Audit:          collabv1.NewDBAuditSink(h.DB),
+		People:         collabv1.NewPGPeopleStore(h.DB),
+		Planning:       collabv1.NewPGPlanningStore(h.DB),
+		GateConfig:     h.CollabV1GateConfig,
+		Requirements:   requirements,
+		ReleaseContent: h.CollabV1ReleaseContent,
+		TenantModeOn:   tenantSaaSEnabled,
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
 	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
@@ -59,4 +67,6 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	})
 	collabv1.RegisterChangeRoutes(h.CollabV1, collabv1.ChangeDeps{Requirements: reqStore, Baselines: baselineStore, Changes: changeStore})
 	h.CollabV1.RegisterPeopleRoutes()
+	h.CollabV1.RegisterPolicyRoutes()
+	h.CollabV1.RegisterPlanningRoutes()
 }

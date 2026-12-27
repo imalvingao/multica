@@ -390,6 +390,10 @@ type Policy struct {
 	SubjectID   string      `json:"subject_id"`
 	Effect      Effect      `json:"effect"`
 	Rev         int64       `json:"rev"`
+	CreatedBy   string      `json:"-"`
+	UpdatedBy   string      `json:"-"`
+	CreatedAt   time.Time   `json:"-"`
+	UpdatedAt   time.Time   `json:"-"`
 }
 
 // PolicyStore lists explicit policies for a tenant. Implementations for the
@@ -1109,6 +1113,16 @@ func effectiveUser(id Identity) string {
 		return id.EffectiveUserID
 	}
 	return id.UserID
+}
+
+// AuditSuccess records an applied mutation outcome for a resource. It is used
+// by domain handlers for create/update/archive/configuration writes whose
+// successful execution must be auditable.
+func (a *Authorizer) AuditSuccess(ctx context.Context, id Identity, perm Permission, res *ResourceMeta, extras ...map[string]any) {
+	if res == nil {
+		return
+	}
+	a.audit(ctx, id, perm, res.Scope, res, "success", "", extras...)
 }
 
 // AuditLoaderMiss records a desensitized denial when an object route loader

@@ -180,86 +180,112 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		expectedConstraints[table+"_rev_check"] = "c"
 	}
 	for name, kind := range map[string]string{
-		"policy_effect_check":                         "c",
-		"policy_non_empty_check":                      "c",
-		"request_key_actor_key_unique":                "u",
-		"request_key_non_empty_check":                 "c",
-		"import_map_source_old_id_unique":             "u",
-		"import_map_non_empty_check":                  "c",
-		"event_stream_seq_unique":                     "u",
-		"event_seq_positive_check":                    "c",
-		"event_actor_object_check":                    "c",
-		"event_non_empty_check":                       "c",
-		"outbox_event_destination_unique":             "u",
-		"outbox_attempt_non_negative_check":           "c",
-		"outbox_status_check":                         "c",
-		"outbox_non_empty_check":                      "c",
-		"inbox_event_consumer_event_unique":           "u",
-		"inbox_event_non_empty_check":                 "c",
-		"projection_source_id_ref_unique":             "u",
-		"projection_last_seq_non_negative_check":      "c",
-		"projection_non_empty_check":                  "c",
-		"relation_valid_window_check":                 "c",
-		"relation_non_empty_check":                    "c",
-		"notice_event_user_unique":                    "u",
-		"template_pkey":                               "p",
-		"template_tenant_id_id_key":                   "u",
-		"template_scope_check":                        "c",
-		"template_rev_check":                          "c",
-		"template_version_positive_check":             "c",
-		"template_state_check":                        "c",
-		"template_type_format_check":                  "c",
-		"template_name_non_empty_check":               "c",
-		"template_type_version_unique":                "u",
-		"template_config_arrays_check":                "c",
-		"requirement_type_format_check":               "c",
-		"requirement_template_version_positive_check": "c",
-		"requirement_template_rev_positive_check":     "c",
-		"requirement_title_non_empty_check":           "c",
-		"requirement_priority_non_empty_check":        "c",
-		"requirement_state_format_check":              "c",
-		"requirement_values_object_check":             "c",
-		"requirement_roles_array_check":               "c",
-		"requirement_archive_pair_check":              "c",
-		"note_kind_check":                             "c",
-		"note_body_check":                             "c",
-		"note_file_refs_array_check":                  "c",
-		"note_archive_pair_check":                     "c",
-		"attachment_filename_non_empty_check":         "c",
-		"attachment_content_type_non_empty_check":     "c",
-		"attachment_size_check":                       "c",
-		"attachment_sha256_format_check":              "c",
-		"review_result_check":                         "c",
-		"review_opinion_check":                        "c",
-		"review_reviewer_type_check":                  "c",
-		"org_state_check":                             "c",
-		"org_non_empty_check":                         "c",
-		"org_member_user_role_unique":                 "u",
-		"org_member_rank_non_negative_check":          "c",
-		"org_member_non_empty_check":                  "c",
-		"binding_state_check":                         "c",
-		"binding_mode_check":                          "c",
-		"binding_non_empty_check":                     "c",
-		"nomination_req_role_user_unique":             "u",
-		"nomination_non_empty_check":                  "c",
-		"nomination_state_check":                      "c",
-		"nomination_position_non_negative_check":      "c",
-		"baseline_requirement_no_unique":              "u",
-		"baseline_no_positive_check":                  "c",
-		"baseline_state_check":                        "c",
-		"baseline_target_non_empty_check":             "c",
-		"baseline_snapshot_object_check":              "c",
-		"baseline_proof_object_check":                 "c",
-		"baseline_acceptance_refs_array_check":        "c",
-		"baseline_confirmed_pair_check":               "c",
-		"change_req_state_check":                      "c",
-		"change_req_kind_check":                       "c",
-		"change_req_reason_non_empty_check":           "c",
-		"change_req_delta_object_check":               "c",
-		"change_req_impact_object_check":              "c",
-		"change_req_proof_object_check":               "c",
-		"change_req_archive_pair_check":               "c",
-		"change_req_decision_pair_check":              "c",
+		"policy_effect_check":                               "c",
+		"policy_non_empty_check":                            "c",
+		"request_key_actor_key_unique":                      "u",
+		"request_key_non_empty_check":                       "c",
+		"import_map_source_old_id_unique":                   "u",
+		"import_map_non_empty_check":                        "c",
+		"event_seq_positive_check":                          "c",
+		"event_actor_object_check":                          "c",
+		"event_non_empty_check":                             "c",
+		"outbox_event_destination_unique":                   "u",
+		"outbox_attempt_non_negative_check":                 "c",
+		"outbox_status_check":                               "c",
+		"outbox_non_empty_check":                            "c",
+		"inbox_event_consumer_event_unique":                 "u",
+		"inbox_event_non_empty_check":                       "c",
+		"projection_source_id_ref_unique":                   "u",
+		"projection_last_seq_non_negative_check":            "c",
+		"projection_non_empty_check":                        "c",
+		"relation_valid_window_check":                       "c",
+		"relation_non_empty_check":                          "c",
+		"notice_event_user_unique":                          "u",
+		"template_pkey":                                     "p",
+		"template_tenant_id_id_key":                         "u",
+		"template_scope_check":                              "c",
+		"template_rev_check":                                "c",
+		"template_version_positive_check":                   "c",
+		"template_state_check":                              "c",
+		"template_type_format_check":                        "c",
+		"template_name_non_empty_check":                     "c",
+		"template_type_version_unique":                      "u",
+		"template_config_arrays_check":                      "c",
+		"requirement_type_format_check":                     "c",
+		"requirement_template_version_positive_check":       "c",
+		"requirement_template_rev_positive_check":           "c",
+		"requirement_title_non_empty_check":                 "c",
+		"requirement_priority_non_empty_check":              "c",
+		"requirement_state_format_check":                    "c",
+		"requirement_values_object_check":                   "c",
+		"requirement_roles_array_check":                     "c",
+		"requirement_archive_pair_check":                    "c",
+		"note_kind_check":                                   "c",
+		"note_body_check":                                   "c",
+		"note_file_refs_array_check":                        "c",
+		"note_archive_pair_check":                           "c",
+		"attachment_filename_non_empty_check":               "c",
+		"attachment_content_type_non_empty_check":           "c",
+		"attachment_size_check":                             "c",
+		"attachment_sha256_format_check":                    "c",
+		"review_result_check":                               "c",
+		"review_opinion_check":                              "c",
+		"review_reviewer_type_check":                        "c",
+		"org_state_check":                                   "c",
+		"org_non_empty_check":                               "c",
+		"org_member_user_role_unique":                       "u",
+		"org_member_rank_non_negative_check":                "c",
+		"org_member_non_empty_check":                        "c",
+		"binding_state_check":                               "c",
+		"binding_mode_check":                                "c",
+		"binding_non_empty_check":                           "c",
+		"nomination_req_role_user_unique":                   "u",
+		"nomination_non_empty_check":                        "c",
+		"nomination_state_check":                            "c",
+		"nomination_position_non_negative_check":            "c",
+		"baseline_requirement_no_unique":                    "u",
+		"baseline_no_positive_check":                        "c",
+		"baseline_state_check":                              "c",
+		"baseline_target_non_empty_check":                   "c",
+		"baseline_snapshot_object_check":                    "c",
+		"baseline_proof_object_check":                       "c",
+		"baseline_acceptance_refs_array_check":              "c",
+		"baseline_confirmed_pair_check":                     "c",
+		"change_req_state_check":                            "c",
+		"change_req_kind_check":                             "c",
+		"change_req_reason_non_empty_check":                 "c",
+		"change_req_delta_object_check":                     "c",
+		"change_req_impact_object_check":                    "c",
+		"change_req_proof_object_check":                     "c",
+		"change_req_archive_pair_check":                     "c",
+		"change_req_decision_pair_check":                    "c",
+		"policy_subject_kind_check":                         "c",
+		"policy_subject_id_format_check":                    "c",
+		"iteration_state_check":                             "c",
+		"iteration_window_check":                            "c",
+		"iteration_source_version_check":                    "c",
+		"iteration_sync_status_check":                       "c",
+		"iteration_name_non_empty_check":                    "c",
+		"iteration_goal_length_check":                       "c",
+		"iteration_non_empty_check":                         "c",
+		"iteration_requirement_unique":                      "u",
+		"iteration_requirement_position_non_negative_check": "c",
+		"iteration_requirement_non_empty_check":             "c",
+		"release_kind_check":                                "c",
+		"release_parent_required_check":                     "c",
+		"release_parent_not_self_check":                     "c",
+		"release_state_check":                               "c",
+		"release_merge_back_status_check":                   "c",
+		"release_number_non_empty_check":                    "c",
+		"release_name_length_check":                         "c",
+		"release_branch_non_empty_check":                    "c",
+		"release_source_version_check":                      "c",
+		"release_sync_status_check":                         "c",
+		"release_non_empty_check":                           "c",
+		"release_content_kind_check":                        "c",
+		"release_content_unique":                            "u",
+		"release_content_position_non_negative_check":       "c",
+		"release_content_non_empty_check":                   "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -323,7 +349,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"import_map_source_old_id_unique",
 		"import_map_batch_idx",
 		"import_map_new_id_idx",
-		"event_stream_seq_unique",
+		"event_source_stream_seq_unique",
 		"event_at_idx",
 		"event_type_at_idx",
 		"outbox_event_destination_unique",
@@ -375,6 +401,11 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"change_req_tenant_id_id_key",
 		"change_scope_list_idx",
 		"change_requirement_list_idx",
+		"iteration_requirement_req_idx",
+		"release_number_uniq",
+		"release_parent_idx",
+		"release_content_release_idx",
+		"release_content_ref_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -573,7 +604,22 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		{
 			"policy invalid effect", "policy",
 			[]string{"action", "subject_kind", "subject_id", "effect"},
-			[]any{"read", "user", uuid.New(), "grant"}, "policy_effect_check",
+			[]any{"read", "user", uuid.NewString(), "grant"}, "policy_effect_check",
+		},
+		{
+			"policy invalid subject kind", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "team", uuid.NewString(), "allow"}, "policy_subject_kind_check",
+		},
+		{
+			"policy role with unknown role key", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "role", "not_a_role", "allow"}, "policy_subject_id_format_check",
+		},
+		{
+			"policy user with non-uuid subject", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "user", "member", "allow"}, "policy_subject_id_format_check",
 		},
 		{
 			"event zero seq", "event",
@@ -614,6 +660,46 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 			"nomination negative position", "nomination",
 			[]string{"req_id", "role", "user_id", "state", "position"},
 			[]any{uuid.New(), "reviewer", uuid.New(), "active", -1}, "nomination_position_non_negative_check",
+		},
+		{
+			"iteration window not after start", "iteration",
+			[]string{"name", "goal", "start_at", "end_at", "state", "source_version", "sync_status"},
+			[]any{"Sprint X", "", testNow, testNow, "plan", int64(1), "pending"}, "iteration_window_check",
+		},
+		{
+			"iteration invalid state", "iteration",
+			[]string{"name", "start_at", "end_at", "state"},
+			[]any{"Sprint X", testNow, testNow.Add(time.Hour), "active"}, "iteration_state_check",
+		},
+		{
+			"iteration empty name", "iteration",
+			[]string{"name", "start_at", "end_at"},
+			[]any{"  ", testNow, testNow.Add(time.Hour)}, "iteration_name_non_empty_check",
+		},
+		{
+			"release patch missing parent", "release",
+			[]string{"number", "kind", "parent_id", "main_branch", "target_branch", "must_merge"},
+			[]any{"1.2.0", "patch", nil, "main", "release/1.2.0", true}, "release_parent_required_check",
+		},
+		{
+			"release invalid kind", "release",
+			[]string{"number", "kind", "main_branch", "target_branch"},
+			[]any{"1.3.0", "hotfix", "main", "release/1.3.0"}, "release_kind_check",
+		},
+		{
+			"release invalid state", "release",
+			[]string{"number", "kind", "main_branch", "target_branch", "state"},
+			[]any{"1.4.0", "major", "main", "release/1.4.0", "active"}, "release_state_check",
+		},
+		{
+			"release invalid merge-back status", "release",
+			[]string{"number", "kind", "main_branch", "target_branch", "merge_back_status"},
+			[]any{"1.5.0", "major", "main", "release/1.5.0", "done"}, "release_merge_back_status_check",
+		},
+		{
+			"release content invalid kind", "release_content",
+			[]string{"release_id", "kind", "ref_id"},
+			[]any{uuid.New(), "task", uuid.New()}, "release_content_kind_check",
 		},
 	}
 	for _, tt := range checkCases {
@@ -662,7 +748,14 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 
 	assertUnique(t, "event", tenantScope.scope,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
-		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_stream_seq_unique")
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_source_stream_seq_unique")
+	// Same sequence in the same stream is allowed for another source, while
+	// the next sequence from the same source is allowed.
+	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
+		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "execution", map[string]any{}, testNow, map[string]any{}}); err != nil {
+		t.Errorf("event same seq from another source should be allowed: %v", err)
+	}
 	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
 		[]any{"stream-1", int64(2), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}); err != nil {
@@ -698,6 +791,27 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 	if err := insertCollabRow(ctx, pool, "relation", tenantScope.scope, 1, relationCols, closedVals); err != nil {
 		t.Errorf("closed relation edge should be allowed alongside open edge: %v", err)
 	}
+
+	// Planning master uniqueness: release number per tenant, iteration
+	// requirement triple, and release content ref triple.
+	assertUnique(t, "release", tenantScope.scope,
+		[]string{"number", "kind", "main_branch", "target_branch"},
+		[]any{"2027.1", "major", "main", "release/2027.1"}, "release_number_uniq")
+	if err := insertCollabRow(ctx, pool, "release", otherTenantScope.scope, 1,
+		[]string{"number", "kind", "main_branch", "target_branch"},
+		[]any{"2027.1", "major", "main", "release/2027.1"}); err != nil {
+		t.Errorf("release number in another tenant should be allowed: %v", err)
+	}
+	iterID := uuid.New()
+	reqID := uuid.New()
+	assertUnique(t, "iteration_requirement", tenantScope.scope,
+		[]string{"iteration_id", "requirement_id", "position"},
+		[]any{iterID, reqID, 0}, "iteration_requirement_unique")
+	relID := uuid.New()
+	refID := uuid.New()
+	assertUnique(t, "release_content", tenantScope.scope,
+		[]string{"release_id", "kind", "ref_id", "position"},
+		[]any{relID, "story", refID, 0}, "release_content_unique")
 }
 
 func TestV01EventIsAppendOnly(t *testing.T) {
@@ -1496,7 +1610,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination", "iteration", "iteration_requirement", "release", "release_content"}
 }
 
 func collabTableNamesForTest() []string {
@@ -1526,7 +1640,7 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 		"policy": {
 			"action":       {"text", "NO"},
 			"subject_kind": {"text", "NO"},
-			"subject_id":   {"uuid", "NO"},
+			"subject_id":   {"text", "NO"},
 			"effect":       {"text", "NO"},
 		},
 		"request_key": {
@@ -1542,14 +1656,15 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"batch":  {"text", "NO"},
 		},
 		"event": {
-			"stream":  {"text", "NO"},
-			"seq":     {"bigint", "NO"},
-			"type":    {"text", "NO"},
-			"actor":   {"jsonb", "NO"},
-			"source":  {"text", "NO"},
-			"refs":    {"jsonb", "NO"},
-			"at":      {"timestamp with time zone", "NO"},
-			"payload": {"jsonb", "NO"},
+			"trace_id": {"text", "NO"},
+			"stream":   {"text", "NO"},
+			"seq":      {"bigint", "NO"},
+			"type":     {"text", "NO"},
+			"actor":    {"jsonb", "NO"},
+			"source":   {"text", "NO"},
+			"refs":     {"jsonb", "NO"},
+			"at":       {"timestamp with time zone", "NO"},
+			"payload":  {"jsonb", "NO"},
 		},
 		"outbox": {
 			"event_id":    {"uuid", "NO"},
@@ -1687,6 +1802,47 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"state":    {"text", "NO"},
 			"position": {"integer", "NO"},
 		},
+		"iteration": {
+			"name":           {"text", "NO"},
+			"goal":           {"text", "NO"},
+			"start_at":       {"timestamp with time zone", "NO"},
+			"end_at":         {"timestamp with time zone", "NO"},
+			"state":          {"text", "NO"},
+			"source_version": {"bigint", "NO"},
+			"sync_status":    {"text", "NO"},
+			"sync_event_id":  {"uuid", "YES"},
+			"synced_at":      {"timestamp with time zone", "YES"},
+			"archived_at":    {"timestamp with time zone", "YES"},
+		},
+		"iteration_requirement": {
+			"iteration_id":   {"uuid", "NO"},
+			"requirement_id": {"uuid", "NO"},
+			"position":       {"integer", "NO"},
+		},
+		"release": {
+			"number":            {"text", "NO"},
+			"name":              {"text", "NO"},
+			"kind":              {"text", "NO"},
+			"parent_id":         {"uuid", "YES"},
+			"main_branch":       {"text", "NO"},
+			"target_branch":     {"text", "NO"},
+			"must_merge":        {"boolean", "NO"},
+			"state":             {"text", "NO"},
+			"published_at":      {"timestamp with time zone", "YES"},
+			"closed_at":         {"timestamp with time zone", "YES"},
+			"merge_back_status": {"text", "NO"},
+			"source_version":    {"bigint", "NO"},
+			"sync_status":       {"text", "NO"},
+			"sync_event_id":     {"uuid", "YES"},
+			"synced_at":         {"timestamp with time zone", "YES"},
+			"archived_at":       {"timestamp with time zone", "YES"},
+		},
+		"release_content": {
+			"release_id": {"uuid", "NO"},
+			"kind":       {"text", "NO"},
+			"ref_id":     {"uuid", "NO"},
+			"position":   {"integer", "NO"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
 	for _, table := range collabTableNamesForTest() {
@@ -1802,7 +1958,7 @@ func defaultExtras(table string) ([]string, []any) {
 	switch table {
 	case "policy":
 		return []string{"action", "subject_kind", "subject_id", "effect"},
-			[]any{"read", "user", uuid.New(), "allow"}
+			[]any{"read", "user", uuid.NewString(), "allow"}
 	case "request_key":
 		return []string{"actor", "key", "hash", "result"},
 			[]any{uuid.New(), "key-" + key, "hash-" + key, map[string]any{"ok": true}}
@@ -1839,6 +1995,18 @@ func defaultExtras(table string) ([]string, []any) {
 	case "nomination":
 		return []string{"req_id", "role", "user_id", "state", "position"},
 			[]any{uuid.New(), "role-" + key, uuid.New(), "active", 0}
+	case "iteration":
+		return []string{"name", "goal", "start_at", "end_at", "state", "source_version", "sync_status"},
+			[]any{"iter-" + key, "", testNow, testNow.Add(21 * 24 * time.Hour), "plan", int64(1), "pending"}
+	case "iteration_requirement":
+		return []string{"iteration_id", "requirement_id", "position"},
+			[]any{uuid.New(), uuid.New(), 0}
+	case "release":
+		return []string{"number", "name", "kind", "parent_id", "main_branch", "target_branch", "must_merge", "state", "merge_back_status", "source_version", "sync_status"},
+			[]any{"rel-" + key, "", "major", nil, "main", "release/" + key, false, "plan", "pending", int64(1), "pending"}
+	case "release_content":
+		return []string{"release_id", "kind", "ref_id", "position"},
+			[]any{uuid.New(), "baseline", uuid.New(), 0}
 	default:
 		panic("unknown table " + table)
 	}
