@@ -22,7 +22,7 @@ func (s *PeopleService) authorizeNominationAccess(ctx context.Context, id Identi
 	if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, info.Scope, requirementMeta(info)); aerr != nil {
 		return RequirementInfo{}, Scope{}, aerr
 	}
-	if aerr := ensureRequirementScope(scope, info, true); aerr != nil {
+	if aerr := ensureRequirementScope(scope, info); aerr != nil {
 		return RequirementInfo{}, Scope{}, aerr
 	}
 	if perm != "" && perm != PermRequirementRead {

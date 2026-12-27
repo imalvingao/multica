@@ -42,6 +42,13 @@ func TestPeopleResolverRequirementIsolation(t *testing.T) {
 	_, aerr := f.resolveReq(f.h.reqA2, "tech_manager")
 	checkNoGateOrCandidates(t, aerr, 422, CodeScopeMismatch)
 
+	// Parent workspace and tenant request scopes cannot substitute for the
+	// requirement's own project scope; the trusted exempt config is not read.
+	for _, requestScope := range []Scope{f.wsScope, f.tenantScope} {
+		_, aerr = f.resolveReqAt(requestScope, f.member, f.h.reqA, "tech_manager")
+		checkNoGateOrCandidates(t, aerr, 422, CodeScopeMismatch)
+	}
+
 	// Unauthorized same-tenant requirement is hidden as 404.
 	_, aerr = f.resolveReqAt(f.projScope, f.member, f.h.reqPriv, "tech_manager")
 	checkNoGateOrCandidates(t, aerr, 404, CodeNotFound)
@@ -99,6 +106,67 @@ func TestPeopleResolverRequirementIsolation(t *testing.T) {
 	}
 	_ = projPrivScope
 	_ = projBScope
+}
+
+func TestPeopleResolverProjectRequirementRequiresExactScope(t *testing.T) {
+	f := newPeopleFixture(t)
+
+	projectOrg := f.createOrg(f.projScope, "Exact Project Org")
+	f.addMember(projectOrg.ID, 1, f.member, "tech_manager", 0, false)
+	f.createBinding(f.projScope, projectOrg.ID, "tech_manager", shared.BindingModeAll)
+
+	// A workspace member without project membership holds only the parent
+	// scope permission; organization membership alone must not grant access.
+	workspaceOnly := serviceIdentity(f.h.tenantA, testUUID(t, 710))
+	f.h.dir.AddMembership(MembershipRecord{TenantID: f.h.tenantA, UserID: workspaceOnly.UserID, Role: "member"})
+	f.h.dir.AddWorkspaceMember(f.h.wsA1, workspaceOnly.UserID, "member")
+	wsOrg := f.createOrg(f.wsScope, "Workspace Only Org")
+	f.addMember(wsOrg.ID, 1, workspaceOnly, "workspace_role", 0, false)
+	f.createBinding(f.wsScope, wsOrg.ID, "workspace_role", shared.BindingModeAll)
+
+	// Parent workspace/tenant scopes are rejected before gate configuration even
+	// when an exempt config is present for the requirement role.
+	f.gate.cfg = GateConfig{Exempt: true}
+	f.gate.calls = 0
+	for _, requestScope := range []Scope{f.wsScope, f.tenantScope} {
+		for _, role := range []string{"tech_manager", "workspace_role"} {
+			_, aerr := f.resolveReqAt(requestScope, f.member, f.h.reqA, role)
+			e := requireServiceError(t, aerr, 422, CodeScopeMismatch)
+			if e.Message == "" {
+				t.Error("scope mismatch message is empty")
+			}
+			if f.gate.calls != 0 {
+				t.Errorf("gate config consulted %d times for %s request on %s", f.gate.calls, role, requestScope.Kind)
+			}
+		}
+	}
+
+	// The exact project scope still resolves from the project binding normally.
+	f.gate.cfg = GateConfig{}
+	view, aerr := f.resolveReq(f.h.reqA, "tech_manager")
+	requireNoServiceError(t, aerr)
+	if view.Source != "project" || len(view.Users) != 1 || view.Users[0] != f.member.UserID {
+		t.Fatalf("exact project resolve = %+v", view)
+	}
+
+	// Falling back to a workspace binding still evaluates candidates against the
+	// project scope: a workspace-only candidate cannot be selected.
+	_, aerr = f.resolveReq(f.h.reqA, "workspace_role")
+	e := requireServiceError(t, aerr, 422, CodeRoleForbidden)
+	if e.Message != "候选人员无权限" {
+		t.Errorf("workspace-only candidate message = %q", e.Message)
+	}
+
+	// A workspace-scope request cannot resolve the workspace-only candidate from
+	// the same parent binding without any exemption configuration.
+	_, aerr = f.resolveReqAt(f.wsScope, f.member, f.h.reqA, "workspace_role")
+	requireServiceError(t, aerr, 422, CodeScopeMismatch)
+
+	// Project gate configuration is authoritative for the exact project scope.
+	f.gate.cfg = GateConfig{DisallowUpwardFallback: true}
+	_, aerr = f.resolveReq(f.h.reqA, "workspace_role")
+	requireServiceError(t, aerr, 422, CodeRoleUnmapped)
+	f.gate.cfg = GateConfig{}
 }
 
 func TestPeopleResolverTrustedActionAndIndependentRejection(t *testing.T) {

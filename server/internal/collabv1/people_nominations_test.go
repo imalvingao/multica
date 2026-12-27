@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -532,5 +533,100 @@ func TestPeopleResolveHTTPRequirementIsolation(t *testing.T) {
 	data := resp["data"].(map[string]any)
 	if data["exempt"] != true || data["source"] != "exempt" || data["allow_basis"] != "exempt" {
 		t.Fatalf("matching scope exempt = %#v", data)
+	}
+}
+
+func TestPeopleResolveHTTPProjectRequirementExactScope(t *testing.T) {
+	registry := NewGateConfigRegistry()
+	h := newHarnessWith(t, registry, true)
+	h.rt.RegisterPeopleRoutes()
+	projScope := h.projAScope()
+	wsScope := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}
+
+	// Parent workspace and tenant scopes carry trusted exempt configs for reqA,
+	// but must be rejected against the requirement's project scope before config.
+	for _, scope := range []Scope{wsScope, tenantScope} {
+		requireNoServiceError(t, registry.SetGateConfig(scope, h.reqA, "S2", "tech_manager",
+			GateConfig{Exempt: true, Mode: shared.BindingModeSequential}))
+	}
+	resolve := func(scope Scope, role string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := peopleJSON(t, map[string]any{"scope": scope, "req": h.reqA, "stage": "S2", "role": role})
+		return h.do(http.MethodPost, APIPrefix+"/resolve", humanP(h.memberA), body, nil)
+	}
+	for _, scope := range []Scope{wsScope, tenantScope} {
+		assertError(t, resolve(scope, "tech_manager"), http.StatusUnprocessableEntity, CodeScopeMismatch)
+	}
+
+	// A workspace-only member (no project membership) is the only member of a
+	// workspace-scoped org binding for tech_manager.
+	workspaceOnly := testUUID(t, 710)
+	h.dir.AddMembership(MembershipRecord{TenantID: h.tenantA, UserID: workspaceOnly, Role: "member"})
+	h.dir.AddWorkspaceMember(h.wsA1, workspaceOnly, "member")
+	rec := h.do(http.MethodPost, APIPrefix+"/orgs", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"scope": wsScope, "name": "Resolve Workspace Org"}),
+		writeHeaders("resolve-ws-org", ""))
+	wsOrgID := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)["id"].(string)
+	rec = h.do(http.MethodPost, APIPrefix+"/orgs/"+wsOrgID+"/members", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"user": workspaceOnly, "role": "tech_manager"}),
+		writeHeaders("resolve-ws-member", "1"))
+	decodeSuccess(t, rec, http.StatusCreated)
+	rec = h.do(http.MethodPost, APIPrefix+"/bindings", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"scope": wsScope, "org": wsOrgID, "role": "tech_manager"}),
+		writeHeaders("resolve-ws-binding", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+
+	// With no project binding, project resolution falls back to the workspace
+	// binding but evaluates the candidate at the project scope, where the
+	// workspace-only member has no access.
+	e := assertError(t, resolve(projScope, "tech_manager"), http.StatusUnprocessableEntity, CodeRoleForbidden)
+	if e.Message != "候选人员无权限" {
+		t.Errorf("workspace-only candidate message = %q", e.Message)
+	}
+
+	// Without any exemption, a workspace-scope request cannot select the
+	// workspace-only candidate from another workspace binding for this project
+	// requirement; parent scope is rejected rather than resolved.
+	rec = h.do(http.MethodPost, APIPrefix+"/orgs/"+wsOrgID+"/members", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"user": workspaceOnly, "role": "workspace_role"}),
+		writeHeaders("resolve-ws-member-2", "2"))
+	decodeSuccess(t, rec, http.StatusCreated)
+	rec = h.do(http.MethodPost, APIPrefix+"/bindings", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"scope": wsScope, "org": wsOrgID, "role": "workspace_role"}),
+		writeHeaders("resolve-ws-binding-2", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+	assertError(t, resolve(wsScope, "workspace_role"), http.StatusUnprocessableEntity, CodeScopeMismatch)
+
+	// Project-level disallow-upward config is authoritative for the exact scope.
+	requireNoServiceError(t, registry.SetGateConfig(projScope, h.reqA, "S2", "tech_manager",
+		GateConfig{DisallowUpwardFallback: true}))
+	assertError(t, resolve(projScope, "tech_manager"), http.StatusUnprocessableEntity, CodeRoleUnmapped)
+
+	// A project-scoped binding resolves normally when the request scope matches.
+	rec = h.do(http.MethodPost, APIPrefix+"/orgs", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"scope": projScope, "name": "Resolve Project Org"}),
+		writeHeaders("resolve-proj-org", ""))
+	projOrgID := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)["id"].(string)
+	rec = h.do(http.MethodPost, APIPrefix+"/orgs/"+projOrgID+"/members", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"user": h.memberA, "role": "project_role"}),
+		writeHeaders("resolve-proj-member", "1"))
+	decodeSuccess(t, rec, http.StatusCreated)
+	rec = h.do(http.MethodPost, APIPrefix+"/bindings", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"scope": projScope, "org": projOrgID, "role": "project_role"}),
+		writeHeaders("resolve-proj-binding", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+
+	for _, scope := range []Scope{wsScope, tenantScope} {
+		requireNoServiceError(t, registry.SetGateConfig(scope, h.reqA, "S2", "project_role",
+			GateConfig{Exempt: true}))
+		assertError(t, resolve(scope, "project_role"), http.StatusUnprocessableEntity, CodeScopeMismatch)
+	}
+	rec = resolve(projScope, "project_role")
+	resp := decodeSuccess(t, rec, http.StatusOK)
+	data := resp["data"].(map[string]any)
+	users, ok := data["users"].([]any)
+	if !ok || len(users) != 1 || users[0] != h.memberA || data["source"] != "project" || data["allow_basis"] != "resolved" {
+		t.Fatalf("exact project resolve = %#v", data)
 	}
 }

@@ -695,9 +695,12 @@ func sortOrgMembers(members []shared.OrgMember) []shared.OrgMember {
 //
 // The requirement is loaded from the authoritative requirement reader before
 // any gate configuration, nomination or binding data is read. The requested
-// scope must cover the requirement scope, the caller must hold binding.read on
-// the requested scope and requirement.read on the requirement scope, and
-// cross-tenant requirements are hidden as not found.
+// scope must match the requirement scope exactly, the caller must hold
+// binding.read on that scope and requirement.read on the requirement scope,
+// and cross-tenant requirements are hidden as not found. Parent workspace or
+// tenant scopes never substitute for the requirement's own project scope, so
+// project gate configuration, fallback restrictions and candidate checks can
+// never be bypassed by requesting a broader scope.
 //
 // Priority:
 //  1. explicit requirement/task assignees (request executors, then stored
@@ -771,7 +774,7 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 	if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqInfo.Scope, requirementMeta(reqInfo)); aerr != nil {
 		return ResolveView{}, aerr
 	}
-	if aerr := ensureRequirementScope(scope, reqInfo, false); aerr != nil {
+	if aerr := ensureRequirementScope(scope, reqInfo); aerr != nil {
 		return ResolveView{}, aerr
 	}
 	if _, aerr := s.authz.AuthorizeScope(ctx, id, PermBindingRead, scope); aerr != nil {

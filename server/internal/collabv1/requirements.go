@@ -77,21 +77,16 @@ func (s *PeopleService) loadAuthoritativeRequirement(ctx context.Context, id Ide
 	return info, nil
 }
 
-// ensureRequirementScope verifies the request scope against the authoritative
-// requirement scope. exact requires identical scope (nomination routes);
-// otherwise the request scope must cover the requirement scope (resolve).
-func ensureRequirementScope(scope Scope, info RequirementInfo, exact bool) *Error {
+// ensureRequirementScope verifies that the request scope is exactly the
+// authoritative requirement scope. Parent workspace or tenant scopes are
+// rejected with SCOPE_MISMATCH before gate configuration, fallback chains,
+// bindings or candidates are considered. Foreign tenants are hidden as 404.
+func ensureRequirementScope(scope Scope, info RequirementInfo) *Error {
 	if info.Scope.TenantID != scope.TenantID {
 		return ErrNotFound()
 	}
-	if exact {
-		if !sameContractScope(scope, info.Scope) {
-			return ErrScopeMismatch("target scope does not match the requirement scope")
-		}
-		return nil
-	}
-	if !ScopeCovers(scope, info.Scope) {
-		return ErrScopeMismatch("requested scope does not cover the requirement scope")
+	if !sameContractScope(scope, info.Scope) {
+		return ErrScopeMismatch("target scope does not match the requirement scope")
 	}
 	return nil
 }

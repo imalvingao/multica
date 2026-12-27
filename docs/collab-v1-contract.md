@@ -734,10 +734,11 @@ before rows change, and a successful replacement is audited.
 Resolve isolation runs before gate configuration, nominations or bindings are
 read: the authoritative requirement is loaded from the server-side
 `RequirementReader`, the caller must be able to read it (`requirement.read`),
-the requested scope must cover the requirement scope, and `binding.read` is
-required for the requested scope. A missing reader fails closed with
+the request scope must match the requirement scope exactly, and `binding.read`
+is required for that scope. A missing reader fails closed with
 `500 INTERNAL`; a missing or cross-tenant requirement returns `404 NOT_FOUND`;
-same-tenant scope mixing returns `422 SCOPE_MISMATCH`; in all failure cases no
+same-tenant scope mismatches, including parent workspace or tenant scopes for a
+project requirement, return `422 SCOPE_MISMATCH`; in all failure cases no
 candidates or exemption are returned and gate configuration is not consulted.
 
 Priority order is explicit `executors` (preview only; execution flows must
@@ -2144,9 +2145,14 @@ Envelope and baseline event sample:
   (`org.read` on the organization scope), and the organization scope must
   cover the target binding scope (`422 SCOPE_MISMATCH` otherwise);
   `PATCH /bindings/{id}` validates a replacement organization the same way
-  against the binding's stored scope. Nomination routes use the authoritative
-  requirement scope exactly, hide foreign requirements as `404 NOT_FOUND`, and
-  load the requirement before reading the nomination revision for `If-Match`.
+  against the binding's stored scope. Both nomination and resolve routes use
+  the authoritative requirement scope exactly, hide foreign requirements as
+  `404 NOT_FOUND`, and reject parent workspace/tenant request scopes with `422
+  SCOPE_MISMATCH` before reading gate configuration, fallback chains or
+  bindings. Nomination routes load the requirement before reading the
+  nomination revision for `If-Match`; resolve candidates are always evaluated
+  against the requirement's own scope, so upward fallback only changes the
+  candidate source and never grants parent-scope access.
 - Member mutations bump the parent organization revision and accept
   `If-Match` against that revision; `GET/POST/PATCH/DELETE
   /orgs/{id}/members` authorize `org.read` or `org.member_manage` on the
