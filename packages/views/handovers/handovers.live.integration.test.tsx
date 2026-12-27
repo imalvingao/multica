@@ -650,6 +650,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     await user.click(start);
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("checkbox", { name: /Mina Member/ }));
+    await user.type(within(dialog).getByLabelText("Comment (required)"), "race live");
 
     // Another actor starts a handover before the panel submits.
     const external = await seedHandover(
