@@ -1,1 +1,1783 @@
-{"captured_at" : "2026-12-27T14:08:01.593Z", "database" : "collab_t10b_test (isolated)", "counts" : {"handover" : 26, "recipient" : 28, "requirement" : 25, "event" : 43, "outbox" : 43, "notice" : 46, "template" : 15, "audit_event" : 149}, "handovers" : [{"id" : "9f9b0623-ecff-4c4a-b927-a032728997d4", "subject_id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55", "from_state" : "approved", "to_state" : "closed", "status" : "rejected", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "handover 1", "recipient_kinds" : ["user","user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000012","10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "97290d9a-e58c-4b89-ab00-a92c8a9603bd", "subject_id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "handover 2", "recipient_kinds" : ["user","user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000012","10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "06fa9e04-93a6-4222-9a4c-8cfb28f42567", "subject_id" : "8b0ba5db-292a-4913-8051-b2c324683158", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "lock me", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "701742fd-07e4-477c-8268-2da93c87b10e", "subject_id" : "831f97e3-deb5-46cd-b1f0-7e908e931506", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "handover via transition", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "938a971e-50bf-457c-975c-843e449f371d", "subject_id" : "c8004112-3c47-4ec2-9bc2-4c13d7c58bba", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "agent handover", "recipient_kinds" : ["agent"], "recipient_user_ids" : null, "recipient_agent_ids" : ["10000000-0000-4000-8000-000000000021"]}, {"id" : "6b705b80-13e4-4be3-9c69-5585abf67414", "subject_id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "closed edge intersection", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "152b3d8d-38d0-4a11-bba4-b49acef54450", "subject_id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92", "from_state" : "approved", "to_state" : "returned", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "returned edge reviewer", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000014"], "recipient_agent_ids" : null}, {"id" : "0ff41f09-2e79-4d6b-aac9-8212e57dda29", "subject_id" : "f62c934a-c25c-4e02-ae22-5edc84ded2d0", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "agent only", "recipient_kinds" : ["agent"], "recipient_user_ids" : null, "recipient_agent_ids" : ["10000000-0000-4000-8000-000000000021"]}, {"id" : "2a1da27b-b654-423e-9d16-50ec5cf8e069", "subject_id" : "eace4d06-c4eb-4212-814a-9403fef855d7", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "remind and revoke", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "eddd043c-5783-47cd-9f3c-4a672dcff25b", "subject_id" : "78083e8c-7656-499d-80d1-2aea106100c5", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "not for agent", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "2771b96d-89ac-449b-b4ea-9110ea90487f", "subject_id" : "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "management live handover", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "9cbd54a4-ace5-412a-a3dd-f8859d57c939", "subject_id" : "5a778e79-6f92-40a5-934a-24859b194b96", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "panel live", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "3626a5f1-bdab-497a-8505-b2236cae7abe", "subject_id" : "5105cd36-2b9f-458e-9519-04d33bbbdd2d", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "external lock race", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "c7450e5f-2eb8-4ee3-b542-23162bd87b41", "subject_id" : "682e9bb8-9730-4f59-b9ea-4afa9ad6910e", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "detail live conflict", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "818c13de-706f-4b2f-85d5-538111b8ffbb", "subject_id" : "aebd8940-18e3-4621-80ab-7e34433f51d8", "from_state" : "approved", "to_state" : "returned", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000014"], "recipient_agent_ids" : null}, {"id" : "0a350444-3d00-4e50-89af-6b65566fe5c1", "subject_id" : "471726d2-84e5-49e4-9118-35e7a85f2ca5", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "agent-only live", "recipient_kinds" : ["agent"], "recipient_user_ids" : null, "recipient_agent_ids" : ["10000000-0000-4000-8000-000000000021"]}, {"id" : "fbfe4dcf-57f4-4264-9116-fa60e6d6f4e8", "subject_id" : "50140056-f62e-4b3c-87c3-c7562f8ef3b8", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "user-only live", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "cb4268c9-d2d0-43c9-a1ab-ed02afb5133c", "subject_id" : "09021016-bce9-4bf1-bd5d-d67a4d091e20", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "detail page live handover", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "cea148a1-da8a-4213-9090-040068da2cd2", "subject_id" : "69e2d107-d02d-4022-b77b-6b115f591d84", "from_state" : "approved", "to_state" : "closed", "status" : "accepted", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "management live handover", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "2767fc09-51ae-448b-a519-73433b0a80b0", "subject_id" : "5f638721-bc05-484a-b1df-ad9197a47e99", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "panel live", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "b37b8089-1c26-490f-82be-5868661a0f2d", "subject_id" : "f5fe202b-3bc5-4053-8b36-3c9fe930787c", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "external lock race", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "e985d071-63b7-4922-a243-4c74540b61d9", "subject_id" : "453be827-8f95-4a11-9efe-60b0a6d2bd82", "from_state" : "approved", "to_state" : "closed", "status" : "revoked", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "detail live conflict", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "2110bb65-e87b-4f28-80a2-2caa91f477f3", "subject_id" : "1761354e-8a98-40fc-9839-7eafd616fc24", "from_state" : "approved", "to_state" : "returned", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000014"], "recipient_agent_ids" : null}, {"id" : "53f8d541-bf3f-48ad-b905-2a3b1873c650", "subject_id" : "36960a9f-3a14-4307-898c-19fcea7fb13c", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "agent-only live", "recipient_kinds" : ["agent"], "recipient_user_ids" : null, "recipient_agent_ids" : ["10000000-0000-4000-8000-000000000021"]}, {"id" : "91454a35-fcf2-4118-ae39-a3d9ed23c080", "subject_id" : "74d51e6d-a605-4a08-bfbb-c2d0a6056209", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "user-only live", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}, {"id" : "39d6c422-189a-4637-ae55-276fc9a29bbd", "subject_id" : "2464f896-3e82-4bf8-ad28-d1970cfc4256", "from_state" : "approved", "to_state" : "closed", "status" : "pending", "created_by" : "10000000-0000-4000-8000-000000000012", "comment" : "detail page live handover", "recipient_kinds" : ["user"], "recipient_user_ids" : ["10000000-0000-4000-8000-000000000013"], "recipient_agent_ids" : null}], "requirements" : [{"id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55", "type" : "wf_my5x6ghn", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "8b0ba5db-292a-4913-8051-b2c324683158", "type" : "wf_my5x6ghn", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "16244180-537f-4743-8ff6-76f1cff03934", "type" : "wf_my5x6ghn", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "831f97e3-deb5-46cd-b1f0-7e908e931506", "type" : "scoped_my5x6ghn", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "c8004112-3c47-4ec2-9bc2-4c13d7c58bba", "type" : "agentok_my5x6ghn", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92", "type" : "edges_my5x6ghn", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "f62c934a-c25c-4e02-ae22-5edc84ded2d0", "type" : "agentonly_my5x6ghn", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "eace4d06-c4eb-4212-814a-9403fef855d7", "type" : "wf_my5x6ghn", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "78083e8c-7656-499d-80d1-2aea106100c5", "type" : "wf_my5x6ghn", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a", "type" : "ui_my5x6lf8", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "5a778e79-6f92-40a5-934a-24859b194b96", "type" : "ui_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "9cbd54a4-ace5-412a-a3dd-f8859d57c939", "archived" : false}, {"id" : "5105cd36-2b9f-458e-9519-04d33bbbdd2d", "type" : "ui_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "3626a5f1-bdab-497a-8505-b2236cae7abe", "archived" : false}, {"id" : "682e9bb8-9730-4f59-b9ea-4afa9ad6910e", "type" : "ui_my5x6lf8", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "aebd8940-18e3-4621-80ab-7e34433f51d8", "type" : "ui_multi_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "818c13de-706f-4b2f-85d5-538111b8ffbb", "archived" : false}, {"id" : "471726d2-84e5-49e4-9118-35e7a85f2ca5", "type" : "ui_agentonly_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "0a350444-3d00-4e50-89af-6b65566fe5c1", "archived" : false}, {"id" : "50140056-f62e-4b3c-87c3-c7562f8ef3b8", "type" : "ui_useronly_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "fbfe4dcf-57f4-4264-9116-fa60e6d6f4e8", "archived" : false}, {"id" : "09021016-bce9-4bf1-bd5d-d67a4d091e20", "type" : "ui_page_my5x6lf8", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "cb4268c9-d2d0-43c9-a1ab-ed02afb5133c", "archived" : false}, {"id" : "69e2d107-d02d-4022-b77b-6b115f591d84", "type" : "ui_my5x6psz", "state" : "closed", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "5f638721-bc05-484a-b1df-ad9197a47e99", "type" : "ui_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "2767fc09-51ae-448b-a519-73433b0a80b0", "archived" : false}, {"id" : "f5fe202b-3bc5-4053-8b36-3c9fe930787c", "type" : "ui_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "b37b8089-1c26-490f-82be-5868661a0f2d", "archived" : false}, {"id" : "453be827-8f95-4a11-9efe-60b0a6d2bd82", "type" : "ui_my5x6psz", "state" : "approved", "handover_locked" : false, "handover_lock_id" : null, "archived" : false}, {"id" : "1761354e-8a98-40fc-9839-7eafd616fc24", "type" : "ui_multi_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "2110bb65-e87b-4f28-80a2-2caa91f477f3", "archived" : false}, {"id" : "36960a9f-3a14-4307-898c-19fcea7fb13c", "type" : "ui_agentonly_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "53f8d541-bf3f-48ad-b905-2a3b1873c650", "archived" : false}, {"id" : "74d51e6d-a605-4a08-bfbb-c2d0a6056209", "type" : "ui_useronly_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "91454a35-fcf2-4118-ae39-a3d9ed23c080", "archived" : false}, {"id" : "2464f896-3e82-4bf8-ad28-d1970cfc4256", "type" : "ui_page_my5x6psz", "state" : "approved", "handover_locked" : true, "handover_lock_id" : "39d6c422-189a-4637-ae55-276fc9a29bbd", "archived" : false}], "audit_events" : [{"id" : "c18f050b-e50d-448c-9436-cd925125c144", "occurred_at" : "2026-12-27T14:04:29.077231+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "ba4c2f31-134c-41f6-9de8-43b1c351b3c0"}, {"id" : "1e5deb1d-615f-4701-8acf-3ec6f17f5afb", "occurred_at" : "2026-12-27T14:04:29.090156+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "ba4c2f31-134c-41f6-9de8-43b1c351b3c0"}, {"id" : "21bf3773-6a31-4b21-8dda-53e1dc57a73a", "occurred_at" : "2026-12-27T14:04:29.098654+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "1e948d69-e974-465d-97d2-4d6b06f6681d"}, {"id" : "bccd2f5d-8577-49a8-9424-15165eb1c984", "occurred_at" : "2026-12-27T14:04:29.107222+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "1e948d69-e974-465d-97d2-4d6b06f6681d"}, {"id" : "7a677b55-eac0-4e23-9ed2-e8afd29c024d", "occurred_at" : "2026-12-27T14:04:29.113913+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "988cd09a-30e5-4872-bc7e-b58305923c82"}, {"id" : "0a4611fc-bdc3-440c-bf16-a4573f45637c", "occurred_at" : "2026-12-27T14:04:29.121685+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "988cd09a-30e5-4872-bc7e-b58305923c82"}, {"id" : "27a9a810-f54e-4f28-b7e5-d2e62dff7a65", "occurred_at" : "2026-12-27T14:04:29.129667+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "9dd7b0f9-165e-45ab-b9bb-4bbc835b6094"}, {"id" : "728ac641-8995-42bd-9468-c290ae8e1a06", "occurred_at" : "2026-12-27T14:04:29.138967+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "9dd7b0f9-165e-45ab-b9bb-4bbc835b6094"}, {"id" : "e01637d4-d3b7-48dc-a0c3-8ac2b7610f54", "occurred_at" : "2026-12-27T14:04:29.147468+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "b01ac01c-a997-44c8-be5c-d62ea224bef3"}, {"id" : "b6ccb19a-a0e1-4f5a-b584-18ed9f015963", "occurred_at" : "2026-12-27T14:04:29.156539+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "b01ac01c-a997-44c8-be5c-d62ea224bef3"}, {"id" : "7dc843f8-e73f-42a3-8f54-5774478d298c", "occurred_at" : "2026-12-27T14:04:29.16924+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55"}, {"id" : "b8fc1e95-c8ee-4074-ae3e-74f0fd1ff881", "occurred_at" : "2026-12-27T14:04:29.178469+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55"}, {"id" : "d4fd3464-f8ba-4804-a055-81a62d5f0054", "occurred_at" : "2026-12-27T14:04:29.187476+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55"}, {"id" : "3de040ed-ff9b-43e1-9865-d039381d5c4e", "occurred_at" : "2026-12-27T14:04:29.222421+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "9f9b0623-ecff-4c4a-b927-a032728997d4"}, {"id" : "a87531ee-9bc5-4d93-9092-2fc44845d50f", "occurred_at" : "2026-12-27T14:04:29.266246+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "9f9b0623-ecff-4c4a-b927-a032728997d4"}, {"id" : "e37c3307-c960-452e-be6b-c6b45a022a02", "occurred_at" : "2026-12-27T14:04:29.293652+00:00", "action" : "handover.reject", "target_type" : "handover", "target_id" : "9f9b0623-ecff-4c4a-b927-a032728997d4"}, {"id" : "fed32216-b7fd-42ab-9b30-e93991b69b25", "occurred_at" : "2026-12-27T14:04:29.310222+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "97290d9a-e58c-4b89-ab00-a92c8a9603bd"}, {"id" : "8f09f39f-c9e4-4429-ab93-82391685b7ba", "occurred_at" : "2026-12-27T14:04:29.321426+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "97290d9a-e58c-4b89-ab00-a92c8a9603bd"}, {"id" : "6da9652a-9023-49ed-a531-199cdb35fd7d", "occurred_at" : "2026-12-27T14:04:29.333719+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "97290d9a-e58c-4b89-ab00-a92c8a9603bd"}, {"id" : "15f3dc6c-ff3c-40d4-8183-8be8b3079b34", "occurred_at" : "2026-12-27T14:04:29.348869+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "8b0ba5db-292a-4913-8051-b2c324683158"}, {"id" : "cfb3b68b-81e0-4eef-9637-c88fb5497708", "occurred_at" : "2026-12-27T14:04:29.354947+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "8b0ba5db-292a-4913-8051-b2c324683158"}, {"id" : "99ef25ed-8be0-4b79-9710-0842713303fa", "occurred_at" : "2026-12-27T14:04:29.361824+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "8b0ba5db-292a-4913-8051-b2c324683158"}, {"id" : "fb89e0cf-6e3a-4c46-97eb-10cd3a2168ba", "occurred_at" : "2026-12-27T14:04:29.371823+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "06fa9e04-93a6-4222-9a4c-8cfb28f42567"}, {"id" : "c6f9cf49-3b9d-417f-814a-dcd1384feb96", "occurred_at" : "2026-12-27T14:04:29.412913+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "06fa9e04-93a6-4222-9a4c-8cfb28f42567"}, {"id" : "9a2bb9ca-27e6-4b65-b2a2-aa6bd7a28d10", "occurred_at" : "2026-12-27T14:04:29.442777+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "16244180-537f-4743-8ff6-76f1cff03934"}, {"id" : "a52571f6-5135-4ba9-87f6-de40ea34958c", "occurred_at" : "2026-12-27T14:04:29.449441+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "16244180-537f-4743-8ff6-76f1cff03934"}, {"id" : "ed09279c-1119-451d-8a12-6f4d69c83106", "occurred_at" : "2026-12-27T14:04:29.457047+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "16244180-537f-4743-8ff6-76f1cff03934"}, {"id" : "4f5a3364-fb0e-42a4-b1f3-9fa3c2d7ebb8", "occurred_at" : "2026-12-27T14:04:29.460955+00:00", "action" : "handover.create", "target_type" : "scope", "target_id" : "10000000-0000-4000-8000-000000000002"}, {"id" : "59835226-4b18-4eeb-8347-f4de6b660200", "occurred_at" : "2026-12-27T14:04:29.492062+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "831f97e3-deb5-46cd-b1f0-7e908e931506"}, {"id" : "9b2a81a5-47c9-44c8-983d-8ef5575a0316", "occurred_at" : "2026-12-27T14:04:29.500903+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "831f97e3-deb5-46cd-b1f0-7e908e931506"}, {"id" : "1ea63806-8051-4d5c-9bec-ad210ef4bf37", "occurred_at" : "2026-12-27T14:04:29.512475+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "831f97e3-deb5-46cd-b1f0-7e908e931506"}, {"id" : "ea04b218-c2d0-4d54-97be-98c942671f99", "occurred_at" : "2026-12-27T14:04:29.537268+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "701742fd-07e4-477c-8268-2da93c87b10e"}, {"id" : "3c49fa1f-9124-4920-a7c8-cf1fdeb36f2e", "occurred_at" : "2026-12-27T14:04:29.557043+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "701742fd-07e4-477c-8268-2da93c87b10e"}, {"id" : "4f1b248b-8c33-47fa-b182-a011ccfd4f59", "occurred_at" : "2026-12-27T14:04:29.562879+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "c8004112-3c47-4ec2-9bc2-4c13d7c58bba"}, {"id" : "29302db2-aeb5-41bf-9b91-160a655d4d61", "occurred_at" : "2026-12-27T14:04:29.569134+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "c8004112-3c47-4ec2-9bc2-4c13d7c58bba"}, {"id" : "a0e90637-3e53-4a6b-bdec-af2f193b50a4", "occurred_at" : "2026-12-27T14:04:29.575579+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "c8004112-3c47-4ec2-9bc2-4c13d7c58bba"}, {"id" : "fa953847-7725-48a5-97f0-d6d0518ef03b", "occurred_at" : "2026-12-27T14:04:29.58697+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "938a971e-50bf-457c-975c-843e449f371d"}, {"id" : "ecb14f96-b8e6-45cf-a411-b5703ec87c26", "occurred_at" : "2026-12-27T14:04:29.6041+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "938a971e-50bf-457c-975c-843e449f371d"}, {"id" : "d818443e-dcf6-4b4a-9dfc-8150b014984e", "occurred_at" : "2026-12-27T14:04:29.613582+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92"}, {"id" : "e278a838-c95d-4791-976c-bc76eee7fdc0", "occurred_at" : "2026-12-27T14:04:29.619374+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92"}, {"id" : "361c8c8b-01eb-4024-a46e-89968abfc173", "occurred_at" : "2026-12-27T14:04:29.627344+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "eadfde0a-1267-45e8-a144-c4a7ec505f92"}, {"id" : "bee61bbd-76dc-425c-946a-1f9be99a2a11", "occurred_at" : "2026-12-27T14:04:29.662198+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "6b705b80-13e4-4be3-9c69-5585abf67414"}, {"id" : "ce73e4f1-82e7-4149-ae15-e41728583fd1", "occurred_at" : "2026-12-27T14:04:29.675186+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "6b705b80-13e4-4be3-9c69-5585abf67414"}, {"id" : "33353810-84ae-4207-a637-a259362bf15d", "occurred_at" : "2026-12-27T14:04:29.686191+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "152b3d8d-38d0-4a11-bba4-b49acef54450"}, {"id" : "e03295a9-6505-4d77-8f56-189076524cef", "occurred_at" : "2026-12-27T14:04:29.69754+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "152b3d8d-38d0-4a11-bba4-b49acef54450"}, {"id" : "a6bc4f57-a359-4da0-abea-f8edea039351", "occurred_at" : "2026-12-27T14:04:29.704539+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "f62c934a-c25c-4e02-ae22-5edc84ded2d0"}, {"id" : "c48aee3e-41a9-4733-9746-f069b3ce76d1", "occurred_at" : "2026-12-27T14:04:29.711406+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "f62c934a-c25c-4e02-ae22-5edc84ded2d0"}, {"id" : "504dbb88-619c-4ac0-8ad1-6f0b744b6532", "occurred_at" : "2026-12-27T14:04:29.720617+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "f62c934a-c25c-4e02-ae22-5edc84ded2d0"}, {"id" : "9b70a481-d0b6-4934-8550-c3e6e1378e9a", "occurred_at" : "2026-12-27T14:04:29.742663+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "0ff41f09-2e79-4d6b-aac9-8212e57dda29"}, {"id" : "1513c547-cb3f-4e48-90d1-acf0762e7a7f", "occurred_at" : "2026-12-27T14:04:29.752723+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "0ff41f09-2e79-4d6b-aac9-8212e57dda29"}, {"id" : "37109644-1876-4a57-9bdd-c7015f98ca44", "occurred_at" : "2026-12-27T14:04:29.758421+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "eace4d06-c4eb-4212-814a-9403fef855d7"}, {"id" : "19f4e421-c625-4c6e-9cf4-43ae0abe13a4", "occurred_at" : "2026-12-27T14:04:29.765288+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "eace4d06-c4eb-4212-814a-9403fef855d7"}, {"id" : "15214945-c826-48d1-b395-0e98509fb0f3", "occurred_at" : "2026-12-27T14:04:29.772613+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "eace4d06-c4eb-4212-814a-9403fef855d7"}, {"id" : "b29b8b0b-4706-418e-8e74-d8e07226c27a", "occurred_at" : "2026-12-27T14:04:29.783218+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "2a1da27b-b654-423e-9d16-50ec5cf8e069"}, {"id" : "28fbb960-7d9f-402b-875c-73cc92d63173", "occurred_at" : "2026-12-27T14:04:29.79173+00:00", "action" : "handover.remind", "target_type" : "handover", "target_id" : "2a1da27b-b654-423e-9d16-50ec5cf8e069"}, {"id" : "ac4ecc12-4082-4249-aaf7-caaafe4a174b", "occurred_at" : "2026-12-27T14:04:29.807423+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "2a1da27b-b654-423e-9d16-50ec5cf8e069"}, {"id" : "9c369bec-b9a6-45c7-a862-7801eb7827ff", "occurred_at" : "2026-12-27T14:04:29.818847+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "78083e8c-7656-499d-80d1-2aea106100c5"}, {"id" : "58fab244-0b33-4103-92fd-bf13eb3702c6", "occurred_at" : "2026-12-27T14:04:29.825186+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "78083e8c-7656-499d-80d1-2aea106100c5"}, {"id" : "98e9ed8b-c880-42f2-b21f-da1e5082c8cc", "occurred_at" : "2026-12-27T14:04:29.833338+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "78083e8c-7656-499d-80d1-2aea106100c5"}, {"id" : "a6688406-17af-4606-877f-0db32072af95", "occurred_at" : "2026-12-27T14:04:29.843973+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "eddd043c-5783-47cd-9f3c-4a672dcff25b"}, {"id" : "161e728a-07dc-4caf-9744-5911314bef69", "occurred_at" : "2026-12-27T14:04:29.863935+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "eddd043c-5783-47cd-9f3c-4a672dcff25b"}, {"id" : "30c94573-7930-43c3-b628-7618514a7205", "occurred_at" : "2026-12-27T14:04:35.473473+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "57673636-a71a-467b-a1d3-9c82a455b982"}, {"id" : "204a418e-ef86-417f-9ae3-db89f008484b", "occurred_at" : "2026-12-27T14:04:35.482631+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "57673636-a71a-467b-a1d3-9c82a455b982"}, {"id" : "e586ac80-84ae-47d9-9ea3-37ab43b1de9b", "occurred_at" : "2026-12-27T14:04:35.492397+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a"}, {"id" : "1bd75d2d-9e42-4d2c-9f94-238160efd391", "occurred_at" : "2026-12-27T14:04:35.499351+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a"}, {"id" : "e5c357a6-655d-4f59-b051-76ce6037b973", "occurred_at" : "2026-12-27T14:04:35.50615+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a"}, {"id" : "47a0d5fc-53db-4775-9828-67135cd2aa42", "occurred_at" : "2026-12-27T14:04:35.516626+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "2771b96d-89ac-449b-b4ea-9110ea90487f"}, {"id" : "360bbd63-79a9-4cc3-9af7-8e869b2ed475", "occurred_at" : "2026-12-27T14:04:35.73131+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "2771b96d-89ac-449b-b4ea-9110ea90487f"}, {"id" : "c756122b-d363-47f6-b8d0-b48bf8721e53", "occurred_at" : "2026-12-27T14:04:35.775899+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "5a778e79-6f92-40a5-934a-24859b194b96"}, {"id" : "64408048-ea7b-4f4d-b1a9-5250f3cda905", "occurred_at" : "2026-12-27T14:04:35.781914+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5a778e79-6f92-40a5-934a-24859b194b96"}, {"id" : "c8440e79-d6b3-4885-aa62-27ddc6cad3ac", "occurred_at" : "2026-12-27T14:04:35.788857+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5a778e79-6f92-40a5-934a-24859b194b96"}, {"id" : "22b8230a-8260-4e56-8664-dbe0c6b29608", "occurred_at" : "2026-12-27T14:04:35.945078+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "9cbd54a4-ace5-412a-a3dd-f8859d57c939"}, {"id" : "a17959ab-a8d2-42e5-b72d-a93087541800", "occurred_at" : "2026-12-27T14:04:36.000427+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "5105cd36-2b9f-458e-9519-04d33bbbdd2d"}, {"id" : "0cfb3759-972d-4437-b2c4-04237a7f4f08", "occurred_at" : "2026-12-27T14:04:36.009693+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5105cd36-2b9f-458e-9519-04d33bbbdd2d"}, {"id" : "30b86c6b-32cc-4726-b24e-5753d0130e12", "occurred_at" : "2026-12-27T14:04:36.022669+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5105cd36-2b9f-458e-9519-04d33bbbdd2d"}, {"id" : "80b4bf06-256c-44e1-8e95-dda5f78e2415", "occurred_at" : "2026-12-27T14:04:36.160748+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "3626a5f1-bdab-497a-8505-b2236cae7abe"}, {"id" : "3b8e5b4d-cd2a-4c30-a871-8a8775ef3c34", "occurred_at" : "2026-12-27T14:04:36.229052+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "682e9bb8-9730-4f59-b9ea-4afa9ad6910e"}, {"id" : "f476ac12-fa36-4701-ac9e-3e169adb9a03", "occurred_at" : "2026-12-27T14:04:36.239492+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "682e9bb8-9730-4f59-b9ea-4afa9ad6910e"}, {"id" : "914ed792-0483-42a3-87b8-72b594d21a21", "occurred_at" : "2026-12-27T14:04:36.254266+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "682e9bb8-9730-4f59-b9ea-4afa9ad6910e"}, {"id" : "39fb4724-179a-402d-8a6d-f20d8f7e0bc5", "occurred_at" : "2026-12-27T14:04:36.267873+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "c7450e5f-2eb8-4ee3-b542-23162bd87b41"}, {"id" : "64f024d7-00cf-46b4-9c2d-8cfe9185072b", "occurred_at" : "2026-12-27T14:04:36.301117+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "c7450e5f-2eb8-4ee3-b542-23162bd87b41"}, {"id" : "00823485-b0bb-4698-b047-647d0ce622c5", "occurred_at" : "2026-12-27T14:04:36.381174+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "3ed50b95-60ce-41c8-b46d-c2142f478e84"}, {"id" : "4b892474-0ca9-4798-ac6f-1644a5890528", "occurred_at" : "2026-12-27T14:04:36.392346+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "3ed50b95-60ce-41c8-b46d-c2142f478e84"}, {"id" : "6aeff8b5-f869-43a0-bc96-3e190a4b192b", "occurred_at" : "2026-12-27T14:04:36.402619+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "aebd8940-18e3-4621-80ab-7e34433f51d8"}, {"id" : "904f8e32-8b40-47e3-b891-7ca95b1e1fc4", "occurred_at" : "2026-12-27T14:04:36.411622+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "aebd8940-18e3-4621-80ab-7e34433f51d8"}, {"id" : "1e274eb1-076a-425b-a69b-b3bcbe867c9d", "occurred_at" : "2026-12-27T14:04:36.418502+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "aebd8940-18e3-4621-80ab-7e34433f51d8"}, {"id" : "8e488aa8-74e7-475b-b503-800956c7363c", "occurred_at" : "2026-12-27T14:04:36.561922+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "818c13de-706f-4b2f-85d5-538111b8ffbb"}, {"id" : "18edca11-cbae-4f82-87c0-d4ed0348a27f", "occurred_at" : "2026-12-27T14:04:36.607976+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "72a68b00-7c48-45b6-958c-4308a40372ee"}, {"id" : "2323174c-f7f9-460b-9ba6-a522ed5675df", "occurred_at" : "2026-12-27T14:04:36.613595+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "72a68b00-7c48-45b6-958c-4308a40372ee"}, {"id" : "5b099dd0-ccca-4036-b87d-86662618f988", "occurred_at" : "2026-12-27T14:04:36.619213+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "471726d2-84e5-49e4-9118-35e7a85f2ca5"}, {"id" : "78566d1c-22c2-46b0-a2bd-7f61a7ece256", "occurred_at" : "2026-12-27T14:04:36.626605+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "471726d2-84e5-49e4-9118-35e7a85f2ca5"}, {"id" : "d8d6be86-9a00-402b-a5a2-76dc9599174a", "occurred_at" : "2026-12-27T14:04:36.636177+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "471726d2-84e5-49e4-9118-35e7a85f2ca5"}, {"id" : "68891010-9d7e-4e40-8885-6de2b3cb746d", "occurred_at" : "2026-12-27T14:04:36.983983+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "0a350444-3d00-4e50-89af-6b65566fe5c1"}, {"id" : "76f76972-7483-4d1a-bd4a-95c11c205c9c", "occurred_at" : "2026-12-27T14:04:37.026657+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "4625134a-f6b4-4e6c-986c-8da4f8fb078f"}, {"id" : "363b5a8a-dcb5-483c-b8de-cdb756259a32", "occurred_at" : "2026-12-27T14:04:37.034959+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "4625134a-f6b4-4e6c-986c-8da4f8fb078f"}, {"id" : "7564127e-898b-42bb-b949-23b67d796ed9", "occurred_at" : "2026-12-27T14:04:37.043698+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "50140056-f62e-4b3c-87c3-c7562f8ef3b8"}, {"id" : "014212e1-6487-45ab-8702-48548cc14e1f", "occurred_at" : "2026-12-27T14:04:37.053001+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "50140056-f62e-4b3c-87c3-c7562f8ef3b8"}, {"id" : "765c2b87-e47a-4339-8246-7b368b019534", "occurred_at" : "2026-12-27T14:04:37.063115+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "50140056-f62e-4b3c-87c3-c7562f8ef3b8"}, {"id" : "cf2fc353-b7a7-44d2-9a15-55c2554bd88f", "occurred_at" : "2026-12-27T14:04:37.266338+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "fbfe4dcf-57f4-4264-9116-fa60e6d6f4e8"}, {"id" : "989f86dc-c861-45b4-bd1e-7da909055019", "occurred_at" : "2026-12-27T14:04:37.298602+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "3e36ee2b-d8f9-4858-a973-0e554206a30f"}, {"id" : "6bfb0bf6-7510-4ac9-8149-52c83ad841dd", "occurred_at" : "2026-12-27T14:04:37.304492+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "3e36ee2b-d8f9-4858-a973-0e554206a30f"}, {"id" : "d7feb2d4-a40f-4fcc-9e42-eef2514d0f3b", "occurred_at" : "2026-12-27T14:04:37.309505+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "09021016-bce9-4bf1-bd5d-d67a4d091e20"}, {"id" : "6b304fc3-f386-4780-8c38-6b8d7884439c", "occurred_at" : "2026-12-27T14:04:37.315234+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "09021016-bce9-4bf1-bd5d-d67a4d091e20"}, {"id" : "a85b08e4-ace7-4f63-8a52-9544b418bfe6", "occurred_at" : "2026-12-27T14:04:37.321009+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "09021016-bce9-4bf1-bd5d-d67a4d091e20"}, {"id" : "07847e70-c0f7-421a-96d1-040c2a63c1be", "occurred_at" : "2026-12-27T14:04:37.56787+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "cb4268c9-d2d0-43c9-a1ab-ed02afb5133c"}, {"id" : "ce9f43f4-a45a-4f3f-b7d8-78f3103f54ef", "occurred_at" : "2026-12-27T14:04:41.145585+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "97c15d0d-92ef-488c-ac92-7be8b85a8112"}, {"id" : "8a2e89c1-94c6-48f6-91f8-15aa5876f966", "occurred_at" : "2026-12-27T14:04:41.153746+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "97c15d0d-92ef-488c-ac92-7be8b85a8112"}, {"id" : "6fc89a64-d9c7-496d-8a2c-5c2ab31b7b01", "occurred_at" : "2026-12-27T14:04:41.164109+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "69e2d107-d02d-4022-b77b-6b115f591d84"}, {"id" : "e0667436-cfdd-4cf7-983c-4747df688e87", "occurred_at" : "2026-12-27T14:04:41.174389+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "69e2d107-d02d-4022-b77b-6b115f591d84"}, {"id" : "2c90c89b-4d74-4c2b-abf0-4ba448873a61", "occurred_at" : "2026-12-27T14:04:41.186532+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "69e2d107-d02d-4022-b77b-6b115f591d84"}, {"id" : "236bf9ad-c678-4f02-a68e-cd50e26895a3", "occurred_at" : "2026-12-27T14:04:41.202184+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "cea148a1-da8a-4213-9090-040068da2cd2"}, {"id" : "57fa7ea7-b9f7-4393-b26f-2eae1beb9673", "occurred_at" : "2026-12-27T14:04:41.423183+00:00", "action" : "handover.accept", "target_type" : "handover", "target_id" : "cea148a1-da8a-4213-9090-040068da2cd2"}, {"id" : "fb1852e4-f0af-4e10-b07c-7821c63a79da", "occurred_at" : "2026-12-27T14:04:41.467979+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "5f638721-bc05-484a-b1df-ad9197a47e99"}, {"id" : "bae01b76-d8c0-4091-b85b-4c0bcd846adc", "occurred_at" : "2026-12-27T14:04:41.479595+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5f638721-bc05-484a-b1df-ad9197a47e99"}, {"id" : "a68dd3ab-1dfe-4137-80a3-fdadf34450f3", "occurred_at" : "2026-12-27T14:04:41.489831+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "5f638721-bc05-484a-b1df-ad9197a47e99"}, {"id" : "539abc12-70b3-42c9-83dc-6604683a282d", "occurred_at" : "2026-12-27T14:04:41.631168+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "2767fc09-51ae-448b-a519-73433b0a80b0"}, {"id" : "05568eb6-1516-4709-8057-c0d43981d484", "occurred_at" : "2026-12-27T14:04:41.682045+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "f5fe202b-3bc5-4053-8b36-3c9fe930787c"}, {"id" : "c492a89c-d9ba-49b5-a444-98e0b1ec5e5c", "occurred_at" : "2026-12-27T14:04:41.688779+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "f5fe202b-3bc5-4053-8b36-3c9fe930787c"}, {"id" : "d6308be7-c7fe-41f7-b4b5-6d54b66dbb0f", "occurred_at" : "2026-12-27T14:04:41.69801+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "f5fe202b-3bc5-4053-8b36-3c9fe930787c"}, {"id" : "d247ca05-2ff1-476c-91ca-9930b0fec3a8", "occurred_at" : "2026-12-27T14:04:41.816977+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "b37b8089-1c26-490f-82be-5868661a0f2d"}, {"id" : "dcf23020-dbde-4f38-963d-29d0f22a1dee", "occurred_at" : "2026-12-27T14:04:41.872061+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "453be827-8f95-4a11-9efe-60b0a6d2bd82"}, {"id" : "69bb3824-d676-4e90-843b-81efc364bdd2", "occurred_at" : "2026-12-27T14:04:41.881674+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "453be827-8f95-4a11-9efe-60b0a6d2bd82"}, {"id" : "a4c3c4af-b609-4841-aad4-d2a4abe2f024", "occurred_at" : "2026-12-27T14:04:41.894515+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "453be827-8f95-4a11-9efe-60b0a6d2bd82"}, {"id" : "6b04f93c-cda5-4ef1-9d2b-61964b3ba88d", "occurred_at" : "2026-12-27T14:04:41.912386+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "e985d071-63b7-4922-a243-4c74540b61d9"}, {"id" : "92e4868b-87a4-484b-91a4-6b4b46b5bbf2", "occurred_at" : "2026-12-27T14:04:41.949798+00:00", "action" : "handover.revoke", "target_type" : "handover", "target_id" : "e985d071-63b7-4922-a243-4c74540b61d9"}, {"id" : "33e20f22-88b3-48d4-8024-5692fa6cbef1", "occurred_at" : "2026-12-27T14:04:42.030725+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "e0886235-6acc-4694-ab4e-7a6c3b95617f"}, {"id" : "03fe8fb5-9693-4aae-86a1-b91292424ab7", "occurred_at" : "2026-12-27T14:04:42.038616+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "e0886235-6acc-4694-ab4e-7a6c3b95617f"}, {"id" : "ddd83d0c-8a89-4123-a9b7-a5fa393bf39e", "occurred_at" : "2026-12-27T14:04:42.046722+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "1761354e-8a98-40fc-9839-7eafd616fc24"}, {"id" : "469c7ef6-b1e9-41e2-8b98-c76f5e1e1342", "occurred_at" : "2026-12-27T14:04:42.05499+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "1761354e-8a98-40fc-9839-7eafd616fc24"}, {"id" : "a527c8f4-a50e-44e8-9e16-c5111b3257d3", "occurred_at" : "2026-12-27T14:04:42.065154+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "1761354e-8a98-40fc-9839-7eafd616fc24"}, {"id" : "f3edfd32-50f8-46b2-9fb3-3975144fae82", "occurred_at" : "2026-12-27T14:04:42.188824+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "2110bb65-e87b-4f28-80a2-2caa91f477f3"}, {"id" : "c713a42f-bb35-48e1-a28e-85f115e48297", "occurred_at" : "2026-12-27T14:04:42.230362+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "fe0da0c3-85f8-4a46-9c48-4420ee5f1595"}, {"id" : "e790d2c4-c381-4dec-96ce-b66757c891ff", "occurred_at" : "2026-12-27T14:04:42.238345+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "fe0da0c3-85f8-4a46-9c48-4420ee5f1595"}, {"id" : "bff47867-6e95-44c5-9dd1-275193e61943", "occurred_at" : "2026-12-27T14:04:42.245263+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "36960a9f-3a14-4307-898c-19fcea7fb13c"}, {"id" : "8dc37a2e-a4b5-4db9-88d4-753a75a00071", "occurred_at" : "2026-12-27T14:04:42.253666+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "36960a9f-3a14-4307-898c-19fcea7fb13c"}, {"id" : "448b6d45-87a7-44ea-b244-82f93cd95a2e", "occurred_at" : "2026-12-27T14:04:42.266296+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "36960a9f-3a14-4307-898c-19fcea7fb13c"}, {"id" : "25be9a06-b04e-43c7-8e4b-236681840654", "occurred_at" : "2026-12-27T14:04:42.566268+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "53f8d541-bf3f-48ad-b905-2a3b1873c650"}, {"id" : "04a5d3c4-768b-48b6-83d8-9490f2e76453", "occurred_at" : "2026-12-27T14:04:42.612185+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "e68a6734-7b69-470e-bc52-879e92a55ac1"}, {"id" : "61e5245c-a564-4a6e-ac47-81d8b7ed0d65", "occurred_at" : "2026-12-27T14:04:42.620406+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "e68a6734-7b69-470e-bc52-879e92a55ac1"}, {"id" : "84920b02-de06-4e3c-b2f3-bf12a254357d", "occurred_at" : "2026-12-27T14:04:42.62712+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "74d51e6d-a605-4a08-bfbb-c2d0a6056209"}, {"id" : "b8132c47-f8d6-4c28-a927-45453d879728", "occurred_at" : "2026-12-27T14:04:42.635826+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "74d51e6d-a605-4a08-bfbb-c2d0a6056209"}, {"id" : "f8d1bfee-ab7f-49e8-ac0a-7d2c7d0d0cd9", "occurred_at" : "2026-12-27T14:04:42.645753+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "74d51e6d-a605-4a08-bfbb-c2d0a6056209"}, {"id" : "82a48f91-dcff-426a-8307-4f7c937f8a66", "occurred_at" : "2026-12-27T14:04:42.836142+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "91454a35-fcf2-4118-ae39-a3d9ed23c080"}, {"id" : "feb0fd2b-bedb-4701-8c25-e31fbb8585d5", "occurred_at" : "2026-12-27T14:04:42.86916+00:00", "action" : "template.create", "target_type" : "template", "target_id" : "ceecdaf4-0b8e-4c85-affd-871df455b390"}, {"id" : "a0ea0c18-a171-4a62-9b63-205d246c8e52", "occurred_at" : "2026-12-27T14:04:42.874209+00:00", "action" : "template.activate", "target_type" : "template", "target_id" : "ceecdaf4-0b8e-4c85-affd-871df455b390"}, {"id" : "f95aa568-25ce-4acc-9835-df6c1fad58ff", "occurred_at" : "2026-12-27T14:04:42.880923+00:00", "action" : "requirement.create", "target_type" : "requirement", "target_id" : "2464f896-3e82-4bf8-ad28-d1970cfc4256"}, {"id" : "0d82b6ee-f03d-4695-bc85-4e8189b79d4c", "occurred_at" : "2026-12-27T14:04:42.890273+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "2464f896-3e82-4bf8-ad28-d1970cfc4256"}, {"id" : "a55d9314-22c9-4db6-a7ef-f19d7b5e8e55", "occurred_at" : "2026-12-27T14:04:42.902356+00:00", "action" : "requirement.transition", "target_type" : "requirement", "target_id" : "2464f896-3e82-4bf8-ad28-d1970cfc4256"}, {"id" : "23c169cc-87b4-4a30-b8c8-de9fca912073", "occurred_at" : "2026-12-27T14:04:43.101364+00:00", "action" : "handover.create", "target_type" : "handover", "target_id" : "39d6c422-189a-4637-ae55-276fc9a29bbd"}]}
+{
+  "captured_at": "2026-12-27T14:15:58.464Z",
+  "database": "collab_t10b_test (isolated)",
+  "counts": {
+    "handover": 26,
+    "recipient": 28,
+    "requirement": 27,
+    "event": 43,
+    "outbox": 43,
+    "notice": 46,
+    "template": 17,
+    "audit_event": 161
+  },
+  "handovers": [
+    {
+      "id": "4096d868-850d-4314-9147-b174fd762258",
+      "status": "rejected",
+      "comment": "handover 1",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "recipient_kinds": [
+        "user",
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000012",
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "fa0b461e-f539-4580-8a0d-235d0497f931",
+      "status": "accepted",
+      "comment": "handover 2",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "recipient_kinds": [
+        "user",
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000012",
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "43e40cc8-793b-4255-949d-e04cb43ae38a",
+      "status": "accepted",
+      "comment": "lock me",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "778c0575-a0b8-4457-831c-28820f0a37c0",
+      "status": "revoked",
+      "comment": "handover via transition",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "aee15a8c-5e3d-46b9-b06c-38b6abab7206",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "1afd64ca-fc23-4108-a4dd-f0751f06afce",
+      "status": "accepted",
+      "comment": "agent handover",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "c7bca1e1-8dac-4194-8c41-e206f0af31a3",
+      "recipient_kinds": [
+        "agent"
+      ],
+      "recipient_user_ids": null,
+      "recipient_agent_ids": [
+        "10000000-0000-4000-8000-000000000021"
+      ]
+    },
+    {
+      "id": "d72ee81d-5f21-4b12-979c-b37e2b080f5c",
+      "status": "revoked",
+      "comment": "closed edge intersection",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "00816e46-0adf-43d0-9e82-42a735be8641",
+      "status": "revoked",
+      "comment": "returned edge reviewer",
+      "to_state": "returned",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000014"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "d8e404aa-455d-4587-803b-1d095d878b44",
+      "status": "revoked",
+      "comment": "agent only",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "84322222-28a1-4ed7-a7ad-04185b6423cd",
+      "recipient_kinds": [
+        "agent"
+      ],
+      "recipient_user_ids": null,
+      "recipient_agent_ids": [
+        "10000000-0000-4000-8000-000000000021"
+      ]
+    },
+    {
+      "id": "a5f1fe2c-83d7-4f8a-b95f-ac3de884b289",
+      "status": "revoked",
+      "comment": "remind and revoke",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "1e8978d9-0600-4a89-800b-9b1509cd713f",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "e0f9cf22-9ca0-4226-be1c-28a4cda85d46",
+      "status": "accepted",
+      "comment": "not for agent",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "878cc483-5c5b-4314-bcd0-b550f4e6bbe7",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "26316324-3f66-4163-9924-bd9e84c27818",
+      "status": "accepted",
+      "comment": "management live handover",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "186c9236-2563-44ea-beea-0e45bf264c87",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "7c4d80cb-9a55-4822-b71d-1dc3e6705290",
+      "status": "pending",
+      "comment": "panel live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "1b42e7ed-0783-4544-ac12-49512d0532e1",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "7d86ef21-950b-4f66-89b8-e3605fa5fe0e",
+      "status": "pending",
+      "comment": "external lock race",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "4303355b-5732-4eff-9585-6c9822d34403",
+      "status": "revoked",
+      "comment": "detail live conflict",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "ae26dda0-be41-4015-9e2e-2d699163e28f",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "4ef46981-a940-43ed-b450-85c3f99270ee",
+      "status": "pending",
+      "comment": "",
+      "to_state": "returned",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000014"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "514be785-f713-4ad8-848a-ce21dd0082f2",
+      "status": "pending",
+      "comment": "agent-only live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "6311c181-c205-459b-879c-2a223749f6a6",
+      "recipient_kinds": [
+        "agent"
+      ],
+      "recipient_user_ids": null,
+      "recipient_agent_ids": [
+        "10000000-0000-4000-8000-000000000021"
+      ]
+    },
+    {
+      "id": "eae64132-8810-4daf-bacc-2d651c7aa225",
+      "status": "pending",
+      "comment": "user-only live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "3b8d1143-6011-4fa1-b0dd-c3e2e7c57e23",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "dbcfda9c-f640-4f53-800d-e81b15d005d6",
+      "status": "pending",
+      "comment": "detail page live handover",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "62e8959e-d784-422f-9cfc-e3315b5e1b9a",
+      "status": "accepted",
+      "comment": "management live handover",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "ebc410ba-410b-4601-bc97-ab37369d30bd",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "d7ef9157-8d7d-421f-a2f6-15e7fa607cd4",
+      "status": "pending",
+      "comment": "panel live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "28a1cce4-7b83-4e63-a82f-9bae8cf647e2",
+      "status": "pending",
+      "comment": "external lock race",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "c34f6dd8-1a18-4291-893a-513f6298419d",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "129d3865-6ef6-4d2a-8f3a-d452ac2d1a6d",
+      "status": "revoked",
+      "comment": "detail live conflict",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "ec3a02db-fffd-428a-af08-63a1c6aba459",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "6804024e-7027-432e-834c-085b3f910474",
+      "status": "pending",
+      "comment": "",
+      "to_state": "returned",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "4497ff0e-041d-499e-b50e-a3204596d016",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000014"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "5083d223-75f7-4a47-a5ab-19b4bbed87c7",
+      "status": "pending",
+      "comment": "agent-only live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1",
+      "recipient_kinds": [
+        "agent"
+      ],
+      "recipient_user_ids": null,
+      "recipient_agent_ids": [
+        "10000000-0000-4000-8000-000000000021"
+      ]
+    },
+    {
+      "id": "ecdfcf12-0e87-47be-ac37-203d62ae271f",
+      "status": "pending",
+      "comment": "user-only live",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "c6642da5-f889-43c0-8d99-2db09799498c",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    },
+    {
+      "id": "18e70f2a-765d-4b33-8b6c-eef218be2ce0",
+      "status": "pending",
+      "comment": "detail page live handover",
+      "to_state": "closed",
+      "created_by": "10000000-0000-4000-8000-000000000012",
+      "from_state": "approved",
+      "subject_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4",
+      "recipient_kinds": [
+        "user"
+      ],
+      "recipient_user_ids": [
+        "10000000-0000-4000-8000-000000000013"
+      ],
+      "recipient_agent_ids": null
+    }
+  ],
+  "requirements": [
+    {
+      "id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "type": "wf_my5xkxqy",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b",
+      "type": "wf_my5xkxqy",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "b576b358-abeb-4078-8613-9f801924b3cd",
+      "type": "wf_my5xkxqy",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "aee15a8c-5e3d-46b9-b06c-38b6abab7206",
+      "type": "scoped_my5xkxqy",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "c7bca1e1-8dac-4194-8c41-e206f0af31a3",
+      "type": "agentok_my5xkxqy",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "type": "edges_my5xkxqy",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "84322222-28a1-4ed7-a7ad-04185b6423cd",
+      "type": "agentonly_my5xkxqy",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "1e8978d9-0600-4a89-800b-9b1509cd713f",
+      "type": "wf_my5xkxqy",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "878cc483-5c5b-4314-bcd0-b550f4e6bbe7",
+      "type": "wf_my5xkxqy",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "186c9236-2563-44ea-beea-0e45bf264c87",
+      "type": "ui_my5xkzkn",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "1b42e7ed-0783-4544-ac12-49512d0532e1",
+      "type": "ui_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "7c4d80cb-9a55-4822-b71d-1dc3e6705290"
+    },
+    {
+      "id": "1e94385e-ef0b-4568-b014-e6b25d90df4a",
+      "type": "ui_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "7d86ef21-950b-4f66-89b8-e3605fa5fe0e"
+    },
+    {
+      "id": "ae26dda0-be41-4015-9e2e-2d699163e28f",
+      "type": "ui_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
+      "type": "ui_multi_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "4ef46981-a940-43ed-b450-85c3f99270ee"
+    },
+    {
+      "id": "6311c181-c205-459b-879c-2a223749f6a6",
+      "type": "ui_agentonly_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "514be785-f713-4ad8-848a-ce21dd0082f2"
+    },
+    {
+      "id": "3b8d1143-6011-4fa1-b0dd-c3e2e7c57e23",
+      "type": "ui_useronly_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "eae64132-8810-4daf-bacc-2d651c7aa225"
+    },
+    {
+      "id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
+      "type": "ui_page_my5xkzkn",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "dbcfda9c-f640-4f53-800d-e81b15d005d6"
+    },
+    {
+      "id": "90e350b9-c0cc-455f-93e1-32366326432f",
+      "type": "ui_arch_my5xkzkn",
+      "state": "approved",
+      "archived": true,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "ebc410ba-410b-4601-bc97-ab37369d30bd",
+      "type": "ui_my5xl2s7",
+      "state": "closed",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "598bda4e-4121-4dd5-8a75-a3d950c7db86",
+      "type": "ui_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "d7ef9157-8d7d-421f-a2f6-15e7fa607cd4"
+    },
+    {
+      "id": "c34f6dd8-1a18-4291-893a-513f6298419d",
+      "type": "ui_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "28a1cce4-7b83-4e63-a82f-9bae8cf647e2"
+    },
+    {
+      "id": "ec3a02db-fffd-428a-af08-63a1c6aba459",
+      "type": "ui_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": false,
+      "handover_lock_id": null
+    },
+    {
+      "id": "4497ff0e-041d-499e-b50e-a3204596d016",
+      "type": "ui_multi_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "6804024e-7027-432e-834c-085b3f910474"
+    },
+    {
+      "id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1",
+      "type": "ui_agentonly_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "5083d223-75f7-4a47-a5ab-19b4bbed87c7"
+    },
+    {
+      "id": "c6642da5-f889-43c0-8d99-2db09799498c",
+      "type": "ui_useronly_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "ecdfcf12-0e87-47be-ac37-203d62ae271f"
+    },
+    {
+      "id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4",
+      "type": "ui_page_my5xl2s7",
+      "state": "approved",
+      "archived": false,
+      "handover_locked": true,
+      "handover_lock_id": "18e70f2a-765d-4b33-8b6c-eef218be2ce0"
+    },
+    {
+      "id": "0e25daca-76cc-4522-b5e2-749d153ff6ed",
+      "type": "ui_arch_my5xl2s7",
+      "state": "approved",
+      "archived": true,
+      "handover_locked": false,
+      "handover_lock_id": null
+    }
+  ],
+  "audit_events": [
+    {
+      "id": "d74e15dd-6e4e-48c7-bd59-8b06813bff1a",
+      "action": "template.create",
+      "target_id": "dbffd4c3-f18a-49d4-ae8e-120d48b92f8b",
+      "occurred_at": "2026-12-27T14:15:44.637893+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "6cc17f31-6bbc-42ac-89f6-f6bcd7effdca",
+      "action": "template.activate",
+      "target_id": "dbffd4c3-f18a-49d4-ae8e-120d48b92f8b",
+      "occurred_at": "2026-12-27T14:15:44.64862+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "c2a7ac27-1506-4b8b-8a04-b0e3d65ab234",
+      "action": "template.create",
+      "target_id": "29ca442c-b3e7-4a60-b90b-57da777f1b96",
+      "occurred_at": "2026-12-27T14:15:44.656753+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "d56df581-ec82-4f2b-9eaf-c29590734a2f",
+      "action": "template.activate",
+      "target_id": "29ca442c-b3e7-4a60-b90b-57da777f1b96",
+      "occurred_at": "2026-12-27T14:15:44.662244+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "c142065e-f71c-4624-879d-bbdea9a423db",
+      "action": "template.create",
+      "target_id": "27925961-b4e8-47a2-b93c-2fcf979c81b4",
+      "occurred_at": "2026-12-27T14:15:44.669711+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "6c8a90e9-a3f8-403c-b1cf-8a8c8d3dd99a",
+      "action": "template.activate",
+      "target_id": "27925961-b4e8-47a2-b93c-2fcf979c81b4",
+      "occurred_at": "2026-12-27T14:15:44.677099+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "67e7ae52-ff07-4282-9b8b-498487bf9095",
+      "action": "template.create",
+      "target_id": "2f3b9831-b3ea-42a2-b14c-ea4b9951d5b2",
+      "occurred_at": "2026-12-27T14:15:44.684543+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "a193f6de-a3b8-4368-879e-a6d9ed5b413b",
+      "action": "template.activate",
+      "target_id": "2f3b9831-b3ea-42a2-b14c-ea4b9951d5b2",
+      "occurred_at": "2026-12-27T14:15:44.690382+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "1b1cd1b3-b9ac-4ba8-a177-960790b73529",
+      "action": "template.create",
+      "target_id": "8ea12073-4b86-4e60-8283-fbe9fbfd78e9",
+      "occurred_at": "2026-12-27T14:15:44.697448+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "352ecb9e-4820-49d1-aa98-c7689a9ef4e2",
+      "action": "template.activate",
+      "target_id": "8ea12073-4b86-4e60-8283-fbe9fbfd78e9",
+      "occurred_at": "2026-12-27T14:15:44.704447+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "90172815-42c3-4e9f-8b88-2daf5fe2d731",
+      "action": "requirement.create",
+      "target_id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "occurred_at": "2026-12-27T14:15:44.713137+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "66123923-68dc-4824-bbe9-66761cd2680a",
+      "action": "requirement.transition",
+      "target_id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "occurred_at": "2026-12-27T14:15:44.721663+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "f16f9959-9bd6-4908-a36a-41683fc9617f",
+      "action": "requirement.transition",
+      "target_id": "ed7f8582-8aad-40b1-8926-7d39503606ff",
+      "occurred_at": "2026-12-27T14:15:44.732541+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "e5adcb6c-f1c8-4633-af98-c33b1ef27592",
+      "action": "handover.create",
+      "target_id": "4096d868-850d-4314-9147-b174fd762258",
+      "occurred_at": "2026-12-27T14:15:44.766886+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "237938ba-c6c9-418e-a60b-cbc8adb66c02",
+      "action": "handover.accept",
+      "target_id": "4096d868-850d-4314-9147-b174fd762258",
+      "occurred_at": "2026-12-27T14:15:44.820227+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "96886643-586d-4466-9262-a1b4440de453",
+      "action": "handover.reject",
+      "target_id": "4096d868-850d-4314-9147-b174fd762258",
+      "occurred_at": "2026-12-27T14:15:44.852932+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "83945862-efd5-4f79-b22c-fd2b8d4725f4",
+      "action": "handover.create",
+      "target_id": "fa0b461e-f539-4580-8a0d-235d0497f931",
+      "occurred_at": "2026-12-27T14:15:44.871878+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "1c3b4606-7c7e-4575-82c9-dfca38353a3b",
+      "action": "handover.accept",
+      "target_id": "fa0b461e-f539-4580-8a0d-235d0497f931",
+      "occurred_at": "2026-12-27T14:15:44.885583+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "44224c37-77a3-4846-b972-a92487aee546",
+      "action": "handover.accept",
+      "target_id": "fa0b461e-f539-4580-8a0d-235d0497f931",
+      "occurred_at": "2026-12-27T14:15:44.930678+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "e3746d46-75ea-4ce8-910c-37ff31b1cee6",
+      "action": "requirement.create",
+      "target_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b",
+      "occurred_at": "2026-12-27T14:15:44.950224+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "68bb5f1e-8ddd-4630-8d5c-a8ff4f5daf91",
+      "action": "requirement.transition",
+      "target_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b",
+      "occurred_at": "2026-12-27T14:15:44.960058+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "ddf45257-2d67-4f98-9d57-0a26dd035e91",
+      "action": "requirement.transition",
+      "target_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b",
+      "occurred_at": "2026-12-27T14:15:44.971168+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "a3d003f4-e971-47cf-bad3-982fc289fe5d",
+      "action": "handover.create",
+      "target_id": "43e40cc8-793b-4255-949d-e04cb43ae38a",
+      "occurred_at": "2026-12-27T14:15:44.986982+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "54c8ed88-c55c-449e-b29a-e40d721f400b",
+      "action": "handover.accept",
+      "target_id": "43e40cc8-793b-4255-949d-e04cb43ae38a",
+      "occurred_at": "2026-12-27T14:15:45.052818+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "853085cc-4baa-4ed7-acaf-7bbf8b83f898",
+      "action": "requirement.create",
+      "target_id": "b576b358-abeb-4078-8613-9f801924b3cd",
+      "occurred_at": "2026-12-27T14:15:45.091835+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "a590814d-8ca6-4709-9508-95f17889f473",
+      "action": "requirement.transition",
+      "target_id": "b576b358-abeb-4078-8613-9f801924b3cd",
+      "occurred_at": "2026-12-27T14:15:45.098202+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "141092e1-c607-4768-9c40-70f032c27950",
+      "action": "requirement.transition",
+      "target_id": "b576b358-abeb-4078-8613-9f801924b3cd",
+      "occurred_at": "2026-12-27T14:15:45.106473+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "418f453d-36ec-417a-9af9-21d2de366202",
+      "action": "handover.create",
+      "target_id": "10000000-0000-4000-8000-000000000002",
+      "occurred_at": "2026-12-27T14:15:45.111906+00:00",
+      "target_type": "scope"
+    },
+    {
+      "id": "970ff041-7e92-4117-9e3f-e57fd0dd33ae",
+      "action": "requirement.create",
+      "target_id": "aee15a8c-5e3d-46b9-b06c-38b6abab7206",
+      "occurred_at": "2026-12-27T14:15:45.154628+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "cec252a8-0bd2-4488-9205-a6985b70169a",
+      "action": "requirement.transition",
+      "target_id": "aee15a8c-5e3d-46b9-b06c-38b6abab7206",
+      "occurred_at": "2026-12-27T14:15:45.162131+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "d85f1e16-9039-4e59-adc8-62a02a092571",
+      "action": "requirement.transition",
+      "target_id": "aee15a8c-5e3d-46b9-b06c-38b6abab7206",
+      "occurred_at": "2026-12-27T14:15:45.177023+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "9c6e9b7e-37b6-4e21-87e8-cdec5c8fda49",
+      "action": "handover.create",
+      "target_id": "778c0575-a0b8-4457-831c-28820f0a37c0",
+      "occurred_at": "2026-12-27T14:15:45.209977+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "19d08fef-863f-4207-9f5f-da5fdeafa8f1",
+      "action": "handover.revoke",
+      "target_id": "778c0575-a0b8-4457-831c-28820f0a37c0",
+      "occurred_at": "2026-12-27T14:15:45.235247+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "032802a3-4350-4f53-8778-1536471e2d77",
+      "action": "requirement.create",
+      "target_id": "c7bca1e1-8dac-4194-8c41-e206f0af31a3",
+      "occurred_at": "2026-12-27T14:15:45.243126+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "5f095a28-5db3-4f8d-a65d-0b02a5662606",
+      "action": "requirement.transition",
+      "target_id": "c7bca1e1-8dac-4194-8c41-e206f0af31a3",
+      "occurred_at": "2026-12-27T14:15:45.249897+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "c7757442-3d2b-4282-98b0-bbdbaa0cfe68",
+      "action": "requirement.transition",
+      "target_id": "c7bca1e1-8dac-4194-8c41-e206f0af31a3",
+      "occurred_at": "2026-12-27T14:15:45.25807+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "91a906fa-18ce-472d-b9d7-f75812d54221",
+      "action": "handover.create",
+      "target_id": "1afd64ca-fc23-4108-a4dd-f0751f06afce",
+      "occurred_at": "2026-12-27T14:15:45.270967+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "c1e0078f-ebfa-4b29-9098-2c2035bb6852",
+      "action": "handover.accept",
+      "target_id": "1afd64ca-fc23-4108-a4dd-f0751f06afce",
+      "occurred_at": "2026-12-27T14:15:45.289889+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "8896d208-dbbb-4a25-a880-8a33d56eeb03",
+      "action": "requirement.create",
+      "target_id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "occurred_at": "2026-12-27T14:15:45.302368+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "49e4df39-eb23-4a7d-8c5f-0af1c26b220a",
+      "action": "requirement.transition",
+      "target_id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "occurred_at": "2026-12-27T14:15:45.308335+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "f5a3200f-3f23-4fb7-8b44-db8e743c44a8",
+      "action": "requirement.transition",
+      "target_id": "2269ddea-f91a-454d-804e-bbdb16f31139",
+      "occurred_at": "2026-12-27T14:15:45.315385+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "0594b69a-a7f8-4c10-b69e-0f60323b0394",
+      "action": "handover.create",
+      "target_id": "d72ee81d-5f21-4b12-979c-b37e2b080f5c",
+      "occurred_at": "2026-12-27T14:15:45.359193+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "13798b8b-2fc8-4ddf-bade-59d7c7d2bf3d",
+      "action": "handover.revoke",
+      "target_id": "d72ee81d-5f21-4b12-979c-b37e2b080f5c",
+      "occurred_at": "2026-12-27T14:15:45.372718+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "bb6f9660-1d28-4fa9-8328-0b08a52ef696",
+      "action": "handover.create",
+      "target_id": "00816e46-0adf-43d0-9e82-42a735be8641",
+      "occurred_at": "2026-12-27T14:15:45.385818+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "2469cbf9-0833-489a-a9d9-edae1b476691",
+      "action": "handover.revoke",
+      "target_id": "00816e46-0adf-43d0-9e82-42a735be8641",
+      "occurred_at": "2026-12-27T14:15:45.399209+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "2a21c3ab-6776-4263-b19a-269e5c65b611",
+      "action": "requirement.create",
+      "target_id": "84322222-28a1-4ed7-a7ad-04185b6423cd",
+      "occurred_at": "2026-12-27T14:15:45.41175+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "d66a4998-ac47-4b7e-bcf6-f4d08c851784",
+      "action": "requirement.transition",
+      "target_id": "84322222-28a1-4ed7-a7ad-04185b6423cd",
+      "occurred_at": "2026-12-27T14:15:45.418179+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "835a1431-b283-4a39-bb5b-251d4bf1ef2d",
+      "action": "requirement.transition",
+      "target_id": "84322222-28a1-4ed7-a7ad-04185b6423cd",
+      "occurred_at": "2026-12-27T14:15:45.42869+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "1bacc3e6-da5e-4b9d-90e5-9ba35a065fcd",
+      "action": "handover.create",
+      "target_id": "d8e404aa-455d-4587-803b-1d095d878b44",
+      "occurred_at": "2026-12-27T14:15:45.450365+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "54d36366-5d9b-452d-a899-986793323541",
+      "action": "handover.revoke",
+      "target_id": "d8e404aa-455d-4587-803b-1d095d878b44",
+      "occurred_at": "2026-12-27T14:15:45.461831+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "c11b3099-85cc-4bb5-a060-e2211d8f4155",
+      "action": "requirement.create",
+      "target_id": "1e8978d9-0600-4a89-800b-9b1509cd713f",
+      "occurred_at": "2026-12-27T14:15:45.470881+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "5547149d-81ac-4a5e-afef-7538fafaa3d1",
+      "action": "requirement.transition",
+      "target_id": "1e8978d9-0600-4a89-800b-9b1509cd713f",
+      "occurred_at": "2026-12-27T14:15:45.478597+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "3366c789-0b13-44f0-83d1-d2561fb36ada",
+      "action": "requirement.transition",
+      "target_id": "1e8978d9-0600-4a89-800b-9b1509cd713f",
+      "occurred_at": "2026-12-27T14:15:45.503202+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "4113412c-6419-4199-945d-dbcf3e2aa066",
+      "action": "handover.create",
+      "target_id": "a5f1fe2c-83d7-4f8a-b95f-ac3de884b289",
+      "occurred_at": "2026-12-27T14:15:45.520633+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "5404dbc4-9f43-4544-9e8f-86be25ec65f9",
+      "action": "handover.remind",
+      "target_id": "a5f1fe2c-83d7-4f8a-b95f-ac3de884b289",
+      "occurred_at": "2026-12-27T14:15:45.542333+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "0687b530-ed8d-4cb8-9f4e-a671784759a0",
+      "action": "handover.revoke",
+      "target_id": "a5f1fe2c-83d7-4f8a-b95f-ac3de884b289",
+      "occurred_at": "2026-12-27T14:15:45.569849+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "5712dccb-a4c4-4054-821e-c4d5f8ca4c09",
+      "action": "requirement.create",
+      "target_id": "878cc483-5c5b-4314-bcd0-b550f4e6bbe7",
+      "occurred_at": "2026-12-27T14:15:45.591687+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "145d15a7-00c1-44bf-9c23-e9914426c9d6",
+      "action": "requirement.transition",
+      "target_id": "878cc483-5c5b-4314-bcd0-b550f4e6bbe7",
+      "occurred_at": "2026-12-27T14:15:45.600246+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "c8a2a65a-e327-4183-902f-39ad5243943e",
+      "action": "requirement.transition",
+      "target_id": "878cc483-5c5b-4314-bcd0-b550f4e6bbe7",
+      "occurred_at": "2026-12-27T14:15:45.609183+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "351370b2-6daf-421a-a32e-8d7b02c7f8af",
+      "action": "handover.create",
+      "target_id": "e0f9cf22-9ca0-4226-be1c-28a4cda85d46",
+      "occurred_at": "2026-12-27T14:15:45.629293+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "49c01f71-49e7-4392-891b-1b973611bb28",
+      "action": "handover.accept",
+      "target_id": "e0f9cf22-9ca0-4226-be1c-28a4cda85d46",
+      "occurred_at": "2026-12-27T14:15:45.654782+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "d9b5221a-79c9-44ee-9119-972054365a77",
+      "action": "template.create",
+      "target_id": "9a32e514-9718-4486-93d9-b298ca19ebf2",
+      "occurred_at": "2026-12-27T14:15:46.990776+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "3f513b33-6c10-4e38-ad0c-b4bbfc373052",
+      "action": "template.activate",
+      "target_id": "9a32e514-9718-4486-93d9-b298ca19ebf2",
+      "occurred_at": "2026-12-27T14:15:46.999922+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "c6ed143e-12a4-4689-9ccc-b689ac7b302e",
+      "action": "requirement.create",
+      "target_id": "186c9236-2563-44ea-beea-0e45bf264c87",
+      "occurred_at": "2026-12-27T14:15:47.005946+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "4fa5038b-058f-49ea-beee-dafb74150966",
+      "action": "requirement.transition",
+      "target_id": "186c9236-2563-44ea-beea-0e45bf264c87",
+      "occurred_at": "2026-12-27T14:15:47.015497+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "205dbf94-5774-4b64-bc50-c3fdcda30309",
+      "action": "requirement.transition",
+      "target_id": "186c9236-2563-44ea-beea-0e45bf264c87",
+      "occurred_at": "2026-12-27T14:15:47.027092+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "3e9216d2-6cdf-437e-b464-4fdb160bad08",
+      "action": "handover.create",
+      "target_id": "26316324-3f66-4163-9924-bd9e84c27818",
+      "occurred_at": "2026-12-27T14:15:47.0419+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "68cff955-cc78-45f4-837f-3724e16d7190",
+      "action": "handover.accept",
+      "target_id": "26316324-3f66-4163-9924-bd9e84c27818",
+      "occurred_at": "2026-12-27T14:15:47.325717+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "58db49fb-31be-48e0-97ec-1c7967a1109c",
+      "action": "requirement.create",
+      "target_id": "1b42e7ed-0783-4544-ac12-49512d0532e1",
+      "occurred_at": "2026-12-27T14:15:47.368929+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "a965099b-cbf5-4e34-8db1-65802d198c14",
+      "action": "requirement.transition",
+      "target_id": "1b42e7ed-0783-4544-ac12-49512d0532e1",
+      "occurred_at": "2026-12-27T14:15:47.377563+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "f3b10c45-e1c1-4730-bc7e-d68d8c807f26",
+      "action": "requirement.transition",
+      "target_id": "1b42e7ed-0783-4544-ac12-49512d0532e1",
+      "occurred_at": "2026-12-27T14:15:47.384744+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "9a1bf4ba-9fd1-4d88-930a-9e80dca90af9",
+      "action": "handover.create",
+      "target_id": "7c4d80cb-9a55-4822-b71d-1dc3e6705290",
+      "occurred_at": "2026-12-27T14:15:47.561485+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "58c976ac-ef08-4f81-97dd-21fed9387bac",
+      "action": "requirement.create",
+      "target_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a",
+      "occurred_at": "2026-12-27T14:15:47.609682+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "202b506c-6c3c-4652-9e49-a7b3ea2c7707",
+      "action": "requirement.transition",
+      "target_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a",
+      "occurred_at": "2026-12-27T14:15:47.614298+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "1b685ee9-a1e4-4147-aeff-ad349f5b550c",
+      "action": "requirement.transition",
+      "target_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a",
+      "occurred_at": "2026-12-27T14:15:47.61996+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "c43256ad-0a21-44a6-b80a-9044167d17f5",
+      "action": "handover.create",
+      "target_id": "7d86ef21-950b-4f66-89b8-e3605fa5fe0e",
+      "occurred_at": "2026-12-27T14:15:47.743257+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "7ab85de9-59d9-49b3-b123-f1ae233b45e5",
+      "action": "requirement.create",
+      "target_id": "ae26dda0-be41-4015-9e2e-2d699163e28f",
+      "occurred_at": "2026-12-27T14:15:47.826517+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "52f32035-e85b-4467-8d3f-8e7526b8f92c",
+      "action": "requirement.transition",
+      "target_id": "ae26dda0-be41-4015-9e2e-2d699163e28f",
+      "occurred_at": "2026-12-27T14:15:47.831923+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "ac91208e-489b-4f9c-82ec-458a215fbaab",
+      "action": "requirement.transition",
+      "target_id": "ae26dda0-be41-4015-9e2e-2d699163e28f",
+      "occurred_at": "2026-12-27T14:15:47.840933+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "199c5c4c-8173-4e17-bbcd-d1970ba6a660",
+      "action": "handover.create",
+      "target_id": "4303355b-5732-4eff-9585-6c9822d34403",
+      "occurred_at": "2026-12-27T14:15:47.852665+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "7e2d5b62-cf3b-4753-97fd-8a460dedac2e",
+      "action": "handover.revoke",
+      "target_id": "4303355b-5732-4eff-9585-6c9822d34403",
+      "occurred_at": "2026-12-27T14:15:47.887966+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "d7905b14-46e1-497c-bfa7-e963b1abb8f1",
+      "action": "template.create",
+      "target_id": "7a34807c-1063-4942-a70b-7b7cccb1cf68",
+      "occurred_at": "2026-12-27T14:15:47.982661+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "2f55b800-d84d-40ca-b29e-59442175fe2f",
+      "action": "template.activate",
+      "target_id": "7a34807c-1063-4942-a70b-7b7cccb1cf68",
+      "occurred_at": "2026-12-27T14:15:47.990498+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "6ebca0c6-301c-49b5-afb0-f5168ea88ceb",
+      "action": "requirement.create",
+      "target_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
+      "occurred_at": "2026-12-27T14:15:47.997898+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "428dec6a-5a20-425d-8e5f-8506644ce543",
+      "action": "requirement.transition",
+      "target_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
+      "occurred_at": "2026-12-27T14:15:48.004075+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "2482f8c0-b6c0-4c5b-9f0c-4d7974ebb910",
+      "action": "requirement.transition",
+      "target_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
+      "occurred_at": "2026-12-27T14:15:48.013163+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "1cfdd616-51fc-49f7-9e4a-9819c72f2c56",
+      "action": "handover.create",
+      "target_id": "4ef46981-a940-43ed-b450-85c3f99270ee",
+      "occurred_at": "2026-12-27T14:15:48.147325+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "b348bb23-a5d6-4290-9263-9c54677ab052",
+      "action": "template.create",
+      "target_id": "2927898f-2dbc-4e74-99ac-e76069e62b78",
+      "occurred_at": "2026-12-27T14:15:48.200468+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "24c137ee-0843-4bb3-a0de-e0b59337369d",
+      "action": "template.activate",
+      "target_id": "2927898f-2dbc-4e74-99ac-e76069e62b78",
+      "occurred_at": "2026-12-27T14:15:48.204483+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "12a0e0a9-9de1-4334-a9fe-c5e4b22d25af",
+      "action": "requirement.create",
+      "target_id": "6311c181-c205-459b-879c-2a223749f6a6",
+      "occurred_at": "2026-12-27T14:15:48.211599+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "e169a16e-37fd-4294-ba55-00ac3f6c7108",
+      "action": "requirement.transition",
+      "target_id": "6311c181-c205-459b-879c-2a223749f6a6",
+      "occurred_at": "2026-12-27T14:15:48.216881+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "740941a4-1092-4a7f-a349-89fa1b299fee",
+      "action": "requirement.transition",
+      "target_id": "6311c181-c205-459b-879c-2a223749f6a6",
+      "occurred_at": "2026-12-27T14:15:48.222225+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "4c932d36-fba1-44e5-b557-5cc1f09d82c0",
+      "action": "handover.create",
+      "target_id": "514be785-f713-4ad8-848a-ce21dd0082f2",
+      "occurred_at": "2026-12-27T14:15:48.552223+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "44bd9539-a5d6-452b-b01b-075c3af562f8",
+      "action": "template.create",
+      "target_id": "e210676f-f2cf-4506-acd8-b2a31ea24435",
+      "occurred_at": "2026-12-27T14:15:48.584248+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "4f9d5ce0-6699-4c74-bdf1-5b7d3c5c1d60",
+      "action": "template.activate",
+      "target_id": "e210676f-f2cf-4506-acd8-b2a31ea24435",
+      "occurred_at": "2026-12-27T14:15:48.589647+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "fc156f91-3328-43f7-9f8f-3dab8af4beec",
+      "action": "requirement.create",
+      "target_id": "3b8d1143-6011-4fa1-b0dd-c3e2e7c57e23",
+      "occurred_at": "2026-12-27T14:15:48.596503+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "36a32e1b-bd83-4238-819a-87297966affc",
+      "action": "requirement.transition",
+      "target_id": "3b8d1143-6011-4fa1-b0dd-c3e2e7c57e23",
+      "occurred_at": "2026-12-27T14:15:48.604535+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "013b3716-f0e2-48e3-92b4-6e7061e6a365",
+      "action": "requirement.transition",
+      "target_id": "3b8d1143-6011-4fa1-b0dd-c3e2e7c57e23",
+      "occurred_at": "2026-12-27T14:15:48.609932+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "c2bfc5c5-f642-4328-987c-ff0f85376b03",
+      "action": "handover.create",
+      "target_id": "eae64132-8810-4daf-bacc-2d651c7aa225",
+      "occurred_at": "2026-12-27T14:15:48.822229+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "e79aed7b-d1f7-4d56-8de9-82de18c6a4a2",
+      "action": "template.create",
+      "target_id": "d6d98649-6c08-4b95-a81b-512481d049cc",
+      "occurred_at": "2026-12-27T14:15:48.868321+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "6a5f234e-ee5f-4f93-9d3e-0c1e61b27141",
+      "action": "template.activate",
+      "target_id": "d6d98649-6c08-4b95-a81b-512481d049cc",
+      "occurred_at": "2026-12-27T14:15:48.873873+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "c3304e47-3309-4ffa-a268-626a874b34c5",
+      "action": "requirement.create",
+      "target_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
+      "occurred_at": "2026-12-27T14:15:48.882445+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "1959ceee-5973-446c-95b3-7cf1a99e47a8",
+      "action": "requirement.transition",
+      "target_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
+      "occurred_at": "2026-12-27T14:15:48.891802+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "d3fdbc14-dec5-45a0-ae30-b1d1e30392d0",
+      "action": "requirement.transition",
+      "target_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
+      "occurred_at": "2026-12-27T14:15:48.907246+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "184640a9-dffd-4b9f-974b-a17f573c6506",
+      "action": "handover.create",
+      "target_id": "dbcfda9c-f640-4f53-800d-e81b15d005d6",
+      "occurred_at": "2026-12-27T14:15:49.161711+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "18f17f5a-d5e0-417a-807f-efcad8e0decf",
+      "action": "template.create",
+      "target_id": "5df7d62c-f925-4850-ac21-a12c1403879f",
+      "occurred_at": "2026-12-27T14:15:49.221878+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "3757728f-1032-432e-8dca-84240e870372",
+      "action": "template.activate",
+      "target_id": "5df7d62c-f925-4850-ac21-a12c1403879f",
+      "occurred_at": "2026-12-27T14:15:49.226515+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "e85c4095-7110-4646-a242-c5f73e1d9294",
+      "action": "requirement.create",
+      "target_id": "90e350b9-c0cc-455f-93e1-32366326432f",
+      "occurred_at": "2026-12-27T14:15:49.231453+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "2ba3f228-1b79-48d0-b4c1-37d285d65f93",
+      "action": "requirement.transition",
+      "target_id": "90e350b9-c0cc-455f-93e1-32366326432f",
+      "occurred_at": "2026-12-27T14:15:49.237166+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "26ec0e05-4160-4048-b249-292c6c6ee4c1",
+      "action": "requirement.transition",
+      "target_id": "90e350b9-c0cc-455f-93e1-32366326432f",
+      "occurred_at": "2026-12-27T14:15:49.244421+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "e715a0f8-ea58-41a4-b68b-94327f48c34b",
+      "action": "requirement.archive",
+      "target_id": "90e350b9-c0cc-455f-93e1-32366326432f",
+      "occurred_at": "2026-12-27T14:15:49.253141+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "e4e4aa55-cf91-4b4c-8bd7-4c1d1cbfcc7a",
+      "action": "template.create",
+      "target_id": "0cb79fb3-7247-4373-b66d-551bb42f270e",
+      "occurred_at": "2026-12-27T14:15:51.153318+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "5e188f83-6a98-4ea3-aff9-bba4197828cc",
+      "action": "template.activate",
+      "target_id": "0cb79fb3-7247-4373-b66d-551bb42f270e",
+      "occurred_at": "2026-12-27T14:15:51.158811+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "cd285c80-8c2f-4136-854e-18eab9a60704",
+      "action": "requirement.create",
+      "target_id": "ebc410ba-410b-4601-bc97-ab37369d30bd",
+      "occurred_at": "2026-12-27T14:15:51.168599+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "52b456d7-ccaa-4377-adec-78a14cf5242e",
+      "action": "requirement.transition",
+      "target_id": "ebc410ba-410b-4601-bc97-ab37369d30bd",
+      "occurred_at": "2026-12-27T14:15:51.175372+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "600739ba-aa03-4015-8dc6-d9b32dd3e8ee",
+      "action": "requirement.transition",
+      "target_id": "ebc410ba-410b-4601-bc97-ab37369d30bd",
+      "occurred_at": "2026-12-27T14:15:51.184874+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "920a5175-b52b-4c36-9f9c-e0b5cb305612",
+      "action": "handover.create",
+      "target_id": "62e8959e-d784-422f-9cfc-e3315b5e1b9a",
+      "occurred_at": "2026-12-27T14:15:51.203037+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "86d19e2b-74fe-4101-bde5-b7404312d808",
+      "action": "handover.accept",
+      "target_id": "62e8959e-d784-422f-9cfc-e3315b5e1b9a",
+      "occurred_at": "2026-12-27T14:15:51.506734+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "3bc7321f-7512-4c73-8b1e-35d2a104d343",
+      "action": "requirement.create",
+      "target_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86",
+      "occurred_at": "2026-12-27T14:15:51.564745+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "443d225d-6002-4ed2-aa1c-8f61de81ae16",
+      "action": "requirement.transition",
+      "target_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86",
+      "occurred_at": "2026-12-27T14:15:51.575053+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "40501b3b-52c6-4970-bacb-72441aa9aa49",
+      "action": "requirement.transition",
+      "target_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86",
+      "occurred_at": "2026-12-27T14:15:51.584616+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "1126fde7-8d07-4e6e-971b-5d2f8d3b381c",
+      "action": "handover.create",
+      "target_id": "d7ef9157-8d7d-421f-a2f6-15e7fa607cd4",
+      "occurred_at": "2026-12-27T14:15:51.778342+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "c56f20c6-a56f-458f-bcd7-646bd27cacf4",
+      "action": "requirement.create",
+      "target_id": "c34f6dd8-1a18-4291-893a-513f6298419d",
+      "occurred_at": "2026-12-27T14:15:51.838414+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "3ae5c1e4-9159-45fe-bd64-cc6b58b84875",
+      "action": "requirement.transition",
+      "target_id": "c34f6dd8-1a18-4291-893a-513f6298419d",
+      "occurred_at": "2026-12-27T14:15:51.848173+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "67129863-6ffe-4104-84a8-fd9aacd237fb",
+      "action": "requirement.transition",
+      "target_id": "c34f6dd8-1a18-4291-893a-513f6298419d",
+      "occurred_at": "2026-12-27T14:15:51.857456+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "6ef56d95-454f-4893-a007-7e33409ff003",
+      "action": "handover.create",
+      "target_id": "28a1cce4-7b83-4e63-a82f-9bae8cf647e2",
+      "occurred_at": "2026-12-27T14:15:52.012542+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "719dae9a-b460-441d-9ec6-8808a817b2e0",
+      "action": "requirement.create",
+      "target_id": "ec3a02db-fffd-428a-af08-63a1c6aba459",
+      "occurred_at": "2026-12-27T14:15:52.094581+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "4d84fe73-fec0-4c7e-b82a-c9463e93d069",
+      "action": "requirement.transition",
+      "target_id": "ec3a02db-fffd-428a-af08-63a1c6aba459",
+      "occurred_at": "2026-12-27T14:15:52.104738+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "8b15718f-8c99-4883-8c73-4683fb2e7464",
+      "action": "requirement.transition",
+      "target_id": "ec3a02db-fffd-428a-af08-63a1c6aba459",
+      "occurred_at": "2026-12-27T14:15:52.116528+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "cdf46178-1db3-4f6e-831e-9148f2019505",
+      "action": "handover.create",
+      "target_id": "129d3865-6ef6-4d2a-8f3a-d452ac2d1a6d",
+      "occurred_at": "2026-12-27T14:15:52.125589+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "9f0b64b9-039b-441c-b539-df4212305364",
+      "action": "handover.revoke",
+      "target_id": "129d3865-6ef6-4d2a-8f3a-d452ac2d1a6d",
+      "occurred_at": "2026-12-27T14:15:52.152747+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "4a233c9a-0bbd-415b-8e69-3ee7290f3e93",
+      "action": "template.create",
+      "target_id": "7f2e3628-972f-4ac8-9b81-63e79d0209f4",
+      "occurred_at": "2026-12-27T14:15:52.244048+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "bb1ec1de-cbf8-4d2e-b443-6ea84c01a64b",
+      "action": "template.activate",
+      "target_id": "7f2e3628-972f-4ac8-9b81-63e79d0209f4",
+      "occurred_at": "2026-12-27T14:15:52.250311+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "3aebf6b5-9b9d-4cd2-a0a0-73d3455767c8",
+      "action": "requirement.create",
+      "target_id": "4497ff0e-041d-499e-b50e-a3204596d016",
+      "occurred_at": "2026-12-27T14:15:52.258367+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "80f1b9ff-2e03-4d18-9560-7d8a5732b323",
+      "action": "requirement.transition",
+      "target_id": "4497ff0e-041d-499e-b50e-a3204596d016",
+      "occurred_at": "2026-12-27T14:15:52.264881+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "de76f11f-9e63-4c66-aa1c-15d9c0073dcc",
+      "action": "requirement.transition",
+      "target_id": "4497ff0e-041d-499e-b50e-a3204596d016",
+      "occurred_at": "2026-12-27T14:15:52.275203+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "bd078b5c-88a8-4c41-bf19-69407478e304",
+      "action": "handover.create",
+      "target_id": "6804024e-7027-432e-834c-085b3f910474",
+      "occurred_at": "2026-12-27T14:15:52.460788+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "ee3f9ef2-519e-46b3-ac66-812004e7d2b0",
+      "action": "template.create",
+      "target_id": "f06f4c4d-fec7-44a1-947b-fc0fe269cf1c",
+      "occurred_at": "2026-12-27T14:15:52.518603+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "bbdbbbc5-643e-4a9f-abc9-377922569501",
+      "action": "template.activate",
+      "target_id": "f06f4c4d-fec7-44a1-947b-fc0fe269cf1c",
+      "occurred_at": "2026-12-27T14:15:52.526414+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "4ce8d9ca-02f6-4c46-9548-72762b050bfd",
+      "action": "requirement.create",
+      "target_id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1",
+      "occurred_at": "2026-12-27T14:15:52.536274+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "48552142-426b-4b0b-a3d1-8d8e93638719",
+      "action": "requirement.transition",
+      "target_id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1",
+      "occurred_at": "2026-12-27T14:15:52.54777+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "2acdd539-18aa-4743-a51f-7504fb3f5b0a",
+      "action": "requirement.transition",
+      "target_id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1",
+      "occurred_at": "2026-12-27T14:15:52.555141+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "f6e310de-4383-4146-864f-72c148742f2d",
+      "action": "handover.create",
+      "target_id": "5083d223-75f7-4a47-a5ab-19b4bbed87c7",
+      "occurred_at": "2026-12-27T14:15:52.935063+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "4cc7d790-d3f9-45b7-b28b-c363ffde1d20",
+      "action": "template.create",
+      "target_id": "69d682db-5c22-4a46-bf2a-5e3370d00358",
+      "occurred_at": "2026-12-27T14:15:52.986038+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "c24fe6f2-2ec4-4a0d-aaa2-33ac1f39abbd",
+      "action": "template.activate",
+      "target_id": "69d682db-5c22-4a46-bf2a-5e3370d00358",
+      "occurred_at": "2026-12-27T14:15:52.993656+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "b88b0a27-5a3f-4b37-8afa-b3e05cee47c8",
+      "action": "requirement.create",
+      "target_id": "c6642da5-f889-43c0-8d99-2db09799498c",
+      "occurred_at": "2026-12-27T14:15:53.000224+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "27118135-1e43-425f-8ab2-372db788ebc0",
+      "action": "requirement.transition",
+      "target_id": "c6642da5-f889-43c0-8d99-2db09799498c",
+      "occurred_at": "2026-12-27T14:15:53.01011+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "256fcc8f-9ca7-4ee2-b803-782fc5496830",
+      "action": "requirement.transition",
+      "target_id": "c6642da5-f889-43c0-8d99-2db09799498c",
+      "occurred_at": "2026-12-27T14:15:53.021526+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "570ca835-24cb-4dbd-a6ee-4fb52efeb41b",
+      "action": "handover.create",
+      "target_id": "ecdfcf12-0e87-47be-ac37-203d62ae271f",
+      "occurred_at": "2026-12-27T14:15:53.259767+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "6b3bc4be-6e47-4535-8f6d-2f6961cacbe5",
+      "action": "template.create",
+      "target_id": "af258361-1d3e-4b37-a65b-0ee0039d6f8b",
+      "occurred_at": "2026-12-27T14:15:53.297369+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "4e860a94-a5c4-4746-856a-b8db3e1664f3",
+      "action": "template.activate",
+      "target_id": "af258361-1d3e-4b37-a65b-0ee0039d6f8b",
+      "occurred_at": "2026-12-27T14:15:53.304461+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "5a0e583b-d8c7-4e91-8390-26e778ce0413",
+      "action": "requirement.create",
+      "target_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4",
+      "occurred_at": "2026-12-27T14:15:53.309882+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "5b3c3793-43a8-4eb6-b4cb-6678071a8506",
+      "action": "requirement.transition",
+      "target_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4",
+      "occurred_at": "2026-12-27T14:15:53.317024+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "ccddbb8e-b1a2-4b48-bb54-60d07b88eac1",
+      "action": "requirement.transition",
+      "target_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4",
+      "occurred_at": "2026-12-27T14:15:53.32443+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "6e48b189-ac1f-4710-9866-b4c7893b7901",
+      "action": "handover.create",
+      "target_id": "18e70f2a-765d-4b33-8b6c-eef218be2ce0",
+      "occurred_at": "2026-12-27T14:15:53.590774+00:00",
+      "target_type": "handover"
+    },
+    {
+      "id": "3cd2e179-9856-4069-97bf-514254b88e8a",
+      "action": "template.create",
+      "target_id": "e904d20e-aaf6-4ea9-993e-595744ad4ea1",
+      "occurred_at": "2026-12-27T14:15:53.661408+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "7a43a20b-fa95-467e-87db-4503a840065f",
+      "action": "template.activate",
+      "target_id": "e904d20e-aaf6-4ea9-993e-595744ad4ea1",
+      "occurred_at": "2026-12-27T14:15:53.668662+00:00",
+      "target_type": "template"
+    },
+    {
+      "id": "32803d5b-05bb-4f83-a866-e42d15d1971e",
+      "action": "requirement.create",
+      "target_id": "0e25daca-76cc-4522-b5e2-749d153ff6ed",
+      "occurred_at": "2026-12-27T14:15:53.675675+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "cd3465c2-00c9-4c41-88dc-c861d8ada4e3",
+      "action": "requirement.transition",
+      "target_id": "0e25daca-76cc-4522-b5e2-749d153ff6ed",
+      "occurred_at": "2026-12-27T14:15:53.685386+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "97d0b58c-aef2-4b81-95b7-a4b7551906d0",
+      "action": "requirement.transition",
+      "target_id": "0e25daca-76cc-4522-b5e2-749d153ff6ed",
+      "occurred_at": "2026-12-27T14:15:53.69806+00:00",
+      "target_type": "requirement"
+    },
+    {
+      "id": "c1908144-8058-41d8-96f6-96c379fcec1e",
+      "action": "requirement.archive",
+      "target_id": "0e25daca-76cc-4522-b5e2-749d153ff6ed",
+      "occurred_at": "2026-12-27T14:15:53.712459+00:00",
+      "target_type": "requirement"
+    }
+  ]
+}

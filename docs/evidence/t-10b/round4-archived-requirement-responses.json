@@ -1,0 +1,35 @@
+[
+  {
+    "time": "2026-12-27T14:15:49.261137Z",
+    "method": "GET",
+    "path": "/api/collab/v1/requirements/90e350b9-c0cc-455f-93e1-32366326432f",
+    "status": 200,
+    "allowed_actions": [],
+    "handover_locked": false,
+    "archived": true,
+    "state": "approved",
+    "requirement_id": "90e350b9-c0cc-455f-93e1-32366326432f"
+  },
+  {
+    "time": "2026-12-27T14:15:49.287516Z",
+    "method": "GET",
+    "path": "/api/collab/v1/requirements/90e350b9-c0cc-455f-93e1-32366326432f",
+    "status": 200,
+    "allowed_actions": [],
+    "handover_locked": false,
+    "archived": true,
+    "state": "approved",
+    "requirement_id": "90e350b9-c0cc-455f-93e1-32366326432f"
+  },
+  {
+    "time": "2026-12-27T14:15:53.720605Z",
+    "method": "GET",
+    "path": "/api/collab/v1/requirements/0e25daca-76cc-4522-b5e2-749d153ff6ed",
+    "status": 200,
+    "allowed_actions": [],
+    "handover_locked": false,
+    "archived": true,
+    "state": "approved",
+    "requirement_id": "0e25daca-76cc-4522-b5e2-749d153ff6ed"
+  }
+]

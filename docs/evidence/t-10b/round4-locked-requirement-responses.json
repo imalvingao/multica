@@ -1,354 +1,354 @@
 [
   {
-    "time": "2026-12-27T14:04:29.231391Z",
+    "time": "2026-12-27T14:15:44.778299Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/7cc6ab96-e7a2-40f9-b79c-8d3e22527b55",
+    "path": "/api/collab/v1/requirements/ed7f8582-8aad-40b1-8926-7d39503606ff",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55"
+    "requirement_id": "ed7f8582-8aad-40b1-8926-7d39503606ff"
   },
   {
-    "time": "2026-12-27T14:04:29.271315Z",
+    "time": "2026-12-27T14:15:44.824546Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/7cc6ab96-e7a2-40f9-b79c-8d3e22527b55",
+    "path": "/api/collab/v1/requirements/ed7f8582-8aad-40b1-8926-7d39503606ff",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "7cc6ab96-e7a2-40f9-b79c-8d3e22527b55"
+    "requirement_id": "ed7f8582-8aad-40b1-8926-7d39503606ff"
   },
   {
-    "time": "2026-12-27T14:04:29.374973Z",
+    "time": "2026-12-27T14:15:44.993056Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/8b0ba5db-292a-4913-8051-b2c324683158",
+    "path": "/api/collab/v1/requirements/acf8c38d-2cf5-4dbe-b055-2130da2f986b",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "8b0ba5db-292a-4913-8051-b2c324683158"
+    "requirement_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b"
   },
   {
-    "time": "2026-12-27T14:04:29.398958Z",
+    "time": "2026-12-27T14:15:45.032975Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/8b0ba5db-292a-4913-8051-b2c324683158",
+    "path": "/api/collab/v1/requirements/acf8c38d-2cf5-4dbe-b055-2130da2f986b",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "8b0ba5db-292a-4913-8051-b2c324683158"
+    "requirement_id": "acf8c38d-2cf5-4dbe-b055-2130da2f986b"
   },
   {
-    "time": "2026-12-27T14:04:35.716196Z",
+    "time": "2026-12-27T14:15:47.310499Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a",
+    "path": "/api/collab/v1/requirements/186c9236-2563-44ea-beea-0e45bf264c87",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "0e5781bd-a7cb-47e9-bc49-5c1c1e2d5b9a"
+    "requirement_id": "186c9236-2563-44ea-beea-0e45bf264c87"
   },
   {
-    "time": "2026-12-27T14:04:35.951792Z",
+    "time": "2026-12-27T14:15:47.566663Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5a778e79-6f92-40a5-934a-24859b194b96",
+    "path": "/api/collab/v1/requirements/1b42e7ed-0783-4544-ac12-49512d0532e1",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5a778e79-6f92-40a5-934a-24859b194b96"
+    "requirement_id": "1b42e7ed-0783-4544-ac12-49512d0532e1"
   },
   {
-    "time": "2026-12-27T14:04:35.96979Z",
+    "time": "2026-12-27T14:15:47.585034Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5a778e79-6f92-40a5-934a-24859b194b96",
+    "path": "/api/collab/v1/requirements/1b42e7ed-0783-4544-ac12-49512d0532e1",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5a778e79-6f92-40a5-934a-24859b194b96"
+    "requirement_id": "1b42e7ed-0783-4544-ac12-49512d0532e1"
   },
   {
-    "time": "2026-12-27T14:04:35.982948Z",
+    "time": "2026-12-27T14:15:47.597822Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5a778e79-6f92-40a5-934a-24859b194b96",
+    "path": "/api/collab/v1/requirements/1b42e7ed-0783-4544-ac12-49512d0532e1",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5a778e79-6f92-40a5-934a-24859b194b96"
+    "requirement_id": "1b42e7ed-0783-4544-ac12-49512d0532e1"
   },
   {
-    "time": "2026-12-27T14:04:36.184946Z",
+    "time": "2026-12-27T14:15:47.76541Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5105cd36-2b9f-458e-9519-04d33bbbdd2d",
+    "path": "/api/collab/v1/requirements/1e94385e-ef0b-4568-b014-e6b25d90df4a",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5105cd36-2b9f-458e-9519-04d33bbbdd2d"
+    "requirement_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a"
   },
   {
-    "time": "2026-12-27T14:04:36.205752Z",
+    "time": "2026-12-27T14:15:47.783977Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5105cd36-2b9f-458e-9519-04d33bbbdd2d",
+    "path": "/api/collab/v1/requirements/1e94385e-ef0b-4568-b014-e6b25d90df4a",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5105cd36-2b9f-458e-9519-04d33bbbdd2d"
+    "requirement_id": "1e94385e-ef0b-4568-b014-e6b25d90df4a"
   },
   {
-    "time": "2026-12-27T14:04:36.566876Z",
+    "time": "2026-12-27T14:15:48.151253Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/aebd8940-18e3-4621-80ab-7e34433f51d8",
+    "path": "/api/collab/v1/requirements/adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "aebd8940-18e3-4621-80ab-7e34433f51d8"
+    "requirement_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c"
   },
   {
-    "time": "2026-12-27T14:04:36.582188Z",
+    "time": "2026-12-27T14:15:48.167743Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/aebd8940-18e3-4621-80ab-7e34433f51d8",
+    "path": "/api/collab/v1/requirements/adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "aebd8940-18e3-4621-80ab-7e34433f51d8"
+    "requirement_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c"
   },
   {
-    "time": "2026-12-27T14:04:36.594277Z",
+    "time": "2026-12-27T14:15:48.186852Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/aebd8940-18e3-4621-80ab-7e34433f51d8",
+    "path": "/api/collab/v1/requirements/adc2f5c3-6de2-49dd-9708-cfbe7f439e0c",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "aebd8940-18e3-4621-80ab-7e34433f51d8"
+    "requirement_id": "adc2f5c3-6de2-49dd-9708-cfbe7f439e0c"
   },
   {
-    "time": "2026-12-27T14:04:37.011452Z",
+    "time": "2026-12-27T14:15:48.571679Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/471726d2-84e5-49e4-9118-35e7a85f2ca5",
+    "path": "/api/collab/v1/requirements/6311c181-c205-459b-879c-2a223749f6a6",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "471726d2-84e5-49e4-9118-35e7a85f2ca5"
+    "requirement_id": "6311c181-c205-459b-879c-2a223749f6a6"
   },
   {
-    "time": "2026-12-27T14:04:37.572481Z",
+    "time": "2026-12-27T14:15:49.167451Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/09021016-bce9-4bf1-bd5d-d67a4d091e20",
+    "path": "/api/collab/v1/requirements/48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "09021016-bce9-4bf1-bd5d-d67a4d091e20"
+    "requirement_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb"
   },
   {
-    "time": "2026-12-27T14:04:37.584938Z",
+    "time": "2026-12-27T14:15:49.18321Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/09021016-bce9-4bf1-bd5d-d67a4d091e20",
+    "path": "/api/collab/v1/requirements/48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "09021016-bce9-4bf1-bd5d-d67a4d091e20"
+    "requirement_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb"
   },
   {
-    "time": "2026-12-27T14:04:37.584961Z",
+    "time": "2026-12-27T14:15:49.183179Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/09021016-bce9-4bf1-bd5d-d67a4d091e20",
+    "path": "/api/collab/v1/requirements/48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "09021016-bce9-4bf1-bd5d-d67a4d091e20"
+    "requirement_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb"
   },
   {
-    "time": "2026-12-27T14:04:37.601578Z",
+    "time": "2026-12-27T14:15:49.205267Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/09021016-bce9-4bf1-bd5d-d67a4d091e20",
+    "path": "/api/collab/v1/requirements/48cd6c19-8f79-4478-8bd0-36ec4fa13dfb",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "09021016-bce9-4bf1-bd5d-d67a4d091e20"
+    "requirement_id": "48cd6c19-8f79-4478-8bd0-36ec4fa13dfb"
   },
   {
-    "time": "2026-12-27T14:04:41.412987Z",
+    "time": "2026-12-27T14:15:51.500424Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/69e2d107-d02d-4022-b77b-6b115f591d84",
+    "path": "/api/collab/v1/requirements/ebc410ba-410b-4601-bc97-ab37369d30bd",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "69e2d107-d02d-4022-b77b-6b115f591d84"
+    "requirement_id": "ebc410ba-410b-4601-bc97-ab37369d30bd"
   },
   {
-    "time": "2026-12-27T14:04:41.638876Z",
+    "time": "2026-12-27T14:15:51.785717Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5f638721-bc05-484a-b1df-ad9197a47e99",
+    "path": "/api/collab/v1/requirements/598bda4e-4121-4dd5-8a75-a3d950c7db86",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5f638721-bc05-484a-b1df-ad9197a47e99"
+    "requirement_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86"
   },
   {
-    "time": "2026-12-27T14:04:41.660078Z",
+    "time": "2026-12-27T14:15:51.806768Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5f638721-bc05-484a-b1df-ad9197a47e99",
+    "path": "/api/collab/v1/requirements/598bda4e-4121-4dd5-8a75-a3d950c7db86",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5f638721-bc05-484a-b1df-ad9197a47e99"
+    "requirement_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86"
   },
   {
-    "time": "2026-12-27T14:04:41.667544Z",
+    "time": "2026-12-27T14:15:51.816203Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/5f638721-bc05-484a-b1df-ad9197a47e99",
+    "path": "/api/collab/v1/requirements/598bda4e-4121-4dd5-8a75-a3d950c7db86",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "5f638721-bc05-484a-b1df-ad9197a47e99"
+    "requirement_id": "598bda4e-4121-4dd5-8a75-a3d950c7db86"
   },
   {
-    "time": "2026-12-27T14:04:41.837629Z",
+    "time": "2026-12-27T14:15:52.044327Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/f5fe202b-3bc5-4053-8b36-3c9fe930787c",
+    "path": "/api/collab/v1/requirements/c34f6dd8-1a18-4291-893a-513f6298419d",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "f5fe202b-3bc5-4053-8b36-3c9fe930787c"
+    "requirement_id": "c34f6dd8-1a18-4291-893a-513f6298419d"
   },
   {
-    "time": "2026-12-27T14:04:41.852479Z",
+    "time": "2026-12-27T14:15:52.070393Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/f5fe202b-3bc5-4053-8b36-3c9fe930787c",
+    "path": "/api/collab/v1/requirements/c34f6dd8-1a18-4291-893a-513f6298419d",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "f5fe202b-3bc5-4053-8b36-3c9fe930787c"
+    "requirement_id": "c34f6dd8-1a18-4291-893a-513f6298419d"
   },
   {
-    "time": "2026-12-27T14:04:42.193295Z",
+    "time": "2026-12-27T14:15:52.465032Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/1761354e-8a98-40fc-9839-7eafd616fc24",
+    "path": "/api/collab/v1/requirements/4497ff0e-041d-499e-b50e-a3204596d016",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "1761354e-8a98-40fc-9839-7eafd616fc24"
+    "requirement_id": "4497ff0e-041d-499e-b50e-a3204596d016"
   },
   {
-    "time": "2026-12-27T14:04:42.204382Z",
+    "time": "2026-12-27T14:15:52.483031Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/1761354e-8a98-40fc-9839-7eafd616fc24",
+    "path": "/api/collab/v1/requirements/4497ff0e-041d-499e-b50e-a3204596d016",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "1761354e-8a98-40fc-9839-7eafd616fc24"
+    "requirement_id": "4497ff0e-041d-499e-b50e-a3204596d016"
   },
   {
-    "time": "2026-12-27T14:04:42.214958Z",
+    "time": "2026-12-27T14:15:52.495106Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/1761354e-8a98-40fc-9839-7eafd616fc24",
+    "path": "/api/collab/v1/requirements/4497ff0e-041d-499e-b50e-a3204596d016",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "1761354e-8a98-40fc-9839-7eafd616fc24"
+    "requirement_id": "4497ff0e-041d-499e-b50e-a3204596d016"
   },
   {
-    "time": "2026-12-27T14:04:42.594547Z",
+    "time": "2026-12-27T14:15:52.966634Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/36960a9f-3a14-4307-898c-19fcea7fb13c",
+    "path": "/api/collab/v1/requirements/1cfa4821-d51a-49cb-8b79-d84df90f46b1",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "36960a9f-3a14-4307-898c-19fcea7fb13c"
+    "requirement_id": "1cfa4821-d51a-49cb-8b79-d84df90f46b1"
   },
   {
-    "time": "2026-12-27T14:04:43.106756Z",
+    "time": "2026-12-27T14:15:53.596624Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/2464f896-3e82-4bf8-ad28-d1970cfc4256",
+    "path": "/api/collab/v1/requirements/3675b369-7d54-4aab-91dc-b58fec5bf5c4",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "2464f896-3e82-4bf8-ad28-d1970cfc4256"
+    "requirement_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4"
   },
   {
-    "time": "2026-12-27T14:04:43.117991Z",
+    "time": "2026-12-27T14:15:53.613294Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/2464f896-3e82-4bf8-ad28-d1970cfc4256",
+    "path": "/api/collab/v1/requirements/3675b369-7d54-4aab-91dc-b58fec5bf5c4",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "2464f896-3e82-4bf8-ad28-d1970cfc4256"
+    "requirement_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4"
   },
   {
-    "time": "2026-12-27T14:04:43.117957Z",
+    "time": "2026-12-27T14:15:53.613321Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/2464f896-3e82-4bf8-ad28-d1970cfc4256",
+    "path": "/api/collab/v1/requirements/3675b369-7d54-4aab-91dc-b58fec5bf5c4",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "2464f896-3e82-4bf8-ad28-d1970cfc4256"
+    "requirement_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4"
   },
   {
-    "time": "2026-12-27T14:04:43.133345Z",
+    "time": "2026-12-27T14:15:53.637014Z",
     "method": "GET",
-    "path": "/api/collab/v1/requirements/2464f896-3e82-4bf8-ad28-d1970cfc4256",
+    "path": "/api/collab/v1/requirements/3675b369-7d54-4aab-91dc-b58fec5bf5c4",
     "status": 200,
     "allowed_actions": [],
     "handover_locked": true,
     "archived": false,
     "state": "approved",
-    "requirement_id": "2464f896-3e82-4bf8-ad28-d1970cfc4256"
+    "requirement_id": "3675b369-7d54-4aab-91dc-b58fec5bf5c4"
   }
 ]

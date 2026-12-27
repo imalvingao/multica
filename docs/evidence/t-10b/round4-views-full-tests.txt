@@ -5,12 +5,23 @@
 
 [1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views[39m
 
- [31m❯[39m onboarding/steps/cli-install-instructions.test.tsx [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 200[2mms[22m[39m
-[31m     [31m×[31m offers the Windows installer in step 1 and keeps setup shared[39m[32m 28[2mms[22m[39m
- [31m❯[39m layout/dashboard-layout.v1-toggle.test.tsx [2m([22m[2m1 test[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 15[2mms[22m[39m
-[31m     [31m×[31m keeps the page mounted and preserves unsaved drafts on /docs across bidirectional and cross-tab layout switches[39m[32m 14[2mms[22m[39m
- [31m❯[39m runtimes/components/connect-remote-dialog.test.tsx [2m([22m[2m37 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 4446[2mms[22m[39m
-[31m     [31m×[31m copies the installer for the platform picked in step 1[39m[33m 1137[2mms[22m[39m
+ [31m❯[39m onboarding/steps/cli-install-instructions.test.tsx [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 341[2mms[22m[39m
+[31m     [31m×[31m offers the Windows installer in step 1 and keeps setup shared[39m[32m 45[2mms[22m[39m
+ [31m❯[39m layout/dashboard-layout.v1-toggle.test.tsx [2m([22m[2m1 test[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 28[2mms[22m[39m
+[31m     [31m×[31m keeps the page mounted and preserves unsaved drafts on /docs across bidirectional and cross-tab layout switches[39m[32m 26[2mms[22m[39m
+ [31m❯[39m runtimes/components/connect-remote-dialog.test.tsx [2m([22m[2m37 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 4888[2mms[22m[39m
+[31m     [31m×[31m copies the installer for the platform picked in step 1[39m[33m 1187[2mms[22m[39m
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
@@ -30,23 +41,14 @@ Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
-Not implemented: navigation to another Document
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: Window's scrollTo() method
-Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
-Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
-Not implemented: Window's scrollTo() method
-Not implemented: Window's scrollTo() method
-Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
 Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
 Not implemented: Window's scrollTo() method
@@ -54,21 +56,11 @@ Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
-Not implemented: navigation to another Document
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
 Not implemented: Window's scrollTo() method
-Not implemented: Window's scrollTo() method
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: Window's scrollTo() method
 Not implemented: navigation to another Document
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
@@ -80,14 +72,12 @@ Not implemented: HTMLCanvasElement's getContext() method: without installing the
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
-Not implemented: navigation to another Document
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
@@ -96,10 +86,22 @@ Not implemented: HTMLCanvasElement's getContext() method: without installing the
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
-Not implemented: navigation to another Document
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
 Not implemented: navigation to another Document
@@ -218,10 +220,10 @@ Ignored nodes: comments, script, style
               [33mdata-index[39m=[32m"-1"[39m
               [33mdata-orientation[39m=[32m"horizontal"[39m
               [33mdata-slot[39m=[32m"tabs-content"[39m
+              [33mdata-starting-style[39m=[32m""[39m
               [33mid[39m=[32m"base-ui-_r_l_"[39m
               [33mrole[39m=[32m"tabpanel"[39m
-              [33mtabindex[39m=[32m"0"[39m
-            [...
+    ...
 [90m [2m❯[22m Object.getElementError ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/config.js:[2m37:19[22m[39m
 [90m [2m❯[22m ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/query-helpers.js:[2m76:38[22m[39m
 [90m [2m❯[22m ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/query-helpers.js:[2m52:17[22m[39m
@@ -382,9 +384,9 @@ Ignored nodes: comments, script, style
 
 
 [2m Test Files [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m918 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (922)[39m
-[2m      Tests [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m13187 passed[39m[22m[2m | [22m[33m8 skipped[39m[90m (13198)[39m
-[2m   Start at [22m 22:05:02
-[2m   Duration [22m 108.68s[2m (transform 40.92s, setup 20.34s, import 394.75s, tests 688.38s, environment 54.52s)[22m
+[2m      Tests [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m13188 passed[39m[22m[2m | [22m[33m9 skipped[39m[90m (13200)[39m
+[2m   Start at [22m 22:16:16
+[2m   Duration [22m 148.37s[2m (transform 66.88s, setup 34.77s, import 601.52s, tests 846.41s, environment 89.12s)[22m
 
 /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views:
  ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @multica/views@0.0.0 test: `vitest run`

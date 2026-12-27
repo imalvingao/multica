@@ -3,20 +3,20 @@
 
  [32m✓[39m handovers/format.test.ts[2m > [22mhandover formatting helpers[2m > [22mreturns an em dash for missing or empty timestamps[32m 1[2mms[22m[39m
  [32m✓[39m handovers/format.test.ts[2m > [22mhandover formatting helpers[2m > [22mkeeps unparseable timestamps readable instead of throwing[32m 0[2mms[22m[39m
- [32m✓[39m handovers/format.test.ts[2m > [22mhandover formatting helpers[2m > [22mformats valid ISO timestamps[32m 16[2mms[22m[39m
+ [32m✓[39m handovers/format.test.ts[2m > [22mhandover formatting helpers[2m > [22mformats valid ISO timestamps[32m 4[2mms[22m[39m
  [32m✓[39m handovers/format.test.ts[2m > [22mhandover formatting helpers[2m > [22mshortens long ids and leaves short ids intact[32m 0[2mms[22m[39m
- [32m✓[39m editor/extensions/collaboration-caret-restore.test.ts[2m > [22mcaret restore after a collaborator's change[2m > [22mkeeps the caret in its own new paragraph when a collaborator opens one above it[32m 58[2mms[22m[39m
- [32m✓[39m editor/extensions/collaboration-selection.test.ts[2m > [22mCollaborationSelectionSync[2m > [22mkeeps a selection the editor has not read yet when a collaborator's change arrives[32m 42[2mms[22m[39m
+ [32m✓[39m editor/extensions/collaboration-caret-restore.test.ts[2m > [22mcaret restore after a collaborator's change[2m > [22mkeeps the caret in its own new paragraph when a collaborator opens one above it[32m 42[2mms[22m[39m
+ [32m✓[39m editor/extensions/collaboration-selection.test.ts[2m > [22mCollaborationSelectionSync[2m > [22mkeeps a selection the editor has not read yet when a collaborator's change arrives[32m 39[2mms[22m[39m
  [32m✓[39m editor/extensions/collaboration-selection.test.ts[2m > [22mCollaborationSelectionSync[2m > [22mwithout it, the sync plugin puts the old selection back[32m 7[2mms[22m[39m
- [32m✓[39m handovers/components/status-badge.test.tsx[2m > [22mhandover status badges[2m > [22mrenders every known handover status with its data attribute[32m 36[2mms[22m[39m
+ [32m✓[39m handovers/components/status-badge.test.tsx[2m > [22mhandover status badges[2m > [22mrenders every known handover status with its data attribute[32m 32[2mms[22m[39m
  [32m✓[39m handovers/components/status-badge.test.tsx[2m > [22mhandover status badges[2m > [22mfalls back to a neutral label for unknown statuses[32m 1[2mms[22m[39m
- [32m✓[39m handovers/components/status-badge.test.tsx[2m > [22mhandover status badges[2m > [22mrenders receiver decision statuses including unknown[32m 4[2mms[22m[39m
+ [32m✓[39m handovers/components/status-badge.test.tsx[2m > [22mhandover status badges[2m > [22mrenders receiver decision statuses including unknown[32m 3[2mms[22m[39m
  [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22mlocateCaret[2m > [22mnames the heading above the caret[32m 4[2mms[22m[39m
  [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22mlocateCaret[2m > [22mnames the heading the caret is in[32m 0[2mms[22m[39m
- [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22mlocateCaret[2m > [22msays nothing above the first heading, without a caret, or for someone unknown[32m 0[2mms[22m[39m
- [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22museDocCollab[2m > [22mnever hands the next doc the previous doc's session[32m 7[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mrenders requirements with state badges and per-item write permissions[32m 133[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mshows the template fields once selected and prompts every missing required field[32m 203[2mms[22m[39m
+ [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22mlocateCaret[2m > [22msays nothing above the first heading, without a caret, or for someone unknown[32m 1[2mms[22m[39m
+ [32m✓[39m docs/components/use-doc-collab.test.ts[2m > [22museDocCollab[2m > [22mnever hands the next doc the previous doc's session[32m 9[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mrenders requirements with state badges and per-item write permissions[32m 157[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mshows the template fields once selected and prompts every missing required field[32m 250[2mms[22m[39m
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C01 UI: management list loads server views and accepts via real API
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C02/C03 UI: subject panel reads real config, creates handover and locks entries
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C02 UI: HANDOVER_LOCKED race surfaces server error and refresh shows in-flight lock
@@ -25,78 +25,80 @@
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C03 @10b-J: agent-only formal template accepts canonical agent UUID entry and creates via UI
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C03 @10b-J: user-only formal template with no fixed users creates via canonical user UUID entry
  [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C03/F-01 @10b-J: requirement detail page mounts handover panel, requires comment, locks entries and opens handover
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mrequests each view and the state/type filters, resetting paging[32m 160[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mloads per-item actions from the detail endpoint when list rows omit allowed_actions[32m 63[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mvalidates field formats and template roles before submitting[32m 263[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mlists pending-for-me and initiated-by-me handovers with counts and row actions[32m 154[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mreloads the latest detail after a list-entry conflict and retries with the new If-Match[32m 185[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mfilters by status, searches, sorts and resets filters[32m 138[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrenders fields, roles, comments, reviews, attachments and history for authorized users[33m 474[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrenders localized transition note labels and a neutral fallback for unknown kinds[32m 29[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrejects SVG and oversized attachments before sending a request[32m 49[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks list-entry stale resubmission when reload loses transition permission[32m 109[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks list-entry stale resubmission when reloading the detail fails[32m 99[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mshows empty, error-with-retry and forbidden states[32m 68[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22maccepts a handover from the list, shows partial status and records audit/notification[32m 100[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mhides write entries while keeping read-only content visible without allowed actions[32m 45[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows change history unavailable when the events endpoint is not mounted[32m 29[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows the in-flight handover notice and locked entries on the detail page[32m 30[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mkeeps guest rows read-only when lazy detail actions omit transition[32m 26[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mpages forward and back with cursor tokens[32m 56[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mdistinguishes filter, view and all empty states[32m 62[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mshows a localized error with retry when the list request fails[32m 26[2mms[22m[39m
- [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks the query and explains an invalid scope[32m 7[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mrenders in-flight details and requires a reason for reject, then records the rejection[32m 118[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mfully accepts when the last receiver accepts, applies the target state and closes actions[32m 52[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mstarts a handover from the mounted requirement detail panel and locks entries in flight[32m 253[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mdisables handover initiation with a reason when the host has no write permission[32m 21[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mdoes not report missing permission for an archived requirement with empty allowed actions[32m 20[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows a not-found state when the requirement is missing[32m 10[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows an access-denied state for DENIED and HUMAN_REQUIRED responses[32m 12[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22moffers retry when loading the requirement fails[32m 16[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mcreates a valid requirement and shows the template start state[33m 415[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mlets the initiator remind and revoke with a reason, keeping reminders on record[32m 172[2mms[22m[39m
+ [2m[90m↓[39m[22m handovers/handovers.live.integration.test.tsx[2m > [22mlive UI + API integration against running collaboration API[2m > [22mT-10-C03/D-09: archived requirement with empty allowed actions shows view-only state without missing-permission hints
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mrequests each view and the state/type filters, resetting paging[32m 227[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mvalidates field formats and template roles before submitting[33m 377[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mloads per-item actions from the detail endpoint when list rows omit allowed_actions[33m 338[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mlists pending-for-me and initiated-by-me handovers with counts and row actions[33m 392[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mreloads the latest detail after a list-entry conflict and retries with the new If-Match[33m 347[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrenders fields, roles, comments, reviews, attachments and history for authorized users[33m 936[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrenders localized transition note labels and a neutral fallback for unknown kinds[32m 39[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mrejects SVG and oversized attachments before sending a request[32m 56[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mfilters by status, searches, sorts and resets filters[32m 188[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks list-entry stale resubmission when reload loses transition permission[32m 144[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22mshows empty, error-with-retry and forbidden states[32m 79[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mhides write entries while keeping read-only content visible without allowed actions[32m 66[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks list-entry stale resubmission when reloading the detail fails[32m 128[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mkeeps guest rows read-only when lazy detail actions omit transition[32m 40[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows change history unavailable when the events endpoint is not mounted[32m 63[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows the in-flight handover notice and locked entries on the detail page[32m 58[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover management list (T-10b contract simulation)[2m > [22maccepts a handover from the list, shows partial status and records audit/notification[32m 139[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mpages forward and back with cursor tokens[32m 67[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mdistinguishes filter, view and all empty states[32m 78[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mshows a localized error with retry when the list request fails[32m 40[2mms[22m[39m
+ [32m✓[39m collab/requirements-list-page.test.tsx[2m > [22mCollabRequirementsPage[2m > [22mblocks the query and explains an invalid scope[32m 10[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mrenders in-flight details and requires a reason for reject, then records the rejection[32m 157[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mcreates a valid requirement and shows the template start state[33m 649[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mfully accepts when the last receiver accepts, applies the target state and closes actions[32m 62[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mlets the initiator remind and revoke with a reason, keeping reminders on record[33m 332[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mstarts a handover from the mounted requirement detail panel and locks entries in flight[33m 510[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mdisables handover initiation and workflow entries with a reason when the host has no write permission[32m 81[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mreports a duplicate title on the title field and keeps the form[33m 459[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mdoes not report missing permission for an archived requirement with empty allowed actions[32m 65[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows a not-found state when the requirement is missing[32m 28[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22mshows an access-denied state for DENIED and HUMAN_REQUIRED responses[32m 31[2mms[22m[39m
 [90mstderr[2m | handovers/handovers.integration.test.tsx[2m > [22m[2mhandover detail page (T-10b contract simulation)[2m > [22m[2mhandles not-found, forbidden, load errors and the contract-only read model
 [22m[39mBase UI: A component that acts as a button expected a native <button> because the `nativeButton` prop is true. Rendering a non-<button> removes native button semantics, which can impact forms and accessibility. Use a real <button> in the `render` prop, or set `nativeButton` to `false`.
     at Button (/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ui/components/ui/button.tsx:77:5)
     at HandoverDetailPage (/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/handovers/handover-detail-page.tsx:200:19)
 
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mreports a duplicate title on the title field and keeps the form[33m 350[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mprompts a refresh on REV_CONFLICT and retries against the latest revision[32m 138[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mhandles not-found, forbidden, load errors and the contract-only read model[32m 41[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mshows only allowed targets and validates required comment, fields and receivers[32m 268[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mreads template config, creates a handover and locks workflow entries while in flight[32m 169[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22momits baseline and receiver entries when the host does not provide handlers[32m 15[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mdoes not show the no-permission hint when a lock or archive blocks initiation[32m 14[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mlimits receiver candidates to the configured scope and surfaces server-side scope rejection[32m 77[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mshows a server HANDOVER_LOCKED race and refreshes to the in-flight handover[32m 87[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mvalidates handover receivers before submitting and sends the receiver payload[32m 286[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mmaps server INVALID_FIELD template field errors onto the matching input[33m 350[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mlocks the submit button while creation is in flight[33m 307[2mms[22m[39m
- [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22masks before leaving a dirty form[32m 58[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mdisables transitions while the requirement is locked or in flight[32m 102[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mallows a new handover after a rejection (RV-08) and falls back when config is absent[32m 161[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mkeeps the dialog open on revision conflict and refetches on reload[32m 129[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mderives candidates per selected target edge as role ∩ user_ids and clears selection on switch[32m 112[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mrequires a comment on a comment_required target edge and maps server field=comment errors[32m 115[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mkeeps an empty role ∩ user_ids intersection empty and never falls back to unrestricted receivers[32m 43[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mkeeps the conflict notice and reload action across a background detail refresh[32m 177[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22maccepts a canonical agent UUID for an agent-only edge and submits it through the UI[32m 220[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mrestricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs[32m 244[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22maccepts a canonical user UUID for a user-only edge with no fixed candidate list[32m 130[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mdisables Start when the template has no usable handover edge for the current state[32m 7[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mdisables Start with a reason when the host knows the actor cannot initiate handovers[32m 8[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22msurfaces requirement-role load failures and recovers after Retry[32m 21[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mmaps the official RATE_LIMIT error to the localized rate-limit message[32m 35[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mignores non-empty server allowed_actions when the status degrades to unknown[32m 8[2mms[22m[39m
- [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover pending badge[2m > [22mshows a localized count and clamps overflow at 99+[32m 2[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mmaps server INVALID_FIELD template field errors onto the matching input[33m 480[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabRequirementDetailPage[2m > [22moffers retry when loading the requirement fails[32m 23[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mprompts a refresh on REV_CONFLICT and retries against the latest revision[32m 216[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover detail page (T-10b contract simulation)[2m > [22mhandles not-found, forbidden, load errors and the contract-only read model[32m 55[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mreads template config, creates a handover and locks workflow entries while in flight[32m 270[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22momits workflow entries when the host does not provide handlers[32m 12[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mdisables wired workflow entries and explains why for a read-only actor[32m 28[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mdoes not show the no-permission hint when a lock or archive blocks initiation[32m 15[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mshows only allowed targets and validates required comment, fields and receivers[33m 365[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mlimits receiver candidates to the configured scope and surfaces server-side scope rejection[32m 88[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22mlocks the submit button while creation is in flight[33m 529[2mms[22m[39m
+ [32m✓[39m collab/requirement-create-page.test.tsx[2m > [22mCollabRequirementCreatePage[2m > [22masks before leaving a dirty form[32m 83[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mshows a server HANDOVER_LOCKED race and refreshes to the in-flight handover[32m 159[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mvalidates handover receivers before submitting and sends the receiver payload[33m 398[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22msubject handover panel (T-10b contract simulation)[2m > [22mallows a new handover after a rejection (RV-08) and falls back when config is absent[32m 238[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mdisables transitions while the requirement is locked or in flight[32m 144[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mderives candidates per selected target edge as role ∩ user_ids and clears selection on switch[32m 134[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mkeeps the dialog open on revision conflict and refetches on reload[32m 154[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mrequires a comment on a comment_required target edge and maps server field=comment errors[32m 146[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mkeeps an empty role ∩ user_ids intersection empty and never falls back to unrestricted receivers[32m 60[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mkeeps the conflict notice and reload action across a background detail refresh[32m 245[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22maccepts a canonical agent UUID for an agent-only edge and submits it through the UI[33m 407[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mrestricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs[33m 549[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22maccepts a canonical user UUID for a user-only edge with no fixed candidate list[32m 262[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mdisables Start when the template has no usable handover edge for the current state[32m 12[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mdisables Start with a reason when the host knows the actor cannot initiate handovers[32m 16[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22msurfaces requirement-role load failures and recovers after Retry[32m 28[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mmaps the official RATE_LIMIT error to the localized rate-limit message[32m 53[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover contract hardening (T-10-C01/C03 @10b-M)[2m > [22mignores non-empty server allowed_actions when the status degrades to unknown[32m 12[2mms[22m[39m
+ [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover pending badge[2m > [22mshows a localized count and clamps overflow at 99+[32m 3[2mms[22m[39m
  [32m✓[39m handovers/handovers.integration.test.tsx[2m > [22mhandover pending badge[2m > [22mrenders nothing when the count is zero[32m 0[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mmaps server INVALID_FIELD responses to highlighted controls with a generic fallback[32m 137[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mblocks stale resubmission when reload fails after a conflict[32m 131[2mms[22m[39m
- [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mblocks stale resubmission when reload loses transition permission[32m 113[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mmaps server INVALID_FIELD responses to highlighted controls with a generic fallback[32m 229[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mblocks stale resubmission when reload fails after a conflict[32m 207[2mms[22m[39m
+ [32m✓[39m collab/requirement-detail-page.test.tsx[2m > [22mCollabTransitionDialog[2m > [22mblocks stale resubmission when reload loses transition permission[32m 152[2mms[22m[39m
 
 [2m Test Files [22m [1m[32m9 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (10)[39m
-[2m      Tests [22m [1m[32m80 passed[39m[22m[2m | [22m[33m8 skipped[39m[90m (88)[39m
-[2m   Start at [22m 22:04:56
-[2m   Duration [22m 3.97s[2m (transform 2.10s, setup 436ms, import 5.69s, tests 7.84s, environment 3.66s)[22m
+[2m      Tests [22m [1m[32m81 passed[39m[22m[2m | [22m[33m9 skipped[39m[90m (90)[39m
+[2m   Start at [22m 22:16:08
+[2m   Duration [22m 6.19s[2m (transform 2.86s, setup 512ms, import 7.16s, tests 12.52s, environment 5.39s)[22m
 
