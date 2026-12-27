@@ -10,16 +10,27 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 34 versions:
+- The v01 plan has 44 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
   - `v01.0029_people_org` creates the four people-organization tables (`org`,
     `org_member`, `binding`, `nomination`) in one transactional migration.
-  - `v01.0002` through `v01.0024` and `v01.0030` through `v01.0038` each create
-    or drop one explicit index as a single
+  - `v01.0039_planning_master` widens `collab.policy.subject_id` to `TEXT` with
+    subject constraints, conditionally ensures the event `trace_id` column and
+    per-source sequence constraint for isolated-branch compatibility with the
+    event migrations, and creates the four planning tables (`iteration`,
+    `iteration_requirement`, `release`, `release_content`) in one transactional
+    migration.
+  - `v01.0002` through `v01.0024`, `v01.0030` through `v01.0038`, and
+    `v01.0040`, `v01.0041`, `v01.0043` through `v01.0048`, `v01.0050` each
+    create or drop one explicit index as a single
     `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` statement
     in its own migration version.
+  - `v01.0042` and `v01.0049` are intentionally absent: their unique indexes
+    duplicated existing table unique constraints `iteration_requirement_unique`
+    and `release_content_unique` and were removed without renumbering; the
+    integration merge recalculates final migration numbers.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -39,6 +50,7 @@ The v01 shared foundation creates nine tables, and later slices add their own:
 | Shared foundation | `policy`, `request_key`, `import_map` |
 | Events | `event`, `outbox`, `inbox_event`, `projection`, `relation`, `notice` |
 | People organization (slice 04) | `org`, `org_member`, `binding`, `nomination` |
+| Planning master (slice 05) | `iteration`, `iteration_requirement`, `release`, `release_content` |
 
 Domain/business tables beyond these are not part of this migration. Each slice adds its own
 incremental `v01.<version>` migration pair under `v01/`, including its own
@@ -94,11 +106,12 @@ Permission support rules.
 | Column | Type | Rules |
 | --- | --- | --- |
 | `action` | `TEXT` | Required, non-blank. |
-| `subject_kind` | `TEXT` | Required, non-blank. |
-| `subject_id` | `UUID` | Required. |
+| `subject_kind` | `TEXT` | Required; `role`, `user`, `agent`, or `workspace`. |
+| `subject_id` | `TEXT` | Required; widened from `UUID` by `v01.0039_planning_master`. Known role key when `subject_kind = 'role'`, canonical UUID text otherwise; 1-200 characters. |
 | `effect` | `TEXT` | `allow` or `deny`. |
 
-Constraints: `policy_effect_check`, `policy_non_empty_check`.
+Constraints: `policy_effect_check`, `policy_non_empty_check`,
+`policy_subject_kind_check`, `policy_subject_id_format_check`.
 
 Indexes (separate concurrent migrations): `policy_scope_list_idx`;
 `policy_lookup_idx` on
@@ -150,7 +163,8 @@ new events.
 | Column | Type | Rules |
 | --- | --- | --- |
 | `stream` | `TEXT` | Required, non-blank. |
-| `seq` | `BIGINT` | Required, `seq > 0`; unique per `(tenant_id, stream, seq)`. |
+| `seq` | `BIGINT` | Required, `seq > 0`; unique per `(tenant_id, source, stream, seq)`. |
+| `trace_id` | `TEXT` | Required, default `''`; populated by event writes from the v0.1 envelope trace id. |
 | `type` | `TEXT` | Required, non-blank. |
 | `actor` | `JSONB` | Required; must be a JSON object. |
 | `source` | `TEXT` | Required, non-blank. |
@@ -158,8 +172,17 @@ new events.
 | `at` | `TIMESTAMPTZ` | Required, default `now()`. |
 | `payload` | `JSONB` | Required, default `{}`. |
 
-Constraints: `event_stream_seq_unique`, `event_seq_positive_check`,
-`event_actor_object_check`, `event_non_empty_check`.
+Constraints: `event_source_stream_seq_unique` (`UNIQUE (tenant_id, source,
+stream, seq)`), `event_seq_positive_check`, `event_actor_object_check`,
+`event_non_empty_check`.
+
+Compatibility: on an integrated schema the event migrations (0027/0028 in the
+merge order) add `trace_id` and replace the legacy `event_stream_seq_unique`
+constraint before planning migrations. On an isolated planning branch,
+`v01.0039_planning_master` conditionally adds `trace_id` and replaces the legacy
+constraint when they are absent, refusing upgrades with existing per-source
+sequence gaps instead of renumbering stored events. Its down migration leaves
+both objects to the event migration owner (and to `0001` dropping `event`).
 
 Indexes (separate concurrent migrations): `event_scope_list_idx`;
 `event_at_idx` on `(tenant_id, at DESC, id)`; `event_type_at_idx` on
@@ -334,6 +357,99 @@ Indexes (separate concurrent migrations): `nomination_scope_list_idx`;
 `nomination_req_role_idx` on
 `(tenant_id, req_id, role, state, position, created_at, id)`.
 
+### Planning master (`v01.0039_planning_master`)
+
+#### `collab.iteration`
+
+Iteration master data and sync state.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `name` | `TEXT` | Required, trimmed non-empty, at most 200 characters. |
+| `goal` | `TEXT` | Required, default `''`, at most 2000 characters. |
+| `start_at`, `end_at` | `TIMESTAMPTZ` | Required; `end_at > start_at`. |
+| `state` | `TEXT` | `plan` (default), `in_progress`, `completed`, or `cancelled`. |
+| `source_version` | `BIGINT` | Required, default `1`, `>= 1`. |
+| `sync_status` | `TEXT` | Default `pending`; `pending`, `success`, `failed`, or `skipped_stale`. |
+| `sync_event_id` | `UUID` | Nullable event reference. |
+| `synced_at` | `TIMESTAMPTZ` | Nullable; first successful sync time, preserved across updates/transitions/archive. |
+| `archived_at` | `TIMESTAMPTZ` | Nullable soft archive time. |
+
+Constraints: `iteration_state_check`, `iteration_window_check`,
+`iteration_source_version_check`, `iteration_sync_status_check`,
+`iteration_name_non_empty_check`, `iteration_goal_length_check`,
+`iteration_non_empty_check`.
+
+Indexes (separate concurrent migrations): `iteration_scope_list_idx`.
+
+#### `collab.iteration_requirement`
+
+Ordered requirement associations for an iteration. Uniqueness on
+`(tenant_id, iteration_id, requirement_id)` is enforced by
+`iteration_requirement_unique`; no duplicate unique index migration exists.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `iteration_id` | `UUID` | Required, non-nil; application-validated in the same tenant and transaction. |
+| `requirement_id` | `UUID` | Required, non-nil; validated by the authoritative requirement reader inside the write transaction. |
+| `position` | `INTEGER` | Required, default `0`, `position >= 0`. |
+
+Constraints: `iteration_requirement_unique`, `iteration_requirement_position_non_negative_check`,
+`iteration_requirement_non_empty_check`.
+
+Indexes (separate concurrent migrations): `iteration_requirement_scope_list_idx`;
+`iteration_requirement_req_idx` on `(tenant_id, requirement_id)`.
+
+#### `collab.release`
+
+Release master data, hierarchy, merge-back and sync state.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `number` | `TEXT` | Required, trimmed non-empty, at most 64 characters; unique per tenant (`release_number_uniq`). |
+| `name` | `TEXT` | Required, default `''`, at most 200 characters. |
+| `kind` | `TEXT` | Required; `major`, `patch`, or `temp`. Non-major kinds require `parent_id`. |
+| `parent_id` | `UUID` | Nullable parent release; not self (`release_parent_not_self_check`); same-tenant containment, readability and no-cycle checks are application-validated under row locks. |
+| `main_branch`, `target_branch` | `TEXT` | Required, trimmed non-empty, at most 255 characters. |
+| `must_merge` | `BOOLEAN` | Required, default `false`. |
+| `state` | `TEXT` | `plan` (default), `in_development`, `pending_publish`, `published`, `closed`, or `cancelled`. |
+| `published_at`, `closed_at` | `TIMESTAMPTZ` | Nullable lifecycle timestamps. |
+| `merge_back_status` | `TEXT` | Default `pending`; `pending`, `merged`, or `verified`. |
+| `source_version` | `BIGINT` | Required, default `1`, `>= 1`. |
+| `sync_status` | `TEXT` | Default `pending`; `pending`, `success`, `failed`, or `skipped_stale`. |
+| `sync_event_id` | `UUID` | Nullable event reference. |
+| `synced_at` | `TIMESTAMPTZ` | Nullable; first successful sync time, preserved across updates/transitions/archive. |
+| `archived_at` | `TIMESTAMPTZ` | Nullable soft archive time. |
+
+Constraints: `release_kind_check`, `release_parent_required_check`,
+`release_parent_not_self_check`, `release_state_check`,
+`release_merge_back_status_check`, `release_number_non_empty_check`,
+`release_name_length_check`, `release_branch_non_empty_check`,
+`release_source_version_check`, `release_sync_status_check`,
+`release_non_empty_check`.
+
+Indexes (separate concurrent migrations): `release_scope_list_idx`;
+`release_number_uniq`; `release_parent_idx`.
+
+#### `collab.release_content`
+
+Pinned release content references. Uniqueness on
+`(tenant_id, release_id, kind, ref_id)` is enforced by `release_content_unique`;
+no duplicate unique index migration exists.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `release_id` | `UUID` | Required, non-nil; application-validated in the same tenant and transaction. |
+| `kind` | `TEXT` | Required; `baseline`, `change`, `story`, `fix`, or `iteration`. |
+| `ref_id` | `UUID` | Required, non-nil; validated by the owning-domain reader inside the write transaction. |
+| `position` | `INTEGER` | Required, default `0`, `position >= 0`. |
+
+Constraints: `release_content_kind_check`, `release_content_unique`,
+`release_content_position_non_negative_check`, `release_content_non_empty_check`.
+
+Indexes (separate concurrent migrations): `release_content_scope_list_idx`;
+`release_content_release_idx`; `release_content_ref_idx`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -404,13 +520,16 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024` and `v01.0030` through `v01.0038` each contain
-  exactly one
+- `v01.0002` through `v01.0024`, `v01.0030` through `v01.0038`, and
+  `v01.0040`, `v01.0041`, `v01.0043` through `v01.0048`, `v01.0050` each
+  contain exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
-  `.down.sql`.
-- The table migrations `v01.0001_shared_foundation` and
-  `v01.0029_people_org` contain no explicit index DDL.
+  `.down.sql`. Duplicate unique index migrations `0042` and `0049` were removed
+  because the table constraints already enforce the same uniqueness.
+- The table migrations `v01.0001_shared_foundation`,
+  `v01.0029_people_org`, and `v01.0039_planning_master` contain no explicit
+  index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -473,9 +592,19 @@ Safe reconciliation procedure:
 - The base `.down.sql` drops triggers, functions, and tables strictly (no
   `IF EXISTS`); it runs only for versions recorded in the ledger, so a
   pre-existing unmanaged object in an empty-ledger database is never dropped.
-  Rollback removes the two functions and four triggers, then the nine tables in
-  reverse dependency order, and retains the `collab` schema and the
+  Rollback removes the two functions and four triggers, then the nine shared
+  tables in reverse dependency order, and retains the `collab` schema and the
   `schema_version` table as migration metadata.
+- `v01.0039_planning_master.down.sql` preflights `collab.policy` before any
+  table DDL: when non-UUID `subject_id` rows exist (for example valid role
+  policies), it raises SQLSTATE `23514` with counts, a sample, and backup/restore
+  or explicit export-and-remove guidance. It never deletes or rewrites policy
+  rows, and the failed step rolls back with all planning tables and policy rows
+  intact. Only after the preflight passes does it drop policy subject
+  constraints, drop the four planning tables in reverse dependency order, and
+  narrow `subject_id` back to `UUID` for rows that are all valid UUIDs. Event
+  `trace_id` and `event_source_stream_seq_unique` are left to the event
+  migration owner; `0001` eventually drops `collab.event` on full downgrade.
 
 ## Stable ID and version-reference specification
 
@@ -608,9 +737,12 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected nine tables, columns, constraints, 23 valid
-   indexes (none invalid), two functions, four triggers, and 24 ledger rows in
-   order; a repeated `up` applies nothing.
+1. `up` creates the expected 17 business tables plus `schema_version`, their
+   columns and constraints, 41 valid explicit/table indexes (none invalid), two
+   functions, four triggers, and 44 ledger rows in order; a repeated `up`
+   applies nothing. The schema test also covers fresh up/down/up, baseline
+   upgrade from `v01.0024`, event compatibility before/after event migrations,
+   policy UUID round trip, and the 0039 downgrade preflight and recovery drill.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
 3. `event` rejects `UPDATE`, `DELETE`, and `TRUNCATE` with SQLSTATE `55000`.
@@ -622,9 +754,9 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 23 indexes, the nine tables, and all functions/triggers,
-   leaves the ledger empty (schema retained), is repeatable, and can be
-   followed by a fresh `up`; `down --to` keeps the targeted version.
+5. `down` removes the 41 indexes, all business tables, and all
+   functions/triggers, leaves the ledger empty (schema retained), is repeatable,
+   and can be followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
    `up` and `down`.
 7. Concurrent `up` runs serialize under the advisory lock without deadlocking
@@ -651,13 +783,15 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=24 rolled_back=0
+# expected: collab migration up complete: applied=44 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: event, import_map, inbox_event, notice, outbox, policy,
-#           projection, relation, request_key, schema_version
+# expected: binding, event, import_map, inbox_event, iteration,
+#           iteration_requirement, nomination, notice, org, org_member, outbox,
+#           policy, projection, relation, release, release_content,
+#           request_key, schema_version
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)

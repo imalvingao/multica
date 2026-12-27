@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,22 +161,23 @@ type planningTxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-func (s *PGPlanningStore) withTx(ctx context.Context, fn func(PeopleDB) *Error) *Error {
-	if beginner, ok := s.db.(planningTxBeginner); ok {
-		tx, err := beginner.Begin(ctx)
-		if err != nil {
-			return ErrInternal()
-		}
-		if aerr := fn(tx); aerr != nil {
-			_ = tx.Rollback(ctx)
-			return aerr
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return ErrInternal()
-		}
-		return nil
+func (s *PGPlanningStore) withTx(ctx context.Context, fn func(pgx.Tx) *Error) *Error {
+	beginner, ok := s.db.(planningTxBeginner)
+	if !ok || beginner == nil {
+		return ErrInternal()
 	}
-	return fn(s.db)
+	tx, err := beginner.Begin(ctx)
+	if err != nil || tx == nil {
+		return ErrInternal()
+	}
+	if aerr := fn(tx); aerr != nil {
+		_ = tx.Rollback(ctx)
+		return aerr
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ErrInternal()
+	}
+	return nil
 }
 
 func loadIterationRequirements(ctx context.Context, q PeopleDB, tenantID, iterationID uuid.UUID) ([]uuid.UUID, *Error) {
@@ -226,20 +228,32 @@ func loadReleaseContent(ctx context.Context, q PeopleDB, tenantID, releaseID uui
 	return out, nil
 }
 
-func nextStreamSeq(ctx context.Context, q PeopleDB, tenantID uuid.UUID, stream string) (int64, *Error) {
+// nextStreamSeq allocates the next event sequence per (tenant, source,
+// stream) while holding a transaction-scoped advisory lock. This matches the
+// shared event store so demand and execution producers on the same stream each
+// observe contiguous per-source sequences.
+func nextStreamSeq(ctx context.Context, q PeopleDB, tenantID uuid.UUID, source, stream string) (int64, *Error) {
+	lockKey := tenantID.String() + "|" + source + "|" + stream
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+		return 0, mapPeoplePGError(err, nil)
+	}
 	var seq int64
-	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND stream = $2`, uuidArg(tenantID), stream).Scan(&seq); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3`, uuidArg(tenantID), source, stream).Scan(&seq); err != nil {
 		return 0, mapPeoplePGError(err, nil)
 	}
 	return seq, nil
 }
 
 func insertPlanningEvent(ctx context.Context, q PeopleDB, record planningEventRecord) *Error {
+	source := record.Source
+	if source == "" {
+		source = PlanningSourceDemand
+	}
 	_, err := q.Exec(ctx, `
-		INSERT INTO collab.event (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, stream, seq, type, actor, source, refs, at, payload)
-		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, 1, $7::uuid, $7::uuid, $8, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb, $8, $15::jsonb)`,
+		INSERT INTO collab.event (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, stream, seq, type, actor, source, refs, at, payload, trace_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, 1, $7::uuid, $7::uuid, $8, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb, $8, $15::jsonb, $16)`,
 		uuidArg(record.ID), uuidArg(record.TenantID), string(record.Scope.Kind), uuidPtrArg(record.Scope.WorkspaceID), uuidPtrArg(record.Scope.ProjectID), uuidArg(record.Scope.ScopeKey),
-		uuidArg(record.CreatedBy), record.At, record.Stream, record.Seq, record.Type, string(record.Actor), PlanningSourceDemand, string(record.Refs), string(record.Payload))
+		uuidArg(record.CreatedBy), record.At, record.Stream, record.Seq, record.Type, string(record.Actor), source, string(record.Refs), string(record.Payload), record.TraceID)
 	if err != nil {
 		return mapPeoplePGError(err, nil)
 	}
@@ -263,6 +277,113 @@ func appendPlanningEventTx(ctx context.Context, q PeopleDB, record planningEvent
 		return aerr
 	}
 	return insertPlanningOutbox(ctx, q, record)
+}
+
+// pgPlanningTx exposes transaction-scoped reads to write validators.
+type pgPlanningTx struct {
+	q PeopleDB
+}
+
+// QueryRow exposes the active transaction's read handle to transaction-aware
+// reference readers so ownership and permission checks join the same snapshot
+// and row-lock scope as the planning mutation.
+func (t pgPlanningTx) QueryRow(ctx context.Context, sql string, args ...any) rowScanner {
+	return t.q.QueryRow(ctx, sql, args...)
+}
+
+func (t pgPlanningTx) LoadIteration(ctx context.Context, id uuid.UUID) (Iteration, *Error) {
+	row := t.q.QueryRow(ctx, `SELECT `+iterationSelectColumns+` FROM collab.iteration WHERE id = $1::uuid`, uuidArg(id))
+	iter, err := scanIterationRow(row)
+	if err != nil {
+		return Iteration{}, mapPeoplePGError(err, nil)
+	}
+	reqs, aerr := loadIterationRequirements(ctx, t.q, iter.TenantID, iter.ID)
+	if aerr != nil {
+		return Iteration{}, aerr
+	}
+	iter.RequirementIDs = reqs
+	return iter, nil
+}
+
+func (t pgPlanningTx) LockIterationForShare(ctx context.Context, id uuid.UUID) (Iteration, *Error) {
+	row := t.q.QueryRow(ctx, `SELECT `+iterationSelectColumns+` FROM collab.iteration WHERE id = $1::uuid FOR SHARE`, uuidArg(id))
+	iter, err := scanIterationRow(row)
+	if err != nil {
+		return Iteration{}, mapPeoplePGError(err, nil)
+	}
+	reqs, aerr := loadIterationRequirements(ctx, t.q, iter.TenantID, iter.ID)
+	if aerr != nil {
+		return Iteration{}, aerr
+	}
+	iter.RequirementIDs = reqs
+	return iter, nil
+}
+
+func (t pgPlanningTx) loadReleaseRow(ctx context.Context, id uuid.UUID, lockClause string) (Release, *Error) {
+	row := t.q.QueryRow(ctx, `SELECT `+releaseSelectColumns+` FROM collab.release WHERE id = $1::uuid`+lockClause, uuidArg(id))
+	rel, err := scanReleaseRow(row)
+	if err != nil {
+		return Release{}, mapPeoplePGError(err, nil)
+	}
+	content, aerr := loadReleaseContent(ctx, t.q, rel.TenantID, rel.ID)
+	if aerr != nil {
+		return Release{}, aerr
+	}
+	rel.Content = content
+	return rel, nil
+}
+
+func (t pgPlanningTx) LoadRelease(ctx context.Context, id uuid.UUID) (Release, *Error) {
+	return t.loadReleaseRow(ctx, id, "")
+}
+
+func (t pgPlanningTx) LockReleaseForShare(ctx context.Context, id uuid.UUID) (Release, *Error) {
+	return t.loadReleaseRow(ctx, id, " FOR SHARE")
+}
+
+func scanReleaseScopeRows(ctx context.Context, q PeopleDB, sqlText string, args ...any) ([]Release, *Error) {
+	rows, err := q.Query(ctx, sqlText, args...)
+	if err != nil {
+		return nil, mapPeoplePGError(err, nil)
+	}
+	defer rows.Close()
+	out := make([]Release, 0)
+	for rows.Next() {
+		rel, scanErr := scanReleaseRow(rows)
+		if scanErr != nil {
+			return nil, ErrInternal()
+		}
+		rel.Content = []ReleaseContent{}
+		out = append(out, rel)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapPeoplePGError(err, nil)
+	}
+	return out, nil
+}
+
+func listReleasesReferencingPG(ctx context.Context, q PeopleDB, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error) {
+	return scanReleaseScopeRows(ctx, q, `SELECT `+releaseSelectColumns+` FROM collab.release r WHERE r.tenant_id = $1::uuid AND EXISTS (SELECT 1 FROM collab.release_content rc WHERE rc.tenant_id = r.tenant_id AND rc.release_id = r.id AND rc.kind = $2 AND rc.ref_id = $3::uuid) ORDER BY r.id ASC`, uuidArg(tenantID), kind, uuidArg(refID))
+}
+
+func listChildReleasesPG(ctx context.Context, q PeopleDB, tenantID, parentID uuid.UUID) ([]Release, *Error) {
+	return scanReleaseScopeRows(ctx, q, `SELECT `+releaseSelectColumns+` FROM collab.release WHERE tenant_id = $1::uuid AND parent_id = $2::uuid ORDER BY id ASC`, uuidArg(tenantID), uuidArg(parentID))
+}
+
+func (t pgPlanningTx) ListReleasesReferencing(ctx context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error) {
+	return listReleasesReferencingPG(ctx, t.q, tenantID, kind, refID)
+}
+
+func (t pgPlanningTx) ListChildReleases(ctx context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error) {
+	return listChildReleasesPG(ctx, t.q, tenantID, parentID)
+}
+
+func (s *PGPlanningStore) ListReleasesReferencing(ctx context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error) {
+	return listReleasesReferencingPG(ctx, s.db, tenantID, kind, refID)
+}
+
+func (s *PGPlanningStore) ListChildReleases(ctx context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error) {
+	return listChildReleasesPG(ctx, s.db, tenantID, parentID)
 }
 
 func replaceIterationRequirementsTx(ctx context.Context, q PeopleDB, iter Iteration) *Error {
@@ -301,11 +422,11 @@ func replaceReleaseContentTx(ctx context.Context, q PeopleDB, rel Release) *Erro
 
 // ---- iterations ----
 
-func (s *PGPlanningStore) CreateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, validate func() *Error) (Iteration, *Error) {
+func (s *PGPlanningStore) CreateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, validate PlanningValidateFunc) (Iteration, *Error) {
 	var created Iteration
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
 		if validate != nil {
-			if aerr := validate(); aerr != nil {
+			if aerr := validate(pgPlanningTx{q: q}); aerr != nil {
 				return aerr
 			}
 		}
@@ -314,7 +435,7 @@ func (s *PGPlanningStore) CreateIteration(ctx context.Context, iter Iteration, e
 		iter.State = IterationStatusPlan
 		iter.SyncStatus = SyncStatusPending
 		stream := "iteration:" + iter.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, iter.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, iter.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -409,9 +530,12 @@ func (s *PGPlanningStore) ListIterations(ctx context.Context, filter IterationFi
 	return out, nil
 }
 
-func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements bool, validate func() *Error) (Iteration, *Error) {
+func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements, scopeRequested bool, validate PlanningValidateFunc) (Iteration, *Error) {
 	var updated Iteration
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
+		if aerr := acquireIterationPlanningLock(ctx, q, iter.ID); aerr != nil {
+			return aerr
+		}
 		row := q.QueryRow(ctx, `SELECT `+iterationSelectColumns+` FROM collab.iteration WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(iter.ID), uuidArg(iter.TenantID))
 		existing, err := scanIterationRow(row)
 		if err != nil {
@@ -423,14 +547,19 @@ func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, e
 		if existing.ArchivedAt != nil {
 			return ErrInvalidField("state", "iteration is archived")
 		}
-		if validate != nil {
-			if aerr := validate(); aerr != nil {
-				return aerr
-			}
+		scopeChanged := !sameRecordScope(existing.RecordMeta, iter.ScopeKind, iter.WorkspaceID, iter.ProjectID, iter.ScopeKey)
+		if (scopeRequested || scopeChanged) && existing.SyncedAt != nil {
+			return ErrInvalidField("scope", "scope change is locked after sync")
 		}
 		existingReqs, aerr := loadIterationRequirements(ctx, q, existing.TenantID, existing.ID)
-		if err != nil {
+		if aerr != nil {
 			return aerr
+		}
+		existing.RequirementIDs = existingReqs
+		if validate != nil {
+			if aerr := validate(pgPlanningTx{q: q}); aerr != nil {
+				return aerr
+			}
 		}
 		next := cloneIteration(existing)
 		next.Name = iter.Name
@@ -451,10 +580,10 @@ func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, e
 		next.UpdatedBy = iter.UpdatedBy
 		next.UpdatedAt = iter.UpdatedAt
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "iteration:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -468,7 +597,7 @@ func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, e
 			UPDATE collab.iteration SET name = $1, goal = $2, start_at = $3, end_at = $4,
 				scope_kind = $5, workspace_id = $6::uuid, project_id = $7::uuid, scope_key = $8::uuid,
 				rev = rev + 1, updated_by = $9::uuid, updated_at = $10, source_version = source_version + 1,
-				sync_status = $11, synced_at = NULL, sync_event_id = $12::uuid
+				sync_status = $11, sync_event_id = $12::uuid
 			WHERE id = $13::uuid AND tenant_id = $14::uuid`,
 			next.Name, next.Goal, next.StartAt, next.EndAt,
 			string(next.ScopeKind), uuidPtrArg(next.WorkspaceID), uuidPtrArg(next.ProjectID), uuidArg(next.ScopeKey),
@@ -504,7 +633,7 @@ func (s *PGPlanningStore) UpdateIteration(ctx context.Context, iter Iteration, e
 
 func (s *PGPlanningStore) TransitionIteration(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64, to string) (Iteration, *Error) {
 	var updated Iteration
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
 		row := q.QueryRow(ctx, `SELECT `+iterationSelectColumns+` FROM collab.iteration WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(id), uuidArg(tenantID))
 		existing, err := scanIterationRow(row)
 		if err != nil {
@@ -531,10 +660,10 @@ func (s *PGPlanningStore) TransitionIteration(ctx context.Context, tenantID, id,
 		next.UpdatedBy = actor
 		next.UpdatedAt = now
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "iteration:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -546,7 +675,7 @@ func (s *PGPlanningStore) TransitionIteration(ctx context.Context, tenantID, id,
 		next.SyncEventID = &eventID
 		_, err = q.Exec(ctx, `
 			UPDATE collab.iteration SET state = $1, rev = rev + 1, source_version = source_version + 1,
-				updated_by = $2::uuid, updated_at = $3, sync_status = $4, synced_at = NULL, sync_event_id = $5::uuid
+				updated_by = $2::uuid, updated_at = $3, sync_status = $4, sync_event_id = $5::uuid
 			WHERE id = $6::uuid AND tenant_id = $7::uuid`,
 			next.State, uuidArg(actor), now, next.SyncStatus, uuidArg(eventID), uuidArg(next.ID), uuidArg(next.TenantID))
 		if err != nil {
@@ -566,7 +695,7 @@ func (s *PGPlanningStore) TransitionIteration(ctx context.Context, tenantID, id,
 
 func (s *PGPlanningStore) ArchiveIteration(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64) (Iteration, *Error) {
 	var updated Iteration
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
 		row := q.QueryRow(ctx, `SELECT `+iterationSelectColumns+` FROM collab.iteration WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(id), uuidArg(tenantID))
 		existing, err := scanIterationRow(row)
 		if err != nil {
@@ -597,10 +726,10 @@ func (s *PGPlanningStore) ArchiveIteration(ctx context.Context, tenantID, id, ac
 		next.UpdatedBy = actor
 		next.UpdatedAt = now
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "iteration:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -612,7 +741,7 @@ func (s *PGPlanningStore) ArchiveIteration(ctx context.Context, tenantID, id, ac
 		next.SyncEventID = &eventID
 		_, err = q.Exec(ctx, `
 			UPDATE collab.iteration SET archived_at = $1, rev = rev + 1, source_version = source_version + 1,
-				updated_by = $2::uuid, updated_at = $3, sync_status = $4, synced_at = NULL, sync_event_id = $5::uuid
+				updated_by = $2::uuid, updated_at = $3, sync_status = $4, sync_event_id = $5::uuid
 			WHERE id = $6::uuid AND tenant_id = $7::uuid`,
 			now, uuidArg(actor), now, next.SyncStatus, uuidArg(eventID), uuidArg(next.ID), uuidArg(next.TenantID))
 		if err != nil {
@@ -633,8 +762,37 @@ func (s *PGPlanningStore) ArchiveIteration(ctx context.Context, tenantID, id, ac
 // ---- releases ----
 
 func acquireReleaseParentLock(ctx context.Context, q PeopleDB, tenantID uuid.UUID) *Error {
-	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('collab.release.parent:' || $1::text))`, uuidArg(tenantID)); err != nil {
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('collab.release.parent:' || $1::text, 0))`, uuidArg(tenantID)); err != nil {
 		return mapPeoplePGError(err, nil)
+	}
+	return nil
+}
+
+func acquireIterationPlanningLock(ctx context.Context, q PeopleDB, iterationID uuid.UUID) *Error {
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('collab.planning.iteration:' || $1::text, 0))`, uuidArg(iterationID)); err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	return nil
+}
+
+func acquireIterationPlanningLocks(ctx context.Context, q PeopleDB, ids []uuid.UUID) *Error {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	unique := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	sort.Slice(unique, func(i, j int) bool { return unique[i].String() < unique[j].String() })
+	for _, id := range unique {
+		if aerr := acquireIterationPlanningLock(ctx, q, id); aerr != nil {
+			return aerr
+		}
 	}
 	return nil
 }
@@ -673,17 +831,24 @@ func validateReleaseParentTx(ctx context.Context, q PeopleDB, rel Release) *Erro
 	return ErrInvalidField("parent", "parent release cycle is not allowed")
 }
 
-func (s *PGPlanningStore) CreateRelease(ctx context.Context, rel Release, event PlanningEventSpec, validate func() *Error) (Release, *Error) {
+func (s *PGPlanningStore) CreateRelease(ctx context.Context, rel Release, event PlanningEventSpec, validate PlanningValidateFunc) (Release, *Error) {
 	var created Release
 	uniqueErr := map[string]*Error{"release_number_uniq": ErrInvalidField("number", "release number already exists in tenant")}
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
-		if rel.ParentID != nil {
-			if aerr := acquireReleaseParentLock(ctx, q, rel.TenantID); aerr != nil {
-				return aerr
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
+		if aerr := acquireReleaseParentLock(ctx, q, rel.TenantID); aerr != nil {
+			return aerr
+		}
+		iterLocks := make([]uuid.UUID, 0, len(rel.Content))
+		for _, ref := range rel.Content {
+			if ref.Kind == "iteration" {
+				iterLocks = append(iterLocks, ref.ID)
 			}
 		}
+		if aerr := acquireIterationPlanningLocks(ctx, q, iterLocks); aerr != nil {
+			return aerr
+		}
 		if validate != nil {
-			if aerr := validate(); aerr != nil {
+			if aerr := validate(pgPlanningTx{q: q}); aerr != nil {
 				return aerr
 			}
 		}
@@ -696,7 +861,7 @@ func (s *PGPlanningStore) CreateRelease(ctx context.Context, rel Release, event 
 		rel.SyncStatus = SyncStatusPending
 		rel.MergeBackStatus = MergeBackStatusPending
 		stream := "release:" + rel.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, rel.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, rel.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -791,14 +956,12 @@ func (s *PGPlanningStore) ListReleases(ctx context.Context, filter ReleaseFilter
 	return out, nil
 }
 
-func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent bool, validate func() *Error) (Release, *Error) {
+func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent, scopeRequested bool, validate PlanningValidateFunc) (Release, *Error) {
 	var updated Release
 	uniqueErr := map[string]*Error{"release_number_uniq": ErrInvalidField("number", "release number already exists in tenant")}
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
-		if rel.ParentID != nil {
-			if aerr := acquireReleaseParentLock(ctx, q, rel.TenantID); aerr != nil {
-				return aerr
-			}
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
+		if aerr := acquireReleaseParentLock(ctx, q, rel.TenantID); aerr != nil {
+			return aerr
 		}
 		row := q.QueryRow(ctx, `SELECT `+releaseSelectColumns+` FROM collab.release WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(rel.ID), uuidArg(rel.TenantID))
 		existing, err := scanReleaseRow(row)
@@ -811,16 +974,37 @@ func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event 
 		if existing.ArchivedAt != nil {
 			return ErrInvalidField("state", "release is archived")
 		}
+		scopeChanged := !sameRecordScope(existing.RecordMeta, rel.ScopeKind, rel.WorkspaceID, rel.ProjectID, rel.ScopeKey)
+		if (scopeRequested || scopeChanged) && existing.SyncedAt != nil {
+			return ErrInvalidField("scope", "scope change is locked after sync")
+		}
+		existingContent, aerr := loadReleaseContent(ctx, q, existing.TenantID, existing.ID)
+		if aerr != nil {
+			return aerr
+		}
+		existing.Content = existingContent
+		iterLocks := make([]uuid.UUID, 0, len(existingContent)+len(rel.Content))
+		for _, ref := range existingContent {
+			if ref.Kind == "iteration" {
+				iterLocks = append(iterLocks, ref.ID)
+			}
+		}
+		if replaceContent {
+			for _, ref := range rel.Content {
+				if ref.Kind == "iteration" {
+					iterLocks = append(iterLocks, ref.ID)
+				}
+			}
+		}
+		if aerr := acquireIterationPlanningLocks(ctx, q, iterLocks); aerr != nil {
+			return aerr
+		}
 		if validate != nil {
-			if aerr := validate(); aerr != nil {
+			if aerr := validate(pgPlanningTx{q: q}); aerr != nil {
 				return aerr
 			}
 		}
 		if aerr := validateReleaseParentTx(ctx, q, rel); aerr != nil {
-			return aerr
-		}
-		existingContent, aerr := loadReleaseContent(ctx, q, existing.TenantID, existing.ID)
-		if aerr != nil {
 			return aerr
 		}
 		next := cloneRelease(existing)
@@ -844,10 +1028,10 @@ func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event 
 		next.UpdatedBy = rel.UpdatedBy
 		next.UpdatedAt = rel.UpdatedAt
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "release:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -861,7 +1045,7 @@ func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event 
 			UPDATE collab.release SET number = $1, name = $2, parent_id = $3::uuid, main_branch = $4, target_branch = $5, must_merge = $6,
 				scope_kind = $7, workspace_id = $8::uuid, project_id = $9::uuid, scope_key = $10::uuid,
 				rev = rev + 1, updated_by = $11::uuid, updated_at = $12, source_version = source_version + 1,
-				sync_status = $13, synced_at = NULL, sync_event_id = $14::uuid
+				sync_status = $13, sync_event_id = $14::uuid
 			WHERE id = $15::uuid AND tenant_id = $16::uuid`,
 			next.Number, next.Name, uuidPtrArg(next.ParentID), next.Main, next.Target, next.MustMerge,
 			string(next.ScopeKind), uuidPtrArg(next.WorkspaceID), uuidPtrArg(next.ProjectID), uuidArg(next.ScopeKey),
@@ -897,7 +1081,7 @@ func (s *PGPlanningStore) UpdateRelease(ctx context.Context, rel Release, event 
 
 func (s *PGPlanningStore) TransitionRelease(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64, to string) (Release, *Error) {
 	var updated Release
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
 		row := q.QueryRow(ctx, `SELECT `+releaseSelectColumns+` FROM collab.release WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(id), uuidArg(tenantID))
 		existing, err := scanReleaseRow(row)
 		if err != nil {
@@ -942,10 +1126,10 @@ func (s *PGPlanningStore) TransitionRelease(ctx context.Context, tenantID, id, a
 		next.UpdatedBy = actor
 		next.UpdatedAt = now
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "release:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -957,7 +1141,7 @@ func (s *PGPlanningStore) TransitionRelease(ctx context.Context, tenantID, id, a
 		next.SyncEventID = &eventID
 		_, err = q.Exec(ctx, `
 			UPDATE collab.release SET state = $1, published_at = $2, closed_at = $3, rev = rev + 1, source_version = source_version + 1,
-				updated_by = $4::uuid, updated_at = $5, sync_status = $6, synced_at = NULL, sync_event_id = $7::uuid
+				updated_by = $4::uuid, updated_at = $5, sync_status = $6, sync_event_id = $7::uuid
 			WHERE id = $8::uuid AND tenant_id = $9::uuid`,
 			next.State, nullableTimeArg(next.PublishedAt), nullableTimeArg(next.ClosedAt), uuidArg(actor), now, next.SyncStatus, uuidArg(eventID), uuidArg(next.ID), uuidArg(next.TenantID))
 		if err != nil {
@@ -977,7 +1161,7 @@ func (s *PGPlanningStore) TransitionRelease(ctx context.Context, tenantID, id, a
 
 func (s *PGPlanningStore) ArchiveRelease(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64) (Release, *Error) {
 	var updated Release
-	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+	aerr := s.withTx(ctx, func(q pgx.Tx) *Error {
 		row := q.QueryRow(ctx, `SELECT `+releaseSelectColumns+` FROM collab.release WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(id), uuidArg(tenantID))
 		existing, err := scanReleaseRow(row)
 		if err != nil {
@@ -1003,10 +1187,10 @@ func (s *PGPlanningStore) ArchiveRelease(ctx context.Context, tenantID, id, acto
 		next.UpdatedBy = actor
 		next.UpdatedAt = now
 		next.SyncStatus = SyncStatusPending
-		next.SyncedAt = nil
+		next.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 		next.SyncEventID = nil
 		stream := "release:" + next.ID.String()
-		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, stream)
+		seq, aerr := nextStreamSeq(ctx, q, next.TenantID, PlanningSourceDemand, stream)
 		if aerr != nil {
 			return aerr
 		}
@@ -1018,7 +1202,7 @@ func (s *PGPlanningStore) ArchiveRelease(ctx context.Context, tenantID, id, acto
 		next.SyncEventID = &eventID
 		_, err = q.Exec(ctx, `
 			UPDATE collab.release SET archived_at = $1, rev = rev + 1, source_version = source_version + 1,
-				updated_by = $2::uuid, updated_at = $3, sync_status = $4, synced_at = NULL, sync_event_id = $5::uuid
+				updated_by = $2::uuid, updated_at = $3, sync_status = $4, sync_event_id = $5::uuid
 			WHERE id = $6::uuid AND tenant_id = $7::uuid`,
 			now, uuidArg(actor), now, next.SyncStatus, uuidArg(eventID), uuidArg(next.ID), uuidArg(next.TenantID))
 		if err != nil {

@@ -211,6 +211,7 @@ type planningEventRecord struct {
 	TenantID  uuid.UUID
 	Scope     shared.Scope
 	Stream    string
+	Source    string
 	Seq       int64
 	Type      string
 	Actor     []byte
@@ -247,6 +248,7 @@ func newIterationEventRecord(iter Iteration, spec PlanningEventSpec, seq int64) 
 		TenantID:  iter.TenantID,
 		Scope:     shared.Scope{Kind: shared.ScopeKind(iter.ScopeKind), TenantID: iter.TenantID, WorkspaceID: iter.WorkspaceID, ProjectID: iter.ProjectID, ScopeKey: iter.ScopeKey},
 		Stream:    "iteration:" + iter.ID.String(),
+		Source:    PlanningSourceDemand,
 		Seq:       seq,
 		Type:      PlanningEventIterationChanged,
 		Actor:     actor,
@@ -276,6 +278,7 @@ func newReleaseEventRecord(rel Release, spec PlanningEventSpec, seq int64) (plan
 		TenantID:  rel.TenantID,
 		Scope:     shared.Scope{Kind: shared.ScopeKind(rel.ScopeKind), TenantID: rel.TenantID, WorkspaceID: rel.WorkspaceID, ProjectID: rel.ProjectID, ScopeKey: rel.ScopeKey},
 		Stream:    "release:" + rel.ID.String(),
+		Source:    PlanningSourceDemand,
 		Seq:       seq,
 		Type:      PlanningEventReleaseChanged,
 		Actor:     actor,
@@ -300,6 +303,7 @@ type StoredPlanningEvent struct {
 	Payload   map[string]any
 	At        time.Time
 	CreatedBy uuid.UUID
+	TraceID   string
 }
 
 // StoredOutboxRow is the in-memory outbox row captured by MemoryPlanningStore.

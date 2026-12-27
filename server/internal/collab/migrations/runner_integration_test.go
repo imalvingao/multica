@@ -182,11 +182,13 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	for name, kind := range map[string]string{
 		"policy_effect_check":                               "c",
 		"policy_non_empty_check":                            "c",
+		"policy_subject_kind_check":                         "c",
+		"policy_subject_id_format_check":                    "c",
 		"request_key_actor_key_unique":                      "u",
 		"request_key_non_empty_check":                       "c",
 		"import_map_source_old_id_unique":                   "u",
 		"import_map_non_empty_check":                        "c",
-		"event_stream_seq_unique":                           "u",
+		"event_source_stream_seq_unique":                    "u",
 		"event_seq_positive_check":                          "c",
 		"event_actor_object_check":                          "c",
 		"event_non_empty_check":                             "c",
@@ -302,7 +304,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"import_map_source_old_id_unique",
 		"import_map_batch_idx",
 		"import_map_new_id_idx",
-		"event_stream_seq_unique",
+		"event_source_stream_seq_unique",
 		"event_at_idx",
 		"event_type_at_idx",
 		"outbox_event_destination_unique",
@@ -324,12 +326,10 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"binding_org_idx",
 		"nomination_req_role_user_unique",
 		"nomination_req_role_idx",
-		"iteration_requirement_uniq",
 		"iteration_requirement_req_idx",
 		"release_number_uniq",
 		"release_parent_idx",
 		"release_content_release_idx",
-		"release_content_uniq",
 		"release_content_ref_idx",
 	)
 	for _, name := range expectedIndexes {
@@ -532,6 +532,21 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 			[]any{"read", "user", uuid.NewString(), "grant"}, "policy_effect_check",
 		},
 		{
+			"policy invalid subject kind", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "team", uuid.NewString(), "allow"}, "policy_subject_kind_check",
+		},
+		{
+			"policy role with unknown role key", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "role", "not_a_role", "allow"}, "policy_subject_id_format_check",
+		},
+		{
+			"policy user with non-uuid subject", "policy",
+			[]string{"action", "subject_kind", "subject_id", "effect"},
+			[]any{"read", "user", "member", "allow"}, "policy_subject_id_format_check",
+		},
+		{
 			"event zero seq", "event",
 			[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
 			[]any{"stream-zero", int64(0), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_seq_positive_check",
@@ -658,7 +673,14 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 
 	assertUnique(t, "event", tenantScope.scope,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
-		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_stream_seq_unique")
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_source_stream_seq_unique")
+	// Same sequence in the same stream is allowed for another source, while
+	// the next sequence from the same source is allowed.
+	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
+		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "execution", map[string]any{}, testNow, map[string]any{}}); err != nil {
+		t.Errorf("event same seq from another source should be allowed: %v", err)
+	}
 	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
 		[]any{"stream-1", int64(2), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}); err != nil {
@@ -1555,14 +1577,15 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"batch":  {"text", "NO"},
 		},
 		"event": {
-			"stream":  {"text", "NO"},
-			"seq":     {"bigint", "NO"},
-			"type":    {"text", "NO"},
-			"actor":   {"jsonb", "NO"},
-			"source":  {"text", "NO"},
-			"refs":    {"jsonb", "NO"},
-			"at":      {"timestamp with time zone", "NO"},
-			"payload": {"jsonb", "NO"},
+			"trace_id": {"text", "NO"},
+			"stream":   {"text", "NO"},
+			"seq":      {"bigint", "NO"},
+			"type":     {"text", "NO"},
+			"actor":    {"jsonb", "NO"},
+			"source":   {"text", "NO"},
+			"refs":     {"jsonb", "NO"},
+			"at":       {"timestamp with time zone", "NO"},
+			"payload":  {"jsonb", "NO"},
 		},
 		"outbox": {
 			"event_id":    {"uuid", "NO"},

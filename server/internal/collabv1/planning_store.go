@@ -44,24 +44,44 @@ type PolicyFilter struct {
 	Limit       int
 }
 
+// PlanningTx exposes the transaction-scoped reads used by write validators.
+// Implementations share the store transaction (or memory lock) of the target
+// mutation so authorization, ownership, edge and reference checks observe the
+// same committed state as the write.
+type PlanningTx interface {
+	LoadIteration(ctx context.Context, id uuid.UUID) (Iteration, *Error)
+	LockIterationForShare(ctx context.Context, id uuid.UUID) (Iteration, *Error)
+	LoadRelease(ctx context.Context, id uuid.UUID) (Release, *Error)
+	LockReleaseForShare(ctx context.Context, id uuid.UUID) (Release, *Error)
+	ListReleasesReferencing(ctx context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error)
+	ListChildReleases(ctx context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error)
+}
+
+// PlanningValidateFunc runs inside the store transaction after the mutable
+// target row is locked. Returning an error rolls back the whole mutation.
+type PlanningValidateFunc func(PlanningTx) *Error
+
 // PlanningStore persists planning master records (iterations and releases)
 // and appends their immutable planning events and outbox rows in the same
 // transaction as each master mutation. Implementations enforce revision CAS,
 // uniqueness and state adjacency; business validation lives in PlanningService.
 type PlanningStore interface {
-	CreateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, validate func() *Error) (Iteration, *Error)
+	CreateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, validate PlanningValidateFunc) (Iteration, *Error)
 	GetIteration(ctx context.Context, id uuid.UUID) (Iteration, *Error)
 	ListIterations(ctx context.Context, filter IterationFilter) ([]Iteration, *Error)
-	UpdateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements bool, validate func() *Error) (Iteration, *Error)
+	UpdateIteration(ctx context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements, scopeRequested bool, validate PlanningValidateFunc) (Iteration, *Error)
 	TransitionIteration(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64, to string) (Iteration, *Error)
 	ArchiveIteration(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64) (Iteration, *Error)
 
-	CreateRelease(ctx context.Context, rel Release, event PlanningEventSpec, validate func() *Error) (Release, *Error)
+	CreateRelease(ctx context.Context, rel Release, event PlanningEventSpec, validate PlanningValidateFunc) (Release, *Error)
 	GetRelease(ctx context.Context, id uuid.UUID) (Release, *Error)
 	ListReleases(ctx context.Context, filter ReleaseFilter) ([]Release, *Error)
-	UpdateRelease(ctx context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent bool, validate func() *Error) (Release, *Error)
+	UpdateRelease(ctx context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent, scopeRequested bool, validate PlanningValidateFunc) (Release, *Error)
 	TransitionRelease(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64, to string) (Release, *Error)
 	ArchiveRelease(ctx context.Context, tenantID, id, actor uuid.UUID, now time.Time, event PlanningEventSpec, expectedRev int64) (Release, *Error)
+
+	ListReleasesReferencing(ctx context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error)
+	ListChildReleases(ctx context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error)
 }
 
 func cloneUUIDPtrValue(p *uuid.UUID) *uuid.UUID {
@@ -113,6 +133,19 @@ func cloneRelease(rel Release) Release {
 	return out
 }
 
+func sameRecordScope(meta shared.RecordMeta, scopeKind shared.ScopeKind, workspaceID, projectID *uuid.UUID, scopeKey uuid.UUID) bool {
+	if meta.ScopeKind != scopeKind || meta.ScopeKey != scopeKey {
+		return false
+	}
+	if (meta.WorkspaceID == nil) != (workspaceID == nil) || (meta.WorkspaceID != nil && *meta.WorkspaceID != *workspaceID) {
+		return false
+	}
+	if (meta.ProjectID == nil) != (projectID == nil) || (meta.ProjectID != nil && *meta.ProjectID != *projectID) {
+		return false
+	}
+	return true
+}
+
 // MemoryPlanningStore is a concurrency-safe in-memory PlanningStore for unit
 // tests and contract skeletons. It mirrors the PG store's revision CAS,
 // uniqueness, state adjacency and event/outbox behavior.
@@ -148,8 +181,8 @@ func (s *MemoryPlanningStore) Outbox() []StoredOutboxRow {
 	return append([]StoredOutboxRow(nil), s.outbox...)
 }
 
-func (s *MemoryPlanningStore) nextSeqLocked(tenantID uuid.UUID, stream string) int64 {
-	key := tenantID.String() + "\x00" + stream
+func (s *MemoryPlanningStore) nextSeqLocked(tenantID uuid.UUID, source, stream string) int64 {
+	key := tenantID.String() + "\x00" + source + "\x00" + stream
 	s.seq[key]++
 	return s.seq[key]
 }
@@ -174,6 +207,7 @@ func (s *MemoryPlanningStore) appendEventLocked(record planningEventRecord) {
 		Payload:   decodeEventMap(record.Payload),
 		At:        record.At,
 		CreatedBy: record.CreatedBy,
+		TraceID:   record.TraceID,
 	})
 	s.outbox = append(s.outbox, StoredOutboxRow{
 		EventID:     record.ID,
@@ -184,14 +218,88 @@ func (s *MemoryPlanningStore) appendEventLocked(record planningEventRecord) {
 	})
 }
 
-// ---- iterations ----
+// memoryPlanningTx reads through the memory store while its mutex is held by
+// the wrapping mutation.
+type memoryPlanningTx struct {
+	store *MemoryPlanningStore
+}
 
-func (s *MemoryPlanningStore) CreateIteration(_ context.Context, iter Iteration, event PlanningEventSpec, validate func() *Error) (Iteration, *Error) {
-	if validate != nil {
-		if aerr := validate(); aerr != nil {
-			return Iteration{}, aerr
+func (t memoryPlanningTx) LoadIteration(_ context.Context, id uuid.UUID) (Iteration, *Error) {
+	iter, ok := t.store.iterations[id]
+	if !ok {
+		return Iteration{}, ErrNotFound()
+	}
+	return cloneIteration(iter), nil
+}
+
+func (t memoryPlanningTx) LockIterationForShare(ctx context.Context, id uuid.UUID) (Iteration, *Error) {
+	return t.LoadIteration(ctx, id)
+}
+
+func (t memoryPlanningTx) LoadRelease(_ context.Context, id uuid.UUID) (Release, *Error) {
+	rel, ok := t.store.releases[id]
+	if !ok {
+		return Release{}, ErrNotFound()
+	}
+	return cloneRelease(rel), nil
+}
+
+func (t memoryPlanningTx) LockReleaseForShare(ctx context.Context, id uuid.UUID) (Release, *Error) {
+	return t.LoadRelease(ctx, id)
+}
+
+func (t memoryPlanningTx) ListReleasesReferencing(_ context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error) {
+	return t.store.listReleasesReferencingLocked(tenantID, kind, refID), nil
+}
+
+func (t memoryPlanningTx) ListChildReleases(_ context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error) {
+	return t.store.listChildReleasesLocked(tenantID, parentID), nil
+}
+
+func (s *MemoryPlanningStore) listReleasesReferencingLocked(tenantID uuid.UUID, kind string, refID uuid.UUID) []Release {
+	out := make([]Release, 0)
+	for _, rel := range s.releases {
+		if rel.TenantID != tenantID {
+			continue
+		}
+		for _, ref := range rel.Content {
+			if ref.Kind == kind && ref.ID == refID {
+				out = append(out, cloneRelease(rel))
+				break
+			}
 		}
 	}
+	return out
+}
+
+func (s *MemoryPlanningStore) listChildReleasesLocked(tenantID, parentID uuid.UUID) []Release {
+	out := make([]Release, 0)
+	for _, rel := range s.releases {
+		if rel.TenantID == tenantID && rel.ParentID != nil && *rel.ParentID == parentID {
+			out = append(out, cloneRelease(rel))
+		}
+	}
+	return out
+}
+
+// ListReleasesReferencing returns releases whose content references the given
+// target.
+func (s *MemoryPlanningStore) ListReleasesReferencing(_ context.Context, tenantID uuid.UUID, kind string, refID uuid.UUID) ([]Release, *Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listReleasesReferencingLocked(tenantID, kind, refID), nil
+}
+
+// ListChildReleases returns releases whose parent is parentID.
+func (s *MemoryPlanningStore) ListChildReleases(_ context.Context, tenantID, parentID uuid.UUID) ([]Release, *Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listChildReleasesLocked(tenantID, parentID), nil
+}
+
+// ---- iterations ----
+
+func (s *MemoryPlanningStore) CreateIteration(_ context.Context, iter Iteration, event PlanningEventSpec, validate PlanningValidateFunc) (Iteration, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.iterations[iter.ID]; exists {
@@ -205,8 +313,13 @@ func (s *MemoryPlanningStore) CreateIteration(_ context.Context, iter Iteration,
 	iter.SyncedAt = nil
 	iter.ArchivedAt = nil
 	iter.SyncEventID = nil
+	if validate != nil {
+		if aerr := validate(memoryPlanningTx{store: s}); aerr != nil {
+			return Iteration{}, aerr
+		}
+	}
 	stream := "iteration:" + iter.ID.String()
-	seq := s.nextSeqLocked(iter.TenantID, stream)
+	seq := s.nextSeqLocked(iter.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newIterationEventRecord(iter, event, seq)
 	if aerr != nil {
 		return Iteration{}, aerr
@@ -248,7 +361,7 @@ func (s *MemoryPlanningStore) ListIterations(_ context.Context, filter Iteration
 	return rows, nil
 }
 
-func (s *MemoryPlanningStore) UpdateIteration(_ context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements bool, validate func() *Error) (Iteration, *Error) {
+func (s *MemoryPlanningStore) UpdateIteration(_ context.Context, iter Iteration, event PlanningEventSpec, expectedRev int64, replaceRequirements, scopeRequested bool, validate PlanningValidateFunc) (Iteration, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing, ok := s.iterations[iter.ID]
@@ -261,8 +374,12 @@ func (s *MemoryPlanningStore) UpdateIteration(_ context.Context, iter Iteration,
 	if existing.ArchivedAt != nil {
 		return Iteration{}, ErrInvalidField("state", "iteration is archived")
 	}
+	scopeChanged := !sameRecordScope(existing.RecordMeta, iter.ScopeKind, iter.WorkspaceID, iter.ProjectID, iter.ScopeKey)
+	if (scopeRequested || scopeChanged) && existing.SyncedAt != nil {
+		return Iteration{}, ErrInvalidField("scope", "scope change is locked after sync")
+	}
 	if validate != nil {
-		if aerr := validate(); aerr != nil {
+		if aerr := validate(memoryPlanningTx{store: s}); aerr != nil {
 			return Iteration{}, aerr
 		}
 	}
@@ -283,10 +400,10 @@ func (s *MemoryPlanningStore) UpdateIteration(_ context.Context, iter Iteration,
 	updated.UpdatedBy = iter.UpdatedBy
 	updated.UpdatedAt = iter.UpdatedAt
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "iteration:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newIterationEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Iteration{}, aerr
@@ -321,10 +438,10 @@ func (s *MemoryPlanningStore) TransitionIteration(_ context.Context, tenantID, i
 	updated.UpdatedBy = actor
 	updated.UpdatedAt = now
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "iteration:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newIterationEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Iteration{}, aerr
@@ -357,10 +474,10 @@ func (s *MemoryPlanningStore) ArchiveIteration(_ context.Context, tenantID, id, 
 	updated.UpdatedBy = actor
 	updated.UpdatedAt = now
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "iteration:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newIterationEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Iteration{}, aerr
@@ -409,16 +526,16 @@ func (s *MemoryPlanningStore) validateParentLocked(rel Release) *Error {
 	}
 }
 
-func (s *MemoryPlanningStore) CreateRelease(_ context.Context, rel Release, event PlanningEventSpec, validate func() *Error) (Release, *Error) {
-	if validate != nil {
-		if aerr := validate(); aerr != nil {
-			return Release{}, aerr
-		}
-	}
+func (s *MemoryPlanningStore) CreateRelease(_ context.Context, rel Release, event PlanningEventSpec, validate PlanningValidateFunc) (Release, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.releases[rel.ID]; exists {
 		return Release{}, ErrInvalidField("id", "release already exists")
+	}
+	if validate != nil {
+		if aerr := validate(memoryPlanningTx{store: s}); aerr != nil {
+			return Release{}, aerr
+		}
 	}
 	if aerr := s.checkReleaseNumberLocked(rel.TenantID, rel.Number, rel.ID); aerr != nil {
 		return Release{}, aerr
@@ -438,7 +555,7 @@ func (s *MemoryPlanningStore) CreateRelease(_ context.Context, rel Release, even
 	rel.MergeBackStatus = MergeBackStatusPending
 	rel.SyncEventID = nil
 	stream := "release:" + rel.ID.String()
-	seq := s.nextSeqLocked(rel.TenantID, stream)
+	seq := s.nextSeqLocked(rel.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newReleaseEventRecord(rel, event, seq)
 	if aerr != nil {
 		return Release{}, aerr
@@ -480,7 +597,7 @@ func (s *MemoryPlanningStore) ListReleases(_ context.Context, filter ReleaseFilt
 	return rows, nil
 }
 
-func (s *MemoryPlanningStore) UpdateRelease(_ context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent bool, validate func() *Error) (Release, *Error) {
+func (s *MemoryPlanningStore) UpdateRelease(_ context.Context, rel Release, event PlanningEventSpec, expectedRev int64, replaceContent, scopeRequested bool, validate PlanningValidateFunc) (Release, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing, ok := s.releases[rel.ID]
@@ -493,8 +610,12 @@ func (s *MemoryPlanningStore) UpdateRelease(_ context.Context, rel Release, even
 	if existing.ArchivedAt != nil {
 		return Release{}, ErrInvalidField("state", "release is archived")
 	}
+	scopeChanged := !sameRecordScope(existing.RecordMeta, rel.ScopeKind, rel.WorkspaceID, rel.ProjectID, rel.ScopeKey)
+	if (scopeRequested || scopeChanged) && existing.SyncedAt != nil {
+		return Release{}, ErrInvalidField("scope", "scope change is locked after sync")
+	}
 	if validate != nil {
-		if aerr := validate(); aerr != nil {
+		if aerr := validate(memoryPlanningTx{store: s}); aerr != nil {
 			return Release{}, aerr
 		}
 	}
@@ -523,10 +644,10 @@ func (s *MemoryPlanningStore) UpdateRelease(_ context.Context, rel Release, even
 	updated.UpdatedBy = rel.UpdatedBy
 	updated.UpdatedAt = rel.UpdatedAt
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "release:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newReleaseEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Release{}, aerr
@@ -572,10 +693,10 @@ func (s *MemoryPlanningStore) TransitionRelease(_ context.Context, tenantID, id,
 	updated.UpdatedBy = actor
 	updated.UpdatedAt = now
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "release:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newReleaseEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Release{}, aerr
@@ -608,10 +729,10 @@ func (s *MemoryPlanningStore) ArchiveRelease(_ context.Context, tenantID, id, ac
 	updated.UpdatedBy = actor
 	updated.UpdatedAt = now
 	updated.SyncStatus = SyncStatusPending
-	updated.SyncedAt = nil
+	updated.SyncedAt = cloneTimePtrValue(existing.SyncedAt)
 	updated.SyncEventID = nil
 	stream := "release:" + updated.ID.String()
-	seq := s.nextSeqLocked(updated.TenantID, stream)
+	seq := s.nextSeqLocked(updated.TenantID, PlanningSourceDemand, stream)
 	record, aerr := newReleaseEventRecord(updated, event, seq)
 	if aerr != nil {
 		return Release{}, aerr

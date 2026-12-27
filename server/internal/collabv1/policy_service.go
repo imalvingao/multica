@@ -288,6 +288,24 @@ func (s *PolicyService) UpdatePolicy(ctx context.Context, id Identity, scope Sco
 				return PolicyView{}, aerr
 			}
 		}
+		if !ScopeCovers(*newScope, oldScope) {
+			if s.authz != nil {
+				s.authz.audit(ctx, id, PermPolicyManage, oldScope, &ResourceMeta{
+					ID:             existing.ID,
+					Kind:           "policy",
+					Subtype:        "policy",
+					Scope:          existing.Scope,
+					State:          "active",
+					Rev:            existing.Rev,
+					AllowedActions: policyNoActions,
+				}, "denied", CodeScopeMismatch, map[string]any{
+					"field":     "scope",
+					"old_scope": oldScope.ScopeKey(),
+					"new_scope": newScope.ScopeKey(),
+				})
+			}
+			return PolicyView{}, ErrScopeMismatch("new scope must cover the stored policy scope")
+		}
 		updated.Scope = *newScope
 	}
 	if rawPresent(req.Action) {

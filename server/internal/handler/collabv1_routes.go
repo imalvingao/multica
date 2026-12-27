@@ -28,17 +28,22 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	//     migration (collab.policy, collab.iteration, collab.release).
 	//     Idempotency remains the shared-foundation in-memory store.
 	policyStore := collabv1.NewPGPolicyStore(h.DB)
+	requirements := h.CollabV1Requirements
+	if requirements == nil {
+		requirements = collabv1.NewPGRequirementReader(h.DB)
+	}
 	h.CollabV1 = collabv1.Mount(r, collabv1.Deps{
-		Directory:    collabv1.NewPGDirectory(h.DB),
-		Policies:     policyStore,
-		PolicyAdmin:  policyStore,
-		Idempotency:  collabv1.NewMemoryIdempotencyStore(),
-		Audit:        collabv1.NewDBAuditSink(h.DB),
-		People:       collabv1.NewPGPeopleStore(h.DB),
-		Planning:     collabv1.NewPGPlanningStore(h.DB),
-		GateConfig:   h.CollabV1GateConfig,
-		Requirements: h.CollabV1Requirements,
-		TenantModeOn: tenantSaaSEnabled,
+		Directory:      collabv1.NewPGDirectory(h.DB),
+		Policies:       policyStore,
+		PolicyAdmin:    policyStore,
+		Idempotency:    collabv1.NewMemoryIdempotencyStore(),
+		Audit:          collabv1.NewDBAuditSink(h.DB),
+		People:         collabv1.NewPGPeopleStore(h.DB),
+		Planning:       collabv1.NewPGPlanningStore(h.DB),
+		GateConfig:     h.CollabV1GateConfig,
+		Requirements:   requirements,
+		ReleaseContent: h.CollabV1ReleaseContent,
+		TenantModeOn:   tenantSaaSEnabled,
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()

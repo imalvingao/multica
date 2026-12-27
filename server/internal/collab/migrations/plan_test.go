@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 46 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 46 (base + people/planning tables + 43 concurrent indexes)", len(plan))
+	if len(plan) != 44 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 44 (base + people/planning tables + 41 concurrent indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,8 +40,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 43 {
-		t.Errorf("registered concurrent index cleanups = %d, want 43", len(cleanups))
+	if len(cleanups) != 41 {
+		t.Errorf("registered concurrent index cleanups = %d, want 41", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
@@ -417,9 +417,9 @@ func expectedV01IndexNames() []string {
 		"binding_scope_list_idx", "binding_active_scope_role_idx", "binding_org_idx",
 		"nomination_scope_list_idx", "nomination_req_role_idx",
 		"iteration_scope_list_idx", "iteration_requirement_scope_list_idx",
-		"iteration_requirement_uniq", "iteration_requirement_req_idx",
+		"iteration_requirement_req_idx",
 		"release_scope_list_idx", "release_number_uniq", "release_parent_idx",
 		"release_content_scope_list_idx", "release_content_release_idx",
-		"release_content_uniq", "release_content_ref_idx",
+		"release_content_ref_idx",
 	}
 }

@@ -63,3 +63,74 @@ func (s *stubRequirements) callCount() int {
 	defer s.mu.RUnlock()
 	return s.calls
 }
+
+// stubReleaseContent is an in-memory authoritative ReleaseContentReader for
+// non-iteration release content kinds. It records calls and supports
+// deterministic fault injection.
+type stubReleaseContent struct {
+	mu        sync.RWMutex
+	infos     map[string]ReleaseContentInfo
+	err       *Error
+	calls     int
+	transform func(call int, kind string, info ReleaseContentInfo) (ReleaseContentInfo, *Error)
+}
+
+func newStubReleaseContent() *stubReleaseContent {
+	return &stubReleaseContent{infos: map[string]ReleaseContentInfo{}}
+}
+
+func releaseContentKey(kind string, id uuid.UUID) string { return kind + ":" + id.String() }
+
+func (s *stubReleaseContent) set(info ReleaseContentInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.infos[releaseContentKey(info.Kind, info.ID)] = info
+}
+
+func (s *stubReleaseContent) add(kind string, id uuid.UUID, scope Scope, state string, rev int64, perm Permission) {
+	s.set(ReleaseContentInfo{Kind: kind, ID: id, Scope: scope, State: state, Rev: rev, ReadPermission: perm})
+}
+
+func (s *stubReleaseContent) remove(kind string, id uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.infos, releaseContentKey(kind, id))
+}
+
+func (s *stubReleaseContent) setErr(err *Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
+}
+
+func (s *stubReleaseContent) setTransform(fn func(call int, kind string, info ReleaseContentInfo) (ReleaseContentInfo, *Error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transform = fn
+}
+
+func (s *stubReleaseContent) LoadReleaseContent(_ context.Context, kind string, id uuid.UUID) (ReleaseContentInfo, *Error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	err := s.err
+	info, ok := s.infos[releaseContentKey(kind, id)]
+	transform := s.transform
+	s.mu.Unlock()
+	if err != nil {
+		return ReleaseContentInfo{}, err
+	}
+	if !ok {
+		return ReleaseContentInfo{}, ErrNotFound()
+	}
+	if transform != nil {
+		return transform(call, kind, info)
+	}
+	return info, nil
+}
+
+func (s *stubReleaseContent) callCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.calls
+}

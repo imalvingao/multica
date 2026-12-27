@@ -9,21 +9,106 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func ensurePlanningRequirementFixture(t *testing.T, pool *pgxpool.Pool, h *testHarness) {
+	t.Helper()
+	ctx := context.Background()
+	// Integration branch fixture: T-01 owns this table in the integrated
+	// schema; creating it when absent keeps isolated planning runs using the
+	// authoritative PG requirement reader instead of an in-memory stub.
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS collab.requirement (
+			id UUID NOT NULL DEFAULT gen_random_uuid(),
+			tenant_id UUID NOT NULL,
+			scope_kind TEXT NOT NULL,
+			workspace_id UUID,
+			project_id UUID,
+			scope_key UUID NOT NULL,
+			rev BIGINT NOT NULL DEFAULT 1,
+			created_by UUID NOT NULL,
+			updated_by UUID NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			type TEXT NOT NULL,
+			template_id UUID NOT NULL,
+			template_version BIGINT NOT NULL,
+			template_rev BIGINT NOT NULL,
+			title TEXT NOT NULL,
+			owner UUID,
+			priority TEXT,
+			values_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+			roles_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+			state TEXT NOT NULL,
+			handover_lock_id UUID,
+			archived_at TIMESTAMPTZ,
+			archived_by UUID,
+			CONSTRAINT requirement_pkey PRIMARY KEY (id),
+			CONSTRAINT requirement_tenant_id_id_key UNIQUE (tenant_id, id),
+			CONSTRAINT requirement_scope_check CHECK (
+				(scope_kind = 'tenant' AND workspace_id IS NULL AND project_id IS NULL AND scope_key = tenant_id)
+				OR (scope_kind = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND scope_key = workspace_id)
+				OR (scope_kind = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND scope_key = project_id)
+			),
+			CONSTRAINT requirement_rev_check CHECK (rev >= 1),
+			CONSTRAINT requirement_type_format_check CHECK (type ~ '^[a-z][a-z0-9_-]{0,63}$'),
+			CONSTRAINT requirement_template_version_positive_check CHECK (template_version >= 1),
+			CONSTRAINT requirement_template_rev_positive_check CHECK (template_rev >= 1),
+			CONSTRAINT requirement_title_non_empty_check CHECK (btrim(title) <> ''),
+			CONSTRAINT requirement_priority_non_empty_check CHECK (priority IS NULL OR btrim(priority) <> ''),
+			CONSTRAINT requirement_state_format_check CHECK (state ~ '^[a-z][a-z0-9_-]{0,63}$'),
+			CONSTRAINT requirement_values_object_check CHECK (jsonb_typeof(values_json) = 'object'),
+			CONSTRAINT requirement_roles_array_check CHECK (jsonb_typeof(roles_json) = 'array'),
+			CONSTRAINT requirement_archive_pair_check CHECK ((archived_at IS NULL) = (archived_by IS NULL))
+		)`); err != nil {
+		t.Fatalf("create requirement fixture table: %v", err)
+	}
+	rows := []struct {
+		id                        string
+		tenantID, wsID, projectID string
+		scopeKind, scopeKey       string
+		rev                       int64
+		archived                  bool
+	}{
+		{h.reqA, h.tenantA, h.wsA1, h.projA, "project", h.projA, 3, false},
+		{h.reqPriv, h.tenantA, h.wsA1, h.projPriv, "project", h.projPriv, 1, false},
+		{h.reqB, h.tenantB, h.wsB1, h.projB, "project", h.projB, 1, false},
+		{h.reqA2, h.tenantA, h.wsA1, h.projA2, "project", h.projA2, 2, false},
+	}
+	for _, row := range rows {
+		var archivedAt, archivedBy any
+		if row.archived {
+			archivedAt = "2026-01-01T00:00:00Z"
+			archivedBy = h.adminA
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO collab.requirement (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+				created_by, updated_by, type, template_id, template_version, template_rev, title, state,
+				archived_at, archived_by)
+			VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $8::uuid,
+				'requirement', $9::uuid, 1, 1, $10, 'draft', $11, $12::uuid)`,
+			row.id, row.tenantID, row.scopeKind, row.wsID, row.projectID, row.scopeKey, row.rev,
+			h.adminA, h.tenantTemplate, "Requirement "+row.id, archivedAt, archivedBy); err != nil {
+			t.Fatalf("seed requirement fixture row %s: %v", row.id, err)
+		}
+	}
+}
+
 func newPlanningPGHarness(t *testing.T) (*testHarness, *pgxpool.Pool, *PGPlanningStore, *PGPolicyStore) {
 	t.Helper()
 	pool, _ := newPeoplePGPool(t)
 	h := newHarness(t)
+	ensurePlanningRequirementFixture(t, pool, h)
 	policyStore := NewPGPolicyStore(pool)
 	planningStore := NewPGPlanningStore(pool)
 	h.router = chi.NewRouter()
 	h.rt = Mount(h.router, Deps{
-		Directory:    h.dir,
-		Policies:     policyStore,
-		PolicyAdmin:  policyStore,
-		Idempotency:  h.idem,
-		Audit:        h.audit,
-		Requirements: h.reqs,
-		Planning:     planningStore,
+		Directory:      h.dir,
+		Policies:       policyStore,
+		PolicyAdmin:    policyStore,
+		Idempotency:    h.idem,
+		Audit:          h.audit,
+		Requirements:   NewPGRequirementReader(pool),
+		ReleaseContent: h.contents,
+		Planning:       planningStore,
 	})
 	h.rt.RegisterPolicyRoutes()
 	h.rt.RegisterPlanningRoutes()

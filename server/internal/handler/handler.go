@@ -301,6 +301,10 @@ type Handler struct {
 	// the requirement slice (T-01a integration). Nil fails closed for people
 	// resolution and nomination routes until the upstream reader is wired.
 	CollabV1Requirements collabv1.RequirementReader
+	// CollabV1ReleaseContent is the authoritative reader for non-iteration
+	// release content references (baseline, change, story, fix). Nil fails
+	// closed for writes that reference those kinds and hides them on reads.
+	CollabV1ReleaseContent collabv1.ReleaseContentReader
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

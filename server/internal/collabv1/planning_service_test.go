@@ -31,7 +31,7 @@ func newPlanningServiceForTest(t *testing.T) (*testHarness, *PlanningService, *M
 	h := newHarness(t)
 	store := NewMemoryPlanningStore()
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
-	svc := NewPlanningService(h.rt.Authorizer(), store, h.reqs, func() time.Time { return now })
+	svc := NewPlanningService(h.rt.Authorizer(), store, h.reqs, h.contents, func() time.Time { return now })
 	return h, svc, store, &now
 }
 
@@ -569,13 +569,14 @@ func newPlanningHTTPHarness(t *testing.T) (*testHarness, *MemoryPlanningStore) {
 	store := NewMemoryPlanningStore()
 	h.router = chi.NewRouter()
 	h.rt = Mount(h.router, Deps{
-		Directory:    h.dir,
-		Policies:     h.policies,
-		PolicyAdmin:  h.policies,
-		Idempotency:  h.idem,
-		Audit:        h.audit,
-		Requirements: h.reqs,
-		Planning:     store,
+		Directory:      h.dir,
+		Policies:       h.policies,
+		PolicyAdmin:    h.policies,
+		Idempotency:    h.idem,
+		Audit:          h.audit,
+		Requirements:   h.reqs,
+		ReleaseContent: h.contents,
+		Planning:       store,
 	})
 	h.rt.RegisterPolicyRoutes()
 	h.rt.RegisterPlanningRoutes()
@@ -979,8 +980,10 @@ func TestPlanningHTTPReleaseContractScopeAndParents(t *testing.T) {
 	rec = h.do(http.MethodPost, APIPrefix+"/releases/"+majorID+"/transition", humanP(h.adminA), peopleJSON(t, map[string]any{"to": ReleaseStatusPublished}), writeHeaders("rel-edge-invalid", "1"))
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 
-	// Release scope change: requires independent grant on old/new scopes; check
-	// authorized/applied audits; then synced lock rejects 400(field=scope).
+	// Release scope change: requires independent grant on old/new scopes; a
+	// release with a child release outside the target scope is rejected by the
+	// reverse-edge validation; check authorized/applied audits; then synced lock
+	// rejects 400(field=scope).
 	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+major2ID, humanP(h.memberA), peopleJSON(t, map[string]any{"scope": projA2}), writeHeaders("rel-scope-denied", "1"))
 	assertError(t, rec, http.StatusForbidden, CodeDenied)
 	h.audit.Reset()
@@ -991,8 +994,17 @@ func TestPlanningHTTPReleaseContractScopeAndParents(t *testing.T) {
 		rec = h.do(http.MethodPost, APIPrefix+"/policies", humanP(h.adminA), peopleJSON(t, grant), writeHeaders("pol-rel-scope-"+string(rune('a'+i)), ""))
 		decodeSuccess(t, rec, http.StatusCreated)
 	}
+	// major2 now has patch as a child in projA, which projA2 does not cover.
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+major2ID, humanP(h.memberA), peopleJSON(t, map[string]any{"scope": projA2}), writeHeaders("rel-scope-child", "1"))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	// A stand-alone release has no children or content and moves successfully.
+	rec = h.do(http.MethodPost, APIPrefix+"/releases", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "number": "3.0.0", "name": "Scoped major", "kind": "major", "main": "main", "target": "release/3.0.0", "content": []any{},
+	}), writeHeaders("rel-major-3", ""))
+	scopeRel := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	scopeRelID := scopeRel["id"].(string)
 	h.audit.Reset()
-	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+major2ID, humanP(h.memberA), peopleJSON(t, map[string]any{"scope": projA2}), writeHeaders("rel-scope-ok", "1"))
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+scopeRelID, humanP(h.memberA), peopleJSON(t, map[string]any{"scope": projA2}), writeHeaders("rel-scope-ok", "1"))
 	scoped := decodeSuccess(t, rec, http.StatusOK)["data"].(map[string]any)
 	if scoped["scope"].(map[string]any)["project_id"] != h.projA2 || scoped["rev"] != float64(2) {
 		t.Fatalf("scoped release = %#v", scoped)
@@ -1020,20 +1032,20 @@ func TestPlanningHTTPReleaseContractScopeAndParents(t *testing.T) {
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
 	// Lock via synced_at and confirm no data/event change even for admin.
 	syncedAt := time.Now().UTC()
-	storedMajor, _ := store.GetRelease(ctxForTest(), mustUUID(t, major2ID))
+	storedMajor, _ := store.GetRelease(ctxForTest(), mustUUID(t, scopeRelID))
 	storedMajor.SyncedAt = &syncedAt
 	store.mu.Lock()
 	store.releases[storedMajor.ID] = cloneRelease(storedMajor)
 	store.mu.Unlock()
 	beforeEvents := len(store.Events())
-	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+major2ID, humanP(h.adminA), peopleJSON(t, map[string]any{"scope": projA}), writeHeaders("rel-scope-locked", "2"))
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+scopeRelID, humanP(h.adminA), peopleJSON(t, map[string]any{"scope": projA}), writeHeaders("rel-scope-locked", "2"))
 	if e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField); e.Field != "scope" {
 		t.Errorf("locked release scope field = %q", e.Field)
 	}
 	if len(store.Events()) != beforeEvents {
 		t.Errorf("locked release scope emitted event")
 	}
-	afterLock, _ := store.GetRelease(ctxForTest(), mustUUID(t, major2ID))
+	afterLock, _ := store.GetRelease(ctxForTest(), mustUUID(t, scopeRelID))
 	if afterLock.Rev != 2 || afterLock.ProjectID == nil || *afterLock.ProjectID != mustUUID(t, h.projA2) {
 		t.Errorf("locked release scope mutated row: %#v", afterLock)
 	}

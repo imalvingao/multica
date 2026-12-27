@@ -5,8 +5,76 @@
 -- requirement references are validated by the non-bypassable transactional write entry.
 -- collab.policy.subject_id is widened to TEXT so configurable policies can target role keys
 -- (for example scope_admin or project_lead) in addition to UUID user/agent/workspace subjects.
+-- The policy CHECK constraints keep the widened column constrained to known subject kinds,
+-- role-key values for role subjects, and UUID values for user/agent/workspace subjects.
 
 ALTER TABLE collab.policy ALTER COLUMN subject_id TYPE TEXT USING subject_id::text;
+
+ALTER TABLE collab.policy
+    ADD CONSTRAINT policy_subject_kind_check CHECK (subject_kind IN ('role', 'user', 'agent', 'workspace')),
+    ADD CONSTRAINT policy_subject_id_format_check CHECK (
+        btrim(subject_id) <> '' AND char_length(subject_id) <= 200 AND (
+            (subject_kind = 'role' AND subject_id IN (
+                'scope_admin', 'tenant_admin', 'workspace_admin', 'project_lead', 'agent',
+                'owner', 'admin', 'member', 'guest', 'tenant_member'
+            ))
+            OR (subject_kind <> 'role' AND subject_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+        )
+    );
+
+-- Compatibility with the event trace/per-source sequence migrations (0027/0028):
+-- when those migrations run before this one (integrated schema order) the objects
+-- already exist and these blocks are no-ops; on an isolated planning branch the
+-- event table still has the old per-stream constraint, so create the compatible
+-- objects here. Existing rows are never renumbered; a per-source gap refuses the
+-- upgrade with a recovery condition.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'collab' AND table_name = 'event' AND column_name = 'trace_id'
+    ) THEN
+        ALTER TABLE collab.event ADD COLUMN trace_id TEXT NOT NULL DEFAULT '';
+    END IF;
+END;
+$$;
+
+DO $$
+DECLARE
+    gap RECORD;
+    has_source_constraint BOOLEAN;
+    has_stream_constraint BOOLEAN;
+BEGIN
+    SELECT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE connamespace = 'collab'::regnamespace AND conname = 'event_source_stream_seq_unique'
+    ) INTO has_source_constraint;
+    IF has_source_constraint THEN
+        RETURN;
+    END IF;
+    SELECT tenant_id, source, stream, min(seq) AS min_seq,
+           max(seq) AS max_seq, count(*) AS row_count
+      INTO gap
+      FROM collab.event
+     GROUP BY tenant_id, source, stream
+    HAVING min(seq) <> 1 OR max(seq) <> count(*)
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'cannot add per-source event sequence uniqueness in 0039_planning_master: tenant %, source %, stream % has min seq %, max seq %, % rows (per-source sequence gap); back up collab.event and restore a pre-upgrade backup before upgrading; stored events are never renumbered',
+            gap.tenant_id, gap.source, gap.stream, gap.min_seq, gap.max_seq, gap.row_count
+            USING ERRCODE = '23514';
+    END IF;
+    SELECT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE connamespace = 'collab'::regnamespace AND conname = 'event_stream_seq_unique'
+    ) INTO has_stream_constraint;
+    IF has_stream_constraint THEN
+        ALTER TABLE collab.event DROP CONSTRAINT event_stream_seq_unique;
+    END IF;
+    ALTER TABLE collab.event
+        ADD CONSTRAINT event_source_stream_seq_unique UNIQUE (tenant_id, source, stream, seq);
+END;
+$$;
 
 CREATE TABLE collab.iteration (
     id UUID NOT NULL DEFAULT gen_random_uuid(),

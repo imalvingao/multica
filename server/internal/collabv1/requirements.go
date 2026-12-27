@@ -25,6 +25,19 @@ type RequirementReader interface {
 	LoadRequirement(ctx context.Context, id uuid.UUID) (RequirementInfo, *Error)
 }
 
+// RequirementQueryer is a read handle attached to an active planning
+// transaction. It lets a requirement reader re-query ownership through the
+// same transaction that holds the planning row locks.
+type RequirementQueryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) rowScanner
+}
+
+// RequirementTxReader is optionally implemented by a RequirementReader that
+// can read through the active planning transaction.
+type RequirementTxReader interface {
+	LoadRequirementTx(ctx context.Context, q RequirementQueryer, id uuid.UUID) (RequirementInfo, *Error)
+}
+
 func sameContractScope(a, b Scope) bool {
 	return a.Kind == b.Kind &&
 		a.TenantID == b.TenantID &&

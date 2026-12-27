@@ -34,6 +34,10 @@ type Deps struct {
 	// isolation, requirement nomination endpoints and iteration requirement
 	// reference validation. Nil fails closed.
 	Requirements RequirementReader
+	// ReleaseContent resolves release content references owned by domains
+	// outside the planning slice (baseline, change, story, fix). Nil fails
+	// closed for writes that include those reference kinds.
+	ReleaseContent ReleaseContentReader
 	// Planning is the iteration/release master store used by the slice-05
 	// routes. Nil defaults to an in-memory store.
 	Planning PlanningStore
@@ -123,7 +127,7 @@ func Mount(r chi.Router, deps Deps) *Router {
 		deps:     deps,
 		authz:    authz,
 		people:   NewPeopleService(authz, deps.People, deps.GateConfig, deps.Requirements, deps.Now),
-		planning: NewPlanningService(authz, deps.Planning, deps.Requirements, deps.Now),
+		planning: NewPlanningService(authz, deps.Planning, deps.Requirements, deps.ReleaseContent, deps.Now),
 		policy:   NewPolicyService(authz, deps.PolicyAdmin, deps.Now),
 	}
 	r.Route(APIPrefix, func(sub chi.Router) {
