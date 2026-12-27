@@ -251,6 +251,61 @@ func TestBaselineConfirmerCountersignAndResolutionMemory(t *testing.T) {
 	})
 }
 
+func TestBaselineConfirmRejectedPreservesActiveBaselineMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		lock   bool
+		status int
+		code   string
+	}{
+		{name: "archived requirement", status: http.StatusUnprocessableEntity, code: CodeInvalidEdge},
+		{name: "handover lock", lock: true, status: http.StatusConflict, code: CodeHandoverLocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBaselineHarness(t)
+			reqID := h.setupRequirement(t, requirementConfig(t))["id"].(string)
+			b1 := h.createAndConfirmBaseline(t, reqID)
+			b1ID := b1["baseline_id"].(string)
+			b2 := h.draftBaselineFull(t, reqID, fullTestBaselineSnapshot(h.memberA), []any{})
+			b2ID := b2["id"].(string)
+			reqBefore, err := h.reqStore.GetByID(context.Background(), reqID)
+			if err != nil {
+				t.Fatalf("get requirement: %+v", err)
+			}
+			eventsBefore := len(h.events.Events())
+			if tc.lock {
+				if _, lerr := h.reqStore.AcquireHandoverLock(context.Background(), h.tenantA, reqID, testUUID(t, 9911), h.adminA, h.baseSvc.now()); lerr != nil {
+					t.Fatalf("acquire handover lock: %+v", lerr)
+				}
+			} else {
+				if _, aerr := h.reqStore.Archive(context.Background(), h.tenantA, reqID, reqBefore.Rev, h.adminA, h.baseSvc.now()); aerr != nil {
+					t.Fatalf("archive requirement: %+v", aerr)
+				}
+			}
+			rec := h.do(http.MethodPost, APIPrefix+"/baselines/"+b2ID+"/confirm", h.memberA, confirmBody(), writeHeaders(h.nextKey("rejected-confirm"), "1"))
+			assertError(t, rec, tc.status, tc.code)
+			b1After, err := h.baseStore.GetByID(context.Background(), b1ID)
+			if err != nil {
+				t.Fatalf("get b1: %+v", err)
+			}
+			b2After, err := h.baseStore.GetByID(context.Background(), b2ID)
+			if err != nil {
+				t.Fatalf("get b2: %+v", err)
+			}
+			reqAfter, err := h.reqStore.GetByID(context.Background(), reqID)
+			if err != nil {
+				t.Fatalf("get requirement after: %+v", err)
+			}
+			if b1After.State != "confirmed" || b2After.State != "draft" || reqAfter.CurrentBaseline != b1ID {
+				t.Fatalf("rejected confirm mutated baseline state: b1=%q b2=%q pointer=%q", b1After.State, b2After.State, reqAfter.CurrentBaseline)
+			}
+			if len(h.events.Events()) != eventsBefore {
+				t.Fatalf("rejected confirm emitted events: before=%d after=%d", eventsBefore, len(h.events.Events()))
+			}
+		})
+	}
+}
+
 func TestBaselineAllowedActionsMatchConfirmationMemory(t *testing.T) {
 	t.Run("no enabled gate uses owner and checks review and current pointer", func(t *testing.T) {
 		h := newBaselineHarness(t)

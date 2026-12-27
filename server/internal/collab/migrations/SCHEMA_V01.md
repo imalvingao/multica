@@ -435,12 +435,13 @@ id)`.
 
 `collab.baseline` stores immutable confirmed baseline snapshots plus draft
 baselines awaiting confirmation. Columns: shared columns, `requirement_id`
-(required UUID), `no` (required, positive, unique per tenant and requirement),
-`state` (`draft`, `confirmed`, `superseded`), `title`, `snapshot` (JSONB
-object), `target`, `proof` (JSONB object), `acceptance_refs_json` (JSONB
-array), `source_change_id` / `source_baseline_id` (nullable UUIDs), and
-`confirmed_by` / `confirmed_at` (paired nullable confirmation metadata).
-Confirmed rows are only superseded, never updated in place or deleted.
+(required UUID), `no` (nullable, positive, unique per tenant and requirement:
+draft rows must have `no` NULL, while confirmed and superseded rows require a
+non-null `no` together with `confirmed_by` and `confirmed_at`), `state`
+(`draft`, `confirmed`, `superseded`), `title`, `snapshot` (JSONB object),
+`target`, `proof` (JSONB object), `acceptance_refs_json` (JSONB array),
+`source_change_id` / `source_baseline_id` (nullable UUIDs). Confirmed rows are
+only superseded, never updated in place or deleted.
 
 `collab.change_req` stores change requests. Columns: shared columns,
 `requirement_id`, `from_id` (required UUID), `to_id` (nullable UUID),
@@ -451,9 +452,9 @@ Confirmed rows are only superseded, never updated in place or deleted.
 `archived_at` / `archived_by` (paired soft-archive metadata).
 
 Indexes (separate concurrent migrations): `baseline_scope_list_idx` and
-`change_scope_list_idx` on `(tenant_id, scope_kind, scope_key, created_at, id)`;
+`change_scope_list_idx` on `(tenant_id, scope_kind, scope_key, updated_at DESC, id)`;
 `baseline_requirement_list_idx` and `change_requirement_list_idx` on
-`(tenant_id, requirement_id, created_at, id)`.
+`(tenant_id, requirement_id, created_at ASC, id)`.
 
 ### People organization (`v01.0040_people_org`)
 
