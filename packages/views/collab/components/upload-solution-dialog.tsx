@@ -19,6 +19,7 @@ import {
 import {
   useCollabMutations,
   validateAttachmentFile,
+  type CollabScope,
   type SolutionType,
 } from "@multica/core/collab";
 import { useT } from "../../i18n";
@@ -30,6 +31,18 @@ import {
 } from "../api-context";
 import { useCollabErrorMessage } from "../errors";
 import { CollabNotice } from "./collab-ui";
+
+interface UploadTarget {
+  scope: CollabScope;
+  workspaceId: string;
+  tenantId: string;
+  epicId: string;
+  requirementId: string;
+}
+
+type UploadContextCheck =
+  | { valid: true }
+  | { valid: false; message: string | null };
 
 export function UploadSolutionDialog({
   open,
@@ -53,6 +66,25 @@ export function UploadSolutionDialog({
   const writeScope = writeScopeState.scope;
   const writeScopeRef = useRef(writeScopeState);
   writeScopeRef.current = writeScopeState;
+  const epicStateRef = useRef({
+    epicId,
+    requirementId: requirementId ?? "",
+    epicArchived,
+  });
+  epicStateRef.current = {
+    epicId,
+    requirementId: requirementId ?? "",
+    epicArchived,
+  };
+  const openRef = useRef(open);
+  openRef.current = open;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const errorMessage = useCollabErrorMessage();
   const { createSolution } = useCollabMutations(client, scope);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -80,17 +112,50 @@ export function UploadSolutionDialog({
       ? t(($) => $.scope.write_unavailable)
       : null;
 
-  const checkWritable = (expectedWorkspaceId: string): string | null => {
-    if (epicArchived) return t(($) => $.solutions.upload_epic_archived);
+  const currentUploadTarget = (): UploadTarget | null => {
     const current = writeScopeRef.current;
     if (
       !current.ready ||
-      current.workspaceId !== expectedWorkspaceId ||
-      !isCompleteCollabWriteScope(current.scope, expectedWorkspaceId)
+      !isCompleteCollabWriteScope(current.scope, current.workspaceId)
     ) {
-      return t(($) => $.scope.write_unavailable);
+      return null;
     }
-    return null;
+    const tenantId = current.scope.tenant_id;
+    if (typeof tenantId !== "string" || !tenantId.trim()) return null;
+    const epic = epicStateRef.current;
+    return {
+      scope: {
+        kind: "workspace",
+        workspace_id: current.workspaceId,
+        tenant_id: tenantId,
+      },
+      workspaceId: current.workspaceId,
+      tenantId,
+      epicId: epic.epicId,
+      requirementId: epic.requirementId,
+    };
+  };
+
+  const checkUploadContext = (target: UploadTarget): UploadContextCheck => {
+    if (!mountedRef.current || !openRef.current) {
+      return { valid: false, message: null };
+    }
+    const current = writeScopeRef.current;
+    const epic = epicStateRef.current;
+    if (
+      !current.ready ||
+      current.workspaceId !== target.workspaceId ||
+      !isCompleteCollabWriteScope(current.scope, target.workspaceId) ||
+      current.scope.tenant_id !== target.tenantId ||
+      epic.epicId !== target.epicId ||
+      epic.requirementId !== target.requirementId
+    ) {
+      return { valid: false, message: t(($) => $.scope.write_unavailable) };
+    }
+    if (epic.epicArchived) {
+      return { valid: false, message: t(($) => $.solutions.upload_epic_archived) };
+    }
+    return { valid: true };
   };
 
   const fileErrorText = (reasonCode: "too_large" | "svg" | "empty"): string => {
@@ -133,10 +198,14 @@ export function UploadSolutionDialog({
   };
 
   const submit = async () => {
-    const initialWorkspaceId = writeScopeRef.current.workspaceId;
-    const blocked = checkWritable(initialWorkspaceId);
-    if (blocked) {
-      setError(blocked);
+    const target = currentUploadTarget();
+    if (!target) {
+      setError(t(($) => $.scope.write_unavailable));
+      return;
+    }
+    const startCheck = checkUploadContext(target);
+    if (!startCheck.valid) {
+      if (startCheck.message) setError(startCheck.message);
       return;
     }
     const trimmedNo = no.trim();
@@ -170,39 +239,43 @@ export function UploadSolutionDialog({
     try {
       let fileId: string | null = null;
       if (file) {
-        const blockedBeforeUpload = checkWritable(initialWorkspaceId);
-        if (blockedBeforeUpload) {
-          setError(blockedBeforeUpload);
+        const blockedBeforeUpload = checkUploadContext(target);
+        if (!blockedBeforeUpload.valid) {
+          if (blockedBeforeUpload.message) setError(blockedBeforeUpload.message);
           return;
         }
         const attachment = await client.uploadAttachment(
           file,
-          writeScopeRef.current.scope,
-          requirementId ?? "",
+          target.scope,
+          target.requirementId,
         );
         fileId = attachment.id;
       }
-      const blockedBeforeCreate = checkWritable(initialWorkspaceId);
-      if (blockedBeforeCreate) {
-        setError(blockedBeforeCreate);
+      const blockedBeforeCreate = checkUploadContext(target);
+      if (!blockedBeforeCreate.valid) {
+        if (blockedBeforeCreate.message) setError(blockedBeforeCreate.message);
         return;
       }
       await createSolution.mutateAsync({
-        scope: writeScopeRef.current.scope,
-        epic: epicId,
+        scope: target.scope,
+        epic: target.epicId,
         type,
         no: trimmedNo,
         tag: trimmedTag,
         reason: trimmedReason,
         file: fileId,
       });
-      toast.success(t(($) => $.upload.created));
-      reset();
-      onOpenChange(false);
+      if (mountedRef.current) {
+        toast.success(t(($) => $.upload.created));
+        reset();
+        onOpenChange(false);
+      }
     } catch (err) {
-      setError(errorMessage(err) || t(($) => $.upload.error_fallback));
+      if (mountedRef.current) {
+        setError(errorMessage(err) || t(($) => $.upload.error_fallback));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

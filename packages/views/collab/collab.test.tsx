@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -22,6 +22,7 @@ import { UploadSolutionDialog } from "./components/upload-solution-dialog";
 
 const mocks = vi.hoisted(() => ({
   members: [] as MemberWithUser[],
+  wsId: "ws-1",
   workspace: { id: "ws-1", tenant_id: "tenant-1" } as
     | { id: string; tenant_id?: string | null }
     | undefined,
@@ -50,12 +51,12 @@ vi.mock("@multica/core/auth", () => {
 
 vi.mock("@multica/core/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/hooks")>()),
-  useWorkspaceId: () => "ws-1",
+  useWorkspaceId: () => mocks.wsId,
 }));
 
 vi.mock("@multica/core/workspace/queries", () => ({
   memberListOptions: () => ({
-    queryKey: ["members", "ws-1"],
+    queryKey: ["members", mocks.wsId],
     queryFn: async () => mocks.members,
   }),
 }));
@@ -98,6 +99,52 @@ function setupSim(options?: ConstructorParameters<typeof CollabContractSimulator
   return { sim, http, client };
 }
 
+function setupDelayedUpload(options?: ConstructorParameters<typeof CollabContractSimulator>[0]) {
+  const sim = new CollabContractSimulator(options);
+  const baseFetch = sim.fetch;
+  let uploadCalls = 0;
+  let signalUploadStarted: (() => void) | null = null;
+  let releaseUploadGate: (() => void) | null = null;
+  const uploadStarted = new Promise<void>((resolve) => {
+    signalUploadStarted = resolve;
+  });
+  const uploadGate = new Promise<void>((resolve) => {
+    releaseUploadGate = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+        "http://sim.local",
+      );
+      const method = (
+        init?.method ??
+        (input instanceof Request ? input.method : "GET")
+      ).toUpperCase();
+      if (method === "POST" && url.pathname === "/api/collab/v1/attachments") {
+        uploadCalls += 1;
+        signalUploadStarted?.();
+        await uploadGate;
+      }
+      return baseFetch(input, init);
+    }),
+  );
+  const http = new ApiClient("http://sim.local");
+  const client = new CollabClient(http);
+  return {
+    sim,
+    client,
+    uploadStarted,
+    releaseUpload: () => releaseUploadGate?.(),
+    uploadCalls: () => uploadCalls,
+  };
+}
+
 function renderPage(ui: ReactNode, client: CollabClient) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -121,6 +168,7 @@ function renderPage(ui: ReactNode, client: CollabClient) {
   const result = renderWithI18n(renderTree(ui));
   return {
     ...result,
+    qc,
     rerenderPage: (next: ReactNode) => result.rerender(renderTree(next)),
   };
 }
@@ -135,6 +183,7 @@ async function seedEpic(client: CollabClient, title = "结算史诗") {
 }
 
 beforeEach(() => {
+  mocks.wsId = WS;
   mocks.workspace = { id: WS, tenant_id: TENANT };
   setRole("member");
   vi.mocked(toast.success).mockReset();
@@ -979,5 +1028,163 @@ describe("Collab archived epic and permission edges", () => {
     expect(create?.body).toMatchObject({ type: "tech", no: "t1" });
     const techRegion = screen.getByRole("region", { name: "Technical solution" });
     expect(await within(techRegion).findByText("Version t1")).toBeInTheDocument();
+  });
+});
+
+describe("Collab delayed upload context revalidation (C02-M)", () => {
+  const ARCHIVED_NOTICE =
+    "This epic is archived, so new solution versions can't be uploaded.";
+
+  async function fillAndSubmitUpload(
+    user: ReturnType<typeof userEvent.setup>,
+    dialog: HTMLElement,
+    note: string,
+  ) {
+    await user.type(within(dialog).getByLabelText("Version number"), "v1");
+    await user.type(within(dialog).getByLabelText("Tag"), "final");
+    await user.type(within(dialog).getByLabelText("Change note"), note);
+    const pdf = new File(["solution pdf"], "solution.pdf", { type: "application/pdf" });
+    await user.upload(within(dialog).getByLabelText("Attachment"), pdf);
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+  }
+
+  it("aborts solution creation when a workspace switch unmounts the dialog during upload", async () => {
+    const user = userEvent.setup();
+    const { sim, client, uploadStarted, releaseUpload, uploadCalls } =
+      setupDelayedUpload();
+    const epic = await seedEpic(client);
+    const { rerenderPage } = renderPage(<EpicDetailPage epicId={epic.id} />, client);
+    expect(await screen.findByRole("heading", { name: "结算史诗" })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Solution versions" }));
+    expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Upload version" }));
+    const dialog = await screen.findByRole("dialog");
+    await fillAndSubmitUpload(user, dialog, "切换工作区");
+    await uploadStarted;
+    expect(uploadCalls()).toBe(1);
+
+    mocks.wsId = "ws-2";
+    mocks.workspace = { id: "ws-2", tenant_id: "tenant-2" };
+    rerenderPage(<EpicDetailPage epicId={epic.id} />);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    releaseUpload();
+    await waitFor(() =>
+      expect(
+        sim.requests.filter((r) => r.method === "POST" && r.path === "/attachments"),
+      ).toHaveLength(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/solutions"),
+    ).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalledWith("Solution version uploaded");
+  });
+
+  it("aborts solution creation when the tenant changes in the same workspace during upload", async () => {
+    const user = userEvent.setup();
+    const { sim, client, uploadStarted, releaseUpload, uploadCalls } =
+      setupDelayedUpload();
+    const epic = await seedEpic(client);
+    const dialogProps = {
+      open: true,
+      onOpenChange: () => {},
+      epicId: epic.id,
+      requirementId: epic.requirementId,
+    };
+    const { rerenderPage } = renderPage(<UploadSolutionDialog {...dialogProps} />, client);
+    const dialog = await screen.findByRole("dialog");
+    await fillAndSubmitUpload(user, dialog, "租户变更");
+    await uploadStarted;
+    expect(uploadCalls()).toBe(1);
+
+    mocks.workspace = { id: WS, tenant_id: "tenant-2" };
+    rerenderPage(<UploadSolutionDialog {...dialogProps} />);
+    releaseUpload();
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(SCOPE_NOTICE);
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/attachments"),
+    ).toHaveLength(1);
+    const uploadRequest = sim.requests.find(
+      (r) => r.method === "POST" && r.path === "/attachments",
+    );
+    expect(uploadRequest?.form?.get("tenant_id")).toBe(TENANT);
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/solutions"),
+    ).toEqual([]);
+  });
+
+  it("aborts solution creation when the parent epic detail refreshes as archived during upload", async () => {
+    const user = userEvent.setup();
+    const { sim, client, uploadStarted, releaseUpload, uploadCalls } =
+      setupDelayedUpload();
+    const epic = await seedEpic(client);
+    const { qc } = renderPage(<EpicDetailPage epicId={epic.id} />, client);
+    expect(await screen.findByRole("heading", { name: "结算史诗" })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Solution versions" }));
+    expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Upload version" }));
+    const dialog = await screen.findByRole("dialog");
+    await fillAndSubmitUpload(user, dialog, "父史诗归档");
+    await uploadStarted;
+    expect(uploadCalls()).toBe(1);
+
+    await client.archiveEpic(epic.id, epic.rev);
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: ["collab"] });
+    });
+    expect(await screen.findByText("Archived")).toBeInTheDocument();
+    expect(within(dialog).getByText(ARCHIVED_NOTICE)).toBeInTheDocument();
+    releaseUpload();
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(ARCHIVED_NOTICE);
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/attachments"),
+    ).toHaveLength(1);
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/solutions"),
+    ).toEqual([]);
+    expect(toast.success).not.toHaveBeenCalledWith("Solution version uploaded");
+  });
+
+  it("creates the solution exactly once when the upload context stays stable", async () => {
+    const user = userEvent.setup();
+    const { sim, client, uploadStarted, releaseUpload, uploadCalls } =
+      setupDelayedUpload();
+    const epic = await seedEpic(client);
+    renderPage(
+      <UploadSolutionDialog
+        open
+        onOpenChange={() => {}}
+        epicId={epic.id}
+        requirementId={epic.requirementId}
+      />,
+      client,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await fillAndSubmitUpload(user, dialog, "上下文稳定");
+    await uploadStarted;
+    releaseUpload();
+
+    await waitFor(
+      () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
+      { timeout: 3000 },
+    );
+    expect(uploadCalls()).toBe(1);
+    expect(
+      sim.requests.filter((r) => r.method === "POST" && r.path === "/attachments"),
+    ).toHaveLength(1);
+    const creates = sim.requests.filter(
+      (r) => r.method === "POST" && r.path === "/solutions",
+    );
+    expect(creates).toHaveLength(1);
+    expect(creates[0]?.body).toMatchObject({
+      scope: { kind: "workspace", workspace_id: WS, tenant_id: TENANT },
+      epic: epic.id,
+      type: "product",
+    });
   });
 });
