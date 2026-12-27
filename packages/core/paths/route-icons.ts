@@ -60,6 +60,7 @@ export type NavLabelKey =
   | "runtimes"
   | "docs"
   | "skills"
+  | "collab"
   | "apps"
   | "settings";
 
@@ -78,6 +79,7 @@ export type WorkspacePageKey =
   | "runtimes"
   | "docs"
   | "skills"
+  | "collab"
   | "apps"
   | "settings";
 
@@ -108,6 +110,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   runtimes: { segment: "runtimes", icon: "Monitor", navKey: "runtimes" },
   docs: { segment: "docs", icon: "FileText", navKey: "docs" },
   skills: { segment: "skills", icon: "BookOpenText", navKey: "skills" },
+  collab: { segment: "collab", icon: "BookOpenText", navKey: "collab" },
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },
 };

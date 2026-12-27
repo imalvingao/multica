@@ -15,7 +15,8 @@
     "apps": "应用",
     "settings": "设置",
     "views": "视图",
-    "docs": "知识库"
+    "docs": "知识库",
+    "collab": "史诗"
   },
   "tab": {
     "issue": "任务",
@@ -33,7 +34,8 @@
     "my_agents": "我的智能体动态",
     "unknown": "未知页面",
     "doc": "文档",
-    "docFolder": "文件夹"
+    "docFolder": "文件夹",
+    "epic": "史诗"
   },
   "help": {
     "trigger": "帮助",

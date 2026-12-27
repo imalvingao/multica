@@ -1678,6 +1678,17 @@ export class ApiClient {
   }
 
   /**
+   * A multipart/form-data write to an endpoint this client has no method for.
+   * Unlike `request`, no JSON Content-Type is forced, so the browser sets the
+   * multipart boundary itself. Same auth, workspace headers and ApiError path.
+   */
+  async requestMultipart(path: string, init?: RequestInit): Promise<unknown> {
+    const res = await this.fetchRaw(path, { ...init, method: init?.method ?? "POST" });
+    if (res.status === 204) return undefined;
+    return res.json();
+  }
+
+  /**
    * A raw GET that returns the response body as a Blob, with the same auth,
    * tenant/workspace headers and error handling as `request`. Used for
    * audited read-only downloads such as platform content attachments.

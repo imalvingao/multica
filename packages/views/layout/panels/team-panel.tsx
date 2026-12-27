@@ -599,6 +599,12 @@ export function TeamPanel() {
         <PanelSection label={t(($) => $.panels.team.resources)}>
           <PanelList>
             <PanelLink
+              href={p.collabEpics()}
+              icon={<BookOpenText />}
+              label={t(($) => $.nav.collab)}
+              active={isPathWithin(pathname, p.collabEpics())}
+            />
+            <PanelLink
               href={p.skills()}
               icon={<BookOpenText />}
               label={t(($) => $.nav.skills)}

@@ -15,7 +15,8 @@
     "apps": "Apps",
     "settings": "Paramètres",
     "views": "Vues",
-    "docs": "Documents"
+    "docs": "Documents",
+    "collab": "Épopées"
   },
   "tab": {
     "issue": "Tâche",
@@ -33,7 +34,8 @@
     "my_agents": "Travail de mes agents",
     "unknown": "Page inconnue",
     "doc": "Document",
-    "docFolder": "Dossier"
+    "docFolder": "Dossier",
+    "epic": "Épopée"
   },
   "help": {
     "trigger": "Aide",

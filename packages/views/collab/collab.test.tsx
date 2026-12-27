@@ -1,0 +1,540 @@
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { ApiClient } from "@multica/core/api/client";
+import {
+  CollabClient,
+  CollabContractSimulator,
+  workspaceScope,
+} from "@multica/core/collab";
+import type { MemberRole, MemberWithUser } from "@multica/core/types";
+import { renderWithI18n } from "../test/i18n";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
+import { CollabApiProvider } from "./api-context";
+import { ActivateSolutionDialog } from "./components/activate-solution-dialog";
+import { EpicDetailPage } from "./components/epic-detail-page";
+import { EpicsPage } from "./components/epics-page";
+import { SolutionVersionsTab } from "./components/solution-versions-tab";
+
+const mocks = vi.hoisted(() => ({
+  members: [] as MemberWithUser[],
+}));
+
+const USER_ID = "user-1";
+const WS = "ws-1";
+const CONFIRMED_BASELINE = "22222222-2222-4222-8222-222222222222";
+
+vi.mock("@multica/core/auth", () => {
+  const state = { user: { id: "user-1" } };
+  const hook = (select: (s: typeof state) => unknown) => select(state);
+  return {
+    useAuthStore: Object.assign(hook, { getState: () => state }),
+  };
+});
+
+vi.mock("@multica/core/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/hooks")>()),
+  useWorkspaceId: () => "ws-1",
+}));
+
+vi.mock("@multica/core/workspace/queries", () => ({
+  memberListOptions: () => ({
+    queryKey: ["members", "ws-1"],
+    queryFn: async () => mocks.members,
+  }),
+}));
+
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return {
+    ...actual,
+    useWorkspacePaths: () => actual.paths.workspace("acme"),
+  };
+});
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+function setRole(role: MemberRole | null) {
+  mocks.members = role
+    ? [
+        {
+          id: "m-1",
+          workspace_id: WS,
+          user_id: USER_ID,
+          role,
+          created_at: "2026-01-01T00:00:00Z",
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          avatar_url: null,
+        },
+      ]
+    : [];
+}
+
+function setupSim(options?: ConstructorParameters<typeof CollabContractSimulator>[0]) {
+  const sim = new CollabContractSimulator(options);
+  vi.stubGlobal("fetch", sim.fetch);
+  const http = new ApiClient("http://sim.local");
+  const client = new CollabClient(http);
+  return { sim, client };
+}
+
+function renderPage(ui: ReactNode, client: CollabClient) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const adapter: NavigationAdapter = {
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    pathname: "/acme/collab/epics",
+    searchParams: new URLSearchParams(),
+    hash: "",
+    getShareableUrl: (path) => path,
+  };
+  return renderWithI18n(
+    <QueryClientProvider client={qc}>
+      <CollabApiProvider client={client}>
+        <NavigationProvider value={adapter}>{ui}</NavigationProvider>
+      </CollabApiProvider>
+    </QueryClientProvider>,
+  );
+}
+
+async function seedEpic(client: CollabClient, title = "结算史诗") {
+  return client.createEpic({
+    scope: workspaceScope(WS),
+    title,
+    baseline: CONFIRMED_BASELINE,
+    owner: USER_ID,
+  });
+}
+
+beforeEach(() => {
+  setRole("member");
+  vi.mocked(toast.success).mockReset();
+  vi.mocked(toast.error).mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("EpicsPage", () => {
+  it("shows the empty state and creates an epic from a confirmed baseline", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    renderPage(<EpicsPage />, client);
+
+    expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Create epic")).toBeInTheDocument();
+
+    // Submitting without a title surfaces the field error and sends nothing.
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await within(dialog).findByText("Enter a title")).toBeInTheDocument();
+    expect(sim.requests.some((r) => r.method === "POST" && r.path === "/epics")).toBe(false);
+
+    await user.type(within(dialog).getByLabelText("Title"), "支付重构史诗");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText("Requirement baseline"),
+      CONFIRMED_BASELINE,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Epic created"));
+    const list = await screen.findByRole("list", { name: "Epics" });
+    expect(within(list).getByText("支付重构史诗")).toBeInTheDocument();
+    expect(within(list).getByText("Draft")).toBeInTheDocument();
+    expect(within(list).getByText(/史诗与方案版本管理/)).toBeInTheDocument();
+    const write = sim.requests.find((r) => r.method === "POST" && r.path === "/epics");
+    expect(write?.headers["idempotency-key"]).toBeTruthy();
+  });
+
+  it("filters epics by code, title or requirement and shows the no-match state", async () => {
+    const user = userEvent.setup();
+    const { client } = setupSim();
+    await seedEpic(client, "支付重构史诗");
+    await seedEpic(client, "通知中心");
+    renderPage(<EpicsPage />, client);
+
+    expect(await screen.findByText("支付重构史诗")).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Search epics by code, title, or requirement" }), "通知");
+    expect(screen.getByText("通知中心")).toBeInTheDocument();
+    expect(screen.queryByText("支付重构史诗")).not.toBeInTheDocument();
+
+    await user.clear(screen.getByRole("textbox", { name: "Search epics by code, title, or requirement" }));
+    await user.type(screen.getByRole("textbox", { name: "Search epics by code, title, or requirement" }), "zzz");
+    expect(screen.getByText("No matching epics")).toBeInTheDocument();
+  });
+
+  it("disables creation for guests", async () => {
+    setRole("guest");
+    const { client } = setupSim();
+    renderPage(<EpicsPage />, client);
+    expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+    const [button] = screen.getAllByRole("button", { name: "New epic" });
+    expect(button).toBeDisabled();
+  });
+
+  it("surfaces a load error and recovers on retry", async () => {
+    const user = userEvent.setup();
+    const sim = new CollabContractSimulator();
+    let failOnce = true;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (failOnce) {
+        failOnce = false;
+        return new Response(
+          JSON.stringify({ code: "INTERNAL_ERROR", message: "boom", trace_id: "t-1", retryable: true }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return sim.fetch(input, init);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const client = new CollabClient(new ApiClient("http://sim.local"));
+    renderPage(<EpicsPage />, client);
+
+    expect(await screen.findByText("Could not load epics")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+  });
+});
+
+describe("EpicDetailPage", () => {
+  it("shows the epic, requirement, stories, stale prompts and switches to solution versions", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    const s1 = await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "首版方案",
+    });
+    const s2 = await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v2",
+      tag: "final",
+      reason: "评审修订",
+    });
+    await client.activateSolution(s2.id, s2.rev, "切到新版");
+    sim.seedStory({
+      epic: epic.id,
+      title: "用户可查看历史方案",
+      type: "user_story",
+      solution_refs: [s1.id],
+    });
+    sim.seedStory({
+      epic: epic.id,
+      title: "使能：方案存储",
+      type: "enabler_story",
+      solution_refs: [],
+    });
+
+    renderPage(<EpicDetailPage epicId={epic.id} />, client);
+
+    expect(await screen.findByRole("heading", { name: "结算史诗" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to epics" })).toHaveAttribute(
+      "href",
+      "/acme/collab/epics",
+    );
+    expect(screen.getByText("史诗与方案版本管理")).toBeInTheDocument();
+    expect(screen.getByText("User story")).toBeInTheDocument();
+    expect(screen.getByText("用户可查看历史方案")).toBeInTheDocument();
+    expect(screen.getByText("Enabler story")).toBeInTheDocument();
+    expect(screen.getByText("No solution references")).toBeInTheDocument();
+
+    // Stale references: the story points at a superseded product version.
+    expect(screen.getByText("References to non-current versions: 2")).toBeInTheDocument();
+    expect(screen.getByText("Product solution v1 (not current)")).toBeInTheDocument();
+    expect(
+      screen.getByText("This story references a solution version that is no longer current"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Solution versions" }));
+    expect(await screen.findByText("Version v2")).toBeInTheDocument();
+    expect(screen.getByText("Version v1")).toBeInTheDocument();
+    expect(screen.getByText("Current")).toBeInTheDocument();
+  });
+
+  it("shows a not-found state for a missing epic", async () => {
+    const { client } = setupSim();
+    renderPage(<EpicDetailPage epicId="missing" />, client);
+    expect(await screen.findByText("Epic not found")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+});
+
+describe("SolutionVersionsTab", () => {
+  async function seedTwoVersions(
+    client: CollabClient,
+    sim?: CollabContractSimulator,
+  ) {
+    const epic = await seedEpic(client);
+    const s1 = await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "首版方案",
+    });
+    const s2 = await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v2",
+      tag: "final",
+      reason: "评审修订",
+    });
+    await client.activateSolution(s1.id, s1.rev, "启用首版");
+    sim?.seedStory({ epic: epic.id, title: "故事引用首版", solution_refs: [s1.id] });
+    return { epic, s1, s2 };
+  }
+
+  it("lists versions by type with current badge and enables activating another version", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const { epic } = await seedTwoVersions(client, sim);
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    expect(await screen.findByText("Version v1")).toBeInTheDocument();
+    expect(screen.getByText("Version v2")).toBeInTheDocument();
+    expect(screen.getByText("Total versions: 2")).toBeInTheDocument();
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    expect(screen.getByText("首版方案")).toBeInTheDocument();
+    expect(screen.getByText(/No Technical solution versions yet/)).toBeInTheDocument();
+
+    const v2Card = screen.getByText("Version v2").closest("li")!;
+    await user.click(within(v2Card).getByRole("button", { name: "Set current" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Set current" }));
+    expect(await within(dialog).findByText("Enter a reason")).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText("Reason"), "切换到终版");
+    await user.click(within(dialog).getByRole("button", { name: "Set current" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Current version updated"));
+
+    // Invalidation refreshes the list and epic callers; the current badge moves.
+    await waitFor(() => {
+      const v2After = screen.getByText("Version v2").closest("li")!;
+      expect(within(v2After).getByText("Current")).toBeInTheDocument();
+    });
+    const v1After = screen.getByText("Version v1").closest("li")!;
+    expect(within(v1After).queryByText("Current")).not.toBeInTheDocument();
+    expect(within(v1After).getByText("This version is referenced but no longer current")).toBeInTheDocument();
+  });
+
+  it("uploads a solution version with an attachment and refreshes the list", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Upload version" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // Validation: required fields.
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    expect(await within(dialog).findByText("Enter a version number")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Version number"), "v1");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    expect(await within(dialog).findByText("Enter a tag")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Tag"), "final");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    expect(await within(dialog).findByText("Enter a change note")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Change note"), "提交首版");
+    await user.selectOptions(within(dialog).getByLabelText("Type"), "tech");
+
+    // SVG attachments are rejected before any request is sent.
+    const svg = new File(["<svg></svg>"], "diagram.svg", { type: "image/svg+xml" });
+    await user.upload(within(dialog).getByLabelText("Attachment"), svg);
+    expect(await within(dialog).findByText("SVG files are not accepted")).toBeInTheDocument();
+    expect(sim.requests.some((r) => r.path === "/attachments")).toBe(false);
+
+    // Empty attachments are rejected too.
+    const empty = new File([], "empty.txt", { type: "text/plain" });
+    await user.upload(within(dialog).getByLabelText("Attachment"), empty);
+    expect(await within(dialog).findByText("The file is empty")).toBeInTheDocument();
+    expect(sim.requests.some((r) => r.path === "/attachments")).toBe(false);
+
+    const pdf = new File(["solution pdf"], "solution.pdf", { type: "application/pdf" });
+    await user.upload(within(dialog).getByLabelText("Attachment"), pdf);
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"));
+    expect(sim.requests.some((r) => r.method === "POST" && r.path === "/attachments")).toBe(true);
+    expect(sim.requests.some((r) => r.method === "POST" && r.path === "/solutions")).toBe(true);
+    expect(await screen.findByText("Version v1")).toBeInTheDocument();
+    expect(screen.getByText(/solution\.pdf/)).toBeInTheDocument();
+    // Uploaded under the Technical solution section.
+    const techSection = screen.getByRole("region", { name: "Technical solution" });
+    expect(within(techSection).getByText("Version v1")).toBeInTheDocument();
+  });
+
+  it("archives an unreferenced version as admin and blocks referenced ones", async () => {
+    const user = userEvent.setup();
+    setRole("admin");
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    const referenced = await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "被故事引用",
+    });
+    await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v2",
+      tag: "final",
+      reason: "未引用",
+    });
+    sim.seedStory({ epic: epic.id, title: "故事", solution_refs: [referenced.id] });
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    const refCard = (await screen.findByText("Version v1")).closest("li")!;
+    await user.click(within(refCard).getByRole("button", { name: "Archive" }));
+    let dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    expect(
+      await within(dialog).findByText(
+        "This version is still referenced by stories. Resolve those references before archiving.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(
+      within(screen.getByText("Version v2").closest("li")!).getByRole("button", { name: "Archive" }),
+    );
+    dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Version archived"));
+    await waitFor(() => expect(screen.queryByText("Version v2")).not.toBeInTheDocument());
+  });
+
+  it("shows a rev-conflict message when a version changes concurrently", async () => {
+    const user = userEvent.setup();
+    setRole("admin");
+    const { client } = setupSim();
+    const { epic, s2 } = await seedTwoVersions(client);
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+    await screen.findByText("Version v2");
+    // Move the version's rev behind the loaded list so If-Match fails.
+    await client.activateSolution(s2.id, s2.rev, "后台切换");
+    await user.click(
+      within(screen.getByText("Version v2").closest("li")!).getByRole("button", { name: "Archive" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    expect(
+      await within(dialog).findByText("This version changed since you loaded it. Refresh and try again."),
+    ).toBeInTheDocument();
+  });
+
+  it("downloads an attachment through the collab client", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    const uploaded = await client.uploadAttachment(
+      new File(["hello"], "solution.pdf", { type: "application/pdf" }),
+      workspaceScope(WS),
+    );
+    await client.createSolution({
+      scope: workspaceScope(WS),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "final",
+      reason: "有附件",
+      file: uploaded.id,
+    });
+    const downloadSpy = vi.spyOn(client, "downloadAttachment");
+    const createObjectURL = vi.fn(() => "blob:mock-url");
+    const revokeObjectURL = vi.fn();
+    const urlRecord = URL as unknown as Record<string, unknown>;
+    const hadCreate = Object.prototype.hasOwnProperty.call(URL, "createObjectURL");
+    const hadRevoke = Object.prototype.hasOwnProperty.call(URL, "revokeObjectURL");
+    const savedCreate = urlRecord.createObjectURL;
+    const savedRevoke = urlRecord.revokeObjectURL;
+    urlRecord.createObjectURL = createObjectURL;
+    urlRecord.revokeObjectURL = revokeObjectURL;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+      const card = (await screen.findByText("Version v1")).closest("li")!;
+      await user.click(within(card).getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(downloadSpy).toHaveBeenCalledWith(uploaded.id));
+      expect(createObjectURL).toHaveBeenCalled();
+      expect(clickSpy).toHaveBeenCalled();
+      expect(revokeObjectURL).toHaveBeenCalled();
+      expect(sim.requests.some((r) => r.path.endsWith("/download"))).toBe(true);
+    } finally {
+      if (hadCreate) urlRecord.createObjectURL = savedCreate;
+      else delete urlRecord.createObjectURL;
+      if (hadRevoke) urlRecord.revokeObjectURL = savedRevoke;
+      else delete urlRecord.revokeObjectURL;
+    }
+  });
+
+  it("reports a rev conflict when activating a version changed by someone else and offers reload", async () => {
+    const user = userEvent.setup();
+    const { client } = setupSim();
+    const { epic, s2 } = await seedTwoVersions(client);
+    // Someone else activates v2 after the page captured rev 1.
+    await client.activateSolution(s2.id, s2.rev, "后台切换");
+    const onReload = vi.fn();
+    renderPage(
+      <ActivateSolutionDialog
+        open
+        onOpenChange={() => {}}
+        solution={{ ...s2 }}
+        epicId={epic.id}
+        onReload={onReload}
+      />,
+      client,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Reason"), "切换");
+    await user.click(within(dialog).getByRole("button", { name: "Set current" }));
+    expect(
+      await within(dialog).findByText("This version changed since you loaded it. Refresh and try again."),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Refresh" }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables mutation controls for guests and non-admin archive", async () => {
+    setRole("guest");
+    const { client } = setupSim();
+    const { epic } = await seedTwoVersions(client);
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    const v2Card = (await screen.findByText("Version v2")).closest("li")!;
+    expect(screen.getByRole("button", { name: "Upload version" })).toBeDisabled();
+    expect(within(v2Card).getByRole("button", { name: "Set current" })).toBeDisabled();
+    expect(within(v2Card).getByRole("button", { name: "Archive" })).toBeDisabled();
+  });
+});

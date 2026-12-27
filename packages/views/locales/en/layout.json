@@ -15,7 +15,8 @@
     "apps": "Apps",
     "settings": "Settings",
     "views": "Views",
-    "docs": "Docs"
+    "docs": "Docs",
+    "collab": "Epics"
   },
   "tab": {
     "issue": "Issue",
@@ -33,7 +34,8 @@
     "my_agents": "My agents' work",
     "unknown": "Unknown page",
     "doc": "Doc",
-    "docFolder": "Folder"
+    "docFolder": "Folder",
+    "epic": "Epic"
   },
   "help": {
     "trigger": "Help",

@@ -15,7 +15,8 @@
     "apps": "앱",
     "settings": "설정",
     "views": "뷰",
-    "docs": "문서"
+    "docs": "문서",
+    "collab": "에픽"
   },
   "tab": {
     "issue": "태스크",
@@ -33,7 +34,8 @@
     "my_agents": "내 에이전트의 작업",
     "unknown": "알 수 없는 페이지",
     "doc": "문서",
-    "docFolder": "폴더"
+    "docFolder": "폴더",
+    "epic": "에픽"
   },
   "help": {
     "trigger": "도움말",

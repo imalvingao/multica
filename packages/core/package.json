@@ -241,7 +241,8 @@
     "./runtimes/qoder": "./runtimes/qoder.ts",
     "./undo": "./undo/index.ts",
     "./docs": "./docs/index.ts",
-    "./time/natural": "./time/natural.ts"
+    "./time/natural": "./time/natural.ts",
+    "./collab": "./collab/index.ts"
   },
   "dependencies": {
     "@formatjs/intl-localematcher": "catalog:",

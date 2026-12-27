@@ -15,7 +15,8 @@
     "apps": "Apps",
     "settings": "Configurações",
     "views": "Visualizações",
-    "docs": "Documentos"
+    "docs": "Documentos",
+    "collab": "Épicos"
   },
   "tab": {
     "issue": "Tarefa",
@@ -33,7 +34,8 @@
     "my_agents": "Trabalho dos meus agentes",
     "unknown": "Página desconhecida",
     "doc": "Documento",
-    "docFolder": "Pasta"
+    "docFolder": "Pasta",
+    "epic": "Épico"
   },
   "help": {
     "trigger": "Ajuda",

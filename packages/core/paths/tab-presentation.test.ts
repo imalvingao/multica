@@ -131,8 +131,22 @@ describe("resolveTabPresentation — direct resources", () => {
     });
   });
 
-  it("never borrows the Issues icon while a resource is loading", () => {
-    // A pending issue uses issue-status (not the ListTodo page icon); a pending
+  it("collab epics page uses its nav icon and epic detail shows a type icon + title", () => {
+    expect(present("/acme/collab/epics")).toEqual({
+      visual: { kind: "icon", icon: "BookOpenText" },
+      title: { kind: "nav", navKey: "collab" },
+    });
+    expect(present("/acme/collab/epics/e1")).toEqual({
+      visual: { kind: "icon", icon: "BookOpenText" },
+      title: { kind: "tab", tabKey: "epic" },
+    });
+    expect(present("/acme/collab/epics/e1", { epic: { title: "支付重构" } })).toEqual({
+      visual: { kind: "icon", icon: "BookOpenText" },
+      title: { kind: "text", text: "支付重构" },
+    });
+  });
+
+  it("never borrows the Issues icon while a resource is loading", () => {    // A pending issue uses issue-status (not the ListTodo page icon); a pending
     // project uses project-icon; neither is the generic page fallback.
     expect(present("/acme/issues/i1").visual).toEqual({
       kind: "issue-status",

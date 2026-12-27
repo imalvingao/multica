@@ -19,6 +19,10 @@ describe("parseTabSubject", () => {
     ["/acme/usage", { kind: "page", page: "usage" }],
     ["/acme/runtimes", { kind: "page", page: "runtimes" }],
     ["/acme/skills", { kind: "page", page: "skills" }],
+    ["/acme/collab", { kind: "page", page: "collab" }],
+    ["/acme/collab/epics", { kind: "page", page: "collab" }],
+    ["/acme/collab/epics/e1", { kind: "epic", id: "e1" }],
+    ["/acme/collab/other", { kind: "unknown" }],
     ["/acme/apps", { kind: "page", page: "apps" }],
     ["/acme/settings", { kind: "page", page: "settings" }],
     // Resource details
@@ -97,6 +101,7 @@ describe("parseTabSubject", () => {
 describe("tabSubjectKey", () => {
   it("is stable for the same subject and distinct across selections", () => {
     expect(tabSubjectKey({ kind: "issue", id: "x" })).toBe("issue:x");
+    expect(tabSubjectKey({ kind: "epic", id: "e1" })).toBe("epic:e1");
     expect(tabSubjectKey({ kind: "chat", sessionId: null })).toBe("chat:");
     expect(tabSubjectKey({ kind: "chat", sessionId: "s1" })).toBe("chat:s1");
     expect(tabSubjectKey({ kind: "myAgents" })).not.toBe(

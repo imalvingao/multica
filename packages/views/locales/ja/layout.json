@@ -15,7 +15,8 @@
     "apps": "アプリ",
     "settings": "設定",
     "views": "ビュー",
-    "docs": "ドキュメント"
+    "docs": "ドキュメント",
+    "collab": "エピック"
   },
   "tab": {
     "issue": "タスク",
@@ -33,7 +34,8 @@
     "my_agents": "マイエージェントの作業",
     "unknown": "不明なページ",
     "doc": "ドキュメント",
-    "docFolder": "フォルダー"
+    "docFolder": "フォルダー",
+    "epic": "エピック"
   },
   "help": {
     "trigger": "ヘルプ",

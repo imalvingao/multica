@@ -34,6 +34,8 @@ const DashboardPage = lazy(() => import("@multica/views/dashboard").then((m) => 
 const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components").then((m) => ({ default: m.AutopilotsPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
 const SkillsPage = lazy(() => import("@multica/views/skills").then((m) => ({ default: m.SkillsPage })));
+const EpicsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.EpicsPage })));
+const EpicDetailPage = lazy(() => import("./pages/epic-detail-page").then((m) => ({ default: m.EpicDetailPage })));
 const AppsPage = lazy(() => import("@multica/views/apps").then((m) => ({ default: m.AppsPage })));
 const DesktopRuntimesPage = lazy(() => import("./components/desktop-runtimes-page").then((m) => ({ default: m.DesktopRuntimesPage })));
 const DesktopAgentsPage = lazy(() => import("./components/desktop-agents-page").then((m) => ({ default: m.DesktopAgentsPage })));
@@ -148,6 +150,8 @@ export const appRoutes: RouteObject[] = [
           { path: "docs/:id/history", element: <DocHistoryRoute /> },
           { path: "skills", element: <SkillsPage /> },
           { path: "skills/:id", element: <SkillDetailPage /> },
+          { path: "collab/epics", element: <EpicsPage /> },
+          { path: "collab/epics/:id", element: <EpicDetailPage /> },
           { path: "apps", element: <AppsPage /> },
           { path: "apps/:slug", element: <AppDetailPage /> },
           { path: "agents", element: <DesktopAgentsPage /> },
