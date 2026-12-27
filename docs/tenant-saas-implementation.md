@@ -27,7 +27,13 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - **C4 onboarding**: application state machine with email/phone verification,
   manual review approve/reject/resubmit, independent SMTP/SMS/log channels,
   TTL/single-use/attempt/resend/daily throttles, production guards, `/api/config`
-  exposure.
+  exposure. Tenant-purpose verification codes and throttles live in the dedicated
+  `tenant_verification_code` and `tenant_verification_throttle` tables created by
+  `1129_tenant_verification_storage`, with the lookup index from
+  `1130_tenant_verification_code_lookup_idx`; the upstream `verification_code`
+  table and its login/account-deletion/two-factor purposes are unchanged. Tenant
+  code rows store only `code_hash`, with no plaintext code or upstream backfill,
+  and writes reject purposes outside the four tenant purposes.
 - **Contract alignment (frontend integration)**: `GET /api/invitations`
   envelope + tenant invitation accept/decline; `restricted_items` member list;
   single-member PATCH/admin-transfer responses; `GET /api/agents/{id}/transfers`;
@@ -357,17 +363,25 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - **Tenant switch**: `switchTenant` updates `X-Tenant-ID`, cancels in-flight
   queries, removes every non-account query root (`me`, `app-config` stay), and
   wipes the local search index; late responses cannot repopulate the cache.
-- **Verification (2026-12-27)**: `@multica/core` 350 files / 4841 passed / 1
-  skipped; targeted core/views/desktop tests cover route parsing, surface
-  selection, menu/cleanup registration, overlay routing, switcher context and
-  cache clearing; `pnpm lint`, `check:ui-tokens`, `check:ui-motion` pass.
-  Isolated real-server Playwright checks passed for the tenant switcher and
-  platform console routes (`E2E-02`). Full onboarding registration E2E
-  (`E2E-01`) remains blocked by the pre-existing `verification_code_purpose_check`
-  conflict between migrations 988 and 1110 (documented in T-16g), not by the
-  frontend routes. Desktop packaging/installers were not built. Existing
-  unrelated test/typecheck baseline failures remain in `@multica/web` /
-  `@multica/views` tab tests and `@multica/desktop` updater/diagnostic files.
+- **Verification (2026-12-27)**: targeted core/views/desktop/web suites cover
+  route parsing, surface selection, menu/cleanup registration, overlay routing,
+  switcher context and cache clearing (14 files / 138 tests passed: core 4/34,
+  views 5/43, desktop 3/50, web 2/11); `pnpm lint`, `check:ui-tokens`,
+  `check:ui-motion` pass. An isolated fresh PostgreSQL database was migrated
+  through `1130_tenant_verification_code_lookup_idx`; the default tenant admin
+  was activated in dual mode, then the real API built from the final server
+  verification-storage baseline ran in tenant mode with onboarding enabled and
+  the Next.js web app served the routes. Playwright passed `E2E-01`
+  (self-service onboarding verifies email and phone then submits for review),
+  the tenant switcher cache-reset scenario, and `E2E-02` (platform admin creates
+  an enterprise, assigns an administrator and activates it): 3 passed (7.2s).
+  Post-run database checks showed one used `tenant_verification_code` row for
+  each of the email and phone onboarding purposes, matching rows in
+  `tenant_verification_throttle`, zero tenant-purpose rows in upstream
+  `verification_code`, and the `idx_tenant_verification_code_lookup` index.
+  Desktop packaging/installers were not built. Existing unrelated
+  test/typecheck baseline failures remain in `@multica/web` / `@multica/views`
+  tab tests and `@multica/desktop` updater/diagnostic files.
 
 ## Known limitations / not yet verified
 
