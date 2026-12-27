@@ -15,6 +15,8 @@ export const collabKeys = {
     [...collabKeys.releases(tenantId), "list", scopeKey(scope), state ?? ""] as const,
   releaseDetail: (tenantId: string, id: string) =>
     [...collabKeys.releases(tenantId), "detail", id] as const,
+  releaseParents: (tenantId: string, scope: CollabScope | null) =>
+    [...collabKeys.releases(tenantId), "parents", scopeKey(scope)] as const,
 };
 
 export function iterationListInfiniteOptions(
@@ -75,11 +77,17 @@ export function releaseDetailOptions(tenantId: string, id: string) {
   });
 }
 
-/** All releases in the tenant, used to populate the parent-release picker. */
-export function releaseParentOptionsOptions(tenantId: string) {
+/**
+ * Releases in the exact scope of the release being created or edited, used to
+ * populate the parent-release picker. The release list endpoint filters by
+ * exact scope, so a tenant-wide query would never return workspace/project
+ * parents.
+ */
+export function releaseParentOptionsOptions(tenantId: string, scope: CollabScope | null) {
+  const validScope = !!scope && validateScope(scope) === null;
   return queryOptions({
-    queryKey: [...collabKeys.releases(tenantId), "parents"] as const,
-    queryFn: () => collabApi.listReleases({ scope: { kind: "tenant", tenant_id: tenantId }, limit: 200 }),
-    enabled: !!tenantId,
+    queryKey: collabKeys.releaseParents(tenantId, scope),
+    queryFn: () => collabApi.listReleases({ scope: scope!, limit: 200 }),
+    enabled: !!tenantId && validScope,
   });
 }

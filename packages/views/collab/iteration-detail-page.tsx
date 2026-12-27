@@ -118,6 +118,9 @@ export function IterationDetailPage({
 
   const iteration = query.data?.data;
   if (!iteration) return null;
+  const allowedActions = query.data?.allowed_actions ?? [];
+  const canUpdate = allowedActions.includes("update");
+  const canTransition = allowedActions.includes("transition");
 
   return (
     <CollabPageShell
@@ -167,6 +170,12 @@ export function IterationDetailPage({
                   ))}
                 </ul>
               )}
+              <p
+                className="pt-1 text-caption text-muted-foreground"
+                data-testid="iteration-requirements-filter-hint"
+              >
+                {t(($) => $.iterations.requirements_filter_hint)}
+              </p>
             </DetailField>
             <DetailField label={t(($) => $.iterations.fields.state)}>
               <IterationStateBadge state={iteration.state} />
@@ -219,23 +228,27 @@ export function IterationDetailPage({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t(($) => $.iterations.transitions.title)}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <IterationTransitionSection iteration={iteration} tenantId={ctx.tenantId} />
-        </CardContent>
-      </Card>
+      {canTransition ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t(($) => $.iterations.transitions.title)}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <IterationTransitionSection iteration={iteration} tenantId={ctx.tenantId} />
+          </CardContent>
+        </Card>
+      ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t(($) => $.iterations.edit.title)}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <IterationEditForm key={iteration.rev} iteration={iteration} tenantId={ctx.tenantId} />
-        </CardContent>
-      </Card>
+      {canUpdate ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t(($) => $.iterations.edit.title)}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <IterationEditForm key={iteration.rev} iteration={iteration} tenantId={ctx.tenantId} />
+          </CardContent>
+        </Card>
+      ) : null}
     </CollabPageShell>
   );
 }
@@ -373,7 +386,7 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
         </FormField>
       </div>
       <FormErrorsSummary errors={errors} />
-      <PermissionHint>{t(($) => $.permission.scope_change_hint)}</PermissionHint>
+      {locked ? null : <PermissionHint>{t(($) => $.permission.scope_change_hint)}</PermissionHint>}
       {update.error ? <ErrorAlert error={update.error} /> : null}
       <div>
         <Button type="submit" disabled={update.isPending} data-testid="save-iteration">

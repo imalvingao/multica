@@ -23,7 +23,7 @@ import { useAuthStore } from "@multica/core/auth";
 import { paths } from "@multica/core/paths";
 import { myTenantsOptions, tenantDetailOptions } from "@multica/core/tenant/queries";
 import type { MyTenantDetail } from "@multica/core/tenant/schema";
-import { switchTenant } from "@multica/core/tenant/store";
+import { switchTenant, useCurrentTenantId } from "@multica/core/tenant/store";
 import { cn } from "@multica/ui/lib/utils";
 import { AppLink, useNavigation } from "../navigation";
 import { useT } from "../i18n";
@@ -129,6 +129,19 @@ export function TenantConsoleShell({
   const authLoading = useAuthStore((s) => s.isLoading);
   const mine = useQuery({ ...myTenantsOptions(), enabled: !!user });
   const detail = useQuery({ ...tenantDetailOptions(tenantId), enabled: !!user && !!tenantId });
+  const queryClient = useQueryClient();
+  const currentTenantId = useCurrentTenantId();
+  const memberships = mine.data ?? [];
+  const membership = memberships.find((item) => item.id === tenantId);
+  const isMember = !!membership;
+
+  // A direct console URL must become the active tenant context so the API
+  // client stamps the matching X-Tenant-ID on nested collab requests.
+  React.useEffect(() => {
+    if (tenantId && isMember && currentTenantId !== tenantId) {
+      switchTenant(queryClient, tenantId);
+    }
+  }, [tenantId, isMember, currentTenantId, queryClient]);
 
   const nextPath = React.useMemo(() => {
     if (typeof window !== "undefined") return window.location.pathname;
@@ -172,8 +185,6 @@ export function TenantConsoleShell({
     );
   }
 
-  const memberships = mine.data ?? [];
-  const membership = memberships.find((item) => item.id === tenantId);
   if (mine.isSuccess && !membership) {
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6 px-6 py-16">
@@ -204,7 +215,7 @@ export function TenantConsoleShell({
   }
 
   const tenant = detail.data;
-  if (!tenant || !membership) {
+  if (!tenant || !membership || currentTenantId !== tenantId) {
     return (
       <div className="mx-auto w-full max-w-6xl px-6 py-10">
         <LoadingBlock />

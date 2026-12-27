@@ -125,7 +125,7 @@
     "goal_hint": "可选，最多 2000 个字符。",
     "requirements_hint": "按顺序填写需求 ID。保存时整组替换关联需求，移除全部行即清空关联。",
     "requirements_filter_hint": "仅显示你可读取的需求；如存在不可见关联，替换关联列表将被服务端拒绝。",
-    "requirements_empty": "暂无关联需求。",
+    "requirements_empty": "暂无可见的关联需求。",
     "requirements_add": "添加需求",
     "requirements_remove": "移除需求"
   },
@@ -138,9 +138,11 @@
     "load_error": "加载版本失败。",
     "parent_hint": "补丁版本和临时版本必须选择父版本；主版本创建时可省略父版本，已关联的父版本不可移除。",
     "parent_none": "无父版本",
+    "parent_hidden": "父版本引用不可见或不可用。",
+    "parent_unresolved": "当前作用域未列出该父版本。",
     "must_merge_hint": "补丁版本和临时版本默认必须合并；主版本默认不强制合并。",
     "content_hint": "每条内容包括类型与 ID 两项，不允许重复。",
-    "content_empty": "暂无内容引用。",
+    "content_empty": "暂无可见的内容引用。",
     "content_add": "添加引用",
     "content_remove": "移除引用",
     "fields": {

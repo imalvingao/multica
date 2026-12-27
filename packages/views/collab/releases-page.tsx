@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Select,
@@ -18,7 +18,12 @@ import {
   TableHeader,
   TableRow,
 } from "@multica/ui/components/ui/table";
-import { RELEASE_STATUSES, releaseListInfiniteOptions, type ReleaseStatus } from "@multica/core/collab";
+import {
+  RELEASE_STATUSES,
+  releaseListInfiniteOptions,
+  releaseParentOptionsOptions,
+  type ReleaseStatus,
+} from "@multica/core/collab";
 import { AppLink, useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import type { CollabPaths } from "./paths";
@@ -38,6 +43,10 @@ import {
   ReleaseStateBadge,
   formatDateTime,
 } from "./components/common";
+import {
+  releaseParentText,
+  resolveReleaseParent,
+} from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
 
 export function releaseStateLabel(t: ReturnType<typeof useT<"collab">>["t"], state: ReleaseStatus): string {
@@ -78,6 +87,8 @@ export function ReleasesPage({
   const scope = scopeDraftToScope(effectiveDraft);
   const query = useInfiniteQuery(releaseListInfiniteOptions(ctx.tenantId, scope, state || undefined));
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const parents = useQuery(releaseParentOptionsOptions(ctx.tenantId, scope));
+  const parentOptions = parents.data?.items ?? [];
 
   const stateItems = [
     { value: "all", label: t(($) => $.common.all_states) },
@@ -186,8 +197,18 @@ export function ReleasesPage({
                 <TableCell>
                   <ReleaseStateBadge state={item.state} />
                 </TableCell>
-                <TableCell className="font-mono text-caption">
-                  {item.parent ?? t(($) => $.releases.parent_none)}
+                <TableCell className="text-caption" data-testid={`release-parent-${item.id}`}>
+                  {releaseParentText(
+                    t,
+                    resolveReleaseParent({
+                      parent: item.parent,
+                      releaseKind: item.kind,
+                      options: parentOptions,
+                      loading: parents.isLoading,
+                      loaded: parents.isSuccess,
+                      selfId: item.id,
+                    }),
+                  )}
                 </TableCell>
                 <TableCell>{item.target}</TableCell>
                 <TableCell>{formatDateTime(item.updated_at)}</TableCell>

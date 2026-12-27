@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { configStore } from "@multica/core/config";
+import {
+  getCurrentTenantId,
+  resetTenantContextForTests,
+  setCurrentTenantId,
+} from "@multica/core/tenant/store";
 import { renderWithI18n } from "../test/i18n";
 
 const api = vi.hoisted(() => ({
@@ -86,6 +91,7 @@ function renderPage(ui: React.ReactElement) {
 }
 
 beforeEach(() => {
+  resetTenantContextForTests();
   auth.user = { id: "u1" };
   configStore.getState().setTenantConfig({
     tenant_mode: "tenant",
@@ -131,6 +137,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetTenantContextForTests();
   vi.clearAllMocks();
 });
 
@@ -173,6 +180,20 @@ describe("TenantConsoleShell", () => {
     api.getTenant.mockResolvedValue({ ...DETAIL, status: "suspended", suspend_reason: "Non-payment" });
     renderPage(<TenantOverviewPage tenantId="t1" />);
     expect(await screen.findByText(/This enterprise is suspended/i)).toBeInTheDocument();
+  });
+
+  it("syncs a direct console URL tenant over a stale tenant context", async () => {
+    setCurrentTenantId("t2");
+    renderPage(<TenantOverviewPage tenantId="t1" />);
+    expect(await screen.findByText("Enterprise overview")).toBeInTheDocument();
+    expect(getCurrentTenantId()).toBe("t1");
+  });
+
+  it("does not switch the tenant context for a tenant the caller does not belong to", async () => {
+    setCurrentTenantId("t2");
+    renderPage(<TenantOverviewPage tenantId="t-unknown" />);
+    expect(await screen.findByText("No access to this enterprise")).toBeInTheDocument();
+    expect(getCurrentTenantId()).toBe("t2");
   });
 });
 

@@ -55,6 +55,11 @@ import {
 } from "./components/common";
 import { ContentRefsEditor } from "./components/content-refs-editor";
 import { FormErrorsSummary, FormField } from "./components/form";
+import {
+  releaseOptionLabel,
+  releaseParentText,
+  resolveReleaseParent,
+} from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
 import { TransitionPanel } from "./components/transition-panel";
 
@@ -103,6 +108,9 @@ export function ReleaseDetailPage({
   const { t } = useT("collab");
   const ctx = useCollabPageContext(tenantIdProp, pathsProp);
   const query = useQuery(releaseDetailOptions(ctx.tenantId, id));
+  const parentQuery = useQuery(
+    releaseParentOptionsOptions(ctx.tenantId, query.data?.data?.scope ?? null),
+  );
   const paths = ctx.paths;
 
   if (!paths) {
@@ -147,6 +155,19 @@ export function ReleaseDetailPage({
 
   const release = query.data?.data;
   if (!release) return null;
+  // The server returns allowed_actions on every detail envelope; hide edit and
+  // transition surfaces the caller cannot use.
+  const allowedActions = query.data?.allowed_actions ?? [];
+  const canUpdate = allowedActions.includes("update");
+  const canTransition = allowedActions.includes("transition");
+  const parentDisplay = resolveReleaseParent({
+    parent: release.parent,
+    releaseKind: release.kind,
+    options: parentQuery.data?.items ?? [],
+    loading: parentQuery.isLoading,
+    loaded: parentQuery.isSuccess,
+    selfId: release.id,
+  });
 
   return (
     <CollabPageShell
@@ -187,8 +208,8 @@ export function ReleaseDetailPage({
             <DetailField label={t(($) => $.releases.fields.state)}>
               <ReleaseStateBadge state={release.state} />
             </DetailField>
-            <DetailField label={t(($) => $.releases.fields.parent)} mono>
-              {release.parent ?? t(($) => $.releases.parent_none)}
+            <DetailField label={t(($) => $.releases.fields.parent)}>
+              <span data-testid="release-parent-value">{releaseParentText(t, parentDisplay)}</span>
             </DetailField>
             <DetailField label={t(($) => $.releases.fields.main)} mono>
               {release.main}
@@ -254,26 +275,36 @@ export function ReleaseDetailPage({
               ))}
             </ul>
           )}
+          <p
+            className="pt-2 text-caption text-muted-foreground"
+            data-testid="release-references-filter-hint"
+          >
+            {t(($) => $.releases.references_filter_hint)}
+          </p>
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t(($) => $.releases.transitions.title)}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ReleaseTransitionSection release={release} tenantId={ctx.tenantId} />
-        </CardContent>
-      </Card>
+      {canTransition ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t(($) => $.releases.transitions.title)}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ReleaseTransitionSection release={release} tenantId={ctx.tenantId} />
+          </CardContent>
+        </Card>
+      ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t(($) => $.releases.edit.title)}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ReleaseEditForm key={release.rev} release={release} tenantId={ctx.tenantId} />
-        </CardContent>
-      </Card>
+      {canUpdate ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t(($) => $.releases.edit.title)}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ReleaseEditForm key={release.rev} release={release} tenantId={ctx.tenantId} />
+          </CardContent>
+        </Card>
+      ) : null}
     </CollabPageShell>
   );
 }
@@ -320,22 +351,39 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
   const [content, setContent] = useState<ReleaseContentRow[]>(initial.content);
   const [errors, setErrors] = useState<FieldErrors>({});
   const locked = isScopeChangeLocked(release);
+  const targetScope = scopeDraftToScope(scopeDraft);
 
-  const { data: parentPage } = useQuery({
-    ...releaseParentOptionsOptions(ctx.tenantId),
-    enabled: !!ctx.tenantId,
-  });
-  const parentOptions = parentPage?.items ?? [];
+  // Parent candidates follow the currently selected edit scope (which starts
+  // as the release scope and is locked after sync).
+  const { data: parentPage, isLoading: parentsLoading } = useQuery(
+    releaseParentOptionsOptions(ctx.tenantId, targetScope),
+  );
+  const parentOptions = (parentPage?.items ?? []).filter((item) => item.id !== release.id);
   const parentItems = [
     // Contract v0.1.1: an existing parent cannot be detached (PATCH null/"" is
     // rejected), so the "no parent" option only appears when none is linked.
-    ...(release.parent
-      ? []
-      : [{ value: "__none__", label: t(($) => $.releases.parent_none) }]),
-    ...(release.parent && !parentOptions.some((item) => item.id === release.parent)
-      ? [{ value: release.parent, label: release.parent }]
+    ...(!release.parent
+      ? [
+          {
+            value: "__none__",
+            label:
+              release.kind === "major"
+                ? t(($) => $.releases.parent_none)
+                : t(($) => $.releases.parent_hidden),
+          },
+        ]
       : []),
-    ...parentOptions.map((item) => ({ value: item.id, label: item.number })),
+    ...(release.parent && !parentOptions.some((item) => item.id === release.parent)
+      ? [
+          {
+            value: release.parent,
+            label: parentsLoading
+              ? t(($) => $.common.loading)
+              : t(($) => $.releases.parent_unresolved),
+          },
+        ]
+      : []),
+    ...parentOptions.map((item) => ({ value: item.id, label: releaseOptionLabel(item) })),
   ];
 
   async function handleSubmit(event: React.FormEvent) {
@@ -471,7 +519,7 @@ function ReleaseEditForm({ release, tenantId }: { release: Release; tenantId: st
       <p className="text-caption text-muted-foreground">{t(($) => $.releases.references_filter_hint)}</p>
 
       <FormErrorsSummary errors={errors} />
-      <PermissionHint>{t(($) => $.permission.scope_change_hint)}</PermissionHint>
+      {locked ? null : <PermissionHint>{t(($) => $.permission.scope_change_hint)}</PermissionHint>}
       {update.error ? <ErrorAlert error={update.error} /> : null}
 
       <div>

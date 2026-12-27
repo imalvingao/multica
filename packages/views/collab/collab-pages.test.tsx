@@ -284,6 +284,28 @@ function bodyOf(req: CapturedRequest | undefined): Record<string, unknown> {
   return req.body as Record<string, unknown>;
 }
 
+function matchesScope(
+  req: CapturedRequest,
+  scope: { kind: string; tenant_id: string; workspace_id?: string; project_id?: string },
+): boolean {
+  const params = req.url.searchParams;
+  if (params.get("scope_kind") !== scope.kind) return false;
+  if (params.get("tenant_id") !== scope.tenant_id) return false;
+  if (scope.kind !== "tenant" && params.get("workspace_id") !== scope.workspace_id) return false;
+  if (scope.kind === "project" && params.get("project_id") !== scope.project_id) return false;
+  return true;
+}
+
+function parentOptionRequests(): CapturedRequest[] {
+  return collabRequestsMatching("GET", "/api/collab/v1/releases").filter(
+    (req) => req.url.searchParams.get("limit") === "200",
+  );
+}
+
+function releasePage(options: Array<Record<string, unknown>> = []) {
+  return jsonResponse({ items: options, next_cursor: null });
+}
+
 describe("iterations list page", () => {
   it("lists iterations for the selected scope through the contract endpoint", async () => {
     collabHandler = () =>
@@ -583,6 +605,9 @@ describe("iteration detail page", () => {
     expect(screen.getByText("21 days")).toBeInTheDocument();
     expect(screen.getByTestId("permission-hint")).toBeInTheDocument();
     expect(screen.queryByTestId("new-iteration-button")).not.toBeInTheDocument();
+    expect(
+      screen.getAllByText("Changing the scope requires both the scope change and update permissions."),
+    ).toHaveLength(1);
 
     // No-op save reports no_changes instead of sending an empty patch.
     await user.click(screen.getByTestId("save-iteration"));
@@ -686,6 +711,9 @@ describe("iteration detail page", () => {
     await screen.findByRole("heading", { name: "Sprint 12" });
     expect(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).toBeInTheDocument();
     expect(screen.queryByTestId(`iteration-requirement-${IDS.REQ2}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId("iteration-requirements-filter-hint")).toHaveTextContent(
+      "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
+    );
 
     // Editing an unrelated field omits requirement_ids so hidden associations survive.
     await user.type(screen.getByLabelText("Name"), " edited");
@@ -735,6 +763,9 @@ describe("iteration detail page", () => {
     expect(
       screen.getByText("Scope is locked after sync and can no longer be changed."),
     ).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Changing the scope requires both the scope change and update permissions."),
+    ).toHaveLength(1);
     const kindSelect = screen.getByTestId("scope-kind-select");
     expect(kindSelect).toBeDisabled();
 
@@ -788,6 +819,45 @@ describe("iteration detail page", () => {
     expect(bodyOf(transition)).toEqual({ to: "plan", reason: "Reopening for follow-up" });
   });
 
+  it("uses readable-empty wording with a filter hint and hides edit and transition when not allowed", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        return jsonResponse({
+          data: iteration({ requirement_ids: [] }),
+          allowed_actions: [],
+          trace_id: "trace-1",
+        });
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<IterationDetailPage id={IDS.ITER} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "Sprint 12" });
+    expect(screen.getByText("No readable related requirements.")).toBeInTheDocument();
+    expect(screen.getByTestId("iteration-requirements-filter-hint")).toBeInTheDocument();
+    expect(screen.queryByTestId("save-iteration")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("transition-submit")).not.toBeInTheDocument();
+    expect(screen.queryByText("Edit iteration")).not.toBeInTheDocument();
+    expect(screen.queryByText("State changes")).not.toBeInTheDocument();
+  });
+
+  it("keeps transitions available while hiding edit when allowed_actions omits update", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/iterations/${IDS.ITER}`) {
+        return jsonResponse({
+          data: iteration(),
+          allowed_actions: ["transition"],
+          trace_id: "trace-1",
+        });
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<IterationDetailPage id={IDS.ITER} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "Sprint 12" });
+    expect(screen.getByTestId("transition-submit")).toBeInTheDocument();
+    expect(screen.queryByTestId("save-iteration")).not.toBeInTheDocument();
+    expect(screen.queryByText("Edit iteration")).not.toBeInTheDocument();
+  });
+
   it("shows the not-found state for missing or hidden iterations", async () => {
     collabHandler = () => errorResponse("NOT_FOUND", 404);
     renderPage(<IterationDetailPage id={IDS.ITER} tenantId={IDS.T} paths={wsPaths()} />);
@@ -807,13 +877,17 @@ describe("releases list page", () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
       if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
-        return jsonResponse({
-          items: [
-            release(),
-            release({ id: "55555555-5555-4555-8555-555555555559", number: "2.0.0", name: "Version 2", kind: "major", parent: null, target: "release/2.0.0", state: "published" }),
-          ],
-          next_cursor: null,
-        });
+        // Simulate T-05a exact-scope filtering: only workspace-scoped rows exist.
+        if (!matchesScope(req, WORKSPACE_SCOPE)) return releasePage();
+        if (req.url.searchParams.get("limit") === "200") {
+          return releasePage([
+            release({ id: IDS.PARENT, number: "1.1.0", name: "Base", kind: "major", parent: null, scope: WORKSPACE_SCOPE }),
+          ]);
+        }
+        return releasePage([
+          release({ scope: WORKSPACE_SCOPE }),
+          release({ id: "55555555-5555-4555-8555-555555555559", number: "2.0.0", name: "Version 2", kind: "major", parent: null, target: "release/2.0.0", state: "published", scope: WORKSPACE_SCOPE }),
+        ]);
       }
       return errorResponse("INTERNAL", 500);
     };
@@ -822,21 +896,54 @@ describe("releases list page", () => {
     expect(await screen.findByText("1.2.0")).toBeInTheDocument();
     expect(screen.getByText("Payments patch")).toBeInTheDocument();
     expect(screen.getByText("Version 2")).toBeInTheDocument();
-    expect(screen.getByTestId(`release-row-${IDS.REL}`)).toHaveTextContent(IDS.PARENT);
+    await waitFor(() =>
+      expect(screen.getByTestId(`release-parent-${IDS.REL}`)).toHaveTextContent("1.1.0 — Base"),
+    );
+    expect(screen.getByTestId(`release-parent-${IDS.REL}`)).not.toHaveTextContent(IDS.PARENT);
     expect(screen.getByText("2.0.0")).toBeInTheDocument();
     expect(screen.getByText("Published")).toBeInTheDocument();
     expect(screen.getByText("No parent")).toBeInTheDocument();
 
-    const listReq = collabRequestsMatching("GET", "/api/collab/v1/releases")[0]!;
+    const listReq = collabRequestsMatching("GET", "/api/collab/v1/releases").find(
+      (req) => req.url.searchParams.get("limit") !== "200",
+    )!;
     expect(listReq.url.searchParams.get("scope_kind")).toBe("workspace");
     expect(listReq.url.searchParams.get("tenant_id")).toBe(IDS.T);
     expect(listReq.url.searchParams.get("workspace_id")).toBe(IDS.W);
+    const parentReq = parentOptionRequests()[0]!;
+    expect(parentReq.url.searchParams.get("scope_kind")).toBe("workspace");
+    expect(parentReq.url.searchParams.get("workspace_id")).toBe(IDS.W);
 
     await user.click(screen.getByTestId("new-release-button"));
     await waitFor(() => expect(pushes).toHaveLength(1));
     expect(pushes[0]).toBe(
       `${wsPaths().releaseNew()}?scope_kind=workspace&tenant_id=${IDS.T}&workspace_id=${IDS.W}`,
     );
+  });
+
+  it("shows hidden and unresolved parent wording without raw UUIDs", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        if (req.url.searchParams.get("limit") === "200") return releasePage();
+        return releasePage([
+          release({ id: "55555555-5555-4555-8555-555555555558", number: "1.2.1", kind: "patch", parent: null }),
+          release({ id: "55555555-5555-4555-8555-555555555559", number: "1.2.2", kind: "patch", parent: IDS.PARENT }),
+        ]);
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleasesPage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByText("1.2.1");
+    await waitFor(() => {
+      expect(screen.getByTestId("release-parent-55555555-5555-4555-8555-555555555558")).toHaveTextContent(
+        "Parent reference is hidden or unavailable.",
+      );
+      expect(screen.getByTestId("release-parent-55555555-5555-4555-8555-555555555559")).toHaveTextContent(
+        "Parent reference is not listed in this scope.",
+      );
+    });
+    expect(screen.queryByText(IDS.PARENT)).not.toBeInTheDocument();
+    expect(screen.queryByText("No parent")).not.toBeInTheDocument();
   });
 
   it("shows the empty state and supports state filtering", async () => {
@@ -891,11 +998,17 @@ describe("release create page", () => {
     expect(collabRequestsMatching("POST", "/api/collab/v1/releases")).toHaveLength(0);
   });
 
-  it("creates a patch release with parent and content references", async () => {
+  it("creates a patch release with scope-filtered parent options and content references", async () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
       if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
-        return jsonResponse({ items: [release({ id: IDS.PARENT, number: "1.1.0", parent: null })], next_cursor: null });
+        // Exact-scope behavior: parent candidates exist only for this workspace.
+        if (!matchesScope(req, WORKSPACE_SCOPE) || req.url.searchParams.get("limit") !== "200") {
+          return releasePage();
+        }
+        return releasePage([
+          release({ id: IDS.PARENT, number: "1.1.0", name: "Base", kind: "major", parent: null, scope: WORKSPACE_SCOPE }),
+        ]);
       }
       if (req.method === "POST" && req.url.pathname === "/api/collab/v1/releases") {
         return jsonResponse(releaseEnvelope({ parent: IDS.PARENT, content: [{ kind: "change", id: IDS.CONTENT2 }] }), 201);
@@ -904,19 +1017,24 @@ describe("release create page", () => {
     };
     const { pushes } = renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByTestId("submit-release");
-    // Parent options are fetched tenant-wide for the picker.
-    await waitFor(() => {
-      const parentReq = collabRequestsMatching("GET", "/api/collab/v1/releases")[0];
-      expect(parentReq!.url.searchParams.get("scope_kind")).toBe("tenant");
-      expect(parentReq!.url.searchParams.get("limit")).toBe("200");
-    });
+    // No parent query before an explicit scope is chosen.
+    expect(parentOptionRequests()).toHaveLength(0);
 
     await chooseWorkspace(user);
+    await waitFor(() => expect(parentOptionRequests()).toHaveLength(1));
+    const parentReq = parentOptionRequests()[0]!;
+    expect(parentReq.url.searchParams.get("scope_kind")).toBe("workspace");
+    expect(parentReq.url.searchParams.get("tenant_id")).toBe(IDS.T);
+    expect(parentReq.url.searchParams.get("workspace_id")).toBe(IDS.W);
+    expect(parentReq.url.searchParams.get("limit")).toBe("200");
+    expect(screen.queryByText(IDS.PARENT)).not.toBeInTheDocument();
+
     await user.type(screen.getByLabelText("Version number"), "1.2.0");
     await user.click(screen.getByTestId("release-kind-select"));
     await user.click(await screen.findByRole("option", { name: "Patch" }));
+    await waitFor(() => expect(screen.getByTestId("release-parent-select")).toBeEnabled());
     await user.click(screen.getByTestId("release-parent-select"));
-    await user.click(await screen.findByRole("option", { name: "1.1.0" }));
+    await user.click(await screen.findByRole("option", { name: "1.1.0 — Base" }));
     await user.type(screen.getByLabelText("Target branch"), "release/1.2.0");
     await user.click(screen.getByRole("button", { name: "Add reference" }));
     await user.type(screen.getByTestId("content-id-0"), IDS.CONTENT2);
@@ -936,6 +1054,61 @@ describe("release create page", () => {
       target: "release/1.2.0",
       must_merge: true,
       content: [{ kind: "change", id: IDS.CONTENT2 }],
+    });
+  });
+
+  it("queries parent options with the deep-linked project scope", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(
+      {},
+      "",
+      `/?scope_kind=project&tenant_id=${IDS.T}&workspace_id=${IDS.W}&project_id=${IDS.P}`,
+    );
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        if (!matchesScope(req, PROJECT_SCOPE) || req.url.searchParams.get("limit") !== "200") {
+          return releasePage();
+        }
+        return releasePage([
+          release({ id: IDS.PARENT, number: "1.0.0", name: "Billing base", kind: "major", parent: null, scope: PROJECT_SCOPE }),
+        ]);
+      }
+      if (req.method === "POST" && req.url.pathname === "/api/collab/v1/releases") {
+        return jsonResponse(releaseEnvelope({ scope: PROJECT_SCOPE, parent: IDS.PARENT, content: [] }), 201);
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseCreatePage tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByTestId("submit-release");
+    await waitFor(() => expect(parentOptionRequests()).toHaveLength(1));
+    const parentReq = parentOptionRequests()[0]!;
+    expect(parentReq.url.searchParams.get("scope_kind")).toBe("project");
+    expect(parentReq.url.searchParams.get("tenant_id")).toBe(IDS.T);
+    expect(parentReq.url.searchParams.get("workspace_id")).toBe(IDS.W);
+    expect(parentReq.url.searchParams.get("project_id")).toBe(IDS.P);
+    expect(parentReq.url.searchParams.get("limit")).toBe("200");
+
+    await user.type(screen.getByLabelText("Version number"), "1.0.1");
+    await user.click(screen.getByTestId("release-kind-select"));
+    await user.click(await screen.findByRole("option", { name: "Patch" }));
+    await waitFor(() => expect(screen.getByTestId("release-parent-select")).toBeEnabled());
+    await user.click(screen.getByTestId("release-parent-select"));
+    await user.click(await screen.findByRole("option", { name: "1.0.0 — Billing base" }));
+    await user.type(screen.getByLabelText("Target branch"), "release/1.0.1");
+    await user.click(screen.getByTestId("submit-release"));
+
+    await waitFor(() =>
+      expect(collabRequestsMatching("POST", "/api/collab/v1/releases")).toHaveLength(1),
+    );
+    expect(bodyOf(collabRequestsMatching("POST", "/api/collab/v1/releases")[0])).toEqual({
+      scope: PROJECT_SCOPE,
+      number: "1.0.1",
+      kind: "patch",
+      parent: IDS.PARENT,
+      main: "main",
+      target: "release/1.0.1",
+      must_merge: true,
+      content: [],
     });
   });
 
@@ -1053,7 +1226,12 @@ describe("release detail page", () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
       if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
-        return jsonResponse({ items: [release({ id: IDS.PARENT, number: "1.1.0", parent: null })], next_cursor: null });
+        if (!matchesScope(req, PROJECT_SCOPE) || req.url.searchParams.get("limit") !== "200") {
+          return releasePage();
+        }
+        return releasePage([
+          release({ id: IDS.PARENT, number: "1.1.0", name: "Base", kind: "major", parent: null, scope: PROJECT_SCOPE }),
+        ]);
       }
       if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
         return jsonResponse(
@@ -1090,7 +1268,15 @@ describe("release detail page", () => {
     expect(screen.getByText("Scope is locked after sync and can no longer be changed.")).toBeInTheDocument();
     expect(screen.getByTestId("scope-kind-select")).toBeDisabled();
     expect(screen.queryByTestId("new-release-button")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("release-parent-value")).toHaveTextContent("1.1.0 — Base"),
+    );
+    // Locked scope change hint is rendered once by ScopeSelector, not duplicated by the form.
+    expect(
+      screen.getAllByText("Changing the scope requires both the scope change and update permissions."),
+    ).toHaveLength(1);
 
+    const parentFetchesBeforeSave = parentOptionRequests().length;
     const targetInput = screen.getByLabelText("Target branch");
     await user.clear(targetInput);
     await user.type(targetInput, "release/1.2.1");
@@ -1117,6 +1303,8 @@ describe("release detail page", () => {
           ?.data?.rev,
       ).toBe(4),
     );
+    // Parent candidates are invalidated and refetched after a successful update.
+    await waitFor(() => expect(parentOptionRequests().length).toBeGreaterThan(parentFetchesBeforeSave));
 
     await user.click(screen.getByTestId("transition-submit"));
     await waitFor(() =>
@@ -1133,17 +1321,19 @@ describe("release detail page", () => {
     expect((await screen.findAllByText("In development")).length).toBeGreaterThan(0);
   });
 
-  it("hides detaching an existing parent and maps parent validation errors", async () => {
+  it("hides detaching an existing parent, excludes self, and maps parent validation errors", async () => {
     const user = userEvent.setup();
     collabHandler = (req) => {
       if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
-        return jsonResponse({
-          items: [
-            release({ id: IDS.PARENT, number: "1.1.0", name: "Base", parent: null }),
-            release({ id: "55555555-5555-4555-8555-555555555550", number: "1.0.0", name: "Older", parent: null }),
-          ],
-          next_cursor: null,
-        });
+        if (!matchesScope(req, PROJECT_SCOPE) || req.url.searchParams.get("limit") !== "200") {
+          return releasePage();
+        }
+        return releasePage([
+          // The exact-scope list includes the release itself; it must not be a parent candidate.
+          release({ id: IDS.REL, number: "1.2.0", name: "Payments patch", scope: PROJECT_SCOPE }),
+          release({ id: IDS.PARENT, number: "1.1.0", name: "Base", kind: "major", parent: null, scope: PROJECT_SCOPE }),
+          release({ id: "55555555-5555-4555-8555-555555555550", number: "1.0.0", name: "Older", kind: "major", parent: null, scope: PROJECT_SCOPE }),
+        ]);
       }
       if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
         return jsonResponse(releaseEnvelope({ rev: 2 }));
@@ -1155,11 +1345,22 @@ describe("release detail page", () => {
     };
     renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByRole("heading", { name: "1.2.0" });
+    await waitFor(() => expect(parentOptionRequests()).toHaveLength(1));
+    const parentReq = parentOptionRequests()[0]!;
+    expect(parentReq.url.searchParams.get("scope_kind")).toBe("project");
+    expect(parentReq.url.searchParams.get("workspace_id")).toBe(IDS.W);
+    expect(parentReq.url.searchParams.get("project_id")).toBe(IDS.P);
+    expect(parentReq.url.searchParams.get("limit")).toBe("200");
+    // Unlocked edit still shows the scope-change hint once (form-level).
+    expect(
+      screen.getAllByText("Changing the scope requires both the scope change and update permissions."),
+    ).toHaveLength(1);
 
     await user.click(screen.getByTestId("release-edit-parent-select"));
-    expect(await screen.findByRole("option", { name: "1.0.0" })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "1.0.0 — Older" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "1.2.0 — Payments patch" })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "No parent" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("option", { name: "1.0.0" }));
+    await user.click(screen.getByRole("option", { name: "1.0.0 — Older" }));
     await user.click(screen.getByTestId("save-release"));
 
     expect(await screen.findByTestId("collab-error")).toHaveTextContent(
@@ -1189,6 +1390,9 @@ describe("release detail page", () => {
     expect(
       screen.getByText("Scope is locked after sync and can no longer be changed."),
     ).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Changing the scope requires both the scope change and update permissions."),
+    ).toHaveLength(1);
 
     await user.type(screen.getByLabelText("Release name"), " updated");
     await user.click(screen.getByTestId("save-release"));
@@ -1219,8 +1423,12 @@ describe("release detail page", () => {
     };
     renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
     await screen.findByRole("heading", { name: "1.2.0" });
-    expect(screen.getAllByText("No content references yet.").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("No parent").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("No readable content references.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Parent reference is hidden or unavailable.").length).toBeGreaterThan(0);
+    expect(screen.queryByText("No parent")).not.toBeInTheDocument();
+    expect(screen.queryByText(IDS.PARENT)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Only readable parent and content references are displayed/).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("release-references-filter-hint")).toBeInTheDocument();
 
     const targetInput = screen.getByLabelText("Target branch");
     await user.clear(targetInput);
@@ -1242,6 +1450,70 @@ describe("release detail page", () => {
     expect(await screen.findByTestId("collab-error")).toHaveTextContent(
       "You do not have permission to perform this action.",
     );
+  });
+
+  it("shows unresolved parent wording instead of a raw parent UUID", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return releasePage();
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return jsonResponse(releaseEnvelope({ rev: 2, parent: IDS.PARENT }));
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+    await waitFor(() =>
+      expect(screen.getByTestId("release-parent-value")).toHaveTextContent(
+        "Parent reference is not listed in this scope.",
+      ),
+    );
+    expect(parentOptionRequests()[0]!.url.searchParams.get("scope_kind")).toBe("project");
+    expect(screen.queryByText(IDS.PARENT)).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByTestId("release-edit-parent-select"));
+    const options = await screen.findAllByRole("option", {
+      name: "Parent reference is not listed in this scope.",
+    });
+    expect(options.length).toBeGreaterThan(0);
+    expect(screen.queryByRole("option", { name: IDS.PARENT })).not.toBeInTheDocument();
+  });
+
+  it("hides edit and transition surfaces the detail envelope does not allow", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return releasePage();
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return jsonResponse({ data: release(), allowed_actions: [], trace_id: "trace-1" });
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+    expect(screen.queryByTestId("save-release")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("transition-submit")).not.toBeInTheDocument();
+    expect(screen.queryByText("Edit release")).not.toBeInTheDocument();
+    expect(screen.queryByText("State changes")).not.toBeInTheDocument();
+    // Overview remains readable and the parent still resolves.
+    expect(screen.getByTestId("release-parent-value")).toBeInTheDocument();
+  });
+
+  it("keeps edit available while hiding transition-only actions not listed in allowed_actions", async () => {
+    collabHandler = (req) => {
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/releases") {
+        return releasePage();
+      }
+      if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
+        return jsonResponse({ data: release(), allowed_actions: ["update"], trace_id: "trace-1" });
+      }
+      return errorResponse("INTERNAL", 500);
+    };
+    renderPage(<ReleaseDetailPage id={IDS.REL} tenantId={IDS.T} paths={wsPaths()} />);
+    await screen.findByRole("heading", { name: "1.2.0" });
+    expect(screen.getByTestId("save-release")).toBeInTheDocument();
+    expect(screen.queryByTestId("transition-submit")).not.toBeInTheDocument();
+    expect(screen.queryByText("State changes")).not.toBeInTheDocument();
   });
 
   it("maps merge and gate errors when closing a published release", async () => {

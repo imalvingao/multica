@@ -37,6 +37,7 @@ import {
 import { CollabPageShell, ErrorAlert, PermissionHint } from "./components/common";
 import { ContentRefsEditor } from "./components/content-refs-editor";
 import { FormErrorsSummary, FormField } from "./components/form";
+import { releaseOptionLabel } from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
 
 /**
@@ -65,14 +66,17 @@ export function ReleaseCreatePage({
   const [errors, setErrors] = useState<FieldErrors>({});
   const create = useCreateRelease(ctx.tenantId);
 
-  const { data: parentPage } = useQuery({
-    ...releaseParentOptionsOptions(ctx.tenantId),
-    enabled: !!ctx.tenantId,
-  });
+  const effectiveDraft = scopeDraft ?? readExplicitScopeDraft(ctx) ?? emptyCreateScopeDraft(ctx);
+  const scope = scopeDraftToScope(effectiveDraft);
+  // Parent candidates follow the selected creation scope because the release
+  // list endpoint filters by exact scope.
+  const { data: parentPage, isLoading: parentsLoading } = useQuery(
+    releaseParentOptionsOptions(ctx.tenantId, scope),
+  );
   const parentOptions = parentPage?.items ?? [];
   const parentItems = [
     { value: "__none__", label: t(($) => $.releases.parent_none) },
-    ...parentOptions.map((item) => ({ value: item.id, label: item.number })),
+    ...parentOptions.map((item) => ({ value: item.id, label: releaseOptionLabel(item) })),
   ];
   const kindItems = RELEASE_KINDS.map((value) => ({
     value,
@@ -84,8 +88,6 @@ export function ReleaseCreatePage({
           : t(($) => $.releases.kind.temp),
   }));
 
-  const effectiveDraft = scopeDraft ?? readExplicitScopeDraft(ctx) ?? emptyCreateScopeDraft(ctx);
-  const scope = scopeDraftToScope(effectiveDraft);
   const paths = ctx.paths;
 
   if (!paths) {
@@ -131,7 +133,10 @@ export function ReleaseCreatePage({
           <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
             <ScopeSelector
               draft={effectiveDraft}
-              onChange={setScopeDraft}
+              onChange={(next) => {
+                setScopeDraft(next);
+                setParent("");
+              }}
               tenantId={ctx.tenantId}
               workspaces={ctx.workspaces}
               showCreateHint
@@ -207,6 +212,7 @@ export function ReleaseCreatePage({
                 <Select
                   items={parentItems}
                   value={parent || "__none__"}
+                  disabled={!scope || parentsLoading}
                   onValueChange={(value) => {
                     const next = String(value ?? "__none__");
                     setParent(next === "__none__" ? "" : next);

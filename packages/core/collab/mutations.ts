@@ -60,7 +60,10 @@ export function useCreateRelease(tenantId: string) {
     mutationFn: (input: ReleaseCreateInput) => collabApi.createRelease(input),
     onSuccess: (envelope) => {
       queryClient.setQueryData(collabKeys.releaseDetail(tenantId, envelope.data.id), envelope);
-      return queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+      ]);
     },
   });
 }
@@ -75,7 +78,10 @@ export function useUpdateRelease(tenantId: string) {
         collabKeys.releaseDetail(tenantId, vars.id),
         envelope,
       );
-      return queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+      ]);
     },
   });
 }
@@ -90,7 +96,10 @@ export function useTransitionRelease(tenantId: string) {
         collabKeys.releaseDetail(tenantId, vars.id),
         envelope,
       );
-      return queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+      ]);
     },
   });
 }
