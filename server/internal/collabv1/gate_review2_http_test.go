@@ -575,3 +575,39 @@ func TestGateSequentialCycleDirectHelper(t *testing.T) {
 		t.Fatalf("SoD enabled sequential cycle error = %+v, want INVALID_EDGE", err)
 	}
 }
+
+func TestGateReopenExecutorPreservationTable(t *testing.T) {
+	member := "11111111-1111-4111-8111-11111111111a"
+	admin := "22222222-2222-4222-8222-222222222222"
+	for _, tc := range []struct {
+		name           string
+		previousActual string
+		raw            string
+		want           string
+		wantErr        bool
+	}{
+		{name: "empty previous and empty raw stay empty", previousActual: "", raw: "", want: ""},
+		{name: "empty previous rejects new executor", previousActual: "", raw: admin, wantErr: true},
+		{name: "executor preserved when omitted", previousActual: member, raw: "", want: member},
+		{name: "same executor accepted", previousActual: member, raw: member, want: member},
+		{name: "different executor rejected", previousActual: member, raw: admin, wantErr: true},
+		{name: "uppercase executor rejected", previousActual: member, raw: strings.ToUpper(member), wantErr: true},
+		{name: "invalid executor rejected", previousActual: member, raw: "not-a-uuid", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := gateReopenExecutor(tc.previousActual, tc.raw)
+			if tc.wantErr {
+				if err == nil || err.Code != CodeInvalidField {
+					t.Fatalf("gateReopenExecutor(%q, %q) error = %+v, want INVALID_FIELD", tc.previousActual, tc.raw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("gateReopenExecutor(%q, %q) unexpected error = %+v", tc.previousActual, tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("gateReopenExecutor(%q, %q) = %q, want %q", tc.previousActual, tc.raw, got, tc.want)
+			}
+		})
+	}
+}
