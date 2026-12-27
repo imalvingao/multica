@@ -324,7 +324,7 @@ func TestSyncIntegrationPGManualRetryFencingAndStaleCommitPaths(t *testing.T) {
 	ctx := context.Background()
 	projA := h.projAScope()
 	projQuery := h.scopeQuery(projA)
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	workerA := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 	workerB := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 
@@ -447,7 +447,7 @@ func TestSyncIntegrationPGOutOfOrderRejectsUnverifiedReferences(t *testing.T) {
 	h, pool, _, syncStore := newSyncPGHarness(t)
 	ctx := context.Background()
 	projA := h.projAScope()
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	worker := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 
 	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
@@ -613,5 +613,245 @@ func TestSyncIntegrationPGOutOfOrderRejectsUnverifiedReferences(t *testing.T) {
 				t.Fatalf("out-of-order drain had extra due work = (%v, %+v)", did, aerr)
 			}
 		})
+	}
+}
+
+// P3-A: when a pending missing_event/missing_parent delivery exhausts its
+// retry cycle, the matching demand master mirrors sync_status=failed, limited
+// to the current sync_event_id so a newer mutation is not clobbered.
+func TestSyncIntegrationPGPendingExhaustionUpdatesMasterStatus(t *testing.T) {
+	h, pool, _, syncStore := newSyncPGHarness(t)
+	ctx := context.Background()
+	projA := h.projAScope()
+	now := syncTestNow().Add(time.Minute)
+	worker := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
+
+	loadOutboxSchedule := func(eventID string) (string, int, time.Time, *time.Time) {
+		t.Helper()
+		var (
+			status  string
+			attempt int
+			nextAt  time.Time
+			lease   *time.Time
+		)
+		if err := pool.QueryRow(ctx, `
+			SELECT status, attempt, next_at, lease
+			FROM collab.outbox
+			WHERE event_id = $1::uuid AND destination = 'execution'`, eventID).
+			Scan(&status, &attempt, &nextAt, &lease); err != nil {
+			t.Fatalf("load outbox schedule for %s: %v", eventID, err)
+		}
+		return status, attempt, nextAt.UTC(), lease
+	}
+	loadIterationMaster := func(iterID string) (string, string) {
+		t.Helper()
+		var status, eventID string
+		if err := pool.QueryRow(ctx, `
+			SELECT sync_status, sync_event_id::text
+			FROM collab.iteration
+			WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, iterID).Scan(&status, &eventID); err != nil {
+			t.Fatalf("load iteration master %s: %v", iterID, err)
+		}
+		return status, eventID
+	}
+	loadReleaseMaster := func(releaseID string) (string, string) {
+		t.Helper()
+		var status, eventID string
+		if err := pool.QueryRow(ctx, `
+			SELECT sync_status, sync_event_id::text
+			FROM collab.release
+			WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, releaseID).Scan(&status, &eventID); err != nil {
+			t.Fatalf("load release master %s: %v", releaseID, err)
+		}
+		return status, eventID
+	}
+	holdOutboxLeased := func(eventID string, lease time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			UPDATE collab.outbox
+			SET status = 'leased', attempt = 1, next_at = $1, lease = $1, updated_at = $2, rev = rev + 1
+			WHERE event_id = $3::uuid AND destination = 'execution'`, lease, now, eventID); err != nil {
+			t.Fatalf("hold outbox %s leased: %v", eventID, err)
+		}
+	}
+	scheduleOutbox := func(eventID string, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			UPDATE collab.outbox
+			SET status = 'pending', attempt = 0, next_at = $1, lease = NULL, updated_at = $2
+			WHERE event_id = $3::uuid AND destination = 'execution'`, at, now, eventID); err != nil {
+			t.Fatalf("schedule outbox %s: %v", eventID, err)
+		}
+	}
+
+	// Missing predecessor: seq2 stays pending with its seq1 delivery still
+	// leased, then quarantines after the sixth attempt.
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Pending Exhaustion v1", "start_at": "2027-09-01T00:00:00Z",
+	}), writeHeaders("sync-pg-p3a-iter-create", ""))
+	iterData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	iterID := iterData["id"].(string)
+	iterEvent1 := iterData["sync_event_id"].(string)
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+iterID, humanP(h.adminA), peopleJSON(t, map[string]any{
+		"name": "Pending Exhaustion v2",
+	}), writeHeaders("sync-pg-p3a-iter-update", "1"))
+	iterData = decodeSuccess(t, rec, http.StatusOK)["data"].(map[string]any)
+	iterEvent2 := iterData["sync_event_id"].(string)
+	holdOutboxLeased(iterEvent1, now.Add(24*time.Hour))
+	scheduleOutbox(iterEvent2, now)
+
+	for attempt := 1; attempt <= syncMaxAttempts; attempt++ {
+		did, aerr := worker.RunOnce(ctx)
+		if aerr != nil || !did {
+			t.Fatalf("iteration pending attempt %d RunOnce = (%v, %+v)", attempt, did, aerr)
+		}
+		sr := syncRecordForEvent(t, syncStore, iterEvent2)
+		outboxStatus, outboxAttempt, nextAt, lease := loadOutboxSchedule(iterEvent2)
+		masterStatus, masterEvent := loadIterationMaster(iterID)
+		if attempt < syncMaxAttempts {
+			if sr.Status != SyncStatusPending || sr.Attempt != attempt || sr.LastError == nil ||
+				!strings.Contains(*sr.LastError, "missing event seq 1") {
+				t.Fatalf("iteration pending attempt %d sync record = %+v", attempt, sr)
+			}
+			if outboxStatus != "pending" || outboxAttempt != attempt || lease != nil {
+				t.Fatalf("iteration pending attempt %d outbox = status:%s attempt:%d next:%v lease:%v", attempt, outboxStatus, outboxAttempt, nextAt, lease)
+			}
+			if masterStatus != SyncStatusPending || masterEvent != iterEvent2 {
+				t.Fatalf("iteration pending attempt %d master = status:%s event:%s", attempt, masterStatus, masterEvent)
+			}
+			now = nextAt
+			continue
+		}
+		if sr.Status != SyncStatusFailed || sr.Attempt != syncMaxAttempts || sr.LastError == nil ||
+			!strings.Contains(*sr.LastError, "quarantined after 6 attempts") ||
+			!strings.Contains(*sr.LastError, "missing event seq 1") {
+			t.Fatalf("iteration quarantined sync record = %+v", sr)
+		}
+		if outboxStatus != "dead" || outboxAttempt != syncMaxAttempts || lease != nil {
+			t.Fatalf("iteration quarantined outbox = status:%s attempt:%d next:%v lease:%v", outboxStatus, outboxAttempt, nextAt, lease)
+		}
+		if masterStatus != SyncStatusFailed || masterEvent != iterEvent2 {
+			t.Fatalf("iteration quarantined master = status:%s event:%s, want failed/%s", masterStatus, masterEvent, iterEvent2)
+		}
+	}
+	if proj := loadIterationProjection(t, pool, h.tenantA, iterID); proj.Name != "Pending Exhaustion v2" ||
+		proj.AppliedVersion != 0 || proj.ObservedVersion != 2 || proj.SyncStatus != SyncStatusFailed ||
+		proj.StaleReason != SyncStaleMissingEvent || proj.PendingEventID != iterEvent2 {
+		t.Fatalf("iteration quarantined projection = %+v", proj)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND event_id = $2::uuid`, h.tenantA, iterEvent2); n != 1 {
+		t.Fatalf("iteration quarantine notice count = %d, want 1", n)
+	}
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || did {
+		t.Fatalf("iteration quarantine drain had extra due work = (%v, %+v)", did, aerr)
+	}
+
+	// Missing parent: a child patch waits for its deferred parent projection and
+	// mirrors failure onto the release master row when quarantined.
+	rec = h.do(http.MethodPost, APIPrefix+"/releases", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "number": "9.0.0", "name": "Pending Parent Release", "kind": "major",
+		"main": "main", "target": "release/9.0.0", "content": []any{},
+	}), writeHeaders("sync-pg-p3a-rel-parent", ""))
+	parentData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	parentID := parentData["id"].(string)
+	parentEvent := parentData["sync_event_id"].(string)
+	rec = h.do(http.MethodPost, APIPrefix+"/releases", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "number": "9.0.1", "name": "Pending Child Release", "kind": "patch", "parent": parentID,
+		"main": "main", "target": "release/9.0.1", "content": []any{},
+	}), writeHeaders("sync-pg-p3a-rel-child", ""))
+	childData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	childID := childData["id"].(string)
+	childEvent := childData["sync_event_id"].(string)
+	holdOutboxLeased(parentEvent, now.Add(24*time.Hour))
+	scheduleOutbox(childEvent, now)
+
+	for attempt := 1; attempt <= syncMaxAttempts; attempt++ {
+		did, aerr := worker.RunOnce(ctx)
+		if aerr != nil || !did {
+			t.Fatalf("release pending attempt %d RunOnce = (%v, %+v)", attempt, did, aerr)
+		}
+		sr := syncRecordForEvent(t, syncStore, childEvent)
+		outboxStatus, outboxAttempt, nextAt, lease := loadOutboxSchedule(childEvent)
+		masterStatus, masterEvent := loadReleaseMaster(childID)
+		if attempt < syncMaxAttempts {
+			if sr.Status != SyncStatusPending || sr.Attempt != attempt || sr.LastError == nil ||
+				!strings.Contains(*sr.LastError, "parent release "+parentID+" is not projected yet") {
+				t.Fatalf("release pending attempt %d sync record = %+v", attempt, sr)
+			}
+			if outboxStatus != "pending" || outboxAttempt != attempt || lease != nil {
+				t.Fatalf("release pending attempt %d outbox = status:%s attempt:%d next:%v lease:%v", attempt, outboxStatus, outboxAttempt, nextAt, lease)
+			}
+			if masterStatus != SyncStatusPending || masterEvent != childEvent {
+				t.Fatalf("release pending attempt %d master = status:%s event:%s", attempt, masterStatus, masterEvent)
+			}
+			now = nextAt
+			continue
+		}
+		if sr.Status != SyncStatusFailed || sr.Attempt != syncMaxAttempts || sr.LastError == nil ||
+			!strings.Contains(*sr.LastError, "quarantined after 6 attempts") ||
+			!strings.Contains(*sr.LastError, "parent release "+parentID+" is not projected yet") {
+			t.Fatalf("release quarantined sync record = %+v", sr)
+		}
+		if outboxStatus != "dead" || outboxAttempt != syncMaxAttempts || lease != nil {
+			t.Fatalf("release quarantined outbox = status:%s attempt:%d next:%v lease:%v", outboxStatus, outboxAttempt, nextAt, lease)
+		}
+		if masterStatus != SyncStatusFailed || masterEvent != childEvent {
+			t.Fatalf("release quarantined master = status:%s event:%s, want failed/%s", masterStatus, masterEvent, childEvent)
+		}
+	}
+	if proj := loadReleaseProjection(t, pool, h.tenantA, childID); proj.Name != "Pending Child Release" ||
+		proj.AppliedVersion != 0 || proj.ObservedVersion != 1 || proj.SyncStatus != SyncStatusFailed ||
+		proj.StaleReason != SyncStaleMissingParent || proj.PendingEventID != childEvent {
+		t.Fatalf("release quarantined projection = %+v", proj)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND event_id = $2::uuid`, h.tenantA, childEvent); n != 1 {
+		t.Fatalf("release quarantine notice count = %d, want 1", n)
+	}
+
+	// A quarantined event that is no longer the master's current sync_event_id
+	// must not overwrite a newer mutation's pending marker.
+	rec = h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Pending Guard v1", "start_at": "2027-09-15T00:00:00Z",
+	}), writeHeaders("sync-pg-p3a-guard-create", ""))
+	guardData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	guardID := guardData["id"].(string)
+	guardEvent1 := guardData["sync_event_id"].(string)
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+guardID, humanP(h.adminA), peopleJSON(t, map[string]any{
+		"name": "Pending Guard v2",
+	}), writeHeaders("sync-pg-p3a-guard-update1", "1"))
+	guardData = decodeSuccess(t, rec, http.StatusOK)["data"].(map[string]any)
+	guardEvent2 := guardData["sync_event_id"].(string)
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+guardID, humanP(h.adminA), peopleJSON(t, map[string]any{
+		"name": "Pending Guard v3",
+	}), writeHeaders("sync-pg-p3a-guard-update2", "2"))
+	guardData = decodeSuccess(t, rec, http.StatusOK)["data"].(map[string]any)
+	guardEvent3 := guardData["sync_event_id"].(string)
+	holdOutboxLeased(guardEvent1, now.Add(24*time.Hour))
+	scheduleOutbox(guardEvent2, now)
+	scheduleOutbox(guardEvent3, now.Add(24*time.Hour))
+
+	for attempt := 1; attempt <= syncMaxAttempts; attempt++ {
+		did, aerr := worker.RunOnce(ctx)
+		if aerr != nil || !did {
+			t.Fatalf("guard pending attempt %d RunOnce = (%v, %+v)", attempt, did, aerr)
+		}
+		if attempt == syncMaxAttempts {
+			if sr := syncRecordForEvent(t, syncStore, guardEvent2); sr.Status != SyncStatusFailed || sr.LastError == nil ||
+				!strings.Contains(*sr.LastError, "quarantined after 6 attempts") {
+				t.Fatalf("guard quarantined sync record = %+v", sr)
+			}
+			if outboxStatus, outboxAttempt, nextAt, lease := loadOutboxSchedule(guardEvent2); outboxStatus != "dead" || outboxAttempt != syncMaxAttempts || lease != nil {
+				t.Fatalf("guard quarantined outbox = status:%s attempt:%d next:%v lease:%v", outboxStatus, outboxAttempt, nextAt, lease)
+			}
+			if masterStatus, masterEvent := loadIterationMaster(guardID); masterStatus != SyncStatusPending || masterEvent != guardEvent3 {
+				t.Fatalf("guard quarantined master = status:%s event:%s, want pending/%s", masterStatus, masterEvent, guardEvent3)
+			}
+			continue
+		}
+		_, _, nextAt, _ := loadOutboxSchedule(guardEvent2)
+		now = nextAt
+	}
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || did {
+		t.Fatalf("guard quarantine drain had extra due work = (%v, %+v)", did, aerr)
 	}
 }

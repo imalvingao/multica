@@ -1206,7 +1206,12 @@ Versioning, ordering, and staleness:
   refresh/retry, not as current master data.
 - `sync_status` is `pending`, `success`, `failed`, or `skipped_stale`.
   `sync_event_id` on the master response is the event ID of the latest master
-  mutation; `synced_at` is set when `success` is recorded for that event.
+  mutation; `synced_at` is set when `success` is recorded for that event. A
+  pending `missing_event`/`missing_parent` delivery that exhausts its retry
+  cycle is quarantined: the sync record is `failed`, the outbox row is `dead`,
+  a notice is emitted, the projection is `failed`, and the matching demand
+  master row is marked `sync_status=failed` only when that event is still its
+  `sync_event_id`.
 - Parent references are derived from the master fields: an iteration event has
   no release parent; a release event includes `parent` (when present) and its
   `content` references grouped by kind.

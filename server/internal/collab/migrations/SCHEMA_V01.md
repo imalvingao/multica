@@ -668,7 +668,11 @@ advances on each claim and manual retry and is never reset, while
 `outbox.attempt` remains the retry-cycle budget counter that may reset on a
 manual retry. All requirement, parent, and content references are validated
 before a first-consumption missing-sequence placeholder is written, so
-rejected events leave no unverified association or content row.
+rejected events leave no unverified association or content row. When a pending
+`missing_event` or `missing_parent` delivery exhausts its retry cycle, the
+worker quarantines it and updates the matching demand master row to
+`sync_status='failed'` only when that event is still the row's current
+`sync_event_id`.
 
 #### `collab.sync_record`
 

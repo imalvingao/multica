@@ -15,6 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// syncTestNow returns a UTC clock truncated to PostgreSQL timestamptz
+// microsecond precision so exact read-back timestamp assertions are stable
+// across host clocks and CI environments.
+func syncTestNow() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond)
+}
+
 func newSyncPGHarness(t *testing.T) (*testHarness, *pgxpool.Pool, *PGPlanningStore, *PGSyncStore) {
 	t.Helper()
 	pool, _ := newPeoplePGPool(t)
@@ -55,7 +62,7 @@ func seedSyncRequirementBaselines(t *testing.T, pool *pgxpool.Pool, h *testHarne
 		{h.reqB, h.tenantB, h.wsB1, h.projB, "project", h.projB},
 		{h.reqA2, h.tenantA, h.wsA1, h.projA2, "project", h.projA2},
 	}
-	now := time.Now().UTC()
+	now := syncTestNow()
 	for _, row := range rows {
 		baselineID := uuid.NewString()
 		if _, err := pool.Exec(ctx, `
@@ -96,7 +103,7 @@ func insertUnbaselinedRequirement(t *testing.T, pool *pgxpool.Pool, h *testHarne
 func confirmRequirementBaselineForSync(t *testing.T, pool *pgxpool.Pool, h *testHarness, reqID string) string {
 	t.Helper()
 	baselineID := uuid.NewString()
-	now := time.Now().UTC()
+	now := syncTestNow()
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO collab.baseline (
 			id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
@@ -297,7 +304,7 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	ctx := context.Background()
 	projA := h.projAScope()
 	projQuery := h.scopeQuery(projA)
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	clock := func() time.Time { return now }
 	worker := NewSyncWorker(syncStore, h.audit, clock)
 
@@ -708,7 +715,7 @@ func TestSyncIntegrationPGBaselineGateAndReleaseContentOwnership(t *testing.T) {
 	ctx := context.Background()
 	projA := h.projAScope()
 	projQuery := h.scopeQuery(projA)
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	worker := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 
 	// R exists in the same readable project scope but has no confirmed
@@ -957,7 +964,7 @@ func TestSyncIntegrationPGRetryCASAndCrossInstanceIdempotency(t *testing.T) {
 	// The store itself enforces the compare-and-swap inside the row lock.
 	if _, aerr := syncStore.RetrySyncEvent(context.Background(), SyncRetryInput{
 		TenantID: mustUUID(t, h.tenantA), EventID: mustUUID(t, eventID), Actor: mustUUID(t, h.adminA),
-		Reason: "direct stale CAS", Now: time.Now().UTC(), ExpectedRev: 1,
+		Reason: "direct stale CAS", Now: syncTestNow(), ExpectedRev: 1,
 	}); aerr == nil || aerr.Code != CodeRevConflict {
 		t.Fatalf("direct store stale CAS error = %+v, want REV_CONFLICT", aerr)
 	}
@@ -972,7 +979,7 @@ func TestSyncIntegrationPGLeaseFencing(t *testing.T) {
 	h, pool, _, syncStore := newSyncPGHarness(t)
 	ctx := context.Background()
 	projA := h.projAScope()
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	workerA := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 	workerB := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
 
@@ -1049,7 +1056,7 @@ func TestSyncIntegrationPGReleaseProjectionAndParentOrder(t *testing.T) {
 	ctx := context.Background()
 	projA := h.projAScope()
 	projQuery := h.scopeQuery(projA)
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	clock := func() time.Time { return now }
 	worker := NewSyncWorker(syncStore, h.audit, clock)
 
@@ -1363,7 +1370,7 @@ func TestSyncIntegrationPGFailureRetryAndSecurity(t *testing.T) {
 	projA := h.projAScope()
 	projQuery := h.scopeQuery(projA)
 	projB := Scope{Kind: ScopeKindProject, TenantID: h.tenantB, WorkspaceID: h.wsB1, ProjectID: h.projB}
-	now := time.Now().UTC().Add(time.Minute)
+	now := syncTestNow().Add(time.Minute)
 	clock := func() time.Time { return now }
 	worker := NewSyncWorker(syncStore, h.audit, clock)
 

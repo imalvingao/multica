@@ -797,6 +797,14 @@ func (w *SyncWorker) handlePendingTx(ctx context.Context, tx pgx.Tx, work syncWo
 	if aerr := w.upsertPendingProjectionTx(ctx, tx, event, parsed, projExists, appliedVersion, status, truncateSyncError(fmt.Sprintf("pending: %s", truncated)), staleReason, now); aerr != nil {
 		return aerr
 	}
+	if exhausted {
+		// Quarantining a pending delivery is a failure outcome: mirror it on the
+		// matching master row, but only when this event is still the latest one
+		// emitted for the object.
+		if aerr := updateMasterSyncFailedByEventTx(ctx, tx, event); aerr != nil {
+			return aerr
+		}
+	}
 	return nil
 }
 
