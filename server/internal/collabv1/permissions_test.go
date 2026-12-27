@@ -53,8 +53,9 @@ func TestPermissionCatalogIntegrity(t *testing.T) {
 		PermPolicyManage,
 		PermHandoverDecide, PermStoryDispatch, PermGateVote, PermAcceptanceDecide,
 		PermReleaseMerge, PermSyncRetry, PermAuditExport,
-		// Keys added for organization and collaboration coverage.
+		// Keys added for organization, collaboration, iteration and scope-change coverage.
 		PermOrgMemberManage, PermAcceptanceUserConfirm, PermAttachmentRead, PermAttachmentCreate,
+		PermIterationReopen, PermIterationScopeChange, PermReleaseScopeChange,
 	} {
 		if _, ok := LookupPermission(key); !ok {
 			t.Errorf("missing required permission key %q", key)
@@ -227,6 +228,29 @@ func TestEndpointCatalogIntegrity(t *testing.T) {
 			t.Errorf("missing required phase-1 endpoint %s", r)
 		}
 	}
+	// Every catalog key must be referenced directly by at least one endpoint
+	// or listed in the explicit dynamic-mapping whitelist, and the two sets
+	// must stay disjoint.
+	directlyBound := map[Permission]bool{}
+	for _, e := range EndpointCatalog {
+		directlyBound[e.Permission] = true
+	}
+	for _, s := range PermissionCatalog {
+		if directlyBound[s.Key] {
+			if _, dynamic := DynamicPermissionBindings[s.Key]; dynamic {
+				t.Errorf("permission %s is both directly bound and dynamically mapped", s.Key)
+			}
+			continue
+		}
+		binding, ok := DynamicPermissionBindings[s.Key]
+		if !ok {
+			t.Errorf("permission %s is neither directly referenced by an endpoint nor listed in DynamicPermissionBindings", s.Key)
+			continue
+		}
+		if _, ok := LookupEndpoint(binding.Method, binding.Path); !ok {
+			t.Errorf("dynamic mapping for %s references unknown endpoint %s %s", s.Key, binding.Method, binding.Path)
+		}
+	}
 	sync, ok := LookupEndpoint("POST", "/sync/{event}/retry")
 	if !ok {
 		t.Fatal("sync retry endpoint missing")
@@ -236,6 +260,55 @@ func TestEndpointCatalogIntegrity(t *testing.T) {
 	}
 	if sync.Permission != PermSyncRetry || !sync.Write || !sync.IfMatch {
 		t.Errorf("sync retry endpoint metadata = %+v", sync)
+	}
+}
+
+func TestEndpointCatalogCoversEveryPermissionKey(t *testing.T) {
+	directlyBound := map[Permission]bool{}
+	for _, e := range EndpointCatalog {
+		directlyBound[e.Permission] = true
+	}
+	for _, s := range PermissionCatalog {
+		if directlyBound[s.Key] {
+			if _, duplicate := DynamicPermissionBindings[s.Key]; duplicate {
+				t.Errorf("permission %s has both a direct endpoint binding and a dynamic binding", s.Key)
+			}
+			continue
+		}
+		binding, ok := DynamicPermissionBindings[s.Key]
+		if !ok {
+			t.Errorf("permission %s is neither directly referenced by an endpoint nor listed in DynamicPermissionBindings", s.Key)
+			continue
+		}
+		if _, ok := LookupEndpoint(binding.Method, binding.Path); !ok {
+			t.Errorf("dynamic binding for %s references unknown endpoint %s %s", s.Key, binding.Method, binding.Path)
+		}
+		if binding.Trigger == "" {
+			t.Errorf("dynamic binding for %s has no trigger description", s.Key)
+		}
+	}
+	for key, binding := range DynamicPermissionBindings {
+		if _, ok := LookupPermission(key); !ok {
+			t.Errorf("dynamic binding references unknown permission %s", key)
+		}
+		if _, ok := LookupEndpoint(binding.Method, binding.Path); !ok {
+			t.Errorf("dynamic binding for %s references unknown endpoint %s %s", key, binding.Method, binding.Path)
+		}
+	}
+	for _, key := range []Permission{PermAcceptanceUserConfirm, PermIterationReopen, PermIterationScopeChange, PermReleaseScopeChange} {
+		if _, ok := DynamicPermissionBindings[key]; !ok {
+			t.Errorf("expected dynamic binding whitelist entry for %s", key)
+		}
+	}
+	for _, key := range []Permission{PermIterationReopen, PermIterationScopeChange, PermReleaseScopeChange} {
+		spec, ok := LookupPermission(key)
+		if !ok {
+			t.Errorf("missing permission %s", key)
+			continue
+		}
+		if spec.DefaultRole != "admin" || spec.HumanOnly {
+			t.Errorf("%s default_role=%s human_only=%v, want admin/non-human-only", key, spec.DefaultRole, spec.HumanOnly)
+		}
 	}
 }
 

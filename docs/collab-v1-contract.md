@@ -9,12 +9,25 @@ the endpoint catalog, and verification steps. It matches the implementation in
 ## 1. Conventions
 
 - Base path: `/api/collab/v1`. Paths below are relative to this prefix.
-- Transport: JSON over HTTPS, UTF-8. Timestamps use RFC 3339. IDs are UUIDs.
+- Transport: JSON over HTTPS, UTF-8. Timestamps use RFC 3339 UTC (`Z`). IDs are
+  canonical lowercase UUID strings: every `*_id`, `id`, `parent`, `subject.id`,
+  `user`, `agent`, `task`, `event`, `baseline`, `issue`, `run`, `pr`, `review`,
+  `org`, and `link` field uses the UUID format.
 - Unknown request fields are rejected with `400 INVALID_FIELD`; the field name
-  is reported in `field` when it can be determined.
+  is reported in `field` when it can be determined. A JSON body must be an
+  object, not `null`, an array, or a scalar.
 - Request bodies are limited to 2 MiB by the contract middleware. Attachment
   uploads are capped at 50 MB by their handler, reject SVG, and verify the
   actual content type.
+- Field type rules used throughout section 6: `string` values are non-empty
+  unless marked nullable; `uuid` values are canonical UUID strings; `date-time`
+  values are RFC 3339 UTC; `int` values are non-negative JSON integers unless a
+  minimum is stated; `bool` values are JSON booleans; arrays are never `null`
+  and use `[]` when empty. An optional field may be omitted; a nullable field
+  may be `null` only where noted. Server-managed fields (`id`, `rev`, `state`
+  where documented as defaulted, `published_at`, `closed_at`, `sync_status`,
+  `sync_event_id`, `synced_at`, `source_version`, `event_id`, timestamps) are
+  rejected with `400 INVALID_FIELD` when sent by a client on create or update.
 - Multi-resource naming: `GET /<resources>`, `GET /<resources>/{id}`,
   `POST /<resources>`, `PATCH /<resources>/{id}`, `DELETE /<resources>/{id}`.
   `DELETE` archives an unreferenced draft; business objects are never
@@ -85,11 +98,11 @@ Errors use a single envelope with no `data` wrapper:
 
 | Code | HTTP | Retryable | When |
 | --- | --- | --- | --- |
-| `INVALID_FIELD` | 400 | no | Malformed JSON, unknown field, missing required field, invalid pagination, `If-Match` missing or invalid. |
+| `INVALID_FIELD` | 400 | no | Malformed JSON or non-object body, unknown field, missing required field or invalid type, invalid pagination or cursor for the current context, `If-Match` missing or invalid, invalid enum value, scope change after a master record was synced, or invalid transition request. |
 | `UNAUTHENTICATED` | 401 | no | Missing or invalid credentials; revoked, expired, or stale-epoch task binding. |
 | `DENIED` | 403 | no | Authenticated but not authorized; legacy tenant mode; platform admin action outside the read-only audit view; suspended tenant; inactive membership; inactive agent; target outside agent delegation scope. |
-| `HUMAN_REQUIRED` | 403 | no | Agent principal attempts a human-only action. |
-| `NOT_FOUND` | 404 | no | Object missing, cross-tenant, or hidden because the caller lacks read permission on its object. |
+| `HUMAN_REQUIRED` | 403 | no | Agent principal attempts a human-only action on an object the caller can read. |
+| `NOT_FOUND` | 404 | no | Object missing, hidden because the caller lacks read permission on its object, cross-tenant target, cross-tenant requested scope, or requested scope not covering the visible object. Missing and hidden objects return identical responses. |
 | `REV_CONFLICT` | 409 | no | `If-Match` does not equal the current resource `rev`. |
 | `KEY_REUSED` | 409 | no | `Idempotency-Key` reused with a different request fingerprint. |
 | `HANDOVER_LOCKED` | 409 | no | Mutation blocked by an in-flight handover. |
@@ -97,22 +110,23 @@ Errors use a single envelope with no `data` wrapper:
 | `MERGE_REQUIRED` | 409 | no | Patch/temporary release cannot close until merge-back is complete. |
 | `GATE_PENDING` | 409 | no | Close/archive blocked by an unfinished required stage gate. |
 | `INVALID_EDGE` | 422 | no | State transition not allowed by the template edge set. |
-| `SCOPE_MISMATCH` | 422 | no | Association or request scope does not cover the target scope, or requested scope is not contained in the authorized scope. |
+| `SCOPE_MISMATCH` | 422 | no | Association or request scope does not cover the target scope, or requested scope is not contained in the authorized scope. Only evaluated after the caller has read access to the target object. |
 | `ROLE_UNMAPPED` | 422 | no | Required role has no resolvable assignee. |
 | `ROLE_FORBIDDEN` | 422 | no | Resolved assignee lacks permission for the role. |
 | `EVIDENCE_REQUIRED` | 422 | no | Required proof or evidence is missing. |
 | `RATE_LIMIT` | 429 | yes | Rate limit exceeded. |
 | `SYNC_UNAVAILABLE` | 503 | yes | Sync dependency unavailable. |
-| `INTERNAL` | 500 | yes | Unexpected server failure. |
+| `INTERNAL` | 500 | yes | Unexpected server failure, including a policy store read failure that stops authorization. |
 
 ### 2.2 Pagination
 
 - Query parameters: `limit` (default 50, range 1–500) and `cursor` (opaque,
-  issued by the server as `next_cursor`).
-- A cursor is bound to the request path, tenant/scope parameters, and every
-  other filter parameter except `cursor` and `limit`. Changing a filter or
-  scope while reusing a cursor returns `400 INVALID_FIELD` with
-  `field=cursor`.
+  issued by the server as `next_cursor`; an empty string means the last page).
+- A cursor is bound to the request path, the caller's context tenant (resolved
+  request/object scope tenant, then identity tenant, then `X-Tenant-ID`), and
+  every tenant/scope/filter parameter except `cursor` and `limit`. Changing a
+  filter, scope, or context tenant while reusing a cursor returns `400
+  INVALID_FIELD` with `field=cursor`.
 - Malformed or tampered cursors return `400 INVALID_FIELD`.
 - List endpoints authorized at object level (`GET /attachments`) filter items
   individually before paginating so an item the caller cannot read is never
@@ -167,10 +181,13 @@ Query parsing (`GET` lists): `scope_kind` (default `tenant`), `tenant_id`
 (defaults to `X-Tenant-ID`, then the resolved identity tenant),
 `workspace_id`, `project_id`. Invalid combinations return `400 INVALID_FIELD`.
 
-Object routes (`ScopeFromResource`): the resource loader supplies the
-authoritative scope. If the caller also supplies a scope (body or query), it
-must be in the same tenant (otherwise `404 NOT_FOUND`) and must cover the
-resource scope (otherwise `422 SCOPE_MISMATCH`).
+Object routes (`ScopeFromResource`): the resource loader loads the object by ID
+globally across the domain and supplies its authoritative scope. A loader must
+not pre-filter by caller visibility; the authorizer decides visibility from the
+loaded object's real scope. If the caller also supplies a scope (body or
+query), it is evaluated only after visibility and read access: a different
+tenant returns `404 NOT_FOUND` and a scope that does not cover the resource
+scope returns `422 SCOPE_MISMATCH`.
 
 Containment (`ScopeCovers(outer, inner)`):
 
@@ -189,11 +206,39 @@ Order of checks on a guarded route:
 
 1. Identity resolution (`401 UNAUTHENTICATED`).
 2. Request body read (capped) and strict decode (`400 INVALID_FIELD`).
-3. Target scope/resource resolution (`400`, `404`, or `422` as above).
-4. Authorization (`403`/`404` as below).
-5. Idempotency lookup for writes (section 4).
+3. Target resolution. On object routes the loader resolves the target by ID
+   globally across the domain; it must not pre-filter by the caller's
+   visibility. A loader miss records a desensitized denial audit and returns
+   `404 NOT_FOUND`. On collection and create routes the caller-supplied scope is
+   validated (`400 INVALID_FIELD` on an invalid scope).
+4. Authorization, in this order for an object route:
+   1. Tenant mode is enabled (`403 DENIED` otherwise).
+   2. Platform administrator branch (below).
+   3. Cross-tenant target (`404 NOT_FOUND`, audited).
+   4. Scope access checks (below).
+   5. Visibility: evaluate the read permission for the target resource on the
+      object's real scope. A policy store failure returns `500 INTERNAL` and
+      stops authorization. If the caller cannot read the object, return `404
+      NOT_FOUND` and audit it; the action permission, human-only status, and
+      requested scope are not evaluated.
+   6. Human-only check for a readable object: an agent receives `403
+      HUMAN_REQUIRED`, audited.
+   7. Action permission check. A policy store failure returns `500 INTERNAL`
+      and stops authorization; denial returns `403 DENIED`, audited.
+   8. Requested-scope check, only for a readable, action-authorized object:
+      an invalid requested scope returns `400 INVALID_FIELD`, a requested scope
+      in another tenant returns `404 NOT_FOUND`, and a requested scope that
+      does not cover the object's real scope returns `422 SCOPE_MISMATCH`; each
+      denial is audited. A requested scope that is wider than the object's
+      scope is allowed.
+5. Idempotency lookup for writes (section 4). A replay is returned only after
+   authorization has succeeded again.
 6. `If-Match` check for resource writes.
 7. Handler, then idempotency completion on 2xx or release otherwise.
+
+A collection or create route validates the requested scope, then runs the same
+platform-admin, tenant, access, human-only, and permission checks against that
+scope before idempotency.
 
 Tenant mode disabled (`TenantModeOn` false) closes the domain with `403
 DENIED`.
@@ -216,52 +261,109 @@ Agent delegation:
 - The agent must hold an explicit allow for the permission and the effective
   user must also be allowed (explicit or default). Agents never receive default
   role grants.
+- A deny policy wins over every allow and default.
 
 Human-only actions: `baseline.confirm`, `change.decide`, `gate.vote`,
 `acceptance.decide`, `acceptance.user_confirm`. Agents receive `403
-HUMAN_REQUIRED` even when otherwise granted.
+HUMAN_REQUIRED` only when the target object is readable by that caller.
 
-`POST /acceptances/{id}/decide` evaluates `acceptance.user_confirm` instead
-of `acceptance.decide` when the loaded acceptance resource has
-`Subtype == "user_final"` or `Kind == "user_final"` (see section 7).
+Dynamic permission mappings, applied after the guard resolves the target and
+before authorization:
 
-Object existence hiding:
+- `POST /acceptances/{id}/decide` replaces `acceptance.decide` with
+  `acceptance.user_confirm` when the loaded acceptance has `Subtype ==
+  "user_final"` or `Kind == "user_final"` (section 7).
+- `POST /iterations/{id}/transition` replaces `iteration.update` with
+  `iteration.reopen` when the iteration is currently `completed` or `cancelled`
+  and the requested target state differs from the current state. A successful
+  reopen records an audit metadata map containing `from_state`, `to_state`,
+  and `reopen: true`.
+- `PATCH /iterations/{id}` and `PATCH /releases/{id}` require an independent
+  scope-change key in addition to the update authorization when the request
+  changes `scope` (section 8.3).
 
-- Cross-tenant or out-of-scope object: `404 NOT_FOUND`.
-- Missing permission on an object route: if the caller's read permission for
-  that resource is allowed, return `403 DENIED`; otherwise return `404
-  NOT_FOUND`.
-- Missing permission on a collection route: `403 DENIED`.
-- Unknown permission key: `403 DENIED`.
+Object visibility rules:
 
-Platform administrator: by default only `audit.read` is permitted (as a
-read-only audit view), and only for a human principal. Every other action
-returns `403 DENIED`. This default is pending an explicit platform-level
-configuration decision and is isolated in one branch of `Authorizer.authorize`.
+| Situation | Result |
+| --- | --- |
+| Object ID does not exist | `404 NOT_FOUND`; audited as a loader miss |
+| Object exists but the caller lacks read permission on its object | `404 NOT_FOUND`; audited |
+| Object is hidden and the request carries a scope in another tenant or a scope that does not cover the object | `404 NOT_FOUND`; audited; requested scope not evaluated |
+| Hidden human-only object requested by an agent without read access | `404 NOT_FOUND`; audited |
+| Readable human-only object requested by an agent | `403 HUMAN_REQUIRED`; audited |
+| Readable object, caller lacks the action permission | `403 DENIED`; audited |
+| Readable object, caller has the action permission, requested scope does not cover the object | `422 SCOPE_MISMATCH`; audited |
+| Cross-tenant object or cross-tenant requested scope | `404 NOT_FOUND`; audited |
+| Missing permission on a collection route | `403 DENIED`; audited |
+| Unknown permission key | `403 DENIED`; audited |
 
-Denials and scope denials are written to the audit sink with category
-`collab`, result `denied`, reason code, actor identity, target ids, and a
-desensitized metadata map containing only `scope_kind`, `method`, and `path`.
-Platform-admin audit reads are audited as `success`.
+Thus the same caller without read permission receives the same response for a
+non-existent ID, a hidden object with a non-covering requested scope, and a
+hidden human-only object: `404 NOT_FOUND`.
+
+Platform administrator: by default only human `audit.read` is permitted (a
+read-only audit view) and is audited as `success`. Every other action,
+including `audit.export`, returns `403 DENIED` and is audited. This default is
+pending an explicit platform-level configuration decision and is isolated in
+one branch of `Authorizer.authorizePlatformAdmin`.
+
+Audit records:
+
+- Denials, scope denials, loader misses, and reopen/scope-change outcomes are
+  written to the audit sink with category `collab`, actor type and ID, target
+  type and ID, result, reason code, request trace ID, and a desensitized
+  metadata map.
+- Metadata always includes `scope_kind`, `method`, and `path` when a route is
+  in context. Agent identities add `agent_id`, `effective_user_id`, and
+  `task_id`.
+- Cross-tenant denials are recorded under the caller's tenant with
+  `cross_tenant: true`; the record carries no foreign tenant, workspace, or
+  project identifiers. Cross-tenant requested-scope denials may add
+  `requested_scope_kind`.
+- A loader miss has no target scope, so its audit uses the caller's tenant
+  scope and the inferred target type. An existing hidden object uses its real
+  scope. Responses for missing and hidden IDs are identical.
+- A policy store read failure emits an `INTERNAL` denial audit and returns
+  `500 INTERNAL`; it never falls back to default role grants and never reaches
+  the handler or an idempotency replay.
+- Reopen audits include `from_state`, `to_state`, `reopen: true`. Scope-change
+  audits include the old and new scope keys and the count of validated
+  associated edges; locked and cross-tenant scope-change denials include
+  `locked`, `synced`, and `cross_tenant` metadata as applicable without foreign
+  identifiers.
 
 ## 4. Idempotency and optimistic concurrency
 
 - Every write (`POST` except `POST /resolve`, `PATCH`, `PUT`, `DELETE`)
-  requires a non-empty `Idempotency-Key` of at most 255 characters.
-- Authorization always runs before idempotency replay. A replay never grants
-  access the caller no longer has.
-- Fingerprint = SHA-256 of actor id, HTTP method, path, and raw request body.
-- The idempotency namespace is `<tenant_id>:<actor_id>`; the same key for
-  another actor is independent.
-- Same key and same fingerprint: replay the stored status, body, and
-  `Content-Type`, set `Idempotent-Replayed: true`, and emit a fresh trace id.
-  Replay does not re-run the handler and does not re-check `If-Match`, so a
-  timed-out write can be retried with its original key even after `rev`
-  advanced.
-- Same key and different fingerprint: `409 KEY_REUSED` with
+  requires a non-empty `Idempotency-Key` of at most 255 characters after
+  trimming whitespace.
+- Authorization always runs before idempotency lookup and replay. A replay
+  never grants access the caller no longer has.
+- The idempotency namespace is the delegation key
+  `tenant_id ⊕ agent_id ⊕ effective_user_id ⊕ task_id` (NUL-separated): the
+  tenant of the authorized scope, the agent id (empty for humans), the
+  effective user id (the acting user for agents), and the task id (empty for
+  humans). An agent acting for a different effective user or under a different
+  task has an independent namespace and cannot read or replay another
+  delegation's response. A human and an agent with the same effective user are
+  also independent. Audit records for agent actions carry the same
+  `agent_id`, `effective_user_id`, and `task_id` fields.
+- Fingerprint = SHA-256 of the identity delegation key, HTTP method, path, and
+  raw request body. The raw body is used byte-for-byte.
+- Same namespace, key, and fingerprint: replay the stored status, body, and
+  `Content-Type`, set `Idempotent-Replayed: true`, and set the response trace
+  header for the current request. The stored JSON body, including its original
+  `trace_id`, is replayed unchanged. Replay does not re-run the handler and
+  does not re-check `If-Match`, so a timed-out write can be retried with its
+  original key even after `rev` advanced. The same delegation can replay it
+  again later; another effective user or task using the same key and body gets
+  a fresh execution, not the stored response.
+- Same namespace, key, and different fingerprint: `409 KEY_REUSED` with
   `field=Idempotency-Key`.
 - Only 2xx handler results are stored. Non-2xx results release the key so the
-  caller can correct the request and retry.
+  caller can correct the request and retry. Authorization failures, policy
+  store failures, `If-Match` failures, and handler errors never enter the
+  replay store.
 - `If-Match` is required on resource writes. Missing or non-integer values
   return `400 INVALID_FIELD` (`field=If-Match`) and release the key. A stale
   value returns `409 REV_CONFLICT` and releases the key. Callers reload the
@@ -269,51 +371,201 @@ Platform-admin audit reads are audited as `success`.
 
 ## 5. Domain enums
 
-| Group | Values |
-| --- | --- |
-| Handover action | `accept`, `reject`, `revoke`, `remind` |
-| Handover status | `pending`, `partially_accepted`, `accepted`, `rejected`, `revoked` |
-| Gate vote | `pass`, `return`, `reject` |
-| Acceptance kind | `stage_acceptance`, `final_acceptance`, `user_final` |
-| Acceptance result | `pending`, `passed`, `returned`, `exempt`, `rejected` |
-| Iteration status | `plan`, `in_progress`, `completed`, `cancelled` |
-| Release kind | `major`, `patch`, `temp` |
-| Release status | `plan`, `in_development`, `pending_publish`, `published`, `closed`, `cancelled` |
-| Merge-back status | `pending`, `merged`, `verified` |
-| Sync status | `pending`, `success`, `failed`, `skipped_stale` |
-| Solution type | `product`, `tech` |
-| Story type | `user_story`, `enabler_story` |
-| Requirement state (default set) | `draft`, `clarifying`, `reviewing`, `to_baseline_confirm`, `baselined`, `handing_over`, `in_development`, `accepting`, `done`, `closed` |
-| Template default state values | same codes as the requirement state set; templates may override codes but must keep a state equivalent to baseline-confirmed |
+| Group | Values | Input ownership |
+| --- | --- | --- |
+| Handover action | `accept`, `reject`, `revoke`, `remind` | Human/agent decision input |
+| Handover status | `pending`, `partially_accepted`, `accepted`, `rejected`, `revoked` | System-derived from decisions |
+| Gate vote | `pass`, `return`, `reject` | Human input |
+| Acceptance kind | `stage_acceptance`, `final_acceptance`, `user_final` | Creation input |
+| Acceptance result | `pending`, `passed`, `returned`, `exempt`, `rejected` | `passed`, `returned`, and `rejected` are human decision inputs. `pending` is the initial system-generated state; `exempt` is system-generated. Humans cannot submit `pending` or `exempt`. |
+| Iteration status | `plan`, `in_progress`, `completed`, `cancelled` | Transition input validated by state rules; leaving `completed` or `cancelled` requires `iteration.reopen` |
+| Release kind | `major`, `patch`, `temp` | Creation input |
+| Release status | `plan`, `in_development`, `pending_publish`, `published`, `closed`, `cancelled` | Transition input validated by state rules; non-terminal releases can be cancelled |
+| Merge-back status | `pending`, `merged`, `verified` | `pending` is the system initial value; `merged` and `verified` are recorded from execution-side merge evidence |
+| Sync status | `pending`, `success`, `failed`, `skipped_stale` | System-managed |
+| Solution type | `product`, `tech` | Creation input |
+| Story type | `user_story`, `enabler_story` | Creation input |
+| Requirement state (default set) | `draft`, `clarifying`, `reviewing`, `to_baseline_confirm`, `baselined`, `handing_over`, `in_development`, `accepting`, `done`, `closed` | Transition input validated by the pinned template and guards |
+| Template default state values | same codes as the requirement state set; templates may override codes but must keep a state equivalent to baseline-confirmed | Template configuration |
 
 The default iteration duration is 3 weeks (`DefaultIterationWeeks`).
 
-## 6. Request shapes by slice
+`POST /acceptances/{id}/decide` accepts only `passed`, `returned`, or
+`rejected` from a human principal. System processes set `pending` on creation
+and may set `exempt` when an acceptance is exempted by template rules; a client
+that submits `pending` or `exempt` receives `400 INVALID_FIELD` (`field=result`).
+System-generated transitions are recorded as events so clients can refresh
+state without fabricating a decision.
 
-Requests below show business fields; `scope` and identifiers are UUIDs. The
-shared envelope, `rev`, and audit fields are server-managed and rejected if
-sent by clients.
+## 6. Request and payload shapes
+
+This section defines field types, required rules, and payload shapes for each
+slice. The shared type rules are in section 1: UUIDs are canonical lowercase,
+timestamps are RFC 3339 UTC, arrays are `[]` rather than `null`, and unknown
+fields are rejected. Unless a field is marked optional or nullable, it is
+required and non-null. Server-managed fields (`id`, `rev`, `event_id`,
+`source_version`, `sync_status`, `sync_event_id`, `synced_at`, timestamps)
+are rejected when sent by a client.
+
+Shared value shapes:
+
+| Type | Fields |
+| --- | --- |
+| `Scope` | `kind` (`tenant`, `workspace`, `project`), `tenant_id` uuid, `workspace_id` uuid (required for workspace/project, absent for tenant), `project_id` uuid (required for project, absent for tenant/workspace) |
+| `Proof` | `type` (`file`, `link`, `text`, `commit`, `pr`, `test`, `run`), `ref` string (1–2048 characters; attachment UUID, URL, commit SHA, PR UUID, run UUID, or text reference), `note` string optional |
+| `SubjectRef` | `kind` (`requirement`, `epic`, `story`), `id` uuid |
+| `Receiver` | `kind` (`user`, `agent`), `id` uuid |
+| `ReleaseContentRef` | `kind` (`baseline`, `change`, `story`, `fix`, `iteration`), `id` uuid |
+| `MasterRef` | A master record reference in a sync event: `entity_id` uuid, `source_version` int ≥ 1, `updated_at` date-time |
+
+### 6.1 Slice request summary
 
 | Slice | Request fields | Result |
 | --- | --- | --- |
-| 01, 02 | `templates(type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
+| 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev}`. |
-| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. |
-| 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields. Merge returns missing gate items. |
+| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
+| 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
-| 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients and source state. |
-| 11, 12 | `gates(subject, stage, proof)`; `gates/{id}/vote(result, reason, return_to, proof)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Returns result, actual human actor, round, source, and next executable stage. Results are `pending`, `passed`, `returned`, or `exempt`. |
+| 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
+| 11, 12 | `gates(subject, stage, proof)`; `gates/{id}/vote(result, reason, return_to, proof)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Returns result, actual human actor, round, source, and next executable stage. Human decisions submit `passed`, `returned`, or `rejected`; `pending` and `exempt` are system-generated. |
 | 13, 14 | `GET events?entity&since&format`; `GET context?task_id&as_of`; `GET notices`; `notices/{id}/read` | Timeline or authorized export; task context `{principal, refs, relations, valid_at}`; read state. Events are immutable; there is no update route. |
+
+### 6.2 Baseline confirmation, handover, and common examples
+
+Baseline confirmation (`POST /baselines/{id}/confirm`, resource write, requires
+`If-Match`):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `proof` | request | `Proof` | yes | Human confirmation evidence. |
+| `baseline_id` | response | uuid | yes | Confirmed baseline ID. |
+| `requirement_id` | response | uuid | yes | Requirement the baseline belongs to. |
+| `no` | response | int | yes | Baseline sequence number within the requirement, starting at 1. |
+| `target` | response | string | yes | Handover target state recorded in the baseline. |
+| `event_id` | response | uuid | yes | Stable ID of `demand.baseline.confirmed`. |
+| `confirmed_at` | response | date-time | yes | Confirmation time. |
+
+```json
+{
+  "proof": {
+    "type": "file",
+    "ref": "77777777-7777-4777-8777-777777777777",
+    "note": "Signed baseline record"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "data": {
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "no": 3,
+    "target": "handing_over",
+    "event_id": "66666666-6666-4666-8666-666666666666",
+    "confirmed_at": "2026-12-27T10:00:00Z"
+  },
+  "allowed_actions": ["view", "history"],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Handover create (`POST /handovers`, body scope):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `scope` | request | `Scope` | yes | Handover scope; must cover the subject scope. |
+| `subject` | request | `SubjectRef` | yes | Source requirement/epic/story; source object is locked while in flight. |
+| `to_state` | request | string | yes | Target state; must be allowed for the subject template. |
+| `receivers` | request | `Receiver[]` | yes | At least one distinct recipient; each recipient must be in the allowed receiver scope. |
+| `comment` | request | string | no | Optional initiator comment. |
+| `id`, `scope`, `rev`, `source_state`, `status`, `remaining_receivers`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `status` is a `HandoverStatus` value; `remaining_receivers` lists recipients who have not decided. |
+
+Handover decide (`POST /handovers/{id}/decide`, resource write, requires
+`If-Match`):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `action` | request | `HandoverAction` | yes | `accept`, `reject`, `revoke`, or `remind`. |
+| `reason` | request | string | conditional | Required for `reject` and `revoke`; optional for `accept` and `remind`. |
+| `id` | response | uuid | yes | Handover ID. |
+| `status` | response | `HandoverStatus` | yes | Recomputed status. |
+| `source_state` | response | string | yes | Source object state; remains unchanged unless all recipients accept. |
+| `to_state` | response | string | yes | Requested target state. |
+| `remaining_receivers` | response | `Receiver[]` | yes | Recipients still pending; empty when all accepted or the handover is terminated. |
+| `action` | response | `HandoverAction` | yes | Applied action. |
+| `decided_by` | response | uuid | yes | Acting user or agent. |
+| `decided_at` | response | date-time | yes | Decision time. |
+| `event_id` | response | uuid | yes | Event emitted for the decision. |
+
+Create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "subject": {"kind": "requirement", "id": "11111111-1111-4111-8111-111111111111"},
+  "to_state": "handing_over",
+  "receivers": [
+    {"kind": "user", "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+    {"kind": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}
+  ],
+  "comment": "Handover to development"
+}
+```
+
+Decide request:
+
+```json
+{
+  "action": "accept",
+  "reason": "Scope and baseline reviewed"
+}
+```
+
+Decision response:
+
+```json
+{
+  "data": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "status": "partially_accepted",
+    "source_state": "baselined",
+    "to_state": "handing_over",
+    "remaining_receivers": [
+      {"kind": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}
+    ],
+    "action": "accept",
+    "decided_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "decided_at": "2026-12-27T10:15:00Z",
+    "event_id": "66666666-6666-4666-8666-666666666661"
+  },
+  "allowed_actions": ["remind", "revoke"],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
 
 Example create request, `POST /requirements` with `Idempotency-Key: 4c1b...`:
 
 ```json
 {
-  "scope": {"kind": "project", "tenant_id": "T", "workspace_id": "W", "project_id": "P"},
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
   "type": "feature",
   "title": "Add audit export",
-  "owner": "U",
+  "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
   "priority": "high",
   "values": {},
   "roles": []
@@ -325,18 +577,23 @@ required because it is read-only):
 
 ```json
 {
-  "scope": {"kind": "project", "tenant_id": "T", "workspace_id": "W", "project_id": "P"},
-  "req": "R",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "req": "11111111-1111-4111-8111-111111111111",
   "stage": "S2",
   "role": "tech_manager",
-  "executors": ["A"]
+  "executors": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]
 }
 ```
 
 ```json
 {
   "data": {
-    "users": ["U"],
+    "users": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
     "source": "project",
     "mode": "all",
     "blocked_reason": null,
@@ -347,25 +604,557 @@ required because it is read-only):
 }
 ```
 
+### 6.3 Iteration and release master data
+
+Iteration create (`POST /iterations`, body scope):
+
+| Field | Direction | Type | Required | Default / rule |
+| --- | --- | --- | --- | --- |
+| `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
+| `name` | request | string | yes | 1–200 characters. |
+| `start_at` | request | date-time | yes | Iteration start. |
+| `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at`. |
+| `id`, `scope`, `rev`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. |
+
+Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
+`If-Match` and `Idempotency-Key`):
+
+- Editable request fields: `name`, `start_at`, `end_at`, and `scope`.
+- At least one editable field must be present. Unknown or server-managed fields
+  are rejected with `400 INVALID_FIELD`.
+- `scope` may only be changed before sync. After `synced_at` is set the request
+  returns `400 INVALID_FIELD` (`field=scope`, reason "scope change is locked
+  after sync").
+- A scope change requires the independent `iteration.scope_change` key in
+  addition to `iteration.update` authorization on the target; the authorizer
+  checks the permission on both the old and new scopes, requires the new scope
+  to be in the same tenant (otherwise `404 NOT_FOUND`), requires the new scope
+  to cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`), and
+  audits the old/new scope keys and the number of checked edges. A cross-tenant
+  new scope or locked change is audited with desensitized metadata. On success
+  the master increments `rev` and `source_version` and emits a new sync event.
+
+Iteration transition (`POST /iterations/{id}/transition`, resource write,
+requires `If-Match` and `Idempotency-Key`):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `to` | request | `IterationStatus` | yes | `plan`, `in_progress`, `completed`, or `cancelled`. Invalid edges return `422 INVALID_EDGE`. |
+| `reason` | request | string | conditional | Required when leaving `completed` or `cancelled` for a different state; optional otherwise. |
+| `id`, `scope`, `rev`, `state`, `source_version`, `sync_status`, `updated_at` | response | mixed | yes | Updated iteration master data. |
+
+Leaving `completed` or `cancelled` to a different state is a reopen. The guard
+maps the operation to the dedicated `iteration.reopen` key instead of
+`iteration.update`; holding only `iteration.update` returns `403 DENIED`. A
+successful reopen records an audit record with `from_state`, `to_state`, and
+`reopen: true`, increments `rev` and `source_version`, and emits a
+`planning.iteration.changed` event. A deny policy for `iteration.reopen` wins
+over any allow. Moving a terminal iteration to its current state does not
+reopen; a non-terminal transition keeps `iteration.update`.
+
+Iteration create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "name": "Sprint 12",
+  "start_at": "2027-01-04T00:00:00Z",
+  "end_at": "2027-01-25T00:00:00Z"
+}
+```
+
+Iteration response:
+
+```json
+{
+  "data": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "name": "Sprint 12",
+    "start_at": "2027-01-04T00:00:00Z",
+    "end_at": "2027-01-25T00:00:00Z",
+    "state": "plan",
+    "source_version": 1,
+    "sync_status": "pending",
+    "sync_event_id": "66666666-6666-4666-8666-666666666673",
+    "synced_at": null,
+    "source": "demand",
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T10:30:00Z",
+    "updated_at": "2026-12-27T10:30:00Z"
+  },
+  "allowed_actions": ["update", "transition", "archive"],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Iteration reopen request (`POST /iterations/{id}/transition` after the
+iteration is `completed` or `cancelled`):
+
+```json
+{
+  "to": "in_progress",
+  "reason": "Rollover work requires another active sprint"
+}
+```
+
+Release create (`POST /releases`, body scope):
+
+| Field | Direction | Type | Required | Default / rule |
+| --- | --- | --- | --- | --- |
+| `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
+| `number` | request | string | yes | 1–64 characters; unique within the tenant; duplicate returns `400 INVALID_FIELD` (`field=number`). |
+| `kind` | request | `ReleaseKind` | yes | `major`, `patch`, or `temp`. Immutable after create. |
+| `parent` | request | uuid | conditional | Required for `patch` and `temp`; optional for `major`. Must reference a release in the same tenant, must not be the release itself, and must not create a parent cycle. A `patch`/`temp` parent is its base release (normally a `major` release) and is carried into the sync event as the parent reference. |
+| `main` | request | string | yes | Main branch name, 1–255 characters. |
+| `target` | request | string | yes | Target branch name, 1–255 characters. |
+| `must_merge` | request | bool | no | Defaults to `true` for `patch` and `temp`, and `false` for `major`. |
+| `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). |
+| `id`, `scope`, `rev`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`. |
+
+Release PATCH (`PATCH /releases/{id}`, resource write):
+
+- Editable request fields: `number`, `parent`, `main`, `target`, `must_merge`,
+  `content`, and `scope`. `kind` is immutable and rejected if sent.
+- A `scope` change follows the same rules as iteration scope change with the
+  independent `release.scope_change` key: target `release.update`
+  authorization plus `release.scope_change` on old and new scopes, same tenant,
+  all associated edge scopes covered, locked with `400 INVALID_FIELD`
+  (`field=scope`) after sync, and audited with old/new scope keys and the
+  checked edge count. Cross-tenant and locked attempts are audited with
+  desensitized metadata.
+- Changing `parent` validates tenant, self, and cycle rules and re-validates
+  parent visibility.
+
+Release transition (`POST /releases/{id}/transition`, resource write):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `to` | request | `ReleaseStatus` | yes | `plan`, `in_development`, `pending_publish`, `published`, `closed`, or `cancelled`. Any non-terminal state (`plan`, `in_development`, `pending_publish`, `published`) may transition to `cancelled`; `closed` and `cancelled` are terminal; other moves follow the configured state edges and otherwise return `422 INVALID_EDGE`. |
+| `reason` | request | string | no | Optional transition comment. |
+| `id`, `scope`, `rev`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `updated_at` | response | mixed | yes | Updated release master data. `published_at` is set when entering `published`; `closed_at` is set when entering `closed`. |
+
+Closing a release configured with `must_merge=true` checks the merge-back state
+(`MERGE_REQUIRED` if merge-back is not `merged` or `verified`) and required
+gates (`GATE_PENDING`). Release closing does not automatically close related
+requirements or acceptances.
+
+Release create request (a patch release with a parent and pinned content):
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "number": "1.2.0",
+  "kind": "patch",
+  "parent": "55555555-5555-4555-8555-555555555551",
+  "main": "main",
+  "target": "release/1.2.0",
+  "must_merge": true,
+  "content": [
+    {"kind": "baseline", "id": "22222222-2222-4222-8222-222222222222"},
+    {"kind": "change", "id": "88888888-8888-4888-8888-888888888888"},
+    {"kind": "story", "id": "99999999-9999-4999-8999-999999999999"}
+  ]
+}
+```
+
+Release response:
+
+```json
+{
+  "data": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "number": "1.2.0",
+    "kind": "patch",
+    "parent": "55555555-5555-4555-8555-555555555551",
+    "main": "main",
+    "target": "release/1.2.0",
+    "must_merge": true,
+    "content": [
+      {"kind": "baseline", "id": "22222222-2222-4222-8222-222222222222"},
+      {"kind": "change", "id": "88888888-8888-4888-8888-888888888888"},
+      {"kind": "story", "id": "99999999-9999-4999-8999-999999999999"}
+    ],
+    "state": "plan",
+    "published_at": null,
+    "closed_at": null,
+    "source_version": 1,
+    "sync_status": "pending",
+    "sync_event_id": "66666666-6666-4666-8666-666666666674",
+    "synced_at": null,
+    "source": "demand",
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T10:40:00Z",
+    "updated_at": "2026-12-27T10:40:00Z"
+  },
+  "allowed_actions": ["update", "transition", "archive"],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+### 6.4 Sync retry and execution projections
+
+Sync retry (`POST /sync/{event}/retry`, write, requires `Idempotency-Key`; the
+`{event}` path parameter is a UUID):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `reason` | request | string | yes | 1–500 characters; stored on the sync record and audit. |
+| `event_id` | response | uuid | yes | Original event ID; re-sent unchanged. |
+| `original_event_id` | response | uuid | yes | Same value as the path `{event}`; equals `event_id`. A retry never creates a new event ID. |
+| `status` | response | string | yes | `pending` for the accepted retry. |
+| `attempt` | response | int | yes | Attempt count after this retry; at least 1. |
+| `reason` | response | string | yes | Echo of the request reason. |
+| `scheduled_at` | response | date-time | yes | When the retry was queued. |
+
+Retry request:
+
+```json
+{
+  "reason": "Retry after consumer outage"
+}
+```
+
+Retry response (HTTP 202):
+
+```json
+{
+  "data": {
+    "event_id": "66666666-6666-4666-8666-666666666673",
+    "original_event_id": "66666666-6666-4666-8666-666666666673",
+    "status": "pending",
+    "attempt": 2,
+    "reason": "Retry after consumer outage",
+    "scheduled_at": "2026-12-27T11:00:00Z"
+  },
+  "allowed_actions": [],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+`GET /sync` returns sync records with `event_id`, `object_type`
+(`iteration`, `release`, or other synced type), `object_id`, `event_type`,
+`source_version`, `status` (`SyncStatus`), `attempt`, `last_error` (string
+nullable), and `updated_at`. Retrying is idempotent: the same event ID and
+new attempt are recorded without creating a duplicate object on the execution
+side. A denied retry does not auto-retry and is audited.
+
+Execution-side projections are read-only over source master data. They are
+returned by `GET /execution/iterations` and `GET /execution/releases` as list
+envelopes (`items`, `next_cursor`, `trace_id`) and split each item into:
+
+| Field group | Fields | Mutability |
+| --- | --- | --- |
+| Shared | `id` uuid, `scope` `Scope`, `stale` bool, `stale_reason` string nullable, `sync_status` `SyncStatus` | Read-only projections. |
+| Iteration `master` | `name`, `start_at`, `end_at`, `state` (`IterationStatus`), `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Iteration `local` | `story_ids` uuid[], `progress` `{total:int, done:int}` (both ≥ 0, `done` ≤ `total`) | Maintained by execution-side bindings; never written back to source master. |
+| Release `master` | `number`, `kind`, `parent` uuid nullable, `main`, `target`, `must_merge`, `content` `ReleaseContentRef[]`, `state` (`ReleaseStatus`), `published_at` date-time nullable, `closed_at` date-time nullable, `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Release `local` | `story_ids` uuid[], `progress` `{total:int, done:int}`, `acceptance_summary` `{result: AcceptanceResult, round:int ≥ 1, updated_at: date-time}`, `merge_back` `{status: MergeBackStatus, source:string, target:string, commit:string nullable, pr:uuid nullable, proof:Proof nullable, updated_at:date-time nullable}` | Maintained by execution-side deliveries, gates, and merge evidence; never written back to source master. Local fields do not overwrite any master field. |
+
+Versioning, ordering, and staleness:
+
+- Every master aggregate has a monotonically increasing integer
+  `source_version`, starting at 1. Each accepted master mutation (update,
+  state transition, scope change, archive) increments it by 1 in the same
+  transaction that appends the planning event. A planning event carries the
+  complete master record, its `source_version`, and parent references.
+- Each event stream is `stream_id = <object_type>:<object_id>`, with a
+  monotonic `seq` per stream. The event envelope has `schema_version: "v0.1"`.
+  The business version is `source_version`; `seq` is the transport ordering
+  counter. Events are immutable and append-only.
+- A consumer applies an event only when its `source_version` is strictly
+  greater than the projection's applied `source_version` and all lower `seq`
+  values and parent dependencies are resolved. A duplicate event ID or an
+  equal/lower version is acknowledged without overwriting state and is marked
+  `skipped_stale` in the sync record; a lower version never replaces newer
+  master data. A missing sequence or unresolved parent/event reference leaves
+  the projection `pending` and the item `stale: true` with a reason such as
+  `missing_event` or `missing_parent`; the worker requests retry of the
+  missing event and retries use the original event ID.
+- `stale` is `true` when the stored projection is behind the latest observed
+  master version or a required reference is unresolved, with the cause in
+  `stale_reason`; otherwise `stale` is `false` and `stale_reason` is `null`.
+  Decisions and close/merge guards must treat a stale projection as needing
+  refresh/retry, not as current master data.
+- `sync_status` is `pending`, `success`, `failed`, or `skipped_stale`.
+  `sync_event_id` on the master response is the event ID of the latest master
+  mutation; `synced_at` is set when `success` is recorded for that event.
+- Parent references are derived from the master fields: an iteration event has
+  no release parent; a release event includes `parent` (when present) and its
+  `content` references grouped by kind.
+  Completion, cancellation, and archival are all delivered as changed events
+  with a new `source_version`; there is no separate delete event.
+
+Execution iteration projection:
+
+```json
+{
+  "items": [
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "master": {
+        "name": "Sprint 12",
+        "start_at": "2027-01-04T00:00:00Z",
+        "end_at": "2027-01-25T00:00:00Z",
+        "state": "in_progress",
+        "source_version": 3,
+        "updated_at": "2027-01-04T09:00:00Z"
+      },
+      "local": {
+        "story_ids": ["99999999-9999-4999-8999-999999999999"],
+        "progress": {"total": 4, "done": 2}
+      },
+      "stale": false,
+      "stale_reason": null,
+      "sync_status": "success"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Execution release projection:
+
+```json
+{
+  "items": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "master": {
+        "number": "1.2.0",
+        "kind": "patch",
+        "parent": "55555555-5555-4555-8555-555555555551",
+        "main": "main",
+        "target": "release/1.2.0",
+        "must_merge": true,
+        "content": [
+          {"kind": "baseline", "id": "22222222-2222-4222-8222-222222222222"},
+          {"kind": "change", "id": "88888888-8888-4888-8888-888888888888"},
+          {"kind": "story", "id": "99999999-9999-4999-8999-999999999999"}
+        ],
+        "state": "in_development",
+        "published_at": null,
+        "closed_at": null,
+        "source_version": 4,
+        "updated_at": "2027-01-06T09:00:00Z"
+      },
+      "local": {
+        "story_ids": ["99999999-9999-4999-8999-999999999999"],
+        "progress": {"total": 4, "done": 2},
+        "acceptance_summary": {
+          "result": "pending",
+          "round": 1,
+          "updated_at": "2027-01-06T09:00:00Z"
+        },
+        "merge_back": {
+          "status": "pending",
+          "source": "feature/1.2",
+          "target": "main",
+          "commit": null,
+          "pr": null,
+          "proof": null,
+          "updated_at": null
+        }
+      },
+      "stale": false,
+      "stale_reason": null,
+      "sync_status": "success"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Merge-back recording (`POST /execution/releases/{id}/merge`, resource write,
+requires `If-Match` and `Idempotency-Key`):
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `source` | request | string | yes | Source branch, 1–255 characters. |
+| `target` | request | string | yes | Target trunk branch, 1–255 characters. |
+| `commit` | request | string | conditional | Commit SHA, 7–64 hex characters; required when `status` is `merged` or `verified`. |
+| `pr` | request | uuid | conditional | PR ID; required when `status` is `merged` or `verified`. |
+| `status` | request | `MergeBackStatus` | yes | `pending`, `merged`, or `verified`. |
+| `proof` | request | `Proof` | conditional | Required when `status` is `merged` or `verified`. |
+| `release_id`, `merge_back`, `missing_gate_items`, `required_merge_satisfied` | response | mixed | yes | `merge_back` is the updated local object; `missing_gate_items` is an array (never null) of `{gate_id: uuid, stage: string, status: string, reason: string}`; `required_merge_satisfied` is true when `must_merge` is false or the merge status is `merged`/`verified`. |
+
+Merge request:
+
+```json
+{
+  "source": "feature/1.2",
+  "target": "main",
+  "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "pr": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+  "status": "merged",
+  "proof": {
+    "type": "pr",
+    "ref": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+    "note": "Merged to main and verified by CI"
+  }
+}
+```
+
+Merge response:
+
+```json
+{
+  "data": {
+    "release_id": "55555555-5555-4555-8555-555555555555",
+    "merge_back": {
+      "status": "merged",
+      "source": "feature/1.2",
+      "target": "main",
+      "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+      "pr": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+      "proof": {
+        "type": "pr",
+        "ref": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+        "note": "Merged to main and verified by CI"
+      },
+      "updated_at": "2027-01-20T09:00:00Z"
+    },
+    "missing_gate_items": [],
+    "required_merge_satisfied": true
+  },
+  "allowed_actions": ["verify", "view"],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+### 6.5 Execution-side return payloads
+
+Execution-side return events are append-only summaries for demand-side
+visibility. They carry pinned baseline references and issue/run/PR links,
+never modify source master data, and never trigger reverse writes. The mapping
+from story to epic to requirement is read-only. If a baseline is no longer
+current in the demand side, the returned summary keeps its pinned baseline ID
+and is marked stale by the consumer; it is not silently re-pinned. Missing
+test evidence is reported as a missing item (`test_evidence: []`). Each return
+payload increments `source_version` for its aggregate and is delivered with a
+stable event ID; consumers apply the same idempotent, source-version ordering
+rules described above.
+
+`delivery.progress.changed` payload:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `story_id` | uuid | yes | Story stable ID. |
+| `epic_id` | uuid | yes | Parent epic stable ID. |
+| `requirement_id` | uuid | yes | Requirement stable ID. |
+| `baseline_id` | uuid | yes | Baseline pinned by the story. |
+| `iteration_id` | uuid nullable | yes | Linked iteration projection ID, or `null`. |
+| `release_id` | uuid nullable | yes | Linked release projection ID, or `null`. |
+| `issue_id` | uuid | yes | Main issue ID. |
+| `run_id` | uuid nullable | yes | Latest run ID, or `null`. |
+| `pr_id` | uuid nullable | yes | Latest PR ID, or `null`. |
+| `state` | string | yes | Execution-side story state. |
+| `progress` | int | yes | 0–100. |
+| `test_evidence` | `Proof[]` | yes | May be empty; an empty array signals missing test evidence. |
+| `source_version` | int | yes | ≥ 1, monotonically increasing per story. |
+
+`delivery.acceptance.changed` payload:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `acceptance_id` | uuid | yes | Acceptance record ID. |
+| `requirement_id` | uuid | yes | Requirement stable ID. |
+| `baseline_id` | uuid | yes | Pinned baseline ID. |
+| `story_id` | uuid nullable | yes | Story ID, or `null` for requirement-level acceptance. |
+| `acceptance_kind` | `AcceptanceKind` | yes | `stage_acceptance`, `final_acceptance`, or `user_final`. |
+| `round` | int | yes | ≥ 1. |
+| `result` | `AcceptanceResult` | yes | `pending` and `exempt` are system-generated; `passed`, `returned`, and `rejected` are human decisions. |
+| `decided_by` | uuid nullable | yes | Acting human user for human decisions; `null` for system-generated `pending` or `exempt`. |
+| `source` | string | yes | Decision source label (for example `stage`, `final`, `user_final`). |
+| `proof` | `Proof` nullable | yes | Required for human decisions; may be `null` only for system-generated pending/exempt events. |
+| `source_version` | int | yes | ≥ 1, monotonically increasing per acceptance. |
+
+`delivery.merge.changed` payload:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `release_id` | uuid | yes | Release projection ID. |
+| `baseline_ids` | uuid[] | yes | Pinned baseline IDs for the release content; may be empty. |
+| `story_id` | uuid nullable | yes | Story ID, or `null` for a release-level merge. |
+| `issue_id` | uuid | yes | Main issue ID. |
+| `pr_id` | uuid | yes | PR ID. |
+| `source` | string | yes | Source branch. |
+| `target` | string | yes | Target branch. |
+| `commit` | string | yes | Commit SHA, 7–64 hex characters. |
+| `status` | `MergeBackStatus` | yes | `pending`, `merged`, or `verified`. |
+| `proof` | `Proof` | yes | Merge evidence. |
+| `source_version` | int | yes | ≥ 1, monotonically increasing per release merge record. |
+
+Full event samples for planning and delivery payloads are in section 10.
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
 When the loaded acceptance record is a `user_final` acceptance
 (`Subtype == "user_final"` or `Kind == "user_final"`), the guard requires
-`acceptance.user_confirm` instead. Both keys are human-only. Internal
-completion, stage acceptance, final acceptance, exemptions, and user final
-acceptance remain separate records; internal state never substitutes for a
-user confirmation record.
+`acceptance.user_confirm` instead. Both keys are human-only and the dynamic
+mapping replaces the default key rather than adding a second check. A policy
+deny on `acceptance.user_confirm` wins over any allow on `acceptance.decide`.
+Internal completion, stage acceptance, final acceptance, exemptions, and user
+final acceptance remain separate records; internal state never substitutes for
+a user confirmation record.
+
+The decision request accepts a human result of `passed`, `returned`, or
+`rejected` with optional reason and required evidence as defined by the
+acceptance/template. `pending` is the system initial state and `exempt` is
+system-generated for configured exemptions; neither can be submitted through
+the decide endpoint.
 
 ## 8. Permission key catalog
 
-Each key maps one-to-one to an operation in the catalog and is bound to
-exactly one endpoint row in section 9. `DefaultRole` is the default grant
+Each key maps to exactly one catalog operation. Every key is either directly
+bound to at least one endpoint row in section 9, or listed in the explicit
+dynamic mapping whitelist in section 8.3 and section 11 (an endpoint resolves
+the key from resource state, for example `acceptance.user_confirm`, or checks
+it as a secondary scope-change key). A key that is neither directly referenced
+by an endpoint nor in that whitelist is a contract error. `DefaultRole` is the default grant
 class used when no explicit policy applies: `guest` (read-only defaults,
 inherited by members and admins), `member` (member and admin), or `admin`
 (scope admin only: tenant admin, workspace owner/admin, or project lead for
 project scope). `HumanOnly=yes` rejects agent principals with
-`403 HUMAN_REQUIRED`.
+`403 HUMAN_REQUIRED` on readable objects.
 
 | Key | Human only | Default role | Covered operations |
 | --- | --- | --- | --- |
@@ -407,11 +1196,14 @@ project scope). `HumanOnly=yes` rejects agent principals with
 | `policy.manage` | no | admin | Manage authorization policies (scope admin) |
 | `iteration.read` | no | guest | View iterations |
 | `iteration.create` | no | admin | Create iterations (default: scope admin or project lead) |
-| `iteration.update` | no | member | Edit iterations, transition state, and change scope |
+| `iteration.update` | no | member | Edit iteration fields and perform non-terminal transition state changes |
+| `iteration.reopen` | no | admin | Reopen a completed or cancelled iteration (leaving a terminal state; replaces `iteration.update`, audited) |
+| `iteration.scope_change` | no | admin | Change an iteration's scope before sync (secondary check on old and new scopes; locked after sync) |
 | `iteration.archive` | no | admin | Archive iterations |
 | `release.read` | no | guest | View releases |
 | `release.create` | no | admin | Create releases (default: scope admin or project lead) |
-| `release.update` | no | member | Edit releases, transition state, and change scope |
+| `release.update` | no | member | Edit release fields and transition release state |
+| `release.scope_change` | no | admin | Change a release's scope before sync (secondary check on old and new scopes; locked after sync) |
 | `release.archive` | no | admin | Archive releases |
 | `release.merge` | no | member | Record patch/temporary release merge-back to trunk |
 | `sync.read` | no | member | View sync status and records |
@@ -478,14 +1270,78 @@ A caller is a scope admin when they are an active tenant admin, or (for
 workspace/project scope) a workspace owner/admin, or (for project scope) the
 project lead. Scope admins receive every permission on default.
 
-### 8.3 Creation defaults
+### 8.3 Operation-to-key mapping, secondary checks, and boundaries
 
-Three creation classes default to scope admin or project lead only:
-`iteration.create` and `release.create` are `admin` by default; templates and
-bindings/policies are also `admin` by default. Explicit policies can grant or
-revoke them by role, user, agent, or workspace. Tenant-pool items spanning
-workspaces require explicit sharing and per-object permission; workspace scope
-covers only its projects; project scope covers only itself.
+| Operation | Key(s) | Entry endpoint | Check mode |
+| --- | --- | --- | --- |
+| Create iteration | `iteration.create` | `POST /iterations` | Primary permission on the requested scope. |
+| Edit iteration fields | `iteration.update` | `PATCH /iterations/{id}` | Primary on the target. If the body includes `scope`, the independent `iteration.scope_change` is checked as a secondary permission on the old and new scopes; all associated edge scopes must remain covered; locked after sync. |
+| Transition iteration | `iteration.update` or `iteration.reopen` | `POST /iterations/{id}/transition` | Primary on the target. If the current state is `completed` or `cancelled` and `to` differs, `iteration.reopen` replaces `iteration.update`; a successful reopen is audited with `from_state`, `to_state`, and `reopen: true`. |
+| Create release | `release.create` | `POST /releases` | Primary permission on the requested scope. |
+| Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, the independent `release.scope_change` is checked as a secondary permission on the old and new scopes; all associated edge scopes must remain covered; locked after sync. |
+| Decide acceptance | `acceptance.decide` or `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Primary on the target. For a `user_final` acceptance, `acceptance.user_confirm` replaces `acceptance.decide` (section 7). |
+| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `DELETE /templates/{id}` | Primary on the template scope; configuration content is validated by the handler. |
+| Read resources and lists | The resource's `.read` key, for example `requirement.read`, `iteration.read`, `release.read` | Corresponding `GET` endpoints | Primary on scope; object reads check visibility first; list endpoints filter unauthorized items before pagination. |
+| Read or export events | `event.read` | `GET /events` and `GET /events?format=csv` | Primary; returns authorized change/process history only. |
+| Read audit | `audit.read` | `GET /audit` | Primary; audit data only. |
+| Export audit | `audit.export` | `GET /audit/export` | Primary; audit data only. |
+
+Dynamic mapping whitelist. Exactly four keys are resolved by resource state
+instead of being the static `Permission` column of a single endpoint row:
+
+1. `acceptance.user_confirm` replaces `acceptance.decide` on
+   `POST /acceptances/{id}/decide` when the loaded acceptance is `user_final`.
+2. `iteration.reopen` replaces `iteration.update` on
+   `POST /iterations/{id}/transition` when leaving `completed` or `cancelled`.
+3. `iteration.scope_change` is a secondary check on `PATCH /iterations/{id}`
+   when `scope` is present.
+4. `release.scope_change` is a secondary check on `PATCH /releases/{id}` when
+   `scope` is present.
+
+These mappings are implemented in the guard and authorizer, not selected by
+clients. A key in this list is still a first-class catalog key with deny-wins
+evaluation, human-only and default-role semantics, and audit recording. The
+catalog integrity test asserts that every other permission key is directly
+referenced by at least one endpoint row and that a key is not both directly
+bound and dynamically mapped.
+
+Creation defaults: `iteration.create` and `release.create` default to scope
+admin or project lead only (`admin` class); templates, bindings, and policies
+are also `admin` by default. Explicit policies can grant or revoke them by
+role, user, agent, or workspace. Tenant-pool items spanning workspaces require
+explicit sharing and per-object permission; workspace scope covers only its
+projects; project scope covers only itself. Default create grants are evaluated
+as ordinary policy/default decisions and can be denied by any matching deny
+policy.
+
+Template configuration boundary: templates configure workflow data such as
+states, allowed edges, required fields, comments, evidence, stage gates,
+acceptance stages, custom fields, and receiver/role rules, and may designate an
+acceptance as `user_final`. Template content cannot create, rename, grant, or
+revoke permission keys; cannot change a key's `HumanOnly` flag, default role
+class, deny-wins order, or runtime checks; and cannot give an assignee access
+to an operation. Role bindings resolve who fills a role; if a resolved assignee
+lacks the permission required for the role action, the operation fails with
+`422 ROLE_FORBIDDEN`. Template edits require the template permission keys and
+are audited.
+
+Read, event, and audit boundaries:
+
+- Ordinary business reads require the resource's `.read` permission and apply
+  object visibility and scope filtering; unauthorized objects are never
+  counted or returned in lists.
+- `GET /events` and its `format=csv` export require `event.read`. They expose
+  the authorized change history and process timeline (including business
+  events used for sync) and never expose audit records or grant audit access.
+  Events are immutable; there is no update or delete route.
+- `GET /audit` requires `audit.read`; `GET /audit/export` requires
+  `audit.export`. Neither grants access to business objects or process event
+  content. Platform administrators have only the human `audit.read` default
+  until an explicit platform-level decision broadens it; `audit.export` is
+  currently denied for them by default.
+- Audit records store actor/target identifiers, result, reason code, and the
+  desensitized metadata described in section 3.3; they are not a substitute
+  for authorized business reads or event history.
 
 ## 9. Endpoint catalog
 
@@ -493,7 +1349,12 @@ covers only its projects; project scope covers only itself.
 `scope` object from the JSON body, `resource` loads the target resource and
 uses its scope. Every write requires `Idempotency-Key`; writes on `resource`
 routes also require `If-Match`, except `POST /resolve` (read-only despite
-`POST`).
+`POST`). Resource route loaders must resolve the object by ID globally across
+the domain and must not pre-filter by caller visibility; the authorizer applies
+the visibility, human-only, action-permission, and requested-scope checks in
+the order defined in section 3.3. A missing or hidden object returns the same
+`404 NOT_FOUND` response. Status values in behavior text match the domain
+enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 
 | Method | Path | Permission | Scope | Behavior |
 | --- | --- | --- | --- | --- |
@@ -552,15 +1413,15 @@ routes also require `If-Match`, except `POST /resolve` (read-only despite
 | GET | `/iterations` | `iteration.read` | query | List iterations (master data and sync status) |
 | POST | `/iterations` | `iteration.create` | body | Create iteration master data |
 | GET | `/iterations/{id}` | `iteration.read` | resource | Get iteration |
-| PATCH | `/iterations/{id}` | `iteration.update` | resource | Edit iteration or change scope (validates old/new permissions and all edges before sync) |
+| PATCH | `/iterations/{id}` | `iteration.update` | resource | Edit iteration fields or change scope (scope change requires `iteration.scope_change`, validates old/new scopes and all associated edges before sync; locked after sync) |
 | DELETE | `/iterations/{id}` | `iteration.archive` | resource | Archive iteration |
-| POST | `/iterations/{id}/transition` | `iteration.update` | resource | Transition iteration state (planned, active, completed, cancelled) |
+| POST | `/iterations/{id}/transition` | `iteration.update` | resource | Transition iteration state (`plan`, `in_progress`, `completed`, `cancelled`; leaving `completed` or `cancelled` requires `iteration.reopen`) |
 | GET | `/releases` | `release.read` | query | List releases (master data and sync status) |
 | POST | `/releases` | `release.create` | body | Create release master data (major, patch, temporary; parent and merge-back flag) |
 | GET | `/releases/{id}` | `release.read` | resource | Get release |
-| PATCH | `/releases/{id}` | `release.update` | resource | Edit release or change scope |
+| PATCH | `/releases/{id}` | `release.update` | resource | Edit release fields or change scope (scope change requires `release.scope_change`, validates old/new scopes and all associated edges before sync; locked after sync) |
 | DELETE | `/releases/{id}` | `release.archive` | resource | Archive release |
-| POST | `/releases/{id}/transition` | `release.update` | resource | Transition release state (non-terminal releases can be cancelled) |
+| POST | `/releases/{id}/transition` | `release.update` | resource | Transition release state (`plan`, `in_development`, `pending_publish`, `published`, `closed`, `cancelled`; non-terminal states can be cancelled) |
 | GET | `/sync` | `sync.read` | query | View sync records and backlog status |
 | POST | `/sync/{event}/retry` | `sync.retry` | resource | Resend sync event with the original event ID (202 returns the original event_id) |
 | GET | `/execution/iterations` | `iteration.read` | query | Read-only execution-side iteration projection |
@@ -597,7 +1458,7 @@ routes also require `If-Match`, except `POST /resolve` (read-only despite
 | GET | `/acceptances` | `acceptance.read` | query | List acceptance stages |
 | POST | `/acceptances` | `acceptance.create` | body | Create acceptance stage (stage_acceptance, final_acceptance, user_final) |
 | GET | `/acceptances/{id}` | `acceptance.read` | resource | Get acceptance stage |
-| POST | `/acceptances/{id}/decide` | `acceptance.decide` | resource | Decide acceptance stage: pending, passed, returned, exempt, rejected (human only; user_final uses acceptance.user_confirm) |
+| POST | `/acceptances/{id}/decide` | `acceptance.decide` | resource | Decide acceptance stage: a human submits `passed`, `returned`, or `rejected`; `pending` and `exempt` are system-generated states (human only; `user_final` uses `acceptance.user_confirm`) |
 | GET | `/events` | `event.read` | query | Process event timeline (entity filters, since, format=json\|csv export) |
 | GET | `/context` | `context.read` | query | Task context: {principal, refs, relations, valid_at} |
 | GET | `/notices` | `notice.read` | query | List in-app notices (own only) |
@@ -607,62 +1468,482 @@ routes also require `If-Match`, except `POST /resolve` (read-only despite
 
 ## 10. Events
 
+Events are immutable, append-only records. Correcting an event means appending a
+new event. `GET /events` returns the timeline for authorized entities;
+`format=csv` is an authorized export using `event.read`. An event is written in
+the same transaction as the source business change and its delivery row. A
+retry or resend reuses the original `event_id`; delivery is idempotent by
+`event_id`.
+
 Event envelope v0.1:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `event_id` | uuid | yes | Stable globally unique ID; never regenerated on retry. |
+| `tenant_id` | uuid | yes | Owning tenant. |
+| `scope` | `Scope` | yes | Authoritative scope of the event. |
+| `source` | string | yes | `demand` or `execution`. |
+| `stream_id` | string | yes | `<object_type>:<stable_id>`, for example `requirement:<uuid>`, `iteration:<uuid>`, `release:<uuid>`, `story:<uuid>`, `acceptance:<uuid>`. |
+| `seq` | int | yes | ≥ 1; strictly increasing per `(tenant_id, source, stream_id)`. |
+| `schema_version` | string | yes | Envelope schema version; `"v0.1"`. |
+| `type` | string | yes | Event type, for example `demand.baseline.confirmed`, `planning.iteration.changed`, `delivery.progress.changed`. |
+| `actor` | object | yes | `{type: user\|agent\|system, id: uuid\|null, task_id?: uuid}`. `id` is required for `user` and `agent`; `task_id` is present for agent actors. System events use `type: "system"` and `id: null`. |
+| `occurred_at` | date-time | yes | Source occurrence time. |
+| `trace_id` | string | yes | Trace identifier of the originating action. |
+| `refs` | object | yes | Authorized reference IDs relevant to the event; values are UUID strings, arrays of UUID strings, or `null`; never contains data beyond identifiers needed for correlation. |
+| `payload` | object | yes | Event-type-specific payload defined below. |
+
+`demand.baseline.confirmed` payload:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `baseline_id` | uuid | yes | Confirmed baseline. |
+| `requirement_id` | uuid | yes | Requirement stable ID. |
+| `no` | int | yes | ≥ 1; baseline sequence number within the requirement. |
+| `source_version` | int | yes | ≥ 1; master version after confirmation. |
+| `snapshot` | object | yes | Frozen baseline snapshot (requirement target, scope boundary, acceptance criteria, priority, constraints, roles, and dependencies/risks); server-echoed. |
+| `target` | string | yes | Handover target state recorded on the baseline. |
+| `acceptance_refs` | `{kind: AcceptanceKind, criteria: string, assignee: uuid}[]` | yes | Pinned acceptance references; may be empty. Each item's fields are required. |
+| `proof` | `Proof` | yes | Confirmation evidence. |
+
+`handover.accepted` payload:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `handover_id` | uuid | yes | Handover record ID. |
+| `subject` | `SubjectRef` | yes | Source object. |
+| `source_state` | string | yes | State before the handover. |
+| `to_state` | string | yes | Target state applied after all recipients accepted. |
+| `status` | `HandoverStatus` | yes | Final status (`accepted`). |
+| `receivers` | `Receiver[]` | yes | Frozen recipients that accepted. |
+| `source_version` | int | yes | ≥ 1; version of the subject after the transition. |
+| `proof` | `Proof` nullable | yes | Optional handover credential/evidence. |
+
+Planning event payloads `planning.iteration.changed` and
+`planning.release.changed`:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `action` | string | yes | `created`, `updated`, `scope_changed`, `state_changed`, or `archived`. Completion and cancellation are `state_changed` with the corresponding `master.state`; archival is `archived`. |
+| `master` | object | yes | Complete master record for the entity, including `id`, `scope`, `source_version`, `state`, `updated_at`, and type-specific fields below. |
+| `parent_refs` | object | yes | `{release: uuid\|null, baselines: uuid[], changes: uuid[], iterations: uuid[], stories: uuid[]}`. All arrays are present and never `null`; a release event derives `release` from `master.parent` and the arrays from `master.content`; an iteration event uses `release: null` and empty arrays. |
+
+Iteration `master` contains `id`, `scope`, `name`, `start_at`, `end_at`,
+`state` (`IterationStatus`), `source_version`, `source`, `created_by`, and
+`updated_at`. Release `master` contains `id`, `scope`, `number`, `kind`,
+`parent`, `main`, `target`, `must_merge`, `content`, `state`
+(`ReleaseStatus`), `published_at`, `closed_at`, `source_version`, `source`,
+`created_by`, and `updated_at`.
+
+Delivery events `delivery.progress.changed`, `delivery.acceptance.changed`,
+and `delivery.merge.changed` use the payload definitions in section 6.5. They
+carry pinned baseline references and issue/run/PR links as read-only summaries;
+they never modify source master data and never trigger reverse writes. Mapping
+story to epic to requirement is read-only. If a baseline is no longer current,
+the consumer keeps the pinned baseline and marks the reference stale; it does
+not silently re-pin it. Missing test evidence is shown as a missing item
+(`test_evidence: []`). The same `source_version` ordering, duplicate handling,
+and retry-ID rules apply to these events.
+
+Envelope and baseline event sample:
 
 ```json
 {
-  "event_id": "d9c5e1f0-1111-4111-8111-111111111111",
-  "tenant_id": "T",
-  "scope": {"kind": "project", "tenant_id": "T", "workspace_id": "W", "project_id": "P"},
+  "event_id": "66666666-6666-4666-8666-666666666666",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
   "source": "demand",
-  "stream_id": "requirement:R",
+  "stream_id": "requirement:11111111-1111-4111-8111-111111111111",
   "seq": 12,
   "schema_version": "v0.1",
   "type": "demand.baseline.confirmed",
-  "actor": {"type": "user", "id": "U"},
-  "occurred_at": "2026-12-27T00:00:00Z",
+  "actor": {"type": "user", "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+  "occurred_at": "2026-12-27T10:00:00Z",
   "trace_id": "7d1f1a7c2f4e4a9c",
-  "refs": {"requirement_id": "R", "baseline_id": "B"},
-  "payload": {}
+  "refs": {
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "baseline_id": "22222222-2222-4222-8222-222222222222"
+  },
+  "payload": {
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "no": 3,
+    "source_version": 3,
+    "snapshot": {
+      "title": "Add audit export",
+      "target": "handing_over",
+      "acceptance_criteria": "Audit export completes within the agreed SLA",
+      "priority": "high"
+    },
+    "target": "handing_over",
+    "acceptance_refs": [
+      {
+        "kind": "stage_acceptance",
+        "criteria": "Stage output passes review",
+        "assignee": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+      }
+    ],
+    "proof": {
+      "type": "file",
+      "ref": "77777777-7777-4777-8777-777777777777",
+      "note": "Signed baseline record"
+    }
+  }
 }
 ```
 
-Events are immutable and append-only. `GET /events` returns the timeline for
-authorized entities; `format=csv` is an authorized export. Correcting an event
-means appending a new event.
+`planning.iteration.changed` sample:
+
+```json
+{
+  "event_id": "66666666-6666-4666-8666-666666666673",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "source": "demand",
+  "stream_id": "iteration:44444444-4444-4444-8444-444444444444",
+  "seq": 4,
+  "schema_version": "v0.1",
+  "type": "planning.iteration.changed",
+  "actor": {"type": "user", "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+  "occurred_at": "2027-01-04T09:00:00Z",
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "refs": {"iteration_id": "44444444-4444-4444-8444-444444444444"},
+  "payload": {
+    "action": "state_changed",
+    "master": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "name": "Sprint 12",
+      "start_at": "2027-01-04T00:00:00Z",
+      "end_at": "2027-01-25T00:00:00Z",
+      "state": "in_progress",
+      "source_version": 4,
+      "source": "demand",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_at": "2027-01-04T09:00:00Z"
+    },
+    "parent_refs": {
+      "release": null,
+      "baselines": [],
+      "changes": [],
+      "iterations": [],
+      "stories": []
+    }
+  }
+}
+```
+
+`planning.release.changed` sample:
+
+```json
+{
+  "event_id": "66666666-6666-4666-8666-666666666674",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "source": "demand",
+  "stream_id": "release:55555555-5555-4555-8555-555555555555",
+  "seq": 4,
+  "schema_version": "v0.1",
+  "type": "planning.release.changed",
+  "actor": {"type": "user", "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+  "occurred_at": "2027-01-06T09:00:00Z",
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "refs": {
+    "release_id": "55555555-5555-4555-8555-555555555555",
+    "parent_release_id": "55555555-5555-4555-8555-555555555551"
+  },
+  "payload": {
+    "action": "state_changed",
+    "master": {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "number": "1.2.0",
+      "kind": "patch",
+      "parent": "55555555-5555-4555-8555-555555555551",
+      "main": "main",
+      "target": "release/1.2.0",
+      "must_merge": true,
+      "content": [
+        {"kind": "baseline", "id": "22222222-2222-4222-8222-222222222222"},
+        {"kind": "change", "id": "88888888-8888-4888-8888-888888888888"},
+        {"kind": "story", "id": "99999999-9999-4999-8999-999999999999"}
+      ],
+      "state": "in_development",
+      "published_at": null,
+      "closed_at": null,
+      "source_version": 4,
+      "source": "demand",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_at": "2027-01-06T09:00:00Z"
+    },
+    "parent_refs": {
+      "release": "55555555-5555-4555-8555-555555555551",
+      "baselines": ["22222222-2222-4222-8222-222222222222"],
+      "changes": ["88888888-8888-4888-8888-888888888888"],
+      "iterations": [],
+      "stories": ["99999999-9999-4999-8999-999999999999"]
+    }
+  }
+}
+```
+
+`delivery.progress.changed` sample:
+
+```json
+{
+  "event_id": "66666666-6666-4666-8666-666666666672",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "source": "execution",
+  "stream_id": "story:99999999-9999-4999-8999-999999999999",
+  "seq": 7,
+  "schema_version": "v0.1",
+  "type": "delivery.progress.changed",
+  "actor": {
+    "type": "agent",
+    "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "task_id": "ffffffff-ffff-4fff-8fff-ffffffffffff"
+  },
+  "occurred_at": "2027-01-08T09:00:00Z",
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "refs": {
+    "story_id": "99999999-9999-4999-8999-999999999999",
+    "epic_id": "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "issue_id": "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+    "iteration_id": "44444444-4444-4444-8444-444444444444",
+    "release_id": "55555555-5555-4555-8555-555555555555"
+  },
+  "payload": {
+    "story_id": "99999999-9999-4999-8999-999999999999",
+    "epic_id": "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "iteration_id": "44444444-4444-4444-8444-444444444444",
+    "release_id": "55555555-5555-4555-8555-555555555555",
+    "issue_id": "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+    "run_id": "d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1",
+    "pr_id": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+    "state": "in_progress",
+    "progress": 50,
+    "test_evidence": [
+      {"type": "test", "ref": "test-run-1", "note": "Unit tests passed"}
+    ],
+    "source_version": 7
+  }
+}
+```
+
+`delivery.acceptance.changed` sample:
+
+```json
+{
+  "event_id": "66666666-6666-4666-8666-666666666675",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "source": "execution",
+  "stream_id": "acceptance:f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+  "seq": 2,
+  "schema_version": "v0.1",
+  "type": "delivery.acceptance.changed",
+  "actor": {"type": "user", "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"},
+  "occurred_at": "2027-01-12T09:00:00Z",
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "refs": {
+    "acceptance_id": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "story_id": "99999999-9999-4999-8999-999999999999"
+  },
+  "payload": {
+    "acceptance_id": "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "story_id": "99999999-9999-4999-8999-999999999999",
+    "acceptance_kind": "final_acceptance",
+    "round": 1,
+    "result": "passed",
+    "decided_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "source": "stage",
+    "proof": {
+      "type": "file",
+      "ref": "77777777-7777-4777-8777-777777777777",
+      "note": "Acceptance evidence"
+    },
+    "source_version": 2
+  }
+}
+```
+
+`delivery.merge.changed` sample:
+
+```json
+{
+  "event_id": "66666666-6666-4666-8666-666666666676",
+  "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "source": "execution",
+  "stream_id": "release:55555555-5555-4555-8555-555555555555",
+  "seq": 5,
+  "schema_version": "v0.1",
+  "type": "delivery.merge.changed",
+  "actor": {
+    "type": "agent",
+    "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "task_id": "ffffffff-ffff-4fff-8fff-ffffffffffff"
+  },
+  "occurred_at": "2027-01-20T09:00:00Z",
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "refs": {
+    "release_id": "55555555-5555-4555-8555-555555555555",
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "story_id": "99999999-9999-4999-8999-999999999999",
+    "issue_id": "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+    "pr_id": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1"
+  },
+  "payload": {
+    "release_id": "55555555-5555-4555-8555-555555555555",
+    "baseline_ids": ["22222222-2222-4222-8222-222222222222"],
+    "story_id": "99999999-9999-4999-8999-999999999999",
+    "issue_id": "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+    "pr_id": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+    "source": "feature/1.2",
+    "target": "main",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "status": "merged",
+    "proof": {
+      "type": "pr",
+      "ref": "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1"
+    },
+    "source_version": 5
+  }
+}
+```
 
 ## 11. Implementation notes and deviations
 
 - Package layout: the implementation lives in `server/internal/collabv1`,
   isolated from the existing live co-editing package `internal/collab`, so the
   two can evolve independently.
+- The catalog defines 78 permission keys: the base 75 plus
+  `iteration.reopen`, `iteration.scope_change`, and `release.scope_change`.
 - `org.member_manage` is an explicit key for organization membership
   mutations (`POST/PATCH/DELETE /orgs/{id}/members`), separate from
   `org.create/update/archive`.
 - `acceptance.user_confirm` is an explicit key for the `user_final`
-  acceptance subtype on `/acceptances/{id}/decide`, in addition to
-  `acceptance.decide`.
+  acceptance subtype on `/acceptances/{id}/decide`, separate from
+  `acceptance.decide`. Both keys are human-only; the `user_final` mapping
+  replaces the default key and a deny on `acceptance.user_confirm` wins.
 - List responses include `trace_id` alongside `items` and `next_cursor`.
+- Errors use one envelope (`code`, `message`, optional `field`, `trace_id`,
+  `retryable`) for all 19 catalog error codes; there is no separate data
+  wrapper on errors.
 - `GATE_PENDING` is part of the error catalog, served with HTTP 409.
+- Platform administrators default to the human read-only `audit.read` view;
+  every other permission, including `audit.export`, is denied and audited.
+  This default is isolated in one authorizer branch and is pending an explicit
+  platform-level decision.
 - Idempotency replay occurs before the `If-Match` check so retries of a
-  completed write succeed with the original key.
+  completed write succeed with the original key. The replay namespace and
+  fingerprint use the full delegation key (tenant, agent, effective user,
+  task), so an agent cannot share responses across effective users or tasks.
+- Policy store read failures stop authorization with `500 INTERNAL`, an
+  `INTERNAL` denial audit, and no default-role fallback; they never reach the
+  handler or an idempotency replay.
+- Object loaders must load by ID globally and must not pre-filter by caller
+  visibility. Visibility is evaluated on the object's real scope before the
+  action permission, human-only status, and requested scope; missing and hidden
+  objects return identical `404 NOT_FOUND` responses. Cross-tenant denial
+  audits are written under the caller tenant with no foreign identifiers.
+- Pagination cursors bind the resolved context tenant in addition to path and
+  filters; a cursor issued for one tenant is rejected with `400 INVALID_FIELD`
+  (`field=cursor`) when used under another tenant.
+- Strict body decoding requires a JSON object (not `null`, array, or scalar),
+  rejects trailing content, unknown fields, and wrong field types; route
+  registration validates the endpoint catalog entry, resource loader, and body
+  prototype at construction time.
 - In the server wiring (`server/internal/handler/collabv1_routes.go`),
   `PGDirectory` and `PGAuditSink` use the existing tenant/workspace/project/
   agent/task-token tables and audit package. Policy and idempotency stores are
   in-memory skeletons until dedicated persistence tables are introduced.
 - The contract middleware is mounted inside the existing authenticated tenant
   SaaS router group and is enabled only when tenant SaaS mode is on.
+- Scope changes on iterations and releases are allowed only before sync and
+  require the independent scope-change key; once `synced_at` is set they are
+  locked. The guard checks the old scope visibility and permission first, then
+  the sync lock, same-tenant rule, new-scope authorization, and every
+  associated edge scope. Denials and successful changes are audited.
+
+Dynamic permission mapping whitelist (the only keys not directly bound to an
+endpoint row's static permission column):
+
+| Key | Endpoint | Trigger | Effect |
+| --- | --- | --- | --- |
+| `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Loaded acceptance has `Subtype == "user_final"` or `Kind == "user_final"` | Replaces `acceptance.decide`; both human-only; deny wins; audit records the effective key. |
+| `iteration.reopen` | `POST /iterations/{id}/transition` | Current iteration state is `completed` or `cancelled` and `to` differs from the current state | Replaces `iteration.update`; holding only `iteration.update` is denied; success audit includes `from_state`, `to_state`, `reopen: true`; deny wins. |
+| `iteration.scope_change` | `PATCH /iterations/{id}` | Request body includes `scope` | Secondary check to `iteration.update`: old scope access plus permission on old and new scopes; same tenant; all associated edge scopes covered; locked after sync (`400 INVALID_FIELD`, `field=scope`); audited. |
+| `release.scope_change` | `PATCH /releases/{id}` | Request body includes `scope` | Secondary check to `release.update` with the same old/new scope, edge, lock, and audit rules as iteration scope change. |
+
+The catalog integrity tests enforce that every permission key other than these
+four is directly referenced by at least one endpoint row, that none is both
+directly bound and dynamically mapped, and that every dynamic mapping
+references a known endpoint. Template configuration cannot grant, revoke, or
+rename keys, change human-only or default-role classes, bypass deny-wins, or
+make a role assignee authorized without the required permission. Event/csv
+reads use `event.read` and never expose audit records; `audit.read` and
+`audit.export` are separate audit permissions and never grant business reads.
 
 ## 12. Verification
 
 Run from `server/` with the Go toolchain on `PATH`:
 
 ```sh
-gofmt -l internal/collabv1 internal/handler/collabv1_routes.go
+gofmt -l internal/collabv1 internal/handler/collabv1_routes.go internal/handler/handler.go cmd/server/router.go
 go vet ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go build ./internal/collabv1/ ./internal/handler/ ./cmd/server/
-go test ./internal/collabv1/ -count=1 -v
-go test ./internal/collabv1/ -count=1 -coverprofile=coverage.out
+go test ./internal/collabv1/ ./internal/authz/ -count=1 -v
+go test ./internal/collabv1/ ./internal/authz/ -count=1 -coverprofile=coverage.out
 ```
 
 The test suite is self-contained and runs against in-memory stores
@@ -670,27 +1951,58 @@ The test suite is self-contained and runs against in-memory stores
 `MemoryAuditSink`) with synthetic UUIDs:
 
 - `contract_test.go`: scope validation/containment, association checks, strict
-  decoding, query scope parsing, `If-Match` parsing, pagination and cursor
-  binding, response envelopes, error status mapping.
+  decoding (non-object bodies, unknown fields, trailing content, nested
+  unknown fields), body-path handling, query scope parsing, `If-Match`
+  parsing, pagination and cursor tenant binding (`TestCursorTenantBinding`,
+  `TestDecodeStrict`, `TestDecodeBodyPaths`, `TestRouteRegistrationConstraints`),
+  response envelopes, error status mapping.
 - `permissions_test.go`: catalog integrity (unique keys, one-to-one
-  resource/operation, default role classes, human-only set), endpoint catalog
-  integrity (unique route/method, write/If-Match consistency, required
-  phase-1 endpoints, attachment/org member routes), error catalog consistency,
-  in-memory policy store isolation.
+  resource/operation, default role classes, human-only set, bidirectional
+  endpoint coverage), endpoint catalog integrity (unique route/method,
+  write/If-Match consistency, required phase-1 endpoints, attachment/org member
+  routes, dynamic mapping whitelist and mutual exclusion), error catalog
+  consistency, in-memory policy store isolation
+  (`TestEndpointCatalogIntegrity`, `TestEndpointCatalogCoversEveryPermissionKey`).
 - `authorizer_test.go`: default role matrix, scope admin inheritance, explicit
   grants and deny-wins, cross-tenant hiding, platform admin audit-only view,
-  human-only enforcement, object hiding, scope containment, agent delegation
-  and epoch/revocation checks.
+  human-only enforcement, object visibility ordering, requested-scope
+  validation after visibility, policy store failure stops authorization,
+  iteration reopen mapping and audit, scope-change old/new scope and edge
+  validation, sync lock, cross-tenant and locked audit sanitization, scope
+  containment, agent delegation and epoch/revocation checks
+  (`TestAuthorizerVisibilityOrderingAndPolicyFailure`,
+  `TestAuthorizerIterationReopen`, `TestAuthorizerScopeChange`).
 - `middleware_test.go`: end-to-end HTTP guard behavior with the mock
   directory/resources: unauthenticated and invalid credential handling, human
-  authorization and object hiding, agent authorization and delegation scope,
-  idempotency replay/key reuse ordering, `If-Match` conflict and field errors,
-  acceptance `user_final` permission substitution, scope mismatch, list
-  pagination, attachment detail/download, sync retry with `{event}`, and
-  audit record content.
+  authorization and object hiding, missing vs hidden identical responses and
+  audits, hidden object with mismatched requested scope, cross-tenant requested
+  scope audit, policy store failure stops authorization before handler/replay,
+  agent authorization and delegation scope, idempotency replay/key reuse
+  ordering, delegation isolation by effective user and task with same-key/body
+  replay for the original delegation, `If-Match` conflict and field errors,
+  acceptance `user_final` permission substitution, iteration reopen with
+  dedicated permission and audit, scope change authorization and lock, scope
+  mismatch, list pagination, cursor tenant binding switch rejection,
+  attachment detail/download, sync retry with `{event}`, and audit record
+  content (`TestHTTPObjectVisibilityOrderingAndAudit`,
+  `TestHTTPPolicyStoreFailureStopsAuthorization`,
+  `TestHTTPDelegationIdempotencyIsolation`, `TestHTTPCursorBoundToTenantContext`).
+- `docs_test.go`: reads this contract, extracts every fenced `json` example,
+  validates JSON syntax and UUID formats, checks key request/response/event
+  samples against the field types, required fields, enums, event envelope,
+  `event_id` retry equality, master/local split, staleness, and parent
+  reference shapes, and verifies that the endpoint table and permission table
+  match `EndpointCatalog` and `PermissionCatalog` (including the direct or
+  dynamic binding rule) (`TestContractJSONExamples`,
+  `TestContractPermissionTableMatchesCatalog`,
+  `TestContractEndpointTableMatchesCatalog`).
 
+No fixed numerical coverage threshold is mandated for this contract slice; the
+recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this test suite: database-backed integration of
-`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, and
-domain slice handlers (templates, requirements, baselines, changes, handovers,
-gates, acceptances, sync worker). Those are verified by the slices that
-implement them.
+`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
+policy/idempotency persistence, and domain slice handlers (templates,
+requirements, baselines, changes, handovers, gates, acceptances, sync worker).
+Those are verified by the slices that implement them. The mock stores and
+synthetic examples in this package are the contract test harness, not a
+substitute for those later integration tests.

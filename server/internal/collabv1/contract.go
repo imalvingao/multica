@@ -486,10 +486,14 @@ type ScopedRequest interface {
 	RequestScope() *Scope
 }
 
-// DecodeStrict decodes exactly one JSON value into dst and rejects unknown
-// fields and trailing data.
+// DecodeStrict decodes exactly one JSON object into dst and rejects unknown
+// fields, non-object values and trailing data.
 func DecodeStrict(data []byte, dst any) *Error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ErrInvalidField("", "request body must be a JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		msg := err.Error()
@@ -585,8 +589,23 @@ type cursorPayload struct {
 	FilterHash string `json:"f"`
 }
 
-// FilterFingerprint binds a cursor to its path, scope and filters. cursor and
-// limit are excluded so paging through pages keeps the same fingerprint.
+// cursorTenant returns the tenant selected by the authorized context or
+// identity, falling back to the request tenant hint for contexts that do not
+// carry an authorized scope (for example direct contract tests).
+func cursorTenant(r *http.Request) string {
+	if scope, ok := ScopeFromContext(r.Context()); ok && scope.TenantID != "" {
+		return scope.TenantID
+	}
+	if id, ok := IdentityFromContext(r.Context()); ok && id.TenantID != "" {
+		return id.TenantID
+	}
+	return strings.TrimSpace(r.Header.Get(HeaderTenantID))
+}
+
+// FilterFingerprint binds a cursor to its tenant context, path, scope and
+// filters. cursor and limit are excluded so paging through pages keeps the
+// same fingerprint. Including the context tenant prevents a cursor issued for
+// one tenant from being replayed after the tenant context changes.
 func FilterFingerprint(r *http.Request) string {
 	q := r.URL.Query()
 	filtered := url.Values{}
@@ -598,8 +617,13 @@ func FilterFingerprint(r *http.Request) string {
 		sort.Strings(cp)
 		filtered[k] = cp
 	}
-	sum := sha256.Sum256([]byte(r.URL.Path + "?" + filtered.Encode()))
-	return hex.EncodeToString(sum[:16])
+	h := sha256.New()
+	h.Write([]byte(cursorTenant(r)))
+	h.Write([]byte{0})
+	h.Write([]byte(r.URL.Path))
+	h.Write([]byte{'?'})
+	h.Write([]byte(filtered.Encode()))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // ParsePage parses limit/cursor and verifies the cursor was issued for the

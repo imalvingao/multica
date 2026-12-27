@@ -1,6 +1,7 @@
 package collabv1
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/authz"
 )
 
 func testUUID(t *testing.T, n int) string {
@@ -149,6 +153,133 @@ func TestDecodeStrict(t *testing.T) {
 	}
 	if err := DecodeStrict([]byte(`[]`), &payload{}); err == nil || err.Code != CodeInvalidField {
 		t.Errorf("array body = %+v, want 400 INVALID_FIELD", err)
+	}
+	if err := DecodeStrict([]byte(`null`), &payload{}); err == nil || err.Code != CodeInvalidField {
+		t.Errorf("null body = %+v, want 400 INVALID_FIELD", err)
+	}
+	if err := DecodeStrict([]byte("  \n\t"), &payload{}); err == nil || err.Code != CodeInvalidField {
+		t.Errorf("empty body = %+v, want 400 INVALID_FIELD", err)
+	}
+	if err := DecodeStrict([]byte("{\"name\":\"n\"}\n\t "), &payload{}); err != nil {
+		t.Errorf("trailing whitespace rejected: %v", err)
+	}
+	type nestedPayload struct {
+		Scope Scope `json:"scope"`
+	}
+	tenant := testUUID(t, 1)
+	if err := DecodeStrict([]byte(`{"scope":{"kind":"tenant","tenant_id":"`+tenant+`","extra":1}}`), &nestedPayload{}); err == nil || err.Code != CodeInvalidField || err.Field != "extra" {
+		t.Errorf("nested unknown field = %+v, want 400 INVALID_FIELD field=extra", err)
+	}
+}
+
+func TestDecodeBodyPaths(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+
+	var p payload
+	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"name":"direct"}`))
+	if err := DecodeBody(r, &p); err != nil || p.Name != "direct" {
+		t.Fatalf("direct DecodeBody = %+v, %v", p, err)
+	}
+
+	p = payload{}
+	r = httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"name":"stale","unknown":1}`))
+	r = r.WithContext(withBody(r.Context(), []byte(`{"name":"buffered"}`)))
+	if err := DecodeBody(r, &p); err != nil || p.Name != "buffered" {
+		t.Fatalf("buffered DecodeBody = %+v, %v", p, err)
+	}
+
+	r = httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"name":"x"}`))
+	r = r.WithContext(withBody(r.Context(), []byte("   \n")))
+	if err := DecodeBody(r, &payload{}); err == nil || err.Code != CodeInvalidField {
+		t.Errorf("empty buffered body = %+v, want 400 INVALID_FIELD", err)
+	}
+
+	r = httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"unknown":1}`))
+	if err := DecodeBody(r, &payload{}); err == nil || err.Code != CodeInvalidField || err.Field != "unknown" {
+		t.Errorf("unknown field = %+v, want 400 INVALID_FIELD field=unknown", err)
+	}
+
+	large := `{"name":"` + strings.Repeat("a", MaxBodyBytes) + `"}`
+	r = httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(large))
+	if err := DecodeBody(r, &payload{}); err == nil || err.Code != CodeInvalidField || !strings.Contains(err.Message, "too large") {
+		t.Errorf("oversized body = %+v, want 400 INVALID_FIELD too large", err)
+	}
+}
+
+func TestRouteRegistrationConstraints(t *testing.T) {
+	handler := func(http.ResponseWriter, *http.Request) {}
+	expectPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s did not panic", name)
+			}
+		}()
+		fn()
+	}
+
+	expectPanic("missing directory", func() { Mount(chi.NewRouter(), Deps{}) })
+	var unmounted Router
+	expectPanic("unmounted router", func() {
+		unmounted.RegisterEndpoint(http.MethodGet, "/templates", nil, nil, handler)
+	})
+
+	mounted := Mount(chi.NewRouter(), Deps{Directory: NewMemoryDirectory()})
+	expectPanic("unknown endpoint", func() {
+		mounted.RegisterEndpoint(http.MethodGet, "/not-in-catalog", nil, nil, handler)
+	})
+	badEndpoint := Endpoint{
+		Method:     http.MethodGet,
+		Path:       "/requirements/{id}",
+		Permission: PermRequirementRead,
+		ScopeFrom:  ScopeFromResource,
+	}
+	expectPanic("metadata mismatch", func() {
+		mounted.Register(badEndpoint, func(context.Context, *http.Request, string) (*ResourceMeta, *Error) {
+			return nil, ErrNotFound()
+		}, nil, handler)
+	})
+	expectPanic("missing loader", func() {
+		mounted.RegisterEndpoint(http.MethodGet, "/requirements/{id}", nil, nil, handler)
+	})
+	expectPanic("missing body prototype", func() {
+		mounted.RegisterEndpoint(http.MethodPost, "/requirements", nil, nil, handler)
+	})
+}
+
+func TestCursorTenantBinding(t *testing.T) {
+	tenantA := testUUID(t, 1)
+	tenantB := testUUID(t, 2)
+	scopeA := Scope{Kind: ScopeKindTenant, TenantID: tenantA}
+	scopeB := Scope{Kind: ScopeKindTenant, TenantID: tenantB}
+	base := "http://example.test/api/collab/v1/requirements?scope_kind=tenant&limit=25"
+
+	reqA := httptest.NewRequest(http.MethodGet, base, nil)
+	reqA = reqA.WithContext(withScope(reqA.Context(), scopeA))
+	cursor := EncodeCursor(reqA, "2026-12-27T10:00:00Z", testUUID(t, 7))
+
+	same := httptest.NewRequest(http.MethodGet, base+"&cursor="+url.QueryEscape(cursor), nil)
+	same = same.WithContext(withScope(same.Context(), scopeA))
+	if _, err := ParsePage(same); err != nil {
+		t.Fatalf("cursor rejected in same tenant context: %v", err)
+	}
+
+	otherScope := httptest.NewRequest(http.MethodGet, base+"&cursor="+url.QueryEscape(cursor), nil)
+	otherScope = otherScope.WithContext(withScope(otherScope.Context(), scopeB))
+	if _, err := ParsePage(otherScope); err == nil || err.Code != CodeInvalidField || err.Field != "cursor" {
+		t.Errorf("cursor under switched scope tenant = %+v, want 400 INVALID_FIELD field=cursor", err)
+	}
+
+	// Identity tenant is used when no authorized scope is present.
+	idReqA := httptest.NewRequest(http.MethodGet, base, nil)
+	idReqA = idReqA.WithContext(withIdentity(idReqA.Context(), Identity{TenantID: tenantA, UserID: testUUID(t, 9), ActorType: authz.ActorUser}))
+	idCursor := EncodeCursor(idReqA, "2026-12-27T10:00:00Z", testUUID(t, 7))
+	otherIdentity := httptest.NewRequest(http.MethodGet, base+"&cursor="+url.QueryEscape(idCursor), nil)
+	otherIdentity = otherIdentity.WithContext(withIdentity(otherIdentity.Context(), Identity{TenantID: tenantB, UserID: testUUID(t, 9), ActorType: authz.ActorUser}))
+	if _, err := ParsePage(otherIdentity); err == nil || err.Code != CodeInvalidField || err.Field != "cursor" {
+		t.Errorf("cursor under switched identity tenant = %+v, want 400 INVALID_FIELD field=cursor", err)
 	}
 }
 

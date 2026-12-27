@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,17 @@ func (i Identity) ActorID() string {
 		return i.AgentID
 	}
 	return i.UserID
+}
+
+// DelegationKey isolates idempotency and delegation-scoped data by tenant,
+// agent, effective user, and task. Human and agent identities with the same
+// effective user still have distinct keys; agents acting for different users
+// or tasks never share replay state.
+func (i Identity) DelegationKey(tenantID string) string {
+	if tenantID == "" {
+		tenantID = i.TenantID
+	}
+	return strings.Join([]string{tenantID, i.AgentID, effectiveUser(i), i.TaskID}, "\x00")
 }
 
 func (i Identity) authzActor() authz.Actor {

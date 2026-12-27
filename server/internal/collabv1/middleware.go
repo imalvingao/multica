@@ -103,6 +103,19 @@ func (rt *Router) Handle(spec RouteSpec, h http.HandlerFunc) {
 	if rt.r == nil {
 		panic("collabv1: router is not mounted")
 	}
+	catalog, ok := LookupEndpoint(spec.Method, spec.Path)
+	if !ok {
+		panic("collabv1: endpoint not in contract catalog: " + spec.Method + " " + spec.Path)
+	}
+	if spec.Endpoint != catalog {
+		panic("collabv1: route metadata does not match contract catalog: " + spec.Method + " " + spec.Path)
+	}
+	if spec.ScopeFrom == ScopeFromResource && spec.Loader == nil {
+		panic("collabv1: resource loader is required: " + spec.Method + " " + spec.Path)
+	}
+	if spec.ScopeFrom == ScopeFromBody && spec.BodyProto == nil {
+		panic("collabv1: body prototype is required: " + spec.Method + " " + spec.Path)
+	}
 	handler := rt.guard(spec)(h)
 	rt.r.Method(strings.ToUpper(spec.Method), spec.Path, handler)
 }
@@ -193,8 +206,12 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				return
 			}
 
-			scope, res, err := rt.resolveTarget(r, spec, bodyValue, id)
+			scope, res, requested, err := rt.resolveTarget(r, spec, bodyValue, id)
 			if err != nil {
+				if spec.ScopeFrom == ScopeFromResource && err.Code == CodeNotFound {
+					resID := chi.URLParam(r, spec.EffectiveIDParam())
+					rt.authz.AuditLoaderMiss(r.Context(), id, spec.Permission, resID)
+				}
 				WriteError(w, r, err)
 				return
 			}
@@ -207,7 +224,11 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			}
 
 			if res != nil {
-				_, err = rt.authz.AuthorizeObject(r.Context(), id, perm, scope, res)
+				authScope := scope
+				if requested != nil {
+					authScope = *requested
+				}
+				_, err = rt.authz.AuthorizeObject(r.Context(), id, perm, authScope, res)
 			} else {
 				_, err = rt.authz.AuthorizeScope(r.Context(), id, perm, scope)
 			}
@@ -237,7 +258,7 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				WriteError(w, r, ErrInvalidField(HeaderIdempotencyKey, "Idempotency-Key is too long"))
 				return
 			}
-			namespace := scope.TenantID + ":" + id.ActorID()
+			namespace := id.DelegationKey(scope.TenantID)
 			fingerprint := requestFingerprint(id, r.Method, r.URL.Path, rawBody)
 			replay, idemErr := rt.deps.Idempotency.Begin(ctx, namespace, key, fingerprint)
 			if idemErr != nil {
@@ -285,61 +306,55 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 	}
 }
 
-func (rt *Router) resolveTarget(r *http.Request, spec RouteSpec, bodyValue any, id Identity) (Scope, *ResourceMeta, *Error) {
+func (rt *Router) resolveTarget(r *http.Request, spec RouteSpec, bodyValue any, id Identity) (Scope, *ResourceMeta, *Scope, *Error) {
 	switch spec.ScopeFrom {
 	case ScopeFromQuery:
 		scope, err := ParseQueryScope(r, id.TenantID)
 		if err != nil {
-			return Scope{}, nil, err
+			return Scope{}, nil, nil, err
 		}
-		return scope, nil, nil
+		return scope, nil, nil, nil
 
 	case ScopeFromBody:
 		scoped, ok := bodyValue.(ScopedRequest)
 		if !ok || scoped.RequestScope() == nil {
-			return Scope{}, nil, ErrInvalidField("scope", "scope is required")
+			return Scope{}, nil, nil, ErrInvalidField("scope", "scope is required")
 		}
 		scope := *scoped.RequestScope()
 		if err := scope.Validate(); err != nil {
-			return Scope{}, nil, err
+			return Scope{}, nil, nil, err
 		}
-		return scope, nil, nil
+		return scope, nil, nil, nil
 
 	case ScopeFromResource:
 		if spec.Loader == nil {
-			return Scope{}, nil, ErrInternal()
+			return Scope{}, nil, nil, ErrInternal()
 		}
 		resID := chi.URLParam(r, spec.EffectiveIDParam())
 		if resID == "" {
-			return Scope{}, nil, ErrNotFound()
+			return Scope{}, nil, nil, ErrNotFound()
 		}
+		// Loaders must load by id globally and never pre-filter by caller
+		// visibility. Visibility and scope coverage are decided by the
+		// Authorizer, after which both missing and hidden ids look the same.
 		res, err := spec.Loader(r.Context(), r, resID)
 		if err != nil {
-			return Scope{}, nil, err
+			return Scope{}, nil, nil, err
 		}
 		if res == nil {
-			return Scope{}, nil, ErrNotFound()
+			return Scope{}, nil, nil, ErrNotFound()
 		}
 		if res.Scope.TenantID == "" || res.Scope.Validate() != nil {
-			return Scope{}, nil, ErrInternal()
+			return Scope{}, nil, nil, ErrInternal()
 		}
-		// The resource scope is authoritative. An optional scope supplied by
-		// the caller must live in the same tenant and cover the resource.
-		if requested, ok := requestedScope(r, bodyValue); ok {
-			if err := requested.Validate(); err != nil {
-				return Scope{}, nil, err
-			}
-			if requested.TenantID != res.Scope.TenantID {
-				return Scope{}, nil, ErrNotFound()
-			}
-			if !ScopeCovers(requested, res.Scope) {
-				return Scope{}, nil, ErrScopeMismatch("requested scope does not cover the resource scope")
-			}
+		var requested *Scope
+		if s, ok := requestedScope(r, bodyValue); ok {
+			requested = &s
 		}
-		return res.Scope, res, nil
+		return res.Scope, res, requested, nil
 
 	default:
-		return Scope{}, nil, ErrInternal()
+		return Scope{}, nil, nil, ErrInternal()
 	}
 }
 
@@ -370,7 +385,7 @@ func requestedScope(r *http.Request, bodyValue any) (Scope, bool) {
 
 func requestFingerprint(id Identity, method, path string, body []byte) string {
 	h := sha256.New()
-	h.Write([]byte(id.ActorID()))
+	h.Write([]byte(id.DelegationKey("")))
 	h.Write([]byte{0})
 	h.Write([]byte(method))
 	h.Write([]byte{0})

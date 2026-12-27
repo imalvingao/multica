@@ -63,16 +63,19 @@ const (
 	PermPolicyRead   Permission = "policy.read"
 	PermPolicyManage Permission = "policy.manage"
 
-	PermIterationRead    Permission = "iteration.read"
-	PermIterationCreate  Permission = "iteration.create"
-	PermIterationUpdate  Permission = "iteration.update"
-	PermIterationArchive Permission = "iteration.archive"
+	PermIterationRead        Permission = "iteration.read"
+	PermIterationCreate      Permission = "iteration.create"
+	PermIterationUpdate      Permission = "iteration.update"
+	PermIterationArchive     Permission = "iteration.archive"
+	PermIterationReopen      Permission = "iteration.reopen"
+	PermIterationScopeChange Permission = "iteration.scope_change"
 
-	PermReleaseRead    Permission = "release.read"
-	PermReleaseCreate  Permission = "release.create"
-	PermReleaseUpdate  Permission = "release.update"
-	PermReleaseArchive Permission = "release.archive"
-	PermReleaseMerge   Permission = "release.merge"
+	PermReleaseRead        Permission = "release.read"
+	PermReleaseCreate      Permission = "release.create"
+	PermReleaseUpdate      Permission = "release.update"
+	PermReleaseArchive     Permission = "release.archive"
+	PermReleaseMerge       Permission = "release.merge"
+	PermReleaseScopeChange Permission = "release.scope_change"
 
 	PermSyncRead  Permission = "sync.read"
 	PermSyncRetry Permission = "sync.retry"
@@ -195,14 +198,17 @@ var PermissionCatalog = []PermissionSpec{
 
 	spec(PermIterationRead, false, true, true, "View iterations"),
 	spec(PermIterationCreate, false, false, false, "Create iterations (default: scope admin or project lead)"),
-	spec(PermIterationUpdate, false, true, false, "Edit iterations, transition state, and change scope"),
+	spec(PermIterationUpdate, false, true, false, "Edit iteration fields and perform non-terminal transition state changes"),
 	spec(PermIterationArchive, false, false, false, "Archive iterations"),
+	spec(PermIterationReopen, false, false, false, "Reopen a completed or cancelled iteration (leaving a terminal state; replaces iteration.update, audited)"),
+	spec(PermIterationScopeChange, false, false, false, "Change an iteration's scope before sync (secondary check on old and new scopes; locked after sync)"),
 
 	spec(PermReleaseRead, false, true, true, "View releases"),
 	spec(PermReleaseCreate, false, false, false, "Create releases (default: scope admin or project lead)"),
-	spec(PermReleaseUpdate, false, true, false, "Edit releases, transition state, and change scope"),
+	spec(PermReleaseUpdate, false, true, false, "Edit release fields and transition release state"),
 	spec(PermReleaseArchive, false, false, false, "Archive releases"),
 	spec(PermReleaseMerge, false, true, false, "Record patch/temporary release merge-back to trunk"),
+	spec(PermReleaseScopeChange, false, false, false, "Change a release's scope before sync (secondary check on old and new scopes; locked after sync)"),
 
 	spec(PermSyncRead, false, true, false, "View sync status and records"),
 	spec(PermSyncRetry, false, false, false, "Retry or resend sync events"),
@@ -242,6 +248,40 @@ var PermissionCatalog = []PermissionSpec{
 
 	spec(PermAuditRead, false, false, false, "View audit log"),
 	spec(PermAuditExport, false, false, false, "Export audit log"),
+}
+
+// DynamicPermissionBinding documents a catalog key that is checked in addition
+// to, or instead of, an endpoint row's primary permission at runtime.
+type DynamicPermissionBinding struct {
+	Method  string
+	Path    string
+	Trigger string
+}
+
+// DynamicPermissionBindings lists keys that are not the primary Permission of
+// any endpoint row. Every other catalog key is directly bound to at least one
+// endpoint in EndpointCatalog.
+var DynamicPermissionBindings = map[Permission]DynamicPermissionBinding{
+	PermAcceptanceUserConfirm: {
+		Method:  http.MethodPost,
+		Path:    "/acceptances/{id}/decide",
+		Trigger: "loaded acceptance has Subtype or Kind user_final; replaces acceptance.decide",
+	},
+	PermIterationReopen: {
+		Method:  http.MethodPost,
+		Path:    "/iterations/{id}/transition",
+		Trigger: "source iteration state is completed or cancelled; replaces iteration.update",
+	},
+	PermIterationScopeChange: {
+		Method:  http.MethodPatch,
+		Path:    "/iterations/{id}",
+		Trigger: "request changes the iteration scope; secondary check in addition to iteration.update",
+	},
+	PermReleaseScopeChange: {
+		Method:  http.MethodPatch,
+		Path:    "/releases/{id}",
+		Trigger: "request changes the release scope; secondary check in addition to release.update",
+	},
 }
 
 var (
@@ -435,7 +475,9 @@ func (s *MemoryPolicyStore) ListByTenant(_ context.Context, tenantID string) ([]
 // ---- authorizer ----
 
 // ResourceMeta is what an object route loader returns about the target
-// resource. Scope drives authorization and If-Match compares Rev.
+// resource. Scope drives authorization and If-Match compares Rev. Loaders must
+// load by ID globally and must not pre-filter by caller visibility; object
+// visibility, scope coverage, and audit are decided by the Authorizer.
 type ResourceMeta struct {
 	ID             string
 	Kind           string
@@ -444,6 +486,9 @@ type ResourceMeta struct {
 	State          string
 	Rev            int64
 	AllowedActions []string
+	// Synced reports whether the master record has already been synchronized
+	// to the execution side. Scope changes are locked once Synced is true.
+	Synced bool
 }
 
 // Access is the caller's authorization view of a scope, aligned with the
@@ -475,87 +520,287 @@ func (a *Authorizer) tenantModeEnabled() bool {
 
 // AuthorizeScope authorizes a collection-level operation or a create in scope.
 func (a *Authorizer) AuthorizeScope(ctx context.Context, id Identity, perm Permission, scope Scope) (Access, *Error) {
-	return a.authorize(ctx, id, perm, scope, nil, false)
+	return a.authorizeScope(ctx, id, perm, scope)
 }
 
-// AuthorizeObject authorizes an item/action operation on a resource.
-func (a *Authorizer) AuthorizeObject(ctx context.Context, id Identity, perm Permission, scope Scope, res *ResourceMeta) (Access, *Error) {
-	return a.authorize(ctx, id, perm, scope, res, true)
+// AuthorizeObject authorizes an item/action operation on a resource. The
+// resource scope is authoritative for visibility and permission checks.
+// requestedScope is the caller-supplied scope, if any; it is validated after
+// visibility and action authorization so it can never reveal a hidden object.
+func (a *Authorizer) AuthorizeObject(ctx context.Context, id Identity, perm Permission, requestedScope Scope, res *ResourceMeta) (Access, *Error) {
+	if res == nil {
+		return Access{}, ErrNotFound()
+	}
+	return a.authorizeObject(ctx, id, perm, requestedScope, res)
 }
 
-func (a *Authorizer) authorize(ctx context.Context, id Identity, perm Permission, scope Scope, res *ResourceMeta, object bool) (Access, *Error) {
+// AuthorizeRequestedScope validates the caller-supplied scope against a
+// visible resource scope. It records a desensitized denial audit on failure.
+func (a *Authorizer) AuthorizeRequestedScope(ctx context.Context, id Identity, perm Permission, requested Scope, res *ResourceMeta) *Error {
+	if res == nil {
+		return ErrNotFound()
+	}
+	if err := requested.Validate(); err != nil {
+		a.audit(ctx, id, perm, res.Scope, res, "denied", err.Code, map[string]any{"field": err.Field})
+		return err
+	}
+	if requested.TenantID != res.Scope.TenantID {
+		a.audit(ctx, id, perm, requested, res, "denied", CodeNotFound)
+		return ErrNotFound()
+	}
+	if !ScopeCovers(requested, res.Scope) {
+		a.audit(ctx, id, perm, res.Scope, res, "denied", CodeScopeMismatch, map[string]any{"requested_scope_kind": string(requested.Kind)})
+		return ErrScopeMismatch("requested scope does not cover the resource scope")
+	}
+	return nil
+}
+
+func (a *Authorizer) authorizePlatformAdmin(ctx context.Context, id Identity, perm Permission, scope Scope, res *ResourceMeta) (Access, *Error, bool) {
+	if !id.PlatformAdmin {
+		return Access{}, nil, false
+	}
+	if perm == PermAuditRead && !id.IsAgent() {
+		access := Access{Tenant: authz.TenantScope{TenantID: scope.TenantID, Status: authz.TenantActive, Role: authz.TenantRoleAdmin, MembershipStatus: authz.MembershipActive}}
+		a.audit(ctx, id, perm, scope, res, "success", "")
+		return access, nil, true
+	}
+	a.audit(ctx, id, perm, scope, res, "denied", CodeDenied)
+	return Access{}, ErrDenied("platform administrators have a read-only audit view by default"), true
+}
+
+func (a *Authorizer) authorizeScope(ctx context.Context, id Identity, perm Permission, scope Scope) (Access, *Error) {
 	if err := scope.Validate(); err != nil {
 		return Access{}, err
 	}
 	if !a.tenantModeEnabled() {
 		return Access{}, ErrDenied("collaboration domain is unavailable in legacy tenant mode")
 	}
-
-	// Platform administrators have a separate read-only audit view by default.
-	// Any other platform-admin action requires explicit authorization and is
-	// denied here.
-	if id.PlatformAdmin {
-		if perm == PermAuditRead && !id.IsAgent() {
-			access := Access{Tenant: authz.TenantScope{TenantID: scope.TenantID, Status: authz.TenantActive, Role: authz.TenantRoleAdmin, MembershipStatus: authz.MembershipActive}}
-			a.audit(ctx, id, perm, scope, res, "success", "")
-			return access, nil
-		}
-		a.audit(ctx, id, perm, scope, res, "denied", CodeDenied)
-		return Access{}, ErrDenied("platform administrators have a read-only audit view by default")
+	if access, err, done := a.authorizePlatformAdmin(ctx, id, perm, scope, nil); done {
+		return access, err
 	}
-
-	// Agents are bound to the tenant carried by their task token.
-	if id.IsAgent() && scope.TenantID != id.TenantID {
-		a.audit(ctx, id, perm, scope, res, "denied", CodeNotFound)
+	if id.TenantID != "" && scope.TenantID != id.TenantID {
+		a.audit(ctx, id, perm, scope, nil, "denied", CodeNotFound)
 		return Access{}, ErrNotFound()
 	}
 
 	access, accessErr := a.Directory.LoadAccess(ctx, id, scope)
 	if accessErr != nil {
-		a.audit(ctx, id, perm, scope, res, "denied", accessErr.Code)
+		a.audit(ctx, id, perm, scope, nil, "denied", accessErr.Code)
 		return Access{}, accessErr
 	}
-
-	if err := a.checkAccess(id, scope, access, object); err != nil {
-		a.audit(ctx, id, perm, scope, res, "denied", err.Code)
+	if err := a.checkAccess(id, scope, access, false); err != nil {
+		a.audit(ctx, id, perm, scope, nil, "denied", err.Code)
 		return Access{}, err
 	}
-
-	if res != nil {
-		if res.Scope.TenantID != scope.TenantID {
-			a.audit(ctx, id, perm, scope, res, "denied", CodeNotFound)
-			return Access{}, ErrNotFound()
-		}
-		if !ScopeCovers(scope, res.Scope) {
-			a.audit(ctx, id, perm, scope, res, "denied", CodeScopeMismatch)
-			return Access{}, ErrScopeMismatch("requested scope does not cover the resource scope")
-		}
-	}
-
 	ps, ok := LookupPermission(perm)
 	if !ok {
-		a.audit(ctx, id, perm, scope, res, "denied", CodeDenied)
+		a.audit(ctx, id, perm, scope, nil, "denied", CodeDenied)
 		return Access{}, ErrDenied("unknown permission key")
 	}
 	if ps.HumanOnly && !id.IsHuman() {
-		a.audit(ctx, id, perm, scope, res, "denied", CodeHumanRequired)
+		a.audit(ctx, id, perm, scope, nil, "denied", CodeHumanRequired)
 		return Access{}, ErrHumanRequired(ps.Covers + " requires a human principal")
 	}
-
-	if !a.allowed(ctx, id, access, scope, perm) {
-		if object {
-			// Hide existence unless the caller may at least read the resource.
-			if readPerm := ReadPermissionFor(perm); readPerm != "" && a.allowed(ctx, id, access, scope, readPerm) {
-				a.audit(ctx, id, perm, scope, res, "denied", CodeDenied)
-				return Access{}, ErrDenied("permission denied: " + string(perm))
-			}
-			a.audit(ctx, id, perm, scope, res, "denied", CodeNotFound)
-			return Access{}, ErrNotFound()
-		}
-		a.audit(ctx, id, perm, scope, res, "denied", CodeDenied)
+	allowed, allowErr := a.allowed(ctx, id, access, scope, perm)
+	if allowErr != nil {
+		a.audit(ctx, id, perm, scope, nil, "denied", CodeInternal)
+		return Access{}, ErrInternal()
+	}
+	if !allowed {
+		a.audit(ctx, id, perm, scope, nil, "denied", CodeDenied)
 		return Access{}, ErrDenied("permission denied: " + string(perm))
 	}
 	return access, nil
+}
+
+func (a *Authorizer) authorizeObject(ctx context.Context, id Identity, perm Permission, requested Scope, res *ResourceMeta) (Access, *Error) {
+	target := res.Scope
+	if target.TenantID == "" || target.Validate() != nil {
+		a.audit(ctx, id, perm, Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}, res, "denied", CodeInternal)
+		return Access{}, ErrInternal()
+	}
+	if !a.tenantModeEnabled() {
+		return Access{}, ErrDenied("collaboration domain is unavailable in legacy tenant mode")
+	}
+	if access, err, done := a.authorizePlatformAdmin(ctx, id, perm, target, res); done {
+		return access, err
+	}
+	if id.TenantID != "" && target.TenantID != id.TenantID {
+		a.audit(ctx, id, perm, target, res, "denied", CodeNotFound)
+		return Access{}, ErrNotFound()
+	}
+
+	access, accessErr := a.Directory.LoadAccess(ctx, id, target)
+	if accessErr != nil {
+		a.audit(ctx, id, perm, target, res, "denied", accessErr.Code)
+		return Access{}, accessErr
+	}
+	if err := a.checkAccess(id, target, access, true); err != nil {
+		a.audit(ctx, id, perm, target, res, "denied", err.Code)
+		return Access{}, err
+	}
+	ps, ok := LookupPermission(perm)
+	if !ok {
+		a.audit(ctx, id, perm, target, res, "denied", CodeDenied)
+		return Access{}, ErrDenied("unknown permission key")
+	}
+	readPerm := ReadPermissionFor(perm)
+	if readPerm == "" {
+		a.audit(ctx, id, perm, target, res, "denied", CodeDenied)
+		return Access{}, ErrDenied("permission denied: " + string(perm))
+	}
+
+	// Visibility first: an object the caller cannot read is hidden with 404,
+	// regardless of action permission, human-only status, or scope mismatch.
+	readable, allowErr := a.allowed(ctx, id, access, target, readPerm)
+	if allowErr != nil {
+		a.audit(ctx, id, perm, target, res, "denied", CodeInternal)
+		return Access{}, ErrInternal()
+	}
+	if !readable {
+		a.audit(ctx, id, perm, target, res, "denied", CodeNotFound)
+		return Access{}, ErrNotFound()
+	}
+	if ps.HumanOnly && !id.IsHuman() {
+		a.audit(ctx, id, perm, target, res, "denied", CodeHumanRequired)
+		return Access{}, ErrHumanRequired(ps.Covers + " requires a human principal")
+	}
+	allowed := true
+	if perm != readPerm {
+		var allowErr *Error
+		allowed, allowErr = a.allowed(ctx, id, access, target, perm)
+		if allowErr != nil {
+			a.audit(ctx, id, perm, target, res, "denied", CodeInternal)
+			return Access{}, ErrInternal()
+		}
+	}
+	if !allowed {
+		a.audit(ctx, id, perm, target, res, "denied", CodeDenied)
+		return Access{}, ErrDenied("permission denied: " + string(perm))
+	}
+
+	if err := a.AuthorizeRequestedScope(ctx, id, perm, requested, res); err != nil {
+		return Access{}, err
+	}
+	return access, nil
+}
+
+// IterationTransitionPermission maps an iteration state transition to its
+// operation key. Leaving a completed or cancelled state requires
+// iteration.reopen even when the caller holds iteration.update.
+func IterationTransitionPermission(res *ResourceMeta, toState string) Permission {
+	if res != nil && isTerminalIterationState(res.State) && toState != res.State {
+		return PermIterationReopen
+	}
+	return PermIterationUpdate
+}
+
+func isTerminalIterationState(state string) bool {
+	return state == IterationStatusCompleted || state == IterationStatusCancelled
+}
+
+// AuthorizeIterationTransition authorizes an iteration state transition with
+// terminal-state reopen mapping and records a success audit on reopen.
+func (a *Authorizer) AuthorizeIterationTransition(ctx context.Context, id Identity, scope Scope, res *ResourceMeta, toState string) (Access, *Error) {
+	perm := IterationTransitionPermission(res, toState)
+	access, err := a.AuthorizeObject(ctx, id, perm, scope, res)
+	if err == nil && perm == PermIterationReopen && res != nil {
+		a.audit(ctx, id, perm, res.Scope, res, "success", "", map[string]any{
+			"from_state": res.State,
+			"to_state":   toState,
+			"reopen":     true,
+		})
+	}
+	return access, err
+}
+
+// ScopeChangePermissionFor returns the independent scope-change key for an
+// iteration or release resource kind/subtype.
+func ScopeChangePermissionFor(kind, subtype string) (Permission, bool) {
+	name := strings.ToLower(kind + "." + subtype)
+	switch {
+	case strings.HasPrefix(name, "iteration"):
+		return PermIterationScopeChange, true
+	case strings.HasPrefix(name, "release"):
+		return PermReleaseScopeChange, true
+	default:
+		return "", false
+	}
+}
+
+// ScopeChangeRequest describes a request to change a synced-capable master
+// record's scope. RelatedScopes lists the scopes of all associated edges that
+// must remain covered by NewScope.
+type ScopeChangeRequest struct {
+	Target        *ResourceMeta
+	NewScope      Scope
+	RelatedScopes []Scope
+}
+
+// AuthorizeScopeChange authorizes an iteration or release scope change before
+// sync. It validates the new scope, requires the independent scope-change
+// permission on both old and new scopes, checks that every associated edge is
+// covered by the new scope, and locks the operation once the record has been
+// synced. Success and denials are audited.
+func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req ScopeChangeRequest) (Access, *Error) {
+	if req.Target == nil {
+		return Access{}, ErrNotFound()
+	}
+	if err := req.NewScope.Validate(); err != nil {
+		return Access{}, err
+	}
+	oldScope := req.Target.Scope
+	perm, ok := ScopeChangePermissionFor(req.Target.Kind, req.Target.Subtype)
+	if !ok {
+		a.audit(ctx, id, Permission("scope.change"), oldScope, req.Target, "denied", CodeDenied)
+		return Access{}, ErrDenied("scope change is not supported for this resource kind")
+	}
+
+	// Visibility and old-scope authorization run before business-rule checks so
+	// a hidden or unauthorized target never reveals its sync or lock state.
+	oldAccess, err := a.AuthorizeObject(ctx, id, perm, oldScope, req.Target)
+	if err != nil {
+		return Access{}, err
+	}
+	if req.Target.Synced {
+		a.audit(ctx, id, perm, oldScope, req.Target, "denied", CodeInvalidField, map[string]any{
+			"new_scope": req.NewScope.ScopeKey(),
+			"synced":    true,
+			"locked":    true,
+		})
+		return Access{}, ErrInvalidField("scope", "scope change is locked after sync")
+	}
+	if req.NewScope.TenantID != oldScope.TenantID {
+		a.audit(ctx, id, perm, oldScope, req.Target, "denied", CodeNotFound, map[string]any{
+			"cross_tenant":         true,
+			"requested_scope_kind": string(req.NewScope.Kind),
+		})
+		return Access{}, ErrNotFound()
+	}
+
+	newAccess, err := a.AuthorizeScope(ctx, id, perm, req.NewScope)
+	if err != nil {
+		return Access{}, err
+	}
+	for _, related := range req.RelatedScopes {
+		if assocErr := ValidateAssociationScopes(req.NewScope, related); assocErr != nil {
+			a.audit(ctx, id, perm, req.NewScope, req.Target, "denied", assocErr.Code, map[string]any{
+				"old_scope": oldScope.ScopeKey(),
+				"new_scope": req.NewScope.ScopeKey(),
+				"relation":  "edge",
+			})
+			return Access{}, assocErr
+		}
+	}
+	a.audit(ctx, id, perm, req.NewScope, req.Target, "success", "", map[string]any{
+		"old_scope":     oldScope.ScopeKey(),
+		"new_scope":     req.NewScope.ScopeKey(),
+		"related_count": len(req.RelatedScopes),
+	})
+	if newAccess.Tenant.TenantID != "" {
+		return newAccess, nil
+	}
+	return oldAccess, nil
 }
 
 func (a *Authorizer) checkAccess(id Identity, scope Scope, access Access, object bool) *Error {
@@ -632,29 +877,35 @@ func agentScopeCovers(agent authz.AgentScope, scope Scope) bool {
 	}
 }
 
-func (a *Authorizer) allowed(ctx context.Context, id Identity, access Access, scope Scope, perm Permission) bool {
+func (a *Authorizer) allowed(ctx context.Context, id Identity, access Access, scope Scope, perm Permission) (bool, *Error) {
 	var policies []Policy
 	if a.Policies != nil {
-		policies, _ = a.Policies.ListByTenant(ctx, scope.TenantID)
+		var err error
+		policies, err = a.Policies.ListByTenant(ctx, scope.TenantID)
+		if err != nil {
+			// Policy load failures stop authorization; never fall back to
+			// role defaults when the policy store is unavailable.
+			return false, ErrInternal()
+		}
 	}
 	userAllows, agentAllows, denied := matchPolicies(policies, id, access, scope, perm)
 	if denied {
-		return false
+		return false, nil
 	}
 	effUser := effectiveUser(id)
 	if id.IsAgent() {
 		// An agent acts only when explicitly authorized as an agent AND its
 		// effective user would be allowed the same operation.
 		if !agentAllows {
-			return false
+			return false, nil
 		}
 		userAllowed := userAllows || defaultAllowed(access, effUser, scope, perm)
-		return userAllowed
+		return userAllowed, nil
 	}
 	if userAllows {
-		return true
+		return true, nil
 	}
-	return defaultAllowed(access, effUser, scope, perm)
+	return defaultAllowed(access, effUser, scope, perm), nil
 }
 
 func matchPolicies(policies []Policy, id Identity, access Access, scope Scope, perm Permission) (userAllow, agentAllow, denied bool) {
@@ -793,9 +1044,47 @@ func effectiveUser(id Identity) string {
 	return id.UserID
 }
 
-func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, scope Scope, res *ResourceMeta, result, reason string) {
+// AuditLoaderMiss records a desensitized denial when an object route loader
+// finds no resource, so missing and hidden ids leave equivalent audit records.
+func (a *Authorizer) AuditLoaderMiss(ctx context.Context, id Identity, perm Permission, targetID string) {
+	targetType := "object"
+	if spec, ok := LookupPermission(perm); ok && spec.Resource != "" {
+		targetType = spec.Resource
+	}
+	scope := Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}
+	a.audit(ctx, id, perm, scope, &ResourceMeta{ID: targetID, Kind: targetType}, "denied", CodeNotFound)
+}
+
+func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, scope Scope, res *ResourceMeta, result, reason string, extras ...map[string]any) {
 	if a == nil || a.Audit == nil {
 		return
+	}
+	// Never write another tenant's identifiers into the caller's audit
+	// record. Cross-tenant denials are recorded under the caller tenant with
+	// only desensitized metadata.
+	crossTenant := id.TenantID != "" &&
+		((scope.TenantID != "" && scope.TenantID != id.TenantID) ||
+			(res != nil && res.Scope.TenantID != "" && res.Scope.TenantID != id.TenantID))
+	if crossTenant {
+		scope = Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}
+	}
+	metadata := map[string]any{"scope_kind": string(scope.Kind)}
+	if crossTenant {
+		metadata["cross_tenant"] = true
+	}
+	if id.AgentID != "" {
+		metadata["agent_id"] = id.AgentID
+	}
+	if eff := effectiveUser(id); eff != "" {
+		metadata["effective_user_id"] = eff
+	}
+	if id.TaskID != "" {
+		metadata["task_id"] = id.TaskID
+	}
+	for _, extra := range extras {
+		for k, v := range extra {
+			metadata[k] = v
+		}
 	}
 	rec := AuditRecord{
 		TenantID:    scope.TenantID,
@@ -808,7 +1097,7 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 		Result:      result,
 		ReasonCode:  reason,
 		RequestID:   traceFromContext(ctx),
-		Metadata:    map[string]any{"scope_kind": string(scope.Kind)},
+		Metadata:    metadata,
 	}
 	if res != nil {
 		rec.TargetType = res.Kind

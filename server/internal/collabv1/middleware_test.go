@@ -729,9 +729,27 @@ func TestHTTPAgentAuthorization(t *testing.T) {
 		t.Errorf("tenant agent actor = %#v", body)
 	}
 
-	// Human-only operations reject agents even with an explicit grant.
+	// Without read permission a human-only object is hidden with 404 even when
+	// the agent holds the human-only action grant.
 	h.policies.Replace([]Policy{
 		{ID: testUUID(t, 309), TenantID: h.tenantA, Scope: projA, Action: PermGateVote, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/gates/"+h.gateA+"/vote", taskP(h.agentA, h.taskA, h.memberA), `{"vote":"pass"}`, writeHeaders("vote-agent-no-read", "5"))
+	assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	records := h.audit.Records()
+	if len(records) == 0 || records[len(records)-1].ReasonCode != CodeNotFound || records[len(records)-1].Action != string(PermGateVote) {
+		t.Errorf("no-read human-only audit = %+v", records)
+	}
+	if h.callsFor("vote") != 0 {
+		t.Error("vote handler ran for agent without read permission")
+	}
+
+	// With read permission a human-only action rejects agents with 403 even
+	// when explicitly granted.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 310), TenantID: h.tenantA, Scope: projA, Action: PermGateRead, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow},
+		{ID: testUUID(t, 311), TenantID: h.tenantA, Scope: projA, Action: PermGateVote, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow},
 	})
 	h.audit.Reset()
 	rec = h.do(http.MethodPost, APIPrefix+"/gates/"+h.gateA+"/vote", taskP(h.agentA, h.taskA, h.memberA), `{"vote":"pass"}`, writeHeaders("vote-agent", "5"))
@@ -742,7 +760,7 @@ func TestHTTPAgentAuthorization(t *testing.T) {
 	if h.callsFor("vote") != 0 {
 		t.Error("vote handler ran for agent")
 	}
-	records := h.audit.Records()
+	records = h.audit.Records()
 	if len(records) == 0 {
 		t.Fatal("HUMAN_REQUIRED denial was not audited")
 	}
@@ -944,13 +962,22 @@ func TestHTTPAcceptanceUserFinalMapping(t *testing.T) {
 		t.Errorf("stage decide should not be affected by user_confirm deny: calls = %d", h.callsFor("decideStage"))
 	}
 
-	// Agents are rejected with HUMAN_REQUIRED for both acceptance kinds.
+	// Without acceptance.read an agent sees 404 for both acceptance kinds; with
+	// acceptance.read it is rejected with HUMAN_REQUIRED.
 	h2 := newHarness(t)
 	projA := h2.projAScope()
 	h2.policies.Replace([]Policy{
 		{ID: testUUID(t, 502), TenantID: h2.tenantA, Scope: projA, Action: PermAcceptanceDecide, SubjectKind: SubjectAgent, SubjectID: h2.agentA, Effect: EffectAllow},
 		{ID: testUUID(t, 503), TenantID: h2.tenantA, Scope: projA, Action: PermAcceptanceUserConfirm, SubjectKind: SubjectAgent, SubjectID: h2.agentA, Effect: EffectAllow},
 	})
+	for _, id := range []string{h2.accStage, h2.accFinal} {
+		rec = h2.do(http.MethodPost, APIPrefix+"/acceptances/"+id+"/decide", taskP(h2.agentA, h2.taskA, h2.memberA), `{"result":"passed"}`, writeHeaders("agent-acc-no-read-"+id, "1"))
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	}
+	if h2.callsFor("decideStage") != 0 || h2.callsFor("decideFinal") != 0 {
+		t.Errorf("agent acceptance handlers ran without read: stage=%d final=%d", h2.callsFor("decideStage"), h2.callsFor("decideFinal"))
+	}
+	h2.policies.Add(Policy{ID: testUUID(t, 504), TenantID: h2.tenantA, Scope: projA, Action: PermAcceptanceRead, SubjectKind: SubjectAgent, SubjectID: h2.agentA, Effect: EffectAllow})
 	for _, id := range []string{h2.accStage, h2.accFinal} {
 		rec = h2.do(http.MethodPost, APIPrefix+"/acceptances/"+id+"/decide", taskP(h2.agentA, h2.taskA, h2.memberA), `{"result":"passed"}`, writeHeaders("agent-acc-"+id, "1"))
 		assertError(t, rec, http.StatusForbidden, CodeHumanRequired)
@@ -1058,4 +1085,328 @@ func TestHTTPScopeMismatchSyncAttachmentsAndPagination(t *testing.T) {
 	}
 	rec = h.do(http.MethodGet, listPath+"&limit=500", humanP(h.memberA), "", nil)
 	decodeSuccess(t, rec, http.StatusOK)
+}
+
+func sameErrorShape(t *testing.T, a, b *httptest.ResponseRecorder) {
+	t.Helper()
+	var ea, eb Error
+	if err := json.Unmarshal(a.Body.Bytes(), &ea); err != nil {
+		t.Fatalf("decode error A: %v", err)
+	}
+	if err := json.Unmarshal(b.Body.Bytes(), &eb); err != nil {
+		t.Fatalf("decode error B: %v", err)
+	}
+	if a.Code != b.Code || ea.Code != eb.Code || ea.Message != eb.Message || ea.Field != eb.Field || ea.Retryable != eb.Retryable {
+		t.Errorf("responses differ:\nA: status=%d code=%s message=%q field=%q retryable=%v\nB: status=%d code=%s message=%q field=%q retryable=%v",
+			a.Code, ea.Code, ea.Message, ea.Field, ea.Retryable,
+			b.Code, eb.Code, eb.Message, eb.Field, eb.Retryable)
+	}
+}
+
+func TestHTTPObjectVisibilityOrderingAndAudit(t *testing.T) {
+	t.Run("no-read caller with mismatched scope returns 404 and audits", func(t *testing.T) {
+		h := newHarness(t)
+		h.policies.Add(Policy{ID: testUUID(t, 1001), TenantID: h.tenantA, Scope: Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}, Action: PermRequirementRead, SubjectKind: SubjectUser, SubjectID: h.guestA, Effect: EffectDeny})
+		badCover := fmt.Sprintf("scope_kind=project&tenant_id=%s&workspace_id=%s&project_id=%s", h.tenantA, h.wsA1, h.projA2)
+		h.audit.Reset()
+		rec := h.do(http.MethodPatch, APIPrefix+"/requirements/"+h.reqA+"?"+badCover, humanP(h.guestA), `{"title":"x"}`, writeHeaders("visibility-1", "3"))
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if h.callsFor("patchRequirement") != 0 {
+			t.Error("patch handler ran for caller without read permission")
+		}
+		last := lastAudit(t, h.audit)
+		if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.Action != string(PermRequirementUpdate) || last.TargetID != h.reqA {
+			t.Errorf("no-read mismatch audit = %+v", last)
+		}
+		if _, leaks := last.Metadata["requested_scope_kind"]; leaks {
+			t.Errorf("no-read denial must not evaluate requested scope: %+v", last.Metadata)
+		}
+
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA+"?"+badCover, humanP(h.guestA), "", nil)
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if h.callsFor("getRequirement") != 0 {
+			t.Error("get handler ran for caller without read permission")
+		}
+		last = lastAudit(t, h.audit)
+		if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.Action != string(PermRequirementRead) {
+			t.Errorf("no-read GET audit = %+v", last)
+		}
+	})
+
+	t.Run("visible object with mismatched scope returns 422 and audits", func(t *testing.T) {
+		h := newHarness(t)
+		badCover := fmt.Sprintf("scope_kind=project&tenant_id=%s&workspace_id=%s&project_id=%s", h.tenantA, h.wsA1, h.projA2)
+		h.audit.Reset()
+		rec := h.do(http.MethodPatch, APIPrefix+"/requirements/"+h.reqA+"?"+badCover, humanP(h.memberA), `{"title":"x"}`, writeHeaders("visibility-2", "3"))
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
+		last := lastAudit(t, h.audit)
+		if last.Result != "denied" || last.ReasonCode != CodeScopeMismatch || last.TargetID != h.reqA {
+			t.Errorf("scope mismatch audit = %+v", last)
+		}
+		if last.Metadata["requested_scope_kind"] != string(ScopeKindProject) {
+			t.Errorf("scope mismatch metadata = %+v", last.Metadata)
+		}
+	})
+
+	t.Run("cross-tenant requested scope is audited under caller tenant", func(t *testing.T) {
+		h := newHarness(t)
+		headers := map[string]string{HeaderTenantID: h.tenantA}
+		h.audit.Reset()
+		rec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA+"?scope_kind=tenant&tenant_id="+h.tenantB, humanP(h.memberA), "", headers)
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		last := lastAudit(t, h.audit)
+		if last.TenantID != h.tenantA || last.Metadata["cross_tenant"] != true || last.ReasonCode != CodeNotFound {
+			t.Errorf("cross-tenant object audit = %+v", last)
+		}
+		for k, v := range last.Metadata {
+			if strings.Contains(fmt.Sprint(v), h.tenantB) {
+				t.Errorf("audit metadata %q leaks foreign tenant identifier: %v", k, v)
+			}
+		}
+		for _, r := range h.audit.Records() {
+			if r.TenantID == h.tenantB {
+				t.Errorf("record written under foreign tenant: %+v", r)
+			}
+		}
+
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, APIPrefix+"/templates?scope_kind=tenant&tenant_id="+h.tenantB, humanP(h.memberA), "", headers)
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if h.callsFor("listTemplates") != 0 {
+			t.Error("list handler ran for cross-tenant requested scope")
+		}
+		last = lastAudit(t, h.audit)
+		if last.TenantID != h.tenantA || last.Metadata["cross_tenant"] != true || last.ReasonCode != CodeNotFound {
+			t.Errorf("cross-tenant collection audit = %+v", last)
+		}
+	})
+
+	t.Run("missing and hidden ids return identical responses and audits", func(t *testing.T) {
+		h := newHarness(t)
+		missingRequirement := testUUID(t, 1990)
+		h.audit.Reset()
+		hiddenRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, taskP(h.agentA, h.taskA, h.memberA), "", nil)
+		hiddenLast := lastAudit(t, h.audit)
+		h.audit.Reset()
+		missingRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+missingRequirement, taskP(h.agentA, h.taskA, h.memberA), "", nil)
+		missingLast := lastAudit(t, h.audit)
+		assertError(t, hiddenRec, http.StatusNotFound, CodeNotFound)
+		assertError(t, missingRec, http.StatusNotFound, CodeNotFound)
+		sameErrorShape(t, hiddenRec, missingRec)
+		for _, pair := range []struct {
+			name      string
+			hidden    AuditRecord
+			missing   AuditRecord
+			wantType  string
+			wantActor string
+		}{
+			{"requirement", hiddenLast, missingLast, "requirement", h.agentA},
+		} {
+			if pair.hidden.TargetID != h.reqA || pair.missing.TargetID != missingRequirement {
+				t.Errorf("%s audit target ids hidden=%q missing=%q", pair.name, pair.hidden.TargetID, pair.missing.TargetID)
+			}
+			if pair.hidden.TenantID != h.tenantA || pair.missing.TenantID != h.tenantA {
+				t.Errorf("%s audit tenant hidden=%q missing=%q", pair.name, pair.hidden.TenantID, pair.missing.TenantID)
+			}
+			if pair.hidden.Result != "denied" || pair.missing.Result != "denied" ||
+				pair.hidden.ReasonCode != CodeNotFound || pair.missing.ReasonCode != CodeNotFound ||
+				pair.hidden.Action != string(PermRequirementRead) || pair.missing.Action != string(PermRequirementRead) ||
+				pair.hidden.TargetType != pair.wantType || pair.missing.TargetType != pair.wantType ||
+				pair.hidden.ActorID != pair.wantActor || pair.missing.ActorID != pair.wantActor {
+				t.Errorf("%s audits differ in shape: hidden=%+v missing=%+v", pair.name, pair.hidden, pair.missing)
+			}
+			for _, key := range []string{"agent_id", "effective_user_id", "task_id"} {
+				if pair.hidden.Metadata[key] != pair.missing.Metadata[key] {
+					t.Errorf("%s metadata %q differs: hidden=%v missing=%v", pair.name, key, pair.hidden.Metadata[key], pair.missing.Metadata[key])
+				}
+			}
+		}
+
+		missingGate := testUUID(t, 1991)
+		h.audit.Reset()
+		hiddenGate := h.do(http.MethodPost, APIPrefix+"/gates/"+h.gateA+"/vote", taskP(h.agentA, h.taskA, h.memberA), `{"vote":"pass"}`, writeHeaders("visibility-gate-hidden", "5"))
+		hiddenGateLast := lastAudit(t, h.audit)
+		h.audit.Reset()
+		missingGateRec := h.do(http.MethodPost, APIPrefix+"/gates/"+missingGate+"/vote", taskP(h.agentA, h.taskA, h.memberA), `{"vote":"pass"}`, writeHeaders("visibility-gate-missing", "5"))
+		missingGateLast := lastAudit(t, h.audit)
+		assertError(t, hiddenGate, http.StatusNotFound, CodeNotFound)
+		assertError(t, missingGateRec, http.StatusNotFound, CodeNotFound)
+		sameErrorShape(t, hiddenGate, missingGateRec)
+		if h.callsFor("vote") != 0 {
+			t.Error("vote handler ran for hidden or missing gate")
+		}
+		if hiddenGateLast.Action != string(PermGateVote) || missingGateLast.Action != string(PermGateVote) ||
+			hiddenGateLast.ReasonCode != CodeNotFound || missingGateLast.ReasonCode != CodeNotFound ||
+			hiddenGateLast.TargetType != "gate" || missingGateLast.TargetType != "gate" {
+			t.Errorf("gate audits hidden=%+v missing=%+v", hiddenGateLast, missingGateLast)
+		}
+	})
+}
+
+func TestHTTPPolicyStoreFailureStopsAuthorization(t *testing.T) {
+	h := newHarness(t)
+	projA := h.projAScope()
+	createBody := jsonBody(map[string]any{"scope": projA, "title": "policy failure"})
+	headers := writeHeaders("policy-fail-key", "")
+
+	rec := h.do(http.MethodPost, APIPrefix+"/requirements", humanP(h.memberA), createBody, headers)
+	decodeSuccess(t, rec, http.StatusCreated)
+	if h.callsFor("createRequirement") != 1 {
+		t.Fatalf("create calls = %d, want 1", h.callsFor("createRequirement"))
+	}
+
+	h.rt.Authorizer().Policies = failingPolicyStore{}
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", humanP(h.memberA), createBody, headers)
+	e := assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	if !e.Retryable {
+		t.Error("policy store failure INTERNAL must be retryable")
+	}
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Error("policy store failure must not replay a stored response")
+	}
+	if h.callsFor("createRequirement") != 1 {
+		t.Errorf("handler ran during policy failure: calls = %d", h.callsFor("createRequirement"))
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "denied" || last.ReasonCode != CodeInternal || last.Action != string(PermRequirementCreate) || last.ActorID != h.memberA {
+		t.Errorf("policy failure audit = %+v", last)
+	}
+
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", humanP(h.memberA), jsonBody(map[string]any{"scope": projA, "title": "fresh"}), writeHeaders("policy-fail-fresh", ""))
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	if h.callsFor("createRequirement") != 1 {
+		t.Errorf("handler ran during policy failure for fresh key: calls = %d", h.callsFor("createRequirement"))
+	}
+
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.memberA), "", nil)
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	if h.callsFor("getRequirement") != 0 {
+		t.Errorf("get handler ran during policy failure: calls = %d", h.callsFor("getRequirement"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Result != "denied" || last.ReasonCode != CodeInternal || last.Action != string(PermRequirementRead) {
+		t.Errorf("policy failure object audit = %+v", last)
+	}
+}
+
+func TestHTTPDelegationIdempotencyIsolation(t *testing.T) {
+	h := newHarness(t)
+	projA := h.projAScope()
+	taskLead := testUUID(t, 1001)
+	taskMember2 := testUUID(t, 1002)
+	future := time.Now().Add(24 * time.Hour)
+	h.dir.AddTaskBinding(TaskBinding{TaskID: taskLead, AgentID: h.agentA, UserID: h.leadA, TenantID: h.tenantA, Epoch: 2, ExpiresAt: future})
+	h.dir.AddTaskBinding(TaskBinding{TaskID: taskMember2, AgentID: h.agentA, UserID: h.memberA, TenantID: h.tenantA, Epoch: 1, ExpiresAt: future})
+	h.policies.Add(Policy{ID: testUUID(t, 1010), TenantID: h.tenantA, Scope: projA, Action: PermRequirementCreate, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow})
+
+	body := jsonBody(map[string]any{"scope": projA, "title": "delegation"})
+	headers := writeHeaders("shared-idem-key", "")
+	memberTask := taskP(h.agentA, h.taskA, h.memberA)
+	leadTask := taskP(h.agentA, taskLead, h.leadA)
+	memberTask2 := taskP(h.agentA, taskMember2, h.memberA)
+
+	rec := h.do(http.MethodPost, APIPrefix+"/requirements", memberTask, body, headers)
+	firstBody := rec.Body.String()
+	decodeSuccess(t, rec, http.StatusCreated)
+	if h.callsFor("createRequirement") != 1 {
+		t.Fatalf("first create calls = %d, want 1", h.callsFor("createRequirement"))
+	}
+	// Same delegation replay returns the stored response.
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", memberTask, body, headers)
+	if rec.Code != http.StatusCreated || rec.Body.String() != firstBody || rec.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("same delegation replay status=%d replayed=%q body=%s", rec.Code, rec.Header().Get(HeaderReplayed), rec.Body.String())
+	}
+	if h.callsFor("createRequirement") != 1 {
+		t.Errorf("same delegation replay re-ran handler: calls = %d", h.callsFor("createRequirement"))
+	}
+
+	// Same agent and key/body but a different effective task user must not
+	// reuse the cached response.
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", leadTask, body, headers)
+	decodeSuccess(t, rec, http.StatusCreated)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Error("different effective user unexpectedly replayed cached response")
+	}
+	if h.callsFor("createRequirement") != 2 {
+		t.Errorf("different effective user calls = %d, want 2", h.callsFor("createRequirement"))
+	}
+
+	// Same agent and effective user but a different task must not share cache.
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", memberTask2, body, headers)
+	decodeSuccess(t, rec, http.StatusCreated)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Error("different task unexpectedly replayed cached response")
+	}
+	if h.callsFor("createRequirement") != 3 {
+		t.Errorf("different task calls = %d, want 3", h.callsFor("createRequirement"))
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", memberTask2, body, headers)
+	if rec.Code != http.StatusCreated || rec.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("second task replay status=%d replayed=%q", rec.Code, rec.Header().Get(HeaderReplayed))
+	}
+	if h.callsFor("createRequirement") != 3 {
+		t.Errorf("second task replay re-ran handler: calls = %d", h.callsFor("createRequirement"))
+	}
+
+	// The original delegation still replays its own stored response.
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", memberTask, body, headers)
+	if rec.Code != http.StatusCreated || rec.Body.String() != firstBody || rec.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("original delegation replay status=%d replayed=%q", rec.Code, rec.Header().Get(HeaderReplayed))
+	}
+	if h.callsFor("createRequirement") != 3 {
+		t.Errorf("original delegation replay re-ran handler: calls = %d", h.callsFor("createRequirement"))
+	}
+
+	// Audit records carry the delegation context (agent, effective user, task).
+	h.policies.Add(Policy{ID: testUUID(t, 1011), TenantID: h.tenantA, Scope: Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}, Action: PermRequirementCreate, SubjectKind: SubjectUser, SubjectID: h.leadA, Effect: EffectDeny})
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/requirements", leadTask, jsonBody(map[string]any{"scope": projA, "title": "audit"}), writeHeaders("audit-delegation", ""))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	last := lastAudit(t, h.audit)
+	if last.Metadata["agent_id"] != h.agentA || last.Metadata["effective_user_id"] != h.leadA || last.Metadata["task_id"] != taskLead {
+		t.Errorf("delegation audit metadata = %+v", last.Metadata)
+	}
+}
+
+func TestHTTPCursorBoundToTenantContext(t *testing.T) {
+	h := newHarness(t)
+	h.dir.AddMembership(MembershipRecord{TenantID: h.tenantB, UserID: h.memberA, Role: "member"})
+	path := APIPrefix + "/templates?scope_kind=tenant"
+	headersA := map[string]string{HeaderTenantID: h.tenantA}
+	headersB := map[string]string{HeaderTenantID: h.tenantB}
+
+	rec := h.do(http.MethodGet, path, humanP(h.memberA), "", headersA)
+	body := decodeSuccess(t, rec, http.StatusOK)
+	if body["items"].([]any)[0].(map[string]any)["scope_key"] != h.tenantA {
+		t.Fatalf("tenant A list item = %#v", body["items"])
+	}
+	cursor, _ := body["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatal("missing next_cursor")
+	}
+
+	// The cursor is reusable under the same tenant context.
+	rec = h.do(http.MethodGet, path+"&cursor="+cursor, humanP(h.memberA), "", headersA)
+	body = decodeSuccess(t, rec, http.StatusOK)
+	if body["items"].([]any)[0].(map[string]any)["after_id"] != h.cursorNext {
+		t.Errorf("same-tenant cursor page = %#v", body["items"])
+	}
+
+	// Switching the tenant context rejects the old cursor.
+	rec = h.do(http.MethodGet, path+"&cursor="+cursor, humanP(h.memberA), "", headersB)
+	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "cursor" {
+		t.Errorf("cursor tenant mismatch field = %q, want cursor", e.Field)
+	}
+
+	// A fresh list under tenant B works and proves the context switched.
+	rec = h.do(http.MethodGet, path, humanP(h.memberA), "", headersB)
+	body = decodeSuccess(t, rec, http.StatusOK)
+	if body["items"].([]any)[0].(map[string]any)["scope_key"] != h.tenantB {
+		t.Errorf("tenant B list item = %#v", body["items"])
+	}
 }

@@ -132,15 +132,15 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodGet, "/iterations", PermIterationRead, ScopeFromQuery, "List iterations (master data and sync status)"),
 	ep(http.MethodPost, "/iterations", PermIterationCreate, ScopeFromBody, "Create iteration master data"),
 	ep(http.MethodGet, "/iterations/{id}", PermIterationRead, ScopeFromResource, "Get iteration"),
-	ep(http.MethodPatch, "/iterations/{id}", PermIterationUpdate, ScopeFromResource, "Edit iteration or change scope (validates old/new permissions and all edges before sync)"),
+	ep(http.MethodPatch, "/iterations/{id}", PermIterationUpdate, ScopeFromResource, "Edit iteration fields or change scope (scope change requires iteration.scope_change, validates old/new scopes and all associated edges before sync; locked after sync)"),
 	ep(http.MethodDelete, "/iterations/{id}", PermIterationArchive, ScopeFromResource, "Archive iteration"),
-	ep(http.MethodPost, "/iterations/{id}/transition", PermIterationUpdate, ScopeFromResource, "Transition iteration state (planned, active, completed, cancelled)"),
+	ep(http.MethodPost, "/iterations/{id}/transition", PermIterationUpdate, ScopeFromResource, "Transition iteration state (plan, in_progress, completed, cancelled; leaving completed or cancelled requires iteration.reopen)"),
 	ep(http.MethodGet, "/releases", PermReleaseRead, ScopeFromQuery, "List releases (master data and sync status)"),
 	ep(http.MethodPost, "/releases", PermReleaseCreate, ScopeFromBody, "Create release master data (major, patch, temporary; parent and merge-back flag)"),
 	ep(http.MethodGet, "/releases/{id}", PermReleaseRead, ScopeFromResource, "Get release"),
-	ep(http.MethodPatch, "/releases/{id}", PermReleaseUpdate, ScopeFromResource, "Edit release or change scope"),
+	ep(http.MethodPatch, "/releases/{id}", PermReleaseUpdate, ScopeFromResource, "Edit release fields or change scope (scope change requires release.scope_change, validates old/new scopes and all associated edges before sync; locked after sync)"),
 	ep(http.MethodDelete, "/releases/{id}", PermReleaseArchive, ScopeFromResource, "Archive release"),
-	ep(http.MethodPost, "/releases/{id}/transition", PermReleaseUpdate, ScopeFromResource, "Transition release state (non-terminal releases can be cancelled)"),
+	ep(http.MethodPost, "/releases/{id}/transition", PermReleaseUpdate, ScopeFromResource, "Transition release state (plan, in_development, pending_publish, published, closed, cancelled; non-terminal states can be cancelled)"),
 
 	// 05: sync and execution views.
 	ep(http.MethodGet, "/sync", PermSyncRead, ScopeFromQuery, "View sync records and backlog status"),
@@ -185,7 +185,7 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodGet, "/acceptances", PermAcceptanceRead, ScopeFromQuery, "List acceptance stages"),
 	ep(http.MethodPost, "/acceptances", PermAcceptanceCreate, ScopeFromBody, "Create acceptance stage (stage_acceptance, final_acceptance, user_final)"),
 	ep(http.MethodGet, "/acceptances/{id}", PermAcceptanceRead, ScopeFromResource, "Get acceptance stage"),
-	ep("POST", "/acceptances/{id}/decide", PermAcceptanceDecide, ScopeFromResource, "Decide acceptance stage: pending, passed, returned, exempt, rejected (human only; user_final uses acceptance.user_confirm)"),
+	ep("POST", "/acceptances/{id}/decide", PermAcceptanceDecide, ScopeFromResource, "Decide acceptance stage: a human submits passed, returned, or rejected; pending and exempt are system-generated states (human only; user_final uses acceptance.user_confirm)"),
 
 	// 09: events, context, notices, audit.
 	ep(http.MethodGet, "/events", PermEventRead, ScopeFromQuery, "Process event timeline (entity filters, since, format=json|csv export)"),
