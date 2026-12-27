@@ -22,6 +22,13 @@ type Deps struct {
 	Policies    PolicyStore
 	Idempotency IdempotencyStore
 	Audit       AuditSink
+	// People is the people-organization store used by the slice-04 routes.
+	// Nil defaults to an in-memory store.
+	People PeopleStore
+	// GateConfig supplies server-side gate configuration (check-exempt flag and
+	// multi-assignee mode override) to the role resolver. Nil means no gate is
+	// exempt and no node mode override applies.
+	GateConfig GateConfigReader
 	// TenantModeOn reports whether the tenant-aware collaboration domain is
 	// available. Nil enables it; production passes the tenant mode check so
 	// legacy mode closes the new domain.
@@ -48,9 +55,10 @@ type RouteSpec struct {
 // Router mounts the collaboration v1 subrouter with the unified identity
 // middleware and registers routes whose guards enforce the contract.
 type Router struct {
-	r     chi.Router
-	deps  Deps
-	authz *Authorizer
+	r      chi.Router
+	deps   Deps
+	authz  *Authorizer
+	people *PeopleService
 }
 
 // Mount attaches /api/collab/v1 to r. The caller must already have run the
@@ -70,6 +78,9 @@ func Mount(r chi.Router, deps Deps) *Router {
 	if deps.Audit == nil {
 		deps.Audit = NopAuditSink{}
 	}
+	if deps.People == nil {
+		deps.People = NewMemoryPeopleStore()
+	}
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -77,15 +88,17 @@ func Mount(r chi.Router, deps Deps) *Router {
 	if deps.TenantModeOn != nil {
 		tenantModeOn = deps.TenantModeOn
 	}
+	authz := &Authorizer{
+		Directory:    deps.Directory,
+		Policies:     deps.Policies,
+		Audit:        deps.Audit,
+		TenantModeOn: tenantModeOn(),
+		Now:          deps.Now,
+	}
 	rt := &Router{
-		deps: deps,
-		authz: &Authorizer{
-			Directory:    deps.Directory,
-			Policies:     deps.Policies,
-			Audit:        deps.Audit,
-			TenantModeOn: tenantModeOn(),
-			Now:          deps.Now,
-		},
+		deps:   deps,
+		authz:  authz,
+		people: NewPeopleService(authz, deps.People, deps.GateConfig, deps.Now),
 	}
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)

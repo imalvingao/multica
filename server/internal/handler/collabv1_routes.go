@@ -22,6 +22,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Policies:     collabv1.NewMemoryPolicyStore(),
 		Idempotency:  collabv1.NewMemoryIdempotencyStore(),
 		Audit:        collabv1.NewDBAuditSink(h.DB),
+		People:       collabv1.NewPGPeopleStore(h.DB),
 		TenantModeOn: tenantSaaSEnabled,
 	})
+	h.CollabV1.RegisterPeopleRoutes()
 }

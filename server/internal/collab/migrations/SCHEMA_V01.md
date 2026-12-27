@@ -10,13 +10,16 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 24 versions:
+- The v01 plan has 34 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
-  - `v01.0002` through `v01.0024` each create or drop one explicit index as a
-    single `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`
-    statement in its own migration version.
+  - `v01.0025_people_org` creates the four people-organization tables (`org`,
+    `org_member`, `binding`, `nomination`) in one transactional migration.
+  - `v01.0002` through `v01.0024` and `v01.0026` through `v01.0034` each create
+    or drop one explicit index as a single
+    `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` statement
+    in its own migration version.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -29,14 +32,15 @@ database.
 - The existing `server/internal/collab` package is the realtime collaboration
   service and is not changed by v01.
 
-The v01 shared foundation creates nine tables:
+The v01 shared foundation creates nine tables, and later slices add their own:
 
 | Group | Tables |
 | --- | --- |
 | Shared foundation | `policy`, `request_key`, `import_map` |
 | Events | `event`, `outbox`, `inbox_event`, `projection`, `relation`, `notice` |
+| People organization (slice 04) | `org`, `org_member`, `binding`, `nomination` |
 
-Domain/business tables are not part of this migration. Each slice adds its own
+Domain/business tables beyond these are not part of this migration. Each slice adds its own
 incremental `v01.<version>` migration pair under `v01/`, including its own
 reverse-order `.down.sql`.
 
@@ -256,6 +260,76 @@ Indexes (separate concurrent migrations): `notice_scope_list_idx`;
 `notice_user_unread_idx` on
 `(tenant_id, user_id, read_at, created_at DESC, id)`.
 
+### People organization (`v01.0025_people_org`)
+
+#### `collab.org`
+
+Organization container bound to a tenant, workspace, or project scope.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `name` | `TEXT` | Required; trimmed non-empty, at most 200 characters. |
+| `state` | `TEXT` | `active` (default) or `archived`. |
+
+Constraints: `org_state_check`, `org_non_empty_check`.
+
+Indexes (separate concurrent migrations): `org_scope_list_idx`.
+
+#### `collab.org_member`
+
+User membership and role assignment inside an organization.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `org_id` | `UUID` | Required; application-validated to reference an org in the same tenant. |
+| `user_id` | `UUID` | Required; application-validated as an active tenant member on add. |
+| `role` | `TEXT` | Required, non-blank; normalized role key. |
+| `rank` | `INTEGER` | Required, default `0`; `rank >= 0`, ascending resolution order. |
+| `is_primary` | `BOOLEAN` | Required, default `false`; at most one primary member per `(tenant_id, org_id, role)`. |
+
+Constraints: `org_member_user_role_unique` (`UNIQUE (tenant_id, org_id, user_id, role)`),
+`org_member_rank_non_negative_check`, `org_member_non_empty_check`.
+
+Indexes (separate concurrent migrations): `org_member_scope_list_idx`;
+`org_member_org_idx` on `(tenant_id, org_id, role, rank, id)`; partial unique
+`org_member_primary_idx` on `(tenant_id, org_id, role) WHERE is_primary`.
+
+#### `collab.binding`
+
+Scope-to-organization role binding used by the resolution engine. At most one
+active binding per `(tenant_id, scope_kind, scope_key, role)`.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `org_id` | `UUID` | Required; org scope must contain the binding scope (application-validated). |
+| `role` | `TEXT` | Required, non-blank. |
+| `mode` | `TEXT` | `primary`, `all` (default), `any`, or `sequential`. |
+| `state` | `TEXT` | `active` (default) or `archived`. |
+
+Constraints: `binding_state_check`, `binding_mode_check`,
+`binding_non_empty_check`.
+
+Indexes (separate concurrent migrations): `binding_scope_list_idx`; partial
+unique `binding_active_scope_role_idx` on
+`(tenant_id, scope_kind, scope_key, role) WHERE state = 'active'`;
+`binding_org_idx` on `(tenant_id, org_id)`.
+
+#### `collab.nomination`
+
+Explicit requirement-level (or task-level) person nomination for a role.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `req_id` | `UUID` | Required; requirement or task stable ID. |
+| `role` | `TEXT` | Required, non-blank. |
+| `user_id` | `UUID` | Required; application-validated as an active tenant member. |
+
+Constraints: `nomination_req_role_user_unique`
+(`UNIQUE (tenant_id, req_id, role, user_id)`), `nomination_non_empty_check`.
+
+Indexes (separate concurrent migrations): `nomination_scope_list_idx`;
+`nomination_req_role_idx` on `(tenant_id, req_id, role, created_at, id)`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -326,12 +400,13 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024` each contain exactly one
+- `v01.0002` through `v01.0024` and `v01.0026` through `v01.0034` each contain
+  exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The base migration `v01.0001_shared_foundation` contains no explicit index
-  DDL.
+- The table migrations `v01.0001_shared_foundation` and
+  `v01.0025_people_org` contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does

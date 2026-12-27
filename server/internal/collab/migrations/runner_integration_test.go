@@ -202,6 +202,16 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"relation_valid_window_check":            "c",
 		"relation_non_empty_check":               "c",
 		"notice_event_user_unique":               "u",
+		"org_state_check":                        "c",
+		"org_non_empty_check":                    "c",
+		"org_member_user_role_unique":            "u",
+		"org_member_rank_non_negative_check":     "c",
+		"org_member_non_empty_check":             "c",
+		"binding_state_check":                    "c",
+		"binding_mode_check":                     "c",
+		"binding_non_empty_check":                "c",
+		"nomination_req_role_user_unique":        "u",
+		"nomination_non_empty_check":             "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -280,6 +290,13 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"relation_dst_idx",
 		"notice_event_user_unique",
 		"notice_user_unread_idx",
+		"org_member_org_idx",
+		"org_member_primary_idx",
+		"org_member_user_role_unique",
+		"binding_active_scope_role_idx",
+		"binding_org_idx",
+		"nomination_req_role_user_unique",
+		"nomination_req_role_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1391,7 +1408,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination"}
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -1473,6 +1490,28 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"event_id": {"uuid", "NO"},
 			"user_id":  {"uuid", "NO"},
 			"read_at":  {"timestamp with time zone", "YES"},
+		},
+		"org": {
+			"name":  {"text", "NO"},
+			"state": {"text", "NO"},
+		},
+		"org_member": {
+			"org_id":     {"uuid", "NO"},
+			"user_id":    {"uuid", "NO"},
+			"role":       {"text", "NO"},
+			"rank":       {"integer", "NO"},
+			"is_primary": {"boolean", "NO"},
+		},
+		"binding": {
+			"org_id": {"uuid", "NO"},
+			"role":   {"text", "NO"},
+			"mode":   {"text", "NO"},
+			"state":  {"text", "NO"},
+		},
+		"nomination": {
+			"req_id":  {"uuid", "NO"},
+			"role":    {"text", "NO"},
+			"user_id": {"uuid", "NO"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
@@ -1614,6 +1653,18 @@ func defaultExtras(table string) ([]string, []any) {
 	case "notice":
 		return []string{"event_id", "user_id", "read_at"},
 			[]any{uuid.New(), uuid.New(), nil}
+	case "org":
+		return []string{"name", "state"},
+			[]any{"org-" + key, "active"}
+	case "org_member":
+		return []string{"org_id", "user_id", "role", "rank", "is_primary"},
+			[]any{uuid.New(), uuid.New(), "role-" + key, 0, false}
+	case "binding":
+		return []string{"org_id", "role", "mode", "state"},
+			[]any{uuid.New(), "role-" + key, "all", "active"}
+	case "nomination":
+		return []string{"req_id", "role", "user_id"},
+			[]any{uuid.New(), "role-" + key, uuid.New()}
 	default:
 		panic("unknown table " + table)
 	}

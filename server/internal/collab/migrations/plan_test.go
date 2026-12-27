@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 24 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 24 (base + 23 concurrent indexes)", len(plan))
+	if len(plan) != 34 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 34 (base + people tables + 32 concurrent indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,11 +40,20 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 23 {
-		t.Errorf("registered concurrent index cleanups = %d, want 23", len(cleanups))
+	if len(cleanups) != 32 {
+		t.Errorf("registered concurrent index cleanups = %d, want 32", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
+		if migration.Version == "v01.0025_people_org" {
+			if migration.ConcurrentIndex != nil {
+				t.Errorf("%s: table migration must not carry concurrent index metadata", migration.Version)
+			}
+			if strings.TrimSpace(migration.UpSQL) == "" || strings.TrimSpace(migration.DownSQL) == "" {
+				t.Errorf("%s: up/down SQL must not be empty", migration.Version)
+			}
+			continue
+		}
 		if migration.ConcurrentIndex == nil {
 			t.Errorf("%s: missing concurrent index metadata", migration.Version)
 			continue
@@ -404,5 +413,8 @@ func expectedV01IndexNames() []string {
 		"projection_scope_list_idx", "projection_source_idx",
 		"relation_scope_list_idx", "relation_open_edge_idx", "relation_src_idx", "relation_dst_idx",
 		"notice_scope_list_idx", "notice_user_unread_idx",
+		"org_scope_list_idx", "org_member_scope_list_idx", "org_member_org_idx", "org_member_primary_idx",
+		"binding_scope_list_idx", "binding_active_scope_role_idx", "binding_org_idx",
+		"nomination_scope_list_idx", "nomination_req_role_idx",
 	}
 }

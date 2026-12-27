@@ -491,7 +491,7 @@ Shared value shapes:
 | --- | --- | --- |
 | 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
-| 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev}`. |
+| 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
 | 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
@@ -664,12 +664,41 @@ required because it is read-only):
     "source": "project",
     "mode": "all",
     "blocked_reason": null,
-    "policy_rev": 7
+    "policy_rev": 7,
+    "exempt": false,
+    "allow_basis": "resolved"
   },
   "allowed_actions": [],
   "trace_id": "7d1f1a7c2f4e4a9c"
 }
 ```
+
+Resolve is read-only: it accepts no `Idempotency-Key` or `If-Match` and returns
+`200` for an allowed resolution or `422` for a blocked one. Request fields:
+`scope` (resolved target scope), `req` (requirement UUID), `stage` (non-empty
+stage key), `role` (non-empty role key), and optional `executors` (explicit
+requirement/task assignee UUIDs, highest priority). Request bodies may not set
+`exempt` or `permission`; exemption comes only from trusted server-side gate
+configuration.
+
+| Field | Direction | Type | Required | Rule |
+| --- | --- | --- | --- | --- |
+| `users` | response | uuid[] | yes | Selected human assignees in deterministic order; empty only when `exempt` is true. |
+| `source` | response | string | yes | `requirement` (explicit executors or stored nominations), `project`, `workspace`, `tenant` (scope binding), `exempt`, or `none` on a blocked audit. |
+| `mode` | response | string | yes | `primary`, `all`, `any`, or `sequential`. `primary` returns the unique primary member (or requires exactly one candidate for explicit assignees/nominations); `all`/`any`/`sequential` return the candidate set in rank/id order and let the caller apply the voting/ordering policy. A stage gate configuration may override the binding mode. |
+| `blocked_reason` | response | string or null | yes | `null` on `200`; blocked resolutions return `422` with `ROLE_UNMAPPED` (message contains `角色未分配`) or `ROLE_FORBIDDEN` (message contains `候选人员无权限`). |
+| `policy_rev` | response | int | yes | Effective authorization policy revision for the tenant at resolution time. |
+| `exempt` | response | bool | yes | `true` only when trusted gate configuration explicitly marks the stage check exempt; responses then carry `source=exempt`, `allow_basis=exempt`, and empty `users`. |
+| `allow_basis` | response | string | yes | `resolved` for a mapped, RBAC-checked resolution; `exempt` for an explicit exemption. |
+
+Priority order is explicit `executors`, then stored requirement nominations for
+the role, then the first active binding along project → workspace → tenant.
+Candidates are jointly checked against RBAC for the target scope (the role maps
+to `acceptance.user_confirm`, `acceptance.decide`, or `gate.vote`); organization
+membership never grants access, and a candidate lacking the permission blocks
+the resolution. Every resolution attempt writes an audit record carrying
+`stage`, `role`, `permission`, `policy_rev`, `source`, `resolver`, `mode`,
+`users`, `exempt`, and `allow_basis`.
 
 ### 6.3 Iteration and release master data
 
@@ -1482,7 +1511,7 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | GET | `/bindings/{id}` | `binding.read` | resource | Get binding |
 | PATCH | `/bindings/{id}` | `binding.update` | resource | Update binding (including multi-assignee policy) |
 | DELETE | `/bindings/{id}` | `binding.archive` | resource | Delete binding |
-| POST | `/resolve` | `binding.read` | body | Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev) |
+| POST | `/resolve` | `binding.read` | body | Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev, exempt, allow_basis) |
 | GET | `/policies` | `policy.read` | query | List authorization policies |
 | POST | `/policies` | `policy.manage` | body | Create allow/deny policy (deny wins) |
 | PATCH | `/policies/{id}` | `policy.manage` | resource | Update authorization policy |
@@ -2018,6 +2047,42 @@ Envelope and baseline event sample:
 - `If-Match` accepts a non-negative integer, optionally quoted, and rejects
   weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
   (`field=If-Match`).
+- Slice 04 people persistence uses migrations `0025`–`0034`: tables
+  `collab.org`, `collab.org_member`, `collab.binding`, and
+  `collab.nomination` with scope columns and cleanup registration but no
+  foreign keys or cascades. `PGPeopleStore` uses explicit `collab.` schema
+  qualification, per-organization/per-binding row locks (`FOR UPDATE`) and
+  optimistic revision checks for multi-row mutations, and maps unique
+  constraint violations to deterministic field errors: duplicate member role
+  (`field=role`), second primary member (`field=primary`), duplicate active
+  scope/role binding (`field=role`), and duplicate requirement nomination
+  (`field=user`). Organization and binding archive are idempotent; a stale
+  `If-Match` returns `409 REV_CONFLICT` without partial writes.
+- People organizations and bindings are human-organization records, not
+  isolation containers: every item route loads globally and hides foreign
+  tenant objects as `404 NOT_FOUND`; list routes return the exact requested
+  scope and filter `state=active|archived|all` (default `active`). A binding's
+  organization must be in the same tenant, active, and its scope covered by the
+  target binding scope (`422 SCOPE_MISMATCH` otherwise); `PATCH /bindings/{id}`
+  validates a replacement organization against the binding's stored scope.
+- Member mutations bump the parent organization revision and accept
+  `If-Match` against that revision; `GET/POST/PATCH/DELETE
+  /orgs/{id}/members` authorize `org.read` or `org.member_manage` on the
+  organization scope. Members are tenant users from the authoritative
+  directory, not free-form names. One person may hold multiple roles and one
+  role may have multiple members; only one member per organization and role
+  may be primary.
+- Resolution records and audit: `POST /resolve` is read-only and requires no
+  `Idempotency-Key`/`If-Match`. It records an audit entry for every outcome
+  (allowed resolved, allowed exempt, denied unmapped/forbidden/no-members/
+  primary-not-unique) with `stage`, `role`, `permission`, `policy_rev`,
+  `source`, `resolver`, `mode`, candidate/user counts, `exempt`, and
+  `allow_basis`. Exemption is honored only from the trusted server-side
+  `GateConfigReader`; HTTP requests carrying `exempt` or `permission` fail
+  strict decoding with `400 INVALID_FIELD`. A role maps to
+  `acceptance.user_confirm` for `user_final`, `acceptance.decide` for
+  `accept`, and `gate.vote` otherwise; callers that know the operation can
+  pass it explicitly via `ResolveForPermission`.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2048,11 +2113,34 @@ go vet ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go build ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -v
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -coverprofile=coverage.out
+COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
+  go test ./internal/collabv1/ -run TestPeopleIntegrationPG -count=1 -v
 ```
 
 The test suite is self-contained and runs against in-memory stores
 (`MemoryDirectory`, `MemoryPolicyStore`, `MemoryIdempotencyStore`,
-`MemoryAuditSink`) with synthetic UUIDs:
+`MemoryAuditSink`) with synthetic UUIDs, plus PostgreSQL-backed integration
+tests for the people slice:
+
+- `people_service_test.go`: organization/member/binding CRUD rules, scope and
+  tenant validation, primary-member constraints, resolver priority
+  (explicit executors → nominations → project → workspace → tenant), multi-mode
+  selection (`primary`/`all`/`any`/`sequential`), RBAC joint checks and
+  `ROLE_FORBIDDEN`, unmapped-role `ROLE_UNMAPPED` with `角色未分配`, and
+  exempt gate configuration (`TestPeople*`).
+- `people_http_test.go`: HTTP contract matrix for slice 04 — authentication,
+  permission and cross-tenant hiding, strict decoding, idempotency replay and
+  key reuse, `If-Match` CAS and stale conflicts, member and binding lifecycle,
+  resolver response shape, pagination and cursor filter binding
+  (`TestPeopleHTTP*`).
+- `people_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0034` and
+  `PGPeopleStore` — organization/member/binding persistence and revision
+  behavior, unique-constraint field mapping, rollback on mid-transaction
+  failure, resolver over persisted bindings/nominations, exemption, and audit
+  records (`TestPeopleIntegrationPG*`). Guarded by
+  `COLLAB_TEST_DATABASE_URL` (or `DATABASE_URL`) pointing at a database named
+  `collab_*_test`; the test recreates only the `collab` schema test fixtures
+  and skips when no such database is configured.
 
 - `contract_test.go`: scope validation/containment, association checks, strict
   decoding (non-object bodies, unknown fields, trailing content, nested
@@ -2131,9 +2219,10 @@ The test suite is self-contained and runs against in-memory stores
 No fixed numerical coverage threshold is mandated for this contract slice; the
 recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this test suite: database-backed integration of
-`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
-policy/idempotency persistence, and domain slice handlers (templates,
-requirements, baselines, changes, handovers, gates, acceptances, sync worker).
-Those are verified by the slices that implement them. The mock stores and
-synthetic examples in this package are the contract test harness, not a
-substitute for those later integration tests.
+`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance (the people
+slice tests its own PostgreSQL store and migrations separately), real
+policy/idempotency persistence, and the remaining domain slice handlers
+(templates, requirements, baselines, changes, handovers, gates, acceptances,
+sync worker). Those are verified by the slices that implement them. The mock
+stores and synthetic examples in this package are the contract test harness,
+not a substitute for those later integration tests.

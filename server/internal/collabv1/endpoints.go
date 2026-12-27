@@ -122,7 +122,7 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodGet, "/bindings/{id}", PermBindingRead, ScopeFromResource, "Get binding"),
 	ep(http.MethodPatch, "/bindings/{id}", PermBindingUpdate, ScopeFromResource, "Update binding (including multi-assignee policy)"),
 	ep(http.MethodDelete, "/bindings/{id}", PermBindingArchive, ScopeFromResource, "Delete binding"),
-	ep(http.MethodPost, "/resolve", PermBindingRead, ScopeFromBody, "Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev)"),
+	ep(http.MethodPost, "/resolve", PermBindingRead, ScopeFromBody, "Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev, exempt, allow_basis)"),
 
 	// 04: policy, iterations, releases.
 	ep(http.MethodGet, "/policies", PermPolicyRead, ScopeFromQuery, "List authorization policies"),
