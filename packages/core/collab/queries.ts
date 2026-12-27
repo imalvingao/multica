@@ -1,22 +1,45 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
-import { collabApi } from "./api";
+import { collabApi, collabStoriesApi } from "./api";
 import { scopeKey, validateScope } from "./scope";
+import type { StoryListParams } from "./schema";
 import type { CollabScope } from "./types";
 
+/**
+ * Collab cache scope: tenant, workspace, and project ids are part of every
+ * query key so switching tenant/workspace never shows another context's
+ * stories and late responses land under the context that requested them.
+ */
+export interface CollabQueryContext {
+  tenantId?: string | null;
+  workspaceId?: string | null;
+  projectId?: string | null;
+}
+
+export function collabContextKey(ctx: CollabQueryContext = {}): string {
+  return [ctx.tenantId ?? "", ctx.workspaceId ?? "", ctx.projectId ?? ""].join(":");
+}
+
 export const collabKeys = {
-  all: (tenantId: string) => ["collab", tenantId] as const,
-  iterations: (tenantId: string) => [...collabKeys.all(tenantId), "iterations"] as const,
+  all: (input: string | CollabQueryContext = {}) =>
+    typeof input === "string"
+      ? (["collab", input] as const)
+      : (["collab", collabContextKey(input)] as const),
+  iterations: (tenantId: string) => ["collab", tenantId, "iterations"] as const,
   iterationList: (tenantId: string, scope: CollabScope | null, state?: string) =>
     [...collabKeys.iterations(tenantId), "list", scopeKey(scope), state ?? ""] as const,
   iterationDetail: (tenantId: string, id: string) =>
     [...collabKeys.iterations(tenantId), "detail", id] as const,
-  releases: (tenantId: string) => [...collabKeys.all(tenantId), "releases"] as const,
+  releases: (tenantId: string) => ["collab", tenantId, "releases"] as const,
   releaseList: (tenantId: string, scope: CollabScope | null, state?: string) =>
     [...collabKeys.releases(tenantId), "list", scopeKey(scope), state ?? ""] as const,
   releaseDetail: (tenantId: string, id: string) =>
     [...collabKeys.releases(tenantId), "detail", id] as const,
   releaseParents: (tenantId: string, scope: CollabScope | null) =>
     [...collabKeys.releases(tenantId), "parents", scopeKey(scope)] as const,
+  stories: (ctx: CollabQueryContext = {}, params: StoryListParams = {}) =>
+    ["collab", collabContextKey(ctx), "stories", params] as const,
+  story: (ctx: CollabQueryContext = {}, id = "") =>
+    ["collab", collabContextKey(ctx), "story", id] as const,
 };
 
 export function iterationListInfiniteOptions(
@@ -89,5 +112,22 @@ export function releaseParentOptionsOptions(tenantId: string, scope: CollabScope
     queryKey: collabKeys.releaseParents(tenantId, scope),
     queryFn: () => collabApi.listReleases({ scope: scope!, limit: 200 }),
     enabled: !!tenantId && validScope,
+  });
+}
+
+export function collabStoriesOptions(ctx: CollabQueryContext, params: StoryListParams) {
+  return queryOptions({
+    queryKey: collabKeys.stories(ctx, params),
+    queryFn: () => collabStoriesApi.list(params),
+    retry: false,
+  });
+}
+
+export function collabStoryOptions(ctx: CollabQueryContext, id: string) {
+  return queryOptions({
+    queryKey: collabKeys.story(ctx, id),
+    queryFn: () => collabStoriesApi.get(id),
+    enabled: id.length > 0,
+    retry: false,
   });
 }
