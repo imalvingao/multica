@@ -37,7 +37,7 @@ the endpoint catalog, and verification steps. It matches the implementation in
 
 | Header | Direction | Meaning |
 | --- | --- | --- |
-| `X-Tenant-ID` | request | Optional tenant selection hint; identity is still resolved server-side. |
+| `X-Tenant-ID` | request | Optional tenant selection hint; the server resolves the caller tenant from server-side memberships and accepts this header only when it matches one of the caller's memberships. It cannot override the caller's real tenant. |
 | `Idempotency-Key` | request (writes) | Required on every write. Opaque string, 1–255 characters. |
 | `If-Match` | request (writes on resources) | Current `rev` as an integer, optionally quoted; weak validator prefixes (`W/`) are rejected with `400 INVALID_FIELD`. |
 | `X-Trace-ID` | response | Request trace identifier, same value as `trace_id` in the body. |
@@ -142,7 +142,7 @@ resolves it to an `Identity` through `Directory.ResolveIdentity`.
 
 | Principal | Credentials | Result |
 | --- | --- | --- |
-| Human | session cookie, session bearer, PAT, MCP OAuth token | `TenantID`, `UserID == EffectiveUserID`, `ActorType=user`, source from the credential type. |
+| Human | session cookie, session bearer, PAT, MCP OAuth token | `TenantID` resolved from server-side memberships, `UserID == EffectiveUserID`, `ActorType=user`, source from the credential type. |
 | Agent | task token (`CredentialTaskToken`) | `TenantID`, `AgentID`, `TaskID`, `UserID` as the effective user, `ActorType=agent`. |
 
 An agent identity is accepted only when all of the following hold:
@@ -157,6 +157,19 @@ An agent identity is accepted only when all of the following hold:
 
 Failures return `401 UNAUTHENTICATED`. A request without a resolved
 non-empty user id returns `401 UNAUTHENTICATED`.
+
+Human tenant resolution: `Directory.ResolveIdentity` resolves a human caller's
+`TenantID` from server-side membership rows (`tenant_membership`; removed or
+left rows are excluded). `X-Tenant-ID` is only a candidate hint: it selects a
+tenant when it names one of the caller's memberships and is ignored otherwise,
+so a client cannot attribute a request to a tenant the caller does not belong
+to. With multiple memberships and no matching hint, the lexicographically
+lowest tenant id is selected deterministically. A human with no membership has
+no tenant attribution (`TenantID` empty): tenant-scoped access is denied and
+denial audits are recorded under no tenant with metadata
+`tenant_unresolved: true` instead of the requested or target tenant. Agent
+identities take their tenant from the server-verified task binding and ignore
+the hint.
 
 ### 3.2 Request scope
 
@@ -336,10 +349,15 @@ Audit records:
 - Metadata always includes `scope_kind`, `method`, and `path` when a route is
   in context. Agent identities add `agent_id`, `effective_user_id`, and
   `task_id`.
-- Cross-tenant denials are recorded under the caller's tenant with
+- Cross-tenant denials are recorded under the caller's resolved tenant with
   `cross_tenant: true`; the record carries no foreign tenant, workspace, or
   project identifiers. Cross-tenant requested-scope denials may add
-  `requested_scope_kind`.
+  `requested_scope_kind`. `X-Tenant-ID` is a candidate hint only and never
+  changes this attribution; a human with no resolved membership is recorded
+  under the empty tenant with `tenant_unresolved: true`, never under the
+  requested or target tenant. Loader misses use the caller's resolved tenant
+  (or the empty unresolved tenant) so missing and hidden objects retain a
+  deterministic audit attribution.
 - A loader miss has no target scope, so its audit uses the caller's tenant
   scope and the inferred target type. An existing hidden object uses its real
   scope. Responses for missing and hidden IDs are identical.
@@ -1943,6 +1961,12 @@ Envelope and baseline event sample:
   `PGDirectory` and `PGAuditSink` use the existing tenant/workspace/project/
   agent/task-token tables and audit package. Policy and idempotency stores are
   in-memory skeletons until dedicated persistence tables are introduced.
+- Human tenant resolution in both `MemoryDirectory` and `PGDirectory` reads
+  the caller's non-removed, non-left membership rows and treats `X-Tenant-ID`
+  only as a candidate selection among them; a non-matching or forged hint is
+  ignored. Audit attribution and loader-miss records use the resolved caller
+  tenant (or empty tenant with `tenant_unresolved: true` when no membership
+  exists), never the requested or target tenant.
 - The contract middleware is mounted inside the existing authenticated tenant
   SaaS router group and is enabled only when tenant SaaS mode is on.
 - Scope changes on iterations and releases are allowed only before sync and
@@ -2036,11 +2060,17 @@ The test suite is self-contained and runs against in-memory stores
   denied, uncovered edge 422, synced 400, cross-tenant 404, revocation blocks
   replay, stale rev not applied), delegation-limited agent and restricted guest
   missing vs hidden 404 parity with audit shape parity while collection 403 and
-  readable action 403 remain, scope mismatch, list pagination, cursor tenant
-  binding switch rejection, attachment detail/download, sync retry with
-  `{event}`, and audit record content
+  readable action 403 remain, tenant resolution without or with a forged
+  `X-Tenant-ID` header (cross-tenant requested-scope and human-access audits
+  under the resolved caller tenant with no foreign identifiers, deterministic
+  loader-miss attribution, hidden/missing response and audit shape parity, and
+  no-membership `tenant_unresolved` attribution), scope mismatch, list
+  pagination, cursor tenant binding switch rejection, attachment
+  detail/download, sync retry with `{event}`, and audit record content
   (`TestHTTPObjectVisibilityOrderingAndAudit`,
   `TestHTTPObjectVisibilityDelegationAndRestrictedGuest`,
+  `TestHTTPTenantResolutionWithoutOrForgedHeader`,
+  `TestMemoryDirectoryCallerTenantResolution`,
   `TestHTTPIterationTransitionDynamicAuthorization`,
   `TestHTTPIterationReopenStaleRevIsNotApplied`,
   `TestHTTPScopeChangeAuthorizationAndLock`,

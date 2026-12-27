@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -317,8 +318,9 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 	if p.CredentialType == middleware.CredentialPAT {
 		source = authz.SourcePAT
 	}
+	tenantID := d.resolveHumanTenantLocked(p.UserID, tenantHint)
 	id := Identity{
-		TenantID:        tenantHint,
+		TenantID:        tenantID,
 		UserID:          p.UserID,
 		EffectiveUserID: p.UserID,
 		ActorType:       authz.ActorUser,
@@ -331,6 +333,33 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 		id.Source = authz.SourcePlatform
 	}
 	return id, nil
+}
+
+// resolveHumanTenantLocked selects the caller's tenant from their membership
+// rows. tenantHint is only a candidate: it is used when it matches one of the
+// caller's memberships and otherwise ignored. Without a matching hint the
+// lexicographically lowest tenant id is deterministic; a caller with no
+// memberships has no tenant attribution.
+func (d *MemoryDirectory) resolveHumanTenantLocked(userID, tenantHint string) string {
+	hint := strings.TrimSpace(tenantHint)
+	tenants := make([]string, 0, 2)
+	for tenantID, users := range d.memberships {
+		if mem, ok := users[userID]; ok && mem.Status != "removed" && mem.Status != "left" {
+			tenants = append(tenants, tenantID)
+		}
+	}
+	if len(tenants) == 0 {
+		return ""
+	}
+	sort.Strings(tenants)
+	if hint != "" {
+		for _, tenantID := range tenants {
+			if tenantID == hint {
+				return tenantID
+			}
+		}
+	}
+	return tenants[0]
 }
 
 func (d *MemoryDirectory) LoadAccess(_ context.Context, id Identity, scope Scope) (Access, *Error) {
@@ -479,8 +508,12 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 	if p.CredentialType == middleware.CredentialPAT {
 		source = authz.SourcePAT
 	}
+	tenantID, tenantErr := d.resolveHumanTenant(ctx, p.UserID, tenantHint)
+	if tenantErr != nil {
+		return Identity{}, tenantErr
+	}
 	id := Identity{
-		TenantID:        tenantHint,
+		TenantID:        tenantID,
 		UserID:          p.UserID,
 		EffectiveUserID: p.UserID,
 		ActorType:       authz.ActorUser,
@@ -494,6 +527,31 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 		id.Source = authz.SourcePlatform
 	}
 	return id, nil
+}
+
+// resolveHumanTenant resolves the caller tenant from tenant_membership rows.
+// tenantHint is used only when it names one of the caller's memberships;
+// otherwise the deterministic lowest tenant id is selected. A caller without
+// memberships resolves to an empty tenant (no tenant attribution).
+func (d *PGDirectory) resolveHumanTenant(ctx context.Context, userID, tenantHint string) (string, *Error) {
+	hint := strings.TrimSpace(tenantHint)
+	var tenantID string
+	err := d.q.QueryRow(ctx, `
+		SELECT COALESCE(
+			(SELECT tenant_id::text FROM tenant_membership
+			 WHERE user_id = $1::uuid AND status NOT IN ('removed', 'left')
+			   AND tenant_id::text = $2
+			 ORDER BY tenant_id::text LIMIT 1),
+			(SELECT tenant_id::text FROM tenant_membership
+			 WHERE user_id = $1::uuid AND status NOT IN ('removed', 'left')
+			 ORDER BY tenant_id::text LIMIT 1),
+			''
+		)
+	`, userID, hint).Scan(&tenantID)
+	if err != nil {
+		return "", ErrInternal()
+	}
+	return tenantID, nil
 }
 
 func (d *PGDirectory) LoadAccess(ctx context.Context, id Identity, scope Scope) (Access, *Error) {

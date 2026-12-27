@@ -1122,15 +1122,24 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 		return
 	}
 	// Never write another tenant's identifiers into the caller's audit
-	// record. Cross-tenant denials are recorded under the caller tenant with
-	// only desensitized metadata.
-	crossTenant := id.TenantID != "" &&
+	// record. Human callers with no resolved membership have no tenant
+	// attribution: their denials use an empty tenant scope and never the
+	// requested/target tenant. Cross-tenant denials are recorded under the
+	// caller tenant with only desensitized metadata.
+	unresolvedHuman := !id.PlatformAdmin && id.IsHuman() && id.TenantID == ""
+	if unresolvedHuman {
+		scope = Scope{Kind: ScopeKindTenant}
+	}
+	crossTenant := !unresolvedHuman && !id.PlatformAdmin && id.TenantID != "" &&
 		((scope.TenantID != "" && scope.TenantID != id.TenantID) ||
 			(res != nil && res.Scope.TenantID != "" && res.Scope.TenantID != id.TenantID))
 	if crossTenant {
 		scope = Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}
 	}
 	metadata := map[string]any{"scope_kind": string(scope.Kind)}
+	if unresolvedHuman {
+		metadata["tenant_unresolved"] = true
+	}
 	if crossTenant {
 		metadata["cross_tenant"] = true
 	}
