@@ -36,7 +36,7 @@ func NewPGPeopleStore(db PeopleDB) *PGPeopleStore { return &PGPeopleStore{db: db
 const orgSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, name, state`
 const memberSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, org_id::text, user_id::text, role, rank, is_primary`
 const bindingSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, org_id::text, role, mode, state`
-const nominationSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, req_id::text, role, user_id::text`
+const nominationSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, req_id::text, role, user_id::text, state, position`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -226,11 +226,11 @@ func scanBinding(row rowScanner) (shared.Binding, error) {
 func scanNomination(row rowScanner) (shared.Nomination, error) {
 	var n shared.Nomination
 	var id, tenantID, scopeKind, workspaceID, projectID, scopeKey, createdBy, updatedBy string
-	var reqID, role, userID string
+	var reqID, role, userID, state string
 	if err := row.Scan(
 		&id, &tenantID, &scopeKind, &workspaceID, &projectID, &scopeKey,
 		&n.Rev, &createdBy, &updatedBy, &n.CreatedAt, &n.UpdatedAt,
-		&reqID, &role, &userID,
+		&reqID, &role, &userID, &state, &n.Position,
 	); err != nil {
 		return shared.Nomination{}, err
 	}
@@ -264,6 +264,7 @@ func scanNomination(row rowScanner) (shared.Nomination, error) {
 	}
 	n.ScopeKind = shared.ScopeKind(scopeKind)
 	n.Role = role
+	n.State = state
 	return n, nil
 }
 
@@ -440,6 +441,13 @@ func (s *PGPeopleStore) ArchiveOrg(ctx context.Context, id, tenantID, actor uuid
 		}
 		if existing.Rev != expectedRev {
 			return ErrRevConflict("")
+		}
+		var activeCount int64
+		if err := q.QueryRow(ctx, `SELECT count(*) FROM collab.binding WHERE tenant_id = $1::uuid AND org_id = $2::uuid AND state = 'active'`, uuidArg(tenantID), uuidArg(id)).Scan(&activeCount); err != nil {
+			return mapPeoplePGError(err, nil)
+		}
+		if activeCount > 0 {
+			return ErrRevConflict("organization has active bindings; archive active bindings first")
 		}
 		row = q.QueryRow(ctx, `
 			UPDATE collab.org SET state = $1, rev = rev + 1, updated_by = $2::uuid, updated_at = $3
@@ -693,28 +701,46 @@ var bindingUniqueErrors = map[string]*Error{
 	"binding_active_scope_role_idx": ErrInvalidField("role", "a binding for this scope and role already exists"),
 }
 
+func lockActiveOrgForBinding(ctx context.Context, q PeopleDB, tenantID, orgID uuid.UUID) *Error {
+	var orgTenant, orgState string
+	err := q.QueryRow(ctx, `SELECT tenant_id::text, state FROM collab.org WHERE id = $1::uuid FOR UPDATE`, uuidArg(orgID)).Scan(&orgTenant, &orgState)
+	if err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	if orgTenant != tenantID.String() {
+		return ErrNotFound()
+	}
+	if orgState == shared.RecordStateArchived {
+		return ErrInvalidField("state", "organization is archived")
+	}
+	return nil
+}
+
 func (s *PGPeopleStore) CreateBinding(ctx context.Context, binding shared.Binding) (shared.Binding, *Error) {
 	if err := binding.Validate(); err != nil {
 		return shared.Binding{}, ErrInternal()
 	}
-	var orgTenant, orgState string
-	err := s.db.QueryRow(ctx, `SELECT tenant_id::text, state FROM collab.org WHERE id = $1::uuid`, uuidArg(binding.OrgID)).Scan(&orgTenant, &orgState)
-	if err != nil {
-		return shared.Binding{}, mapPeoplePGError(err, nil)
-	}
-	if orgTenant != binding.TenantID.String() {
-		return shared.Binding{}, ErrNotFound()
-	}
-	row := s.db.QueryRow(ctx, `
-		INSERT INTO collab.binding (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, org_id, role, mode, state)
-		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $9::uuid, $10, $11, $12::uuid, $13, $14, $15)
-		RETURNING `+bindingSelectColumns,
-		uuidArg(binding.ID), uuidArg(binding.TenantID), string(binding.ScopeKind), uuidPtrArg(binding.WorkspaceID), uuidPtrArg(binding.ProjectID),
-		uuidArg(binding.ScopeKey), binding.Rev, uuidArg(binding.CreatedBy), uuidArg(binding.UpdatedBy), binding.CreatedAt, binding.UpdatedAt,
-		uuidArg(binding.OrgID), binding.Role, binding.Mode, binding.State)
-	stored, err := scanBinding(row)
-	if err != nil {
-		return shared.Binding{}, mapPeoplePGError(err, bindingUniqueErrors)
+	var stored shared.Binding
+	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+		if aerr := lockActiveOrgForBinding(ctx, q, binding.TenantID, binding.OrgID); aerr != nil {
+			return aerr
+		}
+		row := q.QueryRow(ctx, `
+			INSERT INTO collab.binding (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, org_id, role, mode, state)
+			VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $9::uuid, $10, $11, $12::uuid, $13, $14, $15)
+			RETURNING `+bindingSelectColumns,
+			uuidArg(binding.ID), uuidArg(binding.TenantID), string(binding.ScopeKind), uuidPtrArg(binding.WorkspaceID), uuidPtrArg(binding.ProjectID),
+			uuidArg(binding.ScopeKey), binding.Rev, uuidArg(binding.CreatedBy), uuidArg(binding.UpdatedBy), binding.CreatedAt, binding.UpdatedAt,
+			uuidArg(binding.OrgID), binding.Role, binding.Mode, binding.State)
+		var err error
+		stored, err = scanBinding(row)
+		if err != nil {
+			return mapPeoplePGError(err, bindingUniqueErrors)
+		}
+		return nil
+	})
+	if aerr != nil {
+		return shared.Binding{}, aerr
 	}
 	return stored, nil
 }
@@ -776,6 +802,9 @@ func (s *PGPeopleStore) UpdateBinding(ctx context.Context, binding shared.Bindin
 	}
 	var result shared.Binding
 	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+		if aerr := lockActiveOrgForBinding(ctx, q, binding.TenantID, binding.OrgID); aerr != nil {
+			return aerr
+		}
 		row := q.QueryRow(ctx, `SELECT `+bindingSelectColumns+` FROM collab.binding WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, uuidArg(binding.ID), uuidArg(binding.TenantID))
 		existing, err := scanBinding(row)
 		if err != nil {
@@ -861,12 +890,12 @@ func (s *PGPeopleStore) CreateNomination(ctx context.Context, nomination shared.
 		return shared.Nomination{}, ErrInternal()
 	}
 	row := s.db.QueryRow(ctx, `
-		INSERT INTO collab.nomination (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, req_id, role, user_id)
-		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $9::uuid, $10, $11, $12::uuid, $13, $14::uuid)
+		INSERT INTO collab.nomination (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, req_id, role, user_id, state, position)
+		VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $9::uuid, $10, $11, $12::uuid, $13, $14::uuid, $15, $16)
 		RETURNING `+nominationSelectColumns,
 		uuidArg(nomination.ID), uuidArg(nomination.TenantID), string(nomination.ScopeKind), uuidPtrArg(nomination.WorkspaceID), uuidPtrArg(nomination.ProjectID),
 		uuidArg(nomination.ScopeKey), nomination.Rev, uuidArg(nomination.CreatedBy), uuidArg(nomination.UpdatedBy), nomination.CreatedAt, nomination.UpdatedAt,
-		uuidArg(nomination.ReqID), nomination.Role, uuidArg(nomination.UserID))
+		uuidArg(nomination.ReqID), nomination.Role, uuidArg(nomination.UserID), nomination.State, nomination.Position)
 	stored, err := scanNomination(row)
 	if err != nil {
 		return shared.Nomination{}, mapPeoplePGError(err, nominationUniqueErrors)
@@ -877,8 +906,8 @@ func (s *PGPeopleStore) CreateNomination(ctx context.Context, nomination shared.
 func (s *PGPeopleStore) ListNominations(ctx context.Context, tenantID, reqID uuid.UUID, role string) ([]shared.Nomination, *Error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT `+nominationSelectColumns+` FROM collab.nomination
-		WHERE tenant_id = $1::uuid AND req_id = $2::uuid AND role = $3
-		ORDER BY created_at ASC, id ASC`, uuidArg(tenantID), uuidArg(reqID), role)
+		WHERE tenant_id = $1::uuid AND req_id = $2::uuid AND role = $3 AND state = 'active'
+		ORDER BY position ASC, created_at ASC, id ASC`, uuidArg(tenantID), uuidArg(reqID), role)
 	if err != nil {
 		return nil, mapPeoplePGError(err, nil)
 	}
@@ -895,6 +924,188 @@ func (s *PGPeopleStore) ListNominations(ctx context.Context, tenantID, reqID uui
 		return nil, mapPeoplePGError(err, nil)
 	}
 	return out, nil
+}
+
+func (s *PGPeopleStore) GetNominationSet(ctx context.Context, tenantID, reqID uuid.UUID, role string) (NominationSet, *Error) {
+	// A single statement keeps the reported revision and active users on one
+	// consistent snapshot even while a replacement commits concurrently.
+	rows, err := s.db.Query(ctx, `
+		WITH scoped AS (
+			SELECT rev, state, position, created_at, id, user_id
+			FROM collab.nomination
+			WHERE tenant_id = $1::uuid AND req_id = $2::uuid AND role = $3
+		), agg AS (
+			SELECT COALESCE(max(rev), 0) AS max_rev FROM scoped
+		)
+		SELECT agg.max_rev, COALESCE(active.user_id::text, '')
+		FROM agg
+		LEFT JOIN LATERAL (
+			SELECT user_id, position, created_at, id
+			FROM scoped
+			WHERE state = 'active'
+			ORDER BY position ASC, created_at ASC, id ASC
+		) active ON true
+		ORDER BY active.position ASC NULLS LAST, active.created_at ASC NULLS LAST, active.id ASC NULLS LAST`,
+		uuidArg(tenantID), uuidArg(reqID), role)
+	if err != nil {
+		return NominationSet{}, mapPeoplePGError(err, nil)
+	}
+	defer rows.Close()
+	set := NominationSet{Users: []uuid.UUID{}}
+	for rows.Next() {
+		var maxRev int64
+		var raw string
+		if err := rows.Scan(&maxRev, &raw); err != nil {
+			return NominationSet{}, ErrInternal()
+		}
+		set.Rev = maxRev
+		if raw != "" {
+			userID, err := parseScannedUUID(raw)
+			if err != nil {
+				return NominationSet{}, ErrInternal()
+			}
+			set.Users = append(set.Users, userID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return NominationSet{}, mapPeoplePGError(err, nil)
+	}
+	return set, nil
+}
+
+func (s *PGPeopleStore) ReplaceNominations(ctx context.Context, write NominationSetWrite) (NominationSet, *Error) {
+	var result NominationSet
+	aerr := s.withTx(ctx, func(q PeopleDB) *Error {
+		lockKey := strings.Join([]string{write.TenantID.String(), write.ReqID.String(), write.Role}, "|")
+		if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+			return mapPeoplePGError(err, nil)
+		}
+		rows, err := q.Query(ctx, `
+			SELECT `+nominationSelectColumns+` FROM collab.nomination
+			WHERE tenant_id = $1::uuid AND req_id = $2::uuid AND role = $3
+			ORDER BY id ASC FOR UPDATE`, uuidArg(write.TenantID), uuidArg(write.ReqID), write.Role)
+		if err != nil {
+			return mapPeoplePGError(err, nil)
+		}
+		existing := make([]shared.Nomination, 0)
+		for rows.Next() {
+			n, err := scanNomination(rows)
+			if err != nil {
+				rows.Close()
+				return ErrInternal()
+			}
+			existing = append(existing, n)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return mapPeoplePGError(err, nil)
+		}
+		rows.Close()
+		var currentRev int64
+		hadActive := false
+		for _, n := range existing {
+			if n.Rev > currentRev {
+				currentRev = n.Rev
+			}
+			if n.State == shared.RecordStateActive {
+				hadActive = true
+			}
+		}
+		if currentRev != write.ExpectedRev {
+			return ErrRevConflict("")
+		}
+		if write.Validate != nil {
+			if aerr := write.Validate(); aerr != nil {
+				return aerr
+			}
+		}
+		if currentRev == 0 && len(write.Users) == 0 {
+			result = NominationSet{Users: []uuid.UUID{}, Rev: 0}
+			return nil
+		}
+		newRev := currentRev + 1
+		now := write.Now.UTC()
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		desired := make(map[uuid.UUID]int, len(write.Users))
+		for i, userID := range write.Users {
+			desired[userID] = i
+		}
+		existingByUser := make(map[uuid.UUID]shared.Nomination, len(existing))
+		for _, n := range existing {
+			existingByUser[n.UserID] = n
+		}
+		metaBase, err := shared.NewRecordMeta(write.TenantID, write.Scope, write.Actor, now)
+		if err != nil {
+			return ErrInternal()
+		}
+		for _, old := range existing {
+			pos, wanted := desired[old.UserID]
+			if wanted {
+				if _, err := q.Exec(ctx, `
+					UPDATE collab.nomination SET state = 'active', position = $1, rev = $2, updated_by = $3::uuid, updated_at = $4
+					WHERE id = $5::uuid`, pos, newRev, uuidArg(write.Actor), now, uuidArg(old.ID)); err != nil {
+					return mapPeoplePGError(err, nominationUniqueErrors)
+				}
+				continue
+			}
+			if old.State == shared.RecordStateActive {
+				if _, err := q.Exec(ctx, `
+					UPDATE collab.nomination SET state = 'archived', rev = $1, updated_by = $2::uuid, updated_at = $3
+					WHERE id = $4::uuid`, newRev, uuidArg(write.Actor), now, uuidArg(old.ID)); err != nil {
+					return mapPeoplePGError(err, nil)
+				}
+			}
+		}
+		for i, userID := range write.Users {
+			if _, ok := existingByUser[userID]; ok {
+				continue
+			}
+			meta := metaBase
+			meta.ID = uuid.New()
+			meta.Rev = newRev
+			n := shared.Nomination{
+				RecordMeta: meta,
+				ReqID:      write.ReqID,
+				Role:       write.Role,
+				UserID:     userID,
+				State:      shared.RecordStateActive,
+				Position:   i,
+			}
+			if err := n.Validate(); err != nil {
+				return ErrInternal()
+			}
+			if _, err := q.Exec(ctx, `
+				INSERT INTO collab.nomination (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, req_id, role, user_id, state, position)
+				VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8::uuid, $9::uuid, $10, $11, $12::uuid, $13, $14::uuid, $15, $16)`,
+				uuidArg(n.ID), uuidArg(n.TenantID), string(n.ScopeKind), uuidPtrArg(n.WorkspaceID), uuidPtrArg(n.ProjectID),
+				uuidArg(n.ScopeKey), n.Rev, uuidArg(n.CreatedBy), uuidArg(n.UpdatedBy), n.CreatedAt, n.UpdatedAt,
+				uuidArg(n.ReqID), n.Role, uuidArg(n.UserID), n.State, n.Position); err != nil {
+				return mapPeoplePGError(err, nominationUniqueErrors)
+			}
+		}
+		if len(write.Users) == 0 && !hadActive && len(existing) > 0 {
+			var maxID uuid.UUID
+			var maxRev int64 = -1
+			for _, n := range existing {
+				if n.Rev > maxRev || (n.Rev == maxRev && n.ID.String() < maxID.String()) {
+					maxID, maxRev = n.ID, n.Rev
+				}
+			}
+			if _, err := q.Exec(ctx, `
+				UPDATE collab.nomination SET rev = $1, updated_by = $2::uuid, updated_at = $3
+				WHERE id = $4::uuid`, newRev, uuidArg(write.Actor), now, uuidArg(maxID)); err != nil {
+				return mapPeoplePGError(err, nil)
+			}
+		}
+		result = NominationSet{Users: append([]uuid.UUID{}, write.Users...), Rev: newRev}
+		return nil
+	})
+	if aerr != nil {
+		return NominationSet{}, aerr
+	}
+	return result, nil
 }
 
 var _ PeopleStore = (*PGPeopleStore)(nil)

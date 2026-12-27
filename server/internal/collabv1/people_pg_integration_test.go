@@ -151,7 +151,8 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 		Now:          func() time.Time { return now },
 	}
 	store := NewPGPeopleStore(pool)
-	svc := NewPeopleService(authz, store, nil, func() time.Time { return now })
+	reqs := newStubRequirements()
+	svc := NewPeopleService(authz, store, nil, reqs, func() time.Time { return now })
 	admin := peoplePGIdentity(tenantA, adminA)
 	member := peoplePGIdentity(tenantA, memberA)
 
@@ -317,6 +318,7 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 
 	// ---- resolution over persisted data ----
 	reqID := uuid.NewString()
+	reqs.add(mustUUID(t, reqID), scope, "draft", 1, true)
 	resolved, aerr := svc.Resolve(ctx, member, scope, ResolveRequest{
 		Scope: &scope, Req: reqID, Stage: "S2", Role: "tech_manager",
 	})
@@ -388,12 +390,14 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 	// Requirement nominations have priority over scope bindings.
 	reqNom := uuid.NewString()
 	reqNomUUID, _ := uuid.Parse(reqNom)
+	reqs.add(reqNomUUID, scope, "draft", 1, true)
 	nomMeta, err := shared.NewRecordMeta(tenantUUID, sharedScope, adminUUID, now)
 	if err != nil {
 		t.Fatalf("nomination meta: %v", err)
 	}
 	if _, aerr := store.CreateNomination(ctx, shared.Nomination{
 		RecordMeta: nomMeta, ReqID: reqNomUUID, Role: "tech_manager", UserID: memberUUID,
+		State: shared.RecordStateActive, Position: 0,
 	}); aerr != nil {
 		t.Fatalf("CreateNomination: %+v", aerr)
 	}
@@ -452,7 +456,7 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 		t.Fatalf("CreateOrg rollback target: %+v", aerr)
 	}
 	faulty := &faultyPeopleDB{pool: pool, failContains: "UPDATE collab.org SET rev = rev + 1"}
-	badSvc := NewPeopleService(authz, NewPGPeopleStore(faulty), nil, func() time.Time { return now })
+	badSvc := NewPeopleService(authz, NewPGPeopleStore(faulty), nil, reqs, func() time.Time { return now })
 	_, aerr = badSvc.AddMember(ctx, admin, scope, mustUUID(t, rollbackOrg.ID), MemberCreateRequest{
 		User: memberA, Role: "rollback_role", Rank: intPtr(1),
 	}, 1)
@@ -496,8 +500,9 @@ func TestPeopleIntegrationPGStoreResolverAndTransactions(t *testing.T) {
 
 	// ---- exempt gate: trusted server-side config only ----
 	exemptGate := &pgGateConfigStub{cfg: GateConfig{Exempt: true}}
-	exemptSvc := NewPeopleService(authz, store, exemptGate, func() time.Time { return now })
+	exemptSvc := NewPeopleService(authz, store, exemptGate, reqs, func() time.Time { return now })
 	exemptReq := uuid.NewString()
+	reqs.add(mustUUID(t, exemptReq), scope, "draft", 1, true)
 	exemptView, aerr := exemptSvc.Resolve(ctx, member, scope, ResolveRequest{
 		Scope: &scope, Req: exemptReq, Stage: "S2", Role: "unmapped_role",
 	})

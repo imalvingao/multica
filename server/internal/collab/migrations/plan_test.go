@@ -45,7 +45,7 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
-		if migration.Version == "v01.0025_people_org" {
+		if migration.Version == "v01.0029_people_org" {
 			if migration.ConcurrentIndex != nil {
 				t.Errorf("%s: table migration must not carry concurrent index metadata", migration.Version)
 			}

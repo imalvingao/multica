@@ -134,11 +134,15 @@ func (b Binding) Validate() error {
 
 // Nomination records a requirement-level explicit assignment of a role to a
 // human user, taking precedence over scope bindings during resolution.
+// Rows are soft-archived when removed so that the nomination revision history
+// remains monotonic.
 type Nomination struct {
 	RecordMeta
-	ReqID  uuid.UUID `db:"req_id" json:"req_id"`
-	Role   string    `db:"role" json:"role"`
-	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	ReqID    uuid.UUID `db:"req_id" json:"req_id"`
+	Role     string    `db:"role" json:"role"`
+	UserID   uuid.UUID `db:"user_id" json:"user_id"`
+	State    string    `db:"state" json:"state"`
+	Position int       `db:"position" json:"position"`
 }
 
 // Validate checks the nomination fields against the v01 schema constraints.
@@ -154,6 +158,12 @@ func (n Nomination) Validate() error {
 	}
 	if strings.TrimSpace(n.Role) == "" {
 		return fmt.Errorf("%w: role is required", ErrInvalidRecord)
+	}
+	if n.State != RecordStateActive && n.State != RecordStateArchived {
+		return fmt.Errorf("%w: invalid nomination state %q", ErrInvalidRecord, n.State)
+	}
+	if n.Position < 0 {
+		return fmt.Errorf("%w: position must be non-negative", ErrInvalidRecord)
 	}
 	return nil
 }

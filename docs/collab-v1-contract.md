@@ -491,7 +491,7 @@ Shared value shapes:
 | --- | --- | --- |
 | 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
-| 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
+| 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `requirements/{id}/nominations/{role}(users)`; `resolve(scope, req, stage, role, executors)` | Nomination read/replace returns `{role, users, rev}`. Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
 | 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
@@ -691,14 +691,78 @@ configuration.
 | `exempt` | response | bool | yes | `true` only when trusted gate configuration explicitly marks the stage check exempt; responses then carry `source=exempt`, `allow_basis=exempt`, and empty `users`. |
 | `allow_basis` | response | string | yes | `resolved` for a mapped, RBAC-checked resolution; `exempt` for an explicit exemption. |
 
-Priority order is explicit `executors`, then stored requirement nominations for
-the role, then the first active binding along project → workspace → tenant.
-Candidates are jointly checked against RBAC for the target scope (the role maps
-to `acceptance.user_confirm`, `acceptance.decide`, or `gate.vote`); organization
-membership never grants access, and a candidate lacking the permission blocks
-the resolution. Every resolution attempt writes an audit record carrying
-`stage`, `role`, `permission`, `policy_rev`, `source`, `resolver`, `mode`,
-`users`, `exempt`, and `allow_basis`.
+Requirement nominations (`GET/PUT /requirements/{id}/nominations/{role}`)
+persist the ordered requirement-level candidate list used when no explicit
+preview executors are supplied:
+
+```json
+{
+  "users": [
+    "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+  ]
+}
+```
+
+```json
+{
+  "data": {
+    "role": "tech_manager",
+    "users": [
+      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    ],
+    "rev": 1
+  },
+  "allowed_actions": [],
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+`GET` requires `requirement.read`; `PUT` requires `requirement.update` and
+requirement readability, and follows the requirement editing restrictions
+(`400 INVALID_FIELD`, `field=state`, when the requirement is not editable).
+`users` is an ordered, duplicate-free UUID array; an empty array revokes the
+set. The response is `{role, users, rev}`. A role with no written set reads
+back `users=[]` and `rev=0`; clearing preserves and advances the set revision.
+`PUT` is a write: it requires `Idempotency-Key` and `If-Match` carrying the
+current set revision, with stale revisions returning `409 REV_CONFLICT`.
+Inside the store transaction the authoritative requirement scope, editability,
+caller permissions and active tenant membership of every user are re-validated
+before rows change, and a successful replacement is audited.
+
+Resolve isolation runs before gate configuration, nominations or bindings are
+read: the authoritative requirement is loaded from the server-side
+`RequirementReader`, the caller must be able to read it (`requirement.read`),
+the requested scope must cover the requirement scope, and `binding.read` is
+required for the requested scope. A missing reader fails closed with
+`500 INTERNAL`; a missing or cross-tenant requirement returns `404 NOT_FOUND`;
+same-tenant scope mixing returns `422 SCOPE_MISMATCH`; in all failure cases no
+candidates or exemption are returned and gate configuration is not consulted.
+
+Priority order is explicit `executors` (preview only; execution flows must
+re-resolve without `executors` from trusted nominations/bindings), then stored
+requirement nominations for the role, then the first active binding along
+project → workspace → tenant. Trusted gate configuration may disable the
+upward fallback chain so only the requested scope binding is considered.
+Candidates are jointly checked against RBAC for the target scope using the
+trusted operation action from gate configuration or the `ResolveForPermission`
+caller: `gate.vote` (default), `acceptance.decide`, or
+`acceptance.user_confirm`. Required permissions never derive from role names or
+substrings; organization membership never grants access, and any candidate
+lacking the permission blocks the whole resolution with a generic
+`422 ROLE_FORBIDDEN` (`候选人员无权限`) that does not name the permission.
+
+`policy_rev` is the tenant policy-set watermark at resolution time (highest row
+revision, `0` when none). It is not a replayable snapshot; audit records
+additionally carry `policy_count`, the sorted individual `policy_versions`, and
+a deterministic `policy_fingerprint` over the full tenant policy set. Every
+resolution attempt writes an audit record carrying `stage`, `role`,
+`permission`, `policy_rev`, `policy_count`, `policy_versions`,
+`policy_fingerprint`, `source`, `resolver` (`executors`, `nomination`,
+`binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
+`forbidden_count`, `exempt`, and `allow_basis`; denied branches keep `users`
+empty and never expose candidate identities.
 
 ### 6.3 Iteration and release master data
 
@@ -1475,6 +1539,8 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | PATCH | `/requirements/{id}` | `requirement.update` | resource | Edit requirement fields allowed by its state |
 | DELETE | `/requirements/{id}` | `requirement.archive` | resource | Archive requirement (no hard delete) |
 | POST | `/requirements/{id}/transition` | `requirement.transition` | resource | Transition requirement state (validates template edges, required fields, comments, assignees, handover lock, baseline gate) |
+| GET | `/requirements/{id}/nominations/{role}` | `requirement.read` | resource | Get requirement role nominations (ordered active users and rev) |
+| PUT | `/requirements/{id}/nominations/{role}` | `requirement.update` | resource | Replace requirement role nominations (ordered deduped users, [] revokes) |
 | GET | `/requirements/{id}/notes` | `note.read` | resource | List requirement comments/notes |
 | POST | `/requirements/{id}/notes` | `note.create` | resource | Add comment/note (with attachment references) |
 | GET | `/notes/{id}` | `note.read` | resource | Get comment/note |
@@ -2047,24 +2113,36 @@ Envelope and baseline event sample:
 - `If-Match` accepts a non-negative integer, optionally quoted, and rejects
   weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
   (`field=If-Match`).
-- Slice 04 people persistence uses migrations `0025`–`0034`: tables
-  `collab.org`, `collab.org_member`, `collab.binding`, and
-  `collab.nomination` with scope columns and cleanup registration but no
-  foreign keys or cascades. `PGPeopleStore` uses explicit `collab.` schema
-  qualification, per-organization/per-binding row locks (`FOR UPDATE`) and
-  optimistic revision checks for multi-row mutations, and maps unique
-  constraint violations to deterministic field errors: duplicate member role
-  (`field=role`), second primary member (`field=primary`), duplicate active
-  scope/role binding (`field=role`), and duplicate requirement nomination
-  (`field=user`). Organization and binding archive are idempotent; a stale
-  `If-Match` returns `409 REV_CONFLICT` without partial writes.
+- Slice 04 people persistence uses migrations `0029`–`0038` (after slices
+  01a `0025`–`0026` and 13a `0027`–`0028`): tables `collab.org`,
+  `collab.org_member`, `collab.binding`, and `collab.nomination` with scope
+  columns and cleanup registration but no foreign keys or cascades.
+  `collab.nomination` carries `state` (`active`/`archived`) and non-negative
+  `position`, with unique `(tenant_id, req_id, role, user_id)`. `PGPeopleStore`
+  uses explicit `collab.` schema qualification, per-organization/per-binding
+  row locks (`FOR UPDATE`), a per-requirement-role advisory transaction lock
+  for nomination replacement, and optimistic revision checks for multi-row
+  mutations, and maps unique constraint violations to deterministic field
+  errors: duplicate member role (`field=role`), second primary member
+  (`field=primary`), duplicate active scope/role binding (`field=role`), and
+  duplicate requirement nomination (`field=user`). Organization and binding
+  archive are idempotent; a stale `If-Match` returns `409 REV_CONFLICT`
+  without partial writes. Archiving an organization with active bindings is
+  rejected with `409 REV_CONFLICT`; binding create and rebind lock the target
+  organization row in the same transaction and re-check the active state so an
+  archive/binding race can never leave an active binding on an archived
+  organization.
 - People organizations and bindings are human-organization records, not
   isolation containers: every item route loads globally and hides foreign
   tenant objects as `404 NOT_FOUND`; list routes return the exact requested
   scope and filter `state=active|archived|all` (default `active`). A binding's
-  organization must be in the same tenant, active, and its scope covered by the
-  target binding scope (`422 SCOPE_MISMATCH` otherwise); `PATCH /bindings/{id}`
-  validates a replacement organization against the binding's stored scope.
+  organization must be in the same tenant, active, readable by the caller
+  (`org.read` on the organization scope), and the organization scope must
+  cover the target binding scope (`422 SCOPE_MISMATCH` otherwise);
+  `PATCH /bindings/{id}` validates a replacement organization the same way
+  against the binding's stored scope. Nomination routes use the authoritative
+  requirement scope exactly, hide foreign requirements as `404 NOT_FOUND`, and
+  load the requirement before reading the nomination revision for `If-Match`.
 - Member mutations bump the parent organization revision and accept
   `If-Match` against that revision; `GET/POST/PATCH/DELETE
   /orgs/{id}/members` authorize `org.read` or `org.member_manage` on the
@@ -2076,13 +2154,27 @@ Envelope and baseline event sample:
   `Idempotency-Key`/`If-Match`. It records an audit entry for every outcome
   (allowed resolved, allowed exempt, denied unmapped/forbidden/no-members/
   primary-not-unique) with `stage`, `role`, `permission`, `policy_rev`,
-  `source`, `resolver`, `mode`, candidate/user counts, `exempt`, and
-  `allow_basis`. Exemption is honored only from the trusted server-side
-  `GateConfigReader`; HTTP requests carrying `exempt` or `permission` fail
-  strict decoding with `400 INVALID_FIELD`. A role maps to
-  `acceptance.user_confirm` for `user_final`, `acceptance.decide` for
-  `accept`, and `gate.vote` otherwise; callers that know the operation can
-  pass it explicitly via `ResolveForPermission`.
+  `policy_count`, `policy_versions`, `policy_fingerprint`, `source`,
+  `resolver`, `mode`, `candidates`, `users`, `users_count`, `forbidden_count`,
+  `exempt`, and `allow_basis`. Exemption and the effective operation permission
+  come only from the trusted server-side `GateConfigReader` (or the explicit
+  trusted caller in `ResolveForPermission`); role names and substrings are
+  never mapped to permissions. HTTP requests carrying `exempt` or `permission`
+  fail strict decoding with `400 INVALID_FIELD`. The resolver uses
+  `gate.vote` by default; trusted configuration selects `acceptance.decide` or
+  `acceptance.user_confirm`, and role configuration may disallow upward scope
+  fallback. Candidate denial always returns the generic `422 ROLE_FORBIDDEN`
+  without permission details; the permission and counts are written only to
+  the controlled audit record.
+- Server wiring in `server/internal/handler/collabv1_routes.go` accepts
+  `CollabV1GateConfig` (`collabv1.GateConfigRegistry`, a concurrency-safe
+  trusted server-side source populated by the template/gate slice) and
+  `CollabV1Requirements` (authoritative `RequirementReader` from the
+  requirement slice). A nil gate config reader never exempts and resolves
+  `gate.vote`; a nil requirement reader fails closed (`500 INTERNAL`) for
+  resolve and nomination routes until the upstream reader is wired. Policy and
+  idempotency stores remain the shared-foundation in-memory implementations
+  until their durable slices supply PG stores through `collabv1.Deps`.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2123,21 +2215,26 @@ The test suite is self-contained and runs against in-memory stores
 tests for the people slice:
 
 - `people_service_test.go`: organization/member/binding CRUD rules, scope and
-  tenant validation, primary-member constraints, resolver priority
-  (explicit executors → nominations → project → workspace → tenant), multi-mode
-  selection (`primary`/`all`/`any`/`sequential`), RBAC joint checks and
-  `ROLE_FORBIDDEN`, unmapped-role `ROLE_UNMAPPED` with `角色未分配`, and
-  exempt gate configuration (`TestPeople*`).
+  tenant validation, primary-member constraints, requirement isolation
+  (scope/tenant/authorization/missing reader), resolver priority (explicit
+  preview executors → nominations → project → workspace → tenant), multi-mode
+  selection (`primary`/`all`/`any`/`sequential`), trusted action selection and
+  independent permission rejection without role-name inference, per-branch
+  audit counts and policy snapshot versions, unmapped-role `ROLE_UNMAPPED` with
+  `角色未分配`, exempt gate configuration with and without trusted config, and
+  nomination persistence/revocation/validation (`TestPeople*`).
 - `people_http_test.go`: HTTP contract matrix for slice 04 — authentication,
   permission and cross-tenant hiding, strict decoding, idempotency replay and
   key reuse, `If-Match` CAS and stale conflicts, member and binding lifecycle,
-  resolver response shape, pagination and cursor filter binding
-  (`TestPeopleHTTP*`).
-- `people_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0034` and
+  nomination GET/PUT routes and revocation, resolver response shape and
+  fail-closed wiring, pagination and cursor filter binding (`TestPeopleHTTP*`).
+- `people_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0038` and
   `PGPeopleStore` — organization/member/binding persistence and revision
   behavior, unique-constraint field mapping, rollback on mid-transaction
-  failure, resolver over persisted bindings/nominations, exemption, and audit
-  records (`TestPeopleIntegrationPG*`). Guarded by
+  failure, archive/binding locking interleavings, nomination replacement and
+  revision retention, resolver over persisted bindings/nominations, trusted
+  gate config wiring, exemption, and audit records
+  (`TestPeopleIntegrationPG*`). Guarded by
   `COLLAB_TEST_DATABASE_URL` (or `DATABASE_URL`) pointing at a database named
   `collab_*_test`; the test recreates only the `collab` schema test fixtures
   and skips when no such database is configured.

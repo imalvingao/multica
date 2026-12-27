@@ -147,7 +147,7 @@ func TestBindingValidate(t *testing.T) {
 
 func TestNominationValidate(t *testing.T) {
 	meta := validPeopleMeta(t)
-	valid := Nomination{RecordMeta: meta, ReqID: uuid.New(), Role: "tech_manager", UserID: uuid.New()}
+	valid := Nomination{RecordMeta: meta, ReqID: uuid.New(), Role: "tech_manager", UserID: uuid.New(), State: RecordStateActive}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid nomination rejected: %v", err)
 	}
@@ -165,6 +165,21 @@ func TestNominationValidate(t *testing.T) {
 	noRole.Role = " "
 	if err := noRole.Validate(); !errors.Is(err, ErrInvalidRecord) {
 		t.Errorf("blank role err = %v, want ErrInvalidRecord", err)
+	}
+	badState := valid
+	badState.State = "deleted"
+	if err := badState.Validate(); !errors.Is(err, ErrInvalidRecord) {
+		t.Errorf("bad state err = %v, want ErrInvalidRecord", err)
+	}
+	badPosition := valid
+	badPosition.Position = -1
+	if err := badPosition.Validate(); !errors.Is(err, ErrInvalidRecord) {
+		t.Errorf("negative position err = %v, want ErrInvalidRecord", err)
+	}
+	archived := valid
+	archived.State = RecordStateArchived
+	if err := archived.Validate(); err != nil {
+		t.Errorf("archived nomination rejected: %v", err)
 	}
 }
 

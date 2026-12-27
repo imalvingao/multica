@@ -103,6 +103,8 @@ CREATE TABLE collab.nomination (
     req_id UUID NOT NULL,
     role TEXT NOT NULL,
     user_id UUID NOT NULL,
+    state TEXT NOT NULL DEFAULT 'active',
+    position INTEGER NOT NULL DEFAULT 0,
     CONSTRAINT nomination_pkey PRIMARY KEY (id),
     CONSTRAINT nomination_tenant_id_id_key UNIQUE (tenant_id, id),
     CONSTRAINT nomination_scope_check CHECK (
@@ -111,6 +113,8 @@ CREATE TABLE collab.nomination (
         OR (scope_kind = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND scope_key = project_id)
     ),
     CONSTRAINT nomination_rev_check CHECK (rev >= 1),
+    CONSTRAINT nomination_state_check CHECK (state IN ('active', 'archived')),
+    CONSTRAINT nomination_position_non_negative_check CHECK (position >= 0),
     CONSTRAINT nomination_req_role_user_unique UNIQUE (tenant_id, req_id, role, user_id),
     CONSTRAINT nomination_non_empty_check CHECK (btrim(role) <> '')
 );

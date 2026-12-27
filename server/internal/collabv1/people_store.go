@@ -68,6 +68,33 @@ type PeopleStore interface {
 
 	CreateNomination(ctx context.Context, nomination shared.Nomination) (shared.Nomination, *Error)
 	ListNominations(ctx context.Context, tenantID, reqID uuid.UUID, role string) ([]shared.Nomination, *Error)
+	GetNominationSet(ctx context.Context, tenantID, reqID uuid.UUID, role string) (NominationSet, *Error)
+	ReplaceNominations(ctx context.Context, write NominationSetWrite) (NominationSet, *Error)
+}
+
+// NominationSet is the active ordered nomination view for one requirement role.
+// Rev is the latest set revision for the role and is preserved after the set is
+// cleared (0 means no set has ever been written).
+type NominationSet struct {
+	Users []uuid.UUID
+	Rev   int64
+}
+
+// NominationSetWrite replaces the active ordered nomination set under the
+// store's concurrency guard. Validate runs inside the write transaction after
+// the set revision guard and before any row mutation, allowing the service to
+// re-check the authoritative requirement and active users atomically. Users
+// must already be normalized and deduplicated in order.
+type NominationSetWrite struct {
+	TenantID    uuid.UUID
+	Scope       shared.Scope
+	ReqID       uuid.UUID
+	Role        string
+	Users       []uuid.UUID
+	ExpectedRev int64
+	Actor       uuid.UUID
+	Now         time.Time
+	Validate    func() *Error
 }
 
 func cloneUUIDPtr(p *uuid.UUID) *uuid.UUID {
@@ -236,6 +263,11 @@ func (s *MemoryPeopleStore) ArchiveOrg(_ context.Context, id, tenantID, actor uu
 	}
 	if existing.Rev != expectedRev {
 		return shared.Org{}, ErrRevConflict("")
+	}
+	for _, b := range s.bindings {
+		if b.TenantID == tenantID && b.OrgID == id && b.State == shared.RecordStateActive {
+			return shared.Org{}, ErrRevConflict("organization has active bindings; archive active bindings first")
+		}
 	}
 	existing.State = shared.RecordStateArchived
 	existing.Rev++
@@ -469,6 +501,9 @@ func (s *MemoryPeopleStore) CreateBinding(_ context.Context, binding shared.Bind
 	if !ok || org.TenantID != binding.TenantID {
 		return shared.Binding{}, ErrNotFound()
 	}
+	if org.State == shared.RecordStateArchived {
+		return shared.Binding{}, ErrInvalidField("state", "organization is archived")
+	}
 	scope, err := binding.RecordMeta.Scope()
 	if err != nil {
 		return shared.Binding{}, ErrInternal()
@@ -524,6 +559,13 @@ func (s *MemoryPeopleStore) UpdateBinding(_ context.Context, binding shared.Bind
 	}
 	if existing.Rev != expectedRev {
 		return shared.Binding{}, ErrRevConflict("")
+	}
+	org, ok := s.orgs[binding.OrgID]
+	if !ok || org.TenantID != binding.TenantID {
+		return shared.Binding{}, ErrNotFound()
+	}
+	if org.State == shared.RecordStateArchived {
+		return shared.Binding{}, ErrInvalidField("state", "organization is archived")
 	}
 	scope, err := binding.RecordMeta.Scope()
 	if err != nil {
@@ -591,18 +633,159 @@ func (s *MemoryPeopleStore) ListNominations(_ context.Context, tenantID, reqID u
 	defer s.mu.RUnlock()
 	rows := make([]shared.Nomination, 0)
 	for _, n := range s.nominations {
-		if n.TenantID != tenantID || n.ReqID != reqID || n.Role != role {
+		if n.TenantID != tenantID || n.ReqID != reqID || n.Role != role || n.State != shared.RecordStateActive {
 			continue
 		}
 		rows = append(rows, cloneNomination(n))
 	}
 	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Position != rows[j].Position {
+			return rows[i].Position < rows[j].Position
+		}
 		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
 			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
 		}
 		return rows[i].ID.String() < rows[j].ID.String()
 	})
 	return rows, nil
+}
+
+func (s *MemoryPeopleStore) GetNominationSet(_ context.Context, tenantID, reqID uuid.UUID, role string) (NominationSet, *Error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	set := NominationSet{Users: []uuid.UUID{}}
+	active := make([]shared.Nomination, 0)
+	for _, n := range s.nominations {
+		if n.TenantID != tenantID || n.ReqID != reqID || n.Role != role {
+			continue
+		}
+		if n.Rev > set.Rev {
+			set.Rev = n.Rev
+		}
+		if n.State == shared.RecordStateActive {
+			active = append(active, n)
+		}
+	}
+	sort.Slice(active, func(i, j int) bool {
+		if active[i].Position != active[j].Position {
+			return active[i].Position < active[j].Position
+		}
+		if !active[i].CreatedAt.Equal(active[j].CreatedAt) {
+			return active[i].CreatedAt.Before(active[j].CreatedAt)
+		}
+		return active[i].ID.String() < active[j].ID.String()
+	})
+	for _, n := range active {
+		set.Users = append(set.Users, n.UserID)
+	}
+	return set, nil
+}
+
+func (s *MemoryPeopleStore) ReplaceNominations(_ context.Context, write NominationSetWrite) (NominationSet, *Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existingRows := make([]shared.Nomination, 0)
+	for _, n := range s.nominations {
+		if n.TenantID == write.TenantID && n.ReqID == write.ReqID && n.Role == write.Role {
+			existingRows = append(existingRows, n)
+		}
+	}
+	var currentRev int64
+	for _, n := range existingRows {
+		if n.Rev > currentRev {
+			currentRev = n.Rev
+		}
+	}
+	if currentRev != write.ExpectedRev {
+		return NominationSet{}, ErrRevConflict("")
+	}
+	if write.Validate != nil {
+		if aerr := write.Validate(); aerr != nil {
+			return NominationSet{}, aerr
+		}
+	}
+	desired := make(map[uuid.UUID]int, len(write.Users))
+	for i, userID := range write.Users {
+		desired[userID] = i
+	}
+	if currentRev == 0 && len(write.Users) == 0 {
+		return NominationSet{Users: []uuid.UUID{}, Rev: 0}, nil
+	}
+	newRev := currentRev + 1
+	now := write.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	metaBase, err := shared.NewRecordMeta(write.TenantID, write.Scope, write.Actor, now)
+	if err != nil {
+		return NominationSet{}, ErrInternal()
+	}
+	seen := make(map[uuid.UUID]bool, len(write.Users))
+	hadActive := false
+	storedRev := currentRev
+	for _, old := range existingRows {
+		if old.State == shared.RecordStateActive {
+			hadActive = true
+		}
+	}
+	var maxID uuid.UUID
+	var maxRev int64 = -1
+	for _, old := range existingRows {
+		if old.Rev > maxRev || (old.Rev == maxRev && old.ID.String() < maxID.String()) {
+			maxID, maxRev = old.ID, old.Rev
+		}
+	}
+	for _, old := range existingRows {
+		pos, wanted := desired[old.UserID]
+		switch {
+		case wanted:
+			old.State = shared.RecordStateActive
+			old.Position = pos
+			old.Rev = newRev
+			old.UpdatedBy = write.Actor
+			old.UpdatedAt = now
+			s.nominations[old.ID] = old
+			seen[old.UserID] = true
+			storedRev = newRev
+		case old.State == shared.RecordStateActive:
+			old.State = shared.RecordStateArchived
+			old.Rev = newRev
+			old.UpdatedBy = write.Actor
+			old.UpdatedAt = now
+			s.nominations[old.ID] = old
+			storedRev = newRev
+		}
+	}
+	if len(write.Users) == 0 && !hadActive && maxID != uuid.Nil {
+		old := s.nominations[maxID]
+		old.Rev = newRev
+		old.UpdatedBy = write.Actor
+		old.UpdatedAt = now
+		s.nominations[old.ID] = old
+		storedRev = newRev
+	}
+	for i, userID := range write.Users {
+		if seen[userID] {
+			continue
+		}
+		meta := metaBase
+		meta.ID = uuid.New()
+		meta.Rev = newRev
+		n := shared.Nomination{
+			RecordMeta: meta,
+			ReqID:      write.ReqID,
+			Role:       write.Role,
+			UserID:     userID,
+			State:      shared.RecordStateActive,
+			Position:   i,
+		}
+		if err := n.Validate(); err != nil {
+			return NominationSet{}, ErrInternal()
+		}
+		s.nominations[n.ID] = cloneNomination(n)
+		storedRev = newRev
+	}
+	return NominationSet{Users: append([]uuid.UUID{}, write.Users...), Rev: storedRev}, nil
 }
 
 var _ PeopleStore = (*MemoryPeopleStore)(nil)

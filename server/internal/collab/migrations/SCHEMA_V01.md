@@ -14,9 +14,9 @@ database.
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
-  - `v01.0025_people_org` creates the four people-organization tables (`org`,
+  - `v01.0029_people_org` creates the four people-organization tables (`org`,
     `org_member`, `binding`, `nomination`) in one transactional migration.
-  - `v01.0002` through `v01.0024` and `v01.0026` through `v01.0034` each create
+  - `v01.0002` through `v01.0024` and `v01.0030` through `v01.0038` each create
     or drop one explicit index as a single
     `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY` statement
     in its own migration version.
@@ -260,7 +260,7 @@ Indexes (separate concurrent migrations): `notice_scope_list_idx`;
 `notice_user_unread_idx` on
 `(tenant_id, user_id, read_at, created_at DESC, id)`.
 
-### People organization (`v01.0025_people_org`)
+### People organization (`v01.0029_people_org`)
 
 #### `collab.org`
 
@@ -301,7 +301,7 @@ active binding per `(tenant_id, scope_kind, scope_key, role)`.
 
 | Column | Type | Rules |
 | --- | --- | --- |
-| `org_id` | `UUID` | Required; org scope must contain the binding scope (application-validated). |
+| `org_id` | `UUID` | Required; organization scope must cover the binding scope and the organization must be active (application-validated under row lock). |
 | `role` | `TEXT` | Required, non-blank. |
 | `mode` | `TEXT` | `primary`, `all` (default), `any`, or `sequential`. |
 | `state` | `TEXT` | `active` (default) or `archived`. |
@@ -312,7 +312,7 @@ Constraints: `binding_state_check`, `binding_mode_check`,
 Indexes (separate concurrent migrations): `binding_scope_list_idx`; partial
 unique `binding_active_scope_role_idx` on
 `(tenant_id, scope_kind, scope_key, role) WHERE state = 'active'`;
-`binding_org_idx` on `(tenant_id, org_id)`.
+`binding_org_idx` on `(tenant_id, org_id, state)`.
 
 #### `collab.nomination`
 
@@ -323,12 +323,16 @@ Explicit requirement-level (or task-level) person nomination for a role.
 | `req_id` | `UUID` | Required; requirement or task stable ID. |
 | `role` | `TEXT` | Required, non-blank. |
 | `user_id` | `UUID` | Required; application-validated as an active tenant member. |
+| `state` | `TEXT` | `active` (default) or `archived`; removed assignments are soft-archived to keep revisions monotonic. |
+| `position` | `INTEGER` | Required, default `0`; `position >= 0`, ascending resolution order. |
 
 Constraints: `nomination_req_role_user_unique`
-(`UNIQUE (tenant_id, req_id, role, user_id)`), `nomination_non_empty_check`.
+(`UNIQUE (tenant_id, req_id, role, user_id)`), `nomination_non_empty_check`,
+`nomination_state_check`, `nomination_position_non_negative_check`.
 
 Indexes (separate concurrent migrations): `nomination_scope_list_idx`;
-`nomination_req_role_idx` on `(tenant_id, req_id, role, created_at, id)`.
+`nomination_req_role_idx` on
+`(tenant_id, req_id, role, state, position, created_at, id)`.
 
 ## Relationship enforcement
 
@@ -400,13 +404,13 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024` and `v01.0026` through `v01.0034` each contain
+- `v01.0002` through `v01.0024` and `v01.0030` through `v01.0038` each contain
   exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
 - The table migrations `v01.0001_shared_foundation` and
-  `v01.0025_people_org` contain no explicit index DDL.
+  `v01.0029_people_org` contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does

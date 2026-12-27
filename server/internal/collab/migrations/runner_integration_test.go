@@ -212,6 +212,8 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"binding_non_empty_check":                "c",
 		"nomination_req_role_user_unique":        "u",
 		"nomination_non_empty_check":             "c",
+		"nomination_state_check":                 "c",
+		"nomination_position_non_negative_check": "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -526,6 +528,16 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 			"relation window not after start", "relation",
 			[]string{"src_kind", "src_id", "dst_kind", "dst_id", "kind", "valid_from", "valid_to"},
 			[]any{"requirement", uuid.New(), "baseline", uuid.New(), "has", testNow, testNow}, "relation_valid_window_check",
+		},
+		{
+			"nomination invalid state", "nomination",
+			[]string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "reviewer", uuid.New(), "deleted", 0}, "nomination_state_check",
+		},
+		{
+			"nomination negative position", "nomination",
+			[]string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "reviewer", uuid.New(), "active", -1}, "nomination_position_non_negative_check",
 		},
 	}
 	for _, tt := range checkCases {
@@ -1509,9 +1521,11 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"state":  {"text", "NO"},
 		},
 		"nomination": {
-			"req_id":  {"uuid", "NO"},
-			"role":    {"text", "NO"},
-			"user_id": {"uuid", "NO"},
+			"req_id":   {"uuid", "NO"},
+			"role":     {"text", "NO"},
+			"user_id":  {"uuid", "NO"},
+			"state":    {"text", "NO"},
+			"position": {"integer", "NO"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
@@ -1663,8 +1677,8 @@ func defaultExtras(table string) ([]string, []any) {
 		return []string{"org_id", "role", "mode", "state"},
 			[]any{uuid.New(), "role-" + key, "all", "active"}
 	case "nomination":
-		return []string{"req_id", "role", "user_id"},
-			[]any{uuid.New(), "role-" + key, uuid.New()}
+		return []string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "role-" + key, uuid.New(), "active", 0}
 	default:
 		panic("unknown table " + table)
 	}

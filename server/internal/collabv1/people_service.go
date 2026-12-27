@@ -12,19 +12,37 @@ import (
 
 // GateConfig is the stage-gate configuration that affects role resolution.
 // Exempt marks an explicitly configured check-exempt gate; Mode overrides the
-// multi-assignee mode of a scope binding for the current stage node.
+// multi-assignee mode of a scope binding for the current stage node; Action is
+// the trusted operation permission supplied by the stage-gate or acceptance
+// domain (gate.vote, acceptance.decide, or acceptance.user_confirm). An empty
+// Action defaults to gate.vote.
 type GateConfig struct {
 	Exempt bool
 	Mode   string
+	Action Permission
+	// DisallowUpwardFallback restricts binding resolution to the requested
+	// scope and disables the project -> workspace -> tenant fallback chain
+	// when the trusted stage configuration requires exact-scope binding.
+	DisallowUpwardFallback bool
 }
 
 // GateConfigReader supplies trusted, server-side gate configuration to the
-// resolver. The HTTP resolve request never carries an exempt flag: exemption
-// is only honored when this reader (owned by the gate/template slice) reports
-// an explicitly configured exempt gate. A nil reader means no gate is exempt
-// and no node mode override applies.
+// resolver. The HTTP resolve request never carries an exempt flag or action:
+// exemption and operation permission are only honored when this reader (owned
+// by the gate/template slice) reports them. A nil reader means no gate is
+// exempt, no node mode override applies, and the action defaults to gate.vote.
 type GateConfigReader interface {
 	ResolveGateConfig(ctx context.Context, scope Scope, reqID, stage, role string) (GateConfig, *Error)
+}
+
+// isResolutionAction reports whether perm is one of the trusted server-side
+// operation permissions a resolution may evaluate candidates against.
+func isResolutionAction(perm Permission) bool {
+	switch perm {
+	case PermGateVote, PermAcceptanceDecide, PermAcceptanceUserConfirm:
+		return true
+	}
+	return false
 }
 
 // PeopleService implements the people-organization CRUD operations and the
@@ -32,21 +50,24 @@ type GateConfigReader interface {
 // guard; the service performs tenant/scope consistency, ownership, membership
 // and RBAC joint checks required by the domain rules.
 type PeopleService struct {
-	authz      *Authorizer
-	store      PeopleStore
-	gateConfig GateConfigReader
-	now        func() time.Time
+	authz        *Authorizer
+	store        PeopleStore
+	gateConfig   GateConfigReader
+	requirements RequirementReader
+	now          func() time.Time
 }
 
-// NewPeopleService builds a PeopleService over the given store.
-func NewPeopleService(authz *Authorizer, store PeopleStore, gate GateConfigReader, now func() time.Time) *PeopleService {
+// NewPeopleService builds a PeopleService over the given store. A nil
+// RequirementReader fails closed for requirement-scoped resolution and
+// nomination operations.
+func NewPeopleService(authz *Authorizer, store PeopleStore, gate GateConfigReader, requirements RequirementReader, now func() time.Time) *PeopleService {
 	if store == nil {
 		store = NewMemoryPeopleStore()
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &PeopleService{authz: authz, store: store, gateConfig: gate, now: now}
+	return &PeopleService{authz: authz, store: store, gateConfig: gate, requirements: requirements, now: now}
 }
 
 func (s *PeopleService) nowTime() time.Time { return s.now().UTC() }
@@ -412,7 +433,13 @@ func (s *PeopleService) validateBindingOrg(ctx context.Context, id Identity, bin
 	if aerr != nil {
 		return shared.Org{}, aerr
 	}
-	if !ScopeCovers(contractScopeFromShared(orgScope), bindingScope) {
+	contractOrgScope := contractScopeFromShared(orgScope)
+	if s.authz != nil {
+		if _, aerr := s.authz.AuthorizeScope(ctx, id, PermOrgRead, contractOrgScope); aerr != nil {
+			return shared.Org{}, aerr
+		}
+	}
+	if !ScopeCovers(contractOrgScope, bindingScope) {
 		return shared.Org{}, ErrScopeMismatch("binding scope must be within the organization scope")
 	}
 	return org, nil
@@ -631,22 +658,6 @@ func dedupeCandidates(candidates []resolveCandidate) []resolveCandidate {
 	return out
 }
 
-// resolvePermissionForRole derives the scope operation permission a resolved
-// person must hold. User final acceptance uses acceptance.user_confirm,
-// acceptance roles use acceptance.decide, and stage-gate check roles use
-// gate.vote.
-func resolvePermissionForRole(role string) Permission {
-	lower := strings.ToLower(role)
-	switch {
-	case strings.Contains(lower, "user_final"), strings.Contains(role, "用户最终"):
-		return PermAcceptanceUserConfirm
-	case strings.Contains(lower, "accept"), strings.Contains(role, "验收"):
-		return PermAcceptanceDecide
-	default:
-		return PermGateVote
-	}
-}
-
 func scopeFallbackChain(scope shared.Scope) []shared.Scope {
 	chain := []shared.Scope{scope}
 	switch scope.Kind {
@@ -682,6 +693,12 @@ func sortOrgMembers(members []shared.OrgMember) []shared.OrgMember {
 
 // Resolve resolves the human assignees for a requirement stage role.
 //
+// The requirement is loaded from the authoritative requirement reader before
+// any gate configuration, nomination or binding data is read. The requested
+// scope must cover the requirement scope, the caller must hold binding.read on
+// the requested scope and requirement.read on the requirement scope, and
+// cross-tenant requirements are hidden as not found.
+//
 // Priority:
 //  1. explicit requirement/task assignees (request executors, then stored
 //     requirement nominations for the role);
@@ -691,19 +708,20 @@ func sortOrgMembers(members []shared.OrgMember) []shared.OrgMember {
 //  3. otherwise the role is unmapped and ROLE_UNMAPPED (角色未分配) is returned.
 //
 // The resolved candidates are jointly checked against RBAC: every selected
-// person must independently hold the scope access and the operation permission
-// (gate.vote, acceptance.decide, or acceptance.user_confirm by role). An
-// organization membership never grants access; a candidate without permission
-// blocks the resolution with ROLE_FORBIDDEN.
+// person must independently hold the scope access and the trusted operation
+// permission (gate.vote by default, or the trusted action supplied by gate
+// configuration / ResolveForPermission). An organization membership never
+// grants access; a candidate without permission blocks the resolution with a
+// generic 422 ROLE_FORBIDDEN.
 func (s *PeopleService) Resolve(ctx context.Context, id Identity, scope Scope, req ResolveRequest) (ResolveView, *Error) {
 	return s.resolveWithPermission(ctx, id, scope, req, "")
 }
 
 // ResolveForPermission resolves like Resolve but checks candidates against an
-// explicit operation permission. It is used by the gate and acceptance slices
-// that know the exact operation being resolved for.
+// explicit trusted operation permission chosen by the gate or acceptance
+// slice: gate.vote, acceptance.decide, or acceptance.user_confirm.
 func (s *PeopleService) ResolveForPermission(ctx context.Context, id Identity, scope Scope, req ResolveRequest, perm Permission) (ResolveView, *Error) {
-	if _, ok := LookupPermission(perm); !ok {
+	if !isResolutionAction(perm) {
 		return ResolveView{}, ErrInternal()
 	}
 	return s.resolveWithPermission(ctx, id, scope, req, perm)
@@ -738,8 +756,26 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		executors = append(executors, resolveCandidate{userID: userID.String()})
 	}
 	executors = dedupeCandidates(executors)
-	if perm == "" {
-		perm = resolvePermissionForRole(role)
+
+	if s.authz == nil {
+		return ResolveView{}, ErrInternal()
+	}
+
+	// Requirement isolation comes first: load the authoritative requirement,
+	// verify tenant/scope isolation and requirement readability before reading
+	// gate configuration, nominations or bindings.
+	reqInfo, aerr := s.loadAuthoritativeRequirement(ctx, id, reqID)
+	if aerr != nil {
+		return ResolveView{}, aerr
+	}
+	if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqInfo.Scope, requirementMeta(reqInfo)); aerr != nil {
+		return ResolveView{}, aerr
+	}
+	if aerr := ensureRequirementScope(scope, reqInfo, false); aerr != nil {
+		return ResolveView{}, aerr
+	}
+	if _, aerr := s.authz.AuthorizeScope(ctx, id, PermBindingRead, scope); aerr != nil {
+		return ResolveView{}, aerr
 	}
 
 	var cfg GateConfig
@@ -754,27 +790,41 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 	if cfgMode != "" && !shared.ValidBindingMode(cfgMode) {
 		return ResolveView{}, ErrInternal()
 	}
-
-	if s.authz == nil {
+	if cfg.Action != "" && !isResolutionAction(cfg.Action) {
 		return ResolveView{}, ErrInternal()
 	}
-	policyRev, aerr := s.authz.PolicyRev(ctx, sharedScope.TenantID.String())
+	if perm == "" {
+		if cfg.Action != "" {
+			perm = cfg.Action
+		} else {
+			perm = PermGateVote
+		}
+	}
+
+	snapshot, aerr := s.authz.PolicySnapshot(ctx, sharedScope.TenantID.String())
 	if aerr != nil {
 		return ResolveView{}, aerr
 	}
+	policyRev := snapshot.Rev
 
 	audit := func(result, reason string, extras map[string]any) {
 		base := map[string]any{
-			"stage":       stage,
-			"role":        role,
-			"permission":  string(perm),
-			"policy_rev":  policyRev,
-			"exempt":      false,
-			"allow_basis": "blocked",
-			"source":      "none",
-			"resolver":    "",
-			"mode":        "",
-			"users":       []string{},
+			"stage":              stage,
+			"role":               role,
+			"permission":         string(perm),
+			"policy_rev":         policyRev,
+			"policy_count":       snapshot.Count,
+			"policy_versions":    snapshot.Versions,
+			"policy_fingerprint": snapshot.Fingerprint,
+			"exempt":             false,
+			"allow_basis":        "blocked",
+			"source":             "none",
+			"resolver":           "",
+			"mode":               "",
+			"users":              []string{},
+			"candidates":         0,
+			"users_count":        0,
+			"forbidden_count":    0,
 		}
 		for k, v := range extras {
 			base[k] = v
@@ -819,19 +869,22 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		resolver = "executors"
 		candidates = executors
 	default:
-		nominations, aerr := s.store.ListNominations(ctx, sharedScope.TenantID, reqID, role)
+		nomSet, aerr := s.store.GetNominationSet(ctx, sharedScope.TenantID, reqID, role)
 		if aerr != nil {
 			return ResolveView{}, aerr
 		}
-		if len(nominations) > 0 {
+		if len(nomSet.Users) > 0 {
 			source = "requirement"
 			resolver = "nomination"
-			for _, nomination := range nominations {
-				candidates = append(candidates, resolveCandidate{userID: nomination.UserID.String()})
+			for _, nominationUser := range nomSet.Users {
+				candidates = append(candidates, resolveCandidate{userID: nominationUser.String()})
 			}
 			candidates = dedupeCandidates(candidates)
 		} else {
 			chain := scopeFallbackChain(sharedScope)
+			if cfg.DisallowUpwardFallback {
+				chain = chain[:1]
+			}
 			var binding *shared.Binding
 			bindingKind := shared.ScopeKind("")
 			for _, candidateScope := range chain {
@@ -907,13 +960,12 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 			}
 			if len(primaries) != 1 {
 				audit("denied", "primary_not_unique", map[string]any{
-					"stage":       stage,
-					"role":        role,
-					"source":      source,
-					"resolver":    resolver,
-					"mode":        mode,
-					"candidates":  len(candidates),
-					"allow_basis": "blocked",
+					"stage":      stage,
+					"role":       role,
+					"source":     source,
+					"resolver":   resolver,
+					"mode":       mode,
+					"candidates": len(candidates),
 				})
 				return ResolveView{}, ErrRoleUnmapped("角色未分配：主负责人未唯一指定")
 			}
@@ -955,10 +1007,10 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 			"forbidden_count": forbidden,
 			"users":           []string{},
 		})
-		return ResolveView{}, ErrRoleForbidden("候选人员无权限：resolved candidates must hold " + string(perm) + " in the target scope")
+		return ResolveView{}, ErrRoleForbidden("候选人员无权限")
 	}
 
-	audit("allowed", "resolved", map[string]any{
+	resolvedAudit := map[string]any{
 		"allow_basis": "resolved",
 		"source":      source,
 		"resolver":    resolver,
@@ -966,7 +1018,11 @@ func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, 
 		"users":       users,
 		"candidates":  len(candidates),
 		"users_count": len(users),
-	})
+	}
+	if resolver == "executors" {
+		resolvedAudit["preview"] = true
+	}
+	audit("allowed", "resolved", resolvedAudit)
 	return ResolveView{
 		Users:         users,
 		Source:        source,

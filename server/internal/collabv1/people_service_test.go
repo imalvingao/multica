@@ -36,6 +36,7 @@ type peopleFixture struct {
 	store  *MemoryPeopleStore
 	svc    *PeopleService
 	gate   *stubGateConfig
+	reqs   *stubRequirements
 	now    time.Time
 	ctx    context.Context
 	admin  Identity
@@ -60,6 +61,7 @@ func newPeopleFixture(t *testing.T) *peopleFixture {
 		h:           h,
 		store:       NewMemoryPeopleStore(),
 		gate:        &stubGateConfig{},
+		reqs:        newStubRequirements(),
 		now:         time.Date(2026, 12, 27, 8, 30, 0, 0, time.UTC),
 		ctx:         context.Background(),
 		admin:       serviceIdentity(h.tenantA, h.adminA),
@@ -76,7 +78,11 @@ func newPeopleFixture(t *testing.T) *peopleFixture {
 	f.h.dir.AddMembership(MembershipRecord{TenantID: h.tenantA, UserID: f.extraMember.UserID, Role: "member"})
 	f.h.dir.AddWorkspaceMember(h.wsA1, f.extraMember.UserID, "member")
 	f.h.dir.AddProjectMember(h.projA, f.extraMember.UserID)
-	f.svc = NewPeopleService(h.rt.Authorizer(), f.store, f.gate, func() time.Time { return f.now })
+	f.reqs.add(mustUUID(t, h.reqA), f.projScope, "draft", 3, true)
+	f.reqs.add(mustUUID(t, h.reqPriv), Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projPriv}, "draft", 1, true)
+	f.reqs.add(mustUUID(t, h.reqA2), Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}, "draft", 2, true)
+	f.reqs.add(mustUUID(t, h.reqB), Scope{Kind: ScopeKindProject, TenantID: h.tenantB, WorkspaceID: h.wsB1, ProjectID: h.projB}, "draft", 1, true)
+	f.svc = NewPeopleService(h.rt.Authorizer(), f.store, f.gate, f.reqs, func() time.Time { return f.now })
 	return f
 }
 
@@ -150,6 +156,11 @@ func mustUUID(t *testing.T, raw string) uuid.UUID {
 	return id
 }
 
+func (f *peopleFixture) addRequirement(reqID string, scope Scope, state string, rev int64, editable bool) {
+	f.t.Helper()
+	f.reqs.add(mustUUID(f.t, reqID), scope, state, rev, editable)
+}
+
 func (f *peopleFixture) seedNomination(reqID, role string, user Identity) {
 	f.t.Helper()
 	sharedScope, aerr := sharedScopeFromContract(f.projScope)
@@ -163,17 +174,23 @@ func (f *peopleFixture) seedNomination(reqID, role string, user Identity) {
 		ReqID:      mustUUID(f.t, reqID),
 		Role:       role,
 		UserID:     mustUUID(f.t, user.UserID),
+		State:      shared.RecordStateActive,
+		Position:   0,
 	})
 	requireNoServiceError(f.t, aerr)
 }
 
 func (f *peopleFixture) resolveReq(reqID, role string, executors ...Identity) (ResolveView, *Error) {
+	return f.resolveReqAt(f.projScope, f.member, reqID, role, executors...)
+}
+
+func (f *peopleFixture) resolveReqAt(scope Scope, caller Identity, reqID, role string, executors ...Identity) (ResolveView, *Error) {
 	raw := make([]string, 0, len(executors))
 	for _, e := range executors {
 		raw = append(raw, e.UserID)
 	}
-	return f.svc.Resolve(f.ctx, f.member, f.projScope, ResolveRequest{
-		Scope: &f.projScope, Req: reqID, Stage: "S2", Role: role, Executors: raw,
+	return f.svc.Resolve(f.ctx, caller, scope, ResolveRequest{
+		Scope: &scope, Req: reqID, Stage: "S2", Role: role, Executors: raw,
 	})
 }
 
@@ -663,24 +680,30 @@ func TestPeopleResolverPriorityAndFallback(t *testing.T) {
 	if len(executorWins.Users) != 1 || executorWins.Users[0] != f.member.UserID {
 		t.Errorf("executor should beat nomination: %+v", executorWins)
 	}
+	// Requirement scope isolation: the project A request cannot resolve the
+	// project A2 requirement, and the same-tenant mismatch never returns users.
+	_, aerr = f.resolveReq(f.h.reqA2, "tech_manager")
+	e := requireServiceError(t, aerr, 422, CodeScopeMismatch)
+	if e.Message == "" {
+		t.Error("scope mismatch error missing message")
+	}
 	// Nomination is scoped to the requirement and role.
-	otherReq, aerr := f.resolveReq(f.h.reqA2, "tech_manager")
+	projA2Scope := Scope{Kind: ScopeKindProject, TenantID: f.h.tenantA, WorkspaceID: f.h.wsA1, ProjectID: f.h.projA2}
+	otherReq, aerr := f.resolveReqAt(projA2Scope, f.member, f.h.reqA2, "tech_manager")
 	requireNoServiceError(t, aerr)
-	if len(otherReq.Users) != 1 || otherReq.Users[0] != f.admin.UserID || otherReq.Source != "project" {
+	if len(otherReq.Users) != 1 || otherReq.Users[0] != f.lead.UserID || otherReq.Source != "workspace" {
 		t.Errorf("nomination leaked to other requirement: %+v", otherReq)
 	}
 
 	// First binding in the project → workspace → tenant chain wins; no
 	// fallback past it. Use a fresh requirement id without nominations.
 	chainReq := uuid.NewString()
-	archivedProject := f.archiveOrg(projOrg.ID, createRev(t, f, projOrg.ID), f.projScope)
-	if archivedProject.State != shared.RecordStateArchived {
-		t.Fatalf("project org not archived: %+v", archivedProject)
-	}
-	_, aerr = f.resolveReq(chainReq, "tech_manager")
-	e := requireServiceError(t, aerr, 422, CodeRoleUnmapped)
-	if !strings.Contains(e.Message, "角色未分配") {
-		t.Errorf("archived org message = %q, want 角色未分配", e.Message)
+	f.addRequirement(chainReq, f.projScope, "draft", 1, true)
+	// Organizations with active bindings cannot be archived.
+	_, aerr = f.svc.ArchiveOrg(f.ctx, f.admin, f.projScope, mustUUID(t, projOrg.ID), createRev(t, f, projOrg.ID))
+	e = requireServiceError(t, aerr, 409, CodeRevConflict)
+	if !strings.Contains(e.Message, "active binding") {
+		t.Errorf("active binding archive message = %q", e.Message)
 	}
 	// Remove the project binding; resolution now uses the workspace binding.
 	archivedBinding, aerr := f.svc.ArchiveBinding(f.ctx, f.admin, f.tenantScope, mustUUID(t, projBinding.ID), projBinding.Rev)
@@ -890,13 +913,15 @@ func TestPeopleResolverRBACJointCheck(t *testing.T) {
 	if allowed {
 		t.Error("tenant-only member must not hold gate.vote at project scope")
 	}
-	_, aerr = f.resolveReq(f.h.reqA2, "acceptance_stage")
+	f.gate.cfg = GateConfig{Action: PermAcceptanceDecide}
+	_, aerr = f.resolveReq(f.h.reqA, "acceptance_stage")
 	requireServiceError(t, aerr, 422, CodeRoleForbidden)
-	acceptOK, aerr := f.resolveReq(f.h.reqA2, "acceptance_stage", f.member)
+	acceptOK, aerr := f.resolveReq(f.h.reqA, "acceptance_stage", f.member)
 	requireNoServiceError(t, aerr)
 	if len(acceptOK.Users) != 1 {
 		t.Errorf("acceptance explicit = %+v", acceptOK)
 	}
+	f.gate.cfg = GateConfig{Action: PermAcceptanceUserConfirm}
 	_, aerr = f.resolveReq(f.h.reqA, "user_final_acceptance")
 	requireServiceError(t, aerr, 422, CodeRoleForbidden)
 	userFinal, aerr := f.resolveReq(f.h.reqA, "user_final_acceptance", f.member)
@@ -914,6 +939,7 @@ func TestPeopleResolverRBACJointCheck(t *testing.T) {
 	if gotPerm != string(PermAcceptanceUserConfirm) {
 		t.Errorf("user final audit permission = %q, want %q", gotPerm, PermAcceptanceUserConfirm)
 	}
+	f.gate.cfg = GateConfig{}
 
 	// Deny-wins policy on the candidate blocks resolution.
 	f.h.policies.Add(Policy{
@@ -931,7 +957,7 @@ func TestPeopleResolverRBACJointCheck(t *testing.T) {
 		Audit:        f.h.audit,
 		TenantModeOn: true,
 	}
-	failingSvc := NewPeopleService(failingAuthz, f.store, nil, func() time.Time { return f.now })
+	failingSvc := NewPeopleService(failingAuthz, f.store, nil, f.reqs, func() time.Time { return f.now })
 	_, aerr = failingSvc.Resolve(f.ctx, f.member, f.projScope, ResolveRequest{
 		Scope: &f.projScope, Req: f.h.reqA, Stage: "S2", Role: "gate_reviewer", Executors: []string{f.member.UserID},
 	})

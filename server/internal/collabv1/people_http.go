@@ -94,6 +94,51 @@ func (rt *Router) loadBindingMeta(ctx context.Context, _ *http.Request, rawID st
 	}, nil
 }
 
+// loadNominationMeta is the resource loader for requirement nomination routes.
+// The requirement reader is authoritative for scope and existence; the
+// resource revision is the current nomination-set revision for the role (0
+// when none). A missing reader fails closed.
+func (rt *Router) loadNominationMeta(ctx context.Context, r *http.Request, rawID string) (*ResourceMeta, *Error) {
+	reqID, err := uuid.Parse(rawID)
+	if err != nil {
+		return nil, ErrNotFound()
+	}
+	if rt.deps.Requirements == nil {
+		return nil, ErrInternal()
+	}
+	info, aerr := rt.deps.Requirements.LoadRequirement(ctx, reqID)
+	if aerr != nil {
+		return nil, aerr
+	}
+	if info.ID != uuid.Nil && info.ID != reqID {
+		return nil, ErrInternal()
+	}
+	if aerr := info.Scope.Validate(); aerr != nil {
+		return nil, ErrInternal()
+	}
+	role := chi.URLParam(r, "role")
+	if normalized, roleErr := normalizeRole(role); roleErr == nil {
+		role = normalized
+	}
+	sharedScope, aerr := sharedScopeFromContract(info.Scope)
+	if aerr != nil {
+		return nil, aerr
+	}
+	set, aerr := rt.people.store.GetNominationSet(ctx, sharedScope.TenantID, reqID, role)
+	if aerr != nil {
+		return nil, aerr
+	}
+	return &ResourceMeta{
+		ID:             reqID.String(),
+		Kind:           "requirement",
+		Subtype:        "requirement",
+		Scope:          info.Scope,
+		State:          info.State,
+		Rev:            set.Rev,
+		AllowedActions: peopleNoActions,
+	}, nil
+}
+
 // RegisterPeopleRoutes mounts the slice-04 people organization, binding and
 // resolution endpoints on the Router.
 func (rt *Router) RegisterPeopleRoutes() {
@@ -112,6 +157,8 @@ func (rt *Router) RegisterPeopleRoutes() {
 	rt.RegisterEndpoint(http.MethodPatch, "/bindings/{id}", rt.loadBindingMeta, func() any { return &BindingPatchRequest{} }, rt.handlePatchBinding)
 	rt.RegisterEndpoint(http.MethodDelete, "/bindings/{id}", rt.loadBindingMeta, nil, rt.handleArchiveBinding)
 	rt.RegisterEndpoint(http.MethodPost, "/resolve", nil, func() any { return &ResolveRequest{} }, rt.handleResolve)
+	rt.RegisterEndpoint(http.MethodGet, "/requirements/{id}/nominations/{role}", rt.loadNominationMeta, nil, rt.handleGetNominations)
+	rt.RegisterEndpoint(http.MethodPut, "/requirements/{id}/nominations/{role}", rt.loadNominationMeta, func() any { return &NominationPutRequest{} }, rt.handlePutNominations)
 }
 
 func (rt *Router) handleListOrgs(w http.ResponseWriter, r *http.Request) {
@@ -542,6 +589,66 @@ func (rt *Router) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, aerr := rt.people.Resolve(r.Context(), id, scope, req)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	WriteData(w, r, http.StatusOK, view, peopleNoActions)
+}
+
+func (rt *Router) handleGetNominations(w http.ResponseWriter, r *http.Request) {
+	id, aerr := peopleIdentity(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	scope, aerr := peopleScope(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	reqID, aerr := pathUUIDParam(r, "id", "id")
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	role := chi.URLParam(r, "role")
+	view, aerr := rt.people.GetNominations(r.Context(), id, scope, reqID, role)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	WriteData(w, r, http.StatusOK, view, peopleNoActions)
+}
+
+func (rt *Router) handlePutNominations(w http.ResponseWriter, r *http.Request) {
+	id, aerr := peopleIdentity(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	scope, aerr := peopleScope(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	reqID, aerr := pathUUIDParam(r, "id", "id")
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	rev, aerr := peopleResourceRev(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	var req NominationPutRequest
+	if aerr := DecodeBody(r, &req); aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	role := chi.URLParam(r, "role")
+	view, aerr := rt.people.PutNominations(r.Context(), id, scope, reqID, role, req, rev)
 	if aerr != nil {
 		WriteError(w, r, aerr)
 		return

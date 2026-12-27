@@ -73,9 +73,17 @@ type BindingListQuery struct {
 	State string
 }
 
+// NominationPutRequest replaces the ordered nominee set for a requirement
+// role. An omitted or null users field is rejected; an empty array revokes the
+// set while retaining the nomination revision history.
+type NominationPutRequest struct {
+	Users *[]string `json:"users"`
+}
+
 // ResolveRequest resolves the humans assigned to a role for a requirement
 // stage. Executors carries requirement/task explicit assignees and takes
-// precedence over nominations and scope bindings.
+// precedence over nominations and scope bindings. Executors are a preview
+// only; execution paths must re-resolve from trusted stored data.
 type ResolveRequest struct {
 	Scope     *Scope   `json:"scope"`
 	Req       string   `json:"req"`
@@ -130,6 +138,13 @@ type BindingView struct {
 	UpdatedBy string `json:"updated_by"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+}
+
+// NominationSetView is the API view of a requirement-level nomination set.
+type NominationSetView struct {
+	Role  string   `json:"role"`
+	Users []string `json:"users"`
+	Rev   int64    `json:"rev"`
 }
 
 // ResolveView is the API view of a role resolution result.

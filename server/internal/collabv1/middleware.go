@@ -25,10 +25,14 @@ type Deps struct {
 	// People is the people-organization store used by the slice-04 routes.
 	// Nil defaults to an in-memory store.
 	People PeopleStore
-	// GateConfig supplies server-side gate configuration (check-exempt flag and
-	// multi-assignee mode override) to the role resolver. Nil means no gate is
-	// exempt and no node mode override applies.
+	// GateConfig supplies server-side gate configuration (check-exempt flag,
+	// multi-assignee mode override and trusted operation action) to the role
+	// resolver. Nil means no gate is exempt, no node mode override applies, and
+	// the action defaults to gate.vote.
 	GateConfig GateConfigReader
+	// Requirements is the authoritative requirement read port used by resolve
+	// isolation and requirement nomination endpoints. Nil fails closed.
+	Requirements RequirementReader
 	// TenantModeOn reports whether the tenant-aware collaboration domain is
 	// available. Nil enables it; production passes the tenant mode check so
 	// legacy mode closes the new domain.
@@ -98,7 +102,7 @@ func Mount(r chi.Router, deps Deps) *Router {
 	rt := &Router{
 		deps:   deps,
 		authz:  authz,
-		people: NewPeopleService(authz, deps.People, deps.GateConfig, deps.Now),
+		people: NewPeopleService(authz, deps.People, deps.GateConfig, deps.Requirements, deps.Now),
 	}
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)
