@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 1 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 1", len(plan))
+	if len(plan) != 24 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 24 (base + 23 concurrent indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -25,6 +26,9 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if migration.DownPath != "v01/0001_shared_foundation.down.sql" {
 		t.Errorf("down path = %q", migration.DownPath)
 	}
+	if migration.ConcurrentIndex != nil {
+		t.Errorf("base migration shouldn't be marked as a concurrent index: %+v", migration.ConcurrentIndex)
+	}
 	if len(migration.Checksum) != 64 {
 		t.Errorf("checksum length = %d, want 64 hex chars", len(migration.Checksum))
 	}
@@ -33,6 +37,37 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 	if migration.Checksum != Checksum(migration.UpSQL, migration.DownSQL) {
 		t.Error("embedded checksum does not match Checksum(up, down)")
+	}
+
+	cleanups := ConcurrentIndexCleanups(plan)
+	if len(cleanups) != 23 {
+		t.Errorf("registered concurrent index cleanups = %d, want 23", len(cleanups))
+	}
+	seenIndexes := map[string]bool{}
+	for _, migration := range plan[1:] {
+		if migration.ConcurrentIndex == nil {
+			t.Errorf("%s: missing concurrent index metadata", migration.Version)
+			continue
+		}
+		spec := migration.ConcurrentIndex
+		if spec.Schema != SchemaName || spec.Table == "" || spec.Name == "" {
+			t.Errorf("%s: invalid concurrent index spec %+v", migration.Version, spec)
+		}
+		if seenIndexes[spec.Name] {
+			t.Errorf("duplicate index migration for %s", spec.Name)
+		}
+		seenIndexes[spec.Name] = true
+		if _, ok := cleanups[migration.Version]; !ok {
+			t.Errorf("%s: missing cleanup registration", migration.Version)
+		}
+		if len(migration.Checksum) != 64 || migration.Checksum != Checksum(migration.UpSQL, migration.DownSQL) {
+			t.Errorf("%s: invalid checksum", migration.Version)
+		}
+	}
+	for _, name := range expectedV01IndexNames() {
+		if !seenIndexes[name] {
+			t.Errorf("missing migration for index %s", name)
+		}
 	}
 }
 
@@ -89,6 +124,71 @@ func TestLoadPlanOrdersAndValidatesPairs(t *testing.T) {
 			t.Error("checksum must be deterministic")
 		}
 	})
+
+	t.Run("concurrent index pair parses spec", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"v01/0001_idx.up.sql":   {Data: []byte("-- comment\nCREATE UNIQUE INDEX CONCURRENTLY test_idx ON collab.policy (tenant_id);")},
+			"v01/0001_idx.down.sql": {Data: []byte("DROP INDEX CONCURRENTLY IF EXISTS collab.test_idx;")},
+		}
+		plan, err := LoadPlan(fsys)
+		if err != nil {
+			t.Fatalf("LoadPlan() error = %v", err)
+		}
+		if len(plan) != 1 || plan[0].ConcurrentIndex == nil {
+			t.Fatalf("plan = %+v, want one concurrent index migration", plan)
+		}
+		want := ConcurrentIndexSpec{Schema: "collab", Table: "policy", Name: "test_idx", Unique: true}
+		if *plan[0].ConcurrentIndex != want {
+			t.Errorf("spec = %+v, want %+v", *plan[0].ConcurrentIndex, want)
+		}
+	})
+
+	invalidPlans := map[string]struct {
+		up, down string
+		want     string
+	}{
+		"non concurrent index up": {
+			up:   "CREATE INDEX test_idx ON collab.policy (tenant_id);",
+			down: "SELECT 1;",
+			want: "without CONCURRENTLY",
+		},
+		"non concurrent index down": {
+			up:   "SELECT 1;",
+			down: "DROP INDEX collab.test_idx;",
+			want: "without CONCURRENTLY",
+		},
+		"if not exists concurrent index": {
+			up:   "CREATE INDEX CONCURRENTLY IF NOT EXISTS test_idx ON collab.policy (tenant_id);",
+			down: "DROP INDEX CONCURRENTLY IF EXISTS collab.test_idx;",
+			want: "IF NOT EXISTS",
+		},
+		"multi statement concurrent index": {
+			up:   "CREATE INDEX CONCURRENTLY test_idx ON collab.policy (tenant_id); SELECT 1;",
+			down: "DROP INDEX CONCURRENTLY IF EXISTS collab.test_idx;",
+			want: "exactly one statement",
+		},
+		"unpaired concurrent index": {
+			up:   "CREATE INDEX CONCURRENTLY test_idx ON collab.policy (tenant_id);",
+			down: "SELECT 1;",
+			want: "must pair",
+		},
+		"mismatched down target": {
+			up:   "CREATE INDEX CONCURRENTLY test_idx ON collab.policy (tenant_id);",
+			down: "DROP INDEX CONCURRENTLY IF EXISTS collab.other_idx;",
+			want: "want collab.test_idx",
+		},
+	}
+	for name, tt := range invalidPlans {
+		t.Run(name, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"v01/0001_test.up.sql":   {Data: []byte(tt.up)},
+				"v01/0001_test.down.sql": {Data: []byte(tt.down)},
+			}
+			if _, err := LoadPlan(fsys); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("LoadPlan() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
 }
 
 func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
@@ -98,22 +198,33 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 	}
 	up := plan[0].UpSQL
 	down := plan[0].DownSQL
+	var allUp, allDown strings.Builder
+	for _, migration := range plan {
+		allUp.WriteString(migration.UpSQL)
+		allUp.WriteString("\n")
+		allDown.WriteString(migration.DownSQL)
+		allDown.WriteString("\n")
+	}
 
 	tables := []string{
 		"policy", "request_key", "import_map",
 		"event", "outbox", "inbox_event", "projection", "relation", "notice",
 	}
 
-	if !strings.Contains(up, "CREATE SCHEMA IF NOT EXISTS collab;") {
-		t.Error("up SQL must create the isolated collab schema")
+	orReplace := regexp.MustCompile(`(?i)\bOR\s+REPLACE\b`)
+	if regexp.MustCompile(`(?i)\bCREATE\s+SCHEMA\b`).MatchString(up) || regexp.MustCompile(`(?i)\bIF\s+NOT\s+EXISTS\b`).MatchString(up) || orReplace.MatchString(up) {
+		t.Error("base up SQL must not create the schema or adopt/replace existing objects")
+	}
+	if regexp.MustCompile(`(?i)\bIF\s+EXISTS\b`).MatchString(down) || orReplace.MatchString(down) {
+		t.Error("base down SQL must not silently ignore missing objects or replace objects")
 	}
 
 	blocks := map[string]string{}
 	for _, table := range tables {
-		marker := "CREATE TABLE IF NOT EXISTS collab." + table + " ("
+		marker := "CREATE TABLE collab." + table + " ("
 		start := strings.Index(up, marker)
 		if start < 0 {
-			t.Errorf("missing table %s", table)
+			t.Errorf("missing strict CREATE TABLE for %s", table)
 			continue
 		}
 		rest := up[start+len(marker):]
@@ -124,8 +235,6 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 		}
 		blocks[table] = rest[:end]
 
-		// Every table carries the shared identity/scope/version/audit columns
-		// and the scope + tenant composite identity constraints.
 		for _, fragment := range []string{
 			"id UUID NOT NULL DEFAULT gen_random_uuid()",
 			"tenant_id UUID NOT NULL",
@@ -150,15 +259,14 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 				t.Errorf("table %s missing %q", table, fragment)
 			}
 		}
-		if !strings.Contains(up, "CREATE INDEX IF NOT EXISTS "+table+"_scope_list_idx") {
-			t.Errorf("table %s missing scope list index", table)
+		if !strings.Contains(allUp.String(), "CREATE INDEX CONCURRENTLY "+table+"_scope_list_idx\n    ON collab."+table+" (tenant_id, scope_kind, scope_key, updated_at DESC, id);") {
+			t.Errorf("table %s missing concurrent scope list index", table)
 		}
-		if !strings.Contains(down, "DROP TABLE IF EXISTS collab."+table+";") {
+		if !strings.Contains(down, "DROP TABLE collab."+table+";") {
 			t.Errorf("down SQL missing DROP TABLE for %s", table)
 		}
 	}
 
-	// Specific columns and business invariants from ARCH section 3.2.
 	expectedColumns := map[string][]string{
 		"policy":      {"action TEXT NOT NULL", "subject_kind TEXT NOT NULL", "subject_id UUID NOT NULL", "effect TEXT NOT NULL"},
 		"request_key": {"actor UUID NOT NULL", "key TEXT NOT NULL", "hash TEXT NOT NULL", "result JSONB NOT NULL"},
@@ -192,50 +300,70 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 			t.Errorf("table %s missing invariant %q", table, fragment)
 		}
 	}
+
+	upAll := allUp.String()
 	for _, fragment := range []string{
-		"CREATE INDEX IF NOT EXISTS policy_lookup_idx",
-		"CREATE INDEX IF NOT EXISTS request_key_created_idx",
-		"CREATE INDEX IF NOT EXISTS import_map_batch_idx",
-		"CREATE INDEX IF NOT EXISTS event_at_idx",
-		"CREATE INDEX IF NOT EXISTS outbox_dispatch_idx",
-		"CREATE INDEX IF NOT EXISTS inbox_event_event_idx",
-		"CREATE INDEX IF NOT EXISTS projection_source_idx",
-		"CREATE UNIQUE INDEX IF NOT EXISTS relation_open_edge_idx",
-		"CREATE INDEX IF NOT EXISTS relation_src_idx",
-		"CREATE INDEX IF NOT EXISTS relation_dst_idx",
-		"CREATE INDEX IF NOT EXISTS notice_user_unread_idx",
-		"CREATE OR REPLACE FUNCTION collab.event_append_only()",
+		"CREATE INDEX CONCURRENTLY policy_lookup_idx",
+		"CREATE INDEX CONCURRENTLY request_key_created_idx",
+		"CREATE INDEX CONCURRENTLY import_map_batch_idx",
+		"CREATE INDEX CONCURRENTLY import_map_new_id_idx",
+		"CREATE INDEX CONCURRENTLY event_at_idx",
+		"CREATE INDEX CONCURRENTLY event_type_at_idx",
+		"CREATE INDEX CONCURRENTLY outbox_dispatch_idx",
+		"CREATE INDEX CONCURRENTLY outbox_lease_idx",
+		"CREATE INDEX CONCURRENTLY inbox_event_event_idx",
+		"CREATE INDEX CONCURRENTLY projection_source_idx",
+		"CREATE UNIQUE INDEX CONCURRENTLY relation_open_edge_idx",
+		"CREATE INDEX CONCURRENTLY relation_src_idx",
+		"CREATE INDEX CONCURRENTLY relation_dst_idx",
+		"CREATE INDEX CONCURRENTLY notice_user_unread_idx",
+		"CREATE FUNCTION collab.event_append_only()",
+		"CREATE FUNCTION collab.validate_event_reference()",
 		"CREATE TRIGGER event_append_only",
 		"BEFORE UPDATE OR DELETE OR TRUNCATE ON collab.event",
+		"CREATE TRIGGER outbox_event_reference_check",
+		"CREATE TRIGGER inbox_event_event_reference_check",
+		"CREATE TRIGGER notice_event_reference_check",
+		"WHERE e.tenant_id = NEW.tenant_id",
+		"AND e.id = NEW.event_id",
+		"FOR KEY SHARE",
+		"NEW.scope_kind = 'tenant'",
+		"NEW.scope_kind = 'workspace' AND target_workspace IS NOT NULL AND target_workspace = NEW.workspace_id",
+		"NEW.scope_kind = 'project' AND target_project IS NOT NULL AND target_project = NEW.project_id",
+		"ERRCODE = '23503'",
 	} {
-		if !strings.Contains(up, fragment) {
+		if !strings.Contains(upAll, fragment) {
 			t.Errorf("up SQL missing %q", fragment)
 		}
 	}
+	if strings.Contains(upAll, "CREATE INDEX ") && strings.Contains(upAll, "CREATE INDEX IF") {
+		t.Error("up SQL must not use IF NOT EXISTS indexes")
+	}
 
 	// Repository engineering rules: no foreign keys or cascades in migrations.
-	noComments := regexp.MustCompile(`(?s)/\*.*?\*/|--[^\n]*`).ReplaceAllString(up, " ")
-	noComments = regexp.MustCompile(`--[^\n]*`).ReplaceAllString(noComments, " ")
+	noComments := regexp.MustCompile(`(?s)/\*.*?\*/|--[^\n]*`).ReplaceAllString(upAll, " ")
 	for _, forbidden := range []string{"FOREIGN KEY", "REFERENCES", "ON DELETE CASCADE", "ON UPDATE CASCADE"} {
 		if strings.Contains(strings.ToUpper(noComments), forbidden) {
 			t.Errorf("up SQL must not contain %s", forbidden)
 		}
 	}
 
-	// Down drops the append-only trigger/function before tables and removes
-	// tables in reverse dependency order.
 	order := []string{
-		"DROP TRIGGER IF EXISTS event_append_only ON collab.event;",
-		"DROP FUNCTION IF EXISTS collab.event_append_only();",
-		"DROP TABLE IF EXISTS collab.notice;",
-		"DROP TABLE IF EXISTS collab.relation;",
-		"DROP TABLE IF EXISTS collab.projection;",
-		"DROP TABLE IF EXISTS collab.inbox_event;",
-		"DROP TABLE IF EXISTS collab.outbox;",
-		"DROP TABLE IF EXISTS collab.event;",
-		"DROP TABLE IF EXISTS collab.import_map;",
-		"DROP TABLE IF EXISTS collab.request_key;",
-		"DROP TABLE IF EXISTS collab.policy;",
+		"DROP TRIGGER outbox_event_reference_check ON collab.outbox;",
+		"DROP TRIGGER inbox_event_event_reference_check ON collab.inbox_event;",
+		"DROP TRIGGER notice_event_reference_check ON collab.notice;",
+		"DROP TRIGGER event_append_only ON collab.event;",
+		"DROP FUNCTION collab.validate_event_reference();",
+		"DROP FUNCTION collab.event_append_only();",
+		"DROP TABLE collab.notice;",
+		"DROP TABLE collab.relation;",
+		"DROP TABLE collab.projection;",
+		"DROP TABLE collab.inbox_event;",
+		"DROP TABLE collab.outbox;",
+		"DROP TABLE collab.event;",
+		"DROP TABLE collab.import_map;",
+		"DROP TABLE collab.request_key;",
+		"DROP TABLE collab.policy;",
 	}
 	previous := -1
 	for _, statement := range order {
@@ -249,7 +377,29 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 		}
 		previous = index
 	}
-	if strings.Contains(strings.ToUpper(down), "DROP SCHEMA") {
+	if strings.Contains(strings.ToUpper(allDown.String()), "DROP SCHEMA") {
 		t.Error("v01 down must not drop the shared collab schema or migration ledger")
+	}
+	for _, migration := range plan {
+		if migration.ConcurrentIndex != nil {
+			wantDown := fmt.Sprintf("DROP INDEX CONCURRENTLY IF EXISTS collab.%s;", migration.ConcurrentIndex.Name)
+			if !strings.Contains(migration.DownSQL, wantDown) {
+				t.Errorf("%s: down SQL missing %q", migration.Version, wantDown)
+			}
+		}
+	}
+}
+
+func expectedV01IndexNames() []string {
+	return []string{
+		"policy_scope_list_idx", "policy_lookup_idx",
+		"request_key_scope_list_idx", "request_key_created_idx",
+		"import_map_scope_list_idx", "import_map_batch_idx", "import_map_new_id_idx",
+		"event_scope_list_idx", "event_at_idx", "event_type_at_idx",
+		"outbox_scope_list_idx", "outbox_dispatch_idx", "outbox_lease_idx",
+		"inbox_event_scope_list_idx", "inbox_event_event_idx",
+		"projection_scope_list_idx", "projection_source_idx",
+		"relation_scope_list_idx", "relation_open_edge_idx", "relation_src_idx", "relation_dst_idx",
+		"notice_scope_list_idx", "notice_user_unread_idx",
 	}
 }

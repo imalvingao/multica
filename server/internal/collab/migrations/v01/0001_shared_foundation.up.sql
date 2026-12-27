@@ -1,15 +1,15 @@
 -- v01 shared foundation: permission support, idempotency/import mapping and event support.
 -- Isolated namespace: schema collab. Upstream tables and historical migrations are untouched.
--- Relationships are enforced in application code (same-tenant checks); (tenant_id, id)
--- unique constraints are the composite identity used by that validation.
+-- All business objects are created strictly: collisions fail the whole step so an
+-- existing object is never adopted or replaced. Idempotency comes from schema_version.
+-- Internal event references are checked by triggers using tenant + id lookup and scope
+-- containment; foreign keys and cascades are prohibited by repository rules.
 -- Every table carries the shared scope columns and the scope CHECK:
 --   tenant:    workspace_id IS NULL AND project_id IS NULL AND scope_key = tenant_id
 --   workspace: workspace_id IS NOT NULL AND project_id IS NULL AND scope_key = workspace_id
 --   project:   workspace_id IS NOT NULL AND project_id IS NOT NULL AND scope_key = project_id
 
-CREATE SCHEMA IF NOT EXISTS collab;
-
-CREATE TABLE IF NOT EXISTS collab.policy (
+CREATE TABLE collab.policy (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -37,12 +37,7 @@ CREATE TABLE IF NOT EXISTS collab.policy (
     CONSTRAINT policy_non_empty_check CHECK (btrim(action) <> '' AND btrim(subject_kind) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS policy_scope_list_idx
-    ON collab.policy (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS policy_lookup_idx
-    ON collab.policy (tenant_id, scope_kind, scope_key, action, subject_kind, subject_id);
-
-CREATE TABLE IF NOT EXISTS collab.request_key (
+CREATE TABLE collab.request_key (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -70,12 +65,7 @@ CREATE TABLE IF NOT EXISTS collab.request_key (
     CONSTRAINT request_key_non_empty_check CHECK (btrim(key) <> '' AND btrim(hash) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS request_key_scope_list_idx
-    ON collab.request_key (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS request_key_created_idx
-    ON collab.request_key (tenant_id, created_at DESC, id);
-
-CREATE TABLE IF NOT EXISTS collab.import_map (
+CREATE TABLE collab.import_map (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -103,14 +93,7 @@ CREATE TABLE IF NOT EXISTS collab.import_map (
     CONSTRAINT import_map_non_empty_check CHECK (btrim(source) <> '' AND btrim(old_id) <> '' AND btrim(batch) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS import_map_scope_list_idx
-    ON collab.import_map (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS import_map_batch_idx
-    ON collab.import_map (tenant_id, source, batch);
-CREATE INDEX IF NOT EXISTS import_map_new_id_idx
-    ON collab.import_map (tenant_id, new_id);
-
-CREATE TABLE IF NOT EXISTS collab.event (
+CREATE TABLE collab.event (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -144,14 +127,7 @@ CREATE TABLE IF NOT EXISTS collab.event (
     CONSTRAINT event_non_empty_check CHECK (btrim(stream) <> '' AND btrim(type) <> '' AND btrim(source) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS event_scope_list_idx
-    ON collab.event (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS event_at_idx
-    ON collab.event (tenant_id, at DESC, id);
-CREATE INDEX IF NOT EXISTS event_type_at_idx
-    ON collab.event (tenant_id, type, at DESC, id);
-
-CREATE TABLE IF NOT EXISTS collab.outbox (
+CREATE TABLE collab.outbox (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -183,14 +159,7 @@ CREATE TABLE IF NOT EXISTS collab.outbox (
     CONSTRAINT outbox_non_empty_check CHECK (btrim(destination) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS outbox_scope_list_idx
-    ON collab.outbox (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS outbox_dispatch_idx
-    ON collab.outbox (tenant_id, status, next_at, id);
-CREATE INDEX IF NOT EXISTS outbox_lease_idx
-    ON collab.outbox (tenant_id, lease) WHERE lease IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS collab.inbox_event (
+CREATE TABLE collab.inbox_event (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -216,12 +185,7 @@ CREATE TABLE IF NOT EXISTS collab.inbox_event (
     CONSTRAINT inbox_event_non_empty_check CHECK (btrim(consumer) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS inbox_event_scope_list_idx
-    ON collab.inbox_event (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS inbox_event_event_idx
-    ON collab.inbox_event (tenant_id, event_id);
-
-CREATE TABLE IF NOT EXISTS collab.projection (
+CREATE TABLE collab.projection (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -250,12 +214,7 @@ CREATE TABLE IF NOT EXISTS collab.projection (
     CONSTRAINT projection_non_empty_check CHECK (btrim(source) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS projection_scope_list_idx
-    ON collab.projection (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS projection_source_idx
-    ON collab.projection (tenant_id, source, updated_at DESC, id);
-
-CREATE TABLE IF NOT EXISTS collab.relation (
+CREATE TABLE collab.relation (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -286,16 +245,7 @@ CREATE TABLE IF NOT EXISTS collab.relation (
     CONSTRAINT relation_non_empty_check CHECK (btrim(src_kind) <> '' AND btrim(dst_kind) <> '' AND btrim(kind) <> '')
 );
 
-CREATE INDEX IF NOT EXISTS relation_scope_list_idx
-    ON collab.relation (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE UNIQUE INDEX IF NOT EXISTS relation_open_edge_idx
-    ON collab.relation (tenant_id, src_kind, src_id, dst_kind, dst_id, kind) WHERE valid_to IS NULL;
-CREATE INDEX IF NOT EXISTS relation_src_idx
-    ON collab.relation (tenant_id, src_kind, src_id, kind);
-CREATE INDEX IF NOT EXISTS relation_dst_idx
-    ON collab.relation (tenant_id, dst_kind, dst_id, kind);
-
-CREATE TABLE IF NOT EXISTS collab.notice (
+CREATE TABLE collab.notice (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     scope_kind TEXT NOT NULL,
@@ -321,13 +271,8 @@ CREATE TABLE IF NOT EXISTS collab.notice (
     CONSTRAINT notice_event_user_unique UNIQUE (tenant_id, event_id, user_id)
 );
 
-CREATE INDEX IF NOT EXISTS notice_scope_list_idx
-    ON collab.notice (tenant_id, scope_kind, scope_key, updated_at DESC, id);
-CREATE INDEX IF NOT EXISTS notice_user_unread_idx
-    ON collab.notice (tenant_id, user_id, read_at, created_at DESC, id);
-
 -- Process events are append-only. Corrections are new events/versions, never edits.
-CREATE OR REPLACE FUNCTION collab.event_append_only()
+CREATE FUNCTION collab.event_append_only()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -337,8 +282,60 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS event_append_only ON collab.event;
 CREATE TRIGGER event_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON collab.event
     FOR EACH STATEMENT
     EXECUTE FUNCTION collab.event_append_only();
+
+-- Event references are checked without SQL foreign keys. The target event is
+-- looked up by tenant + id and locked FOR KEY SHARE so a concurrent delete or
+-- key update of a mutable target cannot race the reference. The child scope
+-- must cover the event scope (tenant > workspace > project). Missing, cross-
+-- tenant and out-of-scope targets share one error SQLSTATE.
+CREATE FUNCTION collab.validate_event_reference()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    target_workspace UUID;
+    target_project UUID;
+BEGIN
+    SELECT e.workspace_id, e.project_id
+      INTO target_workspace, target_project
+      FROM collab.event AS e
+     WHERE e.tenant_id = NEW.tenant_id
+       AND e.id = NEW.event_id
+     FOR KEY SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'collab.% event reference is missing or outside the same tenant', TG_TABLE_NAME
+            USING ERRCODE = '23503';
+    END IF;
+    IF NOT (
+        NEW.scope_kind = 'tenant'
+        OR (NEW.scope_kind = 'workspace' AND target_workspace IS NOT NULL AND target_workspace = NEW.workspace_id)
+        OR (NEW.scope_kind = 'project' AND target_project IS NOT NULL AND target_project = NEW.project_id)
+    ) THEN
+        RAISE EXCEPTION 'collab.% event reference is outside the write scope', TG_TABLE_NAME
+            USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER outbox_event_reference_check
+    BEFORE INSERT OR UPDATE OF tenant_id, scope_kind, workspace_id, project_id, scope_key, event_id
+    ON collab.outbox
+    FOR EACH ROW
+    EXECUTE FUNCTION collab.validate_event_reference();
+
+CREATE TRIGGER inbox_event_event_reference_check
+    BEFORE INSERT OR UPDATE OF tenant_id, scope_kind, workspace_id, project_id, scope_key, event_id
+    ON collab.inbox_event
+    FOR EACH ROW
+    EXECUTE FUNCTION collab.validate_event_reference();
+
+CREATE TRIGGER notice_event_reference_check
+    BEFORE INSERT OR UPDATE OF tenant_id, scope_kind, workspace_id, project_id, scope_key, event_id
+    ON collab.notice
+    FOR EACH ROW
+    EXECUTE FUNCTION collab.validate_event_reference();

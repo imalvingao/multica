@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,8 +88,13 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(up) error = %v", err)
 	}
-	if len(result.Applied) != 1 || result.Applied[0] != "v01.0001_shared_foundation" {
-		t.Fatalf("applied = %v, want [v01.0001_shared_foundation]", result.Applied)
+	if len(result.Applied) != len(plan) {
+		t.Fatalf("applied count = %d, want %d", len(result.Applied), len(plan))
+	}
+	for i := range plan {
+		if result.Applied[i] != plan[i].Version {
+			t.Fatalf("applied[%d] = %q, want %q", i, result.Applied[i], plan[i].Version)
+		}
 	}
 	if len(result.RolledBack) != 0 {
 		t.Fatalf("rolled back = %v, want empty", result.RolledBack)
@@ -280,8 +286,21 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 			t.Errorf("missing index %s", name)
 		}
 	}
+	var invalidIndexCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'collab' AND NOT i.indisvalid
+	`).Scan(&invalidIndexCount); err != nil {
+		t.Fatalf("count invalid collab indexes: %v", err)
+	}
+	if invalidIndexCount != 0 {
+		t.Errorf("invalid collab indexes = %d, want 0", invalidIndexCount)
+	}
 
-	// Append-only trigger and function exist.
+	// Append-only trigger, event-reference triggers and their functions exist.
 	var triggerCount, functionCount int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM pg_trigger t
@@ -294,27 +313,64 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if triggerCount != 1 {
 		t.Errorf("event append-only trigger count = %d, want 1", triggerCount)
 	}
+	referenceTriggers := map[string]string{
+		"outbox":      "outbox_event_reference_check",
+		"inbox_event": "inbox_event_event_reference_check",
+		"notice":      "notice_event_reference_check",
+	}
+	for table, trigger := range referenceTriggers {
+		var count int
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_trigger t
+			JOIN pg_class c ON c.oid = t.tgrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'collab' AND c.relname = $1
+			  AND t.tgname = $2 AND NOT t.tgisinternal`, table, trigger).Scan(&count); err != nil {
+			t.Fatalf("check %s reference trigger: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("%s reference trigger count = %d, want 1", table, count)
+		}
+	}
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM pg_proc p
 		JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'collab' AND p.proname = 'event_append_only'`).Scan(&functionCount); err != nil {
-		t.Fatalf("check event function: %v", err)
+		WHERE n.nspname = 'collab' AND p.proname IN ('event_append_only', 'validate_event_reference')`).Scan(&functionCount); err != nil {
+		t.Fatalf("check collab trigger functions: %v", err)
 	}
-	if functionCount != 1 {
-		t.Errorf("event append-only function count = %d, want 1", functionCount)
+	if functionCount != 2 {
+		t.Errorf("collab trigger function count = %d, want 2", functionCount)
 	}
 
-	// Ledger row.
-	var version, checksum string
-	var appliedAt time.Time
-	if err := pool.QueryRow(ctx, `SELECT version, checksum, applied_at FROM collab.schema_version`).Scan(&version, &checksum, &appliedAt); err != nil {
+	// Ledger rows cover every applied version with matching checksums.
+	rows, err = pool.Query(ctx, `SELECT version, checksum, applied_at FROM collab.schema_version ORDER BY version`)
+	if err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if version != plan[0].Version || checksum != plan[0].Checksum {
-		t.Errorf("ledger = (%q, %q), want (%q, %q)", version, checksum, plan[0].Version, plan[0].Checksum)
+	var ledgerRows int
+	for rows.Next() {
+		var version, checksum string
+		var appliedAt time.Time
+		if err := rows.Scan(&version, &checksum, &appliedAt); err != nil {
+			t.Fatalf("scan ledger row: %v", err)
+		}
+		if ledgerRows >= len(plan) {
+			t.Fatalf("unexpected extra ledger row %q", version)
+		}
+		if version != plan[ledgerRows].Version || checksum != plan[ledgerRows].Checksum {
+			t.Errorf("ledger[%d] = (%q, %q), want (%q, %q)", ledgerRows, version, checksum, plan[ledgerRows].Version, plan[ledgerRows].Checksum)
+		}
+		if appliedAt.IsZero() {
+			t.Errorf("ledger %s applied_at must be populated", version)
+		}
+		ledgerRows++
 	}
-	if appliedAt.IsZero() {
-		t.Error("applied_at must be populated")
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ledger rows: %v", err)
+	}
+	if ledgerRows != len(plan) {
+		t.Errorf("ledger row count = %d, want %d", ledgerRows, len(plan))
 	}
 
 	// Second up is a no-op.
@@ -357,10 +413,18 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 	workspaceScope, _ := sharedWorkspaceScope(tenant, workspace)
 	projectScope, _ := sharedProjectScope(tenant, workspace, project)
 
-	// Every table accepts all three legal scope shapes.
-	for _, table := range V01TableNamesForTest() {
-		for _, scope := range []scopeForTest{tenantScope, workspaceScope, projectScope} {
+	// Seed one event per scope so outbox/inbox_event/notice reference rows are
+	// valid for the reference trigger; each table then accepts all legal scopes.
+	eventIDs := map[string]uuid.UUID{}
+	for _, scope := range []scopeForTest{tenantScope, workspaceScope, projectScope} {
+		eventID, err := insertTestEvent(ctx, pool, scope.scope)
+		if err != nil {
+			t.Fatalf("seed %s event: %v", scope.scope.Kind, err)
+		}
+		eventIDs[scope.scope.Kind] = eventID
+		for _, table := range V01TableNamesForTest() {
 			cols, vals := defaultExtras(table)
+			vals = setEventID(cols, vals, eventIDs[scope.scope.Kind])
 			if err := insertCollabRow(ctx, pool, table, scope.scope, 1, cols, vals); err != nil {
 				t.Errorf("%s insert valid %s scope failed: %v", table, scope.scope.Kind, err)
 			}
@@ -382,6 +446,12 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		{"unknown_scope_kind", scopeForTest{scope: testScope{Kind: "global", TenantID: tenant, ScopeKey: tenant}}},
 	}
 	for _, table := range V01TableNamesForTest() {
+		triggerName := eventReferenceTrigger(table)
+		if triggerName != "" {
+			if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE collab.%s DISABLE TRIGGER %s", table, triggerName)); err != nil {
+				t.Fatalf("disable %s trigger for scope constraint checks: %v", table, err)
+			}
+		}
 		for _, invalid := range invalidScopes {
 			cols, vals := defaultExtras(table)
 			err := insertCollabRow(ctx, pool, table, invalid.scope.scope, 1, cols, vals)
@@ -390,6 +460,11 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		cols, vals := defaultExtras(table)
 		err := insertCollabRow(ctx, pool, table, tenantScope.scope, 0, cols, vals)
 		assertPgError(t, err, "23514", table+"_rev_check")
+		if triggerName != "" {
+			if _, err := pool.Exec(ctx, fmt.Sprintf("ALTER TABLE collab.%s ENABLE TRIGGER %s", table, triggerName)); err != nil {
+				t.Fatalf("enable %s trigger after scope constraint checks: %v", table, err)
+			}
+		}
 	}
 
 	// Business check constraints.
@@ -418,12 +493,12 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		{
 			"outbox negative attempt", "outbox",
 			[]string{"event_id", "destination", "attempt", "next_at", "lease", "status"},
-			[]any{uuid.New(), "webhook", -1, testNow.Add(time.Minute), nil, "pending"}, "outbox_attempt_non_negative_check",
+			[]any{eventIDs["tenant"], "webhook", -1, testNow.Add(time.Minute), nil, "pending"}, "outbox_attempt_non_negative_check",
 		},
 		{
 			"outbox unsupported status", "outbox",
 			[]string{"event_id", "destination", "attempt", "next_at", "lease", "status"},
-			[]any{uuid.New(), "webhook", 0, testNow.Add(time.Minute), nil, "queued"}, "outbox_status_check",
+			[]any{eventIDs["tenant"], "webhook", 0, testNow.Add(time.Minute), nil, "queued"}, "outbox_status_check",
 		},
 		{
 			"projection negative last_seq", "projection",
@@ -489,11 +564,11 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		t.Errorf("event next seq should be allowed: %v", err)
 	}
 
-	outboxEvent := uuid.New()
+	outboxEvent := eventIDs["tenant"]
 	assertUnique(t, "outbox", tenantScope.scope,
 		[]string{"event_id", "destination", "attempt", "next_at", "lease", "status"},
 		[]any{outboxEvent, "webhook", 0, testNow.Add(time.Minute), nil, "pending"}, "outbox_event_destination_unique")
-	inboxEvent := uuid.New()
+	inboxEvent := eventIDs["tenant"]
 	assertUnique(t, "inbox_event", tenantScope.scope,
 		[]string{"consumer", "event_id"},
 		[]any{"consumer-1", inboxEvent}, "inbox_event_consumer_event_unique")
@@ -501,7 +576,7 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 	assertUnique(t, "projection", tenantScope.scope,
 		[]string{"source", "id_ref", "last_seq", "data"},
 		[]any{"stream-1", projectionRef, int64(0), map[string]any{}}, "projection_source_id_ref_unique")
-	noticeEvent := uuid.New()
+	noticeEvent := eventIDs["tenant"]
 	noticeUser := uuid.New()
 	assertUnique(t, "notice", tenantScope.scope,
 		[]string{"event_id", "user_id", "read_at"},
@@ -576,8 +651,14 @@ func TestV01DownRollbackAndChecksumGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(down) error = %v", err)
 	}
-	if len(result.RolledBack) != 1 || result.RolledBack[0] != version {
-		t.Fatalf("rolled back = %v, want [%s]", result.RolledBack, version)
+	if len(result.RolledBack) != len(plan) {
+		t.Fatalf("rolled back count = %d, want %d (%v)", len(result.RolledBack), len(plan), result.RolledBack)
+	}
+	for i := range plan {
+		want := plan[len(plan)-1-i].Version
+		if result.RolledBack[i] != want {
+			t.Fatalf("rolled back[%d] = %q, want %q", i, result.RolledBack[i], want)
+		}
 	}
 	if len(result.Applied) != 0 {
 		t.Fatalf("applied during down = %v, want none", result.Applied)
@@ -601,11 +682,11 @@ func TestV01DownRollbackAndChecksumGuard(t *testing.T) {
 	var functionCount int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'collab' AND p.proname = 'event_append_only'`).Scan(&functionCount); err != nil {
-		t.Fatalf("count event function after down: %v", err)
+		WHERE n.nspname = 'collab' AND p.proname IN ('event_append_only', 'validate_event_reference')`).Scan(&functionCount); err != nil {
+		t.Fatalf("count collab trigger functions after down: %v", err)
 	}
 	if functionCount != 0 {
-		t.Errorf("event append-only function count after down = %d, want 0", functionCount)
+		t.Errorf("collab trigger function count after down = %d, want 0", functionCount)
 	}
 
 	// Repeated down is a no-op.
@@ -685,22 +766,22 @@ func TestV01ConcurrentRunsSerialize(t *testing.T) {
 		}
 		totalApplied += len(out.result.Applied)
 	}
-	if totalApplied != 1 {
-		t.Errorf("total applied across concurrent runs = %d, want 1", totalApplied)
+	if totalApplied != len(plan) {
+		t.Errorf("total applied across concurrent runs = %d, want %d", totalApplied, len(plan))
 	}
 	var ledgerRows int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
 		t.Fatalf("count ledger rows: %v", err)
 	}
-	if ledgerRows != 1 {
-		t.Errorf("ledger rows = %d, want 1", ledgerRows)
+	if ledgerRows != len(plan) {
+		t.Errorf("ledger rows = %d, want %d", ledgerRows, len(plan))
 	}
-	var version string
-	if err := pool.QueryRow(ctx, `SELECT version FROM collab.schema_version`).Scan(&version); err != nil {
-		t.Fatalf("read ledger version: %v", err)
+	var versionCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version WHERE version = $1`, plan[0].Version).Scan(&versionCount); err != nil {
+		t.Fatalf("check ledger version: %v", err)
 	}
-	if version != plan[0].Version {
-		t.Errorf("ledger version = %q, want %q", version, plan[0].Version)
+	if versionCount != 1 {
+		t.Errorf("ledger rows for %q = %d, want 1", plan[0].Version, versionCount)
 	}
 }
 
@@ -717,8 +798,8 @@ func TestV01DownTargetKeepsCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(down --to current) error = %v", err)
 	}
-	if len(result.RolledBack) != 0 {
-		t.Errorf("down --to current rolled back = %v, want none", result.RolledBack)
+	if len(result.RolledBack) != len(plan)-1 {
+		t.Errorf("down --to base rolled back = %d versions, want %d", len(result.RolledBack), len(plan)-1)
 	}
 	var ledgerRows int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
@@ -727,9 +808,500 @@ func TestV01DownTargetKeepsCurrent(t *testing.T) {
 	if ledgerRows != 1 {
 		t.Errorf("ledger rows after down --to current = %d, want 1", ledgerRows)
 	}
+	var policyExists bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('collab.policy') IS NOT NULL`).Scan(&policyExists); err != nil {
+		t.Fatalf("check base table after down --to: %v", err)
+	}
+	if !policyExists {
+		t.Error("down --to base must keep the base table migration applied")
+	}
 	if _, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.9999_missing"}); err == nil {
 		t.Error("down with unknown target must fail")
 	}
+}
+
+func TestV01ReferenceValidation(t *testing.T) {
+	pool, ctx := newCollabTestPool(t)
+	if _, err := Run(ctx, pool, Options{Direction: Up}); err != nil {
+		t.Fatalf("Run(up) error = %v", err)
+	}
+
+	tenantA := uuid.New()
+	tenantScope, _ := sharedTenantScope(tenantA)
+	workspaceA := uuid.New()
+	workspaceScope, _ := sharedWorkspaceScope(tenantA, workspaceA)
+	projectA1 := uuid.New()
+	projectScope1, _ := sharedProjectScope(tenantA, workspaceA, projectA1)
+	projectA2 := uuid.New()
+	projectScope2, _ := sharedProjectScope(tenantA, workspaceA, projectA2)
+	workspaceB := uuid.New()
+	workspaceBScope, _ := sharedWorkspaceScope(tenantA, workspaceB)
+	tenantB := uuid.New()
+	tenantBScope, _ := sharedTenantScope(tenantB)
+
+	eventTenant, err := insertTestEvent(ctx, pool, tenantScope.scope)
+	if err != nil {
+		t.Fatalf("seed tenant event: %v", err)
+	}
+	eventWorkspace, err := insertTestEvent(ctx, pool, workspaceScope.scope)
+	if err != nil {
+		t.Fatalf("seed workspace event: %v", err)
+	}
+	eventProject, err := insertTestEvent(ctx, pool, projectScope1.scope)
+	if err != nil {
+		t.Fatalf("seed project event: %v", err)
+	}
+	eventWorkspaceB, err := insertTestEvent(ctx, pool, workspaceBScope.scope)
+	if err != nil {
+		t.Fatalf("seed other workspace event: %v", err)
+	}
+	eventTenantB, err := insertTestEvent(ctx, pool, tenantBScope.scope)
+	if err != nil {
+		t.Fatalf("seed tenant B event: %v", err)
+	}
+
+	refTables := []string{"outbox", "inbox_event", "notice"}
+	tableCount := func(table string) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM collab."+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return count
+	}
+	insertRef := func(table string, scope testScope, eventID uuid.UUID) error {
+		cols, vals := referenceExtras(table, eventID)
+		return insertCollabRow(ctx, pool, table, scope, 1, cols, vals)
+	}
+
+	// Positive containment: same tenant and child scope covering target scope.
+	for _, table := range refTables {
+		validRows := []struct {
+			name    string
+			scope   testScope
+			eventID uuid.UUID
+		}{
+			{"tenant_covers_tenant", tenantScope.scope, eventTenant},
+			{"workspace_covers_workspace", workspaceScope.scope, eventWorkspace},
+			{"workspace_covers_project", workspaceScope.scope, eventProject},
+			{"project_covers_project", projectScope1.scope, eventProject},
+		}
+		for _, row := range validRows {
+			if err := insertRef(table, row.scope, row.eventID); err != nil {
+				t.Errorf("%s %s should succeed: %v", table, row.name, err)
+			}
+		}
+	}
+
+	// Negative cases: cross-tenant, out-of-bounds scope, dangling target.
+	rejectCases := []struct {
+		name    string
+		scope   testScope
+		eventID uuid.UUID
+	}{
+		{"cross_tenant", tenantBScope.scope, eventTenant},
+		{"cross_tenant_child_of_target", tenantScope.scope, eventTenantB},
+		{"project_outside_event_project", projectScope2.scope, eventProject},
+		{"workspace_outside_event_workspace", workspaceScope.scope, eventWorkspaceB},
+		{"project_cannot_cover_workspace", projectScope1.scope, eventWorkspace},
+		{"workspace_cannot_cover_tenant", workspaceScope.scope, eventTenant},
+		{"dangling_event", tenantScope.scope, uuid.New()},
+	}
+	for _, table := range refTables {
+		for _, tc := range rejectCases {
+			before := tableCount(table)
+			err := insertRef(table, tc.scope, tc.eventID)
+			assertPgError(t, err, "23503", "")
+			if after := tableCount(table); after != before {
+				t.Errorf("%s %s failed write left residue: before=%d after=%d", table, tc.name, before, after)
+			}
+		}
+	}
+
+	// Updating a reference or narrowing its scope is validated the same way,
+	// and a rejected update leaves the original row untouched.
+	cols, vals := referenceExtras("outbox", eventTenant)
+	if err := insertCollabRow(ctx, pool, "outbox", tenantScope.scope, 1, cols, vals); err != nil {
+		t.Fatalf("seed updatable outbox: %v", err)
+	}
+	var outboxID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM collab.outbox WHERE event_id = $1 AND destination = $2`, eventTenant, vals[1]).Scan(&outboxID); err != nil {
+		t.Fatalf("find seeded outbox: %v", err)
+	}
+	_, err = pool.Exec(ctx, `UPDATE collab.outbox SET event_id = $1 WHERE id = $2`, eventTenantB, outboxID)
+	assertPgError(t, err, "23503", "")
+	_, err = pool.Exec(ctx, `UPDATE collab.outbox SET scope_kind = 'project', workspace_id = $1, project_id = $2, scope_key = $2 WHERE id = $3`, workspaceA, projectA2, outboxID)
+	assertPgError(t, err, "23503", "")
+	var gotEvent uuid.UUID
+	var gotScope string
+	if err := pool.QueryRow(ctx, `SELECT event_id, scope_kind FROM collab.outbox WHERE id = $1`, outboxID).Scan(&gotEvent, &gotScope); err != nil {
+		t.Fatalf("read outbox after rejected updates: %v", err)
+	}
+	if gotEvent != eventTenant || gotScope != "tenant" {
+		t.Errorf("rejected update changed row: event=%s scope=%s", gotEvent, gotScope)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET event_id = $1 WHERE id = $2`, eventProject, outboxID); err != nil {
+		t.Errorf("tenant outbox should be able to reference project event: %v", err)
+	}
+}
+
+func TestV01StrictObjectCreationPreservesExistingObjects(t *testing.T) {
+	const policyDDL = `
+CREATE TABLE collab.policy (
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    tenant_id UUID NOT NULL,
+    scope_kind TEXT NOT NULL,
+    workspace_id UUID,
+    project_id UUID,
+    scope_key UUID NOT NULL,
+    rev BIGINT NOT NULL DEFAULT 1,
+    created_by UUID NOT NULL,
+    updated_by UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    action TEXT NOT NULL,
+    subject_kind TEXT NOT NULL,
+    subject_id UUID NOT NULL,
+    effect TEXT NOT NULL,
+    CONSTRAINT policy_pkey PRIMARY KEY (id),
+    CONSTRAINT policy_tenant_id_id_key UNIQUE (tenant_id, id),
+    CONSTRAINT policy_scope_check CHECK (
+        (scope_kind = 'tenant' AND workspace_id IS NULL AND project_id IS NULL AND scope_key = tenant_id)
+        OR (scope_kind = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND scope_key = workspace_id)
+        OR (scope_kind = 'project' AND workspace_id IS NOT NULL AND project_id IS NOT NULL AND scope_key = project_id)
+    ),
+    CONSTRAINT policy_rev_check CHECK (rev >= 1),
+    CONSTRAINT policy_effect_check CHECK (effect IN ('allow', 'deny')),
+    CONSTRAINT policy_non_empty_check CHECK (btrim(action) <> '' AND btrim(subject_kind) <> '')
+);`
+	const ledgerDDL = `
+CREATE TABLE collab.schema_version (
+    version TEXT PRIMARY KEY,
+    checksum TEXT NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);`
+
+	t.Run("compatible policy table with data blocks up and is not dropped by down", func(t *testing.T) {
+		pool, ctx := newCollabTestPool(t)
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA collab"); err != nil {
+			t.Fatalf("create collab schema: %v", err)
+		}
+		if _, err := pool.Exec(ctx, ledgerDDL); err != nil {
+			t.Fatalf("create ledger: %v", err)
+		}
+		if _, err := pool.Exec(ctx, policyDDL); err != nil {
+			t.Fatalf("create pre-existing policy: %v", err)
+		}
+		existingID := uuid.New()
+		tenant := uuid.New()
+		actor := uuid.New()
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO collab.policy (
+				id, tenant_id, scope_kind, workspace_id, project_id, scope_key,
+				rev, created_by, updated_by, created_at, updated_at,
+				action, subject_kind, subject_id, effect
+			) VALUES ($1,$2,'tenant',NULL,NULL,$2,1,$3,$3,$4,$4,'read','user',$5,'allow')
+		`, existingID, tenant, actor, testNow, uuid.New()); err != nil {
+			t.Fatalf("seed pre-existing policy row: %v", err)
+		}
+
+		policyDefinition := func() string {
+			t.Helper()
+			var columns, constraints string
+			if err := pool.QueryRow(ctx, `
+				SELECT COALESCE(string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY ordinal_position), '')
+				FROM information_schema.columns WHERE table_schema = 'collab' AND table_name = 'policy'
+			`).Scan(&columns); err != nil {
+				t.Fatalf("read policy columns: %v", err)
+			}
+			if err := pool.QueryRow(ctx, `
+				SELECT COALESCE(string_agg(conname || ':' || contype::text || ':' || pg_get_constraintdef(oid), ',' ORDER BY conname), '')
+				FROM pg_constraint WHERE conrelid = 'collab.policy'::regclass
+			`).Scan(&constraints); err != nil {
+				t.Fatalf("read policy constraints: %v", err)
+			}
+			return columns + "|" + constraints
+		}
+		rowSnapshot := func() string {
+			t.Helper()
+			var snapshot string
+			if err := pool.QueryRow(ctx, `
+				SELECT id::text || '|' || tenant_id::text || '|' || action || '|' || effect
+				FROM collab.policy WHERE id = $1
+			`, existingID).Scan(&snapshot); err != nil {
+				t.Fatalf("read pre-existing policy row: %v", err)
+			}
+			return snapshot
+		}
+		definitionBefore := policyDefinition()
+		rowBefore := rowSnapshot()
+
+		if _, err := Run(ctx, pool, Options{Direction: Up}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "policy") {
+			t.Fatalf("Run(up) with pre-existing policy error = %v, want policy conflict", err)
+		}
+		var ledgerRows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+			t.Fatalf("count ledger after conflict: %v", err)
+		}
+		if ledgerRows != 0 {
+			t.Errorf("ledger rows after conflict = %d, want 0", ledgerRows)
+		}
+		if definitionBefore != policyDefinition() {
+			t.Error("policy table definition changed after conflict")
+		}
+		if rowBefore != rowSnapshot() {
+			t.Error("pre-existing policy row changed after conflict")
+		}
+		var extraTables int
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM information_schema.tables
+			WHERE table_schema = 'collab' AND table_name NOT IN ('schema_version', 'policy')
+		`).Scan(&extraTables); err != nil {
+			t.Fatalf("count tables after conflict: %v", err)
+		}
+		if extraTables != 0 {
+			t.Errorf("tables created despite conflict = %d, want 0", extraTables)
+		}
+
+		result, err := Run(ctx, pool, Options{Direction: Down})
+		if err != nil {
+			t.Fatalf("Run(down) with empty ledger error = %v", err)
+		}
+		if len(result.RolledBack) != 0 {
+			t.Errorf("Run(down) rolled back = %v, want none", result.RolledBack)
+		}
+		if definitionBefore != policyDefinition() || rowBefore != rowSnapshot() {
+			t.Error("down with empty ledger touched pre-existing policy")
+		}
+	})
+
+	t.Run("pre-existing function blocks up and keeps its definition", func(t *testing.T) {
+		pool, ctx := newCollabTestPool(t)
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA collab"); err != nil {
+			t.Fatalf("create collab schema: %v", err)
+		}
+		if _, err := pool.Exec(ctx, ledgerDDL); err != nil {
+			t.Fatalf("create ledger: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `CREATE FUNCTION collab.event_append_only() RETURNS integer LANGUAGE sql AS 'SELECT 42'`); err != nil {
+			t.Fatalf("create pre-existing function: %v", err)
+		}
+		var definitionBefore string
+		if err := pool.QueryRow(ctx, `SELECT pg_get_functiondef('collab.event_append_only()'::regprocedure)`).Scan(&definitionBefore); err != nil {
+			t.Fatalf("read function definition: %v", err)
+		}
+		if _, err := Run(ctx, pool, Options{Direction: Up}); err == nil || !strings.Contains(err.Error(), "event_append_only") {
+			t.Fatalf("Run(up) with pre-existing function error = %v, want function conflict", err)
+		}
+		var definitionAfter string
+		if err := pool.QueryRow(ctx, `SELECT pg_get_functiondef('collab.event_append_only()'::regprocedure)`).Scan(&definitionAfter); err != nil {
+			t.Fatalf("re-read function definition: %v", err)
+		}
+		if definitionAfter != definitionBefore {
+			t.Error("pre-existing function definition changed after conflict")
+		}
+		var ledgerRows, baseTables int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+			t.Fatalf("count ledger after function conflict: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM information_schema.tables
+			WHERE table_schema = 'collab' AND table_name <> 'schema_version'
+		`).Scan(&baseTables); err != nil {
+			t.Fatalf("count tables after function conflict: %v", err)
+		}
+		if ledgerRows != 0 || baseTables != 0 {
+			t.Errorf("after function conflict ledgerRows=%d baseTables=%d, want 0/0", ledgerRows, baseTables)
+		}
+	})
+
+	t.Run("foreign schema without ledger is not adopted", func(t *testing.T) {
+		pool, ctx := newCollabTestPool(t)
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA collab"); err != nil {
+			t.Fatalf("create collab schema: %v", err)
+		}
+		if _, err := pool.Exec(ctx, policyDDL); err != nil {
+			t.Fatalf("create foreign policy: %v", err)
+		}
+		if _, err := Run(ctx, pool, Options{Direction: Up}); err == nil || !strings.Contains(err.Error(), "refusing to adopt") {
+			t.Fatalf("Run(up) with foreign schema error = %v, want refusing to adopt", err)
+		}
+		var ledgerExists, policyExists bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('collab.schema_version') IS NOT NULL`).Scan(&ledgerExists); err != nil {
+			t.Fatalf("check ledger after refused adopt: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('collab.policy') IS NOT NULL`).Scan(&policyExists); err != nil {
+			t.Fatalf("check policy after refused adopt: %v", err)
+		}
+		if ledgerExists || !policyExists {
+			t.Errorf("foreign schema state ledgerExists=%v policyExists=%v, want false/true", ledgerExists, policyExists)
+		}
+	})
+}
+
+func testConcurrentIndexFS() fstest.MapFS {
+	return fstest.MapFS{
+		"v01/0001_test_table.up.sql": {Data: []byte(`
+CREATE TABLE collab.index_test (
+    id UUID PRIMARY KEY,
+    value INTEGER NOT NULL,
+    value2 INTEGER NOT NULL
+);`)},
+		"v01/0001_test_table.down.sql":      {Data: []byte("DROP TABLE collab.index_test;")},
+		"v01/0002_test_value_idx.up.sql":    {Data: []byte("-- single statement\nCREATE UNIQUE INDEX CONCURRENTLY index_test_value_idx ON collab.index_test (value);")},
+		"v01/0002_test_value_idx.down.sql":  {Data: []byte("DROP INDEX CONCURRENTLY IF EXISTS collab.index_test_value_idx;")},
+		"v01/0003_test_value2_idx.up.sql":   {Data: []byte("-- single statement\nCREATE UNIQUE INDEX CONCURRENTLY index_test_value2_idx ON collab.index_test (value2);")},
+		"v01/0003_test_value2_idx.down.sql": {Data: []byte("DROP INDEX CONCURRENTLY IF EXISTS collab.index_test_value2_idx;")},
+	}
+}
+
+func TestV01ConcurrentIndexFailureCleanupAndRetry(t *testing.T) {
+	pool, ctx := newCollabTestPool(t)
+	fsys := testConcurrentIndexFS()
+	if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: "v01.0001_test_table", FS: fsys}); err != nil {
+		t.Fatalf("apply base table migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO collab.index_test (id, value, value2)
+		VALUES ($1, 1, 10), ($2, 1, 20)
+	`, uuid.New(), uuid.New()); err != nil {
+		t.Fatalf("seed duplicate values: %v", err)
+	}
+
+	// A failed concurrent unique build leaves an INVALID index. The runner
+	// cleans its own invalid leftover and does not record the version.
+	if _, err := Run(ctx, pool, Options{Direction: Up, FS: fsys}); err == nil {
+		t.Fatal("Run(up) with duplicate values must fail")
+	}
+	var ledgerRows, relationCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+		t.Fatalf("count ledger after failed index: %v", err)
+	}
+	if ledgerRows != 1 {
+		t.Errorf("ledger rows after failed index = %d, want 1", ledgerRows)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relname = 'index_test_value_idx'`).Scan(&relationCount); err != nil {
+		t.Fatalf("check index relation after failed build: %v", err)
+	}
+	if relationCount != 0 {
+		t.Errorf("index relation after failed build = %d, want 0 (invalid leftover cleaned)", relationCount)
+	}
+
+	// Clean the duplicate and leave an invalid index from an interrupted
+	// concurrent build for the next migration; retry must clean it first.
+	if _, err := pool.Exec(ctx, `DELETE FROM collab.index_test WHERE value = 1 AND value2 = 20`); err != nil {
+		t.Fatalf("delete duplicate row: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO collab.index_test (id, value, value2) VALUES ($1, 2, 10)`, uuid.New()); err != nil {
+		t.Fatalf("seed second duplicate value2: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE UNIQUE INDEX CONCURRENTLY index_test_value2_idx ON collab.index_test (value2)`); err == nil {
+		t.Fatal("direct duplicate unique index build must fail")
+	}
+	var invalidLeftover bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_class c
+			JOIN pg_index i ON i.indexrelid = c.oid
+			WHERE c.relname = 'index_test_value2_idx' AND NOT i.indisvalid
+		)
+	`).Scan(&invalidLeftover); err != nil {
+		t.Fatalf("check invalid leftover: %v", err)
+	}
+	if !invalidLeftover {
+		t.Fatal("expected an INVALID index leftover before retry")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM collab.index_test WHERE value = 2 AND value2 = 10`); err != nil {
+		t.Fatalf("delete second duplicate row: %v", err)
+	}
+
+	result, err := Run(ctx, pool, Options{Direction: Up, FS: fsys})
+	if err != nil {
+		t.Fatalf("retry Run(up) error = %v", err)
+	}
+	if len(result.Applied) != 2 || result.Applied[0] != "v01.0002_test_value_idx" || result.Applied[1] != "v01.0003_test_value2_idx" {
+		t.Fatalf("retry applied = %v, want both index migrations", result.Applied)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+		t.Fatalf("count ledger after retry: %v", err)
+	}
+	if ledgerRows != 3 {
+		t.Errorf("ledger rows after retry = %d, want 3", ledgerRows)
+	}
+	var validIndexes int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM pg_class c
+		JOIN pg_index i ON i.indexrelid = c.oid
+		WHERE c.relname IN ('index_test_value_idx', 'index_test_value2_idx') AND i.indisvalid
+	`).Scan(&validIndexes); err != nil {
+		t.Fatalf("count valid indexes after retry: %v", err)
+	}
+	if validIndexes != 2 {
+		t.Errorf("valid indexes after retry = %d, want 2", validIndexes)
+	}
+
+	down, err := Run(ctx, pool, Options{Direction: Down, FS: fsys})
+	if err != nil {
+		t.Fatalf("Run(down) custom plan error = %v", err)
+	}
+	if len(down.RolledBack) != 3 || down.RolledBack[0] != "v01.0003_test_value2_idx" || down.RolledBack[2] != "v01.0001_test_table" {
+		t.Errorf("down rolled back = %v, want all three in reverse order", down.RolledBack)
+	}
+}
+
+func TestV01ConcurrentIndexConflictsPreserveExistingObjects(t *testing.T) {
+	t.Run("valid same-name index", func(t *testing.T) {
+		pool, ctx := newCollabTestPool(t)
+		fsys := testConcurrentIndexFS()
+		if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: "v01.0001_test_table", FS: fsys}); err != nil {
+			t.Fatalf("apply base table migration: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `CREATE INDEX CONCURRENTLY index_test_value_idx ON collab.index_test (value)`); err != nil {
+			t.Fatalf("create pre-existing index: %v", err)
+		}
+		var definitionBefore string
+		if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('collab.index_test_value_idx'::regclass)`).Scan(&definitionBefore); err != nil {
+			t.Fatalf("read existing index definition: %v", err)
+		}
+		if _, err := Run(ctx, pool, Options{Direction: Up, FS: fsys}); err == nil {
+			t.Fatal("Run(up) with pre-existing same-name index must fail")
+		}
+		var definitionAfter string
+		var ledgerRows int
+		if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('collab.index_test_value_idx'::regclass)`).Scan(&definitionAfter); err != nil {
+			t.Fatalf("re-read existing index definition: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+			t.Fatalf("count ledger after index conflict: %v", err)
+		}
+		if definitionAfter != definitionBefore {
+			t.Error("pre-existing index definition changed after conflict")
+		}
+		if ledgerRows != 1 {
+			t.Errorf("ledger rows after index conflict = %d, want 1", ledgerRows)
+		}
+	})
+
+	t.Run("non-index relation with same name", func(t *testing.T) {
+		pool, ctx := newCollabTestPool(t)
+		fsys := testConcurrentIndexFS()
+		if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: "v01.0001_test_table", FS: fsys}); err != nil {
+			t.Fatalf("apply base table migration: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `CREATE TABLE collab.index_test_value_idx (id INTEGER PRIMARY KEY)`); err != nil {
+			t.Fatalf("create pre-existing same-name table: %v", err)
+		}
+		if _, err := Run(ctx, pool, Options{Direction: Up, FS: fsys}); err == nil || !strings.Contains(err.Error(), "not an index") {
+			t.Fatalf("Run(up) with non-index relation error = %v, want not an index", err)
+		}
+		var stillExists bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('collab.index_test_value_idx') IS NOT NULL`).Scan(&stillExists); err != nil {
+			t.Fatalf("check existing relation: %v", err)
+		}
+		if !stillExists {
+			t.Error("pre-existing non-index relation was removed after conflict")
+		}
+	})
 }
 
 // --- test helpers ---
@@ -976,4 +1548,66 @@ func defaultExtras(table string) ([]string, []any) {
 	default:
 		panic("unknown table " + table)
 	}
+}
+
+func eventReferenceTrigger(table string) string {
+	switch table {
+	case "outbox":
+		return "outbox_event_reference_check"
+	case "inbox_event":
+		return "inbox_event_event_reference_check"
+	case "notice":
+		return "notice_event_reference_check"
+	default:
+		return ""
+	}
+}
+
+func referenceExtras(table string, eventID uuid.UUID) ([]string, []any) {
+	key := uuid.NewString()
+	switch table {
+	case "outbox":
+		return []string{"event_id", "destination", "attempt", "next_at", "lease", "status"},
+			[]any{eventID, "dest-" + key, 0, testNow.Add(time.Minute), nil, "pending"}
+	case "inbox_event":
+		return []string{"consumer", "event_id"},
+			[]any{"consumer-" + key, eventID}
+	case "notice":
+		return []string{"event_id", "user_id", "read_at"},
+			[]any{eventID, uuid.New(), nil}
+	default:
+		panic("table has no event reference: " + table)
+	}
+}
+
+func setEventID(cols []string, vals []any, eventID uuid.UUID) []any {
+	out := append([]any(nil), vals...)
+	for i, col := range cols {
+		if col == "event_id" {
+			out[i] = eventID
+		}
+	}
+	return out
+}
+
+func insertTestEvent(ctx context.Context, pool *pgxpool.Pool, scope testScope) (uuid.UUID, error) {
+	id := uuid.New()
+	actor := uuid.New()
+	cols := append(append([]string{}, commonInsertColumns...),
+		"stream", "seq", "type", "actor", "source", "refs", "at", "payload")
+	vals := []any{
+		id, scope.TenantID, scope.Kind, uuidOrNil(scope.WorkspaceID), uuidOrNil(scope.ProjectID), scope.ScopeKey,
+		int64(1), actor, actor, testNow, testNow,
+		"stream-" + uuid.NewString(), int64(1), "created", map[string]any{"kind": "agent"}, "api",
+		map[string]any{}, testNow, map[string]any{},
+	}
+	placeholders := make([]string, len(cols))
+	for i := range cols {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+	}
+	query := fmt.Sprintf("INSERT INTO collab.event (%s) VALUES (%s)", strings.Join(cols, ", "), strings.Join(placeholders, ", "))
+	if _, err := pool.Exec(ctx, query, vals...); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }

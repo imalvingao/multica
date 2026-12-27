@@ -10,8 +10,8 @@ import (
 func TestAllObjectSpecsCoverRequiredKinds(t *testing.T) {
 	specs := AllObjectSpecs()
 	required := []ObjectKind{
-		ObjectRequirement, ObjectEpic, ObjectStory, ObjectSolution,
-		ObjectDocument, ObjectIssue, ObjectRun, ObjectComment, ObjectAttachment,
+		ObjectTemplate, ObjectRequirement, ObjectBaseline, ObjectEpic, ObjectSolution, ObjectStory,
+		ObjectDocument, ObjectIssue, ObjectRun, ObjectComment, ObjectAttachment, ObjectNote, ObjectEvidence,
 	}
 	byKind := map[ObjectKind]ObjectSpec{}
 	for _, spec := range specs {
@@ -74,9 +74,13 @@ func TestAllObjectSpecsCoverRequiredKinds(t *testing.T) {
 			t.Errorf("missing required object kind %q", kind)
 		}
 	}
-	// Every declared target must resolve to a known spec.
+	// Every declared target must resolve to a known spec, except the explicit
+	// polymorphic collab-object target used by notes and evidence.
 	for _, spec := range specs {
 		for _, ref := range spec.VersionRefs {
+			if ref.Target == ObjectCollabObject {
+				continue
+			}
 			if _, ok := byKind[ref.Target]; !ok {
 				t.Errorf("%s.%s: target kind %q has no spec", spec.Kind, ref.Field, ref.Target)
 			}
@@ -105,6 +109,8 @@ func TestObjectSpecVersionReferences(t *testing.T) {
 		{ObjectRun, "run_ref", ObjectRun, RefReadOnlySnapshot, []string{"run_id", "issue_id", "started_at"}, "run_id", true},
 		{ObjectComment, "comment_ref", ObjectComment, RefReadOnlySnapshot, []string{"comment_id", "issue_id", "created_at"}, "comment_id", true},
 		{ObjectAttachment, "attachment_ref", ObjectAttachment, RefReadOnlySnapshot, []string{"attachment_id", "file_ref", "checksum"}, "attachment_id", true},
+		{ObjectNote, "owner_ref", ObjectCollabObject, RefFixed, []string{"owner_kind", "owner_id", "owner_version"}, "id", false},
+		{ObjectEvidence, "evidence_ref", ObjectCollabObject, RefFixed, []string{"owner_kind", "owner_id", "owner_version", "file_ref", "checksum"}, "id", false},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.kind)+"."+tt.field, func(t *testing.T) {
@@ -214,5 +220,70 @@ func TestStableIDHelpers(t *testing.T) {
 		if _, err := ParseStableID(raw); !errors.Is(err, ErrInvalidStableID) {
 			t.Errorf("ParseStableID(%q) error = %v, want ErrInvalidStableID", raw, err)
 		}
+	}
+}
+
+func TestCollabAndUpstreamCommentAttachmentSpecsStayDistinct(t *testing.T) {
+	for _, kind := range []ObjectKind{ObjectComment, ObjectAttachment} {
+		spec, ok := SpecFor(kind)
+		if !ok {
+			t.Fatalf("SpecFor(%q) not found", kind)
+		}
+		if spec.Owner != OwnerUpstreamReadOnly || spec.StableIDPolicy != IDReadOnly {
+			t.Errorf("%s must remain an upstream read-only snapshot: owner=%q policy=%q", kind, spec.Owner, spec.StableIDPolicy)
+		}
+		if spec.StableIDField == "id" {
+			t.Errorf("%s upstream stable ID must be its upstream UUID field, not collab id", kind)
+		}
+	}
+	for _, kind := range []ObjectKind{ObjectNote, ObjectEvidence} {
+		spec, ok := SpecFor(kind)
+		if !ok {
+			t.Fatalf("SpecFor(%q) not found", kind)
+		}
+		if spec.Owner != OwnerCollab || spec.StableIDPolicy != IDImmutable || spec.StableIDField != "id" {
+			t.Errorf("%s must be collab-owned with immutable id: owner=%q policy=%q field=%q", kind, spec.Owner, spec.StableIDPolicy, spec.StableIDField)
+		}
+		for _, ref := range spec.VersionRefs {
+			if ref.Mode != RefFixed {
+				t.Errorf("%s.%s must pin a fixed owning-object version, got %q", kind, ref.Field, ref.Mode)
+			}
+		}
+	}
+	evidence, _ := SpecFor(ObjectEvidence)
+	evidenceFields := evidence.ImmutableFieldSet()
+	for _, field := range []string{"id", "evidence_ref", "owner_kind", "owner_id", "owner_version", "file_ref", "checksum"} {
+		if !evidenceFields[field] {
+			t.Errorf("evidence immutable field %q missing from %v", field, evidenceFields)
+		}
+	}
+}
+
+func TestUpstreamStaleReferenceRule(t *testing.T) {
+	if got := ResolveUpstreamReference(true, true, true); got != ReferenceAvailable {
+		t.Errorf("available reference = %q, want %q", got, ReferenceAvailable)
+	}
+	for name, state := range map[string]ReferenceState{
+		"deleted":       ResolveUpstreamReference(false, true, true),
+		"invisible":     ResolveUpstreamReference(true, false, true),
+		"out_of_scope":  ResolveUpstreamReference(true, true, false),
+		"deleted_scope": ResolveUpstreamReference(false, false, false),
+	} {
+		if state != ReferenceUnavailable {
+			t.Errorf("%s reference = %q, want %q", name, state, ReferenceUnavailable)
+		}
+		if ReferenceDetailsVisible(state) {
+			t.Errorf("%s reference must not expose details", name)
+		}
+	}
+	if !ReferenceDetailsVisible(ReferenceAvailable) {
+		t.Error("available reference should expose details")
+	}
+	behavior := UpstreamStaleBehavior()
+	if !behavior.MarkUnavailable {
+		t.Error("stale reference must be marked unavailable")
+	}
+	if behavior.ExposeDetails || behavior.SilentFallback || behavior.AutoReplace || behavior.CascadeDeleteCollab {
+		t.Errorf("stale reference policy must hide details, never fall back or auto-replace, and never cascade delete: %+v", behavior)
 	}
 }

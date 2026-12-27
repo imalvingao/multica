@@ -10,13 +10,20 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
+- The v01 plan has 24 versions:
+  - `v01.0001_shared_foundation` creates the nine shared tables, the
+    `event_append_only` function/trigger, and the event-reference validation
+    function/triggers in one transactional migration.
+  - `v01.0002` through `v01.0024` each create or drop one explicit index as a
+    single `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`
+    statement in its own migration version.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
-  - `server/internal/collab/migrations`: plan loading, checksum verification,
-    runner, and the embedded SQL files.
+  - `server/internal/collab/migrations`: plan loading and validation, checksum
+    verification, strict ledger bootstrap, runner, and the embedded SQL files.
   - `server/internal/collab/shared`: scope, stable ID/version-reference specs,
-    and table models.
+    stale-reference policy, and table models.
   - `server/cmd/migrate`: existing migration command, which also accepts
     `collab <up|down> [--to <version>]`.
 - The existing `server/internal/collab` package is the realtime collaboration
@@ -54,8 +61,8 @@ Every v01 table, and every later collab table, carries these columns first:
 Each table has:
 
 - `PRIMARY KEY (id)`.
-- `UNIQUE (tenant_id, id)` — the composite identity used by application-level,
-  same-tenant relationship checks.
+- `UNIQUE (tenant_id, id)` — the composite identity used by same-tenant
+  relationship checks and event-reference lookups.
 - `<table>_scope_check`:
 
   ```sql
@@ -89,7 +96,8 @@ Permission support rules.
 
 Constraints: `policy_effect_check`, `policy_non_empty_check`.
 
-Indexes: `policy_scope_list_idx`; `policy_lookup_idx` on
+Indexes (separate concurrent migrations): `policy_scope_list_idx`;
+`policy_lookup_idx` on
 `(tenant_id, scope_kind, scope_key, action, subject_kind, subject_id)`.
 
 #### `collab.request_key`
@@ -106,8 +114,8 @@ Idempotent request results keyed per tenant, actor, and request key.
 Constraints: `UNIQUE (tenant_id, actor, key)` (`request_key_actor_key_unique`),
 `request_key_non_empty_check`.
 
-Indexes: `request_key_scope_list_idx`; `request_key_created_idx` on
-`(tenant_id, created_at DESC, id)`.
+Indexes (separate concurrent migrations): `request_key_scope_list_idx`;
+`request_key_created_idx` on `(tenant_id, created_at DESC, id)`.
 
 #### `collab.import_map`
 
@@ -123,8 +131,9 @@ Maps an imported/legacy identifier to a new stable collab ID.
 Constraints: `UNIQUE (tenant_id, source, old_id)`
 (`import_map_source_old_id_unique`), `import_map_non_empty_check`.
 
-Indexes: `import_map_scope_list_idx`; `import_map_batch_idx` on
-`(tenant_id, source, batch)`; `import_map_new_id_idx` on `(tenant_id, new_id)`.
+Indexes (separate concurrent migrations): `import_map_scope_list_idx`;
+`import_map_batch_idx` on `(tenant_id, source, batch)`;
+`import_map_new_id_idx` on `(tenant_id, new_id)`.
 
 ### Events
 
@@ -148,8 +157,8 @@ new events.
 Constraints: `event_stream_seq_unique`, `event_seq_positive_check`,
 `event_actor_object_check`, `event_non_empty_check`.
 
-Indexes: `event_scope_list_idx`; `event_at_idx` on
-`(tenant_id, at DESC, id)`; `event_type_at_idx` on
+Indexes (separate concurrent migrations): `event_scope_list_idx`;
+`event_at_idx` on `(tenant_id, at DESC, id)`; `event_type_at_idx` on
 `(tenant_id, type, at DESC, id)`.
 
 #### `collab.outbox`
@@ -158,7 +167,7 @@ Per-destination delivery state for events.
 
 | Column | Type | Rules |
 | --- | --- | --- |
-| `event_id` | `UUID` | Required; unique per `(tenant_id, event_id, destination)`. |
+| `event_id` | `UUID` | Required; validated against `collab.event` in the same tenant and write scope. Unique per `(tenant_id, event_id, destination)`. |
 | `destination` | `TEXT` | Required, non-blank. |
 | `attempt` | `INTEGER` | Required, default `0`, `attempt >= 0`. |
 | `next_at` | `TIMESTAMPTZ` | Required, default `now()`. |
@@ -169,9 +178,9 @@ Constraints: `outbox_event_destination_unique`,
 `outbox_attempt_non_negative_check`, `outbox_status_check`,
 `outbox_non_empty_check`.
 
-Indexes: `outbox_scope_list_idx`; `outbox_dispatch_idx` on
-`(tenant_id, status, next_at, id)`; partial `outbox_lease_idx` on
-`(tenant_id, lease) WHERE lease IS NOT NULL`.
+Indexes (separate concurrent migrations): `outbox_scope_list_idx`;
+`outbox_dispatch_idx` on `(tenant_id, status, next_at, id)`; partial
+`outbox_lease_idx` on `(tenant_id, lease) WHERE lease IS NOT NULL`.
 
 #### `collab.inbox_event`
 
@@ -180,12 +189,12 @@ Consumer deduplication of processed events.
 | Column | Type | Rules |
 | --- | --- | --- |
 | `consumer` | `TEXT` | Required, non-blank. |
-| `event_id` | `UUID` | Required; unique per `(tenant_id, consumer, event_id)`. |
+| `event_id` | `UUID` | Required; validated against `collab.event` in the same tenant and write scope. Unique per `(tenant_id, consumer, event_id)`. |
 
 Constraints: `inbox_event_consumer_event_unique`, `inbox_event_non_empty_check`.
 
-Indexes: `inbox_event_scope_list_idx`; `inbox_event_event_idx` on
-`(tenant_id, event_id)`.
+Indexes (separate concurrent migrations): `inbox_event_scope_list_idx`;
+`inbox_event_event_idx` on `(tenant_id, event_id)`.
 
 #### `collab.projection`
 
@@ -201,8 +210,8 @@ Materialized read model checkpoint and data per source/object.
 Constraints: `projection_source_id_ref_unique`,
 `projection_last_seq_non_negative_check`, `projection_non_empty_check`.
 
-Indexes: `projection_scope_list_idx`; `projection_source_idx` on
-`(tenant_id, source, updated_at DESC, id)`.
+Indexes (separate concurrent migrations): `projection_scope_list_idx`;
+`projection_source_idx` on `(tenant_id, source, updated_at DESC, id)`.
 
 #### `collab.relation`
 
@@ -222,9 +231,14 @@ Constraints: `relation_valid_window_check`, `relation_non_empty_check`.
 At most one open edge (`valid_to IS NULL`) may exist per
 `(tenant_id, src_kind, src_id, dst_kind, dst_id, kind)`.
 
-Indexes: `relation_scope_list_idx`; partial unique `relation_open_edge_idx`;
-`relation_src_idx` on `(tenant_id, src_kind, src_id, kind)`;
-`relation_dst_idx` on `(tenant_id, dst_kind, dst_id, kind)`.
+Indexes (separate concurrent migrations): `relation_scope_list_idx`; partial
+unique `relation_open_edge_idx`; `relation_src_idx` on
+`(tenant_id, src_kind, src_id, kind)`; `relation_dst_idx` on
+`(tenant_id, dst_kind, dst_id, kind)`.
+
+Dynamic target validation for `relation` endpoints and `projection.id_ref` is
+deferred to the slices that introduce the referenced object kinds (see
+"Relationship enforcement" for the required extension pattern).
 
 #### `collab.notice`
 
@@ -232,32 +246,126 @@ Per-user notifications derived from events.
 
 | Column | Type | Rules |
 | --- | --- | --- |
-| `event_id` | `UUID` | Required; unique per `(tenant_id, event_id, user_id)`. |
+| `event_id` | `UUID` | Required; validated against `collab.event` in the same tenant and write scope. Unique per `(tenant_id, event_id, user_id)`. |
 | `user_id` | `UUID` | Required. |
 | `read_at` | `TIMESTAMPTZ` | Nullable. |
 
 Constraints: `notice_event_user_unique`.
 
-Indexes: `notice_scope_list_idx`; `notice_user_unread_idx` on
+Indexes (separate concurrent migrations): `notice_scope_list_idx`;
+`notice_user_unread_idx` on
 `(tenant_id, user_id, read_at, created_at DESC, id)`.
 
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
-constraints. Relationships between collab rows are validated in application
-code within the same transaction, using `(tenant_id, id)` to prove that a
-referenced row belongs to the same tenant. Cross-scope references additionally
-re-check containment (`tenant` contains `workspace` and `project`, `workspace`
-contains its projects, `project` contains only itself) and workspace/project
-membership. Upstream identifiers are read-only references; ownership and
-workspace membership are re-checked in the transaction, and stale references
-are marked unavailable rather than cascade-deleted.
+constraints. Executable checks live in the database or in a non-bypassable
+transactional write entry, never only in callers that happen to remember them.
 
-The v01 tables are new tables created in an empty namespace, so their indexes
-are ordinary `CREATE INDEX` statements executed inside the migration runner's
-per-migration transaction. Future migrations that add indexes to existing
-populated tables should follow the repository migration-safety rules
-(including concurrent index creation and cleanup registration where required).
+### Event references (implemented in v01)
+
+`collab.outbox.event_id`, `collab.inbox_event.event_id`, and
+`collab.notice.event_id` are validated by the `BEFORE INSERT OR UPDATE OF
+tenant_id, scope_kind, workspace_id, project_id, scope_key, event_id` triggers
+`outbox_event_reference_check`, `inbox_event_event_reference_check`, and
+`notice_event_reference_check`, all calling
+`collab.validate_event_reference()`. The trigger:
+
+1. Looks up `collab.event` by `(tenant_id, id)` using `FOR KEY SHARE`, so a
+   concurrent delete of the target is blocked until the referencing write
+   finishes.
+2. Rejects a missing or cross-tenant event with SQLSTATE `23503`.
+3. Requires the referencing row's scope to cover the event's scope:
+   `tenant` covers every event in the same tenant; `workspace` covers events in
+   that workspace and its projects; `project` covers events in that project
+   only. Out-of-scope references are rejected with SQLSTATE `23503`.
+4. Rejects updates that change a scope or `event_id` into an invalid state; the
+   original row remains unchanged.
+
+A rejected write rolls back its statement and leaves zero rows behind. The
+`event_append_only` trigger prevents deleting or mutating events, so valid
+references cannot dangle.
+
+### Dynamic targets and later slices
+
+`relation` (`src_kind/src_id`, `dst_kind/dst_id`) and `projection.id_ref` are
+polymorphic and v01 does not yet validate them, because their target object
+tables arrive in later slices. Each slice that introduces an object kind must
+register its type, tenant+id lookup, and scope containment in an executable
+check (a database trigger/constraint following the event-reference pattern, or
+a non-bypassable transactional write entry that performs the same lookup and
+validation under a compatible lock). The slice must ship conflict tests:
+same-tenant success, cross-tenant rejection, out-of-scope rejection, dangling
+target rejection (or explicit stale handling for upstream references), and zero
+residue on failed writes.
+
+### Upstream read-only references
+
+Upstream Multica identifiers (`issue`, `run`, upstream issue `comment`, upstream
+issue `attachment`) are read-only references. On every write and every read
+that materializes them, ownership, visibility, and workspace/project scope are
+re-checked in the transaction. If the upstream object was deleted, is no longer
+visible to the reader, or is outside the reader's scope, the reference becomes
+`unavailable` / stale:
+
+- details of the referenced object are hidden and existence is not leaked;
+- there is no silent fallback and no automatic replacement with another object;
+- deleting or invalidating an upstream object never cascades a delete to collab
+  business objects that reference it.
+
+`shared.ResolveUpstreamReference(found, visible, inScope)` collapses all three
+stale causes to the same unavailable state, and
+`shared.ReferenceDetailsVisible` returns false for it.
+
+## Index strategy
+
+Every explicit index in v01 is created and dropped concurrently:
+
+- `v01.0002` through `v01.0024` each contain exactly one
+  `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
+  `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
+  `.down.sql`.
+- The base migration `v01.0001_shared_foundation` contains no explicit index
+  DDL.
+- `LoadPlan` validates that every index DDL statement is concurrent, that the
+  up and down directions of a concurrent-index version form a single-statement
+  pair targeting the same schema and index name, and that the up statement does
+  not use `IF NOT EXISTS`. It derives the cleanup registry via
+  `ConcurrentIndexCleanups(plan)`.
+- The runner executes concurrent-index migrations outside a transaction. Before
+  running, and after a failed attempt, it inspects `pg_class`/`pg_index` for the
+  registered schema/table/name:
+  - no matching relation: proceed;
+  - matching valid index: do not touch it; the up statement then fails on the
+    name conflict, and the migration is not recorded;
+  - matching `INVALID` index (for example left by an interrupted concurrent
+    build): drop it and retry;
+  - matching non-index relation or an index on another table: refuse to drop
+    it and fail without altering it.
+- On up failure, any leftover `INVALID` matching index is cleaned up with a
+  cancellation-independent context; if recording the ledger row fails after the
+  index was built, the newly built index is dropped. On down, the index is
+  dropped outside a transaction and its ledger row is deleted in a following
+  short transaction. A rerun after cleanup or a crash resumes from the ledger.
+
+## Strict object creation and rollback
+
+- The base migration SQL uses bare `CREATE TABLE`, `CREATE FUNCTION`, and
+  `CREATE TRIGGER` with no `IF NOT EXISTS` and no `OR REPLACE`. If an object
+  name already exists, the statement fails and the whole transactional step
+  rolls back: existing definitions and data are preserved, no other object from
+  that step is created, and no ledger row is written.
+- The ledger bootstrap creates `collab.schema_version` only when the `collab`
+  schema is absent or when it is empty and has no ledger. If the schema exists
+  without a ledger and already contains any relation or function/procedure,
+  the runner fails with "refusing to adopt existing objects" before creating
+  anything. An existing ledger must have exactly the three expected columns.
+- The base `.down.sql` drops triggers, functions, and tables strictly (no
+  `IF EXISTS`); it runs only for versions recorded in the ledger, so a
+  pre-existing unmanaged object in an empty-ledger database is never dropped.
+  Rollback removes the two functions and four triggers, then the nine tables in
+  reverse dependency order, and retains the `collab` schema and the
+  `schema_version` table as migration metadata.
 
 ## Stable ID and version-reference specification
 
@@ -273,16 +381,23 @@ Rules:
   nil or malformed values.
 - Upstream Multica objects are referenced by their upstream UUID
   (`issue_id`, `run_id`, `comment_id`, `attachment_id`). These IDs are
-  `read_only`: local writes must not change them, and ownership/workspace
-  membership is re-checked in the transaction.
+  `read_only`: local writes must not change them, ownership/visibility/scope is
+  re-checked in the transaction, and stale references become unavailable as
+  described above.
 - A `fixed` version reference pins a specific version/ID and is never
-  auto-replaced by a newer version. A `current_pointer` may move only through
-  an explicit audited action, while its pinned fields remain immutable once
-  set. A `read_only_snapshot` records upstream version fields as observed.
-- `ImmutableFieldSet()` lists the stable ID plus every field pinned by
-  `fixed` and `read_only_snapshot` references, and every pinned field of a
-  `current_pointer` reference (the pointer field itself is not included for a
-  current pointer).
+  auto-replaced by a newer version. A `read_only_snapshot` records upstream
+  version fields as observed.
+- A `current_pointer` reference (for the requirement's current baseline) is an
+  audited pointer. The pointer field and **all** fields it pins (`baseline_id`,
+  `baseline_no`, `baseline_snapshot`) are excluded from `ImmutableFieldSet()`
+  and may move only as a whole through the explicit audited baseline
+  confirmation action. What is immutable is the confirmed baseline row and its
+  snapshot: confirmed baselines are append-only, and their historical rows and
+  snapshots never change. This is a wording/semantics clarification with no
+  behavior change from the intended design.
+- `ImmutableFieldSet()` lists the stable ID plus every field pinned by `fixed`
+  and `read_only_snapshot` references; it excludes a `current_pointer` field
+  and every field that pointer pins.
 
 | Object | Owner | Stable ID field / policy | Version reference fields (mode; pinned fields) |
 | --- | --- | --- | --- |
@@ -297,6 +412,38 @@ Rules:
 | `run` | upstream_read_only | `run_id` / read_only | `run_ref` (read_only_snapshot; `run_id`, `issue_id`, `started_at`) |
 | `comment` | upstream_read_only | `comment_id` / read_only | `comment_ref` (read_only_snapshot; `comment_id`, `issue_id`, `created_at`) |
 | `attachment` | upstream_read_only | `attachment_id` / read_only | `attachment_ref` (read_only_snapshot; `attachment_id`, `file_ref`, `checksum`) |
+| `note` | collab | `id` / immutable | `owner_ref` (fixed; `owner_kind`, `owner_id`, `owner_version`) |
+| `evidence` | collab | `id` / immutable | `evidence_ref` (fixed; `owner_kind`, `owner_id`, `owner_version`, `file_ref`, `checksum`) |
+
+### Upstream discussion/files vs collab discussion/evidence
+
+Upstream issue `comment` and `attachment` entries above are read-only snapshots
+of Multica issue comments and attachments, identified by upstream UUIDs and
+excluded from collab-owned mutation.
+
+Collab-domain discussion and evidence are separate `note` and `evidence`
+objects. They use collab-owned immutable stable IDs (`id`, not an upstream
+UUID), a fixed reference (`owner_ref` / `evidence_ref`) to the owning collab
+object kind, stable ID, and version, and for `evidence` immutable `file_ref`
+and `checksum`. Their domain tables are not created in v01; the specs in
+`shared/ids.go` are the binding contract for later `v01.Txx` slices, and tests
+assert that the two domains stay distinct.
+
+### Object registry extension convention
+
+Future slices extend the registry in `shared/ids.go` as follows:
+
+- Add a new `ObjectKind` constant; never reuse or rename an existing kind.
+- Add an `ObjectSpec` entry to `objectSpecs` with owner (`collab` or
+  `upstream_read_only`), immutable stable ID field/policy, and every version
+  reference with mode and pinned fields. Use a fixed opaque UUID for
+  collab-owned objects; use read-only upstream UUIDs and the stale-reference
+  rule for upstream kinds.
+- Register the kind in the spec tests (required kinds, target resolution, and
+  immutable fields).
+- When the slice adds the corresponding table, give it the shared columns,
+  make its stable ID immutable, and add executable tenant/scope validation for
+  references as described under "Relationship enforcement".
 
 ## Migration runner behavior
 
@@ -304,19 +451,23 @@ Rules:
   `/` replaced by `.` (for example `v01.0001_shared_foundation`) and applied in
   lexicographic order.
 - Every `.up.sql` must have a matching `.down.sql`; missing pairs, orphan down
-  files, and empty plans are errors.
+  files, empty plans, and malformed concurrent-index statements are errors.
 - `checksum` is the SHA-256 of `upSQL || 0x00 || downSQL`. Applied versions
   must form a prefix of the current plan with matching checksums, otherwise the
   run fails before changing anything.
 - A dedicated session advisory lock (`0x434f4c4c41423031`) serializes collab
-  migrations. It is separate from the core migration lock.
-- Each migration SQL file and its `collab.schema_version` insert/delete commit
-  in one transaction.
+  migrations; it is separate from the core migration lock. The runner polls a
+  non-blocking try-lock while waiting so a blocked contender does not hold an
+  open statement snapshot that can deadlock `CREATE INDEX CONCURRENTLY`.
+- Transactional migrations (the base migration) run their SQL and ledger
+  insert/delete in one transaction. Concurrent-index migrations run their
+  single statement outside a transaction and record or delete the ledger row in
+  a short transaction, with invalid-index cleanup before and after as described
+  under "Index strategy".
 - `up --to <version>` applies through `<version>`; `down --to <version>` rolls
   back versions newer than `<version>`.
-- Rolling back `v01.0001_shared_foundation` drops the nine tables and the
-  `event_append_only` trigger/function in reverse dependency order. It keeps
-  the `collab` schema and the `schema_version` ledger as migration metadata.
+- Rolling back all versions leaves the `collab` schema and an empty
+  `schema_version` table.
 
 ## Verification
 
@@ -333,11 +484,12 @@ go test ./internal/collab/migrations -run 'TestEmbeddedPlan|TestLoadPlan|TestV01
 go test ./cmd/migrate -run TestParseCollabArgs -count=1
 ```
 
-The SQL integration tests run only when `COLLAB_TEST_DATABASE_URL` (or
-`DATABASE_URL` when it names a `collab_*_test` database) is set; otherwise they
-are skipped. The test helper refuses to run against a database whose name does
-not match `collab_*_test`. Each test drops and recreates only the `collab`
-schema in that isolated database.
+The SQL integration tests use `COLLAB_TEST_DATABASE_URL` (or `DATABASE_URL`
+when it names a `collab_*_test` database). When both are unset the integration
+tests are skipped; when a URL is set but its database name does not match
+`collab_*_test`, the helper **fails** the test with a database-name mismatch
+error instead of skipping or running destructively. Each test drops and
+recreates only the `collab` schema in that isolated database.
 
 ```sh
 COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable' \
@@ -346,16 +498,33 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected tables, columns, constraints, indexes, trigger,
-   function, and ledger row, and is idempotent.
+1. `up` creates the expected nine tables, columns, constraints, 23 valid
+   indexes (none invalid), two functions, four triggers, and 24 ledger rows in
+   order; a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
 3. `event` rejects `UPDATE`, `DELETE`, and `TRUNCATE` with SQLSTATE `55000`.
-4. `down` removes the nine tables and trigger/function, leaves the ledger empty
-   (schema retained), is repeatable, and can be followed by a fresh `up`.
-5. A modified applied migration checksum or an unknown applied version blocks
+4. Event-reference triggers accept same-tenant in-scope references (tenant,
+   workspace covering workspace/project, project covering project) and reject
+   cross-tenant, out-of-scope, wrong-direction (`project` covering workspace,
+   `workspace` covering tenant), and dangling references with SQLSTATE `23503`
+   and zero residue; rejected updates leave rows unchanged.
+5. `down` removes the 23 indexes, the nine tables, and all functions/triggers,
+   leaves the ledger empty (schema retained), is repeatable, and can be
+   followed by a fresh `up`; `down --to` keeps the targeted version.
+6. A modified applied migration checksum or an unknown applied version blocks
    `up` and `down`.
-6. Concurrent `up` runs serialize under the advisory lock.
+7. Concurrent `up` runs serialize under the advisory lock without deadlocking
+   or duplicating ledger rows.
+8. Strict creation: a pre-existing compatible `policy` table with data or a
+   pre-existing function causes `up` to fail while preserving definition and
+   data, writing no ledger row and creating no other tables; `down` with an
+   empty ledger does not drop them. A foreign schema without a ledger is
+   refused and not adopted.
+9. Concurrent-index failure handling: a failing unique index build leaves no
+   ledger row and cleans the invalid index; a leftover invalid index is removed
+   on retry and the index builds successfully; a valid same-name index or a
+   same-name non-index table causes failure without being replaced or dropped.
 
 ### CLI up/down smoke check
 
@@ -365,7 +534,7 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=1 rolled_back=0
+# expected: collab migration up complete: applied=24 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
@@ -374,12 +543,12 @@ psql "$DATABASE_URL" -Atc "
 #           projection, relation, request_key, schema_version
 
 psql "$DATABASE_URL" -Atc "
-  SELECT version, length(checksum), applied_at IS NOT NULL
+  SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: v01.0001_shared_foundation|64|t
+# expected: 24|v01.0001_shared_foundation|v01.0024_notice_user_unread_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=1
+# expected: collab migration down complete: applied=0 rolled_back=24
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables
@@ -392,6 +561,7 @@ psql "$DATABASE_URL" -Atc "SELECT count(*) FROM collab.schema_version;"
 psql "$DATABASE_URL" -c "DROP SCHEMA IF EXISTS collab CASCADE;"
 ```
 
-`go run ./cmd/migrate collab up --to v01.0001_shared_foundation` and the
-equivalent `down --to v01.0001_shared_foundation` should be no-ops once the
-database is at that version.
+`go run ./cmd/migrate collab up --to v01.0001_shared_foundation` applies the
+base table migration only; the equivalent `down --to
+v01.0001_shared_foundation` rolls back newer versions and leaves the base
+version applied.
