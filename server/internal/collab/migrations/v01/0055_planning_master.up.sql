@@ -60,7 +60,7 @@ BEGIN
     HAVING min(seq) <> 1 OR max(seq) <> count(*)
      LIMIT 1;
     IF FOUND THEN
-        RAISE EXCEPTION 'cannot add per-source event sequence uniqueness in 0039_planning_master: tenant %, source %, stream % has min seq %, max seq %, % rows (per-source sequence gap); back up collab.event and restore a pre-upgrade backup before upgrading; stored events are never renumbered',
+        RAISE EXCEPTION 'cannot add per-source event sequence uniqueness in 0055_planning_master: tenant %, source %, stream % has min seq %, max seq %, % rows (per-source sequence gap); back up collab.event and restore a pre-upgrade backup before upgrading; stored events are never renumbered',
             gap.tenant_id, gap.source, gap.stream, gap.min_seq, gap.max_seq, gap.row_count
             USING ERRCODE = '23514';
     END IF;

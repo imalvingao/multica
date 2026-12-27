@@ -26,7 +26,7 @@ BEGIN
          WHERE subject_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
          ORDER BY created_at ASC, id ASC
          LIMIT 1;
-        RAISE EXCEPTION 'cannot downgrade 0039_planning_master: collab.policy has % row(s) with a non-UUID subject_id (% role subjects, e.g. policy % with subject_kind=% subject_id=%); back up collab.policy first, then either restore a pre-upgrade backup or explicitly export and remove those role policies before retrying; no tables have been dropped and no policy rows were modified or deleted',
+        RAISE EXCEPTION 'cannot downgrade 0055_planning_master: collab.policy has % row(s) with a non-UUID subject_id (% role subjects, e.g. policy % with subject_kind=% subject_id=%); back up collab.policy first, then either restore a pre-upgrade backup or explicitly export and remove those role policies before retrying; no tables have been dropped and no policy rows were modified or deleted',
             invalid_count, role_count, sample.id, sample.subject_kind, sample.subject_id
             USING ERRCODE = '23514';
     END IF;
