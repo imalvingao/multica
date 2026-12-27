@@ -17,6 +17,7 @@ import jaWorkspace from "./ja/workspace.json";
 import jaProjects from "./ja/projects.json";
 import jaAutopilots from "./ja/autopilots.json";
 import jaSkills from "./ja/skills.json";
+import jaHandovers from "./ja/handovers.json";
 import jaChat from "./ja/chat.json";
 import jaModals from "./ja/modals.json";
 import jaRuntimes from "./ja/runtimes.json";
@@ -46,6 +47,7 @@ const resources: LocaleResources = {
   projects: jaProjects,
   autopilots: jaAutopilots,
   skills: jaSkills,
+  handovers: jaHandovers,
   chat: jaChat,
   modals: jaModals,
   runtimes: jaRuntimes,

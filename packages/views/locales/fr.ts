@@ -17,6 +17,7 @@ import frWorkspace from "./fr/workspace.json";
 import frProjects from "./fr/projects.json";
 import frAutopilots from "./fr/autopilots.json";
 import frSkills from "./fr/skills.json";
+import frHandovers from "./fr/handovers.json";
 import frChat from "./fr/chat.json";
 import frModals from "./fr/modals.json";
 import frRuntimes from "./fr/runtimes.json";
@@ -46,6 +47,7 @@ const resources: LocaleResources = {
   projects: frProjects,
   autopilots: frAutopilots,
   skills: frSkills,
+  handovers: frHandovers,
   chat: frChat,
   modals: frModals,
   runtimes: frRuntimes,

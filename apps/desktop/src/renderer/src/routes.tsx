@@ -21,6 +21,7 @@ const DocHistoryRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ de
 const DocFolderRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocFolderRoute })));
 const ProjectDetailPage = lazy(() => import("./pages/project-detail-page").then((m) => ({ default: m.ProjectDetailPage })));
 const AutopilotDetailPage = lazy(() => import("./pages/autopilot-detail-page").then((m) => ({ default: m.AutopilotDetailPage })));
+const HandoverDetailPage = lazy(() => import("./pages/handover-detail-page").then((m) => ({ default: m.HandoverDetailPage })));
 const SkillDetailPage = lazy(() => import("./pages/skill-detail-page").then((m) => ({ default: m.SkillDetailPage })));
 const AppDetailPage = lazy(() => import("./pages/app-detail-page").then((m) => ({ default: m.AppDetailPage })));
 const AgentDetailPage = lazy(() => import("./pages/agent-detail-page").then((m) => ({ default: m.AgentDetailPage })));
@@ -32,6 +33,7 @@ const AttachmentPreviewRoute = lazy(() => import("./pages/attachment-preview-pag
 const ProjectsPage = lazy(() => import("@multica/views/projects/components").then((m) => ({ default: m.ProjectsPage })));
 const DashboardPage = lazy(() => import("@multica/views/dashboard").then((m) => ({ default: m.DashboardPage })));
 const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components").then((m) => ({ default: m.AutopilotsPage })));
+const HandoverManagementPage = lazy(() => import("@multica/views/handovers").then((m) => ({ default: m.HandoverManagementPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
 const SkillsPage = lazy(() => import("@multica/views/skills").then((m) => ({ default: m.SkillsPage })));
 const AppsPage = lazy(() => import("@multica/views/apps").then((m) => ({ default: m.AppsPage })));
@@ -128,6 +130,8 @@ export const appRoutes: RouteObject[] = [
           { path: "projects/:id", element: <ProjectDetailPage /> },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
+          { path: "handovers", element: <HandoverManagementPage /> },
+          { path: "handovers/:id", element: <HandoverDetailPage /> },
           {
             path: "my-issues",
             element: (

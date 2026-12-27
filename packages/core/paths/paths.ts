@@ -114,6 +114,8 @@ function workspaceScoped(slug: string) {
     docFolder: (id: string) => `${ws}/docs/folders/${encode(id)}`,
     skills: () => `${ws}/skills`,
     skillDetail: (id: string) => `${ws}/skills/${encode(id)}`,
+    handovers: () => `${ws}/handovers`,
+    handoverDetail: (id: string) => `${ws}/handovers/${encode(id)}`,
     apps: () => `${ws}/apps`,
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,

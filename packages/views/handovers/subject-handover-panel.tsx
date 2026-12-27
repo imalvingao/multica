@@ -1,0 +1,300 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ArrowLeftRight, Lock, Plus } from "@multica/ui/icons";
+import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
+import { Button } from "@multica/ui/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@multica/ui/components/ui/card";
+import { Skeleton } from "@multica/ui/components/ui/skeleton";
+import { useWorkspacePaths } from "@multica/core/paths";
+import {
+  handoverConfigQueryOptions,
+  handoverKeys,
+  type HandoverScope,
+  type SubjectRef,
+} from "@multica/core/collab";
+import { AppLink } from "../navigation";
+import { useT } from "../i18n";
+import { useHandoverActorId, useHandoverScope, useSubjectHandoverLock } from "./hooks";
+import { useHandoverErrorText } from "./errors";
+import { formatHandoverTime } from "./format";
+import { HandoverStatusBadge } from "./components/status-badge";
+import { CreateHandoverDialog } from "./components/create-handover-dialog";
+
+export interface SubjectHandoverPanelProps {
+  subject: SubjectRef;
+  /** When set, handovers and the receiver config are read in project scope. */
+  projectId?: string | null;
+  /** Current workflow state, shown in the template requirement notice. */
+  currentState?: string;
+  onChangeState?: () => void;
+  onEditBaseline?: () => void;
+  onDeleteReceivers?: () => void;
+}
+
+function fallbackScope(): HandoverScope {
+  return { tenantId: null, workspaceId: "__none__", kind: "workspace" };
+}
+
+export function SubjectHandoverPanel({
+  subject,
+  projectId,
+  currentState,
+  onChangeState,
+  onEditBaseline,
+  onDeleteReceivers,
+}: SubjectHandoverPanelProps) {
+  const { t } = useT("handovers");
+  const p = useWorkspacePaths();
+  const queryClient = useQueryClient();
+  const scope = useHandoverScope(projectId);
+  const actorId = useHandoverActorId();
+  const errorText = useHandoverErrorText();
+  const [createOpen, setCreateOpen] = useState(false);
+  const resolvedScope = scope ?? fallbackScope();
+
+  const configQuery = useQuery({
+    ...handoverConfigQueryOptions(resolvedScope, subject.kind),
+    enabled: Boolean(scope),
+  });
+  const lock = useSubjectHandoverLock(scope, subject);
+
+  const config = configQuery.data;
+  const refreshAll = () => {
+    if (scope) {
+      void queryClient.invalidateQueries({ queryKey: handoverKeys.all(scope) });
+    }
+    lock.refetch();
+  };
+
+  const locked = lock.isLocked || lock.isLoading;
+  const targetStates = config?.to_states.length
+    ? config.to_states.join(", ")
+    : currentState ?? "—";
+
+  return (
+    <Card data-slot="subject-handover-panel" data-locked={lock.isLocked ? "true" : "false"}>
+      <CardHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle role="heading" aria-level={2} className="flex items-center gap-2 text-title-sm">
+            <ArrowLeftRight className="size-4 text-muted-foreground" />
+            {t(($) => $.title)}
+          </CardTitle>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+            disabled={!scope || !config || !actorId || locked}
+            data-slot="start-handover-button"
+          >
+            <Plus />
+            {t(($) => $.subject.initiate)}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {configQuery.isLoading ? (
+          <Skeleton className="h-10 w-full" />
+        ) : configQuery.isError ? (
+          <Alert variant="destructive" data-slot="handover-config-error">
+            <AlertCircle />
+            <AlertDescription>{errorText(configQuery.error)}</AlertDescription>
+            <div className="col-start-2 mt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void configQuery.refetch()}
+              >
+                {t(($) => $.subject.retry)}
+              </Button>
+            </div>
+          </Alert>
+        ) : config?.requires_handover ? (
+          <Alert data-slot="handover-required-notice">
+            <AlertCircle />
+            <AlertTitle>{t(($) => $.subject.handover_required_title)}</AlertTitle>
+            <AlertDescription>
+              {t(($) => $.subject.handover_required_description, {
+                states: targetStates,
+              })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {lock.isError ? (
+          <Alert variant="destructive" data-slot="handover-subject-error">
+            <AlertCircle />
+            <AlertDescription>{t(($) => $.subject.error)}</AlertDescription>
+            <div className="col-start-2 mt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={lock.refetch}
+              >
+                {t(($) => $.subject.retry)}
+              </Button>
+            </div>
+          </Alert>
+        ) : null}
+
+        {lock.inFlight ? (
+          <Alert data-slot="handover-in-flight-notice" data-handover-id={lock.inFlight.id}>
+            <Lock />
+            <AlertTitle>{t(($) => $.subject.in_flight_title)}</AlertTitle>
+            <AlertDescription>
+              <div className="space-y-1">
+                <p>{t(($) => $.subject.in_flight_description)}</p>
+                <AppLink
+                  href={p.handoverDetail(lock.inFlight.id)}
+                  className="text-label font-medium text-foreground underline underline-offset-2"
+                >
+                  {t(($) => $.subject.open_detail)}
+                </AppLink>
+              </div>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        <section className="space-y-2" aria-label={t(($) => $.subject.entries_title)}>
+          <h3 className="text-caption font-medium text-muted-foreground">
+            {t(($) => $.subject.entries_title)}
+          </h3>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={locked}
+                onClick={onChangeState}
+                data-slot="handover-lock-entry"
+                data-entry="change_state"
+                data-locked={lock.isLocked ? "true" : "false"}
+                aria-describedby={locked ? "handover-lock-state-hint" : undefined}
+              >
+                {t(($) => $.subject.change_state)}
+              </Button>
+              {locked ? (
+                <span
+                  id="handover-lock-state-hint"
+                  className="text-label text-muted-foreground"
+                  data-slot="handover-lock-hint"
+                >
+                  <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                  {t(($) => $.subject.lock_state)}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={locked}
+                onClick={onEditBaseline}
+                data-slot="handover-lock-entry"
+                data-entry="baseline"
+                data-locked={lock.isLocked ? "true" : "false"}
+                aria-describedby={locked ? "handover-lock-baseline-hint" : undefined}
+              >
+                {t(($) => $.subject.edit_baseline)}
+              </Button>
+              {locked ? (
+                <span
+                  id="handover-lock-baseline-hint"
+                  className="text-label text-muted-foreground"
+                  data-slot="handover-lock-hint"
+                >
+                  <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                  {t(($) => $.subject.lock_baseline)}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={locked}
+                onClick={onDeleteReceivers}
+                data-slot="handover-lock-entry"
+                data-entry="receivers"
+                data-locked={lock.isLocked ? "true" : "false"}
+                aria-describedby={locked ? "handover-lock-receivers-hint" : undefined}
+              >
+                {t(($) => $.subject.delete_receivers)}
+              </Button>
+              {locked ? (
+                <span
+                  id="handover-lock-receivers-hint"
+                  className="text-label text-muted-foreground"
+                  data-slot="handover-lock-hint"
+                >
+                  <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                  {t(($) => $.subject.lock_receivers)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        <section className="space-y-2" aria-label={t(($) => $.subject.handover_history)}>
+          <h3 className="text-caption font-medium text-muted-foreground">
+            {t(($) => $.subject.handover_history)}
+          </h3>
+          {lock.isLoading ? (
+            <Skeleton className="h-12 w-full" />
+          ) : lock.handovers.length === 0 ? (
+            <p className="text-label text-muted-foreground" data-slot="subject-handover-empty">
+              {t(($) => $.subject.no_handovers)}
+            </p>
+          ) : (
+            <ul className="space-y-1.5" data-slot="subject-handover-list">
+              {lock.handovers.map((handover) => (
+                <li
+                  key={handover.id}
+                  data-slot="subject-handover-row"
+                  data-handover-id={handover.id}
+                  data-status={handover.status}
+                  className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2"
+                >
+                  <HandoverStatusBadge status={handover.status} size="sm" />
+                  <span className="text-label">
+                    {t(($) => $.list.source_to_target, {
+                      source: handover.source_state,
+                      target: handover.to_state ?? t(($) => $.list.no_target),
+                    })}
+                  </span>
+                  <span className="text-caption text-muted-foreground">
+                    {formatHandoverTime(handover.created_at)}
+                  </span>
+                  <AppLink
+                    href={p.handoverDetail(handover.id)}
+                    className="ml-auto text-label text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >
+                    {t(($) => $.subject.open_detail)}
+                  </AppLink>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </CardContent>
+
+      {scope && config ? (
+        <CreateHandoverDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          scope={scope}
+          subject={subject}
+          config={config}
+          onCreated={refreshAll}
+          onRefresh={refreshAll}
+        />
+      ) : null}
+    </Card>
+  );
+}

@@ -17,6 +17,7 @@ import ptBRWorkspace from "./pt-BR/workspace.json";
 import ptBRProjects from "./pt-BR/projects.json";
 import ptBRAutopilots from "./pt-BR/autopilots.json";
 import ptBRSkills from "./pt-BR/skills.json";
+import ptBRHandovers from "./pt-BR/handovers.json";
 import ptBRChat from "./pt-BR/chat.json";
 import ptBRModals from "./pt-BR/modals.json";
 import ptBRRuntimes from "./pt-BR/runtimes.json";
@@ -46,6 +47,7 @@ const resources: LocaleResources = {
   projects: ptBRProjects,
   autopilots: ptBRAutopilots,
   skills: ptBRSkills,
+  handovers: ptBRHandovers,
   chat: ptBRChat,
   modals: ptBRModals,
   runtimes: ptBRRuntimes,

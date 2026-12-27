@@ -29,6 +29,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { motion } from "motion/react";
 import {
+  ArrowLeftRight,
   ArrowRight,
   BarChart3,
   Bot,
@@ -73,6 +74,8 @@ import {
   useInboxUnreadCount,
 } from "@multica/core/inbox/queries";
 import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
+import { usePendingHandoverCount } from "@multica/core/collab/queries";
+import { HandoverPendingBadge } from "../handovers/components/pending-badge";
 import {
   issueViewContainerKey,
   useActiveIssueViewStore,
@@ -988,6 +991,11 @@ function V1WorkspaceSidebarContent({
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
   const openModal = useModalStore((s) => s.open);
+  const handoversPending = usePendingHandoverCount(
+    wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
+    userId,
+    { enabled: !guest && !!wsId && !!userId && !roleLoading },
+  );
 
   const prefs = useV1SidebarPrefs(wsId, { projects: !guest && !roleLoading });
   const layoutLoading = isLayoutLoading(roleLoading, guest, prefs.loading);
@@ -1200,6 +1208,7 @@ function V1WorkspaceSidebarContent({
   const onInbox = isPathWithin(pathname, p.inbox());
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onHandovers = isPathWithin(pathname, p.handovers());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -1878,6 +1887,15 @@ function V1WorkspaceSidebarContent({
               }
             />
           ) : null}
+          {wsId && !roleLoading && !guest ? (
+            <TopNavRow
+              href={p.handovers()}
+              icon={ArrowLeftRight}
+              label={t(($) => $.nav.handovers)}
+              active={onHandovers}
+              badge={<HandoverPendingBadge count={handoversPending} />}
+            />
+          ) : null}
           {wsId && !layoutLoading && !guest && prefs.showDocs ? (
             <TopNavRow
               href={p.docs()}
@@ -2094,6 +2112,11 @@ function V1CollapsedRailContent({
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
+  const handoversPending = usePendingHandoverCount(
+    wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
+    userId,
+    { enabled: !guest && !!wsId && !!userId && !roleLoading },
+  );
   const inSettingsMode = isV1SettingsPath(pathname, p);
 
   const prefs = useV1SidebarPrefs(wsId, { projects: !guest && !roleLoading });
@@ -2217,6 +2240,7 @@ function V1CollapsedRailContent({
   }
   const unlistedReplies = useHasUnlistedReplies(visibleIds);
   const onInbox = isPathWithin(pathname, p.inbox());
+  const onHandovers = isPathWithin(pathname, p.handovers());
   const onAllAgents = pathname === p.agents() || pathname === p.squads();
   const onAllProjects = pathname === p.projects();
   const onIssues = isV1IssuesPath(pathname, p);
@@ -2528,6 +2552,26 @@ function V1CollapsedRailContent({
                   <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand/12 px-[3.5px] text-[9px] leading-none font-medium tabular-nums text-brand">
                     {chatUnread > 99 ? "99+" : chatUnread}
                   </span>
+                </span>
+              ) : null}
+            </AppLink>
+          </TooltipHint>
+        ) : null}
+        {wsId && !roleLoading && !guest ? (
+          <TooltipHint label={t(($) => $.nav.handovers)} side="right">
+            <AppLink
+              href={p.handovers()}
+              aria-label={t(($) => $.nav.handovers)}
+              aria-current={onHandovers ? "page" : undefined}
+              className={railItemClass(onHandovers)}
+            >
+              <ArrowLeftRight aria-hidden="true" className="size-[16px]" />
+              {handoversPending > 0 ? (
+                <span className="absolute -top-0.5 -right-0.5">
+                  <HandoverPendingBadge
+                    count={handoversPending}
+                    className="ring-[1.5px] ring-app-shell"
+                  />
                 </span>
               ) : null}
             </AppLink>

@@ -241,7 +241,14 @@
     "./runtimes/qoder": "./runtimes/qoder.ts",
     "./undo": "./undo/index.ts",
     "./docs": "./docs/index.ts",
-    "./time/natural": "./time/natural.ts"
+    "./time/natural": "./time/natural.ts",
+    "./collab": "./collab/index.ts",
+    "./collab/schema": "./collab/schema.ts",
+    "./collab/logic": "./collab/logic.ts",
+    "./collab/api": "./collab/api.ts",
+    "./collab/queries": "./collab/queries.ts",
+    "./collab/mutations": "./collab/mutations.ts",
+    "./collab/testing/contract-mock": "./collab/testing/contract-mock.ts"
   },
   "dependencies": {
     "@formatjs/intl-localematcher": "catalog:",

@@ -28,6 +28,7 @@ describe("paths.workspace() shape", () => {
       ["runtimes", "runtimes"],
       ["skills", "skills"],
       ["apps", "apps"],
+      ["handovers", "handovers"],
       ["squads", "squads"],
       ["settings", "settings"],
     ];

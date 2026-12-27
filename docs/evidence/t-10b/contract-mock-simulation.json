@@ -1,0 +1,673 @@
+{
+  "note": "Synthetic T-00b contract-simulation exchange captured from the in-memory fetch-level mock. Not T-10a server evidence; not joint-integration (@10b-J) evidence.",
+  "flow": "config read -> create -> list -> partial accept (creator/receiver) -> final accept (remaining receiver) -> detail",
+  "contract": {
+    "template_config_configured": true,
+    "created_status": "pending",
+    "list_count": 1,
+    "partial_decision": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "status": "partially_accepted",
+      "source_state": "draft",
+      "to_state": "in_review",
+      "remaining_receivers": [
+        {
+          "kind": "user",
+          "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        }
+      ],
+      "action": "accept",
+      "decided_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "decided_at": "2026-12-27T08:00:00.000Z",
+      "event_id": "00000000-0000-4000-8000-e00000000002"
+    },
+    "detail_status": "accepted",
+    "subject_state_after_full_accept": "in_review"
+  },
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/api/collab/v1/templates",
+      "query": {
+        "scope_kind": "workspace",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": "22222222-2222-4222-8222-222222222222"
+      },
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "5c96232a"
+      },
+      "status": 200,
+      "response": {
+        "items": [
+          {
+            "id": "10000000-0000-4000-8000-000000000001",
+            "type": "requirement",
+            "name": "requirement template",
+            "handover": {
+              "require_handover": true,
+              "to_states": [
+                "in_progress",
+                "in_review",
+                "done"
+              ],
+              "receiver_scope": {
+                "allowed_kinds": [
+                  "user",
+                  "agent"
+                ],
+                "users": [
+                  {
+                    "kind": "user",
+                    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "name": "Casey Mock"
+                  },
+                  {
+                    "kind": "user",
+                    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "name": "Riley Mock"
+                  }
+                ],
+                "agents": [
+                  {
+                    "kind": "agent",
+                    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "name": "Mock Agent"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "10000000-0000-4000-8000-000000000002",
+            "type": "epic",
+            "name": "epic template",
+            "handover": {
+              "require_handover": true,
+              "to_states": [
+                "in_progress",
+                "in_review",
+                "done"
+              ],
+              "receiver_scope": {
+                "allowed_kinds": [
+                  "user",
+                  "agent"
+                ],
+                "users": [
+                  {
+                    "kind": "user",
+                    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "name": "Casey Mock"
+                  },
+                  {
+                    "kind": "user",
+                    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "name": "Riley Mock"
+                  }
+                ],
+                "agents": [
+                  {
+                    "kind": "agent",
+                    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "name": "Mock Agent"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "type": "story",
+            "name": "story template",
+            "handover": {
+              "require_handover": true,
+              "to_states": [
+                "in_progress",
+                "in_review",
+                "done"
+              ],
+              "receiver_scope": {
+                "allowed_kinds": [
+                  "user",
+                  "agent"
+                ],
+                "users": [
+                  {
+                    "kind": "user",
+                    "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "name": "Casey Mock"
+                  },
+                  {
+                    "kind": "user",
+                    "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "name": "Riley Mock"
+                  }
+                ],
+                "agents": [
+                  {
+                    "kind": "agent",
+                    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "name": "Mock Agent"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "next_cursor": "",
+        "trace_id": "trace-mock-0001"
+      },
+      "trace_id": "trace-mock-0001",
+      "replayed": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/collab/v1/handovers",
+      "query": {},
+      "headers": {
+        "content-type": "application/json",
+        "idempotency-key": "evidence-create-1",
+        "x-request-id": "e07cc2a6"
+      },
+      "body": {
+        "scope": {
+          "kind": "workspace",
+          "tenant_id": "11111111-1111-4111-8111-111111111111",
+          "workspace_id": "22222222-2222-4222-8222-222222222222"
+        },
+        "subject": {
+          "kind": "requirement",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        "to_state": "in_review",
+        "receivers": [
+          {
+            "kind": "user",
+            "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+          },
+          {
+            "kind": "user",
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          }
+        ],
+        "comment": "ready for review"
+      },
+      "status": 201,
+      "response": {
+        "data": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "scope": {
+            "kind": "workspace",
+            "tenant_id": "11111111-1111-4111-8111-111111111111",
+            "workspace_id": "22222222-2222-4222-8222-222222222222"
+          },
+          "rev": 1,
+          "source_state": "draft",
+          "status": "pending",
+          "remaining_receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            },
+            {
+              "kind": "user",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            }
+          ],
+          "created_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "created_at": "2026-12-27T08:00:00.000Z",
+          "updated_at": "2026-12-27T08:00:00.000Z",
+          "subject": {
+            "kind": "requirement",
+            "id": "44444444-4444-4444-8444-444444444444"
+          },
+          "to_state": "in_review",
+          "receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            },
+            {
+              "kind": "user",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            }
+          ],
+          "receiver_decisions": [
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+              },
+              "status": "pending",
+              "decided_by": null,
+              "decided_at": null,
+              "reason": null
+            },
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+              },
+              "status": "pending",
+              "decided_by": null,
+              "decided_at": null,
+              "reason": null
+            }
+          ],
+          "comment": "ready for review",
+          "reminds": [],
+          "accepted_at": null,
+          "closed_at": null,
+          "closed_reason": null
+        },
+        "allowed_actions": [
+          "accept",
+          "reject",
+          "remind",
+          "revoke"
+        ],
+        "trace_id": "trace-mock-0002"
+      },
+      "trace_id": "trace-mock-0002",
+      "replayed": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/collab/v1/handovers",
+      "query": {
+        "scope_kind": "workspace",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": "22222222-2222-4222-8222-222222222222",
+        "limit": "50"
+      },
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "364eb08d"
+      },
+      "status": 200,
+      "response": {
+        "items": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "scope": {
+              "kind": "workspace",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "workspace_id": "22222222-2222-4222-8222-222222222222"
+            },
+            "rev": 1,
+            "source_state": "draft",
+            "status": "pending",
+            "remaining_receivers": [
+              {
+                "kind": "user",
+                "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+              },
+              {
+                "kind": "user",
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+              }
+            ],
+            "created_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "created_at": "2026-12-27T08:00:00.000Z",
+            "updated_at": "2026-12-27T08:00:00.000Z",
+            "subject": {
+              "kind": "requirement",
+              "id": "44444444-4444-4444-8444-444444444444"
+            },
+            "to_state": "in_review",
+            "receivers": [
+              {
+                "kind": "user",
+                "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+              },
+              {
+                "kind": "user",
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+              }
+            ],
+            "receiver_decisions": [
+              {
+                "receiver": {
+                  "kind": "user",
+                  "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+                },
+                "status": "pending",
+                "decided_by": null,
+                "decided_at": null,
+                "reason": null
+              },
+              {
+                "receiver": {
+                  "kind": "user",
+                  "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                },
+                "status": "pending",
+                "decided_by": null,
+                "decided_at": null,
+                "reason": null
+              }
+            ],
+            "comment": "ready for review",
+            "reminds": [],
+            "accepted_at": null,
+            "closed_at": null,
+            "closed_reason": null
+          }
+        ],
+        "next_cursor": "",
+        "trace_id": "trace-mock-0003"
+      },
+      "trace_id": "trace-mock-0003",
+      "replayed": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/collab/v1/handovers/00000000-0000-4000-8000-000000000001/decide",
+      "query": {},
+      "headers": {
+        "content-type": "application/json",
+        "idempotency-key": "evidence-accept-actor",
+        "if-match": "1",
+        "x-request-id": "dd7bbef9"
+      },
+      "body": {
+        "action": "accept"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "status": "partially_accepted",
+          "source_state": "draft",
+          "to_state": "in_review",
+          "remaining_receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            }
+          ],
+          "action": "accept",
+          "decided_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "decided_at": "2026-12-27T08:00:00.000Z",
+          "event_id": "00000000-0000-4000-8000-e00000000002"
+        },
+        "allowed_actions": [
+          "remind",
+          "revoke"
+        ],
+        "trace_id": "trace-mock-0004"
+      },
+      "trace_id": "trace-mock-0004",
+      "replayed": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/collab/v1/handovers/00000000-0000-4000-8000-000000000001",
+      "query": {},
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "84944868"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "scope": {
+            "kind": "workspace",
+            "tenant_id": "11111111-1111-4111-8111-111111111111",
+            "workspace_id": "22222222-2222-4222-8222-222222222222"
+          },
+          "rev": 2,
+          "source_state": "draft",
+          "status": "partially_accepted",
+          "remaining_receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            }
+          ],
+          "created_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "created_at": "2026-12-27T08:00:00.000Z",
+          "updated_at": "2026-12-27T08:00:00.000Z",
+          "subject": {
+            "kind": "requirement",
+            "id": "44444444-4444-4444-8444-444444444444"
+          },
+          "to_state": "in_review",
+          "receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            },
+            {
+              "kind": "user",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            }
+          ],
+          "receiver_decisions": [
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+              },
+              "status": "pending",
+              "decided_by": null,
+              "decided_at": null,
+              "reason": null
+            },
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+              },
+              "status": "accepted",
+              "decided_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "decided_at": "2026-12-27T08:00:00.000Z",
+              "reason": null
+            }
+          ],
+          "comment": "ready for review",
+          "reminds": [],
+          "accepted_at": null,
+          "closed_at": null,
+          "closed_reason": null
+        },
+        "allowed_actions": [
+          "remind",
+          "revoke"
+        ],
+        "trace_id": "trace-mock-0005"
+      },
+      "trace_id": "trace-mock-0005",
+      "replayed": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/collab/v1/handovers/00000000-0000-4000-8000-000000000001/decide",
+      "query": {},
+      "headers": {
+        "content-type": "application/json",
+        "idempotency-key": "evidence-accept-receiver",
+        "if-match": "2",
+        "x-request-id": "4d83b5d5"
+      },
+      "body": {
+        "action": "accept"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "status": "accepted",
+          "source_state": "draft",
+          "to_state": "in_review",
+          "remaining_receivers": [],
+          "action": "accept",
+          "decided_by": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "decided_at": "2026-12-27T08:00:00.000Z",
+          "event_id": "00000000-0000-4000-8000-e00000000003"
+        },
+        "allowed_actions": [],
+        "trace_id": "trace-mock-0006"
+      },
+      "trace_id": "trace-mock-0006",
+      "replayed": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/collab/v1/handovers/00000000-0000-4000-8000-000000000001",
+      "query": {},
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "8acaae0c"
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "scope": {
+            "kind": "workspace",
+            "tenant_id": "11111111-1111-4111-8111-111111111111",
+            "workspace_id": "22222222-2222-4222-8222-222222222222"
+          },
+          "rev": 3,
+          "source_state": "draft",
+          "status": "accepted",
+          "remaining_receivers": [],
+          "created_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "created_at": "2026-12-27T08:00:00.000Z",
+          "updated_at": "2026-12-27T08:00:00.000Z",
+          "subject": {
+            "kind": "requirement",
+            "id": "44444444-4444-4444-8444-444444444444"
+          },
+          "to_state": "in_review",
+          "receivers": [
+            {
+              "kind": "user",
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            },
+            {
+              "kind": "user",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            }
+          ],
+          "receiver_decisions": [
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+              },
+              "status": "accepted",
+              "decided_by": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "decided_at": "2026-12-27T08:00:00.000Z",
+              "reason": null
+            },
+            {
+              "receiver": {
+                "kind": "user",
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+              },
+              "status": "accepted",
+              "decided_by": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "decided_at": "2026-12-27T08:00:00.000Z",
+              "reason": null
+            }
+          ],
+          "comment": "ready for review",
+          "reminds": [],
+          "accepted_at": "2026-12-27T08:00:00.000Z",
+          "closed_at": "2026-12-27T08:00:00.000Z",
+          "closed_reason": null
+        },
+        "allowed_actions": [],
+        "trace_id": "trace-mock-0007"
+      },
+      "trace_id": "trace-mock-0007",
+      "replayed": false
+    }
+  ],
+  "audit_events": [
+    {
+      "event_id": "00000000-0000-4000-8000-e00000000001",
+      "at": "2026-12-27T08:00:00.000Z",
+      "type": "handover.created",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "subject": {
+        "kind": "requirement",
+        "id": "44444444-4444-4444-8444-444444444444"
+      },
+      "actor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "to_status": "pending",
+      "receiver_ids": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      ]
+    },
+    {
+      "event_id": "00000000-0000-4000-8000-e00000000002",
+      "at": "2026-12-27T08:00:00.000Z",
+      "type": "handover.partially_accepted",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "subject": {
+        "kind": "requirement",
+        "id": "44444444-4444-4444-8444-444444444444"
+      },
+      "actor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "from_status": "pending",
+      "to_status": "partially_accepted",
+      "receiver_ids": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      ]
+    },
+    {
+      "event_id": "00000000-0000-4000-8000-e00000000003",
+      "at": "2026-12-27T08:00:00.000Z",
+      "type": "handover.accepted",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "subject": {
+        "kind": "requirement",
+        "id": "44444444-4444-4444-8444-444444444444"
+      },
+      "actor_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "from_status": "partially_accepted",
+      "to_status": "accepted",
+      "receiver_ids": []
+    }
+  ],
+  "notifications": [
+    {
+      "id": "notif-0001",
+      "type": "handover.pending",
+      "recipient_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "actor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "created_at": "2026-12-27T08:00:00.000Z"
+    },
+    {
+      "id": "notif-0002",
+      "type": "handover.pending",
+      "recipient_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "actor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "created_at": "2026-12-27T08:00:00.000Z"
+    },
+    {
+      "id": "notif-0003",
+      "type": "handover.partially_accepted",
+      "recipient_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "actor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "created_at": "2026-12-27T08:00:00.000Z"
+    },
+    {
+      "id": "notif-0004",
+      "type": "handover.accepted",
+      "recipient_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "handover_id": "00000000-0000-4000-8000-000000000001",
+      "actor_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "created_at": "2026-12-27T08:00:00.000Z"
+    }
+  ]
+}

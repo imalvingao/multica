@@ -25,6 +25,7 @@ const navState = vi.hoisted(() => ({
   role: "admin" as "owner" | "admin" | "member" | "guest",
   stuckCount: 0,
   inboxUnread: 0,
+  handoversPending: 0,
   inboxItems: [] as Array<{
     id: string;
     issue_id: string | null;
@@ -177,6 +178,8 @@ vi.mock("@multica/core/paths", () => ({
       `/acme/runtimes/${machineId}/${runtimeId}`,
     skills: () => "/acme/skills",
     apps: () => "/acme/apps",
+    handovers: () => "/acme/handovers",
+    handoverDetail: (id: string) => `/acme/handovers/${id}`,
     usage: () => "/acme/usage",
   }),
 }));
@@ -184,6 +187,10 @@ vi.mock("@multica/core/paths", () => ({
 vi.mock("@multica/core/permissions", () => ({
   useIsGuest: () => navState.isGuest,
   useCurrentMember: () => ({ userId: "u-1", role: navState.isGuest ? "guest" : navState.role, isLoading: false }),
+}));
+
+vi.mock("@multica/core/collab/queries", () => ({
+  usePendingHandoverCount: () => navState.handoversPending ?? 0,
 }));
 
 vi.mock("@multica/core/inbox/queries", () => ({
@@ -783,7 +790,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Handovers", "Docs", "Automation"]);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -897,7 +904,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat"]),
+      ).toEqual(["Inbox", "Chat", "Handovers"]),
     );
 
     // Hide Issues section via switch
@@ -942,7 +949,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Docs", "Automation"]),
+      ).toEqual(["Inbox", "Chat", "Handovers", "Docs", "Automation"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1005,6 +1012,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(topLinks).toEqual([
       ["Inbox", "/acme/inbox"],
       ["Chat", "/acme/chat"],
+      ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
     ]);

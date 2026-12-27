@@ -17,6 +17,7 @@ import zhHantWorkspace from "./zh-Hant/workspace.json";
 import zhHantProjects from "./zh-Hant/projects.json";
 import zhHantAutopilots from "./zh-Hant/autopilots.json";
 import zhHantSkills from "./zh-Hant/skills.json";
+import zhHantHandovers from "./zh-Hant/handovers.json";
 import zhHantChat from "./zh-Hant/chat.json";
 import zhHantModals from "./zh-Hant/modals.json";
 import zhHantRuntimes from "./zh-Hant/runtimes.json";
@@ -46,6 +47,7 @@ const resources: LocaleResources = {
   projects: zhHantProjects,
   autopilots: zhHantAutopilots,
   skills: zhHantSkills,
+  handovers: zhHantHandovers,
   chat: zhHantChat,
   modals: zhHantModals,
   runtimes: zhHantRuntimes,
