@@ -365,7 +365,7 @@ func NewPGSolutionStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGSolutionStore {
 }
 
 func (s *PGSolutionStore) Create(ctx context.Context, rec SolutionRecord, actor string, now time.Time) (SolutionRecord, *Error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.tx == nil {
 		return SolutionRecord{}, ErrInternal()
 	}
 	if rec.ID == "" {
@@ -374,7 +374,26 @@ func (s *PGSolutionStore) Create(ctx context.Context, rec SolutionRecord, actor 
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	row := s.db.QueryRow(ctx, `INSERT INTO collab.solution (
+	tx, txErr := s.tx.Begin(ctx)
+	if txErr != nil {
+		return SolutionRecord{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Fixed lock order: lock and re-check the parent epic in the same
+	// transaction before inserting so creation serializes with epic archival.
+	var epicTenant string
+	var epicArchivedAt pgtype.Timestamptz
+	if err := tx.QueryRow(ctx, `SELECT tenant_id::text, archived_at FROM collab.epic
+		WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, rec.EpicID, rec.Scope.TenantID).Scan(&epicTenant, &epicArchivedAt); err != nil {
+		return SolutionRecord{}, mapEpicSolutionPGError(err, nil)
+	}
+	if epicTenant != rec.Scope.TenantID {
+		return SolutionRecord{}, ErrNotFound()
+	}
+	if epicArchivedAt.Valid {
+		return SolutionRecord{}, ErrInvalidEdge("epic is archived")
+	}
+	row := tx.QueryRow(ctx, `INSERT INTO collab.solution (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
 		epic_id, type, no, tag, reason, file_id, active
@@ -388,6 +407,9 @@ func (s *PGSolutionStore) Create(ctx context.Context, rec SolutionRecord, actor 
 	out, err := scanSolution(row)
 	if err != nil {
 		return SolutionRecord{}, mapEpicSolutionPGError(err, solutionUniqueErrors())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SolutionRecord{}, ErrInternal()
 	}
 	return out, nil
 }

@@ -232,12 +232,13 @@ func (s SolutionRecord) View(file *AttachmentMeta, stale bool) SolutionView {
 	default:
 		view.State = "inactive"
 	}
-	if s.FileID != "" {
-		fileID := s.FileID
+	if file != nil {
+		fileID := file.ID
+		if fileID == "" {
+			fileID = s.FileID
+		}
 		view.File = &fileID
 		view.FileID = &fileID
-	}
-	if file != nil {
 		name := file.Filename
 		ct := file.ContentType
 		size := file.SizeBytes

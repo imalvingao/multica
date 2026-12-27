@@ -519,6 +519,12 @@ func TestSolutionPostgresActivateRollbackAndTxRequirement(t *testing.T) {
 	if archiveErr == nil || archiveErr.Status != http.StatusInternalServerError || archiveErr.Code != CodeInternal {
 		t.Fatalf("txless archive error = %+v", archiveErr)
 	}
+	_, createErr = txless.Create(h.ctx, SolutionRecord{
+		Scope: scope, EpicID: epicID, Type: "product", No: "v3", Tag: "Tag v3", Reason: "Reason v3",
+	}, h.memberA, now.Add(6*time.Second))
+	if createErr == nil || createErr.Status != http.StatusInternalServerError || createErr.Code != CodeInternal {
+		t.Fatalf("txless create error = %+v", createErr)
+	}
 	storedV2, getErr = h.solStore.GetByID(h.ctx, v2.ID)
 	if getErr != nil || storedV2.Active || storedV2.Rev != 1 || storedV2.Archived() || storedV2.ActivatedAt != nil {
 		t.Errorf("v2 after txless calls = %#v err=%+v", storedV2, getErr)
@@ -616,4 +622,153 @@ func (n *noTxPGExecutor) Query(ctx context.Context, sql string, args ...any) (pg
 
 func (n *noTxPGExecutor) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return n.pool.QueryRow(ctx, sql, args...)
+}
+
+type gatedCommitTx struct {
+	pgx.Tx
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (t *gatedCommitTx) Commit(ctx context.Context) error {
+	if t.entered != nil {
+		close(t.entered)
+	}
+	if t.release != nil {
+		select {
+		case <-t.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(30 * time.Second):
+			return context.DeadlineExceeded
+		}
+	}
+	return t.Tx.Commit(ctx)
+}
+
+type gatedTxBeginner struct {
+	pool         *pgxpool.Pool
+	entered      chan struct{}
+	release      chan struct{}
+	beginEntered chan struct{}
+	beginOnce    sync.Once
+}
+
+func (g *gatedTxBeginner) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := g.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if g.beginEntered != nil {
+		g.beginOnce.Do(func() { close(g.beginEntered) })
+	}
+	return &gatedCommitTx{Tx: tx, entered: g.entered, release: g.release}, nil
+}
+
+func waitForGate(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
+
+func TestSolutionPostgresCreateArchiveOrdering(t *testing.T) {
+	t.Run("archive first rejects create", func(t *testing.T) {
+		h := newPGEpicHarness(t)
+		scope := h.proj1Scope()
+		_, baselineID := h.seedRequirementAndConfirmedBaseline(t, "PG archive create order")
+		rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+			"scope": scope, "title": "PG archive first epic", "baseline": baselineID,
+		}), map[string]string{HeaderIdempotencyKey: h.nextKey("pg-order-epic")})
+		epicID := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))["id"].(string)
+
+		archiveEntered := make(chan struct{})
+		archiveRelease := make(chan struct{})
+		h.epicStore.tx = &gatedTxBeginner{pool: h.pool, entered: archiveEntered, release: archiveRelease}
+		archiveKey := h.nextKey("pg-order-archive")
+		archiveResult := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			archiveResult <- h.do(http.MethodDelete, APIPrefix+"/epics/"+epicID, h.adminA, "", writeHeaders(archiveKey, "1"))
+		}()
+		waitForGate(t, archiveEntered, "archive commit gate")
+
+		createBegun := make(chan struct{})
+		h.solStore.tx = &gatedTxBeginner{pool: h.pool, beginEntered: createBegun}
+		createKey := h.nextKey("pg-order-create")
+		createResult := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			createResult <- h.do(http.MethodPost, APIPrefix+"/solutions", h.memberA, jsonBody(map[string]any{
+				"scope": scope, "epic": epicID, "type": "product", "no": "v1", "tag": "Tag v1", "reason": "Reason v1",
+			}), map[string]string{HeaderIdempotencyKey: createKey})
+		}()
+		waitForGate(t, createBegun, "solution create begin")
+		close(archiveRelease)
+
+		archiveRes := <-archiveResult
+		createRes := <-createResult
+		archived := requirementData(t, decodeSuccess(t, archiveRes, http.StatusOK))
+		if archived["archived_at"] == nil || archived["rev"] != float64(2) {
+			t.Errorf("archive-first response = %#v", archived)
+		}
+		assertError(t, createRes, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		var solutionCount int
+		if err := h.pool.QueryRow(h.ctx, `SELECT COUNT(*) FROM collab.solution WHERE epic_id = $1::uuid`, epicID).Scan(&solutionCount); err != nil || solutionCount != 0 {
+			t.Errorf("solutions after archive-first create = %d, %v; want 0", solutionCount, err)
+		}
+		storedEpic, getErr := h.epicStore.GetByID(h.ctx, epicID)
+		if getErr != nil || storedEpic.Rev != 2 || !storedEpic.Archived() || storedEpic.ArchivedBy != h.adminA {
+			t.Errorf("epic after archive-first create = %#v err=%+v", storedEpic, getErr)
+		}
+	})
+
+	t.Run("create first rejects archive", func(t *testing.T) {
+		h := newPGEpicHarness(t)
+		scope := h.proj1Scope()
+		_, baselineID := h.seedRequirementAndConfirmedBaseline(t, "PG create archive order")
+		rec := h.do(http.MethodPost, APIPrefix+"/epics", h.memberA, jsonBody(map[string]any{
+			"scope": scope, "title": "PG create first epic", "baseline": baselineID,
+		}), map[string]string{HeaderIdempotencyKey: h.nextKey("pg-order-epic")})
+		epicID := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))["id"].(string)
+
+		createEntered := make(chan struct{})
+		createRelease := make(chan struct{})
+		createBegun := make(chan struct{})
+		h.solStore.tx = &gatedTxBeginner{pool: h.pool, entered: createEntered, release: createRelease, beginEntered: createBegun}
+		createKey := h.nextKey("pg-order-create")
+		createResult := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			createResult <- h.do(http.MethodPost, APIPrefix+"/solutions", h.memberA, jsonBody(map[string]any{
+				"scope": scope, "epic": epicID, "type": "product", "no": "v1", "tag": "Tag v1", "reason": "Reason v1",
+			}), map[string]string{HeaderIdempotencyKey: createKey})
+		}()
+		waitForGate(t, createEntered, "solution create commit gate")
+
+		archiveBegun := make(chan struct{})
+		h.epicStore.tx = &gatedTxBeginner{pool: h.pool, beginEntered: archiveBegun}
+		archiveKey := h.nextKey("pg-order-archive")
+		archiveResult := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			archiveResult <- h.do(http.MethodDelete, APIPrefix+"/epics/"+epicID, h.adminA, "", writeHeaders(archiveKey, "1"))
+		}()
+		waitForGate(t, archiveBegun, "epic archive begin")
+		close(createRelease)
+
+		createRes := <-createResult
+		archiveRes := <-archiveResult
+		created := requirementData(t, decodeSuccess(t, createRes, http.StatusCreated))
+		if created["epic"] != epicID || created["no"] != "v1" {
+			t.Errorf("create-first response = %#v", created)
+		}
+		assertError(t, archiveRes, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		var solutionCount int
+		if err := h.pool.QueryRow(h.ctx, `SELECT COUNT(*) FROM collab.solution WHERE epic_id = $1::uuid`, epicID).Scan(&solutionCount); err != nil || solutionCount != 1 {
+			t.Errorf("solutions after create-first archive = %d, %v; want 1", solutionCount, err)
+		}
+		storedEpic, getErr := h.epicStore.GetByID(h.ctx, epicID)
+		if getErr != nil || storedEpic.Rev != 1 || storedEpic.Archived() {
+			t.Errorf("epic after create-first archive = %#v err=%+v", storedEpic, getErr)
+		}
+	})
 }

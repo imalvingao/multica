@@ -1071,45 +1071,55 @@ func attachmentMetaFromRecord(rec AttachmentRecord) *AttachmentMeta {
 	return &AttachmentMeta{ID: rec.ID, Filename: rec.Filename, ContentType: rec.ContentType, SizeBytes: rec.SizeBytes}
 }
 
-func (s *SolutionService) attachmentMetaFor(ctx context.Context, tenantID, fileID string) *AttachmentMeta {
-	if fileID == "" || s.Attachments == nil {
+func (s *SolutionService) attachmentMetaForRecord(ctx context.Context, ident Identity, requested Scope, tenantID string, rec AttachmentRecord) *AttachmentMeta {
+	if rec.ID == "" || rec.Scope.TenantID != tenantID {
 		return nil
 	}
-	rec, err := s.Attachments.GetMeta(ctx, fileID)
-	if err != nil || rec.Scope.TenantID != tenantID {
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermAttachmentRead, requested, attachmentResourceMeta(rec)); authErr != nil {
 		return nil
 	}
 	return attachmentMetaFromRecord(rec)
 }
 
-func (s *SolutionService) loadAttachmentMetas(ctx context.Context, tenantID string) map[string]AttachmentMeta {
-	metas := map[string]AttachmentMeta{}
+func (s *SolutionService) attachmentMetaFor(ctx context.Context, ident Identity, requested Scope, tenantID, fileID string) *AttachmentMeta {
+	if fileID == "" || s.Attachments == nil {
+		return nil
+	}
+	rec, err := s.Attachments.GetMeta(ctx, fileID)
+	if err != nil {
+		return nil
+	}
+	return s.attachmentMetaForRecord(ctx, ident, requested, tenantID, rec)
+}
+
+func (s *SolutionService) loadAttachmentRecords(ctx context.Context, tenantID string) map[string]AttachmentRecord {
+	recordsByID := map[string]AttachmentRecord{}
 	if s.Attachments == nil {
-		return metas
+		return recordsByID
 	}
 	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: tenantID}
 	records, err := s.Attachments.List(ctx, tenantID, tenantScope, AttachmentFilter{})
 	if err != nil {
-		return metas
+		return recordsByID
 	}
 	for _, rec := range records {
 		if rec.Scope.TenantID != tenantID {
 			continue
 		}
-		metas[rec.ID] = AttachmentMeta{ID: rec.ID, Filename: rec.Filename, ContentType: rec.ContentType, SizeBytes: rec.SizeBytes}
+		recordsByID[rec.ID] = rec
 	}
-	return metas
+	return recordsByID
 }
 
-func fileMetaFromMap(metas map[string]AttachmentMeta, fileID string) *AttachmentMeta {
+func (s *SolutionService) attachmentMetaFromRecords(ctx context.Context, ident Identity, requested Scope, tenantID string, records map[string]AttachmentRecord, fileID string) *AttachmentMeta {
 	if fileID == "" {
 		return nil
 	}
-	meta, ok := metas[fileID]
+	rec, ok := records[fileID]
 	if !ok {
 		return nil
 	}
-	return &meta
+	return s.attachmentMetaForRecord(ctx, ident, requested, tenantID, rec)
 }
 
 func (s *SolutionService) validateSolutionFile(ctx context.Context, ident Identity, raw string, epic EpicRecord) (string, *AttachmentMeta, *Error) {
@@ -1297,6 +1307,7 @@ func (s *SolutionService) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *SolutionService) handleGet(w http.ResponseWriter, r *http.Request) {
 	ident, _ := IdentityFromContext(r.Context())
+	scope, _ := ScopeFromContext(r.Context())
 	meta, ok := ResourceFromContext(r.Context())
 	if !ok || meta == nil {
 		WriteError(w, r, ErrNotFound())
@@ -1307,12 +1318,15 @@ func (s *SolutionService) handleGet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	if scope.TenantID == "" {
+		scope = rec.Scope
+	}
 	refs, refErr := loadReferenceState(r.Context(), s.Solutions, s.Stories, rec.Scope.TenantID)
 	if refErr != nil {
 		WriteError(w, r, refErr)
 		return
 	}
-	fileMeta := s.attachmentMetaFor(r.Context(), rec.Scope.TenantID, rec.FileID)
+	fileMeta := s.attachmentMetaFor(r.Context(), ident, scope, rec.Scope.TenantID, rec.FileID)
 	WriteData(w, r, http.StatusOK, rec.View(fileMeta, refs.solutionStale(rec)), s.allowedActions(r.Context(), ident, rec))
 }
 
@@ -1340,6 +1354,15 @@ func (s *SolutionService) handlePatch(w http.ResponseWriter, r *http.Request) {
 	current, err := s.Solutions.GetByID(r.Context(), meta.ID)
 	if err != nil {
 		WriteError(w, r, err)
+		return
+	}
+	epic, epicErr := s.loadEpicForSolution(r.Context(), current.EpicID)
+	if epicErr != nil {
+		WriteError(w, r, epicErr)
+		return
+	}
+	if parentErr := s.authorizeParentEpic(r.Context(), ident, epic, scope); parentErr != nil {
+		WriteError(w, r, parentErr)
 		return
 	}
 	if current.Archived() {
@@ -1396,19 +1419,6 @@ func (s *SolutionService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		if req.File.Null || strings.TrimSpace(req.File.Value) == "" {
 			candidate.FileID = ""
 		} else {
-			if s.Epics == nil {
-				WriteError(w, r, ErrInternal())
-				return
-			}
-			epic, epicErr := s.Epics.GetByID(r.Context(), current.EpicID)
-			if epicErr != nil {
-				WriteError(w, r, epicErr)
-				return
-			}
-			if parentErr := s.authorizeParentEpic(r.Context(), ident, epic, epic.Scope); parentErr != nil {
-				WriteError(w, r, parentErr)
-				return
-			}
 			fileID, validatedMeta, fileErr := s.validateSolutionFile(r.Context(), ident, req.File.Value, epic)
 			if fileErr != nil {
 				WriteError(w, r, fileErr)
@@ -1425,7 +1435,7 @@ func (s *SolutionService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !req.File.Set && candidate.FileID != "" {
-		fileMeta = s.attachmentMetaFor(r.Context(), current.Scope.TenantID, candidate.FileID)
+		fileMeta = s.attachmentMetaFor(r.Context(), ident, scope, current.Scope.TenantID, candidate.FileID)
 	}
 	updated, err := s.Solutions.Update(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now())
 	if err != nil {
@@ -1474,7 +1484,7 @@ func (s *SolutionService) handleArchive(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	fileMeta := s.attachmentMetaFor(r.Context(), current.Scope.TenantID, current.FileID)
+	fileMeta := s.attachmentMetaFor(r.Context(), ident, scope, current.Scope.TenantID, current.FileID)
 	archived, err := s.Solutions.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
 	if err != nil {
 		WriteError(w, r, err)
@@ -1520,7 +1530,7 @@ func (s *SolutionService) handleActivate(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, ErrInvalidEdge("archived solution version cannot be activated"))
 		return
 	}
-	fileMeta := s.attachmentMetaFor(r.Context(), current.Scope.TenantID, current.FileID)
+	fileMeta := s.attachmentMetaFor(r.Context(), ident, scope, current.Scope.TenantID, current.FileID)
 	result, err := s.Solutions.Activate(r.Context(), SolutionActivateInput{
 		TenantID:    scope.TenantID,
 		SolutionID:  current.ID,
@@ -1589,7 +1599,7 @@ func (s *SolutionService) handleList(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, refErr)
 		return
 	}
-	attachmentMetas := s.loadAttachmentMetas(r.Context(), scope.TenantID)
+	attachmentRecords := s.loadAttachmentRecords(r.Context(), scope.TenantID)
 	type solutionListItem struct {
 		key  string
 		view SolutionView
@@ -1601,7 +1611,7 @@ func (s *SolutionService) handleList(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		fileMeta := fileMetaFromMap(attachmentMetas, rec.FileID)
+		fileMeta := s.attachmentMetaFromRecords(r.Context(), ident, scope, rec.Scope.TenantID, attachmentRecords, rec.FileID)
 		view := rec.View(fileMeta, refs.solutionStale(rec))
 		items = append(items, solutionListItem{key: rec.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), view: view})
 	}

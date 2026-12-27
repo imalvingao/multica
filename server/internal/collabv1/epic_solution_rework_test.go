@@ -497,12 +497,105 @@ func TestSolutionRelatedReadAuthorization(t *testing.T) {
 	if visibleSolution["file_id"] != visibleFileID {
 		t.Errorf("visible attachment solution = %#v", visibleSolution)
 	}
+	assertNoFileMetadata := func(label string, obj map[string]any) {
+		t.Helper()
+		for _, key := range []string{"file", "file_id", "file_name", "file_content_type", "file_size"} {
+			if value, present := obj[key]; present && value != nil {
+				t.Errorf("%s exposes %s = %#v", label, key, value)
+			}
+		}
+	}
+
+	// Seed a second draft under the same readable epic for the archive write
+	// response check after attachment.read revocation.
+	archiveSolRec := h.createSolution(t, h.adminA, map[string]any{
+		"scope": wsScope, "epic": visibleEpicID, "type": "product", "no": "v2",
+		"tag": "Archive after revocation", "reason": "Archive write response", "file": visibleFileID,
+	})
+	archiveSol := requirementData(t, decodeSuccess(t, archiveSolRec, http.StatusCreated))
+	archiveSolID := archiveSol["id"].(string)
+	if archiveSol["file_id"] != visibleFileID {
+		t.Errorf("archive candidate solution = %#v", archiveSol)
+	}
+
+	// A solution in a readable workspace epic can reference a restricted
+	// attachment belonging to the same requirement. The admin creator sees the
+	// metadata; a member without attachment.read sees no attachment identity or
+	// metadata and the denial is audited without leaking identifiers.
+	visibleEpic2 := createEpic(h.adminA, wsScope, wsBaselineID, "Visible restricted attachment epic")
+	visibleEpic2ID := visibleEpic2["id"].(string)
+	restrictedVisibleFileName := "restricted-visible.pdf"
+	restrictedVisibleFileID := h.seedAttachment(t, restrictedScope, wsReqID, restrictedVisibleFileName, "application/pdf", 2048)
+	rec = h.createSolution(t, h.adminA, map[string]any{
+		"scope": wsScope, "epic": visibleEpic2ID, "type": "product", "no": "v1",
+		"tag": "Readable solution restricted attachment", "reason": "Admin creator reads attachment",
+		"file": restrictedVisibleFileID,
+	})
+	restrictedVisibleSolution := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	restrictedVisibleSolID := restrictedVisibleSolution["id"].(string)
+	if restrictedVisibleSolution["file_id"] != restrictedVisibleFileID || restrictedVisibleSolution["file_name"] != restrictedVisibleFileName {
+		t.Errorf("admin restricted attachment solution = %#v", restrictedVisibleSolution)
+	}
+
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+restrictedVisibleSolID, h.memberA, "", nil)
+	restrictedDetailBody := decodeSuccess(t, rec, http.StatusOK)
+	restrictedDetail := requirementData(t, restrictedDetailBody)
+	if restrictedDetail["id"] != restrictedVisibleSolID {
+		t.Errorf("member restricted attachment detail = %#v", restrictedDetail)
+	}
+	assertNoFileMetadata("member restricted attachment detail", restrictedDetail)
+	restrictedDetailText, _ := json.Marshal(restrictedDetailBody)
+	for _, forbidden := range []string{restrictedVisibleFileID, restrictedVisibleFileName} {
+		if strings.Contains(string(restrictedDetailText), forbidden) {
+			t.Errorf("member restricted attachment detail leaked %q: %s", forbidden, restrictedDetailText)
+		}
+	}
+	attachmentAudits := h.audit.Records()
+	attachmentDenials := reworkDeniedAudits(attachmentAudits, string(PermAttachmentRead))
+	if len(attachmentDenials) != 1 || attachmentDenials[0].ReasonCode != CodeNotFound || attachmentDenials[0].TargetID != "" ||
+		attachmentDenials[0].TenantID != h.tenantA || attachmentDenials[0].WorkspaceID != "" || attachmentDenials[0].ProjectID != "" {
+		t.Errorf("member restricted attachment detail denial audits = %#v", attachmentAudits)
+	}
+	attachmentAuditText := reworkAuditText(attachmentAudits)
+	for _, forbidden := range []string{restrictedVisibleFileID, restrictedVisibleFileName} {
+		if strings.Contains(attachmentAuditText, forbidden) {
+			t.Errorf("member restricted attachment detail audit leaked %q: %s", forbidden, attachmentAuditText)
+		}
+	}
+
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions?"+h.scopeQuery(wsScope)+"&epic="+visibleEpic2ID, h.memberA, "", nil)
+	restrictedListBody := decodeSuccess(t, rec, http.StatusOK)
+	restrictedItems := listItems(t, restrictedListBody)
+	if len(restrictedItems) != 1 || restrictedItems[0]["id"] != restrictedVisibleSolID {
+		t.Fatalf("member restricted attachment list = %#v", restrictedListBody)
+	}
+	assertNoFileMetadata("member restricted attachment list", restrictedItems[0])
+	restrictedListText, _ := json.Marshal(restrictedListBody)
+	for _, forbidden := range []string{restrictedVisibleFileID, restrictedVisibleFileName} {
+		if strings.Contains(string(restrictedListText), forbidden) {
+			t.Errorf("member restricted attachment list leaked %q: %s", forbidden, restrictedListText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 1 || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" ||
+		denials[0].TenantID != h.tenantA || denials[0].WorkspaceID != "" || denials[0].ProjectID != "" {
+		t.Errorf("member restricted attachment list denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{restrictedVisibleFileID, restrictedVisibleFileName} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("member restricted attachment list audit leaked %q: %s", forbidden, auditText)
+		}
+	}
 
 	// A readable solution whose parent epic is restricted rejects file updates
 	// because the handler must read the parent epic.
 	hiddenParent, err := h.solStore.Create(context.Background(), SolutionRecord{
 		Scope: wsScope, EpicID: restrictedEpicID, Type: "tech", No: "v1",
-		Tag: "Hidden parent solution", Reason: "Seeded with hidden parent",
+		Tag: "Hidden parent solution", Reason: "Seeded with hidden parent", FileID: visibleFileID,
 	}, h.adminA, now)
 	if err != nil {
 		t.Fatalf("seed hidden parent solution: %+v", err)
@@ -525,8 +618,40 @@ func TestSolutionRelatedReadAuthorization(t *testing.T) {
 		}
 	}
 	afterHiddenParent, getErr := h.solStore.GetByID(context.Background(), hiddenParent.ID)
-	if getErr != nil || afterHiddenParent.Rev != 1 || afterHiddenParent.FileID != "" {
+	if getErr != nil || afterHiddenParent.Rev != 1 || afterHiddenParent.FileID != visibleFileID || afterHiddenParent.Tag != "Hidden parent solution" {
 		t.Errorf("hidden parent solution changed after denial = %#v err=%+v", afterHiddenParent, getErr)
+	}
+
+	// Every PATCH path requires parent epic read access, including tag-only
+	// updates and clearing an existing attachment.
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+	}{
+		{name: "tag only", payload: map[string]any{"tag": "Attempted hidden parent update"}},
+		{name: "clear file", payload: map[string]any{"file": nil}},
+	} {
+		h.audit.Reset()
+		rec = h.do(http.MethodPatch, APIPrefix+"/solutions/"+hiddenParent.ID, h.memberA, jsonBody(tc.payload), writeHeaders(h.nextKey("sol-patch-parent"), "1"))
+		e = assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if e.Field != "epic" {
+			t.Errorf("%s hidden parent field = %q", tc.name, e.Field)
+		}
+		audits = h.audit.Records()
+		denials = reworkDeniedAudits(audits, string(PermEpicRead))
+		if len(denials) != 1 || denials[0].TargetID != "" || denials[0].ReasonCode != CodeNotFound || denials[0].TenantID != h.tenantA {
+			t.Errorf("%s hidden parent denial audits = %#v", tc.name, audits)
+		}
+		auditText = reworkAuditText(audits)
+		for _, forbidden := range restrictedIDs {
+			if strings.Contains(auditText, forbidden) {
+				t.Errorf("%s hidden parent audit leaked %q: %s", tc.name, forbidden, auditText)
+			}
+		}
+		afterAttempt, getErr := h.solStore.GetByID(context.Background(), hiddenParent.ID)
+		if getErr != nil || afterAttempt.Rev != 1 || afterAttempt.FileID != visibleFileID || afterAttempt.Tag != "Hidden parent solution" {
+			t.Errorf("%s hidden parent solution changed = %#v err=%+v", tc.name, afterAttempt, getErr)
+		}
 	}
 
 	// A readable solution with a readable parent epic rejects a restricted
@@ -551,6 +676,175 @@ func TestSolutionRelatedReadAuthorization(t *testing.T) {
 	afterVisible, getErr := h.solStore.GetByID(context.Background(), visibleSolID)
 	if getErr != nil || afterVisible.Rev != 1 || afterVisible.FileID != visibleFileID {
 		t.Errorf("visible solution changed after restricted attachment denial = %#v err=%+v", afterVisible, getErr)
+	}
+
+	// Revoking attachment.read hides metadata from subsequent read and write
+	// responses and records desensitized denials without exposing the file.
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+visibleSolID, h.memberA, "", nil)
+	beforeRevoke := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if beforeRevoke["file_id"] != visibleFileID || beforeRevoke["file_name"] != "visible.pdf" {
+		t.Errorf("member visible attachment before revocation = %#v", beforeRevoke)
+	}
+	h.policies.Add(Policy{
+		TenantID:    h.tenantA,
+		Scope:       Scope{Kind: ScopeKindTenant, TenantID: h.tenantA},
+		Action:      PermAttachmentRead,
+		SubjectKind: SubjectUser,
+		SubjectID:   h.memberA,
+		Effect:      EffectDeny,
+	})
+
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+visibleSolID, h.memberA, "", nil)
+	revokedDetailBody := decodeSuccess(t, rec, http.StatusOK)
+	revokedDetail := requirementData(t, revokedDetailBody)
+	assertNoFileMetadata("revoked member detail", revokedDetail)
+	revokedDetailText, _ := json.Marshal(revokedDetailBody)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(string(revokedDetailText), forbidden) {
+			t.Errorf("revoked member detail leaked %q: %s", forbidden, revokedDetailText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 1 || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" ||
+		denials[0].TenantID != h.tenantA || denials[0].WorkspaceID != "" || denials[0].ProjectID != "" {
+		t.Errorf("revoked member detail denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("revoked member detail audit leaked %q: %s", forbidden, auditText)
+		}
+	}
+
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions?"+h.scopeQuery(wsScope)+"&epic="+visibleEpicID, h.memberA, "", nil)
+	revokedListBody := decodeSuccess(t, rec, http.StatusOK)
+	revokedItems := listItems(t, revokedListBody)
+	if len(revokedItems) != 2 {
+		t.Fatalf("revoked member list items = %#v", revokedListBody)
+	}
+	for _, item := range revokedItems {
+		assertNoFileMetadata("revoked member list", item)
+	}
+	revokedListText, _ := json.Marshal(revokedListBody)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(string(revokedListText), forbidden) {
+			t.Errorf("revoked member list leaked %q: %s", forbidden, revokedListText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 2 || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" || denials[0].TenantID != h.tenantA {
+		t.Errorf("revoked member list denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("revoked member list audit leaked %q: %s", forbidden, auditText)
+		}
+	}
+
+	// PATCH response after revocation hides the unchanged attachment and
+	// records one denial while the update itself still succeeds.
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/solutions/"+visibleSolID, h.memberA, jsonBody(map[string]any{"tag": "Updated after revoke"}),
+		writeHeaders(h.nextKey("sol-patch-revoked"), "1"))
+	revokedPatchBody := decodeSuccess(t, rec, http.StatusOK)
+	revokedPatch := requirementData(t, revokedPatchBody)
+	if revokedPatch["tag"] != "Updated after revoke" || revokedPatch["rev"] != float64(2) {
+		t.Errorf("revoked member patch = %#v", revokedPatch)
+	}
+	assertNoFileMetadata("revoked member patch", revokedPatch)
+	revokedPatchText, _ := json.Marshal(revokedPatchBody)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(string(revokedPatchText), forbidden) {
+			t.Errorf("revoked member patch leaked %q: %s", forbidden, revokedPatchText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 1 || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" || denials[0].TenantID != h.tenantA {
+		t.Errorf("revoked member patch denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("revoked member patch audit leaked %q: %s", forbidden, auditText)
+		}
+	}
+	afterRevokedPatch, getErr := h.solStore.GetByID(context.Background(), visibleSolID)
+	if getErr != nil || afterRevokedPatch.Rev != 2 || afterRevokedPatch.FileID != visibleFileID || afterRevokedPatch.Tag != "Updated after revoke" {
+		t.Errorf("revoked member patch stored = %#v err=%+v", afterRevokedPatch, getErr)
+	}
+
+	// Activation response after revocation similarly hides the attachment.
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/solutions/"+visibleSolID+"/activate", h.memberA,
+		jsonBody(map[string]any{"reason": "Activate after revoke"}), writeHeaders(h.nextKey("sol-activate-revoked"), "2"))
+	revokedActivateBody := decodeSuccess(t, rec, http.StatusOK)
+	revokedActivate := requirementData(t, revokedActivateBody)
+	if revokedActivate["active"] != true || revokedActivate["rev"] != float64(3) {
+		t.Errorf("revoked member activation = %#v", revokedActivate)
+	}
+	assertNoFileMetadata("revoked member activation", revokedActivate)
+	revokedActivateText, _ := json.Marshal(revokedActivateBody)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(string(revokedActivateText), forbidden) {
+			t.Errorf("revoked member activation leaked %q: %s", forbidden, revokedActivateText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 1 || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" || denials[0].TenantID != h.tenantA {
+		t.Errorf("revoked member activation denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("revoked member activation audit leaked %q: %s", forbidden, auditText)
+		}
+	}
+
+	// Archive response after attachment.read revocation also hides metadata.
+	h.policies.Add(Policy{
+		TenantID:    h.tenantA,
+		Scope:       Scope{Kind: ScopeKindTenant, TenantID: h.tenantA},
+		Action:      PermAttachmentRead,
+		SubjectKind: SubjectUser,
+		SubjectID:   h.adminA,
+		Effect:      EffectDeny,
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodDelete, APIPrefix+"/solutions/"+archiveSolID, h.adminA, "",
+		writeHeaders(h.nextKey("sol-archive-revoked"), "1"))
+	revokedArchiveBody := decodeSuccess(t, rec, http.StatusOK)
+	revokedArchive := requirementData(t, revokedArchiveBody)
+	if revokedArchive["state"] != "archived" || revokedArchive["rev"] != float64(2) {
+		t.Errorf("revoked admin archive = %#v", revokedArchive)
+	}
+	assertNoFileMetadata("revoked admin archive", revokedArchive)
+	revokedArchiveText, _ := json.Marshal(revokedArchiveBody)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(string(revokedArchiveText), forbidden) {
+			t.Errorf("revoked admin archive leaked %q: %s", forbidden, revokedArchiveText)
+		}
+	}
+	audits = h.audit.Records()
+	denials = reworkDeniedAudits(audits, string(PermAttachmentRead))
+	if len(denials) != 1 || denials[0].ActorID != h.adminA || denials[0].ReasonCode != CodeNotFound || denials[0].TargetID != "" || denials[0].TenantID != h.tenantA {
+		t.Errorf("revoked admin archive denial audits = %#v", audits)
+	}
+	auditText = reworkAuditText(audits)
+	for _, forbidden := range []string{visibleFileID, "visible.pdf"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Errorf("revoked admin archive audit leaked %q: %s", forbidden, auditText)
+		}
+	}
+	afterRevokedArchive, getErr := h.solStore.GetByID(context.Background(), archiveSolID)
+	if getErr != nil || afterRevokedArchive.Rev != 2 || !afterRevokedArchive.Archived() || afterRevokedArchive.FileID != visibleFileID {
+		t.Errorf("revoked admin archive stored = %#v err=%+v", afterRevokedArchive, getErr)
 	}
 }
 

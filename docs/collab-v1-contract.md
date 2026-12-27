@@ -2117,11 +2117,21 @@ desensitized denial audit, and solution creation/update verifies the caller can
 read the parent epic (`epic.read`) and attachment (`attachment.read`). Solution versions start
 inactive (`active: false`, `state: "inactive"`, `rev: 1`). `PATCH
 /solutions/{id}` (`If-Match`, `solution.update`) edits `no`, `tag`, `reason`,
-and `file`; `epic` and `type` are immutable. Responses include resolved
-attachment metadata (`file_id`, `file_name`, `file_content_type`, `file_size`)
-when attached. `GET /solutions` accepts `epic`/`epic_id`, `type`, and
+and `file`; `epic` and `type` are immutable. Every update verifies the caller
+can read the parent epic (`epic.read`) before applying any field change.
+Responses include resolved attachment metadata (`file_id`, `file_name`,
+`file_content_type`, `file_size`) only when attached and the caller can read
+the attachment (`attachment.read`); otherwise those fields are `null`, the
+attachment identifier is omitted, and a desensitized `attachment.read` denial
+audit is recorded. The same per-object attachment filtering applies to
+solution detail, list, update, activation, and archive responses.
+`GET /solutions` accepts `epic`/`epic_id`, `type`, and
 `include_archived=true` (default excludes archived), and paginates by
-`created_at DESC, id DESC`.
+`created_at DESC, id DESC`. Creation locks the parent epic row in the same
+transaction, re-validates the tenant and unarchived state, and then inserts the
+version; concurrent epic archival and solution creation therefore cannot both
+succeed. Creation returns `422 INVALID_EDGE` when the epic was archived first,
+and archival returns `422 INVALID_EDGE` when a solution was created first.
 
 Activation (`POST /solutions/{id}/activate`, resource write with `If-Match`,
 `solution.update`) requires a non-empty `reason`. In one transaction it locks
@@ -3453,7 +3463,15 @@ Envelope and baseline event sample:
   requirement IDs immutable. Solution attachments are re-validated against
   stored attachment metadata (existence, same tenant/requirement, non-empty,
   ≤ 50 MB, no SVG filename or content type) on create and update, and the
-  caller must be able to read the parent epic and attachment. Stale judgment is
+  caller must be able to read the parent epic and attachment. PG solution
+  creation requires a transaction, locks the parent epic row, re-checks the
+  tenant and unarchived state, and inserts in the same transaction so it
+  serializes with epic archival (only one of archive-first or create-first can
+  succeed, the other returns `422 INVALID_EDGE`). Every solution update
+  verifies `epic.read` on the parent epic, and solution responses resolve
+  attachment metadata per object through `attachment.read`, omitting file
+  identifiers and metadata with a desensitized denial audit when unreadable.
+  Stale judgment is
   computed per request without rewriting story references; `solution_refs` keep
   the pinned version and report `stale: true` with
   `stale_reason: "non_current_reference"` when a referenced version is missing
