@@ -476,12 +476,16 @@ export class CollabClient {
   // --- Events / history --------------------------------------------------
 
   async listEvents(params: { requirementId?: string; entity?: string; since?: string; scope?: CollabScope } = {}) {
+    // T-13a `/events` filters requirements with `entity=requirement:<uuid>` and
+    // ignores `requirement_id`. Keep the requirementId option as a convenience
+    // alias so callers cannot accidentally query the whole scope history.
+    const entity =
+      params.entity ?? (params.requirementId ? `requirement:${params.requirementId}` : undefined);
     const response = await this.transport({
       method: "GET",
       path: `/events${buildQuery({
         ...scopeQuery(params.scope),
-        requirement_id: params.requirementId,
-        entity: params.entity,
+        entity,
         since: params.since,
       })}`,
     });

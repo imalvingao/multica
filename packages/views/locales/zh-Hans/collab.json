@@ -134,6 +134,7 @@
     "transition_dialog_title": "变更需求状态",
     "transition_comment": "备注",
     "transition_comment_placeholder": "说明状态变更的原因",
+    "transition_comment_required": "该状态流转需要填写备注。",
     "transition_confirm": "应用流转",
     "transition_success": "需求状态已更新",
     "transition_reopen": "重新打开",

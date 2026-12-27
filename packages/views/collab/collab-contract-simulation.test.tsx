@@ -697,4 +697,84 @@ describe("collab contract simulation through the UI", () => {
     ).toBeInTheDocument();
     expect((await screen.findAllByRole("button", { name: "Reopen" })).length).toBeGreaterThan(0);
   });
+
+  it("queries requirement history by entity and hides another requirement's events", async () => {
+    const paths: string[] = [];
+    const { simulator, client, renderUi } = createHarness({}, (base) => async (request) => {
+      if (request.method === "GET" && request.path.startsWith("/events")) {
+        paths.push(request.path);
+      }
+      return base(request);
+    });
+    const first = simulator.seedRequirement({ title: "First demand" });
+    const second = simulator.seedRequirement({ title: "Second demand" });
+    for (const requirement of [first, second]) {
+      simulator.seedReview({ requirementId: requirement.id, result: "passed", opinion: "Reviewed" });
+      const draft = simulator.seedBaseline({ requirementId: requirement.id, state: "draft" });
+      await client.confirmBaseline(draft.id, { type: "file", ref: "proof" }, { ifMatch: draft.rev });
+    }
+    const otherEvents = await client.listEvents({ entity: `requirement:${second.id}`, scope: first.scope });
+    expect(otherEvents.items).toHaveLength(1);
+
+    renderUi(<RequirementWorkbenchPage requirementId={first.id} />);
+    await screen.findByRole("heading", { name: "First demand" });
+    await userEvent.setup().click(screen.getByRole("tab", { name: "History" }));
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-event-type="demand.baseline.confirmed"]')).toHaveLength(1),
+    );
+    const bodyText = document.body.textContent ?? "";
+    const firstEvent = simulator.events.find((event) => event.refs?.requirement_id === first.id);
+    expect(firstEvent?.event_id).toBeTruthy();
+    expect(bodyText).toContain(firstEvent!.event_id);
+    expect(bodyText).not.toContain(otherEvents.items[0]!.event_id!);
+    expect(bodyText).not.toContain(second.id);
+    expect(paths.some((path) => path.includes(`entity=requirement%3A${first.id}`))).toBe(true);
+    expect(paths.every((path) => !path.includes("requirement_id="))).toBe(true);
+  });
+
+  it("shows an unversioned draft title instead of Baseline v0 on the detail page", async () => {
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Draft requirement" });
+    const draft = simulator.seedBaseline({
+      requirementId: requirement.id,
+      state: "draft",
+      snapshot: { title: "Draft baseline title" },
+    });
+    renderUi(<BaselineDetailPage baselineId={draft.id} />);
+    expect(await screen.findByRole("heading", { name: "Draft baseline title" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Baseline v0" })).toBeNull();
+  });
+
+  it("requires a comment when the pinned template edge marks comment_required", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness({}, (base) => async (request) => {
+      const response = await base(request);
+      if (request.method === "GET" && request.path.startsWith("/templates/")) {
+        const body = response.body as { data?: { edges?: Array<Record<string, unknown>> } };
+        if (body.data?.edges) {
+          return {
+            ...response,
+            body: {
+              ...body,
+              data: {
+                ...body.data,
+                edges: body.data.edges.map((edge) => ({ ...edge, comment_required: true })),
+              },
+            },
+          };
+        }
+      }
+      return response;
+    });
+    const requirement = simulator.seedRequirement({ title: "Closed demand", state: "closed" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+    await screen.findByRole("heading", { name: "Closed demand" });
+    await user.click((await screen.findAllByRole("button", { name: "Reopen" }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: "Apply transition" });
+    expect(submit).toBeDisabled();
+    expect(within(dialog).getByText("Comment is required for this transition.")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Comment"), "Reopening after review");
+    expect(submit).toBeEnabled();
+  });
 });

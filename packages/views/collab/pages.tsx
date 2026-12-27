@@ -386,7 +386,9 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="text-title-lg font-medium">
-            {t(($) => $.common.baseline_version, { no: baseline.no })}
+            {baseline.no > 0
+              ? t(($) => $.common.baseline_version, { no: baseline.no })
+              : baseline.title || t(($) => $.baselines.draft_unversioned)}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
             {wsPaths ? (

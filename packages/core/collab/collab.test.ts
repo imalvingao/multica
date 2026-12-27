@@ -1028,14 +1028,36 @@ describe("contract simulator: change requests and new baseline versions", () => 
   it("lists changes by requirement and events by requirement", async () => {
     const { simulator, client, requirement, baseline } = await seeded();
     const other = simulator.seedRequirement({ title: "Other" });
+    simulator.seedReview({ requirementId: other.id, result: "passed", opinion: "Reviewed" });
+    const otherDraft = (
+      await client.createBaseline({ scope, requirement_id: other.id, snapshot: snapshot({ title: "Other" }), target: "baseline_confirmed" })
+    ).data;
+    await client.confirmBaseline(otherDraft.id, proof, { ifMatch: otherDraft.rev });
     await client.createChange({ scope, from_id: baseline.id, reason: "One", delta: delta(), impact: impact() });
     const changes = await client.listChanges({ requirementId: requirement.id, scope });
     expect(changes.items).toHaveLength(1);
     expect((await client.listChanges({ requirementId: other.id, scope })).items).toHaveLength(0);
     const events = await client.listEvents({ requirementId: requirement.id, scope });
-    expect(events.items.map((event) => event.type)).toEqual(["demand.baseline.confirmed"]);
+    expect(events.items).toHaveLength(1);
+    expect(events.items[0]?.refs?.requirement_id).toBe(requirement.id);
     const entityEvents = await client.listEvents({ entity: `requirement:${requirement.id}`, scope });
     expect(entityEvents.items).toHaveLength(1);
+    const otherEvents = await client.listEvents({ requirementId: other.id, scope });
+    expect(otherEvents.items).toHaveLength(1);
+    expect(otherEvents.items[0]?.refs?.requirement_id).toBe(other.id);
+  });
+
+  it("sends requirement event queries as entity=requirement:<uuid>", async () => {
+    const paths: string[] = [];
+    const client = new CollabClient(async (request) => {
+      paths.push(request.path);
+      return { status: 200, body: { items: [], next_cursor: null, trace_id: "trace-1" } };
+    });
+    await client.listEvents({ requirementId: "r-1", scope });
+    await client.listEvents({ entity: "requirement:r-2", scope });
+    expect(paths[0]).toContain("entity=requirement%3Ar-1");
+    expect(paths[0]).not.toContain("requirement_id");
+    expect(paths[1]).toContain("entity=requirement%3Ar-2");
   });
 });
 

@@ -342,7 +342,7 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     let readableAgentReady = false;
     if (TOKENS.agentReadable) {
       const policies: unknown[] = [];
-      for (const action of ["baseline.read", "change.read"]) {
+      for (const action of ["baseline.read", "change.read", "event.read"]) {
         const query = new URLSearchParams({
           scope_kind: "project",
           tenant_id: TENANT_ID,
@@ -1156,8 +1156,9 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     };
 
     const eventsRequired = process.env.COLLAB_REAL_EVENTS_REQUIRED === "1";
+    const scopeQuery = `scope_kind=project&tenant_id=${TENANT_ID}&workspace_id=${WORKSPACE_ID}&project_id=${PROJECT_ID}`;
     const eventsResponse = await fetch(
-      `${BASE_URL}/api/collab/v1/events?scope_kind=project&tenant_id=${TENANT_ID}&workspace_id=${WORKSPACE_ID}&project_id=${PROJECT_ID}`,
+      `${BASE_URL}/api/collab/v1/events?${scopeQuery}&entity=${encodeURIComponent(`requirement:${reqId}`)}`,
       { headers: { Authorization: `Bearer ${TOKENS.owner}`, "X-Tenant-ID": TENANT_ID, "X-Workspace-ID": WORKSPACE_ID } },
     );
     const eventsText = await eventsResponse.text();
@@ -1170,28 +1171,143 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       }
       expect(Array.isArray(eventsParsed?.items), "GET /events returns {items, next_cursor, trace_id}").toBe(true);
     }
-    evidence.events_endpoint = {
+    const eventsEndpoint: Record<string, unknown> = {
       expected_status: 200,
       actual_status: eventsResponse.status,
+      query: `entity=requirement:${reqId}`,
       response_body: eventsResponse.status === 200 ? undefined : eventsText.slice(0, 300),
       parsed_summary:
         eventsParsed && Array.isArray(eventsParsed.items)
           ? {
               items: eventsParsed.items.length,
-              event_ids: (eventsParsed.items as Array<Record<string, unknown>>).slice(0, 5).map((item) => item.id),
+              event_ids: (eventsParsed.items as Array<Record<string, unknown>>).slice(0, 5).map((item) => item.event_id),
               next_cursor: eventsParsed.next_cursor,
               trace_id: eventsParsed.trace_id,
             }
           : undefined,
       required_in_this_run: eventsRequired,
     };
-    evidence.unverified_b = {
-      status: eventsResponse.status === 200 ? "executed" : "pending_t13a_composition_sha",
-      endpoint_status: eventsResponse.status,
-      passed: eventsResponse.status === 200,
-    };
-    if (eventsRequired && eventsResponse.status !== 200) {
-      contractViolations.push(`GET /events: expected 200, got ${eventsResponse.status}`);
+    evidence.events_endpoint = eventsEndpoint;
+    if (eventsResponse.status === 200) {
+      // M8 / Unverified-B: requirement history must be filtered with
+      // entity=requirement:<uuid>. A second requirement in the same scope
+      // proves that the filter is not just returning the whole project scope.
+      const isolationTitle = `T03B History Isolation ${suffix}`;
+      const isolatedReq = await createRequirement(isolationTitle, [
+        {
+          role: "reviewer",
+          users: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"],
+        },
+      ]);
+      const isolatedDraft = (
+        await clients.owner.createBaseline({
+          scope,
+          requirement_id: isolatedReq.id,
+          snapshot: { ...proposedSnapshot, title: isolationTitle },
+          target: "baseline_confirmed",
+        })
+      ).data;
+      const isolatedReq1 = (await clients.reviewer1.getRequirement(isolatedReq.id)).data;
+      await clients.reviewer1.createReview(
+        isolatedReq.id,
+        { result: "passed", opinion: "Isolation reviewer one passed" },
+        { ifMatch: isolatedReq1.rev },
+      );
+      const isolatedReq2 = (await clients.reviewer2.getRequirement(isolatedReq.id)).data;
+      await clients.reviewer2.createReview(
+        isolatedReq.id,
+        { result: "passed", opinion: "Isolation reviewer two passed" },
+        { ifMatch: isolatedReq2.rev },
+      );
+      const isolatedConfirmed = await clients.reviewer1.confirmBaseline(
+        isolatedDraft.id,
+        { type: "file", ref: "isolation-proof" },
+        { ifMatch: isolatedDraft.rev },
+      );
+      expect(isolatedConfirmed.data.event_id).toBeTruthy();
+
+      const mainEventsResult = await clients.owner.listEvents({ requirementId: reqId, scope });
+      const mainEvents = mainEventsResult.items;
+      const mainEventIds = mainEvents.map((event) => event.event_id);
+      const expectedMainEventIds = [confirmed.data.event_id, approved.data.event_id];
+      expect(mainEventIds).toHaveLength(2);
+      expect(new Set(mainEventIds)).toEqual(new Set(expectedMainEventIds));
+      expect(mainEvents.map((event) => event.seq)).toEqual([1, 2]);
+      expect(mainEvents.every((event) => event.type === "demand.baseline.confirmed")).toBe(true);
+      expect(mainEvents.every((event) => event.stream_id === `requirement:${reqId}`)).toBe(true);
+      expect(mainEvents.some((event) => event.refs?.requirement_id === isolatedReq.id)).toBe(false);
+      expect(mainEventIds).not.toContain(isolatedConfirmed.data.event_id);
+
+      const isolatedEventsResult = await clients.owner.listEvents({
+        entity: `requirement:${isolatedReq.id}`,
+        scope,
+      });
+      expect(isolatedEventsResult.items.map((event) => event.event_id)).toEqual([
+        isolatedConfirmed.data.event_id,
+      ]);
+
+      const ownerEventsRequest = [...exchanges]
+        .reverse()
+        .find(
+          (exchange) =>
+            exchange.actor === "owner" &&
+            exchange.method === "GET" &&
+            exchange.path.startsWith("/events") &&
+            exchange.path.includes(`entity=requirement%3A${reqId}`),
+        );
+      expect(ownerEventsRequest, "client listEvents sends entity=requirement:<uuid>").toBeTruthy();
+      expect(ownerEventsRequest?.path).not.toContain("requirement_id=");
+
+      let readableAgentEvents:
+        | { status: number; event_ids: string[]; stream_ids: Array<string | undefined> }
+        | undefined;
+      if (readableAgentReady) {
+        const readableEvents = await clients.agentReadable.listEvents({ requirementId: reqId, scope });
+        readableAgentEvents = {
+          status: 200,
+          event_ids: readableEvents.items.map((event) => event.event_id),
+          stream_ids: readableEvents.items.map((event) => event.stream_id),
+        };
+        expect(new Set(readableAgentEvents.event_ids)).toEqual(new Set(expectedMainEventIds));
+        expect(readableAgentEvents.event_ids).not.toContain(isolatedConfirmed.data.event_id);
+      }
+      const unreadableEventsError = await captureApiError(
+        clients.agent.listEvents({ requirementId: reqId, scope }),
+      );
+      expect(unreadableEventsError).toMatchObject({ threw: true, status: 403, code: "DENIED" });
+
+      eventsEndpoint.filtering = {
+        main_event_ids: mainEventIds,
+        main_event_seqs: mainEvents.map((event) => event.seq),
+        main_event_types: mainEvents.map((event) => event.type),
+        main_stream_ids: mainEvents.map((event) => event.stream_id),
+        rejected_change_added_no_event: mainEventIds.length === 2,
+        isolated_requirement_id: isolatedReq.id,
+        isolated_event_id: isolatedConfirmed.data.event_id,
+        isolated_event_absent_from_main: true,
+        isolated_query_event_ids: isolatedEventsResult.items.map((event) => event.event_id),
+        client_request_path: ownerEventsRequest?.path,
+        readable_agent_events: readableAgentEvents,
+        unreadable_agent_control: unreadableEventsError,
+      };
+      evidence.unverified_b = {
+        status: "executed",
+        endpoint_status: eventsResponse.status,
+        passed: true,
+        main_event_ids: mainEventIds,
+        isolated_event_id: isolatedConfirmed.data.event_id,
+        readable_agent_events: readableAgentEvents,
+        unreadable_agent_control: unreadableEventsError,
+      };
+    } else {
+      evidence.unverified_b = {
+        status: "pending_t13a_composition_sha",
+        endpoint_status: eventsResponse.status,
+        passed: false,
+      };
+      if (eventsRequired) {
+        contractViolations.push(`GET /events: expected 200, got ${eventsResponse.status}`);
+      }
     }
 
     evidence.unverified_a = readableAgentReady

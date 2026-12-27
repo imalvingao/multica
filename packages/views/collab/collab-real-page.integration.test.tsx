@@ -279,5 +279,85 @@ describeReal("real collab workbench page flow", () => {
     expect(changedRow).toHaveAttribute("data-changed", "true");
     expect(changedRow).toHaveTextContent("Export completes within 5 minutes");
     expect(changedRow).toHaveTextContent("Export completes within 3 minutes");
+
+    // M8 real History isolation: a second requirement in the same scope emits
+    // its own event, but the first requirement's History query uses
+    // entity=requirement:<uuid> and must not display it.
+    const otherTitle = `T03B Real UI Isolation ${Date.now()}`;
+    activeToken = TOKENS.owner;
+    const otherCreated = await rawPost(
+      "/requirements",
+      {
+        scope,
+        type: "requirement",
+        title: otherTitle,
+        owner: OWNER_USER_ID,
+        priority: "high",
+        values: { goal: "Isolated requirement", scope: "Audit log export only" },
+        roles: [{ role: "reviewer", users: [REVIEWER1_USER_ID, REVIEWER2_USER_ID] }],
+      },
+      TOKENS.owner,
+    );
+    expect(otherCreated.status).toBe(201);
+    const otherRequirementId = (otherCreated.body.data as { id: string }).id;
+    const otherDraft = (
+      await client.createBaseline({
+        scope,
+        requirement_id: otherRequirementId,
+        snapshot: {
+          title: otherTitle,
+          goal: "Isolated requirement",
+          target: "baseline_confirmed",
+          scope_boundary: "Audit log export only",
+          acceptance_criteria: ["Isolated acceptance criterion"],
+          priority: "high",
+          constraints: ["No external credentials"],
+          roles: [{ role: "reviewer", users: [REVIEWER1_USER_ID, REVIEWER2_USER_ID] }],
+          dependency_risks: ["None"],
+          expected_at: "2027-01-15",
+        },
+        target: "baseline_confirmed",
+      })
+    ).data;
+    activeToken = TOKENS.reviewer1;
+    const otherRev1 = (await client.getRequirement(otherRequirementId)).data;
+    await client.createReview(
+      otherRequirementId,
+      { result: "passed", opinion: "Isolation reviewer one passed" },
+      { ifMatch: otherRev1.rev },
+    );
+    activeToken = TOKENS.reviewer2;
+    const otherRev2 = (await client.getRequirement(otherRequirementId)).data;
+    await client.createReview(
+      otherRequirementId,
+      { result: "passed", opinion: "Isolation reviewer two passed" },
+      { ifMatch: otherRev2.rev },
+    );
+    activeToken = TOKENS.reviewer1;
+    const otherConfirmed = await client.confirmBaseline(
+      otherDraft.id,
+      { type: "file", ref: "real-ui-isolation-proof" },
+      { ifMatch: otherDraft.rev },
+    );
+    expect(otherConfirmed.data.event_id).toBeTruthy();
+
+    activeToken = TOKENS.owner;
+    const mainEvents = await client.listEvents({ requirementId, scope });
+    expect(mainEvents.items).toHaveLength(2);
+    expect(mainEvents.items.map((event) => event.seq)).toEqual([1, 2]);
+    expect(mainEvents.items.every((event) => event.type === "demand.baseline.confirmed")).toBe(true);
+    expect(mainEvents.items.some((event) => event.event_id === otherConfirmed.data.event_id)).toBe(false);
+
+    cleanup();
+    renderWorkbench(client, requirementId);
+    await screen.findByRole("heading", { name: title });
+    await userEvent.setup().click(screen.getByRole("tab", { name: "History" }));
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-event-type="demand.baseline.confirmed"]')).toHaveLength(2),
+    );
+    const historyText = document.body.textContent ?? "";
+    expect(historyText).toContain(mainEvents.items[0]!.event_id);
+    expect(historyText).toContain(mainEvents.items[1]!.event_id);
+    expect(historyText).not.toContain(otherConfirmed.data.event_id!);
   }, 60_000);
 });

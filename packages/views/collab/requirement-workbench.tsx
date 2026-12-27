@@ -50,12 +50,14 @@ function TransitionDialog({
   requirement,
   allowedTransitions,
   to,
+  commentRequired = false,
   open,
   onOpenChange,
 }: {
   requirement: CollabRequirement;
   allowedTransitions: string[];
   to: string;
+  commentRequired?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -79,6 +81,7 @@ function TransitionDialog({
   const reopen = isRequirementReopenTarget(current, allowedTransitions, to);
   const transitionAllowed =
     canAct(current.allowed_actions, "transition") && allowedTransitions.includes(to);
+  const commentMissing = commentRequired && !comment.trim();
 
   const handleReload = async () => {
     setError(null);
@@ -99,6 +102,7 @@ function TransitionDialog({
   };
 
   const handleSubmit = async () => {
+    if (commentMissing) return;
     setError(null);
     try {
       await mutation.mutateAsync();
@@ -141,8 +145,15 @@ function TransitionDialog({
               value={comment}
               onChange={(event) => setComment(event.target.value)}
               placeholder={t(($) => $.workbench.transition_comment_placeholder)}
+              required={commentRequired}
+              aria-invalid={commentMissing ? true : undefined}
               rows={3}
             />
+            {commentMissing ? (
+              <p className="text-caption text-destructive" role="alert">
+                {t(($) => $.workbench.transition_comment_required)}
+              </p>
+            ) : null}
           </div>
           <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
@@ -153,7 +164,7 @@ function TransitionDialog({
           <Button
             type="button"
             onClick={() => void handleSubmit()}
-            disabled={mutation.isPending || !transitionAllowed}
+            disabled={mutation.isPending || !transitionAllowed || commentMissing}
           >
             {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.workbench.transition_confirm)}
           </Button>
@@ -177,6 +188,10 @@ export function RequirementLifecycle({
   const canTransition = canAct(requirement.allowed_actions, "transition");
   const visible = canTransition ? transitions : [];
   const reopenTargets = canTransition ? requirementReopenTargets(requirement, transitions) : [];
+  const commentRequiredFor = (to: string) =>
+    template?.edges.some(
+      (edge) => edge.from === requirement.state && edge.to === to && edge.comment_required === true,
+    ) ?? false;
 
   const buttonLabel = (to: string) => {
     if (reopenTargets.includes(to) && (to === "reviewing" || reopenTargets.length === 1)) {
@@ -223,6 +238,7 @@ export function RequirementLifecycle({
           requirement={requirement}
           allowedTransitions={transitions}
           to={pendingTo}
+          commentRequired={commentRequiredFor(pendingTo)}
           open
           onOpenChange={(open) => {
             if (!open) setPendingTo(null);

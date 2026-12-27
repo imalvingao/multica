@@ -116,10 +116,11 @@ export function collabEventsOptions(
   scopeOverride?: CollabScope,
 ) {
   const scopedCtx = scopeOverride ? { ...ctx, scope: scopeOverride } : ctx;
+  const entity = requirementId ? `requirement:${requirementId}` : undefined;
   return queryOptions({
     queryKey: collabKeys.events(scopedCtx, requirementId),
     queryFn: async (): Promise<CollabEvent[]> =>
-      (await client.listEvents({ requirementId, scope: scopedCtx.scope })).items,
+      (await client.listEvents({ entity, scope: scopedCtx.scope })).items,
   });
 }
 

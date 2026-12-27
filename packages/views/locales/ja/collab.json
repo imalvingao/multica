@@ -134,6 +134,7 @@
     "transition_dialog_title": "Change requirement state",
     "transition_comment": "Comment",
     "transition_comment_placeholder": "Why is the state changing?",
+    "transition_comment_required": "この状態遷移にはコメントが必要です。",
     "transition_confirm": "Apply transition",
     "transition_success": "Requirement state updated",
     "transition_reopen": "Reopen",
