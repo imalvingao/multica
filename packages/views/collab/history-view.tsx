@@ -25,18 +25,15 @@ import {
   COLLAB_ENTITY_TYPES,
   COLLAB_EVENT_SOURCES,
   COLLAB_EVENT_TYPES,
-  COLLAB_FAILURE_EVENT_TYPES,
   EMPTY_HISTORY_FILTERS,
   activeHistoryFilterCount,
-  entityFilterValue,
   eventKey,
   filterCollabEvents,
   hasActiveHistoryFilters,
-  isUuid,
-  sinceIso,
+  historyExportBlocker,
+  historyServerFilters,
   sortEventsDescending,
   uniqueEventTypes,
-  untilIso,
   type CollabEvent,
   type CollabHistoryFilters,
 } from "@multica/core/collab";
@@ -155,25 +152,11 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
     [workspaceId, tenantId, projectId],
   );
 
-  const serverInput = React.useMemo(() => {
-    const eventType = filters.eventType.trim();
-    // The server filters `type` server-side. `failures only` maps to the four
-    // documented failure event types (`trace/coverage.go`) so pagination and
-    // CSV export stay consistent with the visible filter.
-    const type =
-      eventType ||
-      (filters.failuresOnly ? [...COLLAB_FAILURE_EVENT_TYPES].join(",") : undefined);
-    return {
-      entity: entityFilterValue(filters),
-      type,
-      source: filters.source || undefined,
-      actorType: filters.actorType || undefined,
-      actorId: isUuid(filters.actorId) ? filters.actorId.trim() : undefined,
-      since: sinceIso(filters),
-      until: untilIso(filters),
-      limit: PAGE_SIZE,
-    };
-  }, [filters]);
+  const serverInput = React.useMemo(
+    () => ({ ...historyServerFilters(filters), limit: PAGE_SIZE }),
+    [filters],
+  );
+  const exportBlocker = React.useMemo(() => historyExportBlocker(filters), [filters]);
 
   const query = useInfiniteQuery(collabEventsInfiniteOptions(scope, serverInput));
 
@@ -262,6 +245,7 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
   }
 
   async function handleExport() {
+    if (exportBlocker) return;
     setExporting(true);
     setExportError(null);
     setExportResult(null);
@@ -311,7 +295,7 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
                 type="button"
                 size="sm"
                 onClick={() => void handleExport()}
-                disabled={exporting}
+                disabled={exporting || exportBlocker !== null}
               >
                 <Download className="size-4" />
                 {exporting ? t(($) => $.history.exporting) : t(($) => $.history.export)}
@@ -445,6 +429,20 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
                   {t(($) => $.errors.traceId)}: {exportDetails.traceId}
                 </span>
               ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {exportBlocker ? (
+          <Alert data-testid="collab-export-blocked">
+            <AlertCircle />
+            <AlertTitle>{t(($) => $.history.exportBlockedTitle)}</AlertTitle>
+            <AlertDescription>
+              {exportBlocker === "incomplete_entity"
+                ? t(($) => $.history.exportBlockedEntity)
+                : exportBlocker === "invalid_actor_id"
+                  ? t(($) => $.history.exportBlockedActor)
+                  : t(($) => $.history.exportBlockedEmptyIntersection)}
             </AlertDescription>
           </Alert>
         ) : null}

@@ -33,7 +33,8 @@
     "taskId": "ID de tarea",
     "taskIdPlaceholder": "UUID de tarea",
     "asOf": "Válido en",
-    "load": "Cargar contexto"
+    "load": "Cargar contexto",
+    "asOfPlaceholder": "AAAA-MM-DD o marca de tiempo RFC3339"
   },
   "history": {
     "loadedCount": "{{shown}} de {{total}} eventos cargados",
@@ -56,7 +57,11 @@
     "readOnly": "Línea de tiempo de solo lectura",
     "immutableNote": "Los eventos son inmutables: las correcciones se añaden como nuevos eventos.",
     "exportTruncatedTitle": "Exportación truncada",
-    "exportTruncated": "La exportación alcanzó el límite de 2 000 filas. Acota los filtros para exportar los registros restantes."
+    "exportTruncated": "La exportación alcanzó el límite de 2 000 filas. Acota los filtros para exportar los registros restantes.",
+    "exportBlockedTitle": "Exportación bloqueada",
+    "exportBlockedEntity": "Selecciona un tipo de entidad y un ID de entidad UUID válido, o borra el filtro de entidad, antes de exportar.",
+    "exportBlockedActor": "Introduce un UUID válido para el ID de actor, o borra el ID de actor, antes de exportar.",
+    "exportBlockedEmptyIntersection": "El tipo de evento seleccionado no es un evento de fallo, por lo que ningún evento puede coincidir con ambos filtros. Borra un filtro para exportar."
   },
   "detail": {
     "title": "Detalles del evento",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "Solo se devuelve el contenido que el llamador está autorizado a leer; las referencias no autorizadas se filtran en el servidor.",
-    "asOfHint": "Elige una fecha para ver el paquete de contexto tal como era válido en ese momento.",
+    "asOfHint": "Introduce una fecha (final del día UTC) o una marca de tiempo RFC3339 para ver el paquete de contexto tal como era válido en ese momento.",
     "loading": "Cargando contexto de tarea",
     "emptyTitle": "Sin referencias de contexto",
     "emptyDescription": "El paquete de contexto no devolvió referencias autorizadas para esta tarea.",
@@ -306,7 +311,7 @@
       "fields": "Detalles"
     },
     "promptTitle": "Introduce un ID de tarea",
-    "promptDescription": "Carga el paquete de contexto prefiltrado por permisos de una tarea por su ID, opcionalmente en una fecha pasada."
+    "promptDescription": "Carga el paquete de contexto prefiltrado por permisos de una tarea por su ID, opcionalmente en una fecha u hora pasada."
   },
   "errors": {
     "DENIED": "No tienes permiso para ver este contenido.",

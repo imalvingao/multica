@@ -59,6 +59,8 @@ import {
   formatValue,
   hasActiveHistoryFilters,
   activeHistoryFilterCount,
+  historyExportBlocker,
+  historyServerFilters,
   isFailureEvent,
   isUuid,
   normalizeContextRefs,
@@ -532,6 +534,74 @@ describe("history filters (T-13-C02)", () => {
     ).toBe(3);
   });
 
+  it("shares server filters with export and blocks local-only filter mismatches", () => {
+    expect(historyExportBlocker(EMPTY_HISTORY_FILTERS)).toBeNull();
+    expect(
+      historyServerFilters({
+        ...EMPTY_HISTORY_FILTERS,
+        entityType: "requirement",
+        entityId: CONTRACT_REQUIREMENT_ID,
+        eventType: "handover.accepted",
+        source: "demand",
+        actorType: "user",
+        actorId: CONTRACT_USER_ID,
+        since: "2027-01-08",
+        until: "2027-01-12",
+      }),
+    ).toEqual({
+      entity: `requirement:${CONTRACT_REQUIREMENT_ID}`,
+      type: "handover.accepted",
+      source: "demand",
+      actorType: "user",
+      actorId: CONTRACT_USER_ID,
+      since: "2027-01-08T00:00:00.000Z",
+      until: "2027-01-12T23:59:59.999Z",
+    });
+
+    // Incomplete entity filters are local-only, so export must be blocked.
+    expect(
+      historyExportBlocker({ ...EMPTY_HISTORY_FILTERS, entityType: "requirement" }),
+    ).toBe("incomplete_entity");
+    expect(
+      historyServerFilters({ ...EMPTY_HISTORY_FILTERS, entityType: "requirement" }).entity,
+    ).toBeUndefined();
+    expect(
+      historyExportBlocker({ ...EMPTY_HISTORY_FILTERS, entityId: CONTRACT_REQUIREMENT_ID }),
+    ).toBe("incomplete_entity");
+    expect(
+      historyExportBlocker({
+        ...EMPTY_HISTORY_FILTERS,
+        entityType: "requirement",
+        entityId: "partial-id",
+      }),
+    ).toBe("incomplete_entity");
+
+    // Actor IDs that are not UUIDs are local-only too.
+    expect(
+      historyExportBlocker({ ...EMPTY_HISTORY_FILTERS, actorId: "partial-actor" }),
+    ).toBe("invalid_actor_id");
+    expect(historyServerFilters({ ...EMPTY_HISTORY_FILTERS, actorId: "partial-actor" }).actorId).toBeUndefined();
+
+    // A non-failure type combined with failures-only has an empty intersection.
+    expect(
+      historyExportBlocker({
+        ...EMPTY_HISTORY_FILTERS,
+        eventType: "delivery.merge.changed",
+        failuresOnly: true,
+      }),
+    ).toBe("empty_failure_intersection");
+    expect(
+      historyExportBlocker({
+        ...EMPTY_HISTORY_FILTERS,
+        eventType: "sync.failed",
+        failuresOnly: true,
+      }),
+    ).toBeNull();
+    expect(
+      historyServerFilters({ ...EMPTY_HISTORY_FILTERS, failuresOnly: true }).type,
+    ).toBe(COLLAB_FAILURE_EVENT_TYPES.join(","));
+  });
+
   it("filters events by entity, source, actor, type, date range and failure flag", () => {
     const all = [...CONTRACT_EVENT_SAMPLES, ...CONTRACT_FAILURE_EVENT_SAMPLES];
     expect(filterCollabEvents(all, EMPTY_HISTORY_FILTERS)).toHaveLength(all.length);
@@ -716,7 +786,10 @@ describe("context pack helpers (T-13-C03)", () => {
     expect(asOfIso("")).toBeUndefined();
     expect(asOfIso("  ")).toBeUndefined();
     expect(asOfIso("2027-01-08")).toBe("2027-01-08T23:59:59.999Z");
+    // RFC3339 instants on the same day stay distinct (only pure dates expand).
     expect(asOfIso("2027-01-08T09:00:00Z")).toBe("2027-01-08T09:00:00.000Z");
+    expect(asOfIso("2027-01-08T17:00:00Z")).toBe("2027-01-08T17:00:00.000Z");
+    expect(asOfIso("2027-01-08T17:00:00+08:00")).toBe("2027-01-08T09:00:00.000Z");
     expect(asOfIso("not-a-date")).toBe("not-a-date");
   });
 });

@@ -33,7 +33,8 @@
     "taskId": "ID da tarefa",
     "taskIdPlaceholder": "UUID da tarefa",
     "asOf": "Válido em",
-    "load": "Carregar contexto"
+    "load": "Carregar contexto",
+    "asOfPlaceholder": "AAAA-MM-DD ou carimbo de data/hora RFC3339"
   },
   "history": {
     "loadedCount": "{{shown}} de {{total}} eventos carregados",
@@ -56,7 +57,11 @@
     "readOnly": "Linha do tempo somente leitura",
     "immutableNote": "Eventos são imutáveis: correções são adicionadas como novos eventos.",
     "exportTruncatedTitle": "Exportação truncada",
-    "exportTruncated": "A exportação atingiu o limite de 2.000 linhas. Restrinja os filtros para exportar os registros restantes."
+    "exportTruncated": "A exportação atingiu o limite de 2.000 linhas. Restrinja os filtros para exportar os registros restantes.",
+    "exportBlockedTitle": "Exportação bloqueada",
+    "exportBlockedEntity": "Selecione um tipo de entidade e um ID de entidade UUID válido, ou limpe o filtro de entidade, antes de exportar.",
+    "exportBlockedActor": "Informe um UUID válido para o ID do ator, ou limpe o ID do ator, antes de exportar.",
+    "exportBlockedEmptyIntersection": "O tipo de evento selecionado não é um evento de falha, então nenhum evento pode corresponder aos dois filtros. Limpe um filtro para exportar."
   },
   "detail": {
     "title": "Detalhes do evento",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "Somente o conteúdo que o chamador está autorizado a ler é retornado; referências não autorizadas são filtradas pelo servidor.",
-    "asOfHint": "Escolha uma data para ver o pacote de contexto como era válido naquele momento.",
+    "asOfHint": "Informe uma data (fim do dia UTC) ou um carimbo de data/hora RFC3339 para ver o pacote de contexto como era válido naquele momento.",
     "loading": "Carregando contexto da tarefa",
     "emptyTitle": "Sem referências de contexto",
     "emptyDescription": "O pacote de contexto não retornou referências autorizadas para esta tarefa.",
@@ -306,7 +311,7 @@
       "fields": "Detalhes"
     },
     "promptTitle": "Informe um ID de tarefa",
-    "promptDescription": "Carregue o pacote de contexto pré-filtrado por permissões de uma tarefa pelo ID, opcionalmente em uma data passada."
+    "promptDescription": "Carregue o pacote de contexto pré-filtrado por permissões de uma tarefa pelo ID, opcionalmente em uma data ou hora passada."
   },
   "errors": {
     "DENIED": "Você não tem permissão para visualizar este conteúdo.",

@@ -33,7 +33,8 @@
     "taskId": "ID de tâche",
     "taskIdPlaceholder": "UUID de tâche",
     "asOf": "Valide au",
-    "load": "Charger le contexte"
+    "load": "Charger le contexte",
+    "asOfPlaceholder": "AAAA-MM-JJ ou horodatage RFC3339"
   },
   "history": {
     "loadedCount": "{{shown}} sur {{total}} événements chargés",
@@ -56,7 +57,11 @@
     "readOnly": "Chronologie en lecture seule",
     "immutableNote": "Les événements sont immuables : les corrections sont ajoutées comme nouveaux événements.",
     "exportTruncatedTitle": "Export tronqué",
-    "exportTruncated": "L'export a atteint la limite de 2 000 lignes. Affinez les filtres pour exporter les enregistrements restants."
+    "exportTruncated": "L'export a atteint la limite de 2 000 lignes. Affinez les filtres pour exporter les enregistrements restants.",
+    "exportBlockedTitle": "Export bloqué",
+    "exportBlockedEntity": "Sélectionnez un type d'entité et un ID d'entité UUID valide, ou effacez le filtre d'entité, avant d'exporter.",
+    "exportBlockedActor": "Saisissez un UUID valide pour l'ID d'acteur, ou effacez l'ID d'acteur, avant d'exporter.",
+    "exportBlockedEmptyIntersection": "Le type d'événement sélectionné n'est pas un événement d'échec, aucun événement ne peut donc correspondre aux deux filtres. Effacez un filtre pour exporter."
   },
   "detail": {
     "title": "Détails de l'événement",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "Seul le contenu que l'appelant est autorisé à lire est renvoyé ; les références non autorisées sont filtrées par le serveur.",
-    "asOfHint": "Choisissez une date pour voir le paquet de contexte tel qu'il était valide à ce moment.",
+    "asOfHint": "Saisissez une date (fin de journée UTC) ou un horodatage RFC3339 pour voir le paquet de contexte tel qu'il était valide à ce moment.",
     "loading": "Chargement du contexte de tâche",
     "emptyTitle": "Aucune référence de contexte",
     "emptyDescription": "Le paquet de contexte n'a renvoyé aucune référence autorisée pour cette tâche.",
@@ -306,7 +311,7 @@
       "fields": "Détails"
     },
     "promptTitle": "Saisir un ID de tâche",
-    "promptDescription": "Chargez le pack de contexte pré-filtré par les autorisations pour une tâche à partir de son ID, éventuellement à une date passée."
+    "promptDescription": "Chargez le paquet de contexte prétraité selon les permissions pour une tâche par son ID, éventuellement à une date ou un horodatage passé."
   },
   "errors": {
     "DENIED": "Vous n'avez pas la permission de consulter ce contenu.",

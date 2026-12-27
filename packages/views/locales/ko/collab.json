@@ -33,7 +33,8 @@
     "taskId": "작업 ID",
     "taskIdPlaceholder": "작업 UUID",
     "asOf": "기준 시각",
-    "load": "컨텍스트 불러오기"
+    "load": "컨텍스트 불러오기",
+    "asOfPlaceholder": "YYYY-MM-DD 또는 RFC3339 타임스탬프"
   },
   "history": {
     "loadedCount": "불러온 이벤트 {{shown}} / {{total}}",
@@ -56,7 +57,11 @@
     "readOnly": "읽기 전용 타임라인",
     "immutableNote": "이벤트는 불변입니다. 정정은 새 이벤트를 추가하여 기록합니다.",
     "exportTruncatedTitle": "내보내기 잘림",
-    "exportTruncated": "내보내기가 2,000행 제한에 도달했습니다. 필터를 좁혀 나머지 레코드를 내보내세요."
+    "exportTruncated": "내보내기가 2,000행 제한에 도달했습니다. 필터를 좁혀 나머지 레코드를 내보내세요.",
+    "exportBlockedTitle": "내보낼 수 없음",
+    "exportBlockedEntity": "내보내기 전에 엔터티 유형과 유효한 UUID 엔터티 ID를 모두 선택하거나 엔터티 필터를 지우세요.",
+    "exportBlockedActor": "내보내기 전에 액터 ID에 유효한 UUID를 입력하거나 액터 ID를 지우세요.",
+    "exportBlockedEmptyIntersection": "선택한 이벤트 유형이 실패 이벤트가 아니므로 두 필터를 모두 만족하는 이벤트가 없습니다. 내보내려면 필터 하나를 지우세요."
   },
   "detail": {
     "title": "이벤트 상세",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "호출자가 읽을 권한이 있는 내용만 반환하며, 권한 없는 참조는 서버에서 필터링됩니다.",
-    "asOfHint": "날짜를 지정하면 해당 시점에 유효했던 컨텍스트 팩을 볼 수 있습니다.",
+    "asOfHint": "날짜(UTC 해당 일 끝) 또는 RFC3339 타임스탬프를 입력하면 그 시점에 유효했던 컨텍스트 팩을 볼 수 있습니다.",
     "loading": "작업 컨텍스트 불러오는 중",
     "emptyTitle": "컨텍스트 참조 없음",
     "emptyDescription": "이 작업에 대해 권한이 있는 참조가 반환되지 않았습니다.",
@@ -306,7 +311,7 @@
       "fields": "상세"
     },
     "promptTitle": "작업 ID 입력",
-    "promptDescription": "작업 ID를 입력해 권한으로 사전 필터링된 작업 컨텍스트 팩을 불러오세요. 선택적으로 과거 시점을 지정할 수 있습니다."
+    "promptDescription": "작업 ID를 입력해 권한으로 사전 필터링된 작업 컨텍스트 팩을 불러오세요. 과거 날짜나 시각을 선택할 수 있습니다."
   },
   "errors": {
     "DENIED": "이 내용을 볼 권한이 없습니다.",

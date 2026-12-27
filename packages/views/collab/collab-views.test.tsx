@@ -363,6 +363,86 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
   });
 
+  it("blocks export when an entity type is selected without a UUID entity ID", async () => {
+    renderView(
+      <CollabHistoryView
+        workspaceId={WS}
+        projectId={PROJECT}
+        initialFilters={{ ...EMPTY_HISTORY_FILTERS, entityType: "requirement" }}
+      />,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
+    expect(screen.queryByText("Iteration changed")).toBeNull();
+
+    const blocked = screen.getByTestId("collab-export-blocked");
+    expect(blocked).toHaveTextContent("Export blocked");
+    expect(blocked).toHaveTextContent(/valid UUID entity ID/);
+    const exportButton = screen.getByRole("button", { name: "Export CSV" });
+    expect(exportButton).toBeDisabled();
+    fireEvent.click(exportButton);
+    expect(api.exportEventsCsv).not.toHaveBeenCalled();
+    expect(saveBlobMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled(),
+    );
+    expect(screen.queryByTestId("collab-export-blocked")).toBeNull();
+  });
+
+  it("blocks export for a non-failure event type combined with failures only", async () => {
+    renderView(
+      <CollabHistoryView
+        workspaceId={WS}
+        projectId={PROJECT}
+        initialFilters={{
+          ...EMPTY_HISTORY_FILTERS,
+          eventType: "delivery.merge.changed",
+          failuresOnly: true,
+        }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("No events match these filters")).toBeInTheDocument(),
+    );
+    const blocked = screen.getByTestId("collab-export-blocked");
+    expect(blocked).toHaveTextContent("Export blocked");
+    expect(blocked).toHaveTextContent(/not a failure event/);
+    const exportButton = screen.getByRole("button", { name: "Export CSV" });
+    expect(exportButton).toBeDisabled();
+    fireEvent.click(exportButton);
+    expect(api.exportEventsCsv).not.toHaveBeenCalled();
+    expect(saveBlobMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled(),
+    );
+  });
+
+  it("allows export when failures only is combined with a failure event type", async () => {
+    renderView(
+      <CollabHistoryView
+        workspaceId={WS}
+        projectId={PROJECT}
+        initialFilters={{
+          ...EMPTY_HISTORY_FILTERS,
+          eventType: "sync.failed",
+          failuresOnly: true,
+        }}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled(),
+    );
+    expect(screen.queryByTestId("collab-export-blocked")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(api.exportEventsCsv).toHaveBeenCalledTimes(1));
+    expect(api.exportEventsCsv.mock.calls[0]?.[0]).toMatchObject({
+      type: "sync.failed",
+    });
+  });
+
   it("shows the server truncation notice when an event export sets X-Export-Truncated", async () => {
     api.exportEventsCsv.mockResolvedValueOnce({
       blob: new Blob(["event_id,type\n"], { type: "text/csv" }),
@@ -568,6 +648,32 @@ describe("T-13-C03@13b-M task context pack and permission-prefiltered display", 
     expect(screen.getAllByText(`requirement:${CONTRACT_REQUIREMENT_ID}`).length).toBeGreaterThan(0);
     expect(screen.getByText(`solution:${CONTRACT_FILE_ID}`)).toBeInTheDocument();
     expect(screen.getAllByText(/rev: 1/).length).toBeGreaterThan(0);
+  });
+
+  it("preserves RFC3339 as-of instants from the URL and submitted input", async () => {
+    renderView(
+      <CollabContextView
+        workspaceId={WS}
+        projectId={PROJECT}
+        initialTaskId={CONTRACT_TASK_ID}
+        initialAsOf="2027-01-08T09:00:00Z"
+      />,
+    );
+    await waitFor(() => expect(api.getContext).toHaveBeenCalledTimes(1));
+    expect(api.getContext.mock.calls[0]?.[0]).toMatchObject({
+      taskId: CONTRACT_TASK_ID,
+      asOf: "2027-01-08T09:00:00.000Z",
+    });
+    const asOfInput = screen.getByLabelText("Valid at");
+    expect(asOfInput).toHaveValue("2027-01-08T09:00:00Z");
+
+    fireEvent.change(asOfInput, { target: { value: "2027-01-08T17:00:00Z" } });
+    fireEvent.click(screen.getByRole("button", { name: "Load context" }));
+    await waitFor(() => expect(api.getContext).toHaveBeenCalledTimes(2));
+    expect(api.getContext.mock.calls[1]?.[0]).toMatchObject({
+      taskId: CONTRACT_TASK_ID,
+      asOf: "2027-01-08T17:00:00.000Z",
+    });
   });
 
   it("prompts for a task id and loads context when the task id and as-of date are submitted", async () => {

@@ -6,6 +6,7 @@ import {
   collabApi,
   collabEventsQueryFromServerFilters,
   collabAuditQueryFromInput,
+  buildEventsParams,
   extractEventCorrection,
   normalizeContextRefs,
   normalizeContextRelations,
@@ -47,6 +48,9 @@ const CORRECTION_IDS = ["e13b0001-0000-4000-8000-000000000005", "e13b0001-0000-4
 const PRIVATE_EVENT_ID = "e13b0001-0000-4000-8000-000000000023";
 const T1 = "2026-12-27T23:59:59Z";
 const T2 = "2026-12-28T23:59:59Z";
+const SAME_DAY_MORNING = "2026-12-28T09:00:00Z";
+const SAME_DAY_AFTERNOON = "2026-12-28T17:00:00Z";
+const NOON_RELATION_VALID_FROM = "2026-12-28T12:00:00Z";
 
 const hasEnv = Boolean(BASE_URL && ADMIN_TOKEN && MEMBER_TOKEN && TENANT_ID && WORKSPACE_ID);
 const integration = hasEnv ? describe : describe.skip;
@@ -235,6 +239,38 @@ integration("T-13-C02@13b-J change history filters, pagination, CSV export and a
     expect(new Set(allViaPages).size).toBe(allViaPages.length);
   });
 
+  it("exports a complete entity filter with matching params and CSV event IDs", async () => {
+    const entity = `requirement:${REQUIREMENT_ID}`;
+    const query = collabEventsQueryFromServerFilters(SCOPE, { entity, limit: 50 });
+    const params = buildEventsParams({ ...query, format: "csv" });
+    expect(params.get("entity")).toBe(entity);
+    expect(params.get("format")).toBe("csv");
+    expect(params.has("entity_type")).toBe(false);
+    expect(params.has("entity_id")).toBe(false);
+
+    const list = await as(memberClient, () =>
+      collabApi.listEvents({ ...API_SCOPE, entity, limit: 500 }),
+    );
+    expect(list.items.length).toBeGreaterThanOrEqual(10);
+    expect(
+      list.items.every(
+        (event) =>
+          event.stream_id === entity || JSON.stringify(event.refs).includes(REQUIREMENT_ID),
+      ),
+    ).toBe(true);
+
+    const result = await as(memberClient, () => collabApi.exportEventsCsv(query));
+    const csv = await result.blob.text();
+    const exportedIds = csv
+      .split(/\r?\n/)
+      .slice(1)
+      .filter(Boolean)
+      .map((line) => line.split(",")[0] ?? "");
+    expect(result.truncated).toBe(false);
+    expect(exportedIds.length).toBe(list.items.length);
+    expect(new Set(exportedIds)).toEqual(new Set(eventIds(list.items)));
+  });
+
   it("exports authorized CSV with server headers and caps at 2000 rows when required", async () => {
     const result = await as(memberClient, () =>
       collabApi.exportEventsCsv(collabEventsQueryFromServerFilters(SCOPE, { limit: 50 })),
@@ -250,13 +286,39 @@ integration("T-13-C02@13b-J change history filters, pagination, CSV export and a
 
     const bulkWorkspaceId = process.env.COLLAB_INTEGRATION_TRUNCATION_WORKSPACE_ID?.trim();
     if (bulkWorkspaceId) {
+      const bulkQuery = { tenantId: TENANT_ID, workspaceId: bulkWorkspaceId, limit: 500 };
+      const firstPage = await as(adminClient, () => collabApi.listEvents(bulkQuery));
+      expect(firstPage.items).toHaveLength(500);
+
       const truncated = await as(adminClient, () =>
         collabApi.exportEventsCsv({ tenantId: TENANT_ID, workspaceId: bulkWorkspaceId, limit: 50 }),
       );
       const truncatedCsv = await truncated.blob.text();
-      const dataRows = truncatedCsv.trim().split("\n").length - 1;
+      const truncatedIds = truncatedCsv
+        .split(/\r?\n/)
+        .slice(1)
+        .filter(Boolean)
+        .map((line) => line.split(",")[0] ?? "");
       expect(truncated.truncated).toBe(true);
-      expect(dataRows).toBe(2000);
+      expect(truncatedIds).toHaveLength(2000);
+      expect(truncatedIds.slice(0, firstPage.items.length)).toEqual(eventIds(firstPage.items));
+
+      // Exactly 2000 rows (filtered by the fixture cutoff) must not set the header.
+      const exact = await as(adminClient, () =>
+        collabApi.exportEventsCsv({
+          tenantId: TENANT_ID,
+          workspaceId: bulkWorkspaceId,
+          until: "2026-12-01T00:33:20Z",
+        }),
+      );
+      const exactIds = (await exact.blob.text())
+        .split(/\r?\n/)
+        .slice(1)
+        .filter(Boolean)
+        .map((line) => line.split(",")[0] ?? "");
+      expect(exact.truncated).toBe(false);
+      expect(exactIds).toHaveLength(2000);
+      expect(exactIds).toEqual(truncatedIds.slice(0, 2000));
     }
   });
 
@@ -382,6 +444,48 @@ integration("T-13-C03@13b-J task context pack at two timepoints and permission-p
     const implementedBy = lateRelations.find((row) => row.type === "implemented_by");
     expect(implementedBy?.validFrom).toBe("2026-12-27T00:00:00Z");
     expect(implementedBy?.fields).toEqual(expect.arrayContaining([{ key: "rev", value: "1" }]));
+  });
+
+  it("keeps same-day morning and afternoon instants distinct for a relation effective at noon", async () => {
+    const morning = await as(memberClient, () =>
+      collabApi.getContext({ ...API_SCOPE, taskId: TASK_ID, asOf: SAME_DAY_MORNING }),
+    );
+    expect(morning.valid_at).toBe(SAME_DAY_MORNING);
+    const morningRelations = normalizeContextRelations(morning.relations);
+    expect(morningRelations.map((row) => row.type)).toEqual(["implemented_by"]);
+    expect(morningRelations.some((row) => row.type === "affected_by")).toBe(false);
+    const morningRefs = normalizeContextRefs(morning.refs);
+    expect(
+      morningRefs.some(
+        (row) => row.id === PRIVATE_REQUIREMENT_ID || row.id === PRIVATE_EVIDENCE_ID,
+      ),
+    ).toBe(false);
+
+    const afternoon = await as(memberClient, () =>
+      collabApi.getContext({ ...API_SCOPE, taskId: TASK_ID, asOf: SAME_DAY_AFTERNOON }),
+    );
+    expect(afternoon.valid_at).toBe(SAME_DAY_AFTERNOON);
+    const afternoonRelations = normalizeContextRelations(afternoon.relations);
+    const affectedBy = afternoonRelations.find((row) => row.type === "affected_by");
+    expect(affectedBy?.validFrom).toBe(NOON_RELATION_VALID_FROM);
+    expect(afternoonRelations.some((row) => row.type === "depends_on")).toBe(false);
+    const afternoonRefs = normalizeContextRefs(afternoon.refs);
+    expect(
+      afternoonRefs.some(
+        (row) => row.id === PRIVATE_REQUIREMENT_ID || row.id === PRIVATE_EVIDENCE_ID,
+      ),
+    ).toBe(false);
+
+    const adminAfternoon = await as(adminClient, () =>
+      collabApi.getContext({ ...API_SCOPE, taskId: TASK_ID, asOf: SAME_DAY_AFTERNOON }),
+    );
+    expect(adminAfternoon.valid_at).toBe(SAME_DAY_AFTERNOON);
+    const adminRelations = normalizeContextRelations(adminAfternoon.relations);
+    expect(adminRelations.some((row) => row.type === "affected_by")).toBe(true);
+    expect(adminRelations.some((row) => row.type === "depends_on")).toBe(true);
+    const adminRefs = normalizeContextRefs(adminAfternoon.refs);
+    expect(adminRefs.some((row) => row.id === PRIVATE_REQUIREMENT_ID)).toBe(true);
+    expect(adminRefs.some((row) => row.id === PRIVATE_EVIDENCE_ID)).toBe(true);
   });
 
   it("shows additional private-project refs and relations to an admin while members never receive them", async () => {

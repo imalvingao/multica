@@ -33,7 +33,8 @@
     "taskId": "Task ID",
     "taskIdPlaceholder": "Task UUID",
     "asOf": "Valid at",
-    "load": "Load context"
+    "load": "Load context",
+    "asOfPlaceholder": "YYYY-MM-DD or RFC3339 timestamp"
   },
   "history": {
     "loadedCount": "{{shown}} of {{total}} loaded events",
@@ -56,7 +57,11 @@
     "readOnly": "Read-only timeline",
     "immutableNote": "Events are immutable: corrections are appended as new events.",
     "exportTruncatedTitle": "Export truncated",
-    "exportTruncated": "The export reached the 2,000-row limit. Narrow the filters to export the remaining records."
+    "exportTruncated": "The export reached the 2,000-row limit. Narrow the filters to export the remaining records.",
+    "exportBlockedTitle": "Export blocked",
+    "exportBlockedEntity": "Select an entity type and a valid UUID entity ID, or clear the entity filter, before exporting.",
+    "exportBlockedActor": "Enter a valid UUID for the actor ID, or clear the actor ID, before exporting.",
+    "exportBlockedEmptyIntersection": "The selected event type is not a failure event, so no events can match both filters. Clear one filter to export."
   },
   "detail": {
     "title": "Event details",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "Only content the caller is authorized to read is returned; unauthorized references are filtered by the server.",
-    "asOfHint": "Set a date to view the context pack as it was valid at that time.",
+    "asOfHint": "Enter a date (UTC end of day) or an RFC3339 timestamp to view the context pack as it was valid at that time.",
     "loading": "Loading task context",
     "emptyTitle": "No context references",
     "emptyDescription": "The context pack returned no authorized references for this task.",
@@ -306,7 +311,7 @@
       "fields": "Details"
     },
     "promptTitle": "Enter a task ID",
-    "promptDescription": "Load the permission-prefiltered context pack for a task by its ID, optionally as of a past date."
+    "promptDescription": "Load the permission-prefiltered context pack for a task by its ID, optionally as of a past date or timestamp."
   },
   "errors": {
     "DENIED": "You do not have permission to view this content.",

@@ -621,6 +621,66 @@ export function entityFilterValue(filters: Pick<CollabHistoryFilters, "entityTyp
   return `${type}:${id}`;
 }
 
+/** Server-expressible subset of the history filters shared by list and CSV export. */
+export interface CollabHistoryServerFilters {
+  entity?: string;
+  type?: string;
+  source?: string;
+  actorType?: string;
+  actorId?: string;
+  since?: string;
+  until?: string;
+}
+
+export function historyServerFilters(filters: CollabHistoryFilters): CollabHistoryServerFilters {
+  const eventType = filters.eventType.trim();
+  // `failures only` maps to the four documented failure event types so the
+  // timeline query and CSV export stay consistent with the visible filter.
+  const type =
+    eventType || (filters.failuresOnly ? [...COLLAB_FAILURE_EVENT_TYPES].join(",") : undefined);
+  return {
+    entity: entityFilterValue(filters),
+    type,
+    source: filters.source || undefined,
+    actorType: filters.actorType || undefined,
+    actorId: isUuid(filters.actorId) ? filters.actorId.trim() : undefined,
+    since: sinceIso(filters),
+    until: untilIso(filters),
+  };
+}
+
+export type HistoryExportBlocker =
+  | "incomplete_entity"
+  | "invalid_actor_id"
+  | "empty_failure_intersection";
+
+/**
+ * Return why the current filters cannot be exported faithfully, or null when
+ * the CSV request carries exactly the same effective conditions as the list.
+ * Local-only filters would otherwise widen the export beyond what is shown.
+ */
+export function historyExportBlocker(filters: CollabHistoryFilters): HistoryExportBlocker | null {
+  const entityType = filters.entityType.trim();
+  const entityId = filters.entityId.trim();
+  if ((entityType || entityId) && !entityFilterValue(filters)) return "incomplete_entity";
+
+  const actorId = filters.actorId.trim();
+  if (actorId && !isUuid(actorId)) return "invalid_actor_id";
+
+  const eventType = filters.eventType.trim();
+  if (filters.failuresOnly && eventType) {
+    const types = eventType
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const allFailures = types.every((type) =>
+      COLLAB_FAILURE_EVENT_TYPES.some((failureType) => failureType === type),
+    );
+    if (!allFailures) return "empty_failure_intersection";
+  }
+  return null;
+}
+
 export function hasActiveHistoryFilters(filters: CollabHistoryFilters): boolean {
   return Boolean(
     filters.entityType.trim() ||

@@ -33,7 +33,8 @@
     "taskId": "任務 ID",
     "taskIdPlaceholder": "任務 UUID",
     "asOf": "生效時間",
-    "load": "載入上下文"
+    "load": "載入上下文",
+    "asOfPlaceholder": "YYYY-MM-DD 或 RFC3339 時間戳"
   },
   "history": {
     "loadedCount": "已載入 {{shown}} / {{total}} 筆事件",
@@ -56,7 +57,11 @@
     "readOnly": "唯讀時間線",
     "immutableNote": "事件不可變：更正以附加新事件的方式記錄。",
     "exportTruncatedTitle": "匯出已截斷",
-    "exportTruncated": "匯出達到 2,000 行上限，請縮小篩選範圍後匯出其餘記錄。"
+    "exportTruncated": "匯出達到 2,000 行上限，請縮小篩選範圍後匯出其餘記錄。",
+    "exportBlockedTitle": "無法匯出",
+    "exportBlockedEntity": "匯出前請同時選擇實體類型並填寫有效的 UUID 實體 ID，或清除實體篩選。",
+    "exportBlockedActor": "匯出前請為操作者 ID 填寫有效的 UUID，或清除操作者 ID。",
+    "exportBlockedEmptyIntersection": "所選事件類型不是失敗事件，沒有事件能同時滿足兩個篩選條件。請清除其中一個篩選後再匯出。"
   },
   "detail": {
     "title": "事件詳情",
@@ -274,7 +279,7 @@
   },
   "context": {
     "preFilterNotice": "僅傳回呼叫者獲授權讀取的內容；越權參照會由伺服器過濾。",
-    "asOfHint": "選擇日期可依該時間點的生效狀態檢視上下文包。",
+    "asOfHint": "輸入日期（按 UTC 當日結束）或 RFC3339 時間戳，依該時間點的生效狀態檢視上下文包。",
     "loading": "正在載入任務上下文",
     "emptyTitle": "尚無上下文參照",
     "emptyDescription": "此任務沒有傳回已授權的上下文參照。",
@@ -306,7 +311,7 @@
       "fields": "詳情"
     },
     "promptTitle": "請輸入任務 ID",
-    "promptDescription": "輸入任務 ID 載入依權限預先過濾的任務內容包，可選檢視歷史時點的內容。"
+    "promptDescription": "輸入任務 ID 載入依權限預先過濾的任務上下文包，可選查看歷史日期或時間點的內容。"
   },
   "errors": {
     "DENIED": "你沒有檢視此內容的權限。",

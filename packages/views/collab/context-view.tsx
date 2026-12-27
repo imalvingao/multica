@@ -45,11 +45,13 @@ function resolveInitialContext(
   searchParams: URLSearchParams | null,
   initialTaskId?: string,
   initialAsOf?: string,
-): { taskId: string; asOfDate: string } {
+): { taskId: string; asOf: string } {
   const taskId = (initialTaskId ?? searchParams?.get("task_id") ?? "").trim();
   const rawAsOf = (initialAsOf ?? searchParams?.get("as_of") ?? "").trim();
-  const asOfDate = /^\d{4}-\d{2}-\d{2}/.test(rawAsOf) ? rawAsOf.slice(0, 10) : "";
-  return { taskId, asOfDate };
+  // Keep the full RFC3339 instant from the URL or props. Only pure dates are
+  // expanded to end-of-day by `asOfIso` when the request is built.
+  const asOf = /^\d{4}-\d{2}-\d{2}/.test(rawAsOf) ? rawAsOf : "";
+  return { taskId, asOf };
 }
 
 function relationEndpoint(kind: string, id: string): string {
@@ -80,10 +82,10 @@ export function CollabContextView({
     resolveInitialContext(navigation?.searchParams ?? null, initialTaskId, initialAsOf),
   );
   const [taskIdInput, setTaskIdInput] = React.useState(initial.taskId);
-  const [asOfInput, setAsOfInput] = React.useState(initial.asOfDate);
+  const [asOfInput, setAsOfInput] = React.useState(initial.asOf);
   const [applied, setApplied] = React.useState<CollabContextInput>({
     taskId: initial.taskId || undefined,
-    asOf: asOfIso(initial.asOfDate),
+    asOf: asOfIso(initial.asOf),
   });
 
   const scope = React.useMemo<CollabScope>(
@@ -168,9 +170,11 @@ export function CollabContextView({
               <Label htmlFor="collab-context-as-of">{t(($) => $.filters.asOf)}</Label>
               <Input
                 id="collab-context-as-of"
-                type="date"
+                type="text"
                 value={asOfInput}
                 onChange={(event) => setAsOfInput(event.target.value)}
+                placeholder={t(($) => $.filters.asOfPlaceholder)}
+                autoComplete="off"
               />
             </div>
             <Button type="submit" size="sm">
