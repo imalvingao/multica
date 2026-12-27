@@ -115,6 +115,13 @@ type FailureNotifier interface {
 	NotifyFailure(ctx context.Context, notification FailureNotification) error
 }
 
+// EventSubscriber consumes persisted process events for notification fan-out.
+// A subscriber error is returned alongside the persisted event, matching the
+// notifier contract; the event itself is never rolled back.
+type EventSubscriber interface {
+	HandleEvent(ctx context.Context, event EventEnvelope) error
+}
+
 // Service coordinates event, audit, relation, context, FDM and failure ports.
 type Service struct {
 	Events        EventStore
@@ -124,7 +131,12 @@ type Service struct {
 	Authorizer    *collabv1.Authorizer
 	ContextSource ContextSource
 	Notifier      FailureNotifier
-	Now           func() time.Time
+	// Subscriber receives every event persisted through AppendEvent. Failure
+	// events reported through ReportFailure are delivered to Notifier when it
+	// is set, or to Subscriber when Notifier is nil, so a wired notice service
+	// is invoked once per failure event.
+	Subscriber EventSubscriber
+	Now        func() time.Time
 }
 
 // NewService builds a trace service.
@@ -145,15 +157,29 @@ func (s *Service) now() time.Time {
 	return time.Now().UTC()
 }
 
-// AppendEvent appends one immutable process event.
+// AppendEvent appends one immutable process event and notifies the configured
+// subscriber after persistence.
 func (s *Service) AppendEvent(ctx context.Context, input EventInput) (EventEnvelope, error) {
+	return s.appendEvent(ctx, input, true)
+}
+
+func (s *Service) appendEvent(ctx context.Context, input EventInput, notifySubscriber bool) (EventEnvelope, error) {
 	if s == nil || s.Events == nil {
 		return EventEnvelope{}, fmt.Errorf("event store is required")
 	}
 	if input.TraceID == "" {
 		input.TraceID = uuid.NewString()
 	}
-	return s.Events.Append(ctx, input)
+	ev, err := s.Events.Append(ctx, input)
+	if err != nil {
+		return ev, err
+	}
+	if notifySubscriber && s.Subscriber != nil {
+		if subErr := s.Subscriber.HandleEvent(ctx, ev); subErr != nil {
+			return ev, fmt.Errorf("notify subscriber %s: %w", ev.EventID, subErr)
+		}
+	}
+	return ev, nil
 }
 
 // AppendCorrection appends a new event that corrects an earlier event. The
@@ -669,7 +695,7 @@ func (s *Service) ReportFailure(ctx context.Context, report FailureReport) (Even
 		AfterRefs:    report.AfterRefs,
 		EvidenceRefs: report.EvidenceRefs,
 	}
-	ev, err := s.AppendEvent(ctx, input)
+	ev, err := s.appendEvent(ctx, input, false)
 	if err != nil {
 		return EventEnvelope{}, err
 	}
@@ -688,6 +714,10 @@ func (s *Service) ReportFailure(ctx context.Context, report FailureReport) (Even
 		}
 		if notifyErr := s.Notifier.NotifyFailure(ctx, note); notifyErr != nil {
 			return ev, fmt.Errorf("notify failure %s: %w", ev.EventID, notifyErr)
+		}
+	} else if s.Subscriber != nil {
+		if subErr := s.Subscriber.HandleEvent(ctx, ev); subErr != nil {
+			return ev, fmt.Errorf("notify subscriber %s: %w", ev.EventID, subErr)
 		}
 	}
 	return ev, nil

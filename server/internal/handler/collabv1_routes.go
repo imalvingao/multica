@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/collab/notice"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
@@ -29,13 +30,19 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
 	auditSink := collabv1.NewDBAuditSink(h.DB)
+	eventStore := trace.NewPGEventStore(h.DB, h.TxStarter)
 	traceSvc := trace.NewService(
-		trace.NewPGEventStore(h.DB, h.TxStarter),
+		eventStore,
 		trace.NewPGRelationStore(h.DB),
 		trace.NewPGAuditQuery(h.DB),
 		auditSink,
 		nil,
 	)
 	traceSvc.Now = time.Now
+	noticeSvc := notice.NewService(notice.NewPGStore(h.DB), eventStore, h.CollabV1.Authorizer(), auditSink)
+	noticeSvc.Now = time.Now
+	traceSvc.Subscriber = noticeSvc
+	traceSvc.Notifier = noticeSvc
 	trace.RegisterHandlers(h.CollabV1, traceSvc)
+	notice.RegisterHandlers(h.CollabV1, noticeSvc)
 }

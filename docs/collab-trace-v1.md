@@ -205,8 +205,12 @@ process event:
 The stored payload includes `failure_kind`, `reason`, `error_code`, `retryable`,
 and `task_id` when supplied. After persistence, the service invokes an optional
 `Notifier` with the stored event so a notification/alert adapter can deliver it.
-A notifier failure is returned alongside the stored event; the event remains
-persisted and queryable via `QueryFailures` or `GET /events?failure_kind=...`.
+When no `Notifier` is configured, an optional `Subscriber` receives the stored
+failure event instead; configured subscribers also receive every event appended
+through `AppendEvent`. A notifier or subscriber failure is returned alongside
+the stored event; the event remains persisted and queryable via
+`QueryFailures` or `GET /events?failure_kind=...`. The in-app notice slice
+(`internal/collab/notice`, see `collab-notice-v1.md`) consumes these ports.
 
 ## FDM read sample
 
@@ -270,6 +274,7 @@ shared or production database.
 - Audit CSV export includes `ip` when the audit sink recorded one; the default
   database audit sink delegates to the existing upstream audit recorder, whose
   IP handling is unchanged.
-- Failure notifications are delivered through the injected `Notifier`; this
-  slice does not add a standalone notification worker or external channel
-  integration.
+- Failure notifications are delivered through the injected `Notifier` (or
+  `Subscriber` when no notifier is set); this slice does not add a standalone
+  worker or external channel integration. The in-app notice slice provides
+  outbox-backed delivery and its own worker tick entry point.
