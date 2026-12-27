@@ -697,3 +697,361 @@ func TestPGWorkerRuntimeBackoffDeadAndPermissionNoAutoRetry(t *testing.T) {
 		t.Fatalf("permission denial audits after advance = %d, want 1", got)
 	}
 }
+
+// installAuditFailureTrigger injects a failure for one fixture event's
+// notice.deliver diagnostic so audit write failures can be verified without
+// touching other audit rows.
+func installAuditFailureTrigger(t *testing.T, p *pgNoticeFixture, eventID string) func() {
+	t.Helper()
+	ctx := context.Background()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	fn := "notice_audit_fault_fn_" + suffix
+	trig := "notice_audit_fault_trg_" + suffix
+	if _, err := p.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE FUNCTION collab.%s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'injected notice audit failure';
+		END;
+		$$`, fn)); err != nil {
+		t.Fatalf("create audit fault function: %v", err)
+	}
+	if _, err := p.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TRIGGER %s
+			BEFORE INSERT ON audit_event
+			FOR EACH ROW
+			WHEN (NEW.action = 'notice.deliver' AND NEW.target_id = '%s'::uuid)
+			EXECUTE FUNCTION collab.%s()`, trig, eventID, fn)); err != nil {
+		_, _ = p.pool.Exec(ctx, fmt.Sprintf(`DROP FUNCTION IF EXISTS collab.%s()`, fn))
+		t.Fatalf("create audit fault trigger: %v", err)
+	}
+	cleaned := false
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		_, _ = p.pool.Exec(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON audit_event`, trig))
+		_, _ = p.pool.Exec(ctx, fmt.Sprintf(`DROP FUNCTION IF EXISTS collab.%s()`, fn))
+	}
+	t.Cleanup(cleanup)
+	return cleanup
+}
+
+func TestPGMissingRecipientDiagnosticsRollbackCommitAndReplay(t *testing.T) {
+	p := newPGNoticeFixture(t)
+	ctx := context.Background()
+	f := p.noticeFixture
+	scope := f.scopeProjA()
+
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `CREATE TEMP TABLE notice_diag_source_probe (id UUID PRIMARY KEY, note TEXT) ON COMMIT PRESERVE ROWS`); err != nil {
+		t.Fatalf("create diagnostic source probe table: %v", err)
+	}
+	sourceRows := func(id string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM notice_diag_source_probe WHERE id=$1::uuid`, id).Scan(&n); err != nil {
+			t.Fatalf("count diagnostic source probe: %v", err)
+		}
+		return n
+	}
+	auditRows := func(eventID string) int {
+		t.Helper()
+		return p.auditCount(t, `
+			SELECT count(*) FROM audit_event
+			 WHERE tenant_id=$1::uuid AND action='notice.deliver' AND result='failure'
+			   AND target_type='event' AND target_id=$2::uuid`, f.tenantA, eventID)
+	}
+
+	agentID := uuid.NewString()
+	cases := []struct {
+		name       string
+		wantReason string
+		payload    func(requirementID string) map[string]any
+		refs       func() map[string]any
+	}{
+		{
+			name:       "pending without explicit recipient fields",
+			wantReason: RecipientReasonMissing,
+			payload: func(requirementID string) map[string]any {
+				return map[string]any{"requirement_id": requirementID}
+			},
+			refs: func() map[string]any { return map[string]any{} },
+		},
+		{
+			name:       "agent-only explicit recipients",
+			wantReason: RecipientReasonAgentOnly,
+			payload: func(requirementID string) map[string]any {
+				return map[string]any{
+					"requirement_id": requirementID,
+					"recipient_ids":  []any{map[string]any{"kind": "agent", "id": agentID}},
+				}
+			},
+			refs: func() map[string]any { return map[string]any{} },
+		},
+		{
+			name:       "invalid explicit recipients",
+			wantReason: RecipientReasonInvalid,
+			payload: func(requirementID string) map[string]any {
+				return map[string]any{
+					"requirement_id": requirementID,
+					"recipient_ids":  []any{"not-a-uuid"},
+				}
+			},
+			refs: func() map[string]any { return map[string]any{} },
+		},
+		{
+			name:       "empty explicit recipient list",
+			wantReason: RecipientReasonEmpty,
+			payload: func(requirementID string) map[string]any {
+				return map[string]any{"requirement_id": requirementID, "recipient_ids": []any{}}
+			},
+			refs: func() map[string]any { return map[string]any{} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requirementID := uuid.NewString()
+			eventID := uuid.NewString()
+			traceID := uuid.NewString()
+			input := trace.EventInput{
+				EventID:    eventID,
+				TenantID:   f.tenantA,
+				Scope:      scope,
+				Source:     trace.SourceExecution,
+				EntityType: "requirement",
+				EntityID:   requirementID,
+				Type:       "review.requested",
+				Actor:      trace.UserActor(f.memberA),
+				OccurredAt: f.now,
+				TraceID:    traceID,
+				Refs:       tc.refs(),
+				Payload:    tc.payload(requirementID),
+			}
+
+			// Caller-owned source transaction rolls back together with the
+			// notice diagnostic; no ghost audit row survives.
+			rollbackSourceID := uuid.NewString()
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin rollback transaction: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO notice_diag_source_probe (id, note) VALUES ($1::uuid, $2)`, rollbackSourceID, "rolled back source"); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("insert rollback source probe: %v", err)
+			}
+			ev, err := p.traceSvc.AppendEventTx(ctx, tx, input)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("AppendEventTx missing-recipient event: %v", err)
+			}
+			if ev.EventID != eventID {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("event id = %s, want %s", ev.EventID, eventID)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatalf("rollback missing-recipient transaction: %v", err)
+			}
+			if got := sourceRows(rollbackSourceID); got != 0 {
+				t.Fatalf("source write rows after rollback = %d, want 0", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.event WHERE tenant_id=$1::uuid AND id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("event rows after rollback = %d, want 0", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("inbox consumer markers after rollback = %d, want 0", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("outbox rows after rollback = %d, want 0", got)
+			}
+			if got := auditRows(eventID); got != 0 {
+				t.Fatalf("missing-recipient diagnostic audits after rollback = %d, want 0", got)
+			}
+
+			// Commit path without running the post-commit delivery hook still
+			// persists one desensitized diagnostic and zero delivery work.
+			commitSourceID := uuid.NewString()
+			tx, err = conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin commit transaction: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO notice_diag_source_probe (id, note) VALUES ($1::uuid, $2)`, commitSourceID, "committed source"); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("insert commit source probe: %v", err)
+			}
+			ev, err = p.traceSvc.AppendEventTx(ctx, tx, input)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("AppendEventTx committed missing-recipient event: %v", err)
+			}
+			if ev.EventID != eventID {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("committed event id = %s, want %s", ev.EventID, eventID)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit missing-recipient transaction: %v", err)
+			}
+			if got := sourceRows(commitSourceID); got != 1 {
+				t.Fatalf("source write rows after commit = %d, want 1", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.event WHERE tenant_id=$1::uuid AND id=$2::uuid`, f.tenantA, eventID); got != 1 {
+				t.Fatalf("event rows after commit = %d, want 1", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id=$1::uuid AND event_id=$2::uuid AND consumer='notice'`, f.tenantA, eventID); got != 1 {
+				t.Fatalf("inbox consumer markers after commit = %d, want 1", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("outbox rows after commit = %d, want 0", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("notice rows after commit = %d, want 0", got)
+			}
+			if got := auditRows(eventID); got != 1 {
+				t.Fatalf("missing-recipient diagnostic audits after commit = %d, want 1", got)
+			}
+			var reason, metaEventType, metaNoticeType, tenantID, workspaceID, projectID, requestID, actorType, actorID string
+			var metaKeys int
+			if err := p.pool.QueryRow(ctx, `
+				SELECT reason_code, metadata->>'event_type', metadata->>'notice_type',
+				       (SELECT count(*) FROM jsonb_object_keys(metadata)),
+				       tenant_id::text, workspace_id::text, project_id::text,
+				       request_id, actor_type, actor_id::text
+				  FROM audit_event
+				 WHERE tenant_id=$1::uuid AND action='notice.deliver' AND result='failure'
+				   AND target_type='event' AND target_id=$2::uuid`, f.tenantA, eventID).Scan(
+				&reason, &metaEventType, &metaNoticeType, &metaKeys,
+				&tenantID, &workspaceID, &projectID, &requestID, &actorType, &actorID,
+			); err != nil {
+				t.Fatalf("load missing-recipient diagnostic audit: %v", err)
+			}
+			if reason != tc.wantReason || metaEventType != "review.requested" || metaNoticeType != string(TypeReviewPending) || metaKeys != 2 {
+				t.Fatalf("diagnostic audit = reason %q event_type %q notice_type %q metadata_keys %d, want %q/review.requested/%s/2",
+					reason, metaEventType, metaNoticeType, metaKeys, tc.wantReason, TypeReviewPending)
+			}
+			if tenantID != f.tenantA || workspaceID != f.wsA || projectID != f.projA || requestID != traceID || actorType != "user" || actorID != f.memberA {
+				t.Fatalf("diagnostic audit attribution = tenant %q workspace %q project %q request %q actor %q/%q",
+					tenantID, workspaceID, projectID, requestID, actorType, actorID)
+			}
+
+			// Replaying the same event in a new transaction finds the consumer
+			// marker and adds no event, outbox, notice or audit row.
+			tx, err = conn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin replay transaction: %v", err)
+			}
+			replayed, err := p.traceSvc.AppendEventTx(ctx, tx, input)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("AppendEventTx replay: %v", err)
+			}
+			if replayed.EventID != eventID {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("replayed event id = %s, want %s", replayed.EventID, eventID)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit replay transaction: %v", err)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.event WHERE tenant_id=$1::uuid AND id=$2::uuid`, f.tenantA, eventID); got != 1 {
+				t.Fatalf("event rows after replay = %d, want 1", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id=$1::uuid AND event_id=$2::uuid AND consumer='notice'`, f.tenantA, eventID); got != 1 {
+				t.Fatalf("inbox consumer markers after replay = %d, want 1", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("outbox rows after replay = %d, want 0", got)
+			}
+			if got := p.auditCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
+				t.Fatalf("notice rows after replay = %d, want 0", got)
+			}
+			if got := auditRows(eventID); got != 1 {
+				t.Fatalf("missing-recipient diagnostic audits after replay = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestPGMissingRecipientDiagnosticAuditFailureRollsBackTransaction(t *testing.T) {
+	p := newPGNoticeFixture(t)
+	ctx := context.Background()
+	f := p.noticeFixture
+	scope := f.scopeProjA()
+
+	requirementID := uuid.NewString()
+	eventID := uuid.NewString()
+	input := trace.EventInput{
+		EventID:    eventID,
+		TenantID:   f.tenantA,
+		Scope:      scope,
+		Source:     trace.SourceExecution,
+		EntityType: "requirement",
+		EntityID:   requirementID,
+		Type:       "review.requested",
+		Actor:      trace.UserActor(f.memberA),
+		OccurredAt: f.now,
+		TraceID:    uuid.NewString(),
+		Refs:       map[string]any{},
+		Payload:    map[string]any{"requirement_id": requirementID},
+	}
+	cleanupAuditFault := installAuditFailureTrigger(t, p, eventID)
+	counts := func() (events, markers, outbox, notices, audits int) {
+		t.Helper()
+		events = p.auditCount(t, `SELECT count(*) FROM collab.event WHERE tenant_id=$1::uuid AND id=$2::uuid`, f.tenantA, eventID)
+		markers = p.auditCount(t, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id=$1::uuid AND event_id=$2::uuid AND consumer='notice'`, f.tenantA, eventID)
+		outbox = p.auditCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID)
+		notices = p.auditCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID)
+		audits = p.auditCount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND action='notice.deliver' AND result='failure' AND target_type='event' AND target_id=$2::uuid`, f.tenantA, eventID)
+		return events, markers, outbox, notices, audits
+	}
+	assertZero := func(stage string) {
+		t.Helper()
+		events, markers, outbox, notices, audits := counts()
+		if events != 0 || markers != 0 || outbox != 0 || notices != 0 || audits != 0 {
+			t.Fatalf("%s rows = event:%d marker:%d outbox:%d notice:%d audit:%d, want all 0", stage, events, markers, outbox, notices, audits)
+		}
+	}
+
+	// Caller-owned transaction fails when the diagnostic audit write fails, so
+	// the event and marker roll back instead of committing without a diagnostic.
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin audit failure transaction: %v", err)
+	}
+	if _, err := p.traceSvc.AppendEventTx(ctx, tx, input); err == nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal("AppendEventTx with injected diagnostic audit failure must fail")
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback audit failure transaction: %v", err)
+	}
+	assertZero("caller-owned rollback")
+
+	// Service-owned AppendEvent uses the same transactional subscriber and
+	// also leaves nothing behind.
+	if _, err := p.traceSvc.AppendEvent(ctx, input); err == nil {
+		t.Fatal("AppendEvent with injected diagnostic audit failure must fail")
+	}
+	assertZero("service-owned rollback")
+
+	cleanupAuditFault()
+	tx, err = p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin audit recovery transaction: %v", err)
+	}
+	if _, err := p.traceSvc.AppendEventTx(ctx, tx, input); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("AppendEventTx after audit fault removal: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit audit recovery transaction: %v", err)
+	}
+	events, markers, outbox, notices, audits := counts()
+	if events != 1 || markers != 1 || outbox != 0 || notices != 0 || audits != 1 {
+		t.Fatalf("recovered rows = event:%d marker:%d outbox:%d notice:%d audit:%d, want 1/1/0/0/1",
+			events, markers, outbox, notices, audits)
+	}
+}

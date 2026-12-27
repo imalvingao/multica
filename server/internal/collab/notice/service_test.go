@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
@@ -1118,4 +1120,101 @@ func TestRunDrainsBacklogAndStopsOnCancel(t *testing.T) {
 
 func testFormattedUUID(base, _ int) string {
 	return testUUID(base)
+}
+
+type txNoticeStore struct {
+	*MemoryStore
+	querier trace.DBQuerier
+}
+
+func (s *txNoticeStore) WithQuerier(db trace.DBQuerier) Store {
+	return &txNoticeStore{MemoryStore: s.MemoryStore, querier: db}
+}
+
+type stubNoticeTx struct{ pgx.Tx }
+
+type txAuditRecorder struct {
+	regular   []collabv1.AuditRecord
+	txRecords []collabv1.AuditRecord
+	gotTx     audit.Execer
+	gotCtx    context.Context
+	err       error
+}
+
+func (s *txAuditRecorder) Record(_ context.Context, rec collabv1.AuditRecord) {
+	s.regular = append(s.regular, rec)
+}
+
+func (s *txAuditRecorder) RecordTx(ctx context.Context, tx audit.Execer, rec collabv1.AuditRecord) error {
+	s.gotTx = tx
+	s.gotCtx = ctx
+	s.txRecords = append(s.txRecords, rec)
+	return s.err
+}
+
+func TestHandleEventTxBindsMissingRecipientDiagnosticToCallerTransaction(t *testing.T) {
+	t.Run("uses caller transaction and request context without mutating service", func(t *testing.T) {
+		h := newNoticeFixture(t)
+		sink := &txAuditRecorder{}
+		h.svc.Audit = sink
+		h.svc.Store = &txNoticeStore{MemoryStore: h.store}
+		ev := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+			"requirement_id": testUUID(100),
+		}, map[string]any{})
+		tx := &stubNoticeTx{}
+		type ctxKey struct{}
+		ctx := context.WithValue(h.ctx, ctxKey{}, "request-context")
+		if err := h.svc.HandleEventTx(ctx, tx, ev); err != nil {
+			t.Fatalf("HandleEventTx() error = %v", err)
+		}
+		if len(sink.regular) != 0 || len(sink.txRecords) != 1 {
+			t.Fatalf("audit sink records regular=%d tx=%d, want tx only", len(sink.regular), len(sink.txRecords))
+		}
+		if sink.gotTx != tx {
+			t.Fatalf("RecordTx tx = %#v, want caller transaction", sink.gotTx)
+		}
+		if sink.gotCtx == nil || sink.gotCtx.Value(ctxKey{}) != "request-context" {
+			t.Fatalf("RecordTx ctx value = %v, want request context", sink.gotCtx)
+		}
+		rec := sink.txRecords[0]
+		if rec.Action != "notice.deliver" || rec.Result != "failure" || rec.ReasonCode != RecipientReasonMissing ||
+			rec.TargetType != "event" || rec.TargetID != ev.EventID || rec.ActorID != h.memberA || rec.TenantID != h.tenantA {
+			t.Fatalf("RecordTx record = %+v, want missing-recipient event diagnostic", rec)
+		}
+		if h.svc.Audit != collabv1.AuditSink(sink) {
+			t.Fatal("HandleEventTx mutated shared service audit sink")
+		}
+	})
+
+	t.Run("audit write error is returned", func(t *testing.T) {
+		h := newNoticeFixture(t)
+		sink := &txAuditRecorder{err: errors.New("audit write failed")}
+		h.svc.Audit = sink
+		h.svc.Store = &txNoticeStore{MemoryStore: h.store}
+		ev := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+			"requirement_id": testUUID(100),
+		}, map[string]any{})
+		err := h.svc.HandleEventTx(h.ctx, &stubNoticeTx{}, ev)
+		if err == nil || !strings.Contains(err.Error(), "audit write failed") {
+			t.Fatalf("HandleEventTx() error = %v, want audit write error", err)
+		}
+		if len(sink.regular) != 0 || len(sink.txRecords) != 1 {
+			t.Fatalf("audit sink records regular=%d tx=%d, want tx attempt only", len(sink.regular), len(sink.txRecords))
+		}
+	})
+
+	t.Run("non-transactional audit sink is rejected", func(t *testing.T) {
+		h := newNoticeFixture(t)
+		h.svc.Store = &txNoticeStore{MemoryStore: h.store}
+		ev := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+			"requirement_id": testUUID(100),
+		}, map[string]any{})
+		err := h.svc.HandleEventTx(h.ctx, &stubNoticeTx{}, ev)
+		if err == nil || !strings.Contains(err.Error(), "does not support transaction-bound writes") {
+			t.Fatalf("HandleEventTx() error = %v, want unsupported audit sink error", err)
+		}
+		if got := len(findAudit(h.audit.Records(), "notice.deliver", "failure", RecipientReasonMissing)); got != 0 {
+			t.Fatalf("non-transactional missing-recipient audits = %d, want 0", got)
+		}
+	})
 }

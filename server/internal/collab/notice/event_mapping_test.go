@@ -128,6 +128,7 @@ func TestEventMappingFixtures(t *testing.T) {
 	acceptanceID := testUUID(204)
 	syncID := testUUID(205)
 	taskID := testUUID(206)
+	reviewID := testUUID(207)
 	reviewer := testUUID(32)
 
 	cases := []struct {
@@ -197,6 +198,14 @@ func TestEventMappingFixtures(t *testing.T) {
 			refs:     map[string]any{"reviewer_ids": []any{reviewer}},
 			wantType: TypeReviewPending, wantKind: "requirement", wantID: reqID,
 			wantLink: "/collab/requirements/" + reqID, wantTarget: []string{reviewer},
+		},
+		{
+			name: "review requested alias review_id only falls back to event history", evType: "review.requested",
+			stream:   "review:" + reviewID,
+			payload:  map[string]any{"review_id": reviewID},
+			refs:     map[string]any{"reviewer_ids": []any{reviewer}},
+			wantType: TypeReviewPending, wantKind: "review", wantID: reviewID,
+			wantLink: "/collab/history?event=" + testUUID(500), wantTarget: []string{reviewer},
 		},
 		{
 			name: "handover created", evType: "handover.created",

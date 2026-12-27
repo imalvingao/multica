@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -41,6 +42,14 @@ type AuditRecord struct {
 // by the existing audit table; tests use MemoryAuditSink.
 type AuditSink interface {
 	Record(ctx context.Context, rec AuditRecord)
+}
+
+// AuditTxSink optionally records audit records through a caller-owned
+// transaction and reports write failures so the caller can roll back the
+// associated mutation. Transactional event consumers require this capability
+// when diagnostics must not outlive a rolled-back transaction.
+type AuditTxSink interface {
+	RecordTx(ctx context.Context, tx audit.Execer, rec AuditRecord) error
 }
 
 // NopAuditSink discards records.
@@ -87,9 +96,30 @@ type PGAuditSink struct {
 
 func NewDBAuditSink(db audit.Execer) *PGAuditSink { return &PGAuditSink{DB: db} }
 
+// Record writes an audit record best-effort through the configured database
+// handle, matching the non-transactional AuditSink contract.
 func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 	if s == nil || s.DB == nil {
 		return
+	}
+	_ = s.record(ctx, s.DB, rec)
+}
+
+// RecordTx writes an audit record through the caller-owned transaction and
+// returns any write failure so the caller can roll back the mutation.
+func (s *PGAuditSink) RecordTx(ctx context.Context, tx audit.Execer, rec AuditRecord) error {
+	if s == nil {
+		return fmt.Errorf("collabv1: audit sink is required")
+	}
+	if tx == nil {
+		return fmt.Errorf("collabv1: audit transaction is required")
+	}
+	return s.record(ctx, tx, rec)
+}
+
+func (s *PGAuditSink) record(ctx context.Context, db audit.Execer, rec AuditRecord) error {
+	if db == nil {
+		return fmt.Errorf("collabv1: audit database is required")
 	}
 	category := rec.Category
 	if category == "" {
@@ -103,7 +133,7 @@ func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 	if actorType == "" {
 		actorType = audit.ActorUser
 	}
-	_ = audit.Record(ctx, s.DB, audit.Event{
+	return audit.Record(ctx, db, audit.Event{
 		OccurredAt:  rec.OccurredAt,
 		TenantID:    rec.TenantID,
 		WorkspaceID: rec.WorkspaceID,

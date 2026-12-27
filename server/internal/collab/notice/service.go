@@ -82,7 +82,7 @@ func (s *Service) HandleEvent(ctx context.Context, ev trace.EventEnvelope) error
 	if s == nil || s.Store == nil {
 		return fmt.Errorf("notice store is required")
 	}
-	if err := s.handleEventWithStore(ctx, s.Store, ev); err != nil {
+	if err := s.handleEventWithStore(ctx, s.Store, nil, ev); err != nil {
 		return err
 	}
 	if err := s.processPendingForEvent(ctx, ev); err != nil {
@@ -108,7 +108,7 @@ func (s *Service) HandleEventTx(ctx context.Context, tx pgx.Tx, ev trace.EventEn
 	if !ok {
 		return fmt.Errorf("notice store does not support transactions")
 	}
-	return s.handleEventWithStore(ctx, txStore.WithQuerier(tx), ev)
+	return s.handleEventWithStore(ctx, txStore.WithQuerier(tx), tx, ev)
 }
 
 // EventCommitted implements trace.EventCommitHook. Immediate delivery is
@@ -124,7 +124,7 @@ func (s *Service) EventCommitted(ctx context.Context, ev trace.EventEnvelope) {
 	}
 }
 
-func (s *Service) handleEventWithStore(ctx context.Context, store Store, ev trace.EventEnvelope) error {
+func (s *Service) handleEventWithStore(ctx context.Context, store Store, tx pgx.Tx, ev trace.EventEnvelope) error {
 	if store == nil {
 		return fmt.Errorf("notice store is required")
 	}
@@ -142,7 +142,9 @@ func (s *Service) handleEventWithStore(ctx context.Context, store Store, ev trac
 	}
 	resolution := ResolveRecipients(ev, typ)
 	if len(resolution.Recipients) == 0 {
-		s.auditEventFailure(ev, typ, resolution.Reason)
+		if err := s.recordEventFailure(ctx, tx, ev, typ, resolution.Reason); err != nil {
+			return fmt.Errorf("audit notice delivery failure for event %s: %w", ev.EventID, err)
+		}
 		return nil
 	}
 	createdBy := ev.Actor.ActorUUID()
@@ -569,9 +571,16 @@ func (s *Service) auditOutbox(row OutboxRecord, ev trace.EventEnvelope, typ Noti
 	})
 }
 
+// auditEventFailure records a best-effort claim diagnostic outside the event
+// transaction. Transactional missing-recipient diagnostics use recordEventFailure
+// with the caller transaction so rollback removes them.
 func (s *Service) auditEventFailure(ev trace.EventEnvelope, typ NoticeType, reason string) {
+	_ = s.recordEventFailure(context.Background(), nil, ev, typ, reason)
+}
+
+func (s *Service) recordEventFailure(ctx context.Context, tx pgx.Tx, ev trace.EventEnvelope, typ NoticeType, reason string) error {
 	if s == nil || s.Audit == nil {
-		return
+		return nil
 	}
 	metadata := map[string]any{}
 	if ev.Type != "" {
@@ -580,7 +589,7 @@ func (s *Service) auditEventFailure(ev trace.EventEnvelope, typ NoticeType, reas
 	if typ != "" {
 		metadata["notice_type"] = string(typ)
 	}
-	s.Audit.Record(context.Background(), collabv1.AuditRecord{
+	rec := collabv1.AuditRecord{
 		OccurredAt:  s.now(),
 		TenantID:    ev.TenantID,
 		WorkspaceID: ev.Scope.WorkspaceID,
@@ -595,7 +604,16 @@ func (s *Service) auditEventFailure(ev trace.EventEnvelope, typ NoticeType, reas
 		ReasonCode:  reason,
 		RequestID:   ev.TraceID,
 		Metadata:    metadata,
-	})
+	}
+	if tx == nil {
+		s.Audit.Record(ctx, rec)
+		return nil
+	}
+	sink, ok := s.Audit.(collabv1.AuditTxSink)
+	if !ok {
+		return fmt.Errorf("notice audit sink does not support transaction-bound writes")
+	}
+	return sink.RecordTx(ctx, tx, rec)
 }
 
 // ListOptions filters the caller's notice inbox.

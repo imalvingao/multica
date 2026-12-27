@@ -121,9 +121,9 @@ Legend for missing-recipient behavior:
 | Event types | Notice type(s) | Producer / manifest | Classification | Target id keys | Recipient keys | Missing behavior |
 | --- | --- | --- | --- | --- | --- | --- |
 | `demand.requirement.transitioned` | `review_pending`, `baseline_pending`, `handover_pending`, `acceptance_pending`, `returned`, `status_changed` | Requirement lifecycle emitter; in coverage manifest | Category hint; return markers; otherwise state-code fallback; missing category/state -> `status_changed` | `requirement_id`, `baseline_id` | `recipient_ids`, `recipients`, `reviewer_ids`, `assignee_ids`, `acceptors`, `owner_ids` | skip+audit; pending/returned never fall back to the initiator |
-| `review.requested`, `demand.review.requested`, `review.pending`, `review.created` | `review_pending` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id`, `review_id` | `recipient_ids`, `reviewer_ids`, `reviewers` | explicit-only + skip+audit |
-| `review.returned`, `review.rejected` | `returned` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id`, `review_id` | `recipient_ids`, `requester_ids`, `owner_ids` | explicit-only + skip+audit |
-| `review.passed`, `review.approved`, `review.completed` | `status_changed` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id`, `review_id` | `recipient_ids`, `owner_ids` | skip+audit; actor-fallback allowed |
+| `review.requested`, `demand.review.requested`, `review.pending`, `review.created` | `review_pending` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id` | `recipient_ids`, `reviewer_ids`, `reviewers` | explicit-only + skip+audit |
+| `review.returned`, `review.rejected` | `returned` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id` | `recipient_ids`, `requester_ids`, `owner_ids` | explicit-only + skip+audit |
+| `review.passed`, `review.approved`, `review.completed` | `status_changed` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id` | `recipient_ids`, `owner_ids` | skip+audit; actor-fallback allowed |
 | `demand.baseline.confirmed` | `status_changed` | Review/baseline emitter; in coverage manifest | Fixed event type | `requirement_id`, `baseline_id` | `recipient_ids`, `owner_ids`, `requester_ids` | skip+audit; actor-fallback allowed |
 | `baseline.requested`, `demand.baseline.requested`, `baseline.pending`, `baseline.created` | `baseline_pending` | Review/baseline compatibility alias; beyond manifest | Fixed event type | `requirement_id`, `baseline_id` | `recipient_ids`, `assignee_ids`, `owner_ids`, `approver_ids` | explicit-only + skip+audit |
 | `handover.created`, `handover.requested`, `handover.pending`, `handover.reminded`, `handover.remind` | `handover_pending` | Handover emitter; beyond manifest | Fixed event type | `handover_id`, `requirement_id` | `recipient_ids`, `receivers`, `remaining_receivers` | explicit-only + skip+audit |
@@ -143,6 +143,14 @@ Legend for missing-recipient behavior:
 | `agent.blocked` | `agent_blocked` | Agent execution trace failure port; in coverage manifest | Fixed failure type or `payload.failure_kind=agent_blocked` | `task_id`, `requirement_id`, `handover_id`, `gate_id`, `acceptance_id`, `baseline_id`, `iteration_id`, `release_id`, `story_id` | `recipient_ids`, `target_user_ids`, `owner_ids`, `assignee_ids` | skip+audit; system actor never falls back |
 | `agent.failed` | `agent_failed` | Agent execution trace failure port; in coverage manifest | Fixed failure type or `payload.failure_kind=agent_failed` | `task_id`, `requirement_id`, `handover_id`, `gate_id`, `acceptance_id`, `baseline_id`, `iteration_id`, `release_id`, `story_id` | `recipient_ids`, `target_user_ids`, `owner_ids`, `assignee_ids` | skip+audit; system actor never falls back |
 | any other event type | `sync_failed`, `role_unmapped`, `agent_blocked`, `agent_failed` | Trace failure port compatibility payload; beyond manifest | `payload.failure_kind` selects the failure notice type | `task_id`, `sync_id`, `requirement_id`, `handover_id`, `gate_id`, `acceptance_id`, `baseline_id`, `story_id` | `recipient_ids`, `target_user_ids`, `owner_ids`, `manager_user_id` | skip+audit; system actor never falls back |
+
+Review compatibility aliases may carry `review_id` as an event reference, but
+`BusinessObjectFor` does not map `review_id` to a direct requirement target.
+Producers that need a direct requirement jump link must include
+`requirement_id` (or a `subject` object referencing the requirement). An event
+carrying only `review_id` falls through to the stream/event fallback; when the
+stream kind has no mapped route (for example `review:<id>`), the jump link is
+`/collab/history?event={event_id}`.
 
 Beyond the trace coverage manifest, the following 34 recognized event-type
 aliases remain explicitly owned by the listed producer families so no dangling
@@ -207,10 +215,17 @@ append and notice fan-out share one transaction:
    records the consumer marker in `collab.inbox_event`, classifies the event,
    resolves recipients, writes missing-recipient diagnostics, and enqueues one
    `collab.outbox` row per recipient, all through the transaction querier.
-3. If event append, source write, consumer marking or any outbox enqueue fails,
-   the transaction rolls back and no event, consumer marker or outbox row is
-   visible. Replaying the same event after a failed transaction is processed
-   once.
+   Missing-recipient diagnostics use the request context and a
+   transaction-capable audit sink (`AuditTxSink.RecordTx`) bound to that same
+   transaction. The shared service and its audit sink are not mutated per
+   event, and no extra pool connection is acquired while the transaction is
+   open.
+3. If event append, source write, consumer marking, diagnostic audit write or
+   any outbox enqueue fails, the transaction rolls back and no event, consumer
+   marker, outbox row or diagnostic audit row is visible. A diagnostic audit
+   write failure is returned from `HandleEventTx` so the caller cannot commit
+   an event whose failure diagnostic was lost. Replaying the same event after
+   a failed transaction is processed once.
 4. After commit, the optional `EventCommitHook` performs best-effort immediate
    delivery. Durable pending rows remain the guarantee: if the process stops
    before immediate delivery, the runtime worker drains them after restart.
@@ -325,15 +340,21 @@ workspace prefix. Links follow the collaboration v1 web route conventions:
 
 The business object is derived from preferred event-specific ids, then a
 `subject` object in payload/refs, then standard object id keys, then the event
-stream, then the event itself. Frontend route mounting for the inbox/badge and
-end-to-end jump-link navigation are part of the separate client slice; their
-joint verification remains pending until that slice lands.
+stream, then the event itself. Review compatibility aliases are not special
+cased in this order: `review_id` is not a standard object key, so direct
+requirement links require `requirement_id` (or a `subject` object). An event
+with only `review_id` uses the stream/event fallback, and a `review:<id>` stream
+resolves to an unmapped object kind whose jump link is
+`/collab/history?event={event_id}`. Frontend route mounting for the
+inbox/badge and end-to-end jump-link navigation are part of the separate client
+slice; their joint verification remains pending until that slice lands.
 
 ## Verification
 
 Unit tests use in-memory stores and the collaboration test directory. Mapping
 tests assert catalog consistency with `Classify` and the trace coverage
-manifest and cover representative fixture events:
+manifest and cover representative fixture events, including a single-key
+`review_id` event that falls back to event history:
 
 ```bash
 cd server
@@ -344,10 +365,12 @@ PostgreSQL integration tests run against an isolated database whose name starts
 with `collab_` and ends with `_test`. The fixture drops and recreates only the
 `collab` schema in that database and creates a temporary `audit_event` table if
 absent. Fault-injection triggers are scoped to the test fixture's destination
-and are removed during cleanup. Never point these tests at a shared or
-production database.
+or event target and are removed during cleanup. Never point these tests at a
+shared or production database.
 
-Integration coverage includes transactional fan-out rollback, process restart
+Integration coverage includes transactional fan-out rollback, missing-recipient
+diagnostic rollback/commit/replay for no-field, agent-only, invalid and empty
+recipients, transaction-bound audit write failure rollback, process restart
 recovery, replay dedupe, manual retry isolation/authorization/fencing, runtime
 worker backlog draining, expired-lease recovery, bounded backoff and dead-letter
 handling, and permission denials without automatic retry:
