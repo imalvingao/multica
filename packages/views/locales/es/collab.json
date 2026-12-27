@@ -14,6 +14,17 @@
     "user": "Persona",
     "agent": "Agente"
   },
+  "actorPicker": {
+    "placeholder": "Seleccionar persona o agente",
+    "searchPlaceholder": "Buscar personas y agentes",
+    "peopleGroup": "Personas",
+    "agentsGroup": "Agentes",
+    "empty": "No hay personas ni agentes coincidentes",
+    "clear": "Limpiar selección",
+    "copyId": "Copiar ID completo",
+    "copied": "ID copiado",
+    "loading": "Cargando..."
+  },
   "proofType": {
     "file": "Archivo",
     "link": "Enlace",
@@ -50,7 +61,7 @@
     "statePlaceholder": "Clave de estado",
     "apply": "Aplicar",
     "clear": "Limpiar",
-    "ownerPlaceholder": "UUID del responsable"
+    "ownerPlaceholder": "Seleccionar responsable"
   },
   "table": {
     "story": "Historia",
@@ -154,11 +165,11 @@
     "criteriaHint": "Un criterio por línea.",
     "custom": "Campos personalizados (JSON)",
     "customHint": "Objeto JSON opcional con valores de campos personalizados.",
-    "required": "Título, épica y responsable son obligatorios.",
+    "required": "El título y la épica son obligatorios.",
     "invalidCustom": "Los campos personalizados deben ser un objeto JSON.",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "El título y el responsable son obligatorios.",
+    "requiredEdit": "El título es obligatorio.",
     "invalidProgress": "El progreso debe ser un número entero entre 0 y 100.",
     "progress": "Progreso (%)",
     "epicImmutable": "La épica no se puede cambiar después de crear la historia."

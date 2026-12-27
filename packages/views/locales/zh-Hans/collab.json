@@ -14,6 +14,17 @@
     "user": "成员",
     "agent": "智能体"
   },
+  "actorPicker": {
+    "placeholder": "选择成员或智能体",
+    "searchPlaceholder": "搜索成员和智能体",
+    "peopleGroup": "成员",
+    "agentsGroup": "智能体",
+    "empty": "没有匹配的成员或智能体",
+    "clear": "清除选择",
+    "copyId": "复制完整 ID",
+    "copied": "ID 已复制",
+    "loading": "加载中..."
+  },
   "proofType": {
     "file": "文件",
     "link": "链接",
@@ -50,7 +61,7 @@
     "statePlaceholder": "状态标识",
     "apply": "应用",
     "clear": "清除",
-    "ownerPlaceholder": "负责人 UUID"
+    "ownerPlaceholder": "选择负责人"
   },
   "table": {
     "story": "故事",
@@ -154,11 +165,11 @@
     "criteriaHint": "每行一条验收标准。",
     "custom": "自定义字段（JSON）",
     "customHint": "可选的自定义字段 JSON 对象。",
-    "required": "标题、史诗和负责人为必填项。",
+    "required": "标题和史诗为必填项。",
     "invalidCustom": "自定义字段必须是 JSON 对象。",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "标题和负责人为必填项。",
+    "requiredEdit": "标题为必填项。",
     "invalidProgress": "进度必须是 0 到 100 的整数。",
     "progress": "进度（%）",
     "epicImmutable": "史诗创建后不可修改。"

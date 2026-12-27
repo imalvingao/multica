@@ -25,7 +25,7 @@ import {
 } from "@multica/ui/components/ui/table";
 import { collabStoriesOptions } from "@multica/core/collab/queries";
 import { useCreateStory } from "@multica/core/collab/mutations";
-import { storyOwner, type StoryListParams } from "@multica/core/collab/schema";
+import { storyOwner, type Receiver, type StoryListParams } from "@multica/core/collab/schema";
 import { paths, useCurrentWorkspace, useWorkspaceSlug } from "@multica/core/paths";
 import { useNavigation, AppLink } from "../navigation";
 import { useT } from "../i18n";
@@ -38,6 +38,7 @@ import {
   useCollabContext,
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
+import { ActorPicker } from "./actor-picker";
 
 const PAGE_SIZE = 20;
 
@@ -61,7 +62,7 @@ export function StoryListPage() {
   const { push } = useNavigation();
 
   const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
-  const [ownerDraft, setOwnerDraft] = React.useState("");
+  const [ownerDraft, setOwnerDraft] = React.useState<Receiver | null>(null);
   const [ownerFilter, setOwnerFilter] = React.useState("");
   const [stateDraft, setStateDraft] = React.useState("");
   const [stateFilter, setStateFilter] = React.useState("");
@@ -115,7 +116,7 @@ export function StoryListPage() {
         description: payload.description,
         type: payload.type,
         epic: payload.epic,
-        owner: payload.owner,
+        ...(payload.owner ? { owner: payload.owner } : {}),
         solution_refs: payload.solution_refs,
         criteria: payload.criteria,
         custom: payload.custom,
@@ -205,11 +206,12 @@ export function StoryListPage() {
                 >
                   {t(($) => $.filters.owner)}
                 </label>
-                <Input
+                <ActorPicker
                   id="collab-story-owner-filter"
                   className="w-64"
                   value={ownerDraft}
-                  onChange={(event) => setOwnerDraft(event.target.value)}
+                  onChange={setOwnerDraft}
+                  allowClear
                   placeholder={t(($) => $.filters.ownerPlaceholder)}
                 />
               </div>
@@ -233,7 +235,7 @@ export function StoryListPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  setOwnerFilter(ownerDraft.trim());
+                  setOwnerFilter(ownerDraft?.id ?? "");
                   setStateFilter(stateDraft.trim());
                   resetPaging();
                 }}
@@ -248,7 +250,7 @@ export function StoryListPage() {
                 size="sm"
                 onClick={() => {
                   setTypeFilter("all");
-                  setOwnerDraft("");
+                  setOwnerDraft(null);
                   setOwnerFilter("");
                   setStateDraft("");
                   setStateFilter("");

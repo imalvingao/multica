@@ -14,6 +14,17 @@
     "user": "Personne",
     "agent": "Agent"
   },
+  "actorPicker": {
+    "placeholder": "Sélectionner une personne ou un agent",
+    "searchPlaceholder": "Rechercher des personnes et des agents",
+    "peopleGroup": "Personnes",
+    "agentsGroup": "Agents",
+    "empty": "Aucune personne ou agent correspondant",
+    "clear": "Effacer la sélection",
+    "copyId": "Copier l’ID complet",
+    "copied": "ID copié",
+    "loading": "Chargement..."
+  },
   "proofType": {
     "file": "Fichier",
     "link": "Lien",
@@ -50,7 +61,7 @@
     "statePlaceholder": "Clé d'état",
     "apply": "Appliquer",
     "clear": "Effacer",
-    "ownerPlaceholder": "UUID du responsable"
+    "ownerPlaceholder": "Sélectionner un responsable"
   },
   "table": {
     "story": "Récit",
@@ -154,11 +165,11 @@
     "criteriaHint": "Un critère par ligne.",
     "custom": "Champs personnalisés (JSON)",
     "customHint": "Objet JSON facultatif de valeurs de champs personnalisés.",
-    "required": "Le titre, l'épopée et le responsable sont requis.",
+    "required": "Le titre et l'épopée sont requis.",
     "invalidCustom": "Les champs personnalisés doivent être un objet JSON.",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "Le titre et le responsable sont requis.",
+    "requiredEdit": "Le titre est requis.",
     "invalidProgress": "La progression doit être un nombre entier entre 0 et 100.",
     "progress": "Progression (%)",
     "epicImmutable": "L'épopée ne peut pas être modifiée après création."

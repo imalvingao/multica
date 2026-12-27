@@ -14,6 +14,17 @@
     "user": "사람",
     "agent": "에이전트"
   },
+  "actorPicker": {
+    "placeholder": "사람 또는 에이전트 선택",
+    "searchPlaceholder": "사람 및 에이전트 검색",
+    "peopleGroup": "사람",
+    "agentsGroup": "에이전트",
+    "empty": "일치하는 사람 또는 에이전트가 없습니다",
+    "clear": "선택 지우기",
+    "copyId": "전체 ID 복사",
+    "copied": "ID 복사됨",
+    "loading": "불러오는 중..."
+  },
   "proofType": {
     "file": "파일",
     "link": "링크",
@@ -50,7 +61,7 @@
     "statePlaceholder": "상태 키",
     "apply": "적용",
     "clear": "지우기",
-    "ownerPlaceholder": "담당자 UUID"
+    "ownerPlaceholder": "담당자 선택"
   },
   "table": {
     "story": "스토리",
@@ -154,11 +165,11 @@
     "criteriaHint": "한 줄에 하나의 기준.",
     "custom": "사용자 정의 필드(JSON)",
     "customHint": "사용자 정의 필드 값의 선택적 JSON 객체.",
-    "required": "제목, 에픽, 담당자는 필수입니다.",
+    "required": "제목과 에픽은 필수입니다.",
     "invalidCustom": "사용자 정의 필드는 JSON 객체여야 합니다.",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "제목과 담당자는 필수입니다.",
+    "requiredEdit": "제목은 필수입니다.",
     "invalidProgress": "진행률은 0에서 100 사이의 정수여야 합니다.",
     "progress": "진행률 (%)",
     "epicImmutable": "에픽은 생성 후 변경할 수 없습니다."

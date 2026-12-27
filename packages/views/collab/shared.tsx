@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, Loader2 } from "@multica/ui/icons";
+import { AlertCircle, Copy, Loader2 } from "@multica/ui/icons";
+import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { ApiError, errorCode } from "@multica/core/api/errors";
@@ -11,6 +12,9 @@ import { useCurrentWorkspace } from "@multica/core/paths";
 import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useT } from "../i18n";
 import { cn } from "@multica/ui/lib/utils";
+import { copyText } from "@multica/ui/lib/clipboard";
+import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
+import { useCollabActorDirectory } from "./actor-picker";
 
 export function InlineSpinner({ className }: { className?: string }) {
   return <Loader2 className={cn("size-4 animate-spin", className)} />;
@@ -134,15 +138,63 @@ export function StoryStateBadge({ state }: { state: string }) {
   return <Badge variant={variant}>{text}</Badge>;
 }
 
-export function OwnerLabel({ owner }: { owner: Receiver | null }) {
+export function OwnerLabel({
+  owner,
+  anyKind = false,
+}: {
+  owner: Receiver | null;
+  anyKind?: boolean;
+}) {
   const { t } = useT("collab");
+  const { resolveActor, resolveAnyActor } = useCollabActorDirectory();
   if (!owner || !owner.id) return <span className="text-muted-foreground">—</span>;
+
+  const resolved = anyKind
+    ? resolveAnyActor(owner.id)
+    : resolveActor(owner.kind, owner.id);
+  const displayKind = resolved?.kind ?? owner.kind;
+  const displayName = resolved?.name ?? owner.name ?? null;
+  const email = resolved?.email ?? owner.email ?? null;
   const kindLabel =
-    owner.kind === "agent" ? t(($) => $.ownerKind.agent) : t(($) => $.ownerKind.user);
+    displayKind === "agent" ? t(($) => $.ownerKind.agent) : t(($) => $.ownerKind.user);
+
+  const copyIdButton = (
+    <TooltipHint label={t(($) => $.actorPicker.copyId)}>
+      <button
+        type="button"
+        aria-label={t(($) => $.actorPicker.copyId)}
+        onClick={() => {
+          void copyText(owner.id).then((ok) => {
+            if (ok) toast.success(t(($) => $.actorPicker.copied));
+          });
+        }}
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-button text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-ring"
+      >
+        <Copy className="size-3.5" />
+      </button>
+    </TooltipHint>
+  );
+
+  if (!displayName) {
+    return (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+        <Badge variant={displayKind === "agent" ? "category" : "neutral"}>{kindLabel}</Badge>
+        <TooltipHint label={owner.id}>
+          <span className="min-w-0 break-all font-mono text-caption">{owner.id}</span>
+        </TooltipHint>
+        {copyIdButton}
+      </span>
+    );
+  }
+
+  const tooltip = [displayName, email, owner.id].filter(Boolean).join(" · ");
   return (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-      <Badge variant={owner.kind === "agent" ? "category" : "neutral"}>{kindLabel}</Badge>
-      <span className="min-w-0 truncate">{owner.name || owner.id}</span>
+      <Badge variant={displayKind === "agent" ? "category" : "neutral"}>{kindLabel}</Badge>
+      <TooltipHint label={tooltip}>
+        <span className="min-w-0 truncate">{displayName}</span>
+      </TooltipHint>
+      {copyIdButton}
     </span>
   );
 }

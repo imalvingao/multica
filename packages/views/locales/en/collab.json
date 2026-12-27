@@ -14,6 +14,17 @@
     "user": "Person",
     "agent": "Agent"
   },
+  "actorPicker": {
+    "placeholder": "Select person or agent",
+    "searchPlaceholder": "Search people and agents",
+    "peopleGroup": "People",
+    "agentsGroup": "Agents",
+    "empty": "No matching people or agents",
+    "clear": "Clear selection",
+    "copyId": "Copy full ID",
+    "copied": "ID copied",
+    "loading": "Loading..."
+  },
   "proofType": {
     "file": "File",
     "link": "Link",
@@ -50,7 +61,7 @@
     "statePlaceholder": "State key",
     "apply": "Apply",
     "clear": "Clear",
-    "ownerPlaceholder": "Owner UUID"
+    "ownerPlaceholder": "Select an owner"
   },
   "table": {
     "story": "Story",
@@ -154,11 +165,11 @@
     "criteriaHint": "One criterion per line.",
     "custom": "Custom fields (JSON)",
     "customHint": "Optional JSON object of custom field values.",
-    "required": "Title, epic, and owner are required.",
+    "required": "Title and epic are required.",
     "invalidCustom": "Custom fields must be a JSON object.",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "Title and owner are required.",
+    "requiredEdit": "Title is required.",
     "invalidProgress": "Progress must be a whole number from 0 to 100.",
     "progress": "Progress (%)",
     "epicImmutable": "Epic cannot be changed after creation."

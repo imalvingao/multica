@@ -26,19 +26,19 @@ import {
   parseSolutionRefLines,
   storyOwner,
   type Receiver,
-  type ReceiverKind,
   type Story,
   type StoryType,
 } from "@multica/core/collab/schema";
 import { useT } from "../i18n";
 import { CollabErrorNotice, InlineSpinner } from "./shared";
+import { ActorPicker } from "./actor-picker";
 
 export interface StoryFormPayload {
   title: string;
   description: string;
   type: StoryType;
   epic: string;
-  owner: Receiver;
+  owner: Receiver | null;
   solution_refs: string[];
   criteria: string[];
   custom: Record<string, unknown>;
@@ -78,8 +78,7 @@ export function StoryFormDialog({
   const [description, setDescription] = React.useState("");
   const [type, setType] = React.useState<StoryType>("user_story");
   const [epic, setEpic] = React.useState("");
-  const [ownerKind, setOwnerKind] = React.useState<ReceiverKind>("user");
-  const [ownerId, setOwnerId] = React.useState("");
+  const [owner, setOwner] = React.useState<Receiver | null>(null);
   const [solutionRefs, setSolutionRefs] = React.useState("");
   const [criteria, setCriteria] = React.useState("");
   const [custom, setCustom] = React.useState("");
@@ -90,13 +89,12 @@ export function StoryFormDialog({
 
   React.useEffect(() => {
     if (!open) return;
-    const owner = story ? storyOwner(story) : null;
+    const initialOwner = story ? storyOwner(story) : null;
     setTitle(story?.title ?? "");
     setDescription(story?.description ?? "");
     setType(story?.type === "enabler_story" ? "enabler_story" : "user_story");
     setEpic(story?.epic || story?.epic_id || "");
-    setOwnerKind(owner?.kind === "agent" ? "agent" : "user");
-    setOwnerId(owner?.id ?? "");
+    setOwner(initialOwner);
     setSolutionRefs(story ? formatSolutionRefLines(story.solution_refs) : "");
     setCriteria(story ? story.criteria.join("\n") : "");
     setCustom(initialCustom(story));
@@ -108,11 +106,11 @@ export function StoryFormDialog({
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (editing) {
-      if (!title.trim() || !ownerId.trim()) {
+      if (!title.trim()) {
         setFormError(t(($) => $.form.requiredEdit));
         return;
       }
-    } else if (!title.trim() || !epic.trim() || !ownerId.trim()) {
+    } else if (!title.trim() || !epic.trim()) {
       setFormError(t(($) => $.form.required));
       return;
     }
@@ -137,7 +135,7 @@ export function StoryFormDialog({
       description: description.trim(),
       type,
       epic: epic.trim(),
-      owner: { kind: ownerKind, id: ownerId.trim() },
+      owner,
       solution_refs: parseSolutionRefLines(solutionRefs),
       criteria: criteria
         .split(/\r?\n/)
@@ -227,40 +225,16 @@ export function StoryFormDialog({
               ) : null}
             </div>
           </div>
-          <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${fieldId}-owner-kind`}>{t(($) => $.form.ownerKind)}</Label>
-              <Select
-                items={[
-                  { value: "user", label: t(($) => $.ownerKind.user) },
-                  { value: "agent", label: t(($) => $.ownerKind.agent) },
-                ]}
-                value={ownerKind}
-                onValueChange={(value) =>
-                  setOwnerKind(String(value) === "agent" ? "agent" : "user")
-                }
-                disabled={pending}
-              >
-                <SelectTrigger id={`${fieldId}-owner-kind`} className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="user">{t(($) => $.ownerKind.user)}</SelectItem>
-                  <SelectItem value="agent">{t(($) => $.ownerKind.agent)}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${fieldId}-owner-id`}>{t(($) => $.form.ownerId)}</Label>
-              <Input
-                id={`${fieldId}-owner-id`}
-                value={ownerId}
-                onChange={(event) => setOwnerId(event.target.value)}
-                placeholder={t(($) => $.form.ownerIdPlaceholder)}
-                disabled={pending}
-                required
-              />
-            </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${fieldId}-owner`}>{t(($) => $.form.ownerId)}</Label>
+            <ActorPicker
+              id={`${fieldId}-owner`}
+              value={owner}
+              onChange={setOwner}
+              disabled={pending}
+              allowClear
+              placeholder={t(($) => $.actorPicker.placeholder)}
+            />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">

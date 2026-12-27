@@ -13,6 +13,7 @@ import {
   type MockCollabServer,
 } from "@multica/core/collab/mock";
 import type { Story } from "@multica/core/collab/schema";
+import type { Agent, MemberWithUser } from "@multica/core/types";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import {
   resetTenantContextForTests,
@@ -26,6 +27,9 @@ import { StoryListPage } from "./story-list-page";
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
+
+const copyTextMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock("@multica/ui/lib/clipboard", () => ({ copyText: copyTextMock }));
 
 // Imported after vi.mock so assertions observe the mocked toast.
 import { toast } from "sonner";
@@ -52,6 +56,37 @@ function makeAdapter(pathname = "/acme/collab/stories") {
   return { adapter, push, replace };
 }
 
+let workspaceMembers: MemberWithUser[] = [];
+let workspaceAgents: Agent[] = [];
+
+function makeMember(userId: string, name: string, email: string): MemberWithUser {
+  return {
+    id: `member-${userId}`,
+    workspace_id: IDS.workspace,
+    user_id: userId,
+    role: "member",
+    created_at: "2026-01-01T00:00:00Z",
+    name,
+    email,
+    avatar_url: null,
+  };
+}
+
+function makeAgent(id: string, name: string): Agent {
+  return {
+    id,
+    workspace_id: IDS.workspace,
+    name,
+    description: "",
+    avatar_url: null,
+    runtime_id: "runtime-1",
+    runtime_bound: true,
+    runtime_availability: "online",
+    archived_at: null,
+    lifecycle_status: "active",
+  } as unknown as Agent;
+}
+
 function install(server: MockCollabServer) {
   setApiInstance({
     request: (path: string, init?: RequestInit) => server.client.request(path, init),
@@ -64,7 +99,18 @@ function install(server: MockCollabServer) {
         issue_prefix: "COLL",
       },
     ],
+    listMembers: async () => workspaceMembers,
+    listAgents: async () => workspaceAgents,
   } as unknown as ApiClient);
+}
+
+async function pickActor(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+  optionName: RegExp,
+) {
+  await user.click(trigger);
+  await user.click(await screen.findByRole("option", { name: optionName }));
 }
 
 function renderPage(ui: React.ReactElement, pathname?: string) {
@@ -97,6 +143,10 @@ function cloneStory(index: number): Story {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  workspaceMembers = [];
+  workspaceAgents = [];
+  copyTextMock.mockClear();
+  copyTextMock.mockResolvedValue(true);
   resetTenantContextForTests();
   setCurrentTenantId(IDS.tenant);
 });
@@ -141,7 +191,36 @@ describe("StoryListPage against the collab contract mock", () => {
     expect(push).toHaveBeenCalledWith(`/acme/collab/stories/${IDS.story101}`);
   });
 
-  it("applies and clears state and owner UUID filters and resets paging", async () => {
+  it("resolves member and agent names in the list and detail, including followers", async () => {
+    workspaceMembers = [
+      makeMember(IDS.user1, "Ada Lovelace", "ada@example.test"),
+      makeMember(IDS.user2, "Grace Hopper", "grace@example.test"),
+    ];
+    workspaceAgents = [
+      makeAgent(IDS.agent1, "Build Agent"),
+      makeAgent(IDS.agent2, "Review Agent"),
+    ];
+    const server = createCollabMockServer();
+    install(server);
+    const list = renderPage(<StoryListPage />);
+
+    expect(await screen.findByText("Ada Lovelace")).toBeInTheDocument();
+    expect(await screen.findByText("Review Agent")).toBeInTheDocument();
+    expect(await screen.findByText("Grace Hopper")).toBeInTheDocument();
+    list.unmount();
+    cleanup();
+
+    renderPage(<StoryDetailPage storyId={IDS.story101} />);
+    expect(await screen.findByRole("heading", { name: "Export tenant audit log as CSV" })).toBeInTheDocument();
+    expect((await screen.findAllByText("Ada Lovelace")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Build Agent")).length).toBeGreaterThan(0);
+  });
+
+  it("applies and clears state and owner filters and resets paging", async () => {
+    workspaceMembers = [
+      makeMember(IDS.user1, "Ada Lovelace", "ada@example.test"),
+      makeMember(IDS.user2, "Grace Hopper", "grace@example.test"),
+    ];
     const server = createCollabMockServer();
     install(server);
     renderPage(<StoryListPage />);
@@ -163,8 +242,12 @@ describe("StoryListPage against the collab contract mock", () => {
     await user.click(screen.getByRole("button", { name: "Clear" }));
     expect(await screen.findByText("Export tenant audit log as CSV")).toBeInTheDocument();
 
-    const ownerInput = screen.getByLabelText("Owner");
-    await user.type(ownerInput, IDS.user2);
+    const ownerPicker = screen.getByLabelText("Owner");
+    await user.click(ownerPicker);
+    await user.type(screen.getByLabelText("Search people and agents"), "grace");
+    expect(screen.getByRole("option", { name: /Grace Hopper/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: /Grace Hopper/ }));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
       expect(screen.queryByText("Export tenant audit log as CSV")).not.toBeInTheDocument(),
@@ -206,6 +289,7 @@ describe("StoryListPage against the collab contract mock", () => {
   });
 
   it("validates and creates a story with scope, epic, wire owner, and Idempotency-Key", async () => {
+    workspaceMembers = [makeMember(IDS.user1, "Ada Lovelace", "ada@example.test")];
     const server = createCollabMockServer();
     install(server);
     const { push } = renderPage(<StoryListPage />);
@@ -219,12 +303,12 @@ describe("StoryListPage against the collab contract mock", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Create story" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "Title, epic, and owner are required.",
+      "Title and epic are required.",
     );
 
     await user.type(within(dialog).getByLabelText("Title"), "New collaboration story");
     await user.type(within(dialog).getByLabelText("Epic"), IDS.epic1);
-    await user.type(within(dialog).getByLabelText("Owner"), IDS.user1);
+    await pickActor(user, within(dialog).getByLabelText("Owner"), /Ada Lovelace/);
     await user.type(within(dialog).getByLabelText("Acceptance criteria"), "First criterion");
     await user.click(within(dialog).getByRole("button", { name: "Create story" }));
 
@@ -262,7 +346,6 @@ describe("StoryListPage against the collab contract mock", () => {
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Title"), "Denied story");
     await user.type(within(dialog).getByLabelText("Epic"), IDS.epic1);
-    await user.type(within(dialog).getByLabelText("Owner"), IDS.user1);
     await user.click(within(dialog).getByRole("button", { name: "Create story" }));
 
     expect(await within(dialog).findByText("Request failed")).toBeInTheDocument();
@@ -540,6 +623,7 @@ describe("StoryDetailPage against the collab contract mock", () => {
       ],
       trace: base.trace ? { ...base.trace, issues: [IDS.issue201] } : base.trace,
     };
+    workspaceAgents = [makeAgent(IDS.agent1, "Build Agent")];
     const server = createCollabMockServer({ stories: [nonPrimaryStory] });
     install(server);
     renderPage(<StoryDetailPage storyId={IDS.story102} />);
@@ -559,7 +643,7 @@ describe("StoryDetailPage against the collab contract mock", () => {
     const dialog = await screen.findByRole("dialog", { name: "Dispatch story" });
     expect(within(dialog).getByLabelText("Main issue")).toHaveValue("");
     expect(within(dialog).getByLabelText("Sub-issues")).toHaveValue(IDS.issue201);
-    await user.type(within(dialog).getByLabelText("Assignee ID"), IDS.agent1);
+    await pickActor(user, within(dialog).getByLabelText("Assignee"), /Build Agent/);
     await user.type(within(dialog).getByLabelText("Stage"), "review");
     await user.click(within(dialog).getByRole("button", { name: "Dispatch" }));
 
@@ -578,7 +662,79 @@ describe("StoryDetailPage against the collab contract mock", () => {
     expect(screen.queryByRole("link", { name: "Open issue" })).not.toBeInTheDocument();
   });
 
+  it("shows the full UUID for unresolved owners with a copy action", async () => {
+    const base = createSeedStories()[1]!;
+    const unresolvedOwnerStory: Story = {
+      ...base,
+      owner_type: "user",
+      owner_id: IDS.user2,
+      followers: [],
+      dispatch: {
+        ...base.dispatch,
+        assignee_type: null,
+        assignee_id: null,
+        stage: "",
+        dispatched_by: null,
+        dispatched_at: null,
+      },
+    };
+    const server = createCollabMockServer({ stories: [unresolvedOwnerStory] });
+    install(server);
+    renderPage(<StoryDetailPage storyId={unresolvedOwnerStory.id} />);
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByRole("heading", { name: "Add story evidence lookup endpoint" }),
+    ).toBeInTheDocument();
+    const uuidText = await screen.findByText(IDS.user2);
+    expect(uuidText).toHaveTextContent(IDS.user2);
+    const ownerCell = uuidText.closest("dd");
+    expect(ownerCell).not.toBeNull();
+
+    await user.click(within(ownerCell!).getByRole("button", { name: "Copy full ID" }));
+    await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith(IDS.user2));
+    expect(toast.success).toHaveBeenCalledWith("ID copied");
+  });
+
+  it("clears an owner and changes it to an agent through the owner picker", async () => {
+    workspaceMembers = [makeMember(IDS.user1, "Ada Lovelace", "ada@example.test")];
+    workspaceAgents = [makeAgent(IDS.agent2, "Review Agent")];
+    const server = createCollabMockServer();
+    install(server);
+    renderPage(<StoryDetailPage storyId={IDS.story101} />);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Export tenant audit log as CSV" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    let dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Ada Lovelace")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Clear selection" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Story updated"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    let patches = server.requests.filter((request) => request.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.body).toMatchObject({ owner: null });
+
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    dialog = await screen.findByRole("dialog");
+    await pickActor(user, within(dialog).getByLabelText("Owner"), /Review Agent/);
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    patches = server.requests.filter((request) => request.method === "PATCH");
+    expect(patches).toHaveLength(2);
+    expect(patches[1]?.body).toMatchObject({ owner: { type: "agent", id: IDS.agent2 } });
+    expect((await screen.findAllByText("Review Agent")).length).toBeGreaterThan(0);
+  });
+
   it("dispatches with wire assignee, stage, validation, and If-Match", async () => {
+    workspaceAgents = [
+      makeAgent(IDS.agent1, "Build Agent"),
+      makeAgent(IDS.agent2, "Review Agent"),
+    ];
     const server = createCollabMockServer();
     install(server);
     renderPage(<StoryDetailPage storyId={IDS.story101} />);
@@ -588,16 +744,16 @@ describe("StoryDetailPage against the collab contract mock", () => {
     await user.click(screen.getByRole("button", { name: "Dispatch" }));
     const dialog = await screen.findByRole("dialog", { name: "Dispatch story" });
 
-    const assigneeInput = within(dialog).getByLabelText("Assignee ID");
-    expect(assigneeInput).toHaveValue(IDS.agent1);
+    const assigneePicker = within(dialog).getByLabelText("Assignee");
+    expect(await within(assigneePicker).findByText("Build Agent")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Main issue")).toHaveValue(IDS.issue101);
-    await user.clear(assigneeInput);
+    await user.click(within(dialog).getByRole("button", { name: "Clear selection" }));
     await user.click(within(dialog).getByRole("button", { name: "Dispatch" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Assignee and stage are required.",
     );
 
-    await user.type(assigneeInput, IDS.agent1);
+    await pickActor(user, within(dialog).getByLabelText("Assignee"), /Review Agent/);
     const stageInput = within(dialog).getByLabelText("Stage");
     await user.clear(stageInput);
     await user.type(stageInput, "review");
@@ -610,7 +766,7 @@ describe("StoryDetailPage against the collab contract mock", () => {
     );
     expect(dispatch?.ifMatch).toBe("3");
     expect(dispatch?.body).toEqual({
-      assignee: { type: "agent", id: IDS.agent1 },
+      assignee: { type: "agent", id: IDS.agent2 },
       stage: "review",
     });
   });

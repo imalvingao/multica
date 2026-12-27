@@ -14,6 +14,17 @@
     "user": "成員",
     "agent": "智慧體"
   },
+  "actorPicker": {
+    "placeholder": "選擇成員或智慧體",
+    "searchPlaceholder": "搜尋成員和智慧體",
+    "peopleGroup": "成員",
+    "agentsGroup": "智慧體",
+    "empty": "沒有符合的成員或智慧體",
+    "clear": "清除選擇",
+    "copyId": "複製完整 ID",
+    "copied": "ID 已複製",
+    "loading": "載入中..."
+  },
   "proofType": {
     "file": "檔案",
     "link": "連結",
@@ -50,7 +61,7 @@
     "statePlaceholder": "狀態代碼",
     "apply": "套用",
     "clear": "清除",
-    "ownerPlaceholder": "負責人 UUID"
+    "ownerPlaceholder": "選擇負責人"
   },
   "table": {
     "story": "故事",
@@ -154,11 +165,11 @@
     "criteriaHint": "每行一條驗收標準。",
     "custom": "自訂欄位（JSON）",
     "customHint": "選用的自訂欄位 JSON 物件。",
-    "required": "標題、史詩和負責人為必填欄位。",
+    "required": "標題和史詩為必填欄位。",
     "invalidCustom": "自訂欄位必須是 JSON 物件。",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "標題和負責人為必填項。",
+    "requiredEdit": "標題為必填項。",
     "invalidProgress": "進度必須是 0 到 100 的整數。",
     "progress": "進度（%）",
     "epicImmutable": "史詩建立後不可修改。"

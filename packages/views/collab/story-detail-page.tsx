@@ -18,13 +18,6 @@ import {
 } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@multica/ui/components/ui/select";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { collabStoryOptions } from "@multica/core/collab/queries";
 import {
@@ -36,7 +29,7 @@ import {
 import { isNotFoundError } from "@multica/core/collab/errors";
 import {
   storyOwner,
-  type ReceiverKind,
+  type Receiver,
   type Story,
   type StoryDispatchInput,
   type StoryEvidence,
@@ -63,6 +56,7 @@ import {
   useCollabContext,
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
+import { ActorPicker } from "./actor-picker";
 
 function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
@@ -486,7 +480,7 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                   <dd className="flex min-w-0 flex-wrap gap-2">
                     {story.followers.length > 0 ? (
                       story.followers.map((follower) => (
-                        <OwnerLabel key={follower} owner={{ kind: "user", id: follower }} />
+                        <OwnerLabel key={follower} owner={{ kind: "user", id: follower }} anyKind />
                       ))
                     ) : (
                       <span className="text-muted-foreground">{t(($) => $.common.none)}</span>
@@ -1035,8 +1029,7 @@ function DispatchStoryDialog({
   onSubmit: (input: StoryDispatchInput) => void;
 }) {
   const { t } = useT("collab");
-  const [assigneeKind, setAssigneeKind] = React.useState<ReceiverKind>("agent");
-  const [assigneeId, setAssigneeId] = React.useState("");
+  const [assignee, setAssignee] = React.useState<Receiver | null>(null);
   const [stage, setStage] = React.useState("");
   const [issue, setIssue] = React.useState("");
   const [subIssueLines, setSubIssueLines] = React.useState("");
@@ -1051,8 +1044,14 @@ function DispatchStoryDialog({
       .map((link) => link.issue_id)
       .filter((id): id is string => !!id)
       .join("\n");
-    setAssigneeKind(story.dispatch.assignee_type === "user" ? "user" : "agent");
-    setAssigneeId(story.dispatch.assignee_id ?? "");
+    setAssignee(
+      story.dispatch.assignee_id
+        ? {
+            kind: story.dispatch.assignee_type === "user" ? "user" : "agent",
+            id: story.dispatch.assignee_id,
+          }
+        : null,
+    );
     setStage(story.dispatch.stage ?? "");
     setIssue(nextIssue);
     setSubIssueLines(nextSubIssues);
@@ -1062,7 +1061,7 @@ function DispatchStoryDialog({
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!assigneeId.trim() || !stage.trim()) {
+    if (!assignee?.id || !stage.trim()) {
       setFormError(t(($) => $.dispatchForm.required));
       return;
     }
@@ -1073,8 +1072,8 @@ function DispatchStoryDialog({
       .filter((line) => line.length > 0);
     const input: StoryDispatchInput = {
       assignee: {
-        kind: assigneeKind,
-        id: assigneeId.trim(),
+        kind: assignee.kind,
+        id: assignee.id,
       },
       stage: stage.trim(),
     };
@@ -1096,39 +1095,16 @@ function DispatchStoryDialog({
         <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
           {error ? <CollabErrorNotice error={error} onRetry={onReload} /> : null}
           {formError ? <p className="text-caption text-destructive" role="alert">{formError}</p> : null}
-          <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${fieldId}-kind`}>{t(($) => $.dispatchForm.assigneeType)}</Label>
-              <Select
-                items={[
-                  { value: "agent", label: t(($) => $.ownerKind.agent) },
-                  { value: "user", label: t(($) => $.ownerKind.user) },
-                ]}
-                value={assigneeKind}
-                onValueChange={(value) =>
-                  setAssigneeKind(String(value) === "user" ? "user" : "agent")
-                }
-                disabled={pending}
-              >
-                <SelectTrigger id={`${fieldId}-kind`} className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="agent">{t(($) => $.ownerKind.agent)}</SelectItem>
-                  <SelectItem value="user">{t(($) => $.ownerKind.user)}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${fieldId}-assignee`}>{t(($) => $.dispatchForm.assigneeId)}</Label>
-              <Input
-                id={`${fieldId}-assignee`}
-                value={assigneeId}
-                onChange={(event) => setAssigneeId(event.target.value)}
-                placeholder={t(($) => $.form.ownerIdPlaceholder)}
-                disabled={pending}
-              />
-            </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${fieldId}-assignee`}>{t(($) => $.dispatchForm.assignee)}</Label>
+            <ActorPicker
+              id={`${fieldId}-assignee`}
+              value={assignee}
+              onChange={setAssignee}
+              disabled={pending}
+              allowClear
+              placeholder={t(($) => $.actorPicker.placeholder)}
+            />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-stage`}>{t(($) => $.dispatchForm.stage)}</Label>

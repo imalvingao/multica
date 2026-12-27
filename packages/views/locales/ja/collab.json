@@ -14,6 +14,17 @@
     "user": "メンバー",
     "agent": "エージェント"
   },
+  "actorPicker": {
+    "placeholder": "担当者またはエージェントを選択",
+    "searchPlaceholder": "メンバーとエージェントを検索",
+    "peopleGroup": "メンバー",
+    "agentsGroup": "エージェント",
+    "empty": "一致するメンバーまたはエージェントがいません",
+    "clear": "選択をクリア",
+    "copyId": "完全な ID をコピー",
+    "copied": "ID をコピーしました",
+    "loading": "読み込み中..."
+  },
   "proofType": {
     "file": "ファイル",
     "link": "リンク",
@@ -50,7 +61,7 @@
     "statePlaceholder": "状態キー",
     "apply": "適用",
     "clear": "クリア",
-    "ownerPlaceholder": "担当者 UUID"
+    "ownerPlaceholder": "担当者を選択"
   },
   "table": {
     "story": "ストーリー",
@@ -154,11 +165,11 @@
     "criteriaHint": "1 行に 1 件の基準。",
     "custom": "カスタムフィールド（JSON）",
     "customHint": "カスタムフィールド値の任意の JSON オブジェクト。",
-    "required": "タイトル、エピック、担当者は必須です。",
+    "required": "タイトルとエピックは必須です。",
     "invalidCustom": "カスタムフィールドは JSON オブジェクトである必要があります。",
     "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
     "customPlaceholder": "{\"priority\": \"high\"}",
-    "requiredEdit": "タイトルと担当者は必須です。",
+    "requiredEdit": "タイトルは必須です。",
     "invalidProgress": "進捗は 0 から 100 の整数で入力してください。",
     "progress": "進捗（%）",
     "epicImmutable": "エピックは作成後に変更できません。"
