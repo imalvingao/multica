@@ -154,7 +154,7 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("down to v01.0026 error = %v", err)
 	}
-	if len(res.RolledBack) != 31 || res.RolledBack[0] != "v01.0057_recipient_actor_list_idx" || res.RolledBack[30] != "v01.0027_requirement_core" {
+	if len(res.RolledBack) != 70 || res.RolledBack[0] != "v01.0096_evidence_issue_lookup_idx" || res.RolledBack[69] != "v01.0027_requirement_core" {
 		t.Fatalf("down to v01.0026 rolled back = %v", res.RolledBack)
 	}
 	res, err = Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
@@ -205,7 +205,7 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("up to latest error = %v", err)
 	}
-	if len(res.Applied) != 32 || res.Applied[0] != "v01.0026_template_scope_list_idx" || res.Applied[31] != "v01.0057_recipient_actor_list_idx" {
+	if len(res.Applied) != 71 || res.Applied[0] != "v01.0026_template_scope_list_idx" || res.Applied[70] != "v01.0096_evidence_issue_lookup_idx" {
 		t.Fatalf("up to latest applied = %v", res.Applied)
 	}
 	var indexDef string

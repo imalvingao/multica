@@ -36,6 +36,7 @@ type RequirementRecord struct {
 	Values          map[string]any
 	Roles           []RequirementRole
 	State           string
+	CurrentBaseline string
 	HandoverLockID  string
 	ArchivedAt      *time.Time
 	ArchivedBy      string
@@ -65,6 +66,7 @@ type RequirementView struct {
 	Values          map[string]any    `json:"values"`
 	Roles           []RequirementRole `json:"roles"`
 	State           string            `json:"state"`
+	CurrentBaseline *string           `json:"current_baseline"`
 	HandoverLocked  bool              `json:"handover_locked"`
 	HandoverID      string            `json:"handover_id,omitempty"`
 	Archived        bool              `json:"archived"`
@@ -111,6 +113,10 @@ func (r RequirementRecord) View(st *StateDef) RequirementView {
 		UpdatedBy:       r.UpdatedBy,
 		CreatedAt:       formatTime(r.CreatedAt),
 		UpdatedAt:       formatTime(r.UpdatedAt),
+	}
+	if r.CurrentBaseline != "" {
+		cb := r.CurrentBaseline
+		view.CurrentBaseline = &cb
 	}
 	if r.Owner != "" && show("owner") {
 		owner := r.Owner
@@ -536,7 +542,7 @@ func (s *MemoryRequirementStore) CompleteHandover(ctx context.Context, tenantID,
 const requirementColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
 	rev, created_by::text, updated_by::text, created_at, updated_at,
 	type, template_id::text, template_version, template_rev, title, COALESCE(owner::text, ''), COALESCE(priority, ''),
-	values_json, roles_json, state, COALESCE(handover_lock_id::text, ''), archived_at, COALESCE(archived_by::text, '')`
+	values_json, roles_json, state, COALESCE(current_baseline::text, ''), COALESCE(handover_lock_id::text, ''), archived_at, COALESCE(archived_by::text, '')`
 
 func scanRequirement(row interface{ Scan(dest ...any) error }) (RequirementRecord, error) {
 	var rec RequirementRecord
@@ -547,7 +553,7 @@ func scanRequirement(row interface{ Scan(dest ...any) error }) (RequirementRecor
 		&rec.ID, &rec.Scope.TenantID, &rec.Scope.Kind, &rec.Scope.WorkspaceID, &rec.Scope.ProjectID, &scopeKey,
 		&rec.Rev, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.Type, &rec.TemplateID, &rec.TemplateVersion, &rec.TemplateRev, &rec.Title, &rec.Owner, &rec.Priority,
-		&valuesJSON, &rolesJSON, &rec.State, &rec.HandoverLockID, &archivedAt, &rec.ArchivedBy,
+		&valuesJSON, &rolesJSON, &rec.State, &rec.CurrentBaseline, &rec.HandoverLockID, &archivedAt, &rec.ArchivedBy,
 	)
 	if err != nil {
 		return RequirementRecord{}, err
@@ -602,12 +608,13 @@ func NewPGRequirementStore(db PGExecutor) *PGRequirementStore {
 }
 
 func NewPGRequirementStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGRequirementStore {
+	db = bindTxDB(db)
 	if tx == nil {
 		if beginner, ok := db.(PGTxBeginner); ok {
 			tx = beginner
 		}
 	}
-	return &PGRequirementStore{db: db, tx: tx}
+	return &PGRequirementStore{db: db, tx: bindTxStarter(tx)}
 }
 
 func (s *PGRequirementStore) Create(ctx context.Context, rec RequirementRecord, actor string, now time.Time) (RequirementRecord, *Error) {

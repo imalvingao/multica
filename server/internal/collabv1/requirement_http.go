@@ -29,6 +29,7 @@ type RequirementDeps struct {
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
 	Handover     *HandoverService
+	Baselines    BaselineStore
 }
 
 // RequirementService implements the requirement, note, review, and attachment
@@ -40,6 +41,7 @@ type RequirementService struct {
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
 	Handover     *HandoverService
+	Baselines    BaselineStore
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -53,6 +55,7 @@ func NewRequirementService(deps RequirementDeps) *RequirementService {
 		Attachments:  deps.Attachments,
 		Reviews:      deps.Reviews,
 		Handover:     deps.Handover,
+		Baselines:    deps.Baselines,
 		Audit:        NopAuditSink{},
 		Now:          time.Now,
 	}
@@ -507,12 +510,28 @@ func (s *RequirementService) allowedActions(ctx context.Context, ident Identity,
 		actions = append(actions, "update")
 	}
 	if can(PermRequirementTransition) && cfg != nil && st != nil && !st.Terminal {
+		leavingBaselineOK := true
+		if s.Baselines != nil && st.BaselineConfirmed {
+			if _, berr := s.Baselines.CurrentConfirmed(ctx, rec.ID); berr != nil {
+				leavingBaselineOK = false
+			}
+		}
 		for _, edge := range cfg.Edges {
 			if edge.From != rec.State {
 				continue
 			}
 			target := findStateDef(*cfg, edge.To)
-			if target == nil || target.BaselineConfirmed {
+			if target == nil {
+				continue
+			}
+			if target.BaselineConfirmed {
+				if s.Baselines == nil {
+					continue
+				}
+				if _, berr := s.Baselines.CurrentConfirmed(ctx, rec.ID); berr != nil {
+					continue
+				}
+			} else if !leavingBaselineOK {
 				continue
 			}
 			actions = append(actions, "transition")
@@ -910,9 +929,6 @@ func prepareRequirementTransition(cfg TemplateConfig, current RequirementRecord,
 	if targetState == nil {
 		return preparedRequirementTransition{}, ErrInternal()
 	}
-	if targetState.BaselineConfirmed {
-		return preparedRequirementTransition{}, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to))
-	}
 	comment = strings.TrimSpace(comment)
 	if edge.CommentRequired && comment == "" {
 		return preparedRequirementTransition{}, ErrInvalidField("comment", "a comment is required for this transition")
@@ -1070,6 +1086,28 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, prepErr)
 		return
 	}
+	targetState := findStateDef(cfg, to)
+	if targetState == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	if targetState.BaselineConfirmed {
+		if s.Baselines == nil {
+			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
+			return
+		}
+		if _, berr := s.Baselines.CurrentConfirmed(r.Context(), current.ID); berr != nil {
+			WriteError(w, r, berr)
+			return
+		}
+	} else if s.Baselines != nil {
+		if currentState := findStateDef(cfg, current.State); currentState != nil && currentState.BaselineConfirmed {
+			if _, berr := s.Baselines.CurrentConfirmed(r.Context(), current.ID); berr != nil {
+				WriteError(w, r, berr)
+				return
+			}
+		}
+	}
 	if prep.Edge.HandoverRequired {
 		if s.Handover == nil {
 			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("handover transition from %q to %q requires the handover flow and is not available yet", current.State, to)))
@@ -1118,6 +1156,9 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		"has_comment":    prep.Comment != "",
 		"receiver_count": len(prep.Receivers),
 	}
+	if fromState := findStateDef(cfg, current.State); fromState != nil && !targetState.Terminal && (fromState.Terminal || isClosedRequirementState(fromState.Code)) {
+		extra["reopen"] = true
+	}
 	if noteID != "" {
 		extra["note_id"] = noteID
 	}
@@ -1126,6 +1167,14 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 }
 
 // ---- list ----
+
+func isClosedRequirementState(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "closed", "rejected", "cancelled", "canceled", "archived":
+		return true
+	}
+	return false
+}
 
 func identityIDs(ident Identity) map[string]bool {
 	ids := map[string]bool{}

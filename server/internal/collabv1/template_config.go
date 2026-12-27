@@ -134,11 +134,12 @@ type AcceptanceDef struct {
 
 // TemplateConfig is the complete configuration payload of a template version.
 type TemplateConfig struct {
-	Fields      []FieldDef
-	States      []StateDef
-	Edges       []EdgeDef
-	Gates       []GateDef
-	Acceptances []AcceptanceDef
+	Fields            []FieldDef
+	States            []StateDef
+	Edges             []EdgeDef
+	Gates             []GateDef
+	Acceptances       []AcceptanceDef
+	StoryStateLinkage map[string]string
 }
 
 // Normalize fills defaults and replaces nil collections with empty ones so the
@@ -158,6 +159,9 @@ func (c *TemplateConfig) Normalize() {
 	}
 	if c.Acceptances == nil {
 		c.Acceptances = []AcceptanceDef{}
+	}
+	if c.StoryStateLinkage == nil {
+		c.StoryStateLinkage = map[string]string{}
 	}
 	for i := range c.Fields {
 		if c.Fields[i].Label == "" {
@@ -257,6 +261,27 @@ func normalizeConfigValue(v any) any {
 func (c *TemplateConfig) Validate() *Error {
 	if c == nil {
 		return ErrInvalidField("", "template configuration is required")
+	}
+	if len(c.StoryStateLinkage) > maxStoryStateLinks {
+		return ErrInvalidField("story_state_linkage", "story_state_linkage must contain at most 100 entries")
+	}
+	if len(c.StoryStateLinkage) > 0 {
+		normalized := make(map[string]string, len(c.StoryStateLinkage))
+		for storyState, epicState := range c.StoryStateLinkage {
+			storyKey := strings.TrimSpace(storyState)
+			epicValue := strings.TrimSpace(epicState)
+			if !configSlugRe.MatchString(storyKey) {
+				return ErrInvalidField("story_state_linkage", "story state keys must match ^[a-z][a-z0-9_-]{0,63}$")
+			}
+			if !configSlugRe.MatchString(epicValue) {
+				return ErrInvalidField("story_state_linkage", "epic state values must match ^[a-z][a-z0-9_-]{0,63}$")
+			}
+			if _, exists := normalized[storyKey]; exists {
+				return ErrInvalidField("story_state_linkage", "duplicate story state key after normalization")
+			}
+			normalized[storyKey] = epicValue
+		}
+		c.StoryStateLinkage = normalized
 	}
 	fieldTypes := map[string]string{}
 	fieldOptions := map[string][]string{}

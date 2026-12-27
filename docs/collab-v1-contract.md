@@ -1,4 +1,4 @@
-# Collaboration API Contract v0.1
+# Collaboration API Contract v0.1.1
 
 This document is the phase-1 interface contract for the collaboration domain:
 request and response envelopes, authentication and authorization, the
@@ -12,7 +12,9 @@ the endpoint catalog, and verification steps. It matches the implementation in
 - Transport: JSON over HTTPS, UTF-8. Timestamps use RFC 3339 UTC (`Z`). IDs are
   canonical lowercase UUID strings: every `*_id`, `id`, `parent`, `subject.id`,
   `user`, `agent`, `task`, `event`, `baseline`, `issue`, `run`, `pr`, `review`,
-  `org`, and `link` field uses the UUID format.
+  `org`, and `link` field uses the UUID format. Policy `subject_id` is a UUID
+  for `user`, `agent`, and `workspace` subjects but is a role key string for
+  `role` subjects.
 - Unknown request fields are rejected with `400 INVALID_FIELD`; the field name
   is reported in `field` when it can be determined. A JSON body must be an
   object, not `null`, an array, or a scalar.
@@ -430,6 +432,16 @@ Audit records:
   caller can correct the request and retry. Authorization failures, policy
   store failures, `If-Match` failures, and handler errors never enter the
   replay store.
+- For the PostgreSQL-backed store, the request-key reservation, stored result,
+  handler database writes, and applied audit commit in one request transaction
+  before the response is flushed. A failure before commit rolls back the
+  reservation and partial writes together, so a retry with the same key, body,
+  and original `If-Match` re-executes instead of returning `409 KEY_REUSED`.
+  After commit, another server instance replays the stored response without
+  re-running the handler, incrementing attempts again, or duplicating audit.
+  Inner store transactions run as savepoints: an inner failure rolls back its
+  partial writes while key release and denial audit remain committable in the
+  outer transaction. Non-2xx responses still release the key.
 - `If-Match` is required on resource writes. Missing, non-integer, or
   weak-prefixed (`W/`) values return `400 INVALID_FIELD`
   (`field=If-Match`) and release the key. A stale
@@ -505,9 +517,9 @@ Shared value shapes:
 | Slice | Request fields | Result |
 | --- | --- | --- |
 | 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `templates/{id}/activate`; `templates/{id}/archive`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template versions move `draft` → `active` or `archived`, and `active` → `archived` (stopping effective resolution and falling back to the highest remaining same-scope active version or the nearest wider scope); only active versions resolve. `GET /templates` defaults to `view=effective` (project → workspace → tenant inheritance, nearest scope with the highest active version per type) and accepts `view=versions` or `state=draft\|active\|archived` for one exact scope. Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
-| 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
+| 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact, kind)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id` after passing review/template/confirmer gates. Change approval atomically supersedes the source baseline, creates the replacement baseline, moves the pointer, and emits `demand.baseline.confirmed`; stale or concurrent approval returns `409 REV_CONFLICT` with no writes. Rejection keeps the current baseline pointer. Responses include `allowed_actions` computed for the actual caller and human-only rules. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `requirements/{id}/nominations/{role}(users)`; `resolve(scope, req, stage, role, executors)` | Nomination read/replace returns `{role, users, rev}`. Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
-| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
+| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, goal, requirement_ids, start_at, end_at)`; `releases(scope, number, name, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `goal` defaults to `""`, `requirement_ids` to `[]`, and `end_at` to three weeks after `start_at`. Release `name` defaults to `""`. `requirement_ids` and `content` replace as whole arrays; `parent` cannot be detached. A scope change on PATCH is checked by the independent scope-change key and locked after sync. |
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
 | 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
@@ -816,8 +828,8 @@ project → workspace → tenant. Trusted gate configuration may disable the
 upward fallback chain so only the requested scope binding is considered.
 Candidates are jointly checked against RBAC for the target scope using the
 trusted operation action from gate configuration or the `ResolveForPermission`
-caller: `gate.vote` (default), `acceptance.decide`, or
-`acceptance.user_confirm`. Required permissions never derive from role names or
+caller: `gate.vote` (default), `acceptance.decide`,
+`acceptance.user_confirm`, or `baseline.confirm`. Required permissions never derive from role names or
 substrings; organization membership never grants access, and any candidate
 lacking the permission blocks the whole resolution with a generic
 `422 ROLE_FORBIDDEN` (`候选人员无权限`) that does not name the permission.
@@ -829,7 +841,7 @@ a deterministic `policy_fingerprint` over the full tenant policy set. Every
 resolution attempt writes an audit record carrying `stage`, `role`,
 `permission`, `policy_rev`, `policy_count`, `policy_versions`,
 `policy_fingerprint`, `source`, `resolver` (`executors`, `nomination`,
-`binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
+`requirement_roles`, `binding`, `gate_config`), `mode`, `candidates`, `users`, `users_count`,
 `forbidden_count`, `exempt`, and `allow_basis`. Audit records use the canonical
 `audit_event.result` values: allowed resolutions (including explicit
 exemptions) are written with `result="success"` and blocked branches with
@@ -845,19 +857,51 @@ Iteration create (`POST /iterations`, body scope):
 | --- | --- | --- | --- | --- |
 | `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
 | `name` | request | string | yes | 1–200 characters. |
+| `goal` | request | string | no | 0–2000 characters; defaults to `""`. An explicit `null` is rejected with `400 INVALID_FIELD` (`field=goal`). |
+| `requirement_ids` | request | uuid[] | no | Defaults to `[]`; explicit `null` and duplicate IDs are rejected (`400 INVALID_FIELD`, `field=requirement_ids`). Each reference is re-queried inside the create transaction (`RequirementTxReader` through the active transaction, locking the target row `FOR SHARE` until commit) for same tenant, scope containment, shared authorization, and requirement readability; archived requirements return `422 INVALID_EDGE`. A missing reader or missing transaction-locking capability fails closed with `500 INTERNAL` (no silent fallback to pool reads), and any failure rolls back the whole transaction. |
 | `start_at` | request | date-time | yes | Iteration start. |
-| `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at`. |
-| `id`, `scope`, `rev`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. |
+| `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at` and must not be `null`. |
+| `id`, `scope`, `rev`, `name`, `goal`, `requirement_ids`, `start_at`, `end_at`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value: it returns to `pending` when a mutation emits a new sync event, while the first `synced_at` value is preserved permanently once execution succeeds and is never cleared by later edits or transitions. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. List, detail and write responses uniformly filter `requirement_ids` to references the caller can read and that still satisfy tenant and scope containment; a missing requirement reader fails closed with `500 INTERNAL` when a non-empty stored set must be filtered. |
 
 Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
 `If-Match` and `Idempotency-Key`):
 
-- Editable request fields: `name`, `start_at`, `end_at`, and `scope`.
+- Editable request fields: `name`, `goal`, `requirement_ids`, `start_at`,
+  `end_at`, and `scope`. Omitted fields stay unchanged; an explicit `null` is
+  rejected with `400 INVALID_FIELD` (`field=<name>`) for every field.
 - At least one editable field must be present. Unknown or server-managed fields
   are rejected with `400 INVALID_FIELD`.
-- `scope` may only be changed before sync. After `synced_at` is set the request
-  returns `400 INVALID_FIELD` (`field=scope`, reason "scope change is locked
-  after sync").
+- `requirement_ids` is replaced as a whole array; `[]` clears all
+  associations. Duplicate IDs are rejected. Inside the update transaction
+  (after the iteration lock and ownership/authorization recheck) the stored
+  association set is re-read for readability and the replacement references are
+  re-queried through the transaction, locking each target requirement row
+  `FOR SHARE` until commit, for same tenant, scope containment, shared
+  authorization, and requirement readability; archived requirements return
+  `422 INVALID_EDGE`. A missing reader or missing transaction-locking
+  capability fails closed (`500 INTERNAL`, never a silent pool fallback), and
+  any failure rolls back the whole transaction. Replacement is rejected with
+  `403 DENIED` when the stored association set is hidden or not fully readable
+  by the caller, preventing accidental deletion of hidden references. List,
+  detail and write responses filter out references the caller cannot read.
+- When one PATCH changes `scope` and replaces `requirement_ids` in the same
+  request, the in-transaction validator first checks that the new scope covers
+  all stored edges, including requirement associations being removed and
+  reverse release-content edges (new scope must cover every referenced
+  requirement and every release referencing this iteration); only after that
+  does it validate the replacement set. An old edge outside the new scope
+  returns `422 SCOPE_MISMATCH` even when the replacement array is empty, and the
+  entire transaction rolls back with no master, association, revision, event or
+  outbox change.
+- `scope` may only be changed before sync. Once `synced_at` is set (first
+  successful sync) the public guard and the in-transaction recheck both reject
+  the request with `400 INVALID_FIELD` (`field=scope`, reason "scope change is
+  locked after sync") even for an authorized caller. Later ordinary edits and
+  transitions keep `synced_at` set and only mark `sync_status=pending`; they
+  never unlock a scope change. A rejected request leaves the master, child
+  association rows, reverse edges, `rev`, events and outbox unchanged. There is
+  no exception entry point; a future relaxation requires explicit user
+  confirmation.
 - The body `scope` is the target new scope, not a requested visibility scope;
   a visibility scope for this route uses query parameters. A scope change
   requires the independent `iteration.scope_change` key in addition to
@@ -865,10 +909,15 @@ Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
   scope visibility and permission, validates the new scope and same tenant
   (otherwise `404 NOT_FOUND`), checks the sync lock (`400 INVALID_FIELD`,
   `field=scope`), authorizes the new scope, and requires the new scope to
-  cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`). It
-  audits authorization (`phase: "authorized"`) and, after a 2xx handler, the
-  applied outcome (`phase: "applied"`) with the old/new scope keys and the
-  number of checked edges. A cross-tenant new scope or locked change is
+  cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`). The
+  in-transaction validator rechecks the row lock, revision CAS, old/new scope
+  authorization, stored/replacement readability, reverse release content
+  edges, and records the impact (requirements, content, parent, children);
+  requirement rows read or replaced in the transaction are locked `FOR SHARE`
+  until commit so a concurrent archive or ownership change must wait or
+  conflict. It audits authorization (`phase: "authorized"`) and, after a 2xx
+  handler, the applied outcome (`phase: "applied"`) with the old/new scope keys
+  and the number of checked edges. A cross-tenant new scope or locked change is
   audited with desensitized metadata. On success the master increments `rev`
   and `source_version` and emits a new sync event.
 
@@ -904,6 +953,8 @@ Iteration create request:
     "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
   },
   "name": "Sprint 12",
+  "goal": "Deliver the first planning increment",
+  "requirement_ids": ["11111111-1111-4111-8111-111111111111"],
   "start_at": "2027-01-04T00:00:00Z",
   "end_at": "2027-01-25T00:00:00Z"
 }
@@ -923,6 +974,8 @@ Iteration response:
     },
     "rev": 1,
     "name": "Sprint 12",
+    "goal": "Deliver the first planning increment",
+    "requirement_ids": ["11111111-1111-4111-8111-111111111111"],
     "start_at": "2027-01-04T00:00:00Z",
     "end_at": "2027-01-25T00:00:00Z",
     "state": "plan",
@@ -956,29 +1009,70 @@ Release create (`POST /releases`, body scope):
 | --- | --- | --- | --- | --- |
 | `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
 | `number` | request | string | yes | 1–64 characters; unique within the tenant; duplicate returns `400 INVALID_FIELD` (`field=number`). |
+| `name` | request | string | no | Independent release name, 0–200 characters; defaults to `""`. An explicit `null` is rejected with `400 INVALID_FIELD` (`field=name`). |
 | `kind` | request | `ReleaseKind` | yes | `major`, `patch`, or `temp`. Immutable after create. |
-| `parent` | request | uuid | conditional | Required for `patch` and `temp`; optional for `major`. Must reference a release in the same tenant, must not be the release itself, and must not create a parent cycle. A `patch`/`temp` parent is its base release (normally a `major` release) and is carried into the sync event as the parent reference. |
+| `parent` | request | uuid | conditional | Required for `patch` and `temp`; optional for `major`. When present, must reference a visible release in the same tenant, must not be the release itself, and must not create a parent cycle. Explicit `null` is rejected with `400 INVALID_FIELD` (`field=parent`). A `patch`/`temp` parent is its base release (normally a `major` release) and is carried into the sync event as the parent reference. |
 | `main` | request | string | yes | Main branch name, 1–255 characters. |
 | `target` | request | string | yes | Target branch name, 1–255 characters. |
 | `must_merge` | request | bool | no | Defaults to `true` for `patch` and `temp`, and `false` for `major`. |
-| `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). |
-| `id`, `scope`, `rev`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`. |
+| `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). Every item of kind `baseline`, `change`, `story`, `fix`, or `iteration` is re-queried inside the create transaction for same tenant, scope containment and caller readability against its owning domain; transaction-aware domain readers must lock the target row (for example `FOR SHARE`) until commit, and a missing reader or missing transaction-locking capability fails closed (`500 INTERNAL`, no silent pool fallback). Any failure rolls back the whole transaction. |
+| `id`, `scope`, `rev`, `number`, `name`, `kind`, `parent`, `main`, `target`, `must_merge`, `content`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`; response `parent` is nullable and `name` is always a string (including `""`). `sync_status` returns to `pending` on each mutation; `synced_at` is set once by the first successful sync and preserved across later updates, transitions and archive. List, detail and write responses uniformly filter `parent` and `content` references by tenant/scope validity and caller readability. |
 
 Release PATCH (`PATCH /releases/{id}`, resource write):
 
-- Editable request fields: `number`, `parent`, `main`, `target`, `must_merge`,
-  `content`, and `scope`. `kind` is immutable and rejected if sent.
+- Editable request fields: `number`, `name`, `parent`, `main`, `target`,
+  `must_merge`, `content`, and `scope`. Omitted fields stay unchanged and an
+  explicit `null` is rejected for every field. `kind` is immutable and rejected
+  if sent.
 - A `scope` change follows the same rules as iteration scope change with the
   independent `release.scope_change` key: the body `scope` is the target new
   scope (not a requested visibility scope), the guard requires target
   `release.update` authorization plus `release.scope_change` on old and new
-  scopes, same tenant, all associated edge scopes covered, locked with `400
-  INVALID_FIELD` (`field=scope`) after sync, and audited with distinct
-  `phase: "authorized"` and `phase: "applied"` records including old/new scope
-  keys and the checked edge count. Cross-tenant and locked attempts are audited
-  with desensitized metadata. Release transitions keep `release.update`.
-- Changing `parent` validates tenant, self, and cycle rules and re-validates
-  parent visibility.
+  scopes, same tenant, all associated edge scopes covered (parent, child
+  releases and every content reference kind), locked with `400
+  INVALID_FIELD` (`field=scope`) after sync even for an authorized caller with
+  no data change or new sync event, and audited with distinct `phase:
+  "authorized"` and `phase: "applied"` records including old/new scope keys and
+  the checked edge count. The in-transaction validator rechecks the row lock,
+  revision CAS, old/new authorization, parent/child cycles, reverse content
+  edges (including releases referencing an iteration) and records the impact
+  (content, parent, children). When one PATCH changes `scope` and replaces
+  `content` and/or `parent` in the same request, the new scope must first cover
+  every stored edge: the stored parent release (the old parent, even when it is
+  being replaced), the full stored content set (including entries being
+  removed) and all child releases. Only after those old edges pass are the
+  replacement content references and new parent validated. An old edge outside
+  the new scope returns `422 SCOPE_MISMATCH` even when the replacement content
+  array is empty, and the entire transaction rolls back with no master, content,
+  revision, event or outbox change. Stored content must remain fully readable
+  before replacement. Cross-tenant and locked attempts are audited
+  with desensitized metadata. Release transitions keep `release.update`, never
+  clear an existing `synced_at`, and set `sync_status=pending`. There is no
+  exception entry point for post-sync scope changes.
+- Changing `parent` replaces the parent UUID and validates visibility, same
+  tenant, non-self, and no-cycle rules, inside the transaction under row locks.
+  Replacing an existing parent also requires the stored parent to be readable
+  (`403 DENIED` otherwise). For every release kind, sending `parent` as `null`
+  or `""` returns `400 INVALID_FIELD` (`field=parent`); there is no detach
+  operation, and omitting `parent` keeps the stored value. An unchanged stored
+  parent keeps its tenant/scope containment edge even when the caller cannot
+  read it, so unrelated edits do not fail; that parent reference is filtered
+  from list, detail and write responses while the stored edge is preserved.
+- `content` is replaced as a whole array; `[]` clears it. Every content item
+  (`baseline`, `change`, `story`, `fix`, `iteration`) is resolved inside the
+  update transaction through its authoritative owning-domain reader (iteration
+  targets are locked and read in the same transaction with `FOR SHARE`;
+  external transaction-aware readers must lock target rows until commit) and
+  must exist in the same tenant, be covered by the release scope, and be
+  readable by the caller; foreign-tenant or missing targets are hidden as `404
+  NOT_FOUND`, uncovered scopes return `422 SCOPE_MISMATCH`, unreadable targets
+  return `403 DENIED`, and a missing/failing owning-domain reader or missing
+  transaction-locking capability fails closed (`500 INTERNAL`, no silent pool
+  fallback). Replacement is rejected with `403 DENIED` when any stored content
+  reference is hidden or can no longer be verified as readable, preventing
+  accidental deletion of hidden references; all list, detail and write
+  responses filter unreadable or unverifiable content while stored rows stay
+  intact.
 
 Release transition (`POST /releases/{id}/transition`, resource write):
 
@@ -1004,6 +1098,7 @@ Release create request (a patch release with a parent and pinned content):
     "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
   },
   "number": "1.2.0",
+  "name": "Payments patch",
   "kind": "patch",
   "parent": "55555555-5555-4555-8555-555555555551",
   "main": "main",
@@ -1031,6 +1126,7 @@ Release response:
     },
     "rev": 1,
     "number": "1.2.0",
+    "name": "Payments patch",
     "kind": "patch",
     "parent": "55555555-5555-4555-8555-555555555551",
     "main": "main",
@@ -1060,8 +1156,9 @@ Release response:
 
 ### 6.4 Sync retry and execution projections
 
-Sync retry (`POST /sync/{event}/retry`, write, requires `Idempotency-Key`; the
-`{event}` path parameter is a UUID):
+Sync retry (`POST /sync/{event}/retry`, write, requires `Idempotency-Key` and
+`If-Match` carrying the sync record's current `rev`; the `{event}` path
+parameter is a UUID):
 
 | Field | Direction | Type | Required | Rule |
 | --- | --- | --- | --- | --- |
@@ -1098,12 +1195,25 @@ Retry response (HTTP 202):
 }
 ```
 
-`GET /sync` returns sync records with `event_id`, `object_type`
+`GET /sync` returns sync records with `event_id`, `rev`, `object_type`
 (`iteration`, `release`, or other synced type), `object_id`, `event_type`,
 `source_version`, `status` (`SyncStatus`), `attempt`, `last_error` (string
 nullable), and `updated_at`. Retrying is idempotent: the same event ID and
 new attempt are recorded without creating a duplicate object on the execution
-side. A denied retry does not auto-retry and is audited.
+side. A successful retry advances the sync record `rev`; a request carrying an
+old `If-Match` value returns `409 REV_CONFLICT` without changing the record.
+Idempotency results are stored atomically with the write's database mutations
+and applied audit in the durable shared request-key store, so a replay with
+the same key and body returns the original response across server instances
+after commit or re-executes once after rollback, while a different body returns
+`409 KEY_REUSED`. A denied retry does not auto-retry and is audited.
+
+Worker lease fencing uses the monotonic `collab.outbox.rev` claim token, which
+advances on every claim and manual retry and is never reset. `outbox.attempt`
+(and `sync_record.attempt` with `attempt_offset`) remains the retry-cycle
+budget and may reset to 0 on a manual retry; a stalled holder from an older
+cycle cannot commit success, rejection, transient failure, or a notice even
+when its old attempt value matches the new cycle.
 
 Execution-side projections are read-only over source master data. They are
 returned by `GET /execution/iterations` and `GET /execution/releases` as list
@@ -1112,9 +1222,9 @@ envelopes (`items`, `next_cursor`, `trace_id`) and split each item into:
 | Field group | Fields | Mutability |
 | --- | --- | --- |
 | Shared | `id` uuid, `scope` `Scope`, `stale` bool, `stale_reason` string nullable, `sync_status` `SyncStatus` | Read-only projections. |
-| Iteration `master` | `name`, `start_at`, `end_at`, `state` (`IterationStatus`), `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Iteration `master` | `name`, `goal`, `requirement_ids` uuid[], `start_at`, `end_at`, `state` (`IterationStatus`), `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. `requirement_ids` is filtered by caller readability; payloads emitted before v0.1.1 that omit `goal` or `requirement_ids` are read with the POST defaults (`""` and `[]`). |
 | Iteration `local` | `story_ids` uuid[], `progress` `{total:int, done:int}` (both ≥ 0, `done` ≤ `total`) | Maintained by execution-side bindings; never written back to source master. |
-| Release `master` | `number`, `kind`, `parent` uuid nullable, `main`, `target`, `must_merge`, `content` `ReleaseContentRef[]`, `state` (`ReleaseStatus`), `published_at` date-time nullable, `closed_at` date-time nullable, `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Release `master` | `number`, `name`, `kind`, `parent` uuid nullable, `main`, `target`, `must_merge`, `content` `ReleaseContentRef[]`, `state` (`ReleaseStatus`), `published_at` date-time nullable, `closed_at` date-time nullable, `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. Payloads emitted before v0.1.1 that omit `name` are read with the POST default (`""`); `parent_refs` is unchanged and references remain permission-filtered on read surfaces. |
 | Release `local` | `story_ids` uuid[], `progress` `{total:int, done:int}`, `acceptance_summary` `{result: AcceptanceResult, round:int ≥ 1, updated_at: date-time}`, `merge_back` `{status: MergeBackStatus, source:string, target:string, commit:string nullable, pr:uuid nullable, proof:Proof nullable, updated_at:date-time nullable}` | Maintained by execution-side deliveries, gates, and merge evidence; never written back to source master. Local fields do not overwrite any master field. |
 
 Versioning, ordering, and staleness:
@@ -1131,12 +1241,21 @@ Versioning, ordering, and staleness:
 - A consumer applies an event only when its `source_version` is strictly
   greater than the projection's applied `source_version` and all lower `seq`
   values and parent dependencies are resolved. A duplicate event ID or an
-  equal/lower version is acknowledged without overwriting state and is marked
-  `skipped_stale` in the sync record; a lower version never replaces newer
-  master data. A missing sequence or unresolved parent/event reference leaves
-  the projection `pending` and the item `stale: true` with a reason such as
-  `missing_event` or `missing_parent`; the worker requests retry of the
-  missing event and retries use the original event ID.
+  already processed `seq` is acknowledged without overwriting state and marked
+  `skipped_stale` in the sync record. An equal/lower version is likewise
+  acknowledged as `skipped_stale` once its sequence is contiguous; a lower
+  version never replaces newer master data. If an equal/lower version arrives
+  across a missing sequence, it waits as pending/`missing_event` and is skipped
+  only after the gap closes. The consumer tracks contiguous processed `seq`
+  independently from the applied master, so acknowledging a contiguous old
+  event still advances the sequence cursor without changing master data, while
+  a stale event across a gap never advances the cursor past the missing
+  sequence. A missing sequence or unresolved parent/event reference leaves the
+  projection `pending` and the item `stale: true` with a reason such as
+  `missing_event` or `missing_parent`; the worker actively requests retry of
+  the missing predecessor/parent delivery and retries use the original event
+  ID. A projection whose applied event is still behind an already observed
+  newer sequence/version remains `pending`/stale until the stream catches up.
 - `stale` is `true` when the stored projection is behind the latest observed
   master version or a required reference is unresolved, with the cause in
   `stale_reason`; otherwise `stale` is `false` and `stale_reason` is `null`.
@@ -1144,12 +1263,32 @@ Versioning, ordering, and staleness:
   refresh/retry, not as current master data.
 - `sync_status` is `pending`, `success`, `failed`, or `skipped_stale`.
   `sync_event_id` on the master response is the event ID of the latest master
-  mutation; `synced_at` is set when `success` is recorded for that event.
+  mutation; `synced_at` is set when `success` is recorded for that event. A
+  pending `missing_event`/`missing_parent` delivery that exhausts its retry
+  cycle is quarantined: the sync record is `failed`, the outbox row is `dead`,
+  a notice is emitted, the projection is `failed`, and the matching demand
+  master row is marked `sync_status=failed` only when that event is still its
+  `sync_event_id`.
 - Parent references are derived from the master fields: an iteration event has
   no release parent; a release event includes `parent` (when present) and its
   `content` references grouped by kind.
   Completion, cancellation, and archival are all delivered as changed events
   with a new `source_version`; there is no separate delete event.
+- Iteration requirement references are validated at sync consumption against
+  the requirement's current confirmed baseline. An unconfirmed or missing
+  baseline rejects the event permanently with `BASELINE_REQUIRED`, leaves no
+  projection, and records the reason; retrying the original event after the
+  baseline is confirmed succeeds and records the confirmed baseline version
+  reference. Plans with no requirement references are not subject to this
+  gate. Release content references without a trusted owning-domain resolver
+  fail closed and are audited without writing projection content.
+- All requirement, parent-release, and release-content references are
+  validated before any missing-sequence or parent-dependency placeholder is
+  written. An out-of-order first event for a new object with a cross-tenant,
+  missing, unbaselined, or unverifiable reference is rejected immediately on
+  first consumption with `status=failed`, outbox `dead`, and a denial audit,
+  and leaves no projection row; invalid `requirement_ids`, `parent_id`, or
+  `content` associations are never persisted while waiting for a predecessor.
 
 Execution iteration projection:
 
@@ -1394,9 +1533,16 @@ Configuration object shapes:
 
 The transition matrix is the `edges` set: at least one edge is required, each
 pair `(from, to)` is unique, and only configured edges are allowed when a
-requirement transitions. `fields`, `states`, `edges`, `gates`, and
-`acceptances` are always arrays in responses (never `null`). `PATCH` accepts
-any subset of `name`, `fields`, `states`, `edges`, `gates`, and `acceptances`,
+requirement transitions. Template configuration also accepts an optional
+top-level `story_state_linkage` object mapping story state slugs to epic state
+slugs (both matching `^[a-z][a-z0-9_-]{0,63}$`, at most 100 entries, defaults to
+`{}`); keys and values are trimmed during validation and duplicate keys after
+trimming are rejected with `400 INVALID_FIELD` (`field=story_state_linkage`).
+It configures story-to-epic state linkage (§6.10). `fields`, `states`,
+`edges`, `gates`, and `acceptances` are always arrays in responses (never
+`null`), and `story_state_linkage` is always an object (never `null`). `PATCH`
+accepts any subset of `name`, `fields`, `states`, `edges`, `gates`,
+`acceptances`, and `story_state_linkage`,
 merges the provided sections with the current configuration, revalidates the
 complete result, and increments `rev`; it never allows a `draft` to become
 `active` without the activation endpoint. `POST /templates/{id}/activate`
@@ -1718,8 +1864,11 @@ Requirement request shapes:
 
 Transition validation against the pinned template: the `(from, to)` edge must
 exist (`422 INVALID_EDGE` otherwise); a target state with
-`baseline_confirmed=true` is rejected with `422 INVALID_EDGE` until baseline
-confirmation is delivered, writing no state, comment note, or audit event;
+`baseline_confirmed=true` requires a confirmed current baseline and is
+rejected with `409 BASELINE_REQUIRED` (or `422 INVALID_EDGE` when baseline
+confirmation is unavailable) when none exists, writing no state, comment note,
+or audit event; a confirmed baseline gate also guards transitions out of a
+`baseline_confirmed` state;
 `values` may only set fields in the edge's `editable_fields` and must be valid
 template values; edge `defaults` are applied first; after applying defaults
 and overrides every field in `required_fields` must be non-empty
@@ -1802,8 +1951,11 @@ write response; `POST /requirements` returns `201 Created`):
 
 `allowed_actions` is the intersection of caller permissions and state: `update`
 when the caller may update, `transition` when the caller may transition and a
-non-terminal state has an outgoing edge whose target is not a
-`baseline_confirmed` state, and `archive` when the caller may archive; archived
+non-terminal state has an outgoing edge whose target is permitted (a
+`baseline_confirmed` target requires a confirmed current baseline, and an
+outgoing edge from a `baseline_confirmed` state is also suppressed when the
+requirement's current confirmed baseline is missing), and
+`archive` when the caller may archive; archived
 or handover-locked requirements return `[]`. Fields not listed in the pinned
 state's `visible_fields` (when set) are hidden: `owner` and `priority` become
 null and hidden custom values are omitted from `values`; `title` is always
@@ -1980,6 +2132,842 @@ requirement. Review response object (`201 Created` on create):
 }
 ```
 
+### 6.8 Baseline and change requests
+
+Baseline creation (`POST /baselines`, body scope, `baseline.create`) accepts
+`requirement_id`, optional `snapshot`, optional `target`/`title`/`proof`, and
+optional top-level `acceptance_refs`. A baseline starts as a draft and is
+immutable after confirmation. Draft creation validates field names, types,
+substructure, and requirement-domain boundaries while still allowing an
+incomplete draft; missing requirement defaults (`title`, `priority`, roles,
+and mapped requirement values) are filled in, and `target` defaults from the
+snapshot or requirement values. A draft without a resolvable `title` or
+`target` is rejected with `400 INVALID_FIELD`.
+
+A confirmed baseline freezes a complete snapshot with these canonical fields.
+Accepted aliases normalize to the canonical names (`value` → `goal`,
+`handover_target` → `target`, `scope` → `scope_boundary`, `acceptance` →
+`acceptance_criteria`, `key_constraints` → `constraints`, `related_roles`/
+`people` → `roles`, `dependencies`/`risks`/`dependencies_and_risks` →
+`dependency_risks`, `expected_time`/`expected` → `expected_at`):
+
+| Snapshot field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `title` | string | yes | Non-empty. |
+| `goal` | string | yes | Non-empty business goal; the handover target cannot substitute for it. |
+| `target` | string | yes | Non-empty handover target state. |
+| `scope_boundary` | string | yes | Non-empty. |
+| `acceptance_criteria` | string or string[] | yes | Non-empty string or non-empty array of non-empty strings. |
+| `priority` | string | yes | Non-empty. |
+| `constraints` | string[] | yes | Non-empty array of non-empty strings. |
+| `roles` | array | yes | Non-empty array of non-empty role strings or `{role, users}` objects; `role` is required, optional `users` is a non-empty array of canonical UUIDs, and no other keys are allowed. |
+| `dependency_risks` | string[] | yes | Non-empty array of non-empty strings. |
+| `expected_at` | string | yes | Non-empty string. |
+| `acceptance_refs` | `{kind, criteria, assignee}[]` | no | May be empty. Each item is a strict object with no extra fields: `kind` is `stage_acceptance`, `final_acceptance`, or `user_final`; `criteria` is a non-empty string; `assignee` is a canonical UUID. It is stored on the baseline and event separately rather than inside the snapshot map. |
+
+Initial confirmation (`POST /baselines/{id}/confirm`, resource write with
+`If-Match`, `baseline.confirm`, human only) validates the request `proof` and
+applies all gates before writing anything:
+
+- The baseline is a `draft` at the current `rev`, its scope matches the
+  requirement scope, and the requirement is neither archived nor
+  handover-locked.
+- The requirement has no active baseline pointer. If a pointer already exists,
+  confirmation fails with `422 INVALID_EDGE`; follow-up changes must go through
+  a change request instead.
+- The requirement's pinned template resolves. The current requirement state is
+  defined by that template, is not terminal or a closed state (`closed`,
+  `rejected`, `cancelled`, `canceled`, `archived`), and has a legal edge from
+  the current state to a target state with `baseline_confirmed=true`;
+  otherwise confirmation fails with `422 INVALID_EDGE`.
+- The latest review for the requirement (ordered by `created_at`, then `id`)
+  exists, has result `passed`, and has non-empty `opinion` and `reviewer_id`;
+  otherwise confirmation fails with `422 EVIDENCE_REQUIRED`.
+- Confirmer eligibility is resolved through the T-04a people-resolution path.
+  When the pinned template has an enabled stage gate named `baseline_review`,
+  each role listed in that gate's `roles` is resolved from stored requirement
+  nominations, then requirement role assignments, then the first active
+  binding fallback project -> workspace -> tenant. An empty gate role list or
+  a role with no candidates fails with `422 ROLE_UNMAPPED`. Every candidate
+  must be a human identity holding `baseline.confirm` for the baseline scope
+  via RBAC; a candidate lacking it blocks with `422 ROLE_FORBIDDEN`. The
+  requirement owner is not exempt while the gate is enabled and must resolve
+  as a candidate. When no enabled `baseline_review` gate exists, only the
+  requirement owner may confirm (an unset owner fails with
+  `422 ROLE_UNMAPPED`, another actor with `422 ROLE_FORBIDDEN`). The actor
+  must be one of the resolved candidates (`422 ROLE_FORBIDDEN` otherwise).
+- Countersign evidence uses immutable human passed review records for the
+  requirement (`reviewer_type=user`, non-empty `opinion` and `reviewer_id`).
+  Following the gate's `countersign_mode`: `all` requires a passed human review
+  from every resolved candidate; `any` requires one from at least one
+  candidate; `sequential` requires the records to contain all candidates in
+  resolved order (an out-of-order pass may be followed by a later in-order
+  pass). Missing or out-of-order evidence fails with `422 EVIDENCE_REQUIRED`.
+- The merged draft snapshot must contain every required table field above
+  (`400 INVALID_FIELD` named as `snapshot.<field>` otherwise).
+
+Any gate or validation failure returns the listed error and writes no
+baseline change, requirement pointer/rev change, event, or outbox row.
+Confirmation sets `no` to the next requirement sequence number, marks the
+baseline confirmed, moves the requirement pointer and rev, and emits
+`demand.baseline.confirmed` with the event/outbox row in the same transaction.
+
+Change requests (`POST /changes`, body scope, `change.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Must cover the source baseline scope. |
+| `requirement_id` | uuid | no | When present, must equal the source baseline's requirement. |
+| `from_id` | uuid | yes | Must identify a confirmed baseline that is strictly equal to the requirement's current baseline pointer; otherwise `422 INVALID_EDGE` (stale/superseded source baselines are rejected). |
+| `reason` | string | yes | Non-empty. |
+| `delta` | object | no | Partial canonical baseline fields (including optional `acceptance_refs`). Omitted fields keep the source value; there is no null clear. When `acceptance_refs` is present it must be a valid array (possibly empty) and replaces the source baseline's pinned references. |
+| `impact` | object | no | Known impact keys: `affected_acceptance_criteria`, `affected_epics`, `affected_stories`, `affected_iterations`, and `affected_versions` are arrays of non-empty strings (may be empty); `affected_duration` is a non-empty string. |
+| `kind` | string | no | `standard` (default), `temporary_insertion`, or `production_hotfix`; legacy aliases normalize to these values. |
+
+`delta` and `impact` validate field types and substructure eagerly on create
+and update. Unknown keys, explicit null values, wrong scalar/array shapes,
+invalid nested objects, or requirement-domain escapes fail with
+`400 INVALID_FIELD` and a field path such as `delta.acceptance_criteria[0]`,
+`delta.acceptance_refs[0].assignee`, or `impact.affected_epics[0]`; no change
+or baseline rows are written. Change states move `draft` → `assessing` →
+`pending_confirm`; `PATCH /changes/{id}` may also update fields in place while
+the request is unconfirmed, and `DELETE /changes/{id}` archives an unconfirmed
+request. Decided requests (`confirmed`, `rejected`, `merged`) are immutable.
+
+`POST /changes/{id}/decide` (`If-Match`, `change.decide`, human only) accepts
+`result` of approve/reject with a valid `proof`. Rejection keeps the
+requirement's current baseline pointer. Approval locks the requirement, source
+baseline, and change request in that order, verifies tenant/scope/ownership,
+that the source baseline is still confirmed and equals the requirement's
+current pointer, that the request is `pending_confirm` and unarchived at the
+expected rev, and that the merged replacement snapshot is complete. It then
+atomically marks the source baseline `superseded`, inserts the new confirmed
+baseline with the next `no`, updates the requirement pointer and rev, marks
+the change `confirmed` with `to_id` set to the new baseline, and appends the
+event and outbox row. A stale source baseline, change state, or rev conflict
+(including serial or concurrent competing approvals) returns
+`409 REV_CONFLICT` for the losing request without changing baseline state,
+pointer, rev, change state, events, or outbox.
+
+`allowed_actions` on baseline and change responses is evaluated against the
+actual caller, tenant membership, scope access, effective permissions, and
+`HumanOnly` rules rather than state alone. For change requests, readable
+callers get `view`; unarchived `draft`/`assessing`/`pending_confirm` requests
+add `update` or `archive` only when the caller holds the corresponding
+permission; `pending_confirm` adds `decide` only for an allowed human caller
+(agents never receive `decide`, and direct requests still fail with
+`403 HUMAN_REQUIRED`); archived requests expose only `view`. Baseline drafts
+expose `confirm` only when the caller is human, holds `baseline.confirm`, and
+would pass the same side-effect-free eligibility, template state, review,
+countersign, and current-pointer evaluation as the write. Non-owner callers
+with no enabled gate, callers outside resolved gate candidates or lacking
+permission, drafts created after an active baseline exists, and drafts with
+missing or incomplete review evidence therefore never advertise `confirm`.
+Creation and detail responses share this evaluation, while the write path
+repeats state, revision, pointer, and gate checks transactionally under lock.
+Read-only or guest callers receive only actions their direct requests would
+permit.
+
+### 6.9 Epics, solution versions, and related story queries
+
+Epic creation (`POST /epics`, body scope, `epic.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Requested scope; must cover the referenced requirement and baseline scope (`422 SCOPE_MISMATCH` otherwise). |
+| `title` | string | yes | Non-empty, at most 4000 bytes. |
+| `baseline` | uuid | yes | Canonical UUID of a confirmed requirement baseline in the same tenant. Missing, malformed, or non-canonical values return `400 INVALID_FIELD` (`field=baseline`). Unknown, unconfirmed/draft baselines, and baselines whose requirement is missing return `409 BASELINE_REQUIRED` (`field=baseline`) without creating an epic. Cross-tenant or unreadable baselines and requirements return `404 NOT_FOUND` (`field=baseline`) with a desensitized denial audit; baselines or requirements whose scope is not covered by the requested scope return `422 SCOPE_MISMATCH`. The baseline's requirement must share the baseline scope, be readable by the caller, and be unarchived (`422 INVALID_EDGE` otherwise). |
+| `owner` | uuid string or null | no | Canonical lowercase UUID string or null. Omitted or `null` leaves the epic unowned; a non-string value (including an identity object) or a non-canonical UUID returns `400 INVALID_FIELD` (`field=owner`). |
+| `followers` | uuid[] | no | Canonical lowercase UUIDs; duplicates are removed preserving order. Defaults to `[]`. |
+| `progress` | int | no | Completion percentage `0..100`; defaults to `0`. |
+
+Creating an epic pins the referenced baseline and requirement IDs permanently
+(`baseline_id`/`baseline` and `requirement_id`), allocates a display code
+`EP-<first 8 characters of the epic ID>` in uppercase, starts in state `draft`,
+and returns the detail view with empty `solutions` and `stories` arrays. Epic
+detail (`GET /epics/{id}`) returns the related solution IDs in `solutions` and
+related story IDs in `stories` (both arrays, possibly empty). `PATCH
+/epics/{id}` (`If-Match`, `epic.update`) accepts any non-empty subset of
+`title`, `owner`, `followers`, and `progress`; omitted `owner` retains the
+current value, `owner: null` clears it, and baseline/requirement links are
+immutable. `DELETE /epics/{id}` (`If-Match`, `epic.archive`) soft-archives an
+unreferenced epic at `rev+1` and returns `200` with `archived_at` set (archival
+is represented by `archived_at`; the stored `state` remains `"draft"`) and
+`allowed_actions: []`. An epic with any
+unarchived solution version or unarchived story cannot be archived and returns
+`422 INVALID_EDGE`; the reference check and archive write run in one
+transaction with the epic row locked first. Archived epics reject patch,
+archive, and new solution creation with `422 INVALID_EDGE`.
+`GET /epics` accepts filters `requirement_id`, `baseline_id`, `state`, `owner`
+(canonical UUID), and `include_archived=true` (default excludes archived), and
+paginates by `updated_at DESC, id DESC`; list items omit the detail-only
+`solutions` and `stories` arrays.
+
+Solution versions (`POST /solutions`, body scope, `solution.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Must cover the target epic scope (`422 SCOPE_MISMATCH` otherwise). |
+| `epic` | uuid | yes | Canonical UUID of an unarchived epic in the same tenant. Missing, malformed, unknown, or cross-tenant epics return `404 NOT_FOUND` (`field=epic`); archived epics return `422 INVALID_EDGE`. |
+| `type` | string | yes | `product` or `tech`. Immutable after creation. |
+| `no` | string | yes | Non-empty version number, at most 100 bytes, unique within the epic and type (`400 INVALID_FIELD`, `field=no` on duplicate). |
+| `tag` | string | yes | Non-empty, at most 200 bytes. |
+| `reason` | string | yes | Non-empty change reason, at most 4000 bytes. |
+| `file` | uuid or null | no | Reference to an already uploaded attachment in the same tenant. `null` or omitted leaves the version without an attachment; `PATCH` with `file: null` clears it. |
+
+Attachment references are re-validated against the stored attachment record on
+create and update: the attachment must exist, belong to the same tenant and
+requirement as the epic's pinned requirement, be non-empty (`> 0` bytes), be at
+most 50 MB, and must not be an SVG by filename (`.svg`/`.svgz`) or content type
+(`image/svg+xml`). Failures return `400 INVALID_FIELD` with `field=file`; a
+cross-tenant or unreadable attachment is hidden as `404 NOT_FOUND` with a
+desensitized denial audit, and solution creation/update verifies the caller can
+read the parent epic (`epic.read`) and attachment (`attachment.read`). Solution versions start
+inactive (`active: false`, `state: "inactive"`, `rev: 1`). `PATCH
+/solutions/{id}` (`If-Match`, `solution.update`) edits `no`, `tag`, `reason`,
+and `file`; `epic` and `type` are immutable. Every update verifies the caller
+can read the parent epic (`epic.read`) before applying any field change.
+Responses include resolved attachment metadata (`file_id`, `file_name`,
+`file_content_type`, `file_size`) only when attached and the caller can read
+the attachment (`attachment.read`); otherwise those fields are `null`, the
+attachment identifier is omitted, and a desensitized `attachment.read` denial
+audit is recorded. The same per-object attachment filtering applies to
+solution detail, list, update, activation, and archive responses.
+`GET /solutions` accepts `epic`/`epic_id`, `type`, and
+`include_archived=true` (default excludes archived), and paginates by
+`created_at DESC, id DESC`. Creation locks the parent epic row in the same
+transaction, re-validates the tenant and unarchived state, and then inserts the
+version; concurrent epic archival and solution creation therefore cannot both
+succeed. Creation returns `422 INVALID_EDGE` when the epic was archived first,
+and archival returns `422 INVALID_EDGE` when a solution was created first.
+
+Activation (`POST /solutions/{id}/activate`, resource write with `If-Match`,
+`solution.update`) requires a non-empty `reason`. In one transaction it locks
+the parent epic and target version, deactivates any other active version for
+the same epic and type by bumping its `rev` and marking it inactive, activates
+the target at `rev+1` with `activated_by`/`activated_at`/`activation_reason`,
+and returns the activated version with `active: true`, `state: "active"`,
+`stale: false`, and `allowed_actions` without `activate`. Only one unarchived
+active version per epic and type may exist; a partial unique index enforces the
+same invariant in PostgreSQL. Concurrent activations serialize on the parent
+epic row: activating different targets both succeed sequentially with only the
+last one active, while competing requests for the same target based on the same
+`If-Match` revision fail the loser with `409 REV_CONFLICT` without incrementing
+revision or recording a success audit. Reactivating a previously active version
+follows the same rules.
+
+Stale-reference judgment is computed at read time and never rewrites stored
+references:
+
+- A solution version has `stale: true` and `stale_reason:
+  "non_current_reference"` when it is referenced by an unarchived story, is not
+  active, and another active version exists for the same epic and type. Active
+  versions and versions with no active sibling or no unarchived story
+  reference are not stale; `stale_reason` is `null`.
+- A story has `stale: true` with the same `stale_reason` when any ID in
+  `solution_refs` refers to a missing solution version or to a non-active
+  version while another active version exists for that referenced version's
+  epic and type. Story `solution_refs` remain unchanged until an explicit,
+  audited re-reference; stories that reference only the current active version
+  or have no references are not stale.
+
+Archiving (`DELETE /solutions/{id}`, `If-Match`, `solution.archive`) is
+admin-only and soft-archives an unactivated draft version at `rev+1`, returning
+`200` with `state: "archived"`, `active: false`, `archived_at`, and
+`allowed_actions: []`. A draft here means inactive with no activation metadata
+(`activated_at`, `activated_by`, and `activation_reason` all empty). Active or
+previously activated versions fail with `422 INVALID_EDGE`, as do versions
+referenced by any unarchived story; the reference check and archive write run
+in one transaction after locking the parent epic then the target version.
+Archived versions reject patch and activation with `422 INVALID_EDGE`.
+Archiving an epic does not delete its solution versions or stories, and an epic
+with unarchived solution versions or stories cannot itself be archived
+(`422 INVALID_EDGE`). `allowed_actions` is evaluated per caller: readable callers receive an
+empty list or write actions actually permitted (`update` with `epic.update`,
+`archive` with `epic.archive`, `update`/`activate` with `solution.update`,
+`archive` with `solution.archive`); they never include `view`, and archived
+objects return `[]`. Guest callers are read-only.
+
+`GET /stories` (`story.read`) is the read-core related-story query for epics
+and solutions. It accepts filters `epic`/`epic_id`, `type`
+(`user_story`/`enabler_story`), `state`, `solution_ref` (canonical UUID), and
+`include_archived=true` (default excludes archived), returns each story with
+its `solution_refs`, computed `stale`/`stale_reason`, and owner/follower
+references, and paginates by `updated_at DESC, id DESC`. Story CRUD, state
+linkage, execution links, dispatch, evidence, and reverse traceability filters
+extend this endpoint and are specified in §6.10.
+
+Epic create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "title": "Audit export epic",
+  "baseline": "12121212-1212-4121-8121-121212121212",
+  "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+  "followers": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+  "progress": 10
+}
+```
+
+Epic detail response (pins the confirmed baseline and requirement; returns related solution and story IDs):
+
+```json
+{
+  "data": {
+    "id": "13131313-1313-4131-8131-131313131313",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "code": "EP-13131313",
+    "title": "Audit export epic",
+    "state": "draft",
+    "baseline_id": "12121212-1212-4121-8121-121212121212",
+    "baseline": "12121212-1212-4121-8121-121212121212",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "requirement_title": "Audit export requirement",
+    "owner_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "followers": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+    "progress": 10,
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:01Z",
+    "updated_at": "2026-12-27T12:00:01Z",
+    "solutions": ["14141414-1414-4141-8141-141414141414"],
+    "stories": ["15151515-1515-4151-8151-151515151515"]
+  },
+  "allowed_actions": ["update"],
+  "trace_id": "trace-epic-detail"
+}
+```
+
+Solution version creation response:
+
+```json
+{
+  "data": {
+    "id": "14141414-1414-4141-8141-141414141414",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "product",
+    "no": "v1",
+    "version_no": "v1",
+    "tag": "Initial product",
+    "reason": "First approved product solution",
+    "file": "16161616-1616-4161-8161-161616161616",
+    "file_id": "16161616-1616-4161-8161-161616161616",
+    "file_name": "product-solution.pdf",
+    "file_content_type": "application/pdf",
+    "file_size": 4096,
+    "active": false,
+    "is_active": false,
+    "state": "inactive",
+    "stale": false,
+    "stale_reason": null,
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:02Z",
+    "updated_at": "2026-12-27T12:00:02Z"
+  },
+  "allowed_actions": ["update", "activate"],
+  "trace_id": "trace-solution-create"
+}
+```
+
+Solution activation response (atomic switch; previously active versions are deactivated in the same transaction):
+
+```json
+{
+  "data": {
+    "id": "14141414-1414-4141-8141-141414141414",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 3,
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "product",
+    "no": "v1",
+    "version_no": "v1",
+    "tag": "Initial product",
+    "reason": "First approved product solution",
+    "file": "16161616-1616-4161-8161-161616161616",
+    "file_id": "16161616-1616-4161-8161-161616161616",
+    "file_name": "product-solution.pdf",
+    "file_content_type": "application/pdf",
+    "file_size": 4096,
+    "active": true,
+    "is_active": true,
+    "state": "active",
+    "stale": false,
+    "stale_reason": null,
+    "activated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "activated_at": "2026-12-27T12:00:05Z",
+    "activation_reason": "Restore the approved product version",
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:02Z",
+    "updated_at": "2026-12-27T12:00:05Z"
+  },
+  "allowed_actions": ["update", "archive"],
+  "trace_id": "trace-solution-activate"
+}
+```
+
+Solution list response showing stale-reference markers after another version became active:
+
+```json
+{
+  "items": [
+    {
+      "id": "14141414-1414-4141-8141-141414141414",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 2,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "product",
+      "no": "v1",
+      "version_no": "v1",
+      "tag": "Initial product",
+      "reason": "First approved product solution",
+      "file": null,
+      "file_id": null,
+      "file_name": null,
+      "file_size": null,
+      "active": false,
+      "is_active": false,
+      "state": "inactive",
+      "stale": true,
+      "stale_reason": "non_current_reference",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:02Z",
+      "updated_at": "2026-12-27T12:00:06Z"
+    },
+    {
+      "id": "17171717-1717-4171-8171-171717171717",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 2,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "product",
+      "no": "v2",
+      "version_no": "v2",
+      "tag": "Revised product",
+      "reason": "Updated after architecture review",
+      "file": null,
+      "file_id": null,
+      "file_name": null,
+      "file_size": null,
+      "active": true,
+      "is_active": true,
+      "state": "active",
+      "stale": false,
+      "stale_reason": null,
+      "activated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "activated_at": "2026-12-27T12:00:06Z",
+      "activation_reason": "Switch to the revised product solution",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:03Z",
+      "updated_at": "2026-12-27T12:00:06Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-solution-list"
+}
+```
+
+Related story query response reporting a stale pinned reference without rewriting it:
+
+```json
+{
+  "items": [
+    {
+      "id": "15151515-1515-4151-8151-151515151515",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 1,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "user_story",
+      "title": "Export audit events",
+      "state": "draft",
+      "owner_type": "user",
+      "owner_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "followers": [],
+      "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+      "baseline_id": "12121212-1212-4121-8121-121212121212",
+      "stale": true,
+      "stale_reason": "non_current_reference",
+      "progress": 0,
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:04Z",
+      "updated_at": "2026-12-27T12:00:04Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-story-query"
+}
+```
+
+Unconfirmed baseline rejection:
+
+```json
+{
+  "code": "BASELINE_REQUIRED",
+  "message": "epic must reference a confirmed baseline",
+  "field": "baseline",
+  "retryable": false,
+  "trace_id": "trace-epic-baseline-gate"
+}
+```
+
+Archiving a solution version referenced by a story:
+
+```json
+{
+  "code": "INVALID_EDGE",
+  "message": "solution version is referenced by stories and cannot be archived",
+  "field": "",
+  "retryable": false,
+  "trace_id": "trace-solution-archive-referenced"
+}
+```
+
+### 6.10 Story delivery, state linkage, links, dispatch, and traceability
+
+`POST /stories` (`story.create`, body scope) creates a story under an
+unarchived epic. The parent epic's pinned baseline must have been confirmed by
+a readable requirement (state `confirmed`, or `superseded` after a confirmed
+change, with `confirmed_at` set); unknown, draft/unconfirmed, or
+missing-association baselines return `409 BASELINE_REQUIRED` (`field=baseline`)
+and no story row is written. A superseded pinned baseline stays fixed on the
+existing epic and remains usable for delivery; epic creation still requires a
+currently `confirmed` baseline (§6.9). A missing, malformed, or archived parent
+epic follows §6.9: unknown or cross-tenant epics return `404 NOT_FOUND`
+(`field=epic`), archived epics return `422 INVALID_EDGE`, and scope mismatches
+return `422 SCOPE_MISMATCH`.
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Requested scope; must cover the parent epic scope (`422 SCOPE_MISMATCH` otherwise). |
+| `epic` | uuid | yes | Canonical UUID of an unarchived epic in the same tenant readable by the caller. Immutable after creation. |
+| `type` | string | no | `user_story` (default) or `enabler_story`. |
+| `title` | string | yes | Non-empty, at most 4000 bytes. |
+| `description` | string | no | At most 20000 bytes; defaults to `""`. |
+| `state` | string | no | Slug matching `^[a-z][a-z0-9_-]{0,63}$`; defaults to `draft`. |
+| `owner` | uuid string, object, or null | no | Canonical UUID string (interpreted as `user`) or `{"type":"user"|"agent","id":<canonical UUID>}`. `null` clears on update. Responses expose `owner_type` and `owner_id`. |
+| `followers` | uuid[] | no | Canonical lowercase UUIDs; duplicates removed preserving order; defaults to `[]`. |
+| `solution_refs` | uuid[] | no | Pinned solution-version IDs; each must exist in the tenant, be readable, unarchived, and belong to the story's epic (`404 NOT_FOUND` when missing/cross-tenant with `field=solution_refs`, `422 INVALID_EDGE` when archived or belonging to another epic). Stale state is computed at read time per §6.9 without rewriting references. |
+| `criteria` | string[] | no | At most 200 non-empty entries, each at most 4000 bytes. |
+| `custom` | object | no | Custom fields; trimmed non-empty keys of at most 128 bytes; serialized JSON at most 64 KB. |
+| `state_linkage` | object | no | Map of story state slug to epic state slug (both matching `^[a-z][a-z0-9_-]{0,63}$`, at most 100 entries). When omitted on create, the story inherits the parent requirement's pinned template `story_state_linkage` (empty when the template is unreadable); an explicit object overrides it and `null` clears it. |
+| `progress` | int | no | Completion percentage `0..100`; defaults to `0`. |
+
+Story creation returns `201` with the detail shape, allocates display code
+`ST-<first 8 characters of the story ID>` in uppercase, starts at `rev: 1`, and
+records `baseline_id` from the parent epic. Template configuration carries an
+optional top-level `story_state_linkage` object accepted by template create and
+patch (§6.6). State linkage is applied atomically: when a story is created
+with a mapped initial state, or a patch changes the story state to a mapped
+state, the parent epic state is set to the mapped epic state and the epic
+revision is incremented when the state actually changes. Changing
+`state_linkage` alone does not retroactively rewrite the epic state.
+
+`PATCH /stories/{id}` (`If-Match`, `story.update`) accepts any non-empty subset
+of the mutable create fields (`type`, `title`, `description`, `state`, `owner`,
+`followers`, `solution_refs`, `criteria`, `custom`, `state_linkage`,
+`progress`); `epic` and `baseline_id` are immutable. `owner: null` and
+`state_linkage: null` clear those fields. Every story mutation requires the
+caller to read the parent epic (`epic.read`), rejects an archived parent epic
+or archived story with `422 INVALID_EDGE`, and rejects a stale `If-Match`
+revision with `409 REV_CONFLICT` without side effects. `DELETE /stories/{id}`
+(`If-Match`, `story.archive`) soft-archives the story at `rev+1` with
+`archived_at`/`archived_by` (`archived_by` is stored and not included in the
+response); archived stories reject patch, link, and dispatch writes with
+`422 INVALID_EDGE`. Archived stories are excluded from list defaults unless
+`include_archived=true`.
+
+`GET /stories/{id}` (`story.read`) returns the detail view: all story fields
+above plus `dispatch`, `archived_at` when archived, `links`, `evidence`,
+`missing_evidence`, and `trace`. `GET /stories` returns the same story fields
+in each list item without the detail-only `links`, `evidence`,
+`missing_evidence`, and `trace` fields, paginates by `updated_at DESC, id
+DESC`, and authorizes each item. List filters are `epic`/`epic_id`,
+`requirement_id`, `baseline_id`, `owner`, `type`, `state`, `solution_ref`,
+`issue`/`issue_id`, `iteration`/`iteration_id`, `release`/`release_id`,
+`run`/`run_id`, `pr`/`pr_id`, and `include_archived`; all IDs must be canonical
+and different filters combine with AND. Reverse filters match stories whose
+issue links or explicit evidence reference the target: `requirement_id`
+resolves the epics pinned to the requirement, `issue` matches issue links or
+evidence, `iteration` and `release` match work links, and `run`/`pr` match
+explicit evidence or, when the upstream port resolves the run/pull request to
+an issue, work links to that issue. Unknown upstream run/pull requests match
+nothing.
+
+`POST /stories/{id}/links` (`If-Match`, `story.update`) maintains execution
+links and explicit evidence in one transaction and bumps the story revision by
+one:
+
+| Request field | Type | Rule |
+| --- | --- | --- |
+| `issue` | uuid or null | Canonical UUID of an upstream issue in the same tenant and within the story scope (`404 NOT_FOUND` field `issue` for missing/cross-tenant, `422 SCOPE_MISMATCH` outside scope). `null` removes all issue links from the story. |
+| `primary` | boolean | Only valid with a non-null `issue` (`400 INVALID_FIELD`, field `primary` otherwise); marks the issue link as the story's main issue and demotes any previous primary issue link. |
+| `iteration` | uuid or null | Canonical UUID of an unarchived iteration in the same tenant and scope; replaces the story's single iteration link (or removes it when `null`/empty). Missing/cross-tenant returns `404 NOT_FOUND` (field `iteration`), archived returns `422 INVALID_EDGE`, scope mismatch returns `422 SCOPE_MISMATCH`. |
+| `release` | uuid or null | Same rules as `iteration` for the single release link (`field=release`). |
+| `evidence` | object | At least one of `issue`, `run`, `pr`, `test` (alias `test_ref`), or `delivery` (alias `delivery_note`). IDs must be canonical UUIDs. `issue` must already be linked to the story; a `run` or `pr` must resolve through the upstream port to an issue linked to the story; otherwise `422 INVALID_EDGE` with the offending `evidence.*` field. Unknown/cross-tenant targets return `404 NOT_FOUND`. Text values are limited to 4000 bytes. |
+
+At least one of `issue`, `iteration`, `release`, or `evidence` must be
+provided. Link writes require the caller to read the parent epic, reject
+archived epics or stories, and pass the same pinned-baseline gate as story
+creation (`confirmed` or `superseded` with `confirmed_at`; draft/unconfirmed
+returns `409 BASELINE_REQUIRED`, `field=baseline`, with no link/evidence
+writes). Issue, run, and pull-request references are validated through the
+upstream port; nonexistent, unreadable, cross-tenant, or out-of-scope
+issues/iterations/releases render as `unavailable: true` in detail links
+instead of failing reads, and unreachable or unreadable targets never satisfy
+evidence, trace, gaps, or reverse filters. Evidence rows are deduplicated per
+story by the tuple `(issue, run, pr, test, delivery)`; submitting the same
+tuple updates the existing record, incrementing its own revision, rather than
+inserting a duplicate. Link writes in PostgreSQL lock the parent epic then the
+story row in the same transaction and revalidate the issue, iteration, release,
+and evidence targets after acquiring those locks; an iteration or release
+archived or moved out of scope after precheck returns `422 INVALID_EDGE` or
+`422 SCOPE_MISMATCH` with no writes.
+
+`POST /stories/{id}/dispatch` (`If-Match`, `story.dispatch`) binds the main
+issue, execution sub-issues, assignee, and stage. The parent epic pinned
+baseline must pass the same pinned-baseline gate as create and links
+(`confirmed` or `superseded` with `confirmed_at`; draft/unconfirmed returns
+`409 BASELINE_REQUIRED`, `field=baseline`, with no dispatch or link writes).
+
+| Request field | Type | Rule |
+| --- | --- | --- |
+| `issue` | uuid | Canonical UUID of the main upstream issue, validated for tenant and scope like `links.issue`; creates or updates the link with `primary: true`. Cannot be combined with `generate_issue: true`. |
+| `sub_issues` | uuid[] | Canonical UUIDs of execution sub-issues, each validated for tenant and scope; linked with `primary: false`. |
+| `assignee` | uuid string, object, or null | Same shape as `owner`; omitted retains the current dispatch assignee, `null` clears it. |
+| `stage` | string or null | Stage matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; `null`/empty clears it. |
+| `generate_issue` | boolean | When `true`, requires `title` (and optional `description`) without `issue`, and calls the optional `StoryIssueCreator` port to create an unassigned parent issue, then links it as the primary issue. The default PostgreSQL upstream port is read-only association-only and does not implement the creator, returning `400 INVALID_FIELD` (`field=issue`, association-only mode). |
+
+At least one dispatch field must be provided. Dispatch returns the updated
+detail view with `dispatch` fields (`assignee_type`, `assignee_id`, `stage`,
+`dispatched_by`, `dispatched_at`) and links. Dispatch writes serialize with
+parent epic locking and story row locking in PostgreSQL, using lock order epic
+then story, and revalidate the main issue and execution sub-issues after those
+locks. Archived epics or stories reject dispatch with `422 INVALID_EDGE`;
+issue targets moved out of scope are rejected with `422 SCOPE_MISMATCH` without
+side effects.
+
+Evidence and traceability projection:
+
+- `links` lists each work link (`id`, `kind` = `issue`/`iteration`/`release`,
+  target IDs, `primary`, `rev`, `unavailable`, and resolved `target_title`/
+  `target_state`, plus `issue_number` for issues). Only targets readable by the
+  caller in the matching scope resolve metadata; unreadable, cross-tenant, or
+  out-of-scope issues and unreadable/moved iterations or releases keep the
+  placeholder with `unavailable: true` and omit target details.
+- `evidence` lists explicit evidence records (`source: "explicit"`, `kind`
+  `run`/`pr`/`test`/`delivery` by precedence run, pr, test, delivery; target
+  IDs, `test_ref`, `delivery_note`, timestamps) followed by upstream runs and
+  pull requests discovered through linked issues (`source: "upstream"`, kind
+  `run`/`pr`, including `status`, `title`, `url`), excluding explicit run/PR
+  records already present. Explicit records whose issue/run/PR target is no
+  longer readable or in scope are omitted; upstream runs and pull requests are
+  expanded only for readable, in-scope linked issues.
+- `missing_evidence` reports gaps in the fixed order `run`, `pr`, `test`,
+  `delivery`; a category is covered only by visible explicit evidence or
+  upstream evidence for readable linked issues. All categories present yields
+  `[]`.
+- `trace` links `requirement_id` (and `requirement_title` when readable),
+  `baseline_id`, `epic_id`, `solution_refs`, nullable `iteration`/`release`,
+  `issues`, `runs`, `pull_requests`, and `evidence_ids` (explicit evidence
+  record IDs only). Cross-tenant, unreadable, or out-of-scope satisfying
+  objects are omitted from trace arrays/fields (or hidden with the same
+  desensitized denial rules as §3); reverse list filters for hidden issue,
+  run, pull-request, iteration, or release targets match nothing.
+- `allowed_actions` returns write actions actually permitted for the caller
+  (`update` with `story.update`, `archive` with `story.archive`, `dispatch`
+  with `story.dispatch`) and `[]` for archived stories; `view` is never
+  included. Guest callers are read-only.
+
+Story create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "epic": "13131313-1313-4131-8131-131313131313",
+  "type": "enabler_story",
+  "title": "Persist audit export records",
+  "description": "Store export jobs with retention metadata",
+  "state": "in_progress",
+  "owner": {"type": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
+  "followers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+  "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+  "criteria": ["Export rows include retention metadata"],
+  "custom": {"source": "web"},
+  "state_linkage": {"in_progress": "active", "done": "done"},
+  "progress": 20
+}
+```
+
+Story detail response with links, evidence, missing evidence, and trace:
+
+```json
+{
+  "data": {
+    "id": "15151515-1515-4151-8151-151515151515",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 4,
+    "code": "ST-15151515",
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "enabler_story",
+    "title": "Persist audit export records",
+    "description": "Store export jobs with retention metadata",
+    "state": "in_progress",
+    "owner_type": "agent",
+    "owner_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "followers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+    "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+    "criteria": ["Export rows include retention metadata"],
+    "custom": {"source": "web"},
+    "state_linkage": {"in_progress": "active", "done": "done"},
+    "baseline_id": "12121212-1212-4121-8121-121212121212",
+    "stale": false,
+    "stale_reason": null,
+    "progress": 20,
+    "dispatch": {
+      "assignee_type": "agent",
+      "assignee_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "stage": "dev",
+      "dispatched_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "dispatched_at": "2026-12-27T12:00:08Z"
+    },
+    "links": [
+      {
+        "id": "16161616-1616-4161-8161-161616161616",
+        "kind": "issue",
+        "issue_id": "17171717-1717-4171-8171-171717171717",
+        "primary": true,
+        "rev": 1,
+        "unavailable": false,
+        "target_title": "Export audit events",
+        "target_state": "in_progress",
+        "issue_number": 42,
+        "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "created_at": "2026-12-27T12:00:07Z",
+        "updated_at": "2026-12-27T12:00:07Z"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "18181818-1818-4181-8181-181818181818",
+        "source": "explicit",
+        "kind": "test",
+        "issue_id": "17171717-1717-4171-8171-171717171717",
+        "test_ref": "TestExportAuditEvents",
+        "delivery_note": "Unit and integration checks passed",
+        "created_at": "2026-12-27T12:00:09Z"
+      }
+    ],
+    "missing_evidence": ["run", "pr"],
+    "trace": {
+      "requirement_id": "11111111-1111-4111-8111-111111111111",
+      "requirement_title": "Audit export",
+      "baseline_id": "12121212-1212-4121-8121-121212121212",
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+      "iteration": null,
+      "release": null,
+      "issues": ["17171717-1717-4171-8171-171717171717"],
+      "runs": [],
+      "pull_requests": [],
+      "evidence_ids": ["18181818-1818-4181-8181-181818181818"]
+    },
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:06Z",
+    "updated_at": "2026-12-27T12:00:09Z"
+  },
+  "allowed_actions": ["update", "archive", "dispatch"],
+  "trace_id": "trace-story-detail"
+}
+```
+
+Link request with issue, iteration, release, and evidence:
+
+```json
+{
+  "issue": "17171717-1717-4171-8171-171717171717",
+  "primary": true,
+  "iteration": "19191919-1919-4191-8191-191919191919",
+  "release": "20202020-2020-4202-8202-202020202020",
+  "evidence": {
+    "issue": "17171717-1717-4171-8171-171717171717",
+    "test": "TestExportAuditEvents",
+    "delivery": "Unit and integration checks passed"
+  }
+}
+```
+
+Dispatch request binding main and execution sub-issues:
+
+```json
+{
+  "issue": "17171717-1717-4171-8171-171717171717",
+  "sub_issues": ["21212121-2121-4212-8212-212121212121"],
+  "assignee": {"type": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
+  "stage": "dev"
+}
+```
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -2119,6 +3107,27 @@ Evaluation order:
 4. Human: a matching user grant allows; otherwise the default role grant
    decides.
 5. No matching grant and no default grant → denied.
+
+Policy administration (`GET /policies`, `POST /policies`, `PATCH
+/policies/{id}`, `DELETE /policies/{id}`) stores tenant-scoped explicit
+policies in `collab.policy`; `subject_id` is TEXT so role keys are stored
+alongside UUID subjects. Create and update validate `action` as `*` or a known
+permission key, `subject_kind` as `role`, `user`, `agent`, or `workspace`,
+`subject_id` as a known role key or canonical UUID for the other kinds, and
+`effect` as `allow` or `deny`; explicit `null` and empty PATCH bodies are
+rejected. Updates and deletes use `If-Match` revision CAS. An update that
+changes `scope` requires `policy.manage` on the target scope and the new scope
+must cover the stored scope; a same-tenant narrowing (for example workspace to
+project), cross-workspace move, or other non-covering target returns
+`422 SCOPE_MISMATCH` with a denied `policy.manage` audit (old/new scope keys),
+leaves the policy fields and `rev` unchanged, and writes no success audit.
+Expansion (project to workspace) and same-scope updates remain valid (rev
+bumps, success audit records old/new scope keys when the scope changes);
+cross-tenant target scopes are hidden as `404 NOT_FOUND`. Lists filter by exact requested scope plus optional
+`action`, `subject_kind`, and `subject_id`, ordered by ID; cross-tenant policies
+are hidden as `404 NOT_FOUND`. Successful create, update, and delete record a
+`policy.manage` success audit. Deny wins and no-match denies remain unchanged
+for policies created through this API.
 
 ### 8.2 Scope admin
 
@@ -2300,13 +3309,13 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | PATCH | `/solutions/{id}` | `solution.update` | resource | Edit solution version |
 | DELETE | `/solutions/{id}` | `solution.archive` | resource | Archive an unreferenced solution version |
 | POST | `/solutions/{id}/activate` | `solution.update` | resource | Activate solution version (only one active) |
-| GET | `/stories` | `story.read` | query | List stories (with linked issue/run lookup) |
-| POST | `/stories` | `story.create` | body | Create story |
-| GET | `/stories/{id}` | `story.read` | resource | Get story |
-| PATCH | `/stories/{id}` | `story.update` | resource | Edit story |
+| GET | `/stories` | `story.read` | query | List stories with related and reverse traceability filters |
+| POST | `/stories` | `story.create` | body | Create story under a confirmed-baseline epic |
+| GET | `/stories/{id}` | `story.read` | resource | Get story detail with links, evidence, gaps, and trace |
+| PATCH | `/stories/{id}` | `story.update` | resource | Edit story fields and state linkage |
 | DELETE | `/stories/{id}` | `story.archive` | resource | Archive story |
-| POST | `/stories/{id}/links` | `story.update` | resource | Link story to issue, iteration, or release (validates scope containment) |
-| POST | `/stories/{id}/dispatch` | `story.dispatch` | resource | Dispatch story (binds main issue, execution sub-issues, assignee, stage) |
+| POST | `/stories/{id}/links` | `story.update` | resource | Link story to issue, iteration, release, or evidence (validates scope containment) |
+| POST | `/stories/{id}/dispatch` | `story.dispatch` | resource | Dispatch story (binds main issue, execution sub-issues, assignee, stage; optional issue-creation port) |
 | GET | `/handovers` | `handover.read` | query | List handovers |
 | POST | `/handovers` | `handover.create` | body | Create handover (locks source object, freezes recipients) |
 | GET | `/handovers/{id}` | `handover.read` | resource | Get handover |
@@ -2335,6 +3344,15 @@ the same transaction as the source business change and its delivery row. A
 retry or resend reuses the original `event_id`; delivery is idempotent by
 `event_id`.
 
+Event sequences are allocated per `(tenant_id, source, stream_id)` while holding
+a transaction-scoped advisory lock keyed by that tuple, taking `MAX(seq)+1` for
+the same tuple. Two sources writing the same stream therefore each maintain
+their own contiguous sequence starting at 1, and concurrent writers to the same
+tuple are serialized without duplicates or gaps. The event row persists the
+originating envelope `trace_id`; if appending the event or its outbox delivery
+row fails, the whole transaction rolls back so master changes, child rows, the
+allocated event and the outbox row never partially commit.
+
 Event envelope v0.1:
 
 | Field | Type | Required | Rule |
@@ -2361,10 +3379,12 @@ Event envelope v0.1:
 | `requirement_id` | uuid | yes | Requirement stable ID. |
 | `no` | int | yes | ≥ 1; baseline sequence number within the requirement. |
 | `source_version` | int | yes | ≥ 1; master version after confirmation. |
-| `snapshot` | object | yes | Frozen baseline snapshot (requirement target, scope boundary, acceptance criteria, priority, constraints, roles, and dependencies/risks); server-echoed. |
+| `snapshot` | object | yes | Frozen baseline snapshot carrying the canonical fixed fields `title`, `goal`, `target`, `scope_boundary`, `acceptance_criteria`, `priority`, `constraints`, `roles`, `dependency_risks`, and `expected_at`; server-echoed. |
 | `target` | string | yes | Handover target state recorded on the baseline. |
 | `acceptance_refs` | `{kind: AcceptanceKind, criteria: string, assignee: uuid}[]` | yes | Pinned acceptance references; may be empty. Each item's fields are required. |
 | `proof` | `Proof` | yes | Confirmation evidence. |
+| `change_id` | uuid | no | Present when the baseline was created by approving a change request; omitted for initial confirmation. Also included in `refs.change_id` when present. |
+| `change_kind` | string | no | Present with `change_id`; one of `standard`, `temporary_insertion`, or `production_hotfix`. |
 
 `handover.accepted` payload is emitted on the final accept. The other handover
 event types (`handover.created`, `handover.partially_accepted`,
@@ -2395,12 +3415,16 @@ Planning event payloads `planning.iteration.changed` and
 | `master` | object | yes | Complete master record for the entity, including `id`, `scope`, `source_version`, `state`, `updated_at`, and type-specific fields below. |
 | `parent_refs` | object | yes | `{release: uuid\|null, baselines: uuid[], changes: uuid[], iterations: uuid[], stories: uuid[]}`. All arrays are present and never `null`; a release event derives `release` from `master.parent` and the arrays from `master.content`; an iteration event uses `release: null` and empty arrays. |
 
-Iteration `master` contains `id`, `scope`, `name`, `start_at`, `end_at`,
-`state` (`IterationStatus`), `source_version`, `source`, `created_by`, and
-`updated_at`. Release `master` contains `id`, `scope`, `number`, `kind`,
-`parent`, `main`, `target`, `must_merge`, `content`, `state`
-(`ReleaseStatus`), `published_at`, `closed_at`, `source_version`, `source`,
-`created_by`, and `updated_at`.
+Iteration `master` contains `id`, `scope`, `name`, `goal`,
+`requirement_ids`, `start_at`, `end_at`, `state` (`IterationStatus`),
+`source_version`, `source`, `created_by`, and `updated_at`. Release `master`
+contains `id`, `scope`, `number`, `name`, `kind`, `parent`, `main`, `target`,
+`must_merge`, `content`, `state` (`ReleaseStatus`), `published_at`,
+`closed_at`, `source_version`, `source`, `created_by`, and `updated_at`. Both
+objects emit the complete master (including the v0.1.1 fields) in their events;
+old payloads missing the new fields are read with the POST defaults
+(`goal: ""`, `requirement_ids: []`, `name: ""`), references are filtered by
+permission on read surfaces, and `parent_refs` keeps its existing shape.
 
 Delivery events `delivery.progress.changed`, `delivery.acceptance.changed`,
 and `delivery.merge.changed` use the payload definitions in section 6.5. They
@@ -2434,7 +3458,8 @@ Envelope and baseline event sample:
   "trace_id": "7d1f1a7c2f4e4a9c",
   "refs": {
     "requirement_id": "11111111-1111-4111-8111-111111111111",
-    "baseline_id": "22222222-2222-4222-8222-222222222222"
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "change_id": "33333333-3333-4333-8333-333333333333"
   },
   "payload": {
     "baseline_id": "22222222-2222-4222-8222-222222222222",
@@ -2443,9 +3468,15 @@ Envelope and baseline event sample:
     "source_version": 3,
     "snapshot": {
       "title": "Add audit export",
+      "goal": "Let auditors export the event timeline",
       "target": "handing_over",
-      "acceptance_criteria": "Audit export completes within the agreed SLA",
-      "priority": "high"
+      "scope_boundary": "Demand-side audit export only; execution delivery excluded",
+      "acceptance_criteria": ["Audit export completes within the agreed SLA"],
+      "priority": "high",
+      "constraints": ["No schema rewrite"],
+      "roles": ["reviewer"],
+      "dependency_risks": ["Event retention policy"],
+      "expected_at": "2027-01-15"
     },
     "target": "handing_over",
     "acceptance_refs": [
@@ -2459,7 +3490,9 @@ Envelope and baseline event sample:
       "type": "file",
       "ref": "77777777-7777-4777-8777-777777777777",
       "note": "Signed baseline record"
-    }
+    },
+    "change_id": "33333333-3333-4333-8333-333333333333",
+    "change_kind": "standard"
   }
 }
 ```
@@ -2775,8 +3808,9 @@ Envelope and baseline event sample:
   prototype at construction time.
 - In the server wiring (`server/internal/handler/collabv1_routes.go`),
   `PGDirectory` and `PGAuditSink` use the existing tenant/workspace/project/
-  agent/task-token tables and audit package. Policy and idempotency stores are
-  in-memory skeletons until dedicated persistence tables are introduced.
+  agent/task-token tables and audit package. Policies use `PGPolicyStore` over
+  `collab.policy`; iterations and releases use `PGPlanningStore` over the slice
+  05 tables; only idempotency remains in-memory.
 - Human tenant resolution in both `MemoryDirectory` and `PGDirectory` reads
   the caller's non-removed, non-left membership rows. A unique membership
   resolves automatically; multiple memberships require a matching
@@ -2795,16 +3829,27 @@ Envelope and baseline event sample:
   security audit records use category `collab_security` with empty `TenantID`
   and no target/scope identifiers.
 - The contract middleware is mounted inside the existing authenticated tenant
-  SaaS router group and is enabled only when tenant SaaS mode is on.
+  SaaS router group and is enabled only when tenant SaaS mode is on. Request
+  trace IDs from the server middleware/`X-Trace-ID` are propagated through the
+  context into every planning event (`trace_id`) and response envelope.
 - Scope changes on iterations and releases are allowed only before sync and
   require the independent scope-change key; once `synced_at` is set they are
-  locked. The public guard treats the PATCH body `scope` as the target new
-  scope (distinct from a query visibility scope) and checks the old scope
+  locked. `synced_at` is the first successful sync timestamp and is preserved
+  forever across later ordinary edits, transitions and archive; those mutations
+  keep `synced_at` and reset `sync_status` to `pending` for the new sync event.
+  The public guard treats the PATCH body `scope` as the target new scope
+  (distinct from a query visibility scope) and checks the old scope
   visibility and permission first, then new-scope validation and same-tenant
-  rule, sync lock, new-scope authorization, and every associated edge scope.
-  The guard applies dynamic transition and scope-change mapping before replay
-  and audits `phase: "authorized"` separately from `phase: "applied"` after a
-  2xx handler; stale-rev and handler failures never record applied outcomes.
+  rule, sync lock, new-scope authorization, and every associated edge scope
+  (including reverse edges such as releases referencing an iteration). The
+  write transaction rechecks the lock, row revision, old/new authorization,
+  stored-set readability, new references and reverse edges under the iteration
+  or release-parent advisory lock and row lock, so a concurrent sync/rename/
+  transition cannot race a scope change; a rejected scope change leaves master,
+  edges, revision, events and outbox unchanged. The guard applies dynamic
+  transition and scope-change mapping before replay and audits `phase:
+  "authorized"` separately from `phase: "applied"` after a 2xx handler;
+  stale-rev and handler failures never record applied outcomes.
 - `If-Match` accepts a non-negative integer, optionally quoted, and rejects
   weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
   (`field=If-Match`).
@@ -2888,9 +3933,64 @@ atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
   Note and review collection lists authorize the parent requirement read and
   page over `created_at ASC, id ASC` keys. Cursors bind path, tenant context,
   scope, and filters as described in section 2.2.
-
-- Slice 04 people persistence uses migrations `0040`–`0049` (after slices
-  01a `0025`–`0026` and 02a `0027`–`0039`): tables `collab.org`,
+- Slice 05 planning persistence uses migrations `0063_planning_master` plus
+  `0064` through `0072` (after shared `0001`–`0024`, template `0025`–`0026`,
+  requirement `0027`–`0039`, people `0040`–`0049`, and baseline/change
+  `0050`–`0057` handover and `0058`–`0062` baseline/change): `0063_planning_master` widens `collab.policy.subject_id` to
+  TEXT with subject constraints, conditionally ensures `collab.event.trace_id`
+  and `event_source_stream_seq_unique` for compatibility with the event
+  migrations (no-op when those objects already exist; refuses per-source
+  sequence gaps instead of renumbering stored events), and creates
+  `collab.iteration`, `collab.iteration_requirement` (unique
+  `(tenant_id, iteration_id, requirement_id)`), `collab.release` (tenant-unique
+  number, parent required for patch/temp, non-self parent check), and
+  `collab.release_content` (unique `(tenant_id, release_id, kind, ref_id)`)
+  with the shared scope columns and checks and no foreign keys or cascades;
+  `0064`–`0072` add the single-statement concurrent scope/list, uniqueness,
+  parent and reference indexes with matching down migrations and cleanup
+  registration. `0063` down preflights `collab.policy` before dropping any
+  table: non-UUID policy subjects (such as role policies) raise a recoverable
+  preflight error with counts/sample and backup/restore or export-and-remove
+  guidance, and no policy rows are ever deleted or rewritten; event `trace_id`
+  and the per-source sequence constraint remain owned by the event migrations
+  on downgrade. `PGPlanningStore` appends the immutable planning event and
+  outbox row in the same transaction as every master mutation, enforces
+  revision CAS, parent visibility/cycle checks under a tenant-scoped advisory
+  lock, unique number/content/association mapping, scope change updates on
+  child association/content rows, and idempotent archive; event sequence
+  allocation is serialized per `(tenant, source, stream)` with a
+  transaction-scoped advisory lock and `MAX(seq)+1`, writes the request
+  `trace_id`, and rolls back master, child rows, event and outbox together if
+  any write fails. The service re-validates inside the store transaction
+  callback through transaction-aware requirement and release-content readers
+  that lock target rows (for example `SELECT ... FOR SHARE`) until commit.
+  All association/content references are checked for tenant, scope containment,
+  shared authorization and readability; archived requirements are rejected
+  with `422 INVALID_EDGE`; stored-set readability is required before
+  replacement; and bidirectional parent/child/content edges, including old
+  edges being replaced, are covered by a new scope before new replacement sets
+  or parents are validated, with any old edge outside the new scope rejecting
+  as `422 SCOPE_MISMATCH` even when the new set is empty. Every list, detail
+  and write response filters unreadable/unverifiable parent and content
+  references while preserving stored relationships. Post-sync scope changes are
+  rejected (`400 INVALID_FIELD`, `field=scope`) by both the guard and the
+  in-transaction recheck before any mutation or event, while `synced_at` stays
+  set and later edits/transitions only mark `sync_status=pending`. Events carry
+  the complete master including `goal`, `requirement_ids`, and `name` with
+  `parent_refs` unchanged; old payloads missing those fields read POST
+  defaults, and permission filtering applies on read surfaces and the T-06
+  projection.
+- Policy updates enforce scope coverage in `PolicyService.UpdatePolicy`: after
+  same-tenant validation and `policy.manage` authorization on the new scope, the
+  new scope must cover the stored scope (`ScopeCovers`). A narrowing or
+  cross-workspace target returns `422 SCOPE_MISMATCH` with a denied
+  `policy.manage` audit carrying old/new scope keys, leaves the policy and
+  revision untouched and writes no success audit; same-scope and expansion
+  updates keep revision CAS and success auditing (old/new scope keys when the
+  scope changes), while cross-tenant or missing target scopes stay hidden as
+  `404 NOT_FOUND`.
+- Slice 04 people persistence uses migrations `0040`–`0049` (after shared
+  `0001`–`0024`, template `0025`–`0026`, and requirement `0027`–`0039`): tables `collab.org`,
   `collab.org_member`, `collab.binding`, and `collab.nomination` with scope
   columns and cleanup registration but no foreign keys or cascades.
   `collab.nomination` carries `state` (`active`/`archived`) and non-negative
@@ -2942,20 +4042,115 @@ atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
   trusted caller in `ResolveForPermission`); role names and substrings are
   never mapped to permissions. HTTP requests carrying `exempt` or `permission`
   fail strict decoding with `400 INVALID_FIELD`. The resolver uses
-  `gate.vote` by default; trusted configuration selects `acceptance.decide` or
-  `acceptance.user_confirm`, and role configuration may disallow upward scope
-  fallback. Candidate denial always returns the generic `422 ROLE_FORBIDDEN`
+  `gate.vote` by default; trusted configuration selects `acceptance.decide`,
+  `acceptance.user_confirm`, or `baseline.confirm`, and role configuration may
+  disallow upward scope fallback. Baseline confirmation resolves the
+  `baseline_review` gate roles through this resolver with trusted
+  `baseline.confirm`, after baseline route authorization and still checking
+  every candidate against RBAC; public `ResolveForPermission` keeps its caller
+  `requirement.read` and `binding.read` checks. Candidate denial always returns the generic `422 ROLE_FORBIDDEN`
   without permission details; the permission and counts are written only to
   the controlled audit record.
 - Server wiring in `server/internal/handler/collabv1_routes.go` accepts
   `CollabV1GateConfig` (`collabv1.GateConfigRegistry`, a concurrency-safe
-  trusted server-side source populated by the template/gate slice) and
+  trusted server-side source populated by the template/gate slice),
   `CollabV1Requirements` (authoritative `RequirementReader` from the
-  requirement slice). A nil gate config reader never exempts and resolves
-  `gate.vote`; a nil requirement reader fails closed (`500 INTERNAL`) for
-  resolve and nomination routes until the upstream reader is wired. Policy and
-  idempotency stores remain the shared-foundation in-memory implementations
-  until their durable slices supply PG stores through `collabv1.Deps`.
+  requirement slice; defaults to `NewPGRequirementReader(h.DB)` when unset),
+  and `CollabV1ReleaseContent` (authoritative `ReleaseContentReader` for
+  non-iteration release content kinds; nil fails closed for unverified external
+  writes). A nil gate config reader never exempts and resolves `gate.vote`; a
+  nil requirement reader fails closed (`500 INTERNAL`) for resolve, nomination
+  and planning requirement references until the upstream reader is wired.
+  Policy, planning, handover, requirement, and template stores are injected as
+  PG stores through `collabv1.Deps`; idempotency uses the durable
+  `collab.request_key` PG store so replay is shared across server instances.
+
+- Epics, solution versions, and related story queries (`epic_solution.go`,
+  `epic_solution_http.go`, `epic_solution_pg.go`): `collab.epic`,
+  `collab.solution`, and `collab.story` are introduced by increment
+  `v01.0077_epic_solution_core` plus six single-statement concurrent index
+  migrations (`0078`–`0083`), including the partial unique index
+  `collab.solution_active_unique` that permits at most one unarchived active
+  version per epic and type. PG solution activation requires a transaction and
+  locks the epic row before the target version row, deactivates any active
+  sibling with a revision bump, and activates the target with a revision bump,
+  so concurrent activations serialize; competing requests for the same target
+  based on the same revision return `409 REV_CONFLICT` without side effects.
+  Epic creation requires a same-tenant confirmed baseline
+  (`409 BASELINE_REQUIRED`, `field=baseline` for unknown/draft baselines and
+  missing requirements; `404 NOT_FOUND` for cross-tenant or unreadable
+  baselines/requirements; `422 SCOPE_MISMATCH` for scope mismatches; `400
+  INVALID_FIELD` for missing/malformed values), verifies requirement/baseline
+  association and caller read permissions, and keeps the baseline and
+  requirement IDs immutable. Solution attachments are re-validated against
+  stored attachment metadata (existence, same tenant/requirement, non-empty,
+  ≤ 50 MB, no SVG filename or content type) on create and update, and the
+  caller must be able to read the parent epic and attachment. PG solution
+  creation requires a transaction, locks the parent epic row, re-checks the
+  tenant and unarchived state, and inserts in the same transaction so it
+  serializes with epic archival (only one of archive-first or create-first can
+  succeed, the other returns `422 INVALID_EDGE`). Every solution update
+  verifies `epic.read` on the parent epic, and solution responses resolve
+  attachment metadata per object through `attachment.read`, omitting file
+  identifiers and metadata with a desensitized denial audit when unreadable.
+  Stale judgment is
+  computed per request without rewriting story references; `solution_refs` keep
+  the pinned version and report `stale: true` with
+  `stale_reason: "non_current_reference"` when a referenced version is missing
+  or non-active while an active sibling exists, and a solution version is stale
+  only when referenced by an unarchived story. Archiving a solution version
+  requires an unactivated draft with no unarchived story references, and
+  archiving an epic requires no unarchived solution versions or stories; both
+  run the reference check and update in one transaction with the parent epic
+  locked first (T-09a reference writes must take the same parent epic lock) and
+  reject with `422 INVALID_EDGE` (the error catalog defines no separate
+  `SOLUTION_REFERENCED` code); archived epics and solution versions return
+  `200` with `allowed_actions: []`. Epic `progress`
+  is accepted on create and patch (the frontend simulation's write whitelist
+  omits it, and the backend keeps it to satisfy progress query/update
+  requirements). `GET /stories` in this slice is the read-core query used for
+  related-story and stale checks; story CRUD, links, and dispatch remain in
+  T-09a. Epic and solution `allowed_actions` omit `view` and list only
+  permitted write actions, matching the template/requirement/change pattern.
+
+- Story delivery, execution links, dispatch, and evidence
+  (`story_delivery.go`, `story_delivery_http.go`, `story_delivery_pg.go`,
+  `story_upstream.go`): `collab.story` delivery columns plus
+  `collab.work_link` and `collab.evidence` are introduced by transactional
+  increment `v01.0084_story_delivery_core` (which also adds
+  `collab.template.story_state_linkage_json`) and twelve single-statement
+  concurrent index migrations (`0085`–`0096`). PostgreSQL story
+  create/update/archive/links/dispatch run in one transaction and lock the
+  parent epic then the story row; creation inherits the pinned template's
+  `story_state_linkage` when omitted and story-to-epic linkage is applied
+  atomically on create and state-changing updates. Story create, links, and
+  dispatch validate the epic's pinned baseline (`confirmed` or `superseded`
+  with `confirmed_at`; draft/unconfirmed returns `409 BASELINE_REQUIRED`,
+  `field=baseline`), while epic creation remains limited to currently confirmed
+  baselines. PostgreSQL create/update transactions revalidate all written
+  solution references after locking the epic; links/dispatch revalidate issue,
+  iteration, release, and evidence targets inside the same transaction after
+  taking the epic and story locks, so archived or moved targets return
+  `422 INVALID_EDGE`/`422 SCOPE_MISMATCH` without side effects. Upstream issue,
+  run, and pull-request resolution uses a read-only `StoryIssuePort` over the
+  existing workspace/issue/agent_task_queue/github_pull_request/vcs_pull_request
+  tables (`PGStoryUpstreamPort`, cross-tenant hidden as `404 NOT_FOUND`, scope
+  mismatches `422 SCOPE_MISMATCH`); the default port is association-only, and
+  `generate_issue` requires an optional `StoryIssueCreator` port, otherwise
+  returning `400 INVALID_FIELD` (`field=issue`). Story detail and reverse
+  filters only expose/expand evidence and trace for issues, iterations,
+  releases, and explicit evidence readable by the caller in scope; hidden
+  targets remain `unavailable: true` placeholders and produce no restricted
+  details, reverse-filter hits, or evidence-gap coverage. Template
+  `story_state_linkage` validation trims keys/values, rejects duplicates after
+  normalization, and enforces the 100-entry limit. Evidence gaps report `run`,
+  `pr`, `test`, and `delivery`; upstream runs and pull requests are merged
+  read-only into story evidence views and trace. List reverse filters combine
+  with AND in both the memory and PostgreSQL stores. Memory store and handler
+  unit tests and PostgreSQL integration coverage run against the isolated
+  `collab` schema with migrations `0084`–`0096`, including pinned-baseline
+  change flow, transaction target revalidation races, and visibility/revocation
+  scenarios.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2988,10 +4183,10 @@ go test ./internal/collabv1/ ./internal/authz/ -count=1 -v
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -coverprofile=coverage.out
 COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_contract_test?sslmode=disable' \
   go test ./internal/collabv1/ ./internal/collab/migrations/ -count=1
-COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_contract_test?sslmode=disable' \
-  go test ./internal/collabv1/ ./internal/collab/migrations/ -count=1
 COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
-  go test ./internal/collabv1/ -run TestPeopleIntegrationPG -count=1 -v
+  go test ./internal/collabv1/ -run 'TestPeopleIntegrationPG|TestPlanningIntegration|TestGate' -count=1 -v
+COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
+  go test ./internal/collab/migrations -count=1 -v
 ```
 
 `COLLAB_TEST_DATABASE_URL` must point at an isolated test database whose name
@@ -3017,7 +4212,7 @@ tests for the people slice:
   key reuse, `If-Match` CAS and stale conflicts, member and binding lifecycle,
   nomination GET/PUT routes and revocation, resolver response shape and
   fail-closed wiring, pagination and cursor filter binding (`TestPeopleHTTP*`).
-- `people_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0038` and
+- `people_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0049` and
   `PGPeopleStore` — organization/member/binding persistence and revision
   behavior, unique-constraint field mapping, rollback on mid-transaction
   failure, archive/binding locking interleavings, nomination replacement and
@@ -3028,6 +4223,68 @@ tests for the people slice:
   `collab_*_test`; the test recreates only the `collab` schema test fixtures
   and skips when no such database is configured.
 
+- `planning_service_test.go`: unit coverage for slice 05 — iteration goal
+  defaults/null rejection/duplicate rejection, ordered `requirement_ids`
+  association replacement and clearing, atomic rollback on mid-transaction
+  requirement failure, read filtering and replacement guard for unreadable
+  existing references, pre-sync scope-change edge coverage and post-sync lock,
+  release name/parent/content rules (major parent optional, patch/temp parent
+  required, null/empty parent rejection, self/cycle, parent replacement), merge
+  required close guard, publish/close timestamps, archive idempotency, event
+  master/`parent_refs` shape, HTTP auth and creation permission configuration,
+  deny-wins policies, policy CRUD/validation, reopen permission and reason
+  audit phases, scope-change authorized/applied audits, and release HTTP
+  contract (`TestPlanning*`).
+- `planning_pg_integration_test.go`: real PostgreSQL migrations (shared
+  `0001`–`0024`, people `0029`–`0038`, planning `0039`–`0050` with the
+  intentional `0042`/`0049` gaps), `PGPlanningStore`, the real
+  `PGRequirementReader`, and `PGPolicyStore` — persisted goal/name/ordered
+  child rows, transactional event/outbox atomicity and rollback, unique number
+  and parent cycle errors without partial writes, scope-change child scope
+  updates, post-sync `synced_at` lock with no data/event change and
+  desensitized audit, publish/close timestamps, merge-required close, policy
+  CRUD with TEXT role subject, PG-backed authorization deny-wins, exact-scope
+  list filtering, cross-tenant hiding, and migration up/down/cleanup
+  (`TestPlanningIntegration*`).
+- `planning_remediation_test.go`: remediation regression coverage — first sync
+  `synced_at` preservation across later edits/transitions with
+  `sync_status=pending`, iterative/release post-sync scope-change rejection
+  with unchanged master/edges/events, all release content kinds validated for
+  tenant/scope/readability with missing-reader fail-closed writes, uniform
+  parent/content filtering on list/detail/write responses, stored hidden or
+  unverifiable set replacement denied without deleting rows, unchanged hidden
+  parent preservation, reverse-edge scope checks, trace propagation into
+  planning events, policy scope coverage (workspace→project narrowing and
+  cross-workspace rejected `422 SCOPE_MISMATCH` with no mutation/success audit
+  plus denied audit, same-scope and project→workspace expansion success), and
+  simultaneous scope-change plus association/content/parent replacement with
+  out-of-scope old edges (including old parent and empty replacement) rejected
+  `422 SCOPE_MISMATCH` with full rollback plus archived requirement rejection
+  (`422 INVALID_EDGE`) (`TestPlanningRemediation*`).
+- `planning_remediation_pg_integration_test.go`: PostgreSQL integration
+  coverage with real transactions and rows — sync→rename/transition→scope
+  change rejected `400 INVALID_FIELD(field=scope)` with no master/edge/rev/
+  event/outbox changes and concurrent sync-vs-PATCH checks; real
+  `PGRequirementReader` non-empty associations inside the write transaction,
+  reverse release-content edges, cross-tenant hiding and denied hidden-set
+  replacement; all content kinds isolation across list/detail/write and
+  hidden-parent filtering; per-`(tenant, source, stream)` sequences for two
+  sources each contiguous from 1, concurrent allocation without duplicates,
+  persisted `trace_id`, full rollback on outbox failure; PG policy scope
+  coverage with row/rev/audit assertions; simultaneous scope-change
+  replacement old-edge rejection for iteration requirements, release content
+  and release parent; fail-closed durable readers without transaction support;
+  requirement archive/scope-change committed before create/replace rejected
+  with zero side effects; and double-connection tests proving `LoadRequirementTx`
+  holds `FOR SHARE` so competing archive or ownership changes conflict while
+  validation runs and succeed only after commit
+  (`TestPlanningIntegrationPG*`).
+- `planning_migration_integration_test.go`: isolated-DB migration verification
+  — policy TEXT widening with UUID round trip, downgrade preflight blocking
+  role-policy rows before any table is dropped and recovery drill, 0039 event
+  compatibility no-op after event migrations and refusal of per-source
+  sequence gaps, baseline upgrade from the shared schema, and fresh
+  up/down/up round trip (`TestV01*`).
 - `contract_test.go`: scope validation/containment, association checks, strict
   decoding (non-object bodies, unknown fields, trailing content, nested
   unknown fields), body-path handling, query scope parsing, `If-Match`
@@ -3130,6 +4387,26 @@ tests for the people slice:
   pagination, HTTP authorization/audit/idempotency/If-Match flows, and
   destructive-migration/DB-constraint checks against an isolated
   `collab_*_test` database.
+- `baseline_change_test.go`, `baseline_change_remediation_test.go`,
+  `baseline_change_integration_test.go`: baseline draft/confirm lifecycle,
+  complete snapshot validation and field/substructure errors, initial
+  confirmation gates (passed review, template state/edge, confirmer roles,
+  competing initial drafts, closed requirements), change state machine,
+  stale source-baseline rejection, serial and concurrent stale change
+  decisions (`409 REV_CONFLICT` with no extra pointer/rev/baseline/event/outbox
+  writes), agent/human permission and `allowed_actions` consistency, and
+  requirement transition action suppression, with memory HTTP and isolated
+  PostgreSQL integration coverage.
+- `epic_solution_test.go`, `epic_solution_integration_test.go`: epic CRUD,
+  baseline pinning gate (`409 BASELINE_REQUIRED`), permission/cross-tenant
+  hiding, scope mismatch, progress/owner/follower validation, related
+  solution/story IDs, solution CRUD and attachment constraints (missing,
+  wrong requirement, SVG, empty, oversized, cross-tenant), activation and
+  atomic sibling deactivation, single-active invariant, stale-reference
+  judgment for solutions and stories without rewriting references, referenced
+  archive rejection, allowed-actions matrix, cursor pagination, and memory
+  plus isolated PostgreSQL HTTP/store/concurrency integration
+  (`TestEpic*`, `TestSolution*`, `TestStoryQuery*`).
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -3143,13 +4420,14 @@ tests for the people slice:
 No fixed numerical coverage threshold is mandated for this contract slice; the
 recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this contract harness: database-backed integration of
-`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance (the people
-slice tests its own PostgreSQL store and migrations separately), real
-policy/idempotency persistence, and the remaining domain slice handlers
-(baselines, changes, gates, acceptances, sync worker). Template configuration,
-the requirement workflow/notes/attachments/reviews slice, and the people
-organization slice are implemented and verified by their own unit, HTTP,
-PostgreSQL integration, and migration tests in `internal/collabv1` and
+`PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
+policy/idempotency persistence verification beyond their PG stores, and the
+remaining domain slice handlers (gates, acceptances, sync worker). The template
+configuration, requirement workflow/notes/attachments/reviews, people
+organization/resolution, handover, baseline/change lifecycle, planning
+(iterations/releases/policies), and epic/solution/story-query/story-delivery
+slices are implemented and verified by their own unit, HTTP, PostgreSQL
+integration, and migration tests in `internal/collabv1` and
 `internal/collab/migrations`; the other slices are verified when implemented.
 The mock stores and synthetic examples in this package are the contract test
 harness, not a substitute for those later integration tests.

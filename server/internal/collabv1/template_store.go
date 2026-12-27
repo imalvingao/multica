@@ -1,6 +1,7 @@
 package collabv1
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,32 +19,34 @@ import (
 // TemplateRecord is the persisted configuration record of one template
 // version in one scope.
 type TemplateRecord struct {
-	ID          string
-	Scope       Scope
-	Type        string
-	Name        string
-	Version     int64
-	State       string
-	Fields      []FieldDef
-	States      []StateDef
-	Edges       []EdgeDef
-	Gates       []GateDef
-	Acceptances []AcceptanceDef
-	Rev         int64
-	CreatedBy   string
-	UpdatedBy   string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID                string
+	Scope             Scope
+	Type              string
+	Name              string
+	Version           int64
+	State             string
+	Fields            []FieldDef
+	States            []StateDef
+	Edges             []EdgeDef
+	Gates             []GateDef
+	Acceptances       []AcceptanceDef
+	StoryStateLinkage map[string]string
+	Rev               int64
+	CreatedBy         string
+	UpdatedBy         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // TemplateConfig returns the configuration sections of a record.
 func (r TemplateRecord) TemplateConfig() TemplateConfig {
 	return TemplateConfig{
-		Fields:      r.Fields,
-		States:      r.States,
-		Edges:       r.Edges,
-		Gates:       r.Gates,
-		Acceptances: r.Acceptances,
+		Fields:            r.Fields,
+		States:            r.States,
+		Edges:             r.Edges,
+		Gates:             r.Gates,
+		Acceptances:       r.Acceptances,
+		StoryStateLinkage: cloneStringMap(r.StoryStateLinkage),
 	}
 }
 
@@ -55,26 +58,28 @@ func (r *TemplateRecord) ApplyTemplateConfig(cfg TemplateConfig) {
 	r.Edges = cfg.Edges
 	r.Gates = cfg.Gates
 	r.Acceptances = cfg.Acceptances
+	r.StoryStateLinkage = cloneStringMap(cfg.StoryStateLinkage)
 }
 
 // TemplateView is the API representation of a template version.
 type TemplateView struct {
-	ID          string          `json:"id"`
-	Scope       Scope           `json:"scope"`
-	Type        string          `json:"type"`
-	Name        string          `json:"name"`
-	Version     int64           `json:"version"`
-	State       string          `json:"state"`
-	Fields      []FieldDef      `json:"fields"`
-	States      []StateDef      `json:"states"`
-	Edges       []EdgeDef       `json:"edges"`
-	Gates       []GateDef       `json:"gates"`
-	Acceptances []AcceptanceDef `json:"acceptances"`
-	Rev         int64           `json:"rev"`
-	CreatedBy   string          `json:"created_by"`
-	UpdatedBy   string          `json:"updated_by"`
-	CreatedAt   string          `json:"created_at"`
-	UpdatedAt   string          `json:"updated_at"`
+	ID                string            `json:"id"`
+	Scope             Scope             `json:"scope"`
+	Type              string            `json:"type"`
+	Name              string            `json:"name"`
+	Version           int64             `json:"version"`
+	State             string            `json:"state"`
+	Fields            []FieldDef        `json:"fields"`
+	States            []StateDef        `json:"states"`
+	Edges             []EdgeDef         `json:"edges"`
+	Gates             []GateDef         `json:"gates"`
+	Acceptances       []AcceptanceDef   `json:"acceptances"`
+	StoryStateLinkage map[string]string `json:"story_state_linkage"`
+	Rev               int64             `json:"rev"`
+	CreatedBy         string            `json:"created_by"`
+	UpdatedBy         string            `json:"updated_by"`
+	CreatedAt         string            `json:"created_at"`
+	UpdatedAt         string            `json:"updated_at"`
 }
 
 // View renders a record as its normalized API representation.
@@ -83,22 +88,23 @@ func (r TemplateRecord) View() TemplateView {
 	cfg := rec.TemplateConfig()
 	cfg.Normalize()
 	return TemplateView{
-		ID:          rec.ID,
-		Scope:       rec.Scope,
-		Type:        rec.Type,
-		Name:        rec.Name,
-		Version:     rec.Version,
-		State:       rec.State,
-		Fields:      cfg.Fields,
-		States:      cfg.States,
-		Edges:       cfg.Edges,
-		Gates:       cfg.Gates,
-		Acceptances: cfg.Acceptances,
-		Rev:         rec.Rev,
-		CreatedBy:   rec.CreatedBy,
-		UpdatedBy:   rec.UpdatedBy,
-		CreatedAt:   formatTime(rec.CreatedAt),
-		UpdatedAt:   formatTime(rec.UpdatedAt),
+		ID:                rec.ID,
+		Scope:             rec.Scope,
+		Type:              rec.Type,
+		Name:              rec.Name,
+		Version:           rec.Version,
+		State:             rec.State,
+		Fields:            cfg.Fields,
+		States:            cfg.States,
+		Edges:             cfg.Edges,
+		Gates:             cfg.Gates,
+		Acceptances:       cfg.Acceptances,
+		StoryStateLinkage: cfg.StoryStateLinkage,
+		Rev:               rec.Rev,
+		CreatedBy:         rec.CreatedBy,
+		UpdatedBy:         rec.UpdatedBy,
+		CreatedAt:         formatTime(rec.CreatedAt),
+		UpdatedAt:         formatTime(rec.UpdatedAt),
 	}
 }
 
@@ -113,6 +119,7 @@ func cloneTemplateRecord(rec TemplateRecord) TemplateRecord {
 			rec.Edges = decoded.Edges
 			rec.Gates = decoded.Gates
 			rec.Acceptances = decoded.Acceptances
+			rec.StoryStateLinkage = decoded.StoryStateLinkage
 		}
 	}
 	return rec
@@ -315,21 +322,21 @@ type PGTemplateStore struct {
 	db PGExecutor
 }
 
-func NewPGTemplateStore(db PGExecutor) *PGTemplateStore { return &PGTemplateStore{db: db} }
+func NewPGTemplateStore(db PGExecutor) *PGTemplateStore { return &PGTemplateStore{db: bindTxDB(db)} }
 
 const templateColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
 	rev, created_by::text, updated_by::text, created_at, updated_at,
-	type, name, version, state, fields_json, states_json, edges_json, gates_json, acceptances_json`
+	type, name, version, state, fields_json, states_json, edges_json, gates_json, acceptances_json, story_state_linkage_json`
 
 func scanTemplateRow(row interface{ Scan(dest ...any) error }) (TemplateRecord, *Error) {
 	var rec TemplateRecord
 	var scopeKey string
-	var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON []byte
+	var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON []byte
 	err := row.Scan(
 		&rec.ID, &rec.Scope.TenantID, &rec.Scope.Kind, &rec.Scope.WorkspaceID, &rec.Scope.ProjectID, &scopeKey,
 		&rec.Rev, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.Type, &rec.Name, &rec.Version, &rec.State,
-		&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON,
+		&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON, &linkageJSON,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -337,13 +344,13 @@ func scanTemplateRow(row interface{ Scan(dest ...any) error }) (TemplateRecord, 
 		}
 		return TemplateRecord{}, ErrInternal()
 	}
-	if err := decodeTemplateConfigJSON(&rec, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON); err != nil {
+	if err := decodeTemplateConfigJSON(&rec, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON); err != nil {
 		return TemplateRecord{}, ErrInternal()
 	}
 	return rec, nil
 }
 
-func decodeTemplateConfigJSON(rec *TemplateRecord, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON []byte) error {
+func decodeTemplateConfigJSON(rec *TemplateRecord, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON []byte) error {
 	if err := json.Unmarshal(fieldsJSON, &rec.Fields); err != nil {
 		return err
 	}
@@ -359,30 +366,41 @@ func decodeTemplateConfigJSON(rec *TemplateRecord, fieldsJSON, statesJSON, edges
 	if err := json.Unmarshal(acceptancesJSON, &rec.Acceptances); err != nil {
 		return err
 	}
+	if len(bytes.TrimSpace(linkageJSON)) > 0 && string(bytes.TrimSpace(linkageJSON)) != "null" {
+		if err := json.Unmarshal(linkageJSON, &rec.StoryStateLinkage); err != nil {
+			return err
+		}
+	}
+	if rec.StoryStateLinkage == nil {
+		rec.StoryStateLinkage = map[string]string{}
+	}
 	cfg := rec.TemplateConfig()
 	cfg.Normalize()
 	rec.ApplyTemplateConfig(cfg)
 	return nil
 }
 
-func encodeTemplateConfigJSON(cfg TemplateConfig) (fields, states, edges, gates, acceptances []byte, err error) {
+func encodeTemplateConfigJSON(cfg TemplateConfig) (fields, states, edges, gates, acceptances, linkage []byte, err error) {
 	cfg.Normalize()
 	if fields, err = json.Marshal(cfg.Fields); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if states, err = json.Marshal(cfg.States); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if edges, err = json.Marshal(cfg.Edges); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if gates, err = json.Marshal(cfg.Gates); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if acceptances, err = json.Marshal(cfg.Acceptances); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
-	return fields, states, edges, gates, acceptances, nil
+	if linkage, err = json.Marshal(cfg.StoryStateLinkage); err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
+	return fields, states, edges, gates, acceptances, linkage, nil
 }
 
 func nullableScopeUUID(id string) any {
@@ -401,7 +419,7 @@ func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor 
 	}
 	cfg := rec.TemplateConfig()
 	cfg.Normalize()
-	fields, states, edges, gates, acceptances, err := encodeTemplateConfigJSON(cfg)
+	fields, states, edges, gates, acceptances, linkage, err := encodeTemplateConfigJSON(cfg)
 	if err != nil {
 		return TemplateRecord{}, ErrInternal()
 	}
@@ -412,12 +430,12 @@ func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor 
 	query := `INSERT INTO collab.template (
 		tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at, type, name, version, state,
-		fields_json, states_json, edges_json, gates_json, acceptances_json
+		fields_json, states_json, edges_json, gates_json, acceptances_json, story_state_linkage_json
 	)
 	SELECT $1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
 		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz, $8::text, $9::text,
 		COALESCE(MAX(version), 0) + 1, $10::text,
-		$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb
+		$11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb
 	FROM collab.template
 	WHERE tenant_id = $1::uuid AND scope_kind = $2::text AND scope_key = $5::uuid AND type = $8::text
 	RETURNING ` + templateColumns
@@ -425,19 +443,19 @@ func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor 
 		row := s.db.QueryRow(ctx, query,
 			rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 			actor, now.UTC(), rec.Type, rec.Name, state,
-			fields, states, edges, gates, acceptances,
+			fields, states, edges, gates, acceptances, linkage,
 		)
 		var out TemplateRecord
 		var scopeKey string
-		var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON []byte
+		var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON []byte
 		scanErr := row.Scan(
 			&out.ID, &out.Scope.TenantID, &out.Scope.Kind, &out.Scope.WorkspaceID, &out.Scope.ProjectID, &scopeKey,
 			&out.Rev, &out.CreatedBy, &out.UpdatedBy, &out.CreatedAt, &out.UpdatedAt,
 			&out.Type, &out.Name, &out.Version, &out.State,
-			&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON,
+			&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON, &linkageJSON,
 		)
 		if scanErr == nil {
-			if decodeErr := decodeTemplateConfigJSON(&out, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON); decodeErr != nil {
+			if decodeErr := decodeTemplateConfigJSON(&out, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON); decodeErr != nil {
 				return TemplateRecord{}, ErrInternal()
 			}
 			return out, nil
@@ -529,17 +547,18 @@ func (s *PGTemplateStore) UpdateConfig(ctx context.Context, tenantID, id string,
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	fields, states, edges, gates, acceptances, err := encodeTemplateConfigJSON(cfg)
+	fields, states, edges, gates, acceptances, linkage, err := encodeTemplateConfigJSON(cfg)
 	if err != nil {
 		return TemplateRecord{}, ErrInternal()
 	}
 	query := `UPDATE collab.template SET
 		name = $1::text, fields_json = $2::jsonb, states_json = $3::jsonb,
 		edges_json = $4::jsonb, gates_json = $5::jsonb, acceptances_json = $6::jsonb,
-		rev = rev + 1, updated_by = $7::uuid, updated_at = $8::timestamptz
-	WHERE tenant_id = $9::uuid AND id = $10::uuid AND rev = $11 AND state = 'draft'
+		story_state_linkage_json = $7::jsonb,
+		rev = rev + 1, updated_by = $8::uuid, updated_at = $9::timestamptz
+	WHERE tenant_id = $10::uuid AND id = $11::uuid AND rev = $12 AND state = 'draft'
 	RETURNING ` + templateColumns
-	row := s.db.QueryRow(ctx, query, name, fields, states, edges, gates, acceptances, actor, now.UTC(), tenantID, id, expectedRev)
+	row := s.db.QueryRow(ctx, query, name, fields, states, edges, gates, acceptances, linkage, actor, now.UTC(), tenantID, id, expectedRev)
 	rec, recErr := scanTemplateRow(row)
 	if recErr == nil {
 		return rec, nil
@@ -592,4 +611,12 @@ func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, 
 		return TemplateRecord{}, ErrInvalidEdge(fmt.Sprintf("template is in state %q, not %q", current.State, fromState))
 	}
 	return TemplateRecord{}, ErrRevConflict("")
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

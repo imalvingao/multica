@@ -297,6 +297,10 @@ func (s *HandoverService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q does not require a handover", current.State, to)))
 		return
 	}
+	if ts := findStateDef(cfg, to); ts != nil && ts.BaselineConfirmed {
+		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
+		return
+	}
 	result, createErr := s.createFromPrepared(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment)
 	if createErr != nil {
 		WriteError(w, r, createErr)

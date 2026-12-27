@@ -1261,3 +1261,67 @@ func TestTemplateHTTPActiveArchivePermissionsFallbackAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTemplateHTTPStoryStateLinkageValidation(t *testing.T) {
+	h := newTemplateHarness(t)
+	cfg := validTemplateConfig(t)
+	bodyFor := func(linkage map[string]any) map[string]any {
+		return map[string]any{
+			"scope": h.proj1Scope(), "type": "requirement", "name": "Linkage template",
+			"fields": cfg.Fields, "states": cfg.States, "edges": cfg.Edges,
+			"gates": cfg.Gates, "acceptances": cfg.Acceptances,
+			"story_state_linkage": linkage,
+		}
+	}
+	overLimit := map[string]any{}
+	for i := 0; i <= maxStoryStateLinks; i++ {
+		overLimit[fmt.Sprintf("s%d", i)] = "done"
+	}
+	rec := h.do(http.MethodPost, APIPrefix+"/templates", h.adminA, jsonBody(bodyFor(overLimit)),
+		map[string]string{HeaderIdempotencyKey: h.nextKey("linkage-create-over")})
+	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "story_state_linkage" {
+		t.Errorf("create over-limit field = %q", e.Field)
+	}
+
+	rec = h.do(http.MethodPost, APIPrefix+"/templates", h.adminA,
+		jsonBody(bodyFor(map[string]any{" done ": " active ", "in_progress": "active"})),
+		map[string]string{HeaderIdempotencyKey: h.nextKey("linkage-create")})
+	created := templateData(t, decodeSuccess(t, rec, http.StatusCreated))
+	id := created["id"].(string)
+	linkage, _ := created["story_state_linkage"].(map[string]any)
+	if len(linkage) != 2 || linkage["done"] != "active" || linkage["in_progress"] != "active" {
+		t.Errorf("created linkage = %#v", created["story_state_linkage"])
+	}
+	if _, dirty := linkage[" done "]; dirty {
+		t.Errorf("created linkage kept dirty key: %#v", linkage)
+	}
+
+	rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA, jsonBody(map[string]any{"story_state_linkage": overLimit}),
+		map[string]string{HeaderIdempotencyKey: h.nextKey("linkage-patch-over"), HeaderIfMatch: "1"})
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "story_state_linkage" {
+		t.Errorf("patch over-limit field = %q", e.Field)
+	}
+	rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA,
+		jsonBody(map[string]any{"story_state_linkage": map[string]any{"done": "active", " done ": "planned"}}),
+		map[string]string{HeaderIdempotencyKey: h.nextKey("linkage-patch-dup"), HeaderIfMatch: "1"})
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "story_state_linkage" {
+		t.Errorf("patch duplicate field = %q", e.Field)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
+	unchanged := templateData(t, decodeSuccess(t, rec, http.StatusOK))
+	if unchanged["rev"] != float64(1) {
+		t.Errorf("rejected linkage patches changed rev: %#v", unchanged["rev"])
+	}
+
+	rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA,
+		jsonBody(map[string]any{"story_state_linkage": map[string]any{" done ": " closed "}}),
+		map[string]string{HeaderIdempotencyKey: h.nextKey("linkage-patch"), HeaderIfMatch: "1"})
+	patched := templateData(t, decodeSuccess(t, rec, http.StatusOK))
+	patchedLinkage, _ := patched["story_state_linkage"].(map[string]any)
+	if patched["rev"] != float64(2) || len(patchedLinkage) != 1 || patchedLinkage["done"] != "closed" {
+		t.Errorf("patched linkage = %#v rev=%#v", patched["story_state_linkage"], patched["rev"])
+	}
+}
