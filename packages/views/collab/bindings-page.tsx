@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus } from "@multica/ui/icons";
+import { ArrowLeft, Plus } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Dialog,
@@ -315,6 +315,12 @@ export function CollabBindingsPage() {
       <CollabPageHeader
         title={t(($) => $.bindings.title)}
         subtitle={t(($) => $.bindings.subtitle)}
+        back={
+          <AppLink href={p.collab()} className="inline-flex items-center gap-1 hover:underline">
+            <ArrowLeft className="size-4" />
+            {t(($) => $.common.back)}
+          </AppLink>
+        }
         actions={
           <Button type="button" onClick={openCreate}>
             <Plus />

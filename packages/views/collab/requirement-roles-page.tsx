@@ -84,7 +84,9 @@ function buildBaselineRows(
     const meta = requirement.roles.find((entry) => entry.role.trim() === role);
     const nomination = overrides[role] ?? nominations?.[role];
     const users = nomination ? [...nomination.users] : [];
-    if (users.length === 0) continue;
+    // Keep roles defined by the requirement visible even when nobody is
+    // assigned yet, so they can be filled directly instead of retyped.
+    if (users.length === 0 && !meta) continue;
     rows.push({
       key: `server-${role}`,
       role,
@@ -194,21 +196,28 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
     setDraft(rows.filter((row) => row.key !== key));
   };
 
-  const validateRows = (list: RoleDraft[]): string | null => {
+  const validateRows = (list: RoleDraft[], baseline: RoleDraft[]): string | null => {
     const seen = new Set<string>();
+    const baselineByRole = new Map(baseline.map((row) => [row.role.trim(), row]));
     for (const row of list) {
       const role = row.role.trim();
       if (!role) return t(($) => $.requirement.roleRequired);
       if (seen.has(role)) return t(($) => $.requirement.duplicateRole);
       seen.add(role);
-      if (row.users.length === 0) return t(($) => $.requirement.peopleRequired);
+      if (row.users.length === 0) {
+        const base = baselineByRole.get(role);
+        // A requirement-defined role that has never had assignees (or was
+        // revoked) may stay empty while other roles are edited; a newly added
+        // role or one being cleared must pick at least one person.
+        if (!base || base.users.length > 0) return t(($) => $.requirement.peopleRequired);
+      }
     }
     return null;
   };
 
   const submitSave = async () => {
     if (!requirement) return;
-    const validation = validateRows(rows);
+    const validation = validateRows(rows, serverDrafts);
     if (validation) {
       setFormError(validation);
       return;
@@ -337,9 +346,9 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
   const saveConflict = collabErrorCode(saveError) === "REV_CONFLICT";
   const resolveErrorCode = collabErrorCode(resolveError);
   const blockedCode = normalizeResolveCode(resolveResult?.blocked_reason);
-  // T-04a reports exempt resolutions with allow_basis="exempt"; older
-  // payloads carried exempt_basis/exemption_basis, kept as a lenient fallback.
-  const exemptBasis = resolveResult?.exempt_basis ?? resolveResult?.allow_basis ?? null;
+  // T-04a allow_basis is a machine flag (resolved|exempt|blocked), not a
+  // human-readable reason. Only a readable exemption basis is displayed.
+  const exemptBasis = resolveResult?.exempt_basis?.trim() || null;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
@@ -418,6 +427,11 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                         </span>
                         <CollabModeBadge mode={row.mode} />
                       </div>
+                    ) : null}
+                    {row.role.trim() && row.users.length === 0 ? (
+                      <Badge variant="warning" className="mt-5">
+                        {t(($) => $.requirement.unassigned)}
+                      </Badge>
                     ) : null}
                     <Button
                       type="button"

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "@multica/ui/icons";
-import { Button } from "@multica/ui/components/ui/button";
+import { Button, buttonVariants } from "@multica/ui/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -175,10 +175,18 @@ export function CollabOrgsPage() {
         title={t(($) => $.orgs.title)}
         subtitle={t(($) => $.orgs.subtitle)}
         actions={
-          <Button type="button" onClick={openCreate}>
-            <Plus />
-            {t(($) => $.orgs.create)}
-          </Button>
+          <>
+            <AppLink
+              href={p.collabBindings()}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              {t(($) => $.bindings.title)}
+            </AppLink>
+            <Button type="button" onClick={openCreate}>
+              <Plus />
+              {t(($) => $.orgs.create)}
+            </Button>
+          </>
         }
       />
 

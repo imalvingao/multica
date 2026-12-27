@@ -198,6 +198,10 @@ describe("CollabOrgsPage", () => {
 
     expect(await screen.findByText("Quality Group")).toBeInTheDocument();
     expect(screen.getByText("Design Group")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Role bindings" })).toHaveAttribute(
+      "href",
+      "/acme/collab/bindings",
+    );
     expect(collabCalls(harness, "GET", "/__placeholder__")).toHaveLength(0);
 
     const listCall = harness.server
@@ -404,6 +408,7 @@ describe("CollabBindingsPage", () => {
     renderPage(<CollabBindingsPage />);
 
     expect(await screen.findByRole("link", { name: "Quality Group" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "/acme/collab");
     expect(screen.getByText("Primary")).toBeInTheDocument();
     expect(screen.queryByText("All must approve")).toBeNull();
 
@@ -532,6 +537,62 @@ describe("CollabRequirementRolesPage", () => {
     ]);
   }, 20000);
 
+  it("keeps requirement-defined unassigned roles visible and editable", async () => {
+    const harness = setup({
+      requirements: [
+        {
+          id: REQ,
+          scope: projectScope,
+          title: "Checkout flow",
+          roles: [
+            { role: "owner", users: [], mode: null },
+            { role: "approver", users: [], mode: null },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
+
+    expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
+    expect(screen.queryByText("No roles assigned")).toBeNull();
+    expect(screen.getAllByText("Unassigned")).toHaveLength(2);
+
+    // Editing one role must not force assigning every other empty role.
+    await user.click(await screen.findByRole("checkbox", { name: "owner: Ada" }));
+    await user.click(screen.getByRole("button", { name: "Save roles" }));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Save roles" }) as HTMLButtonElement).disabled).toBe(true),
+    );
+    const putCalls = collabCalls(harness, "PUT", `/api/collab/v1/requirements/${REQ}/nominations/`);
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0]!.path).toContain("/nominations/owner");
+    expect(JSON.parse(putCalls[0]!.body ?? "{}")).toEqual({ users: [USER_A] });
+    expect(harness.server.snapshot().requirements.find((row) => row.id === REQ)?.roles).toEqual([
+      { role: "owner", users: [USER_A], mode: null },
+      { role: "approver", users: [], mode: null },
+    ]);
+
+    // A revoked nomination still keeps its requirement-defined row visible.
+    const revoke = harness.server.handle({
+      method: "PUT",
+      path: `/api/collab/v1/requirements/${REQ}/nominations/approver`,
+      headers: {
+        "content-type": "application/json",
+        "x-tenant-id": TENANT,
+        "if-match": "0",
+        "idempotency-key": "revoke-empty-approver",
+      },
+      body: JSON.stringify({ users: [] }),
+    });
+    expect(revoke.status).toBe(200);
+    cleanup();
+    renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
+    expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("approver")).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "approver: Bo" })).toBeInTheDocument();
+  }, 20000);
+
   it("previews resolution from the requirement role first, then workspace and tenant bindings", async () => {
     setup();
     const user = userEvent.setup();
@@ -590,7 +651,7 @@ describe("CollabRequirementRolesPage", () => {
     expect(result.getByText("All must approve")).toBeInTheDocument();
   }, 20000);
 
-  it("shows exempt resolution with the server allow basis", async () => {
+  it("shows exempt resolution without treating allow_basis as a readable reason", async () => {
     setup();
     const user = userEvent.setup();
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
@@ -603,8 +664,11 @@ describe("CollabRequirementRolesPage", () => {
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Exempt")).toBeInTheDocument();
     expect(
-      screen.getByText("Resolution is skipped for this role. Basis: exempt"),
+      screen.getByText(
+        "This role is marked exempt by the server and does not participate in resolution. No exemption basis was recorded.",
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Basis: exempt/)).toBeNull();
 
     await user.clear(stage);
     await user.type(stage, "noop");
@@ -612,7 +676,9 @@ describe("CollabRequirementRolesPage", () => {
     await user.type(role, "owner");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(
-      await screen.findByText("Resolution is skipped for this role. Basis: exempt"),
+      await screen.findByText(
+        "This role is marked exempt by the server and does not participate in resolution. No exemption basis was recorded.",
+      ),
     ).toBeInTheDocument();
   });
 
