@@ -523,7 +523,7 @@ Shared value shapes:
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
 | 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
-| 11, 12 | `gates(scope, subject, stage, proof)`; `gates/{id}/vote(result, reason, return_to, proof)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Stage gates freeze the pinned template gate config and resolved human roster, support `all`/`any`/`sequential` countersign, current/previous return and resubmission rounds, separation-of-duties with explicit override recording the actual checker, and explicit exemption. Gate decisions return result, actual human actor, round, source, and next executable stage; human decisions submit `pass`/`return`/`reject`; `pending`, `partially_passed`, `passed`, `returned`, `rejected`, and `exempt` are gate states (`pending` and `exempt` system-generated). Acceptance human decisions submit `passed`, `returned`, or `rejected`. See section 6.11 for stage-gate behavior. |
+| 11, 12 | `gates(scope, subject, stage, proof, actual_executor_user_id)`; `gates/{id}/vote(result, reason, return_to, proof)`; `gates/{id}/reopen(proof, actual_executor_user_id)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Stage gates freeze the pinned template gate config and resolved human role-group roster, enforce pinned stage order and `all`/`any`/`sequential` countersign within every role group, support current/previous return with superseded rework rounds, actual-executor separation-of-duties with satisfiability checks and explicit override recording the actual checker and basis, whole-gate template exemption after evidence validation, pause/reopen when checker eligibility changes, and the EX-16 effective-round close/archive guard. Gate decisions return result, actual human actor, round, source, and next executable stage; human decisions submit `pass`/`return`/`reject`; `pending`, `partially_passed`, `passed`, `returned`, `rejected`, `exempt`, `paused`, and `superseded` are gate states (`pending`, `exempt`, `paused`, and `superseded` system-generated). Acceptance human decisions submit `passed`, `returned`, or `rejected`. See section 6.11 for stage-gate behavior. |
 | 13, 14 | `GET events?entity&since&format`; `GET context?task_id&as_of`; `GET notices`; `notices/{id}/read` | Timeline or authorized export; task context `{principal, refs, relations, valid_at}`; read state. Events are immutable; there is no update route. |
 
 ### 6.2 Baseline confirmation, handover, and common examples
@@ -2973,118 +2973,185 @@ Dispatch request binding main and execution sub-issues:
 `POST /gates` submits one stage-gate round for a requirement. The request body
 contains `scope` (the request scope must cover the requirement scope), `subject`
 (`{kind: "requirement", id: canonical UUID}`), `stage` (the configured gate
-`stage` key), and optional `proof`. Human principals and agents may submit;
-the response records `submitted_by`, `submitted_by_kind` (`user` or `agent`),
-and, when applicable, `submitted_by_user` (the agent's effective user without
-granting the agent checker rights). The gate rule set is read once from the
-requirement's pinned template (`template_id`, `template_version`,
-`template_rev`) and frozen into the gate snapshot (`stage`, `name`, `enabled`,
-`roles`, `countersign_mode`, `evidence_required`, `allow_exempt`,
-`separation_of_duties`, `handover_required`, `return_to`, and the enabled
-`stage_order` in template order). Later template edits never change an existing
-round. A stage that is not configured or is disabled in the pinned template is
-rejected with `422 INVALID_EDGE`; ordinary internal subtasks are not required to
-configure a gate for every node.
+`stage` key), optional `proof`, and optional `actual_executor_user_id` (agent
+submissions only). Human principals and agents may submit; the response records
+`submitted_by`, `submitted_by_kind` (`user` or `agent`), `submitted_by_user`
+(the agent's effective user, or the human submitter), and
+`actual_executor_user_id` when known. For a human submission the submitter is
+the actual executor. For an agent submission, `actual_executor_user_id` is an
+optional canonical UUID identifying the human who actually executed the work;
+when omitted, the submission has no recorded human executor and
+`submitted_by_user`/the effective user is trigger/proxy attribution used only
+for audit and notifications, never as the executor for separation of duties.
+
+The gate rule set is read once from the requirement's pinned template
+(`template_id`, `template_version`, `template_rev`) and frozen into the gate
+snapshot (`stage`, `name`, `enabled`, `roles`, `countersign_mode`,
+`evidence_required`, `allow_exempt`, `separation_of_duties`,
+`handover_required`, `return_to`, and the enabled `stage_order` in template
+order). Later template edits never change an existing round. A stage that is
+not configured or is disabled in the pinned template is rejected with
+`422 INVALID_EDGE`; ordinary internal subtasks are not required to configure a
+gate for every node.
+
+Stage order is enforced from the pinned `stage_order`: every prior enabled stage
+must have a latest effective `passed` or `exempt` round before a later stage may
+be submitted, so skipping a stage is `422 INVALID_EDGE` with a prior-stage
+not-passed message. The gate engine tracks only effective gate rounds; it does
+not force requirement business-state transitions. Returned and rejected rounds
+are reworked by submitting a new round at the same stage. A
+`return_to=previous` decision returns to the nearest preceding enabled stage (or
+the current stage when none precedes), marks the target and later stages'
+effective `passed`/`exempt`/active rounds as `superseded` atomically while the
+returning round becomes `returned`, and preserves every historical round and
+vote as immutable queryable history. Successor stages then reject submission
+until the target stage passes/exempts again, and resubmitting the target creates
+a new round linked through `previous_gate_id` with the next round number.
 
 For each configured role, the server calls the trusted people-resolution
-pipeline (`ResolveGateCheckers`) and freezes the resolved human checkers into
-`roster` (`role`, `users`, `source`, `mode`, `policy_rev`) and `checkers`.
-Resolution errors are returned before any gate row is created: no configured
-or resolved checker is `422 ROLE_UNMAPPED` with `角色未分配`, a candidate
-without human `gate.vote` permission is `422 ROLE_FORBIDDEN`, and resolution is
-audited. An active (`pending` or `partially_passed`) gate rejects another
-submission for the same requirement and stage (`422 INVALID_EDGE`); a `passed`
-or `exempt` gate is terminal for that stage and also rejects resubmission.
-A `returned` or `rejected` round can be resubmitted: the next round receives
+pipeline (`ResolveGateCheckers`, ignoring legacy gate configuration rows) and
+freezes the resolved human checkers into `roster` (`role`, `users`, `source`,
+`mode`, `policy_rev`) and `checkers`. Every configured role group is retained
+in the roster, including the same user appearing across multiple role groups;
+each group's `mode` is the pinned `countersign_mode`. Resolution errors are
+returned before any gate row is created: no configured or resolved checker is
+`422 ROLE_UNMAPPED` with `角色未分配`, and a candidate without human
+`gate.vote` permission is `422 ROLE_FORBIDDEN`; resolution is audited.
+Per-role or resolver-reported exemption is not supported; only whole-gate
+template exemption is recognized. An active (`pending` or `partially_passed`)
+gate rejects another submission for the same requirement and stage
+(`422 INVALID_EDGE`); a `passed` or `exempt` gate is terminal for that stage and
+also rejects resubmission until superseded by a previous-stage return. A
+`returned`, `rejected`, or `superseded` round can be resubmitted and receives
 `round = previous.round + 1`, `previous_gate_id`, a newly frozen roster, and no
-inherited votes; earlier rounds and their votes remain queryable.
+inherited votes. A `paused` round cannot be resubmitted through `POST /gates`
+and must use the explicit `POST /gates/{id}/reopen` action.
 
-Explicit exemption: when the pinned gate configuration sets `allow_exempt`
-true (or the configured resolver action reports explicit exemption with basis
-`gate_config`), submission creates a system-generated `exempt` record with
-`source: "exempt"`, `exempt: true`, a non-empty `basis`
-(`template_allow_exempt` or `gate_config`), empty roster/checkers/votes, and no
-evidence requirement. No path exempts a gate unless the pinned configuration
-explicitly allows it; a missing checker otherwise blocks and never silently
-passes. Exemption emits `gate.exempted` and an audit record.
+Explicit exemption: only when the pinned template gate sets `allow_exempt`
+true (whole gate), submission creates a system-generated `exempt` record with
+`source: "exempt"`, `exempt: true`, `basis: "template_allow_exempt"`, empty
+roster/checkers/votes, and `decided_by`/`decided_at` empty (system-generated,
+never the submitter or agent). Evidence validation runs before the exemption
+branch: when `evidence_required` is also true and `proof` is missing, submission
+returns `422 EVIDENCE_REQUIRED` and creates no gate row. No independent
+exemption approval/request and no `gate_config` exemption basis exist; a
+missing checker otherwise blocks and never silently passes. Exemption emits
+`gate.exempted`, an outbox row, an audit record, and no checker notices.
 
 `POST /gates/{id}/vote` is a human-only `gate.vote` action requiring
 `If-Match: rev`; agents are rejected with `403 HUMAN_REQUIRED` and are not
 members of eligible rosters. Body fields are `result` (`pass`, `return`,
 `reject`), optional `reason` (required and non-empty for `return`/`reject`, at
-most 4000 characters), optional `proof`, and optional `return_to` (`current`
-or `previous`, valid only for `return`). Only a checker in the frozen roster
-may vote; duplicate voting in a round is `422 INVALID_EDGE`; sequential
-countersign requires voting in frozen roster order. `countersign_mode` controls
-completion: `all` requires every roster checker to pass, `any` passes on the
-first pass, and `sequential` requires every checker to pass in order. A partial
-pass moves the round to `partially_passed` without advancing the stage. Any
-`return` or `reject` terminates the round immediately and records the opinion,
-`decided_by` (the actual human checker), and `decided_at`. `return_to=previous`
-is allowed only when the frozen configuration's `return_to` is `previous`
-(otherwise `422 INVALID_EDGE`) and sets `returned_stage` to the preceding
-enabled stage (or the current stage when none exists). Passing or exemption
-sets `next_executable_stage` to the next enabled configured stage (or omits the
-next stage value when none follows); returned/rejected rounds report the
-current or returned stage as `next_executable_stage`. A stale `If-Match` or a
-losing concurrent vote returns `409 REV_CONFLICT` with no writes; a vote on a
-terminal gate returns `422 INVALID_EDGE`.
+most 4000 characters; also required for an explicit SoD override), optional
+`proof`, and optional `return_to` (`current` or `previous`, valid only for
+`return`). Only a checker in a frozen role group may vote; duplicate voting in
+a round is `422 INVALID_EDGE`. `countersign_mode` applies inside each role
+group and every configured role group must be satisfied before the gate passes:
+`all` requires every member of the group to pass, `any` passes the group on the
+first pass from any member of that group, and `sequential` requires every
+member of the group to pass in the group's frozen order (a checker present in
+multiple sequential groups votes only when next in each group). No single role
+group can pass the whole gate; a partial pass moves the round to
+`partially_passed` without advancing the stage. Any `return` or `reject`
+terminates the round immediately and records the opinion, `decided_by` (the
+actual human checker), and `decided_at`. `return_to=previous` is allowed only
+when the frozen configuration's `return_to` is `previous` (otherwise
+`422 INVALID_EDGE`) and sets `returned_stage` to the nearest preceding enabled
+stage (or the current stage when none exists), superseding target and later
+effective rounds as described above. Passing or exemption sets
+`next_executable_stage` to the next enabled configured stage (or omits the next
+stage value when none follows); returned/rejected rounds report the current or
+returned stage as `next_executable_stage`. A stale `If-Match` or a losing
+concurrent vote returns `409 REV_CONFLICT` with no writes; a vote on a
+non-active gate returns `422 INVALID_EDGE`. If a frozen checker's human
+`gate.vote` permission is revoked, reading or voting on the active gate pauses
+it to `paused` (emitting `gate.paused` and `gate.pause` audit) and an explicit
+`POST /gates/{id}/reopen` (requiring `If-Match` on the paused rev and
+`gate.create`) opens a fresh round with a re-resolved roster while preserving
+all old rounds and votes immutable.
 
-Separation of duties: `separation_of_duties` defaults to true. When true, the
-human who submitted the gate (the executor) cannot also check it: the attempt
-returns `403 DENIED`, writes no vote or event, and records a denied
-`gate.vote` audit. When the pinned configuration explicitly sets
-`separation_of_duties: false`, the same person may vote; the vote and gate
-truthfully record `actual_checker`, `separation_of_duties: false`, and
-`separation_of_duties_override: true` in the view, decision response, event,
-and success audit. An agent submission boundary and the human checker record
-apply regardless of countersign mode.
+Separation of duties compares the actual human executor. When
+`separation_of_duties` is true (default), the actual executor cannot check the
+gate: a vote attempt returns `403 DENIED`, writes no vote or event, and records
+a denied `gate.vote` audit. At submission time the server checks that the
+resolved roster can satisfy the countersign without the executor: an
+`all`/`sequential` role group that includes the executor, or an `any` role group
+with no eligible non-executor, is rejected before any gate row is created with
+`422 INVALID_EDGE` and the message
+`检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任`, with no silent
+downgrade or stuck pending gate. When the pinned configuration explicitly sets
+`separation_of_duties: false`, the same person may vote, but an explicit
+reason is required and the vote and gate truthfully record
+`actual_checker`, `separation_of_duties: false`,
+`separation_of_duties_override: true`, and
+`separation_of_duties_override_basis: "stage_gate.separation_of_duties=false"`
+in the vote view, decision response, event, success audit, and persisted vote
+(`sod_override_basis`). A pure agent submission without a recorded human
+executor has no executor subject to SoD, so an eligible authorized human
+checker is not blocked by proxy attribution.
 
 The architecture-design node is executed through the same stage-gate engine:
-a template configures its stage (for example `S2`) with the required roles
-(for example `tech_manager` approval and optional `developer`
-implementability countersign), and checkers pass/return through the generic
-endpoint above. No requirement-domain architecture editing is introduced.
+a template configures its stage (for example `S2`) with the required role
+groups (for example `tech_manager` approval and `developer` implementability
+countersign), and checkers pass/return through the generic endpoint above. No
+requirement-domain architecture editing is introduced.
 
 `GET /gates` accepts query scope plus `view=all|pending|to_me|submitted`,
-optional comma-separated `status` values, `subject_kind=requirement`,
-`subject_id` or `requirement_id`, `stage`, and standard pagination; each item
-is authorized with `gate.read` object authorization and sorted by
-`updated_at DESC, id DESC`. `to_me` lists active gates for which the caller is
-an eligible checker under the frozen roster, sequential order, duplicate-vote,
-and separation-of-duties rules; `pending` lists active gates; `submitted`
-lists gates the caller submitted directly or through an agent task effective
-user. `GET /gates/{id}` reads one record with `gate.read` and eligible
-`allowed_actions` (`["vote"]` only for an eligible human active-gate checker).
-Cross-tenant reads/writes and missing IDs return `404 NOT_FOUND`. Response
-objects include `id`, `scope`, `rev`, `subject`, `stage`, `name`, `round`,
-`template_id`, `template_version`, `template_rev`, `status`, `source`,
-optional `basis`, `exempt`, frozen `config`, `roster`, `checkers`, `votes`,
-optional `proof`, submitter fields, `return_to`/`returned_stage` when set,
+optional comma-separated `status` values (`pending`, `partially_passed`,
+`passed`, `returned`, `rejected`, `exempt`, `paused`, `superseded`),
+`subject_kind=requirement`, `subject_id` or `requirement_id`, `stage`, and
+standard pagination; each item is authorized with `gate.read` object
+authorization and sorted by `updated_at DESC, id DESC`. `to_me` lists active
+gates for which the caller is an eligible checker under the frozen role groups,
+group countersign rules, sequential order, duplicate-vote, and separation-of-
+duties rules; `pending` lists active gates; `submitted` lists gates the caller
+submitted directly or through an agent task effective user. `GET /gates/{id}`
+reads one record with `gate.read` and eligible `allowed_actions` (`["vote"]`
+only for an eligible human active-gate checker, `["reopen"]` for a paused gate
+when the caller may `gate.create`). Cross-tenant reads/writes and missing IDs
+return `404 NOT_FOUND`. Response objects include `id`, `scope`, `rev`,
+`subject`, `stage`, `name`, `round`, `template_id`, `template_version`,
+`template_rev`, `status`, `source`, optional `basis`, `exempt`, frozen `config`,
+`roster`, `checkers`, `votes`, optional `proof`, submitter fields, optional
+`actual_executor_user_id`, `return_to`/`returned_stage` when set,
 `next_executable_stage`, optional `outcome_reason`/`previous_gate_id`/
 `decided_by`/`decided_at`, and audit timestamps. Vote items expose
-`actual_checker`, `separation_of_duties`, and
-`separation_of_duties_override`. The vote response repeats `result`,
-`actual_checker`, `round`, `source`, `status`, `next_executable_stage`,
-`return_to`/`returned_stage` when relevant, the vote item, and `event_id`.
+`actual_checker`, `separation_of_duties`,
+`separation_of_duties_override`, and
+`separation_of_duties_override_basis` when overridden. The vote response
+repeats `result`, `actual_checker`, `round`, `source`, `status`,
+`next_executable_stage`, `return_to`/`returned_stage` when relevant, the vote
+item, optional `superseded_gate_ids`, and `event_id`.
 
 Gate writes append immutable process events on stream `requirement:<id>` with
 source `demand` and contiguous per-`(tenant, source, stream)` sequence, plus an
 outbox row and notices in the same transaction: `gate.submitted`,
 `gate.resubmitted` (round > 1), `gate.exempted`, `gate.partially_passed`,
-`gate.passed`, `gate.returned`, and `gate.rejected`. Event payloads carry the
-gate/subject/stage/round/status/source, submitter kind and effective user,
-frozen config/roster/checkers, proof presence, result, `actual_checker`,
-`checker_role`, SoD flags, return target/returned stage, and next executable
-stage; submission notifies the frozen checkers, while terminal pass/return/
-reject notifies the submitter's effective user when present. Audit actions
-`gate.create` and `gate.vote` record desensitized gate metadata (scope, stage,
-round, template refs, status/source/exempt/basis, rev, roster/checker counts,
-result/actual checker/SoD flags, event ID, and reason-presence booleans without
-reason text). Under EX-16, closing or archiving a requirement while any active
-(`pending` or `partially_passed`) stage gate is in flight returns `409
-GATE_PENDING` without mutating the requirement; returned, rejected, passed, and
-exempt rounds do not block.
+`gate.passed`, `gate.returned`, `gate.rejected`, and `gate.paused`. Event
+payloads carry the gate/subject/stage/round/status/source, submitter kind and
+effective user, `actual_executor_user_id`, frozen config/role-group roster/
+checkers, proof presence, result, `actual_checker`, `checker_role`, SoD flags
+and `sod_override_basis`, return target/returned stage, `superseded_gate_ids`,
+and next executable stage; submission notifies the frozen checkers, while
+terminal pass/return/reject notifies the submitter's effective user when
+present. Exempted gates carry `source: "exempt"` and `basis:
+"template_allow_exempt"` with no notices. Audit actions `gate.create`,
+`gate.vote`, `gate.pause`, and `gate.reopen` record desensitized gate metadata
+(scope, stage, round, template refs, status/source/exempt/basis, rev,
+roster/checker counts, actual executor, invalid checkers for pause, result/
+actual checker/SoD flags and basis, superseded gate IDs, event ID, and
+reason-presence booleans without reason text). Under EX-16, closing or archiving
+a requirement returns `409 GATE_PENDING` without mutating the requirement when:
+any gate is active (`pending`/`partially_passed`), or the requirement has left
+its template initial state (or has any gate round) and any enabled required
+stage gate lacks a latest effective `passed`/`exempt` round (missing,
+pending/partial, returned/rejected not repassed, superseded, or paused). A
+requirement still in its template initial state with no gate rounds may be
+closed or archived early; in-flight handovers continue to return
+`409 HANDOVER_LOCKED`. The guard and gate open share the requirement row lock
+(and in-memory subject lock) and revalidate inside the write transaction so a
+closed requirement can never end with an active gate under concurrency. The
+same guard is reusable by later acceptance/release close flows.
 
 Create response (`201 Created`):
 
@@ -3644,6 +3711,7 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | POST | `/gates` | `gate.create` | body | Submit stage gate deliverables (agents may submit) |
 | GET | `/gates/{id}` | `gate.read` | resource | Get stage gate record |
 | POST | `/gates/{id}/vote` | `gate.vote` | resource | Vote on stage gate: pass, return, reject (human only, round and roster frozen) |
+| POST | `/gates/{id}/reopen` | `gate.create` | resource | Reopen a paused stage gate as a new round after checker eligibility changes |
 | GET | `/acceptances` | `acceptance.read` | query | List acceptance stages |
 | POST | `/acceptances` | `acceptance.create` | body | Create acceptance stage (stage_acceptance, final_acceptance, user_final) |
 | GET | `/acceptances/{id}` | `acceptance.read` | resource | Get acceptance stage |
@@ -3757,16 +3825,19 @@ not silently re-pin it. Missing test evidence is shown as a missing item
 and retry-ID rules apply to these events.
 
 Stage-gate events (`gate.submitted`, `gate.resubmitted`, `gate.exempted`,
-`gate.partially_passed`, `gate.passed`, `gate.returned`, `gate.rejected`) use
-the same envelope on stream `requirement:<id>` with source `demand` and carry
-the frozen gate configuration/roster/checkers, stage, round, status, source,
-submitter kind/effective user, proof presence, result, actual checker, checker
-role, separation-of-duties flags, return target/returned stage, and next
-executable stage. `gate.submitted`/`gate.resubmitted` notify the frozen
-checkers; terminal pass/return/reject events notify the submitter's effective
-user when present. Exempted gates carry `source: "exempt"` and a non-empty
-`basis` (`template_allow_exempt` or `gate_config`). Gate mutations write the
-event, outbox row, notices, gate/vote rows, and revision update atomically.
+`gate.partially_passed`, `gate.passed`, `gate.returned`, `gate.rejected`,
+`gate.paused`) use the same envelope on stream `requirement:<id>` with source
+`demand` and carry the frozen gate configuration/role-group roster/checkers,
+stage, round, status, source, submitter kind/effective user,
+`actual_executor_user_id`, proof presence, result, actual checker, checker
+role, separation-of-duties flags and `sod_override_basis`, return
+target/returned stage, `superseded_gate_ids`, and next executable stage.
+`gate.submitted`/`gate.resubmitted` notify the frozen checkers; terminal
+pass/return/reject events notify the submitter's effective user when present.
+Exempted gates carry `source: "exempt"` and `basis: "template_allow_exempt"`
+(`decided_by` empty, no notices); paused events list `invalid_checkers`. Gate
+mutations write the event, outbox row, notices, gate/vote rows, and revision
+update atomically.
 
 Envelope and baseline event sample:
 
@@ -4259,31 +4330,47 @@ atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
 `NewPGHandoverStoreWithTx`; transitions across `handover_required` edges call
 `HandoverService.CreateFromTransition` inside the same transactional flow.
 - Stage-gate persistence uses two isolated tables introduced by
-  `v01.0097_gate` (`collab.gate`) and `v01.0098_vote` (`collab.vote`) plus
+  `v01.0097_gate` (`collab.gate`) and `v01.0098_vote` (`collab.vote`), the
   single-statement concurrent index migrations `v01.0099_gate_scope_list_idx`,
   `v01.0100_gate_subject_list_idx`, `v01.0101_gate_active_unique` (partial
   unique on active `pending`/`partially_passed` gate per tenant/subject/stage),
-  `v01.0102_vote_scope_list_idx`, and `v01.0103_vote_gate_list_idx`, with
-  matching down migrations and cleanup registration. Constraints enforce scope
-  and rev shapes, allowed gate status/source/kind/return values, unique
-  `(tenant, subject_kind, subject_id, stage, round)`, unique vote per gate and
-  user, vote result enum, reason-required-for-return/reject, proof JSON object
-  shape, and `sod_override` only when separation of duties is disabled; there
-  are no foreign keys or cascades. Public stage-gate behavior lives in
+  `v01.0102_vote_scope_list_idx`, and `v01.0103_vote_gate_list_idx`, plus
+  `v01.0104_gate_remediation` (`actual_executor_user_id` on `gate`,
+  `sod_override_basis` on `vote`, and `gate_status_check` widened for `paused`
+  and `superseded`), with matching down migrations and cleanup registration.
+  Constraints enforce scope and rev shapes, allowed gate status/source/kind/
+  return values, unique `(tenant, subject_kind, subject_id, stage, round)`,
+  unique vote per gate and user, vote result enum,
+  reason-required-for-return/reject, proof JSON object shape, and
+  `sod_override` only when separation of duties is disabled; there are no
+  foreign keys or cascades. Public stage-gate behavior lives in
   `server/internal/collabv1/gate_models.go`, `gate_store.go`,
-  `gate_store_pg.go`, and `gate_http.go` (`GateService`, `PGGateStore`,
-  `MemoryGateStore`, `RegisterGateRoutes`), wired from
+  `gate_store_pg.go`, `gate_http.go`, and `subject_lock.go` (`GateService`,
+  `PGGateStore`, `MemoryGateStore`, `RegisterGateRoutes`), wired from
   `server/internal/handler/collabv1_routes.go` with
   `NewPGGateStoreWithTx` and the shared people/template/requirement/audit
-  services; `requirement_http.go` calls `HasPendingGate` (EX-16) before
-  closing/archiving and rejects with `409 GATE_PENDING` while an active gate is
-  in flight. PostgreSQL creation/voting uses a transaction-scoped advisory lock
-  on tenant/subject/stage and row locks; gate rev CAS, round allocation,
-  frozen snapshot/roster, vote rows, event/outbox/notices, and audit all commit
-  atomically. The service resolves human checkers through `ResolveGateCheckers`
-  (which reuses the trusted T-04a pipeline with `gate.vote`), audits
-  `gate.create`/`gate.vote` success and denied votes without reason text, and
-  records explicit exemption only from the pinned gate configuration.
+  services. `requirement_http.go` builds a reusable
+  `GatePendingChecker.CheckRequirementGateGuard` (EX-16 over active gates and
+  latest effective passed/exempt rounds) and passes it to
+  `ApplyTransitionGuarded`/`ArchiveGuarded`, which lock the requirement row and
+  revalidate inside the write transaction before closing/archiving; the same
+  guard is available to later acceptance/release close flows. `PGGateStore`
+  joins the middleware request transaction through `bindTxDB`/`bindTxStarter`
+  (nested savepoints) and locks the requirement row `FOR UPDATE` in
+  create/vote/pause so gate open and close/archive serialize; gate rev CAS,
+  round allocation, frozen snapshot/role-group roster, vote rows, cross-stage
+  supersede updates, event/outbox/notices, and request-layer audit commit
+  atomically with the response and idempotency record. Direct store calls
+  outside a request transaction use their own transaction and do not include the
+  HTTP success audit. The service resolves human checkers through
+  `ResolveGateCheckers` (reusing the trusted T-04a pipeline with `gate.vote`
+  while ignoring legacy gate configuration rows), verifies role-group
+  countersign satisfiability and stage order, tracks actual executor semantics,
+  pauses active gates when frozen checkers lose `gate.vote` permission, supports
+  explicit `POST /gates/{id}/reopen`, audits `gate.create`/`gate.vote`/
+  `gate.pause`/`gate.reopen` (including denied votes) without reason text, and
+  records exemption only from the pinned template's whole-gate `allow_exempt`
+  after evidence validation.
 - `GET /requirements` filters by view and query filters in the store, then
   applies per-item `requirement.read` object authorization and cursor paging
   over `updated_at DESC, id DESC` keys. `GET /attachments` filters per item by
@@ -4708,19 +4795,27 @@ tests for the people slice:
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
 - `gate_http_test.go`, `gate_integration_test.go`: pinned stage-gate config
-  snapshot and roster freezing, evidence/role resolution failures, explicit
-  exemption (`template_allow_exempt`/`gate_config`) with `gate.exempted`
-  events/audit and no silent pass, all/any/sequential countersign, current and
-  previous return with reason retention, rejected rounds, resubmission round
-  allocation and previous-round vote retention, separation-of-duties denial and
-  explicit override with truthful actual-checker records, architecture-design
-  stage role checks/approvals, agent submission boundary and `403
-  HUMAN_REQUIRED`/`403 DENIED` vote rejection, list views/filters/pagination and
-  per-item authorization, cross-tenant hiding, EX-16 close/archive
-  `GATE_PENDING` blocking, template pinning under later template versions, and
-  PostgreSQL HTTP/store persistence, event/outbox/notice/audit rows, and
-  concurrent vote revision conflicts against an isolated `collab_*_test`
-  database.
+  snapshot and role-group roster freezing (multi-role countersign where one
+  role group cannot pass the whole gate, cross-role duplicate members, and
+  `all`/`any`/`sequential` within each group), evidence-before-exemption and
+  executable evidence failures, whole-gate `allow_exempt` (`template_allow_exempt`)
+  with `gate.exempted` events/audit and no notices/votes, stage-order
+  enforcement (skip rejection, prior-stage prerequisite, return-to-previous
+  supersede chain and successor blocking), current and previous return with
+  reason retention, rejected rounds, resubmission round allocation and
+  previous-round vote retention, actual-executor separation-of-duties with
+  create-time satisfiability blocking, agent human-executor attribution vs pure
+  agent proxy semantics, explicit override with required reason and basis, pause
+  on revoked checker permission and reopen new round preserving old votes,
+  architecture-design stage role checks/approvals, agent submission boundary and
+  `403 HUMAN_REQUIRED`/`403 DENIED` vote rejection, list views/filters/pagination
+  and per-item authorization, cross-tenant hiding, EX-16 close/archive
+  `GATE_PENDING` blocking for active/missing/returned/rejected/superseded/paused
+  gates and early initial-state close/archive allowance, shared requirement
+  lock concurrent open-vs-close exclusion, request-transaction audit rollback
+  and retry, template pinning under later template versions, and PostgreSQL
+  HTTP/store persistence, event/outbox/notice/audit rows, and concurrent vote
+  revision conflicts against an isolated `collab_*_test` database.
 - `handover_http_test.go`, `handover_integration_test.go`: handover
   transition creation and receiver scope validation, multi-receiver
   partial/final accept, reject/revoke/remind state machine and RV-08 default

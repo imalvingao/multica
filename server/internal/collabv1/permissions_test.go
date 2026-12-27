@@ -218,7 +218,7 @@ func TestEndpointCatalogIntegrity(t *testing.T) {
 		"GET /solutions", "POST /solutions", "GET /solutions/{id}", "PATCH /solutions/{id}", "POST /solutions/{id}/activate",
 		"GET /stories", "POST /stories", "GET /stories/{id}", "PATCH /stories/{id}", "POST /stories/{id}/links", "POST /stories/{id}/dispatch",
 		"GET /handovers", "POST /handovers", "GET /handovers/{id}", "POST /handovers/{id}/decide",
-		"GET /gates", "POST /gates", "GET /gates/{id}", "POST /gates/{id}/vote",
+		"GET /gates", "POST /gates", "GET /gates/{id}", "POST /gates/{id}/vote", "POST /gates/{id}/reopen",
 		"GET /acceptances", "POST /acceptances", "GET /acceptances/{id}", "POST /acceptances/{id}/decide",
 		"GET /events", "GET /context", "GET /notices", "POST /notices/{id}/read",
 		"GET /audit", "GET /audit/export",

@@ -33,10 +33,11 @@ type RequirementDeps struct {
 	Gates        GatePendingChecker
 }
 
-// GatePendingChecker reports whether a requirement still has an in-flight
-// stage gate check (EX-16). GateService implements it.
+// GatePendingChecker reports whether a requirement has unfinished required
+// stage gate checks (EX-16). GateService implements it.
 type GatePendingChecker interface {
 	HasPendingGate(ctx context.Context, tenantID, requirementID string) (bool, *Error)
+	CheckRequirementGateGuard(ctx context.Context, rec RequirementRecord, cfg TemplateConfig) *Error
 }
 
 // RequirementService implements the requirement, note, review, and attachment
@@ -837,17 +838,6 @@ func (s *RequirementService) handleArchive(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, requirementLockedError())
 		return
 	}
-	if s.Gates != nil {
-		pending, gateErr := s.Gates.HasPendingGate(r.Context(), current.Scope.TenantID, current.ID)
-		if gateErr != nil {
-			WriteError(w, r, gateErr)
-			return
-		}
-		if pending {
-			WriteError(w, r, ErrGatePending("requirement cannot be archived while a stage gate check is pending"))
-			return
-		}
-	}
 	cfg, err := s.loadPinnedTemplate(r.Context(), current)
 	if err != nil {
 		WriteError(w, r, err)
@@ -858,7 +848,13 @@ func (s *RequirementService) handleArchive(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, ErrInternal())
 		return
 	}
-	archived, err := s.Requirements.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
+	var guard RequirementWriteGuard
+	if s.Gates != nil {
+		guard = func(gctx context.Context, locked RequirementRecord) *Error {
+			return s.Gates.CheckRequirementGateGuard(gctx, locked, cfg)
+		}
+	}
+	archived, err := s.Requirements.ArchiveGuarded(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now(), guard)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -1128,18 +1124,19 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+	var writeGuard RequirementWriteGuard
 	if (targetState.Terminal || isClosedRequirementState(to)) && s.Gates != nil {
-		pending, gateErr := s.Gates.HasPendingGate(r.Context(), current.Scope.TenantID, current.ID)
-		if gateErr != nil {
-			WriteError(w, r, gateErr)
-			return
-		}
-		if pending {
-			WriteError(w, r, ErrGatePending("requirement cannot be closed while a stage gate check is pending"))
-			return
+		writeGuard = func(gctx context.Context, locked RequirementRecord) *Error {
+			return s.Gates.CheckRequirementGateGuard(gctx, locked, cfg)
 		}
 	}
 	if prep.Edge.HandoverRequired {
+		if writeGuard != nil {
+			if guardErr := writeGuard(r.Context(), current); guardErr != nil {
+				WriteError(w, r, guardErr)
+				return
+			}
+		}
 		if s.Handover == nil {
 			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("handover transition from %q to %q requires the handover flow and is not available yet", current.State, to)))
 			return
@@ -1172,7 +1169,7 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 			Body:          prep.Comment,
 		}
 	}
-	updated, createdNote, err := s.Requirements.ApplyTransition(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now(), transitionNote, s.Notes)
+	updated, createdNote, err := s.Requirements.ApplyTransitionGuarded(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now(), transitionNote, s.Notes, writeGuard)
 	if err != nil {
 		WriteError(w, r, err)
 		return

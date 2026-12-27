@@ -26,6 +26,7 @@ type HandoverService struct {
 	Templates    TemplateStore
 	Notes        NoteStore
 	Audit        AuditSink
+	Gates        GatePendingChecker
 	Now          func() time.Time
 	authz        *Authorizer
 }
@@ -235,6 +236,17 @@ func (s *HandoverService) CreateFromTransition(ctx context.Context, ident Identi
 	return s.createFromPrepared(ctx, ident, current, candidate, edge, receivers, comment)
 }
 
+func (s *HandoverService) checkHandoverGateGuard(ctx context.Context, rec RequirementRecord, to string, cfg TemplateConfig) *Error {
+	if s == nil || s.Gates == nil {
+		return nil
+	}
+	target := findStateDef(cfg, to)
+	if target == nil || (!target.Terminal && !isClosedRequirementState(to)) {
+		return nil
+	}
+	return s.Gates.CheckRequirementGateGuard(ctx, rec, cfg)
+}
+
 func (s *HandoverService) handleCreate(w http.ResponseWriter, r *http.Request) {
 	ident, _ := IdentityFromContext(r.Context())
 	scope, ok := ScopeFromContext(r.Context())
@@ -299,6 +311,10 @@ func (s *HandoverService) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if ts := findStateDef(cfg, to); ts != nil && ts.BaselineConfirmed {
 		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
+		return
+	}
+	if guardErr := s.checkHandoverGateGuard(r.Context(), current, to, cfg); guardErr != nil {
+		WriteError(w, r, guardErr)
 		return
 	}
 	result, createErr := s.createFromPrepared(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment)
@@ -501,9 +517,26 @@ func (s *HandoverService) handleDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pre-validate on the loaded record so permission and rate-limit failures
 	// return the same errors before touching the store transaction.
-	if _, planErr := planHandoverDecision(current, in); planErr != nil {
+	plan, planErr := planHandoverDecision(current, in)
+	if planErr != nil {
 		WriteError(w, r, planErr)
 		return
+	}
+	if plan.Action == HandoverActionAccept && plan.Complete {
+		reqRec, reqErr := s.Requirements.GetByID(r.Context(), current.SubjectID)
+		if reqErr != nil {
+			WriteError(w, r, reqErr)
+			return
+		}
+		cfg, tplErr := s.loadPinnedConfig(r.Context(), reqRec)
+		if tplErr != nil {
+			WriteError(w, r, tplErr)
+			return
+		}
+		if guardErr := s.checkHandoverGateGuard(r.Context(), reqRec, current.ToState, cfg); guardErr != nil {
+			WriteError(w, r, guardErr)
+			return
+		}
 	}
 	result, decideErr := s.Handovers.Decide(r.Context(), in)
 	if decideErr != nil {

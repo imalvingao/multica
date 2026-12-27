@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
- - The v01 plan has 103 versions:
+ - The v01 plan has 104 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -69,6 +69,9 @@ database.
     (`gate`, `vote`) in a transactional migration.
   - `v01.0099` through `v01.0103` each create or drop one explicit
     stage-gate/vote index as a single concurrent statement.
+  - `v01.0104_gate_remediation` adds `actual_executor_user_id` to `collab.gate`,
+    `sod_override_basis` to `collab.vote`, and widens `gate_status_check` for
+    `paused` and `superseded` in one transactional migration.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -101,7 +104,7 @@ domain tables:
 | Sync and execution projection (increment `v01.0073`, slice 06) | `sync_record`, `execution_iteration_projection`, `execution_release_projection` |
 | Epics and solution versions (increments `v01.0077_epic_solution_core`, `v01.0078`–`v01.0083`) | `epic`, `solution`, `story` |
 | Story delivery (increments `v01.0084_story_delivery_core`, `v01.0085`–`v01.0096`) | story delivery columns, `work_link`, `evidence` |
-| Stage gates (increments `v01.0097_gate`, `v01.0098_vote`, `v01.0099`–`v01.0103`) | `gate`, `vote` |
+| Stage gates (increments `v01.0097_gate`, `v01.0098_vote`, `v01.0099`–`v01.0103`, `v01.0104_gate_remediation`) | `gate`, `vote` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
@@ -580,7 +583,7 @@ Indexes (separate concurrent migrations): `work_link_scope_list_idx`,
 `evidence_scope_list_idx`, `evidence_story_idx`, `evidence_run_lookup_idx`,
 `evidence_issue_lookup_idx`.
 
-### Stage gate (`v01.0097_gate`–`v01.0103_vote_gate_list_idx`)
+### Stage gate (`v01.0097_gate`–`v01.0104_gate_remediation`)
 
 #### `collab.gate` (increment `v01.0097_gate`)
 
@@ -590,11 +593,14 @@ the time of submission; later template edits do not affect an existing round.
 Columns: shared columns, `subject_kind` (`requirement`), `subject_id`,
 `stage`, `round` (starts at 1), `template_id`, `template_version`,
 `template_rev`, `status` (`pending`, `partially_passed`, `passed`, `returned`,
-`rejected`, `exempt`), `source` (`votes`, `exempt`), `basis`, `created_by_kind`
-(`user`, `agent`), `submitted_by_user`, `snapshot`, `roster`, `proof` (JSON
-objects), `return_to` (`''`, `current`, `previous`), `returned_stage`,
-`next_executable_stage`, `outcome_reason`, `decided_by`, `decided_at`, and
-`previous_gate_id` (links a resubmission round to the prior round).
+`rejected`, `exempt`, `paused`, `superseded`), `source` (`votes`, `exempt`),
+`basis`, `created_by_kind` (`user`, `agent`), `submitted_by_user`,
+`actual_executor_user_id` (`v01.0104_gate_remediation`, nullable; recorded
+human executor for agent submissions; human submissions are imputed from the
+submitter), `snapshot`, `roster`, `proof` (JSON objects), `return_to` (`''`,
+`current`, `previous`), `returned_stage`, `next_executable_stage`,
+`outcome_reason`, `decided_by`, `decided_at`, and `previous_gate_id` (links a
+resubmission round to the prior round).
 Constraints: `gate_subject_kind_check`, `gate_stage_format_check`,
 `gate_round_positive_check`, `gate_template_refs_check`, `gate_status_check`,
 `gate_source_check`, `gate_basis_length_check`, `gate_return_to_check`,
@@ -610,8 +616,10 @@ round)`).
 One checker vote per gate round. Votes of a returned or rejected round remain
 immutable history on their gate row. Columns: shared columns, `gate_id`,
 `user_id`, `round`, `result` (`pass`, `return`, `reject`), `reason`, `proof`
-(JSON object), `separation_of_duties` (boolean, default true), and `sod_override`
-(boolean, default false). Constraints: `vote_round_positive_check`,
+(JSON object), `separation_of_duties` (boolean, default true), `sod_override`
+(boolean, default false), and `sod_override_basis` (`TEXT NOT NULL DEFAULT ''`,
+added by `v01.0104_gate_remediation`; records the pinned config basis
+`stage_gate.separation_of_duties=false` when overridden). Constraints: `vote_round_positive_check`,
 `vote_result_check`, `vote_reason_length_check`,
 `vote_reason_required_check` (`result = 'pass'` or non-blank reason),
 `vote_proof_object_check`, `vote_sod_override_check` (`sod_override` only when
@@ -1069,13 +1077,13 @@ Every explicit index in v01 is created and dropped concurrently:
   planning slice were removed because the table constraints
   `iteration_requirement_unique` and `release_content_unique` already enforce
   the same uniqueness; final planning numbers are `0064`–`0072`.
-- The sixteen transactional table migrations (`v01.0001_shared_foundation`,
+- The seventeen transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
   `v01.0040_people_org`, `v01.0050_handover`, `v01.0051_recipient`,
   `v01.0058_baseline_change_core`, `v01.0063_planning_master`,
   `v01.0073_sync_projection`, `v01.0077_epic_solution_core`,
-  `v01.0084_story_delivery_core`, `v01.0097_gate`, and `v01.0098_vote`)
-  contain no explicit index DDL.
+  `v01.0084_story_delivery_core`, `v01.0097_gate`, `v01.0098_vote`, and
+  `v01.0104_gate_remediation`) contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -1250,9 +1258,9 @@ Future slices extend the registry in `shared/ids.go` as follows:
   handover-domain table increments, the `v01.0058` baseline/change increment,
   the `v01.0063` planning master increment, the `v01.0073` sync/projection
   increment, the `v01.0077` epic/solution increment, the `v01.0084`
-  story-delivery increment, and the `v01.0097`–`v01.0098` stage-gate
-  increment) run their SQL and ledger insert/delete in one
-  transaction.
+  story-delivery increment, the `v01.0097`–`v01.0098` stage-gate increments,
+  and `v01.0104_gate_remediation`) run their SQL and ledger insert/delete in
+  one transaction.
   Concurrent-index migrations run their single statement outside a transaction
   and record or delete the ledger row in a short transaction, with
   invalid-index cleanup before and after as described under "Index strategy".
@@ -1292,7 +1300,7 @@ The integration suite verifies:
 
 1. `up` creates the expected 36 business tables plus `schema_version`, their
    columns and constraints, the expected valid indexes (none invalid), two
-   functions, four triggers, and 103 ledger rows in order; a repeated `up`
+   functions, four triggers, and 104 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, handover and requirement domains, and the
@@ -1337,7 +1345,7 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=103 rolled_back=0
+# expected: collab migration up complete: applied=104 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
@@ -1353,10 +1361,10 @@ psql "$DATABASE_URL" -Atc "
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 103|v01.0001_shared_foundation|v01.0103_vote_gate_list_idx
+# expected: 104|v01.0001_shared_foundation|v01.0104_gate_remediation
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=103
+# expected: collab migration down complete: applied=0 rolled_back=104
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

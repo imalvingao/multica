@@ -749,6 +749,9 @@ type resolveInternalOptions struct {
 	// allowed_actions evaluation pass false so eligibility checks have no side
 	// effects.
 	audit bool
+	// ignoreGateConfig makes trusted slice callers (stage gates) rely solely on
+	// their own frozen configuration instead of legacy gate configuration rows.
+	ignoreGateConfig bool
 }
 
 func (s *PeopleService) resolveWithPermission(ctx context.Context, id Identity, scope Scope, req ResolveRequest, perm Permission) (ResolveView, *Error) {
@@ -820,7 +823,7 @@ func (s *PeopleService) resolveInternal(ctx context.Context, id Identity, scope 
 	}
 
 	var cfg GateConfig
-	if s.gateConfig != nil {
+	if s.gateConfig != nil && !opts.ignoreGateConfig {
 		loaded, aerr := s.gateConfig.ResolveGateConfig(ctx, scope, reqID.String(), stage, role)
 		if aerr != nil {
 			return ResolveView{}, aerr
@@ -1131,5 +1134,6 @@ func (s *PeopleService) ResolveGateCheckers(ctx context.Context, actor Identity,
 		trusted:               true,
 		requirementCandidates: roleUsers,
 		audit:                 true,
+		ignoreGateConfig:      true,
 	})
 }

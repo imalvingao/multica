@@ -186,6 +186,7 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodPost, "/gates", PermGateCreate, ScopeFromBody, "Submit stage gate deliverables (agents may submit)"),
 	ep(http.MethodGet, "/gates/{id}", PermGateRead, ScopeFromResource, "Get stage gate record"),
 	ep(http.MethodPost, "/gates/{id}/vote", PermGateVote, ScopeFromResource, "Vote on stage gate: pass, return, reject (human only, round and roster frozen)"),
+	ep(http.MethodPost, "/gates/{id}/reopen", PermGateCreate, ScopeFromResource, "Reopen a paused stage gate as a new round after checker eligibility changes"),
 	ep(http.MethodGet, "/acceptances", PermAcceptanceRead, ScopeFromQuery, "List acceptance stages"),
 	ep(http.MethodPost, "/acceptances", PermAcceptanceCreate, ScopeFromBody, "Create acceptance stage (stage_acceptance, final_acceptance, user_final)"),
 	ep(http.MethodGet, "/acceptances/{id}", PermAcceptanceRead, ScopeFromResource, "Get acceptance stage"),

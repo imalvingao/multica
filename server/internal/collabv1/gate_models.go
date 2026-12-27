@@ -18,9 +18,13 @@ const (
 	GateStatusReturned        = "returned"
 	GateStatusRejected        = "rejected"
 	GateStatusExempt          = "exempt"
+	GateStatusPaused          = "paused"
+	GateStatusSuperseded      = "superseded"
 
 	GateSourceVotes  = "votes"
 	GateSourceExempt = "exempt"
+
+	GateSODOverrideBasis = "stage_gate.separation_of_duties=false"
 
 	GateSubjectRequirement = "requirement"
 
@@ -29,9 +33,7 @@ const (
 	GateViewToMe      = "to_me"
 	GateViewSubmitted = "submitted"
 
-	GateExemptBasisTemplate   = "template_allow_exempt"
-	GateExemptBasisGateConfig = "gate_config"
-	GateExemptBasisDefault    = "explicit_exempt_config"
+	GateExemptBasisTemplate = "template_allow_exempt"
 
 	maxGateReasonBytes = 4000
 	maxGateBasisBytes  = 2000
@@ -93,6 +95,7 @@ type GateVoteRecord struct {
 	Proof              Proof
 	SeparationOfDuties bool
 	SODOverride        bool
+	SODOverrideBasis   string
 	Rev                int64
 	CreatedBy          string
 	UpdatedBy          string
@@ -102,21 +105,30 @@ type GateVoteRecord struct {
 
 // GateRecord is the persisted representation of one stage gate round.
 type GateRecord struct {
-	ID                  string
-	Scope               Scope
-	Rev                 int64
-	SubjectKind         string
-	SubjectID           string
-	Stage               string
-	Round               int
-	TemplateID          string
-	TemplateVersion     int64
-	TemplateRev         int64
-	Status              string
-	Source              string
-	Basis               string
-	CreatedByKind       string
-	SubmittedByUser     string
+	ID              string
+	Scope           Scope
+	Rev             int64
+	SubjectKind     string
+	SubjectID       string
+	Stage           string
+	Round           int
+	TemplateID      string
+	TemplateVersion int64
+	TemplateRev     int64
+	Status          string
+	Source          string
+	Basis           string
+	CreatedByKind   string
+	SubmittedByUser string
+	ActualExecutor  string
+	// RequirementState is the requirement state observed when the gate was
+	// requested; stores revalidate it under the requirement row lock and do
+	// not persist it on the gate row.
+	RequirementState string
+	// AllowPausedReopen marks an explicit POST /gates/{id}/reopen request so
+	// the store permits allocating a new round from a paused gate while
+	// ordinary submissions cannot bypass the explicit reopen action.
+	AllowPausedReopen   bool
 	Snapshot            GateConfigSnapshot
 	Roster              GateRoster
 	Proof               Proof
@@ -164,7 +176,7 @@ func cloneGateRecord(rec GateRecord) GateRecord {
 
 func normalizeGateRoster(roster GateRoster) GateRoster {
 	out := GateRoster{Roles: make([]GateRosterRole, 0, len(roster.Roles)), Users: []string{}}
-	seen := map[string]bool{}
+	seenUsers := map[string]bool{}
 	for _, role := range roster.Roles {
 		cp := GateRosterRole{
 			Role:      strings.ToLower(strings.TrimSpace(role.Role)),
@@ -173,30 +185,38 @@ func normalizeGateRoster(roster GateRoster) GateRoster {
 			Mode:      strings.ToLower(strings.TrimSpace(role.Mode)),
 			PolicyRev: role.PolicyRev,
 		}
+		seenRoleUsers := map[string]bool{}
 		for _, raw := range role.Users {
 			user := strings.ToLower(strings.TrimSpace(raw))
-			if user == "" || seen[user] {
+			if user == "" || seenRoleUsers[user] {
 				continue
 			}
-			seen[user] = true
+			seenRoleUsers[user] = true
 			cp.Users = append(cp.Users, user)
-			out.Users = append(out.Users, user)
+			if !seenUsers[user] {
+				seenUsers[user] = true
+				out.Users = append(out.Users, user)
+			}
 		}
-		out.Roles = append(out.Roles, cp)
+		if len(cp.Users) > 0 {
+			out.Roles = append(out.Roles, cp)
+		}
 	}
 	return out
 }
 
 func gateVoteRole(roster GateRoster, userID string) string {
 	user := strings.ToLower(strings.TrimSpace(userID))
+	roles := make([]string, 0, 2)
 	for _, role := range roster.Roles {
 		for _, u := range role.Users {
 			if strings.ToLower(strings.TrimSpace(u)) == user {
-				return role.Role
+				roles = append(roles, role.Role)
+				break
 			}
 		}
 	}
-	return ""
+	return strings.Join(roles, ",")
 }
 
 func gateCheckerVoted(votes []GateVoteRecord, userID string) bool {
@@ -209,13 +229,195 @@ func gateCheckerVoted(votes []GateVoteRecord, userID string) bool {
 	return false
 }
 
-func gateNextUnvoted(roster GateRoster, votes []GateVoteRecord) string {
-	for _, user := range roster.Users {
+func gateCheckerPassed(votes []GateVoteRecord, userID string) bool {
+	user := strings.ToLower(strings.TrimSpace(userID))
+	for _, vote := range votes {
+		if strings.ToLower(strings.TrimSpace(vote.UserID)) == user && vote.Result == GateVotePass {
+			return true
+		}
+	}
+	return false
+}
+
+func gateRoleNextUnvoted(role GateRosterRole, votes []GateVoteRecord) string {
+	for _, user := range role.Users {
 		if !gateCheckerVoted(votes, user) {
-			return user
+			return strings.ToLower(strings.TrimSpace(user))
 		}
 	}
 	return ""
+}
+
+// gateRoleGroupSatisfied applies countersign_mode inside one role group.
+func gateRoleGroupSatisfied(role GateRosterRole, mode string, votes []GateVoteRecord) bool {
+	if len(role.Users) == 0 {
+		return false
+	}
+	switch mode {
+	case GateModeAny:
+		for _, user := range role.Users {
+			if gateCheckerPassed(votes, user) {
+				return true
+			}
+		}
+		return false
+	case GateModeSequential:
+		for _, user := range role.Users {
+			if !gateCheckerPassed(votes, user) {
+				return false
+			}
+		}
+		return true
+	default: // all
+		for _, user := range role.Users {
+			if !gateCheckerPassed(votes, user) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// gateCountersignSatisfied requires every configured role group to be
+// satisfied according to countersign_mode within each group.
+func gateCountersignSatisfied(roster GateRoster, mode string, votes []GateVoteRecord) bool {
+	if len(roster.Roles) == 0 {
+		return false
+	}
+	for _, role := range roster.Roles {
+		if !gateRoleGroupSatisfied(role, mode, votes) {
+			return false
+		}
+	}
+	return true
+}
+
+func gateExecutorID(rec GateRecord) string {
+	if exec := strings.ToLower(strings.TrimSpace(rec.ActualExecutor)); ValidUUID(exec) {
+		return exec
+	}
+	if rec.CreatedByKind == "user" && ValidUUID(strings.ToLower(strings.TrimSpace(rec.CreatedBy))) {
+		return strings.ToLower(strings.TrimSpace(rec.CreatedBy))
+	}
+	return ""
+}
+
+func gateSODConflictError() *Error {
+	return ErrInvalidEdge("检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任")
+}
+
+func gateRoleContains(role GateRosterRole, userID string) bool {
+	user := strings.ToLower(strings.TrimSpace(userID))
+	for _, u := range role.Users {
+		if strings.ToLower(strings.TrimSpace(u)) == user {
+			return true
+		}
+	}
+	return false
+}
+
+// gateCheckerSequentialReady reports whether actor is the next expected voter
+// in every sequential role group they belong to.
+func gateCheckerSequentialReady(roster GateRoster, mode, actor string, votes []GateVoteRecord) bool {
+	if mode != GateModeSequential {
+		return true
+	}
+	actor = strings.ToLower(strings.TrimSpace(actor))
+	member := false
+	for _, role := range roster.Roles {
+		if !gateRoleContains(role, actor) {
+			continue
+		}
+		member = true
+		if gateRoleNextUnvoted(role, votes) != actor {
+			return false
+		}
+	}
+	return member
+}
+
+// gateRosterSatisfiable checks at submit time that the required countersign
+// can actually be completed under separation of duties. A role group whose
+// only eligible checker is the executor (or an all/sequential group that
+// includes the executor) is rejected instead of silently producing a stuck
+// pending gate.
+func gateRosterSatisfiable(snapshot GateConfigSnapshot, roster GateRoster, executor string) *Error {
+	if !snapshot.SeparationOfDuties {
+		return nil
+	}
+	execID := strings.ToLower(strings.TrimSpace(executor))
+	if execID != "" {
+		for _, role := range roster.Roles {
+			eligible := 0
+			containsExec := false
+			for _, raw := range role.Users {
+				u := strings.ToLower(strings.TrimSpace(raw))
+				if u == "" {
+					continue
+				}
+				if u == execID {
+					containsExec = true
+					continue
+				}
+				eligible++
+			}
+			switch snapshot.CountersignMode {
+			case GateModeAny:
+				if eligible == 0 {
+					return gateSODConflictError()
+				}
+			default: // all, sequential
+				if containsExec || eligible == 0 {
+					return gateSODConflictError()
+				}
+			}
+		}
+	}
+	if snapshot.CountersignMode == GateModeSequential {
+		indegree := map[string]int{}
+		adj := map[string][]string{}
+		for _, role := range roster.Roles {
+			for _, raw := range role.Users {
+				u := strings.ToLower(strings.TrimSpace(raw))
+				if u != "" {
+					if _, ok := indegree[u]; !ok {
+						indegree[u] = 0
+					}
+				}
+			}
+			for i := 0; i+1 < len(role.Users); i++ {
+				a := strings.ToLower(strings.TrimSpace(role.Users[i]))
+				b := strings.ToLower(strings.TrimSpace(role.Users[i+1]))
+				if a == "" || b == "" || a == b {
+					continue
+				}
+				adj[a] = append(adj[a], b)
+				indegree[b]++
+			}
+		}
+		queue := make([]string, 0, len(indegree))
+		for u, deg := range indegree {
+			if deg == 0 {
+				queue = append(queue, u)
+			}
+		}
+		processed := 0
+		for len(queue) > 0 {
+			u := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			processed++
+			for _, next := range adj[u] {
+				indegree[next]--
+				if indegree[next] == 0 {
+					queue = append(queue, next)
+				}
+			}
+		}
+		if processed < len(indegree) {
+			return ErrInvalidEdge("stage gate sequential role order is not jointly satisfiable")
+		}
+	}
+	return nil
 }
 
 func gateSnapshotFromConfig(gate GateDef, cfg TemplateConfig) GateConfigSnapshot {
@@ -286,6 +488,72 @@ func gateNextExecutableStage(snapshot GateConfigSnapshot, status, returnTo strin
 	}
 }
 
+// gateSupersededStages lists stages whose effective passed/exempt rounds are
+// invalidated when a gate returns to an earlier enabled stage. The returning
+// current stage is handled as returned, and stages before the return target
+// remain effective.
+func gateSupersededStages(snapshot GateConfigSnapshot, returnedStage, currentStage string) []string {
+	if returnedStage == "" || returnedStage == currentStage {
+		return nil
+	}
+	start := -1
+	for i, stage := range snapshot.StageOrder {
+		if stage == returnedStage {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	out := make([]string, 0, len(snapshot.StageOrder)-start)
+	for _, stage := range snapshot.StageOrder[start:] {
+		if stage != currentStage {
+			out = append(out, stage)
+		}
+	}
+	return out
+}
+
+// gateValidateSubmitOrder enforces the pinned stage order and allocates the
+// next round for a stage when its latest round is returned, rejected, paused
+// or superseded. Earlier enabled stages must have an effective passed/exempt
+// latest round.
+func gateValidateSubmitOrder(snapshot GateConfigSnapshot, stage string, byStage map[string]GateRecord, allowPausedReopen bool) (int, string, *Error) {
+	stage = strings.TrimSpace(stage)
+	if !snapshot.Enabled || stage == "" || stage != strings.TrimSpace(snapshot.Stage) {
+		return 0, "", ErrInvalidEdge(fmt.Sprintf("stage gate %q is not enabled in the pinned template", stage))
+	}
+	found := false
+	for _, candidate := range snapshot.StageOrder {
+		if candidate == stage {
+			found = true
+			break
+		}
+		latest, ok := byStage[candidate]
+		if !ok || (latest.Status != GateStatusPassed && latest.Status != GateStatusExempt) {
+			return 0, "", ErrInvalidEdge(fmt.Sprintf("prior stage gate %q has not passed; 前序阶段尚未通过", candidate))
+		}
+	}
+	if !found {
+		return 0, "", ErrInvalidEdge(fmt.Sprintf("stage gate %q is not in the pinned stage order", stage))
+	}
+	latest, ok := byStage[stage]
+	if !ok {
+		return 1, "", nil
+	}
+	if gateIsActive(latest.Status) {
+		return 0, "", ErrInvalidEdge("stage gate already has an in-flight check")
+	}
+	if latest.Status == GateStatusPassed || latest.Status == GateStatusExempt {
+		return 0, "", ErrInvalidEdge("stage gate has already passed")
+	}
+	if latest.Status == GateStatusPaused && !allowPausedReopen {
+		return 0, "", ErrInvalidEdge("stage gate is paused after checker eligibility changed; reopen a new round")
+	}
+	return latest.Round + 1, latest.ID, nil
+}
+
 func findGateDef(cfg TemplateConfig, stage string) *GateDef {
 	target := strings.TrimSpace(stage)
 	for i := range cfg.Gates {
@@ -327,6 +595,7 @@ type GateView struct {
 	SubmittedBy         string             `json:"submitted_by"`
 	SubmittedByKind     string             `json:"submitted_by_kind"`
 	SubmittedByUser     string             `json:"submitted_by_user,omitempty"`
+	ActualExecutor      string             `json:"actual_executor_user_id,omitempty"`
 	ReturnTo            string             `json:"return_to,omitempty"`
 	ReturnedStage       string             `json:"returned_stage,omitempty"`
 	NextExecutableStage string             `json:"next_executable_stage"`
@@ -355,6 +624,7 @@ type GateVoteView struct {
 	Proof              *Proof `json:"proof,omitempty"`
 	SeparationOfDuties bool   `json:"separation_of_duties"`
 	SODOverride        bool   `json:"separation_of_duties_override"`
+	SODOverrideBasis   string `json:"separation_of_duties_override_basis,omitempty"`
 	VotedAt            string `json:"voted_at"`
 }
 
@@ -381,6 +651,7 @@ type GateDecisionView struct {
 	SeparationOfDuties  bool         `json:"separation_of_duties"`
 	SODOverride         bool         `json:"separation_of_duties_override"`
 	Vote                GateVoteView `json:"vote"`
+	SupersededGateIDs   []string     `json:"superseded_gate_ids,omitempty"`
 	EventID             string       `json:"event_id"`
 }
 
@@ -405,6 +676,7 @@ func gateVoteView(v GateVoteRecord) GateVoteView {
 		Proof:              proofPointer(v.Proof),
 		SeparationOfDuties: v.SeparationOfDuties,
 		SODOverride:        v.SODOverride,
+		SODOverrideBasis:   v.SODOverrideBasis,
 		VotedAt:            formatTime(v.CreatedAt),
 	}
 }
@@ -451,6 +723,7 @@ func (r GateRecord) View() GateView {
 		SubmittedBy:         r.CreatedBy,
 		SubmittedByKind:     r.CreatedByKind,
 		SubmittedByUser:     r.SubmittedByUser,
+		ActualExecutor:      r.ActualExecutor,
 		ReturnTo:            r.ReturnTo,
 		ReturnedStage:       r.ReturnedStage,
 		NextExecutableStage: r.NextExecutableStage,
@@ -469,18 +742,22 @@ func (r GateRecord) View() GateView {
 }
 
 // GateCheckerEligible reports whether actorID may cast a vote on an active
-// gate record under the frozen roster and countersign ordering rules.
+// gate record under the frozen roster, role-group countersign ordering rules,
+// and separation of duties.
 func GateCheckerEligible(rec GateRecord, actorID string) bool {
 	if !gateIsActive(rec.Status) {
 		return false
 	}
 	actor := strings.ToLower(strings.TrimSpace(actorID))
-	if actor == "" || rec.Snapshot.SeparationOfDuties && rec.CreatedByKind == "user" && actor == strings.ToLower(strings.TrimSpace(rec.CreatedBy)) {
+	if actor == "" {
+		return false
+	}
+	if rec.Snapshot.SeparationOfDuties && actor == gateExecutorID(rec) {
 		return false
 	}
 	inRoster := false
-	for _, u := range rec.Roster.Users {
-		if strings.ToLower(strings.TrimSpace(u)) == actor {
+	for _, role := range rec.Roster.Roles {
+		if gateRoleContains(role, actor) {
 			inRoster = true
 			break
 		}
@@ -488,8 +765,8 @@ func GateCheckerEligible(rec GateRecord, actorID string) bool {
 	if !inRoster || gateCheckerVoted(rec.Votes, actor) {
 		return false
 	}
-	if rec.Snapshot.CountersignMode == GateModeSequential {
-		return gateNextUnvoted(rec.Roster, rec.Votes) == actor
+	if !gateCheckerSequentialReady(rec.Roster, rec.Snapshot.CountersignMode, actor, rec.Votes) {
+		return false
 	}
 	return true
 }
@@ -499,6 +776,7 @@ func GateCheckerEligible(rec GateRecord, actorID string) bool {
 // GateVoteInput is one atomic checker decision command.
 type GateVoteInput struct {
 	TenantID    string
+	SubjectID   string
 	GateID      string
 	ExpectedRev int64
 	ActorID     string
@@ -511,15 +789,16 @@ type GateVoteInput struct {
 }
 
 type gateVotePlan struct {
-	Vote          GateVoteRecord
-	Status        string
-	ReturnTo      string
-	ReturnedStage string
-	OutcomeReason string
-	DecidedBy     string
-	DecidedAt     *time.Time
-	EventType     string
-	NoticeUsers   []string
+	Vote              GateVoteRecord
+	SupersededGateIDs []string
+	Status            string
+	ReturnTo          string
+	ReturnedStage     string
+	OutcomeReason     string
+	DecidedBy         string
+	DecidedAt         *time.Time
+	EventType         string
+	NoticeUsers       []string
 }
 
 // planGateVote validates one vote against the frozen gate snapshot and roster
@@ -566,8 +845,8 @@ func planGateVote(rec GateRecord, in GateVoteInput) (gateVotePlan, *Error) {
 	}
 
 	inRoster := false
-	for _, u := range rec.Roster.Users {
-		if strings.ToLower(strings.TrimSpace(u)) == actor {
+	for _, role := range rec.Roster.Roles {
+		if gateRoleContains(role, actor) {
 			inRoster = true
 			break
 		}
@@ -578,18 +857,18 @@ func planGateVote(rec GateRecord, in GateVoteInput) (gateVotePlan, *Error) {
 	if gateCheckerVoted(rec.Votes, actor) {
 		return gateVotePlan{}, ErrInvalidEdge("checker has already voted in this round")
 	}
-	if rec.Snapshot.CountersignMode == GateModeSequential {
-		next := gateNextUnvoted(rec.Roster, rec.Votes)
-		if next != actor {
-			return gateVotePlan{}, ErrDenied("checkers must vote in the frozen sequential order")
-		}
+	if !gateCheckerSequentialReady(rec.Roster, rec.Snapshot.CountersignMode, actor, rec.Votes) {
+		return gateVotePlan{}, ErrDenied("checkers must vote in the frozen sequential order")
 	}
 
-	sameAsExecutor := rec.CreatedByKind == "user" && actor == strings.ToLower(strings.TrimSpace(rec.CreatedBy))
+	sameAsExecutor := gateExecutorID(rec) != "" && actor == gateExecutorID(rec)
 	if sameAsExecutor && rec.Snapshot.SeparationOfDuties {
 		return gateVotePlan{}, ErrDenied("separation of duties prohibits the executor from checking their own stage gate")
 	}
 	sodOverride := sameAsExecutor && !rec.Snapshot.SeparationOfDuties
+	if sodOverride && reason == "" {
+		return gateVotePlan{}, ErrInvalidField("reason", "reason is required when separation_of_duties override is used")
+	}
 
 	returnTo := ""
 	if result == GateVoteReturn {
@@ -628,6 +907,9 @@ func planGateVote(rec GateRecord, in GateVoteInput) (gateVotePlan, *Error) {
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}
+	if sodOverride {
+		vote.SODOverrideBasis = GateSODOverrideBasis
+	}
 	votes := append(append([]GateVoteRecord(nil), rec.Votes...), vote)
 	plan := gateVotePlan{Vote: vote, Status: rec.Status, ReturnTo: rec.ReturnTo, ReturnedStage: rec.ReturnedStage}
 	switch result {
@@ -648,21 +930,7 @@ func planGateVote(rec GateRecord, in GateVoteInput) (gateVotePlan, *Error) {
 		plan.DecidedAt = &decided
 		plan.EventType = "gate.rejected"
 	case GateVotePass:
-		passed := false
-		switch rec.Snapshot.CountersignMode {
-		case GateModeAny:
-			passed = true
-		case GateModeSequential:
-			passed = gateNextUnvoted(rec.Roster, votes) == ""
-		default: // all
-			passed = true
-			for _, user := range rec.Roster.Users {
-				if !gateCheckerVoted(votes, user) {
-					passed = false
-					break
-				}
-			}
-		}
+		passed := gateCountersignSatisfied(rec.Roster, rec.Snapshot.CountersignMode, votes)
 		if passed {
 			plan.Status = GateStatusPassed
 			plan.DecidedBy = actor

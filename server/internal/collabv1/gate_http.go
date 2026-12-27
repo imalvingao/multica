@@ -83,14 +83,24 @@ func RegisterGateRoutes(rt *Router, deps GateDeps) *GateService {
 	rt.RegisterEndpoint(http.MethodPost, "/gates", nil, func() any { return &gateCreateRequest{} }, svc.handleCreate)
 	rt.RegisterEndpoint(http.MethodGet, "/gates/{id}", loader, nil, svc.handleGet)
 	rt.RegisterEndpoint(http.MethodPost, "/gates/{id}/vote", loader, func() any { return &gateVoteRequest{} }, svc.handleVote)
+	rt.RegisterEndpoint(http.MethodPost, "/gates/{id}/reopen", loader, func() any { return &gateReopenRequest{} }, svc.handleReopen)
+	if mem, ok := deps.Gates.(*MemoryGateStore); ok && mem.Requirements == nil {
+		mem.Requirements = deps.Requirements
+	}
 	return svc
 }
 
 type gateCreateRequest struct {
-	Scope   *Scope         `json:"scope"`
-	Subject GateSubjectRef `json:"subject"`
-	Stage   string         `json:"stage"`
-	Proof   *Proof         `json:"proof,omitempty"`
+	Scope                *Scope         `json:"scope"`
+	Subject              GateSubjectRef `json:"subject"`
+	Stage                string         `json:"stage"`
+	Proof                *Proof         `json:"proof,omitempty"`
+	ActualExecutorUserID string         `json:"actual_executor_user_id,omitempty"`
+}
+
+type gateReopenRequest struct {
+	Proof                *Proof `json:"proof,omitempty"`
+	ActualExecutorUserID string `json:"actual_executor_user_id,omitempty"`
 }
 
 func (r *gateCreateRequest) RequestScope() *Scope { return r.Scope }
@@ -133,25 +143,88 @@ func (s *GateService) HasPendingGate(ctx context.Context, tenantID, requirementI
 	return s.Gates.HasPending(ctx, tenantID, requirementID)
 }
 
+// CheckRequirementGateGuard implements EX-16 for close/archive paths. It
+// blocks when any gate is in flight or when a requirement that has entered
+// the workflow is missing an effective passed/exempt result for an enabled
+// required stage gate. A requirement still in its template initial state with
+// no gate rounds may be closed or archived early.
+func (s *GateService) CheckRequirementGateGuard(ctx context.Context, req RequirementRecord, cfg TemplateConfig) *Error {
+	if s == nil || s.Gates == nil {
+		return nil
+	}
+	requiredStages := make([]string, 0, len(cfg.Gates))
+	seen := map[string]bool{}
+	for _, gate := range cfg.Gates {
+		if !gateDefEnabled(gate) {
+			continue
+		}
+		stage := strings.TrimSpace(gate.Stage)
+		if stage == "" || seen[stage] {
+			continue
+		}
+		seen[stage] = true
+		requiredStages = append(requiredStages, stage)
+	}
+	if len(requiredStages) == 0 {
+		return nil
+	}
+	records, err := s.Gates.List(ctx, req.Scope.TenantID, req.Scope, GateFilter{
+		SubjectKind: GateSubjectRequirement,
+		SubjectID:   req.ID,
+	})
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if gateIsActive(rec.Status) {
+			return ErrGatePending("requirement cannot be closed while a stage gate check is pending")
+		}
+	}
+	if len(records) == 0 {
+		st := findStateDef(cfg, req.State)
+		notEntered := req.State == "" || (st != nil && st.Initial) || (st != nil && st.Terminal) || isClosedRequirementState(req.State)
+		if notEntered {
+			return nil
+		}
+	}
+	latestByStage := map[string]GateRecord{}
+	for _, rec := range records {
+		if current, ok := latestByStage[rec.Stage]; !ok || rec.Round > current.Round {
+			latestByStage[rec.Stage] = rec
+		}
+	}
+	for _, stage := range requiredStages {
+		latest, ok := latestByStage[stage]
+		if !ok {
+			return ErrGatePending(fmt.Sprintf("required stage gate %q has no effective passed/exempt result", stage))
+		}
+		if latest.Status != GateStatusPassed && latest.Status != GateStatusExempt {
+			return ErrGatePending(fmt.Sprintf("required stage gate %q has no effective passed/exempt result (status %s)", stage, latest.Status))
+		}
+	}
+	return nil
+}
+
 func (s *GateService) auditGate(ctx context.Context, ident Identity, action string, rec GateRecord, result, code string, extra map[string]any) {
 	if s == nil || s.Audit == nil || rec.ID == "" {
 		return
 	}
 	metadata := map[string]any{
-		"scope_kind":      string(rec.Scope.Kind),
-		"gate_id":         rec.ID,
-		"subject_kind":    rec.SubjectKind,
-		"subject_id":      rec.SubjectID,
-		"stage":           rec.Stage,
-		"round":           rec.Round,
-		"template_id":     rec.TemplateID,
-		"template_rev":    rec.TemplateRev,
-		"status":          rec.Status,
-		"source":          rec.Source,
-		"exempt":          rec.Status == GateStatusExempt || rec.Source == GateSourceExempt,
-		"rev":             rec.Rev,
-		"checker_count":   len(rec.Roster.Users),
-		"roster_role_cnt": len(rec.Roster.Roles),
+		"scope_kind":              string(rec.Scope.Kind),
+		"gate_id":                 rec.ID,
+		"subject_kind":            rec.SubjectKind,
+		"subject_id":              rec.SubjectID,
+		"stage":                   rec.Stage,
+		"round":                   rec.Round,
+		"template_id":             rec.TemplateID,
+		"template_rev":            rec.TemplateRev,
+		"status":                  rec.Status,
+		"source":                  rec.Source,
+		"exempt":                  rec.Status == GateStatusExempt || rec.Source == GateSourceExempt,
+		"actual_executor_user_id": rec.ActualExecutor,
+		"rev":                     rec.Rev,
+		"checker_count":           len(rec.Roster.Users),
+		"roster_role_cnt":         len(rec.Roster.Roles),
 	}
 	if code != "" {
 		metadata["code"] = code
@@ -195,6 +268,14 @@ func (s *GateService) auditGate(ctx context.Context, ident Identity, action stri
 
 func (s *GateService) allowedActions(ctx context.Context, ident Identity, rec GateRecord) []string {
 	actions := []string{}
+	if rec.Status == GateStatusPaused {
+		if s != nil && s.authz != nil {
+			if _, err := s.authz.AuthorizeObject(ctx, ident, PermGateCreate, rec.Scope, gateResourceMeta(rec)); err == nil {
+				actions = append(actions, "reopen")
+			}
+		}
+		return actions
+	}
 	if !gateIsActive(rec.Status) {
 		return actions
 	}
@@ -210,6 +291,197 @@ func (s *GateService) allowedActions(ctx context.Context, ident Identity, rec Ga
 		actions = append(actions, "vote")
 	}
 	return actions
+}
+
+func (s *GateService) invalidRosterCheckers(ctx context.Context, rec GateRecord) ([]string, *Error) {
+	if s == nil || s.authz == nil || len(rec.Roster.Users) == 0 {
+		if len(rec.Roster.Users) == 0 && gateIsActive(rec.Status) {
+			return []string{}, nil
+		}
+		return nil, nil
+	}
+	invalid := make([]string, 0)
+	for _, user := range rec.Roster.Users {
+		allowed, aerr := s.authz.CandidateAllowed(ctx, rec.Scope.TenantID, user, PermGateVote, rec.Scope)
+		if aerr != nil {
+			return nil, aerr
+		}
+		if !allowed {
+			invalid = append(invalid, user)
+		}
+	}
+	return invalid, nil
+}
+
+// refreshActiveGate pauses an active gate when a frozen checker no longer
+// holds the human gate.vote permission. Old votes remain immutable history and
+// an explicit reopen creates the next round with a freshly resolved roster.
+func (s *GateService) refreshActiveGate(ctx context.Context, ident Identity, rec GateRecord) (GateRecord, *Error) {
+	if !gateIsActive(rec.Status) || s == nil || s.authz == nil {
+		return rec, nil
+	}
+	invalid, invErr := s.invalidRosterCheckers(ctx, rec)
+	if invErr != nil {
+		return rec, invErr
+	}
+	if len(invalid) == 0 && len(rec.Roster.Users) > 0 {
+		return rec, nil
+	}
+	paused, perr := s.Gates.Pause(ctx, GatePauseInput{
+		TenantID:        rec.Scope.TenantID,
+		SubjectID:       rec.SubjectID,
+		GateID:          rec.ID,
+		ExpectedRev:     rec.Rev,
+		ActorID:         ident.ActorID(),
+		ActorKind:       identityActorKind(ident),
+		InvalidCheckers: invalid,
+		Now:             s.now(),
+	})
+	if perr != nil {
+		if perr.Code == CodeRevConflict {
+			fresh, getErr := s.Gates.GetByID(ctx, rec.ID)
+			if getErr != nil {
+				return rec, getErr
+			}
+			return fresh, nil
+		}
+		return rec, perr
+	}
+	s.auditGate(ctx, ident, "gate.pause", paused.Record, "success", "", map[string]any{
+		"event_id":         paused.Event.ID,
+		"invalid_checkers": invalid,
+		"source":           GateSourceVotes,
+	})
+	return paused.Record, nil
+}
+
+func gateSubmittedByUser(ident Identity) string {
+	raw := strings.TrimSpace(ident.UserID)
+	if ident.IsAgent() {
+		raw = strings.TrimSpace(ident.EffectiveUserID)
+	}
+	raw = strings.ToLower(raw)
+	if !ValidUUID(raw) {
+		return ""
+	}
+	return raw
+}
+
+func gateSubmissionExecutor(ident Identity, raw, fallback string) (string, *Error) {
+	raw = strings.TrimSpace(raw)
+	if ident.IsAgent() {
+		if raw == "" {
+			raw = strings.TrimSpace(fallback)
+		}
+		if raw == "" {
+			return "", nil
+		}
+		canonical := strings.ToLower(raw)
+		if !ValidUUID(canonical) || raw != canonical {
+			return "", ErrInvalidField("actual_executor_user_id", "actual_executor_user_id must be a canonical UUID")
+		}
+		return canonical, nil
+	}
+	human := strings.ToLower(strings.TrimSpace(ident.UserID))
+	if raw != "" {
+		canonical := strings.ToLower(raw)
+		if !ValidUUID(canonical) || raw != canonical {
+			return "", ErrInvalidField("actual_executor_user_id", "actual_executor_user_id must be a canonical UUID")
+		}
+		if canonical != human {
+			return "", ErrInvalidField("actual_executor_user_id", "actual_executor_user_id is only valid for agent submissions")
+		}
+	}
+	if !ValidUUID(human) {
+		return "", ErrInvalidField("", "submitter user id is required")
+	}
+	return human, nil
+}
+
+// buildGateSubmission freezes the pinned config, applies evidence validation
+// before exemption, resolves each role group independently, and verifies that
+// separation of duties does not make the countersign impossible.
+func (s *GateService) buildGateSubmission(ctx context.Context, ident Identity, current RequirementRecord, cfg TemplateConfig, stage string, proof Proof, rawExecutor, fallbackExecutor string) (GateRecord, *Error) {
+	gateDef := findGateDef(cfg, stage)
+	if gateDef == nil {
+		return GateRecord{}, ErrInvalidEdge(fmt.Sprintf("stage %q is not configured as a stage gate in the pinned template", stage))
+	}
+	if !gateDefEnabled(*gateDef) {
+		return GateRecord{}, ErrInvalidEdge(fmt.Sprintf("stage gate %q is disabled in the pinned template", stage))
+	}
+	snapshot := gateSnapshotFromConfig(*gateDef, cfg)
+	if snapshot.EvidenceRequired && proofPointer(proof) == nil {
+		return GateRecord{}, ErrEvidenceRequired("evidence is required for this stage gate")
+	}
+	actualExecutor, aerr := gateSubmissionExecutor(ident, rawExecutor, fallbackExecutor)
+	if aerr != nil {
+		return GateRecord{}, aerr
+	}
+	rec := GateRecord{
+		Scope:            current.Scope,
+		SubjectKind:      GateSubjectRequirement,
+		SubjectID:        current.ID,
+		Stage:            snapshot.Stage,
+		TemplateID:       current.TemplateID,
+		TemplateVersion:  current.TemplateVersion,
+		TemplateRev:      current.TemplateRev,
+		CreatedByKind:    identityActorKind(ident),
+		SubmittedByUser:  gateSubmittedByUser(ident),
+		ActualExecutor:   actualExecutor,
+		RequirementState: current.State,
+		Snapshot:         snapshot,
+		Proof:            proof,
+	}
+	if snapshot.AllowExempt {
+		rec.Status = GateStatusExempt
+		rec.Source = GateSourceExempt
+		rec.Basis = GateExemptBasisTemplate
+		rec.Roster = GateRoster{Roles: []GateRosterRole{}, Users: []string{}}
+		rec.DecidedBy = ""
+		rec.DecidedAt = nil
+		return rec, nil
+	}
+	if len(snapshot.Roles) == 0 {
+		return GateRecord{}, ErrRoleUnmapped("角色未分配：stage gate has no configured check roles")
+	}
+	if s.People == nil {
+		return GateRecord{}, ErrInternal()
+	}
+	roster := GateRoster{Roles: []GateRosterRole{}, Users: []string{}}
+	for _, role := range snapshot.Roles {
+		role = strings.TrimSpace(role)
+		if role == "" {
+			continue
+		}
+		view, rerr := s.People.ResolveGateCheckers(ctx, ident, current.Scope, current, snapshot.Stage, role)
+		if rerr != nil {
+			return GateRecord{}, rerr
+		}
+		if view.Exempt {
+			return GateRecord{}, ErrInvalidEdge("stage gate resolution does not support per-role exemption; 仅支持整道阶段门显式免检查")
+		}
+		if len(view.Users) == 0 {
+			return GateRecord{}, ErrRoleUnmapped(fmt.Sprintf("角色未分配：role %q has no eligible checker", role))
+		}
+		roster.Roles = append(roster.Roles, GateRosterRole{
+			Role:      role,
+			Users:     append([]string(nil), view.Users...),
+			Source:    view.Source,
+			Mode:      snapshot.CountersignMode,
+			PolicyRev: view.PolicyRev,
+		})
+	}
+	roster = normalizeGateRoster(roster)
+	if len(roster.Users) == 0 {
+		return GateRecord{}, ErrRoleUnmapped("角色未分配：stage gate resolved no eligible checker")
+	}
+	if satisfErr := gateRosterSatisfiable(snapshot, roster, actualExecutor); satisfErr != nil {
+		return GateRecord{}, satisfErr
+	}
+	rec.Status = GateStatusPending
+	rec.Source = GateSourceVotes
+	rec.Roster = roster
+	return rec, nil
 }
 
 func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +524,6 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		proof = normalized
 	}
-
 	current, err := s.Requirements.GetByID(r.Context(), subjectID)
 	if err != nil {
 		WriteError(w, r, err)
@@ -270,109 +541,23 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, requirementArchivedError())
 		return
 	}
+	if current.HandoverLockID != "" {
+		WriteError(w, r, requirementLockedError())
+		return
+	}
 	cfg, tplErr := s.loadPinnedConfig(r.Context(), current)
 	if tplErr != nil {
 		WriteError(w, r, tplErr)
 		return
 	}
-	gateDef := findGateDef(cfg, stage)
-	if gateDef == nil {
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("stage %q is not configured as a stage gate in the pinned template", stage)))
+	if st := findStateDef(cfg, current.State); (st != nil && st.Terminal) || isClosedRequirementState(current.State) {
+		WriteError(w, r, ErrInvalidEdge("requirement is closed and cannot open a stage gate"))
 		return
 	}
-	if !gateDefEnabled(*gateDef) {
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("stage gate %q is disabled in the pinned template", stage)))
+	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, stage, proof, req.ActualExecutorUserID, "")
+	if buildErr != nil {
+		WriteError(w, r, buildErr)
 		return
-	}
-	snapshot := gateSnapshotFromConfig(*gateDef, cfg)
-	submittedByUser := strings.TrimSpace(ident.EffectiveUserID)
-	if ident.IsAgent() {
-		if !ValidUUID(submittedByUser) {
-			submittedByUser = ""
-		}
-	} else {
-		submittedByUser = strings.TrimSpace(ident.UserID)
-		if !ValidUUID(submittedByUser) {
-			submittedByUser = ""
-		}
-	}
-
-	rec := GateRecord{
-		Scope:           current.Scope,
-		SubjectKind:     GateSubjectRequirement,
-		SubjectID:       current.ID,
-		Stage:           snapshot.Stage,
-		TemplateID:      current.TemplateID,
-		TemplateVersion: current.TemplateVersion,
-		TemplateRev:     current.TemplateRev,
-		CreatedByKind:   identityActorKind(ident),
-		SubmittedByUser: submittedByUser,
-		Snapshot:        snapshot,
-		Proof:           proof,
-	}
-
-	exempt := snapshot.AllowExempt
-	basis := ""
-	if exempt {
-		basis = GateExemptBasisTemplate
-	}
-	if !exempt {
-		if len(snapshot.Roles) == 0 {
-			WriteError(w, r, ErrRoleUnmapped("角色未分配：stage gate has no configured check roles"))
-			return
-		}
-		if s.People == nil {
-			WriteError(w, r, ErrInternal())
-			return
-		}
-		roster := GateRoster{Roles: []GateRosterRole{}, Users: []string{}}
-		for _, role := range snapshot.Roles {
-			role = strings.TrimSpace(role)
-			if role == "" {
-				continue
-			}
-			view, rerr := s.People.ResolveGateCheckers(r.Context(), ident, current.Scope, current, snapshot.Stage, role)
-			if rerr != nil {
-				WriteError(w, r, rerr)
-				return
-			}
-			if view.Exempt {
-				exempt = true
-				basis = GateExemptBasisGateConfig
-				break
-			}
-			if len(view.Users) == 0 {
-				WriteError(w, r, ErrRoleUnmapped(fmt.Sprintf("角色未分配：role %q has no eligible checker", role)))
-				return
-			}
-			roster.Roles = append(roster.Roles, GateRosterRole{
-				Role:      role,
-				Users:     append([]string(nil), view.Users...),
-				Source:    view.Source,
-				Mode:      view.Mode,
-				PolicyRev: view.PolicyRev,
-			})
-		}
-		if !exempt {
-			roster = normalizeGateRoster(roster)
-			if len(roster.Users) == 0 {
-				WriteError(w, r, ErrRoleUnmapped("角色未分配：stage gate resolved no eligible checker"))
-				return
-			}
-			if snapshot.EvidenceRequired && proofPointer(proof) == nil {
-				WriteError(w, r, ErrEvidenceRequired("evidence is required for this stage gate"))
-				return
-			}
-			rec.Status = GateStatusPending
-			rec.Source = GateSourceVotes
-			rec.Roster = roster
-		}
-	}
-	if exempt {
-		rec.Status = GateStatusExempt
-		rec.Source = GateSourceExempt
-		rec.Basis = basis
-		rec.Roster = GateRoster{Roles: []GateRosterRole{}, Users: []string{}}
 	}
 	result, createErr := s.Gates.Create(r.Context(), rec, identityActorKind(ident), ident.ActorID(), s.now())
 	if createErr != nil {
@@ -380,24 +565,24 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extra := map[string]any{
-		"event_id":       result.Event.ID,
-		"event_type":     result.Event.Type,
-		"exempt":         result.Record.Status == GateStatusExempt,
-		"exempt_basis":   result.Record.Basis,
-		"submitted_kind": result.Record.CreatedByKind,
-		"proof_present":  proofPointer(result.Record.Proof) != nil,
-		"checker_count":  len(result.Record.Roster.Users),
-		"next_stage":     result.Record.NextExecutableStage,
-		"previous_gate":  result.Record.PreviousGateID,
-		"template_rev":   result.Record.TemplateRev,
+		"event_id":                result.Event.ID,
+		"event_type":              result.Event.Type,
+		"exempt":                  result.Record.Status == GateStatusExempt,
+		"exempt_basis":            result.Record.Basis,
+		"submitted_kind":          result.Record.CreatedByKind,
+		"actual_executor_user_id": result.Record.ActualExecutor,
+		"proof_present":           proofPointer(result.Record.Proof) != nil,
+		"checker_count":           len(result.Record.Roster.Users),
+		"next_stage":              result.Record.NextExecutableStage,
+		"previous_gate":           result.Record.PreviousGateID,
+		"template_rev":            result.Record.TemplateRev,
 	}
 	action := "gate.create"
 	if result.Record.Status == GateStatusExempt {
 		extra["source"] = GateSourceExempt
 	}
 	s.auditGate(r.Context(), ident, action, result.Record, "success", "", extra)
-	body := result.Record.View()
-	WriteData(w, r, http.StatusCreated, body, s.allowedActions(r.Context(), ident, result.Record))
+	WriteData(w, r, http.StatusCreated, result.Record.View(), s.allowedActions(r.Context(), ident, result.Record))
 }
 
 func (s *GateService) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +597,99 @@ func (s *GateService) handleGet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	rec, err = s.refreshActiveGate(r.Context(), ident, rec)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
 	WriteData(w, r, http.StatusOK, rec.View(), s.allowedActions(r.Context(), ident, rec))
+}
+
+func (s *GateService) handleReopen(w http.ResponseWriter, r *http.Request) {
+	ident, _ := IdentityFromContext(r.Context())
+	meta, ok := ResourceFromContext(r.Context())
+	if !ok || meta == nil {
+		WriteError(w, r, ErrNotFound())
+		return
+	}
+	var req gateReopenRequest
+	if err := DecodeBody(r, &req); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	previous, err := s.Gates.GetByID(r.Context(), meta.ID)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	previous, err = s.refreshActiveGate(r.Context(), ident, previous)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if previous.Status != GateStatusPaused {
+		WriteError(w, r, ErrInvalidEdge("only a paused stage gate can be reopened as a new round"))
+		return
+	}
+	current, err := s.Requirements.GetByID(r.Context(), previous.SubjectID)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if current.Scope.TenantID != previous.Scope.TenantID {
+		WriteError(w, r, ErrNotFound())
+		return
+	}
+	if current.Archived() {
+		WriteError(w, r, requirementArchivedError())
+		return
+	}
+	if current.HandoverLockID != "" {
+		WriteError(w, r, requirementLockedError())
+		return
+	}
+	cfg, tplErr := s.loadPinnedConfig(r.Context(), current)
+	if tplErr != nil {
+		WriteError(w, r, tplErr)
+		return
+	}
+	if st := findStateDef(cfg, current.State); (st != nil && st.Terminal) || isClosedRequirementState(current.State) {
+		WriteError(w, r, ErrInvalidEdge("requirement is closed and cannot reopen a stage gate"))
+		return
+	}
+	proof := previous.Proof
+	if req.Proof != nil {
+		normalized := normalizeProof(req.Proof)
+		if verr := validateProof(&normalized); verr != nil {
+			WriteError(w, r, verr)
+			return
+		}
+		proof = normalized
+	}
+	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, previous.Stage, proof, req.ActualExecutorUserID, previous.ActualExecutor)
+	if buildErr != nil {
+		WriteError(w, r, buildErr)
+		return
+	}
+	rec.AllowPausedReopen = true
+	result, createErr := s.Gates.Create(r.Context(), rec, identityActorKind(ident), ident.ActorID(), s.now())
+	if createErr != nil {
+		WriteError(w, r, createErr)
+		return
+	}
+	extra := map[string]any{
+		"event_id":                result.Event.ID,
+		"event_type":              result.Event.Type,
+		"reopened_from":           previous.ID,
+		"previous_gate":           result.Record.PreviousGateID,
+		"submitted_kind":          result.Record.CreatedByKind,
+		"actual_executor_user_id": result.Record.ActualExecutor,
+		"proof_present":           proofPointer(result.Record.Proof) != nil,
+		"checker_count":           len(result.Record.Roster.Users),
+		"next_stage":              result.Record.NextExecutableStage,
+	}
+	s.auditGate(r.Context(), ident, "gate.reopen", result.Record, "success", "", extra)
+	WriteData(w, r, http.StatusCreated, result.Record.View(), s.allowedActions(r.Context(), ident, result.Record))
 }
 
 func normalizeGateView(raw string) (string, *Error) {
@@ -432,7 +709,8 @@ func normalizeGateView(raw string) (string, *Error) {
 
 func validGateStatus(status string) bool {
 	switch status {
-	case GateStatusPending, GateStatusPartiallyPassed, GateStatusPassed, GateStatusReturned, GateStatusRejected, GateStatusExempt:
+	case GateStatusPending, GateStatusPartiallyPassed, GateStatusPassed, GateStatusReturned,
+		GateStatusRejected, GateStatusExempt, GateStatusPaused, GateStatusSuperseded:
 		return true
 	}
 	return false
@@ -459,7 +737,7 @@ func (s *GateService) handleList(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if !validGateStatus(status) {
-				WriteError(w, r, ErrInvalidField("status", "status must be pending, partially_passed, passed, returned, rejected or exempt"))
+				WriteError(w, r, ErrInvalidField("status", "status must be pending, partially_passed, passed, returned, rejected, exempt, paused or superseded"))
 				return
 			}
 			filter.Statuses = append(filter.Statuses, status)
@@ -502,6 +780,15 @@ func (s *GateService) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]listItem, 0, len(records))
 	for _, rec := range records {
+		refreshed, refreshErr := s.refreshActiveGate(r.Context(), ident, rec)
+		if refreshErr != nil {
+			WriteError(w, r, refreshErr)
+			return
+		}
+		rec = refreshed
+		if !gateMatchesFilter(rec, filter) {
+			continue
+		}
 		if s.authz != nil {
 			if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermGateRead, rec.Scope, gateResourceMeta(rec)); authErr != nil {
 				continue
@@ -550,6 +837,15 @@ func (s *GateService) handleVote(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	current, err = s.refreshActiveGate(r.Context(), ident, current)
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if current.Status == GateStatusPaused {
+		WriteError(w, r, ErrInvalidEdge("stage gate is paused after checker eligibility changed; reopen a new round"))
+		return
+	}
 	if current.Rev != meta.Rev {
 		WriteError(w, r, ErrRevConflict(""))
 		return
@@ -557,6 +853,7 @@ func (s *GateService) handleVote(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	in := GateVoteInput{
 		TenantID:    current.Scope.TenantID,
+		SubjectID:   current.SubjectID,
 		GateID:      current.ID,
 		ExpectedRev: meta.Rev,
 		ActorID:     ident.ActorID(),
@@ -588,18 +885,21 @@ func (s *GateService) handleVote(w http.ResponseWriter, r *http.Request) {
 	}
 	voteView := gateVoteView(result.Vote)
 	extra := map[string]any{
-		"event_id":              result.Event.ID,
-		"event_type":            result.Event.Type,
-		"result":                result.Vote.Result,
-		"actual_checker":        result.Vote.UserID,
-		"checker_role":          result.Vote.Role,
-		"reason_present":        strings.TrimSpace(result.Vote.Reason) != "",
-		"proof_present":         proofPointer(result.Vote.Proof) != nil,
-		"separation_of_duties":  result.Vote.SeparationOfDuties,
-		"sod_override":          result.Vote.SODOverride,
-		"return_to":             result.Record.ReturnTo,
-		"returned_stage":        result.Record.ReturnedStage,
-		"next_executable_stage": result.Record.NextExecutableStage,
+		"event_id":                result.Event.ID,
+		"event_type":              result.Event.Type,
+		"result":                  result.Vote.Result,
+		"actual_checker":          result.Vote.UserID,
+		"checker_role":            result.Vote.Role,
+		"reason_present":          strings.TrimSpace(result.Vote.Reason) != "",
+		"proof_present":           proofPointer(result.Vote.Proof) != nil,
+		"separation_of_duties":    result.Vote.SeparationOfDuties,
+		"sod_override":            result.Vote.SODOverride,
+		"sod_override_basis":      result.Vote.SODOverrideBasis,
+		"actual_executor_user_id": result.Record.ActualExecutor,
+		"superseded_gate_ids":     append([]string(nil), result.SupersededGateIDs...),
+		"return_to":               result.Record.ReturnTo,
+		"returned_stage":          result.Record.ReturnedStage,
+		"next_executable_stage":   result.Record.NextExecutableStage,
 	}
 	s.auditGate(r.Context(), ident, "gate.vote", result.Record, "success", "", extra)
 	gateView := result.Record.View()
@@ -623,6 +923,7 @@ func (s *GateService) handleVote(w http.ResponseWriter, r *http.Request) {
 		SeparationOfDuties:  result.Vote.SeparationOfDuties,
 		SODOverride:         result.Vote.SODOverride,
 		Vote:                voteView,
+		SupersededGateIDs:   append([]string(nil), result.SupersededGateIDs...),
 		EventID:             result.Event.ID,
 	}
 	WriteData(w, r, http.StatusOK, decision, s.allowedActions(r.Context(), ident, result.Record))

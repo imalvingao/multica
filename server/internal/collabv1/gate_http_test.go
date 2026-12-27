@@ -36,6 +36,7 @@ func newGateHarness(t *testing.T) *gateHarness {
 	}
 	h.gateSvc.Now = clock
 	h.reqSvc.Gates = h.gateSvc
+	h.handoverSvc.Gates = h.gateSvc
 	return h
 }
 
@@ -348,12 +349,31 @@ func TestGateSnapshotEvidenceAndAllCountersignMemory(t *testing.T) {
 		t.Errorf("final gate detail = %#v", detail)
 	}
 
-	// Submitting the same stage after a pass is rejected; with no pending gate
-	// the requirement archive is allowed.
+	// Submitting the same stage after a pass is rejected. S2 is a required
+	// enabled stage that has not passed yet, so archive remains blocked.
 	rec = h.submitGate(t, h.adminA, reqID, "S1", map[string]any{"type": "file", "ref": "doc://stage1/spec"})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 	reqDetail := h.getRequirement(t, h.adminA, reqID)
-	rec = h.do(http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", writeHeaders(h.nextKey("req-archive-ok"), fmt.Sprintf("%d", int64(requirementData(t, reqDetail)["rev"].(float64)))))
+	reqRev := fmt.Sprintf("%d", int64(requirementData(t, reqDetail)["rev"].(float64)))
+	rec = h.do(http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", writeHeaders(h.nextKey("req-archive-missing"), reqRev))
+	e := assertError(t, rec, http.StatusConflict, CodeGatePending)
+	if !strings.Contains(e.Message, "S2") {
+		t.Errorf("missing required stage message = %q", e.Message)
+	}
+	// Passing S2 satisfies every required stage, after which archive is allowed.
+	s2 := h.submitGateOK(t, h.adminA, reqID, "S2", nil)
+	s2ID := s2["id"].(string)
+	if s2["status"] != GateStatusPending || s2["next_executable_stage"] != "S2" {
+		t.Fatalf("S2 gate = %#v", s2)
+	}
+	rec = h.voteGate(t, h.leadA, s2ID, map[string]any{"result": "pass", "reason": "architecture ok"}, "1")
+	s2Passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s2Passed["status"] != GateStatusPassed || s2Passed["next_executable_stage"] != "" {
+		t.Fatalf("S2 passed = %#v", s2Passed)
+	}
+	reqDetail = h.getRequirement(t, h.adminA, reqID)
+	reqRev = fmt.Sprintf("%d", int64(requirementData(t, reqDetail)["rev"].(float64)))
+	rec = h.do(http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", writeHeaders(h.nextKey("req-archive-ok"), reqRev))
 	decodeSuccess(t, rec, http.StatusOK)
 }
 
@@ -367,38 +387,68 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 	roles := []any{map[string]any{"role": "reviewer", "users": []string{h.leadA, h.memberA}}}
 	reqID := h.createRequirementWithRoles(t, h.memberA, "Sequential and return workflow", roles)
 
-	// ---- sequential: only the first unvoted checker may vote ----
+	// Stage order: S2 cannot be submitted before S1 passes.
+	rec := h.submitGate(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "stage2-too-early"})
+	e := assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "S1") {
+		t.Errorf("out-of-order submission message = %q", e.Message)
+	}
+	if len(h.gates.AllEvents()) != 0 {
+		t.Fatalf("out-of-order submission emitted events: %+v", h.gates.AllEvents())
+	}
+
+	// ---- S1 any: one checker passes the single role group ----
+	s1 := h.submitGateOK(t, h.adminA, reqID, "S1", map[string]any{"type": "text", "ref": "stage1-delivery"})
+	s1ID := s1["id"].(string)
+	if s1["status"] != GateStatusPending || s1["round"] != float64(1) || s1["config"].(map[string]any)["countersign_mode"] != GateModeAny {
+		t.Fatalf("S1 = %#v", s1)
+	}
+	rec = h.submitGate(t, h.adminA, reqID, "S1", map[string]any{"type": "text", "ref": "duplicate"})
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.voteGate(t, h.leadA, s1ID, map[string]any{"result": "pass"}, "1")
+	s1Passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s1Passed["status"] != GateStatusPassed || s1Passed["next_executable_stage"] != "S2" || s1Passed["rev"] != float64(2) {
+		t.Fatalf("S1 passed = %#v", s1Passed)
+	}
+	rec = h.voteGate(t, h.memberA, s1ID, map[string]any{"result": "pass"}, "2")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+
+	// ---- S2 sequential: only the first unvoted checker may vote ----
 	round1 := h.submitGateOK(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "stage2-delivery"})
 	g1 := round1["id"].(string)
-	if round1["status"] != GateStatusPending || round1["round"] != float64(1) || round1["config"].(map[string]any)["countersign_mode"] != GateModeSequential || round1["config"].(map[string]any)["return_to"] != GateReturnPrevious {
+	if round1["stage"] != "S2" || round1["status"] != GateStatusPending || round1["round"] != float64(1) || round1["config"].(map[string]any)["countersign_mode"] != GateModeSequential || round1["config"].(map[string]any)["return_to"] != GateReturnPrevious {
 		t.Fatalf("round1 = %#v", round1)
 	}
-	// Duplicate in-flight submission is rejected.
-	rec := h.submitGate(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "duplicate"})
+	rec = h.submitGate(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "duplicate"})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	// Out-of-order checker is denied.
+	// Out-of-order checker is denied (memberA precedes leadA in the roster).
 	rec = h.voteGate(t, h.memberA, g1, map[string]any{"result": "pass"}, "1")
 	assertError(t, rec, http.StatusForbidden, CodeDenied)
-	// The first checker passes and the gate remains partially passed until all vote.
 	rec = h.voteGate(t, h.leadA, g1, map[string]any{"result": "pass", "reason": "stage delivered"}, "1")
 	partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	if partial["status"] != GateStatusPartiallyPassed || partial["next_executable_stage"] != "S2" {
 		t.Fatalf("sequential partial = %#v", partial)
 	}
-	// Return requires a reason.
+	// Duplicate vote and malformed return requests are rejected.
+	rec = h.voteGate(t, h.leadA, g1, map[string]any{"result": "pass"}, "2")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 	rec = h.voteGate(t, h.memberA, g1, map[string]any{"result": "return", "return_to": "previous"}, "2")
-	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
 	if !strings.Contains(e.Message, "reason") {
 		t.Errorf("return missing reason error = %q", e.Message)
 	}
-	// Invalid return_to value is rejected.
 	rec = h.voteGate(t, h.memberA, g1, map[string]any{"result": "return", "reason": "rework", "return_to": "first"}, "2")
 	assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
-	// Previous-stage return is allowed by this config.
+
+	// Previous-stage return marks S1 superseded and returns to S1.
 	rec = h.voteGate(t, h.memberA, g1, map[string]any{"result": "return", "reason": "needs architecture rework", "return_to": "previous"}, "2")
 	returned := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	if returned["status"] != GateStatusReturned || returned["returned_stage"] != "S1" || returned["next_executable_stage"] != "S1" || returned["return_to"] != GateReturnPrevious || returned["reason"] != "needs architecture rework" || returned["round"] != float64(1) || returned["rev"] != float64(3) {
 		t.Fatalf("returned decision = %#v", returned)
+	}
+	supersededRaw, _ := returned["superseded_gate_ids"].([]any)
+	if len(supersededRaw) != 1 || supersededRaw[0] != s1ID {
+		t.Errorf("superseded_gate_ids = %#v, want [%s]", returned["superseded_gate_ids"], s1ID)
 	}
 	returnedGate := gateViewFromDecision(t, returned)
 	if returnedGate["status"] != GateStatusReturned || returnedGate["outcome_reason"] != "needs architecture rework" || returnedGate["decided_by"] != h.memberA {
@@ -407,11 +457,36 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 	if votes, _ := returnedGate["votes"].([]any); len(votes) != 2 {
 		t.Errorf("returned round votes = %#v, want both retained", votes)
 	}
-	// A returned round cannot accept further votes.
+	// The superseded S1 round and its vote remain immutable history.
+	s1Old := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, s1ID), http.StatusOK))
+	if s1Old["status"] != GateStatusSuperseded || len(s1Old["votes"].([]any)) != 1 || s1Old["round"] != float64(1) {
+		t.Errorf("superseded S1 round = %#v", s1Old)
+	}
+	// A returned round cannot accept further votes; successors and S2 itself
+	// are blocked until S1 is re-passed.
 	rec = h.voteGate(t, h.leadA, g1, map[string]any{"result": "pass"}, "3")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.submitGate(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "too-early-after-return"})
+	e = assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "S1") {
+		t.Errorf("S2 after previous return message = %q", e.Message)
+	}
+	rec = h.submitGate(t, h.adminA, reqID, "S3", map[string]any{"type": "text", "ref": "successor-too-early"})
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 
-	// Resubmission creates round 2 linked to round 1 and freezes a fresh roster.
+	// S1 rework creates round 2 and passes; old round 1 stays superseded.
+	s1r2 := h.submitGateOK(t, h.adminA, reqID, "S1", map[string]any{"type": "text", "ref": "stage1-rework"})
+	s1r2ID := s1r2["id"].(string)
+	if s1r2["round"] != float64(2) || s1r2["previous_gate_id"] != s1ID || s1r2["status"] != GateStatusPending {
+		t.Fatalf("S1 round2 = %#v", s1r2)
+	}
+	rec = h.voteGate(t, h.leadA, s1r2ID, map[string]any{"result": "pass"}, "1")
+	s1R2Passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s1R2Passed["status"] != GateStatusPassed || s1R2Passed["round"] != float64(2) || s1R2Passed["next_executable_stage"] != "S2" {
+		t.Fatalf("S1 round2 passed = %#v", s1R2Passed)
+	}
+
+	// Resubmission of S2 creates round 2 linked to round 1 and freezes a fresh roster.
 	round2 := h.submitGateOK(t, h.adminA, reqID, "S2", map[string]any{"type": "text", "ref": "stage2-delivery-r2"})
 	g2 := round2["id"].(string)
 	if g2 == g1 || round2["round"] != float64(2) || round2["status"] != GateStatusPending || round2["previous_gate_id"] != g1 || round2["rev"] != float64(1) {
@@ -423,7 +498,7 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 	if checkers, _ := round2["checkers"].([]any); len(checkers) != 2 {
 		t.Errorf("round2 checkers = %#v", checkers)
 	}
-	// Round 1 history remains intact.
+	// Round 1 history remains intact and its votes stay immutable.
 	oldEnv := decodeSuccess(t, h.getGate(t, h.leadA, g1), http.StatusOK)
 	old := requirementData(t, oldEnv)
 	if old["status"] != GateStatusReturned || old["round"] != float64(1) {
@@ -442,7 +517,21 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 		t.Fatalf("round2 passed = %#v", passed)
 	}
 
-	// ---- any mode passes on the first checker decision ----
+	// ---- S3 all mode requires both checkers ----
+	s3 := h.submitGateOK(t, h.adminA, reqID, "S3", map[string]any{"type": "text", "ref": "stage3-delivery"})
+	s3ID := s3["id"].(string)
+	rec = h.voteGate(t, h.leadA, s3ID, map[string]any{"result": "pass"}, "1")
+	s3Partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s3Partial["status"] != GateStatusPartiallyPassed || s3Partial["next_executable_stage"] != "S3" {
+		t.Fatalf("S3 partial = %#v", s3Partial)
+	}
+	rec = h.voteGate(t, h.memberA, s3ID, map[string]any{"result": "pass"}, "2")
+	s3Passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s3Passed["status"] != GateStatusPassed || s3Passed["next_executable_stage"] != "" {
+		t.Fatalf("S3 passed = %#v", s3Passed)
+	}
+
+	// ---- any mode passes on the first checker decision for the single group ----
 	anyReq := h.createRequirementWithRoles(t, h.memberA, "Any confirmation workflow", roles)
 	anyGate := h.submitGateOK(t, h.adminA, anyReq, "S1", map[string]any{"type": "text", "ref": "stage1-delivery"})
 	anyID := anyGate["id"].(string)
@@ -489,7 +578,16 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 	for _, ev := range h.gates.AllEvents() {
 		types = append(types, ev.Type)
 	}
-	wantPrefix := []string{"gate.submitted", "gate.partially_passed", "gate.returned", "gate.resubmitted", "gate.partially_passed", "gate.passed", "gate.submitted", "gate.passed", "gate.submitted", "gate.returned", "gate.submitted", "gate.rejected", "gate.resubmitted"}
+	wantPrefix := []string{
+		"gate.submitted", "gate.passed",
+		"gate.submitted", "gate.partially_passed", "gate.returned",
+		"gate.resubmitted", "gate.passed",
+		"gate.resubmitted", "gate.partially_passed", "gate.passed",
+		"gate.submitted", "gate.partially_passed", "gate.passed",
+		"gate.submitted", "gate.passed",
+		"gate.submitted", "gate.returned",
+		"gate.submitted", "gate.rejected", "gate.resubmitted",
+	}
 	if fmt.Sprint(types) != fmt.Sprint(wantPrefix) {
 		t.Errorf("event types = %v, want %v", types, wantPrefix)
 	}
@@ -500,112 +598,286 @@ func TestGateAnySequentialReturnResubmitAndRejectMemory(t *testing.T) {
 			break
 		}
 	}
-	if returnedEvent.Payload["returned_stage"] != "S1" || returnedEvent.Payload["reason_present"] != true || returnedEvent.Payload["result"] != GateVoteReturn || returnedEvent.Payload["actual_checker"] != h.memberA {
+	if returnedEvent.Payload["returned_stage"] != "S1" || returnedEvent.Payload["reason_present"] != true || returnedEvent.Payload["result"] != GateVoteReturn || returnedEvent.Payload["actual_checker"] != h.memberA || fmt.Sprint(returnedEvent.Payload["superseded_gate_ids"]) != fmt.Sprint([]string{s1ID}) {
 		t.Errorf("returned event payload = %#v", returnedEvent.Payload)
 	}
 
 	// List filters: submitted and stage/status filters.
 	submitted := listItems(t, h.listGates(t, h.adminA, "view=submitted"))
-	if len(submitted) != 6 {
-		t.Errorf("submitted list count = %d, want 6: %#v", len(submitted), submitted)
+	if len(submitted) != 9 {
+		t.Errorf("submitted list count = %d, want 9: %#v", len(submitted), submitted)
 	}
 	stage2Returned := listItems(t, h.listGates(t, h.leadA, "status=returned&stage=S2"))
 	if len(stage2Returned) != 1 || stage2Returned[0]["id"] != g1 {
 		t.Errorf("stage2 returned filter = %#v", stage2Returned)
 	}
 	byReq := listItems(t, h.listGates(t, h.leadA, "requirement_id="+reqID))
-	if len(byReq) != 2 || byReq[0]["id"] != g2 || byReq[1]["id"] != g1 {
+	if len(byReq) != 5 {
 		t.Errorf("requirement filter = %#v", byReq)
+	}
+	seen := map[string]bool{}
+	for _, item := range byReq {
+		seen[item["id"].(string)] = true
+	}
+	for _, id := range []string{s1ID, g1, s1r2ID, g2, s3ID} {
+		if !seen[id] {
+			t.Errorf("requirement filter missing gate %s: %#v", id, byReq)
+		}
 	}
 }
 
 func TestGateSeparationOfDutiesAndExplicitOverrideMemory(t *testing.T) {
-	h := newGateHarness(t)
-	h.createGateTemplate(t,
-		GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
-		GateDef{Stage: "S2_override", Name: "Small-team shared approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(false), ReturnTo: GateReturnCurrent},
-	)
-	roles := []any{map[string]any{"role": "tech_manager", "users": []string{h.memberA, h.leadA}}}
+	const sodMessage = "检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任"
+	roles := func(users ...string) []any {
+		return []any{map[string]any{"role": "tech_manager", "users": users}}
+	}
 
-	// Default separation of duties: the human executor may not check their own gate.
-	reqID := h.createRequirementWithRoles(t, h.memberA, "Separated architecture gate", roles)
-	gate := h.submitGateOK(t, h.memberA, reqID, "S2", map[string]any{"type": "text", "ref": "architecture-doc"})
-	gateID := gate["id"].(string)
-	if gate["config"].(map[string]any)["separation_of_duties"] != true {
-		t.Fatalf("default SoD snapshot = %#v", gate["config"])
-	}
-	if actions := gateActionsFromBody(t, decodeSuccess(t, h.getGate(t, h.memberA, gateID), http.StatusOK)); len(actions) != 0 {
-		t.Errorf("executor allowed_actions = %v, want none", actions)
-	}
-	if items := listItems(t, h.listGates(t, h.memberA, "view=to_me")); len(items) != 0 {
-		t.Errorf("executor to_me = %#v, want none", items)
-	}
-	h.audit.Reset()
-	rec := h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
-	e := assertError(t, rec, http.StatusForbidden, CodeDenied)
-	if !strings.Contains(e.Message, "separation of duties") {
-		t.Errorf("SoD denial message = %q", e.Message)
-	}
-	// No vote or event was persisted by the denial.
-	if votes, _ := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, gateID), http.StatusOK))["votes"].([]any); len(votes) != 0 {
-		t.Errorf("votes after denial = %#v", votes)
-	}
-	if events := h.gates.AllEvents(); len(events) != 1 {
-		t.Errorf("events after denial = %d, want 1", len(events))
-	}
-	deniedAudits := auditActionsContaining(h, "gate.vote")
-	if len(deniedAudits) != 1 || deniedAudits[0].Result != "denied" || deniedAudits[0].ActorID != h.memberA || deniedAudits[0].Metadata["code"] != CodeDenied {
-		t.Errorf("denied audit = %+v", deniedAudits)
-	}
-	// Another checker can still vote; the executor remains blocked.
-	rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass"}, "1")
-	partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if partial["status"] != GateStatusPartiallyPassed || partial["actual_checker"] != h.leadA {
-		t.Fatalf("independent checker vote = %#v", partial)
-	}
-	rec = h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "2")
-	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	t.Run("all group containing executor blocks before create", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Unsatisfiable all-countersign gate", roles(h.memberA, h.leadA))
+		rec := h.submitGate(t, h.memberA, reqID, "S2", map[string]any{"type": "text", "ref": "architecture-doc"})
+		e := assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if e.Message != sodMessage {
+			t.Errorf("satisfiability message = %q, want %q", e.Message, sodMessage)
+		}
+		if len(h.gates.AllEvents()) != 0 || len(h.gates.AllNotices()) != 0 {
+			t.Errorf("blocked submission persisted events/notices: %+v / %+v", h.gates.AllEvents(), h.gates.AllNotices())
+		}
+		if items := listItems(t, h.listGates(t, h.adminA, "requirement_id="+reqID)); len(items) != 0 {
+			t.Errorf("blocked submission created gates: %#v", items)
+		}
+	})
 
-	// Explicit override: SoD=false lets the same person act as checker and the
-	// actual checker is recorded truthfully without fabricating independence.
-	overrideReq := h.createRequirementWithRoles(t, h.memberA, "Shared small-team architecture gate", roles)
-	override := h.submitGateOK(t, h.memberA, overrideReq, "S2_override", map[string]any{"type": "text", "ref": "architecture-doc"})
-	overrideID := override["id"].(string)
-	if override["config"].(map[string]any)["separation_of_duties"] != false {
-		t.Fatalf("override SoD snapshot = %#v", override["config"])
-	}
-	overrideDetail := decodeSuccess(t, h.getGate(t, h.memberA, overrideID), http.StatusOK)
-	if actions := gateActionsFromBody(t, overrideDetail); !hasString(actions, "vote") {
-		t.Errorf("override executor allowed_actions = %v, want vote", actions)
-	}
-	h.audit.Reset()
-	rec = h.voteGate(t, h.memberA, overrideID, map[string]any{"result": "pass", "reason": "same person allowed explicitly"}, "1")
-	passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if passed["status"] != GateStatusPartiallyPassed && passed["status"] != GateStatusPassed {
-		// Two checkers exist in this roster, so one pass is partial.
-		t.Fatalf("override pass status = %#v", passed)
-	}
-	if passed["status"] != GateStatusPartiallyPassed || passed["separation_of_duties"] != false || passed["separation_of_duties_override"] != true || passed["actual_checker"] != h.memberA || passed["result"] != "pass" {
-		t.Fatalf("override decision = %#v", passed)
-	}
-	overrideGate := gateViewFromDecision(t, passed)
-	overrideVotes, _ := overrideGate["votes"].([]any)
-	if len(overrideVotes) != 1 {
-		t.Fatalf("override votes = %#v", overrideVotes)
-	}
-	ov, _ := overrideVotes[0].(map[string]any)
-	if ov["actual_checker"] != h.memberA || ov["user_id"] != h.memberA || ov["separation_of_duties"] != false || ov["separation_of_duties_override"] != true {
-		t.Errorf("override vote view = %#v", ov)
-	}
-	successAudits := auditActionsContaining(h, "gate.vote")
-	if len(successAudits) != 1 || successAudits[0].Result != "success" || successAudits[0].Metadata["actual_checker"] != h.memberA || successAudits[0].Metadata["sod_override"] != true || successAudits[0].Metadata["separation_of_duties"] != false {
-		t.Errorf("success audit = %+v", successAudits)
-	}
-	events := h.gates.AllEvents()
-	lastEvent := events[len(events)-1]
-	if lastEvent.Type != "gate.partially_passed" || lastEvent.Payload["actual_checker"] != h.memberA || lastEvent.Payload["sod_override"] != true || lastEvent.Payload["separation_of_duties"] != false {
-		t.Errorf("override event = %+v", lastEvent)
-	}
+	t.Run("any group with only executor blocks before create", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAny, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Unsatisfiable any-countersign gate", roles(h.memberA))
+		rec := h.submitGate(t, h.memberA, reqID, "S2", map[string]any{"type": "text", "ref": "architecture-doc"})
+		e := assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if e.Message != sodMessage {
+			t.Errorf("satisfiability message = %q, want %q", e.Message, sodMessage)
+		}
+	})
+
+	t.Run("human executor denied while independent any-checker passes", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAny, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Separated any-countersign gate", roles(h.memberA, h.leadA))
+		gate := h.submitGateOK(t, h.memberA, reqID, "S2", map[string]any{"type": "text", "ref": "architecture-doc"})
+		gateID := gate["id"].(string)
+		if gate["config"].(map[string]any)["separation_of_duties"] != true || gate["actual_executor_user_id"] != h.memberA {
+			t.Fatalf("gate = %#v", gate)
+		}
+		if actions := gateActionsFromBody(t, decodeSuccess(t, h.getGate(t, h.memberA, gateID), http.StatusOK)); len(actions) != 0 {
+			t.Errorf("executor allowed_actions = %v, want none", actions)
+		}
+		if items := listItems(t, h.listGates(t, h.memberA, "view=to_me")); len(items) != 0 {
+			t.Errorf("executor to_me = %#v, want none", items)
+		}
+		h.audit.Reset()
+		rec := h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
+		e := assertError(t, rec, http.StatusForbidden, CodeDenied)
+		if !strings.Contains(e.Message, "separation of duties") {
+			t.Errorf("SoD denial message = %q", e.Message)
+		}
+		if votes, _ := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, gateID), http.StatusOK))["votes"].([]any); len(votes) != 0 {
+			t.Errorf("votes after denial = %#v", votes)
+		}
+		if events := h.gates.AllEvents(); len(events) != 1 {
+			t.Errorf("events after denial = %d, want 1", len(events))
+		}
+		deniedAudits := auditActionsContaining(h, "gate.vote")
+		if len(deniedAudits) != 1 || deniedAudits[0].Result != "denied" || deniedAudits[0].ActorID != h.memberA || deniedAudits[0].Metadata["code"] != CodeDenied {
+			t.Errorf("denied audit = %+v", deniedAudits)
+		}
+		rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass"}, "1")
+		passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.leadA || passed["separation_of_duties_override"] != false {
+			t.Fatalf("independent checker vote = %#v", passed)
+		}
+	})
+
+	t.Run("pure agent proxy attribution does not block human checker", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Pure agent gate", roles(h.memberA, h.leadA))
+		agentID := testUUID(t, 901)
+		taskID := testUUID(t, 902)
+		agentP := h.addAgent(t, agentID, taskID, h.memberA)
+		rec := h.submitGateAsPrincipal(t, agentP, reqID, "S2", map[string]any{"type": "text", "ref": "agent-delivery"})
+		created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		gateID := created["id"].(string)
+		if created["submitted_by_kind"] != "agent" || created["submitted_by"] != agentID || created["submitted_by_user"] != h.memberA {
+			t.Fatalf("agent gate attribution = %#v", created)
+		}
+		if _, hasExecutor := created["actual_executor_user_id"]; hasExecutor {
+			t.Errorf("pure agent gate should not invent an actual executor: %#v", created)
+		}
+		// memberA is the agent's effective user, but only proxy attribution:
+		// the human checker is not blocked by separation of duties.
+		detail := decodeSuccess(t, h.getGate(t, h.memberA, gateID), http.StatusOK)
+		if !hasString(gateActionsFromBody(t, detail), "vote") {
+			t.Errorf("effective user allowed_actions = %#v, want vote", detail["allowed_actions"])
+		}
+		rec = h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
+		partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if partial["status"] != GateStatusPartiallyPassed || partial["actual_checker"] != h.memberA {
+			t.Fatalf("effective user vote = %#v", partial)
+		}
+		rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass"}, "2")
+		passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if passed["status"] != GateStatusPassed {
+			t.Fatalf("lead vote = %#v", passed)
+		}
+	})
+
+	t.Run("agent human executor is subject to separation of duties", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAny, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Agent with recorded executor", roles(h.memberA, h.leadA))
+		agentID := testUUID(t, 901)
+		taskID := testUUID(t, 902)
+		agentP := h.addAgent(t, agentID, taskID, h.leadA)
+		payload := map[string]any{
+			"scope":                   h.proj1Scope(),
+			"subject":                 map[string]any{"kind": "requirement", "id": reqID},
+			"stage":                   "S2",
+			"proof":                   map[string]any{"type": "text", "ref": "agent-delivery"},
+			"actual_executor_user_id": h.memberA,
+		}
+		rec := h.doAsPrincipal(http.MethodPost, APIPrefix+"/gates", jsonBody(payload), writeHeaders(h.nextKey("gate-agent-exec"), ""), agentP)
+		created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		gateID := created["id"].(string)
+		if created["actual_executor_user_id"] != h.memberA || created["submitted_by_user"] != h.leadA {
+			t.Fatalf("agent actual executor gate = %#v", created)
+		}
+		rec = h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass"}, "1")
+		passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.leadA {
+			t.Fatalf("independent checker vote = %#v", passed)
+		}
+
+		// The same agent submission is rejected at create time when all
+		// countersign candidates include the recorded human executor.
+		h2 := newGateHarness(t)
+		h2.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		req2 := h2.createRequirementWithRoles(t, h2.memberA, "Agent all group with executor", roles(h2.memberA, h2.leadA))
+		agentID2 := testUUID(t, 911)
+		taskID2 := testUUID(t, 912)
+		agentP2 := h2.addAgent(t, agentID2, taskID2, h2.leadA)
+		payload2 := map[string]any{
+			"scope":                   h2.proj1Scope(),
+			"subject":                 map[string]any{"kind": "requirement", "id": req2},
+			"stage":                   "S2",
+			"proof":                   map[string]any{"type": "text", "ref": "agent-delivery"},
+			"actual_executor_user_id": h2.memberA,
+		}
+		rec = h2.doAsPrincipal(http.MethodPost, APIPrefix+"/gates", jsonBody(payload2), writeHeaders(h2.nextKey("gate-agent-exec-all"), ""), agentP2)
+		e := assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if e.Message != sodMessage {
+			t.Errorf("agent satisfiability message = %q, want %q", e.Message, sodMessage)
+		}
+	})
+
+	t.Run("executor attribution validation", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Executor validation", roles(h.leadA))
+		for _, tc := range []struct {
+			name      string
+			executor  string
+			agent     bool
+			wantField string
+		}{
+			{name: "human alias", executor: h.leadA, wantField: "actual_executor_user_id"},
+			{name: "noncanonical", executor: "00000000-0000-4000-8000-0000000000AB", agent: true, wantField: "actual_executor_user_id"},
+		} {
+			payload := map[string]any{
+				"scope":                   h.proj1Scope(),
+				"subject":                 map[string]any{"kind": "requirement", "id": reqID},
+				"stage":                   "S2",
+				"actual_executor_user_id": tc.executor,
+			}
+			var rec *httptest.ResponseRecorder
+			if tc.agent {
+				agentP := h.addAgent(t, testUUID(t, 920), testUUID(t, 921), h.leadA)
+				rec = h.doAsPrincipal(http.MethodPost, APIPrefix+"/gates", jsonBody(payload), writeHeaders(h.nextKey("gate-exec-bad"), ""), agentP)
+			} else {
+				rec = h.do(http.MethodPost, APIPrefix+"/gates", h.memberA, jsonBody(payload), writeHeaders(h.nextKey("gate-exec-bad"), ""))
+			}
+			e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+			if e.Field != tc.wantField {
+				t.Errorf("%s field = %q, want %q", tc.name, e.Field, tc.wantField)
+			}
+		}
+	})
+
+	t.Run("explicit override requires reason and records basis", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S2", Name: "Small-team shared approval", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(false), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Shared small-team architecture gate", roles(h.memberA))
+		gate := h.submitGateOK(t, h.memberA, reqID, "S2", map[string]any{"type": "text", "ref": "architecture-doc"})
+		gateID := gate["id"].(string)
+		if gate["config"].(map[string]any)["separation_of_duties"] != false || gate["actual_executor_user_id"] != h.memberA {
+			t.Fatalf("override SoD snapshot = %#v", gate)
+		}
+		detail := decodeSuccess(t, h.getGate(t, h.memberA, gateID), http.StatusOK)
+		if actions := gateActionsFromBody(t, detail); !hasString(actions, "vote") {
+			t.Errorf("override executor allowed_actions = %v, want vote", actions)
+		}
+		rec := h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "reason" {
+			t.Errorf("override missing reason field = %q", e.Field)
+		}
+		h.audit.Reset()
+		rec = h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass", "reason": "same person allowed explicitly"}, "1")
+		passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if passed["status"] != GateStatusPassed || passed["separation_of_duties"] != false || passed["separation_of_duties_override"] != true || passed["actual_checker"] != h.memberA || passed["result"] != "pass" {
+			t.Fatalf("override decision = %#v", passed)
+		}
+		overrideGate := gateViewFromDecision(t, passed)
+		overrideVotes, _ := overrideGate["votes"].([]any)
+		if len(overrideVotes) != 1 {
+			t.Fatalf("override votes = %#v", overrideVotes)
+		}
+		ov, _ := overrideVotes[0].(map[string]any)
+		if ov["actual_checker"] != h.memberA || ov["user_id"] != h.memberA || ov["separation_of_duties"] != false || ov["separation_of_duties_override"] != true || ov["separation_of_duties_override_basis"] != GateSODOverrideBasis {
+			t.Errorf("override vote view = %#v", ov)
+		}
+		persisted, _ := h.gates.GetByID(t.Context(), gateID)
+		if len(persisted.Votes) != 1 || persisted.Votes[0].SODOverrideBasis != GateSODOverrideBasis || !persisted.Votes[0].SODOverride {
+			t.Errorf("persisted override vote = %#v", persisted.Votes)
+		}
+		successAudits := auditActionsContaining(h, "gate.vote")
+		if len(successAudits) != 1 || successAudits[0].Result != "success" || successAudits[0].Metadata["actual_checker"] != h.memberA || successAudits[0].Metadata["sod_override"] != true || successAudits[0].Metadata["separation_of_duties"] != false || successAudits[0].Metadata["sod_override_basis"] != GateSODOverrideBasis || successAudits[0].Metadata["actual_executor_user_id"] != h.memberA {
+			t.Errorf("success audit = %+v", successAudits)
+		}
+		events := h.gates.AllEvents()
+		lastEvent := events[len(events)-1]
+		if lastEvent.Type != "gate.passed" || lastEvent.Payload["actual_checker"] != h.memberA || lastEvent.Payload["sod_override"] != true || lastEvent.Payload["sod_override_basis"] != GateSODOverrideBasis || lastEvent.Payload["separation_of_duties"] != false || lastEvent.Payload["actual_executor_user_id"] != h.memberA {
+			t.Errorf("override event = %+v", lastEvent)
+		}
+	})
 }
 
 func TestGateArchitectureDesignNodeChecksAndApprovalMemory(t *testing.T) {
@@ -616,9 +888,19 @@ func TestGateArchitectureDesignNodeChecksAndApprovalMemory(t *testing.T) {
 		GateDef{Stage: "S3", Name: "Development confirmation", Roles: []string{"developer"}, CountersignMode: GateModeAll, ReturnTo: GateReturnCurrent},
 	)
 	reqID := h.createRequirementWithRoles(t, h.memberA, "Architecture node requirement", []any{
+		map[string]any{"role": "product_manager", "users": []string{h.leadA}},
 		map[string]any{"role": "tech_manager", "users": []string{h.leadA}},
 		map[string]any{"role": "developer", "users": []string{h.adminA}},
 	})
+	// S2 cannot be submitted before S1 passes.
+	rec := h.submitGate(t, h.memberA, reqID, "S2", map[string]any{"type": "link", "ref": "https://docs.example/architecture"})
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+
+	s1 := h.submitGateOK(t, h.memberA, reqID, "S1", nil)
+	s1ID := s1["id"].(string)
+	rec = h.voteGate(t, h.leadA, s1ID, map[string]any{"result": "pass"}, "1")
+	decodeSuccess(t, rec, http.StatusOK)
+
 	gate := h.submitGateOK(t, h.memberA, reqID, "S2", map[string]any{"type": "link", "ref": "https://docs.example/architecture"})
 	gateID := gate["id"].(string)
 	if gate["name"] != "架构设计批准" || gate["stage"] != "S2" {
@@ -632,9 +914,25 @@ func TestGateArchitectureDesignNodeChecksAndApprovalMemory(t *testing.T) {
 	if len(checkers) != 2 {
 		t.Fatalf("architecture checkers = %#v", checkers)
 	}
-	// Both roles must countersign; developer raises a return first, keeping the
-	// opinion and reducing execution to the previous stage.
-	rec := h.voteGate(t, h.adminA, gateID, map[string]any{"result": "return", "reason": "可实施性不足：缺少数据迁移方案", "return_to": "previous"}, "1")
+	// Only tech_manager passing leaves the gate partially passed: the
+	// developer role group is mandatory and cannot be skipped.
+	rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass", "reason": "技术方案批准"}, "1")
+	partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if partial["status"] != GateStatusPartiallyPassed || partial["next_executable_stage"] != "S2" {
+		t.Fatalf("architecture partial after tech_manager alone = %#v", partial)
+	}
+	partialView := gateViewFromDecision(t, partial)
+	pv, _ := partialView["votes"].([]any)
+	if len(pv) != 1 {
+		t.Fatalf("architecture partial votes = %#v", pv)
+	}
+	firstVote, _ := pv[0].(map[string]any)
+	if firstVote["role"] != "tech_manager" || firstVote["actual_checker"] != h.leadA {
+		t.Errorf("tech_manager vote view = %#v", firstVote)
+	}
+	// Developer raises a return, keeping the opinion and reducing execution
+	// to the previous stage (which supersedes the passed S1 round).
+	rec = h.voteGate(t, h.adminA, gateID, map[string]any{"result": "return", "reason": "可实施性不足：缺少数据迁移方案", "return_to": "previous"}, "2")
 	returned := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	if returned["status"] != GateStatusReturned || returned["returned_stage"] != "S1" || returned["next_executable_stage"] != "S1" || returned["return_to"] != GateReturnPrevious || returned["actual_checker"] != h.adminA {
 		t.Fatalf("architecture return = %#v", returned)
@@ -642,22 +940,36 @@ func TestGateArchitectureDesignNodeChecksAndApprovalMemory(t *testing.T) {
 	if view := gateViewFromDecision(t, returned); view["outcome_reason"] != "可实施性不足：缺少数据迁移方案" {
 		t.Errorf("architecture return outcome = %#v", view)
 	}
-	// Resubmit round 2 and approve with both technical manager and developer.
+	oldS1 := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, s1ID), http.StatusOK))
+	if oldS1["status"] != GateStatusSuperseded || len(oldS1["votes"].([]any)) != 1 {
+		t.Errorf("superseded S1 after architecture return = %#v", oldS1)
+	}
+	// S2 resubmission is blocked until S1 is re-passed.
+	rec = h.submitGate(t, h.memberA, reqID, "S2", map[string]any{"type": "link", "ref": "https://docs.example/architecture-too-early"})
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+
+	// S1 rework then S2 round 2 approved by both tech_manager and developer.
+	s1r2 := h.submitGateOK(t, h.memberA, reqID, "S1", nil)
+	if s1r2["round"] != float64(2) || s1r2["previous_gate_id"] != s1ID {
+		t.Fatalf("S1 round2 = %#v", s1r2)
+	}
+	rec = h.voteGate(t, h.leadA, s1r2["id"].(string), map[string]any{"result": "pass"}, "1")
+	decodeSuccess(t, rec, http.StatusOK)
+
 	round2 := h.submitGateOK(t, h.memberA, reqID, "S2", map[string]any{"type": "link", "ref": "https://docs.example/architecture-v2"})
 	g2 := round2["id"].(string)
 	if round2["round"] != float64(2) || round2["previous_gate_id"] != gateID {
 		t.Fatalf("architecture round2 = %#v", round2)
 	}
-	rec = h.voteGate(t, h.leadA, g2, map[string]any{"result": "pass", "reason": "技术方案批准"}, "1")
-	partial := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if partial["status"] != GateStatusPartiallyPassed || partial["next_executable_stage"] != "S2" {
-		t.Fatalf("architecture partial = %#v", partial)
+	// Old returned round keeps both opinions and votes.
+	oldS2 := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, gateID), http.StatusOK))
+	if oldS2["status"] != GateStatusReturned || len(oldS2["votes"].([]any)) != 2 || oldS2["outcome_reason"] != "可实施性不足：缺少数据迁移方案" {
+		t.Errorf("architecture round1 history = %#v", oldS2)
 	}
-	partialView := gateViewFromDecision(t, partial)
-	pv, _ := partialView["votes"].([]any)
-	firstVote, _ := pv[0].(map[string]any)
-	if firstVote["role"] != "tech_manager" || firstVote["actual_checker"] != h.leadA {
-		t.Errorf("tech_manager vote view = %#v", firstVote)
+	rec = h.voteGate(t, h.leadA, g2, map[string]any{"result": "pass", "reason": "技术方案批准"}, "1")
+	partial2 := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if partial2["status"] != GateStatusPartiallyPassed || partial2["next_executable_stage"] != "S2" {
+		t.Fatalf("architecture partial2 = %#v", partial2)
 	}
 	rec = h.voteGate(t, h.adminA, g2, map[string]any{"result": "pass", "reason": "可实施性确认"}, "2")
 	passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
@@ -673,6 +985,13 @@ func TestGateArchitectureDesignNodeChecksAndApprovalMemory(t *testing.T) {
 	if secondVote["role"] != "developer" || secondVote["actual_checker"] != h.adminA || secondVote["reason"] != "可实施性确认" {
 		t.Errorf("developer vote view = %#v", secondVote)
 	}
+	// S3 developer confirmation passes the requirement's required stages.
+	s3 := h.submitGateOK(t, h.memberA, reqID, "S3", nil)
+	rec = h.voteGate(t, h.adminA, s3["id"].(string), map[string]any{"result": "pass"}, "1")
+	s3Passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if s3Passed["status"] != GateStatusPassed || s3Passed["next_executable_stage"] != "" {
+		t.Fatalf("S3 passed = %#v", s3Passed)
+	}
 }
 
 func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
@@ -680,9 +999,6 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 	h.createGateTemplate(t,
 		GateDef{Stage: "S1", Name: "Product confirmation", Roles: []string{"product_manager"}, AllowExempt: true, EvidenceRequired: true, ReturnTo: GateReturnCurrent},
 		GateDef{Stage: "S2", Name: "Architecture approval", Roles: []string{"tech_manager"}, EvidenceRequired: true, ReturnTo: GateReturnCurrent},
-		GateDef{Stage: "S3", Name: "Testing confirmation", Roles: []string{"nonexistent_role"}, ReturnTo: GateReturnCurrent},
-		GateDef{Stage: "S4", Name: "Guest review", Roles: []string{"qa"}, ReturnTo: GateReturnCurrent},
-		GateDef{Stage: "S5", Name: "Disabled check", Enabled: boolRef(false), Roles: []string{"product_manager"}, ReturnTo: GateReturnCurrent},
 	)
 	reqID := h.createRequirementWithRoles(t, h.memberA, "Agent submits architecture stage", []any{
 		map[string]any{"role": "tech_manager", "users": []string{h.leadA}},
@@ -692,9 +1008,94 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 	taskID := testUUID(t, 902)
 	agentP := h.addAgent(t, agentID, taskID, h.memberA)
 
+	// Evidence validation runs before the whole-gate exemption branch: a
+	// missing proof is EVIDENCE_REQUIRED and creates no exempt row.
+	rec := h.submitGateAsPrincipal(t, agentP, reqID, "S1", nil)
+	e := assertError(t, rec, http.StatusUnprocessableEntity, CodeEvidenceRequired)
+	if e.Code != CodeEvidenceRequired {
+		t.Errorf("evidence error = %+v", e)
+	}
+	if len(h.gates.AllEvents()) != 0 || len(h.gates.AllNotices()) != 0 {
+		t.Fatalf("evidence rejection emitted events/notices: %+v / %+v", h.gates.AllEvents(), h.gates.AllNotices())
+	}
+	if items := listItems(t, h.listGates(t, h.adminA, "requirement_id="+reqID)); len(items) != 0 {
+		t.Fatalf("evidence rejection created gates: %#v", items)
+	}
+
+	// Explicit template exemption: whole gate, system-generated, no checkers,
+	// votes, notices, or submitter/agent attribution as decider.
+	beforeEvents := len(h.gates.AllEvents())
+	beforeNotices := len(h.gates.AllNotices())
+	rec = h.submitGateAsPrincipal(t, agentP, reqID, "S1", map[string]any{"type": "file", "ref": "doc://stage1/evidence"})
+	exemptEnv := decodeSuccess(t, rec, http.StatusCreated)
+	exempt := requirementData(t, exemptEnv)
+	if exempt["status"] != GateStatusExempt || exempt["source"] != GateSourceExempt || exempt["exempt"] != true || exempt["basis"] != GateExemptBasisTemplate || exempt["next_executable_stage"] != "S2" {
+		t.Fatalf("exempt gate = %#v", exempt)
+	}
+	if checkers, _ := exempt["checkers"].([]any); len(checkers) != 0 {
+		t.Errorf("exempt checkers = %#v", checkers)
+	}
+	if roster, _ := exempt["roster"].([]any); len(roster) != 0 {
+		t.Errorf("exempt roster = %#v", roster)
+	}
+	if votes, _ := exempt["votes"].([]any); len(votes) != 0 {
+		t.Errorf("exempt votes = %#v", votes)
+	}
+	if _, hasDecidedBy := exempt["decided_by"]; hasDecidedBy {
+		t.Errorf("exempt gate must have empty system decided_by: %#v", exempt["decided_by"])
+	}
+	if _, hasDecidedAt := exempt["decided_at"]; hasDecidedAt {
+		t.Errorf("exempt gate must have empty system decided_at: %#v", exempt["decided_at"])
+	}
+	if proof, _ := exempt["proof"].(map[string]any); proof["ref"] != "doc://stage1/evidence" {
+		t.Errorf("exempt gate proof = %#v", exempt["proof"])
+	}
+	if actions := gateActionsFromBody(t, exemptEnv); len(actions) != 0 {
+		t.Errorf("exempt allowed_actions = %v", actions)
+	}
+	if exempt["submitted_by_kind"] != "agent" || exempt["submitted_by"] != agentID || exempt["submitted_by_user"] != h.memberA {
+		t.Errorf("exempt submitter metadata = %#v", exempt)
+	}
+	if _, hasExecutor := exempt["actual_executor_user_id"]; hasExecutor {
+		t.Errorf("pure agent exempt gate invented executor: %#v", exempt)
+	}
+	persistedExempt, _ := h.gates.GetByID(t.Context(), exempt["id"].(string))
+	if persistedExempt.DecidedBy != "" || persistedExempt.DecidedAt != nil {
+		t.Errorf("persisted exempt decided fields = %q / %v", persistedExempt.DecidedBy, persistedExempt.DecidedAt)
+	}
+	allEvents := h.gates.AllEvents()
+	if len(allEvents) != beforeEvents+1 {
+		t.Fatalf("exempt events = %+v", allEvents[beforeEvents:])
+	}
+	exemptEvent := allEvents[len(allEvents)-1]
+	if exemptEvent.Type != "gate.exempted" || exemptEvent.Actor["type"] != "agent" || exemptEvent.Payload["exempt"] != true || exemptEvent.Payload["source"] != GateSourceExempt || exemptEvent.Payload["basis"] != GateExemptBasisTemplate {
+		t.Errorf("exempt event = %+v", exemptEvent)
+	}
+	if len(h.gates.AllNotices()) != beforeNotices {
+		t.Errorf("exempt gate emitted notices")
+	}
+	if len(h.gates.outbox) != len(allEvents) {
+		t.Errorf("exempt gate outbox count = %d, want %d", len(h.gates.outbox), len(allEvents))
+	}
+	foundExemptAudit := false
+	for _, ar := range h.audit.Records() {
+		if ar.Action == "gate.create" && ar.Metadata != nil && ar.Metadata["gate_id"] == exempt["id"] {
+			foundExemptAudit = true
+			if ar.Result != "success" || ar.Metadata["source"] != GateSourceExempt || ar.Metadata["exempt_basis"] != GateExemptBasisTemplate || ar.Metadata["submitted_kind"] != "agent" || ar.Metadata["actual_executor_user_id"] != "" {
+				t.Errorf("exempt create audit = %+v", ar)
+			}
+		}
+	}
+	if !foundExemptAudit {
+		t.Errorf("missing exempt create audit: %+v", h.audit.Records())
+	}
+	// Even a human cannot vote on an exempt gate.
+	rec = h.voteGate(t, h.leadA, exempt["id"].(string), map[string]any{"result": "pass"}, "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+
 	// Agent submits stage evidence: creates a pending human check and notifies
 	// the resolved human checker; the agent never auto-passes a human gate.
-	rec := h.submitGateAsPrincipal(t, agentP, reqID, "S2", map[string]any{"type": "commit", "ref": "abc1234"})
+	rec = h.submitGateAsPrincipal(t, agentP, reqID, "S2", map[string]any{"type": "commit", "ref": "abc1234"})
 	env := decodeSuccess(t, rec, http.StatusCreated)
 	created := requirementData(t, env)
 	gateID := created["id"].(string)
@@ -709,14 +1110,15 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 		t.Fatalf("agent gate checkers = %#v", checkers)
 	}
 	events := h.gates.AllEvents()
-	if len(events) != 1 || events[0].Actor["type"] != "agent" || events[0].Actor["id"] != agentID {
+	if len(events) != beforeEvents+2 || events[len(events)-1].Actor["type"] != "agent" || events[len(events)-1].Actor["id"] != agentID {
 		t.Fatalf("agent submit event = %+v", events)
 	}
-	if events[0].Payload["submitted_by_kind"] != "agent" || events[0].Payload["submitted_by_user"] != h.memberA || events[0].Payload["proof_present"] != true {
-		t.Errorf("agent submit payload = %#v", events[0].Payload)
+	submitEvent := events[len(events)-1]
+	if submitEvent.Payload["submitted_by_kind"] != "agent" || submitEvent.Payload["submitted_by_user"] != h.memberA || submitEvent.Payload["proof_present"] != true || submitEvent.Payload["actual_executor_user_id"] != "" {
+		t.Errorf("agent submit payload = %#v", submitEvent.Payload)
 	}
 	notices := h.gates.AllNotices()
-	if len(notices) != 1 || notices[0].UserID != h.leadA || notices[0].EventID != events[0].ID {
+	if len(notices) != 1 || notices[0].UserID != h.leadA || notices[0].EventID != submitEvent.ID {
 		t.Fatalf("agent gate notices = %+v", notices)
 	}
 	// Role resolution audit is written for gate checkers.
@@ -739,7 +1141,7 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 	// Non-roster human cannot vote either.
 	rec = h.voteGate(t, h.memberA, gateID, map[string]any{"result": "pass"}, "1")
 	assertError(t, rec, http.StatusForbidden, CodeDenied)
-	if events := h.gates.AllEvents(); len(events) != 1 {
+	if events := h.gates.AllEvents(); len(events) != beforeEvents+2 {
 		t.Errorf("denied votes emitted events: %+v", events)
 	}
 	detail := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, gateID), http.StatusOK))
@@ -749,7 +1151,7 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 	// The notified human checker completes the architecture gate.
 	rec = h.voteGate(t, h.leadA, gateID, map[string]any{"result": "pass", "reason": "architecture accepted"}, "1")
 	passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.leadA || passed["next_executable_stage"] != "S3" {
+	if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.leadA || passed["next_executable_stage"] != "" {
 		t.Fatalf("human pass after agent submit = %#v", passed)
 	}
 	// The submitting agent/effective user receives a completion notice.
@@ -757,78 +1159,38 @@ func TestGateAgentSubmissionBoundaryAndExemptionMemory(t *testing.T) {
 		t.Errorf("notices after pass = %d, want 2", n)
 	}
 
-	// Explicit template exemption: no roles mapped, no evidence, still passes
-	// and records exempt, source, basis, operator, event and audit.
-	beforeEvents := len(h.gates.AllEvents())
-	beforeNotices := len(h.gates.AllNotices())
-	rec = h.submitGateAsPrincipal(t, agentP, reqID, "S1", nil)
-	exemptEnv := decodeSuccess(t, rec, http.StatusCreated)
-	exempt := requirementData(t, exemptEnv)
-	if exempt["status"] != GateStatusExempt || exempt["source"] != GateSourceExempt || exempt["exempt"] != true || exempt["basis"] != GateExemptBasisTemplate || exempt["next_executable_stage"] != "S2" {
-		t.Fatalf("exempt gate = %#v", exempt)
-	}
-	if checkers, _ := exempt["checkers"].([]any); len(checkers) != 0 {
-		t.Errorf("exempt checkers = %#v", checkers)
-	}
-	if roster, _ := exempt["roster"].([]any); len(roster) != 0 {
-		t.Errorf("exempt roster = %#v", roster)
-	}
-	if _, hasProof := exempt["proof"]; hasProof {
-		t.Errorf("exempt gate should not carry proof: %#v", exempt)
-	}
-	if exempt["decided_by"] != agentID || exempt["decided_at"] == "" {
-		t.Errorf("exempt decision metadata = %#v", exempt)
-	}
-	if actions := gateActionsFromBody(t, exemptEnv); len(actions) != 0 {
-		t.Errorf("exempt allowed_actions = %v", actions)
-	}
-	allEvents := h.gates.AllEvents()
-	if len(allEvents) != beforeEvents+1 {
-		t.Fatalf("exempt events = %+v", allEvents[beforeEvents:])
-	}
-	exemptEvent := allEvents[len(allEvents)-1]
-	if exemptEvent.Type != "gate.exempted" || exemptEvent.Actor["type"] != "agent" || exemptEvent.Payload["exempt"] != true || exemptEvent.Payload["source"] != GateSourceExempt || exemptEvent.Payload["basis"] != GateExemptBasisTemplate {
-		t.Errorf("exempt event = %+v", exemptEvent)
-	}
-	if len(h.gates.AllNotices()) != beforeNotices {
-		t.Errorf("exempt gate emitted notices")
-	}
-	foundExemptAudit := false
-	for _, ar := range h.audit.Records() {
-		if ar.Action == "gate.create" && ar.Metadata != nil && ar.Metadata["gate_id"] == exempt["id"] {
-			foundExemptAudit = true
-			if ar.Result != "success" || ar.Metadata["source"] != GateSourceExempt || ar.Metadata["exempt_basis"] != GateExemptBasisTemplate || ar.Metadata["submitted_kind"] != "agent" {
-				t.Errorf("exempt create audit = %+v", ar)
-			}
-		}
-	}
-	if !foundExemptAudit {
-		t.Errorf("missing exempt create audit: %+v", h.audit.Records())
-	}
-	// Even a human cannot vote on an exempt gate.
-	rec = h.voteGate(t, h.leadA, exempt["id"].(string), map[string]any{"result": "pass"}, "1")
-	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-
 	// No silent pass: unconfigured stage, disabled gate, unmapped role and
 	// candidate without gate.vote permission all fail without creating a gate.
-	gateCountBefore := len(listItems(t, h.listGates(t, h.adminA, "subject_id="+reqID)))
-	rec = h.submitGate(t, h.adminA, reqID, "S9", map[string]any{"type": "text", "ref": "unconfigured"})
+	v2 := h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Gate workflow errors", gateWorkflowConfig(
+		GateDef{Stage: "S4", Name: "Guest review", Roles: []string{"qa"}, ReturnTo: GateReturnCurrent},
+		GateDef{Stage: "S5", Name: "Disabled check", Enabled: boolRef(false), Roles: []string{"product_manager"}, ReturnTo: GateReturnCurrent},
+	))
+	_ = v2
+	reqErr := h.createRequirementWithRoles(t, h.memberA, "Role resolution failures", []any{
+		map[string]any{"role": "qa", "users": []string{h.guestA}},
+	})
+	gateCountBefore := len(listItems(t, h.listGates(t, h.adminA, "subject_id="+reqErr)))
+	rec = h.submitGate(t, h.adminA, reqErr, "S9", map[string]any{"type": "text", "ref": "unconfigured"})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	rec = h.submitGate(t, h.adminA, reqID, "S5", map[string]any{"type": "text", "ref": "disabled"})
+	rec = h.submitGate(t, h.adminA, reqErr, "S5", map[string]any{"type": "text", "ref": "disabled"})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	rec = h.submitGate(t, h.adminA, reqID, "S3", map[string]any{"type": "text", "ref": "no checker"})
-	e := assertError(t, rec, http.StatusUnprocessableEntity, CodeRoleUnmapped)
+	rec = h.submitGate(t, h.memberA, reqErr, "S4", map[string]any{"type": "text", "ref": "guest checker"})
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeRoleForbidden)
+	if gateCountAfter := len(listItems(t, h.listGates(t, h.adminA, "subject_id="+reqErr))); gateCountAfter != gateCountBefore {
+		t.Errorf("rejected submissions created gates: before=%d after=%d", gateCountBefore, gateCountAfter)
+	}
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Gate workflow unmapped", gateWorkflowConfig(
+		GateDef{Stage: "S3", Name: "Testing confirmation", Roles: []string{"nonexistent_role"}, ReturnTo: GateReturnCurrent},
+	))
+	reqUnmapped := h.createRequirementWithRoles(t, h.memberA, "Unmapped role requirement", nil)
+	rec = h.submitGate(t, h.adminA, reqUnmapped, "S3", map[string]any{"type": "text", "ref": "no checker"})
+	e = assertError(t, rec, http.StatusUnprocessableEntity, CodeRoleUnmapped)
 	if !strings.Contains(e.Message, "角色未分配") {
 		t.Errorf("ROLE_UNMAPPED message = %q", e.Message)
 	}
-	rec = h.submitGate(t, h.memberA, reqID, "S4", map[string]any{"type": "text", "ref": "guest checker"})
-	assertError(t, rec, http.StatusUnprocessableEntity, CodeRoleForbidden)
 	// S2 without evidence is rejected by EVIDENCE_REQUIRED and leaves no row.
 	rec = h.submitGate(t, h.adminA, reqID, "S2", nil)
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeEvidenceRequired)
-	if gateCountAfter := len(listItems(t, h.listGates(t, h.adminA, "subject_id="+reqID))); gateCountAfter != gateCountBefore {
-		t.Errorf("rejected submissions created gates: before=%d after=%d", gateCountBefore, gateCountAfter)
-	}
 
 	// Request validation and tenant isolation.
 	rec = h.do(http.MethodPost, APIPrefix+"/gates", h.adminA, jsonBody(map[string]any{
@@ -883,6 +1245,11 @@ func TestGateEX16PendingBlocksCloseAndArchiveMemory(t *testing.T) {
 	e = assertError(t, rec, http.StatusConflict, CodeGatePending)
 	if !strings.Contains(e.Message, "stage gate") {
 		t.Errorf("close GATE_PENDING message = %q", e.Message)
+	}
+	rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), reqID, "closed", []Receiver{{Kind: "user", ID: h.memberA}}, "done")
+	e = assertError(t, rec, http.StatusConflict, CodeGatePending)
+	if !strings.Contains(e.Message, "stage gate") {
+		t.Errorf("handover close GATE_PENDING message = %q", e.Message)
 	}
 	requirement := requirementData(t, h.getRequirement(t, h.adminA, reqID))
 	if requirement["state"] != "approved" || requirement["handover_locked"] != false || requirement["archived"] != false {

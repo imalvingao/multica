@@ -165,6 +165,11 @@ func cloneRequirementRecord(rec RequirementRecord) RequirementRecord {
 	return rec
 }
 
+// RequirementWriteGuard runs inside the requirement write lock/transaction
+// after the current row has been reloaded and validated. Returning an error
+// aborts the write with no state change.
+type RequirementWriteGuard func(ctx context.Context, rec RequirementRecord) *Error
+
 // RequirementFilter narrows requirement list queries.
 type RequirementFilter struct {
 	Type            string
@@ -190,7 +195,9 @@ type RequirementStore interface {
 	// must leave the requirement, note table, and caller-visible state unchanged
 	// when the note write fails; notes is used by in-memory implementations.
 	ApplyTransition(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, notes NoteStore) (RequirementRecord, *NoteRecord, *Error)
+	ApplyTransitionGuarded(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, notes NoteStore, guard RequirementWriteGuard) (RequirementRecord, *NoteRecord, *Error)
 	Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (RequirementRecord, *Error)
+	ArchiveGuarded(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time, guard RequirementWriteGuard) (RequirementRecord, *Error)
 	AcquireHandoverLock(ctx context.Context, tenantID, id, lockID, actor string, now time.Time) (RequirementRecord, *Error)
 	ReleaseHandoverLock(ctx context.Context, tenantID, id, lockID, actor string, now time.Time) (RequirementRecord, *Error)
 	// CompleteHandover applies the handover-frozen content and target state
@@ -367,6 +374,18 @@ func (s *MemoryRequirementStore) Update(_ context.Context, tenantID, id string, 
 func (s *MemoryRequirementStore) ApplyTransition(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, notes NoteStore) (RequirementRecord, *NoteRecord, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.applyTransitionLocked(ctx, tenantID, id, expectedRev, rec, actor, now, note, notes, nil)
+}
+
+func (s *MemoryRequirementStore) ApplyTransitionGuarded(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, notes NoteStore, guard RequirementWriteGuard) (RequirementRecord, *NoteRecord, *Error) {
+	unlock := lockRequirementSubject(tenantID, id)
+	defer unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyTransitionLocked(ctx, tenantID, id, expectedRev, rec, actor, now, note, notes, guard)
+}
+
+func (s *MemoryRequirementStore) applyTransitionLocked(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, notes NoteStore, guard RequirementWriteGuard) (RequirementRecord, *NoteRecord, *Error) {
 	existing, ok := s.records[id]
 	if !ok || existing.Scope.TenantID != tenantID {
 		return RequirementRecord{}, nil, ErrNotFound()
@@ -379,6 +398,11 @@ func (s *MemoryRequirementStore) ApplyTransition(ctx context.Context, tenantID, 
 	}
 	if existing.Rev != expectedRev {
 		return RequirementRecord{}, nil, ErrRevConflict("")
+	}
+	if guard != nil {
+		if gerr := guard(ctx, cloneRequirementRecord(existing)); gerr != nil {
+			return RequirementRecord{}, nil, gerr
+		}
 	}
 	updated := cloneRequirementRecord(existing)
 	applyRequirementMutable(&updated, rec)
@@ -417,6 +441,24 @@ func (s *MemoryRequirementStore) ApplyTransition(ctx context.Context, tenantID, 
 func (s *MemoryRequirementStore) Archive(_ context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (RequirementRecord, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.archiveLocked(tenantID, id, expectedRev, actor, now, nil)
+}
+
+func (s *MemoryRequirementStore) ArchiveGuarded(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time, guard RequirementWriteGuard) (RequirementRecord, *Error) {
+	unlock := lockRequirementSubject(tenantID, id)
+	defer unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.archiveLocked(tenantID, id, expectedRev, actor, now, func() *Error {
+		if guard == nil {
+			return nil
+		}
+		existing := s.records[id]
+		return guard(ctx, cloneRequirementRecord(existing))
+	})
+}
+
+func (s *MemoryRequirementStore) archiveLocked(tenantID, id string, expectedRev int64, actor string, now time.Time, guard func() *Error) (RequirementRecord, *Error) {
 	existing, ok := s.records[id]
 	if !ok || existing.Scope.TenantID != tenantID {
 		return RequirementRecord{}, ErrNotFound()
@@ -429,6 +471,11 @@ func (s *MemoryRequirementStore) Archive(_ context.Context, tenantID, id string,
 	}
 	if existing.Rev != expectedRev {
 		return RequirementRecord{}, ErrRevConflict("")
+	}
+	if guard != nil {
+		if gerr := guard(); gerr != nil {
+			return RequirementRecord{}, gerr
+		}
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -871,6 +918,126 @@ func (s *PGRequirementStore) Update(ctx context.Context, tenantID, id string, ex
 		return RequirementRecord{}, updateErr
 	}
 	return RequirementRecord{}, s.classifyUpdateMiss(ctx, tenantID, id, expectedRev, rec)
+}
+
+func (s *PGRequirementStore) ApplyTransitionGuarded(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, _ NoteStore, guard RequirementWriteGuard) (RequirementRecord, *NoteRecord, *Error) {
+	if s == nil || s.db == nil {
+		return RequirementRecord{}, nil, ErrInternal()
+	}
+	if !ValidUUID(id) {
+		return RequirementRecord{}, nil, ErrNotFound()
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if s.tx == nil {
+		return RequirementRecord{}, nil, ErrInternal()
+	}
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return RequirementRecord{}, nil, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	existing, scanErr := scanRequirementRow(tx.QueryRow(ctx, `SELECT `+requirementColumns+` FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, id))
+	if scanErr != nil {
+		return RequirementRecord{}, nil, scanErr
+	}
+	if existing.Archived() {
+		return RequirementRecord{}, nil, requirementArchivedError()
+	}
+	if existing.HandoverLockID != "" {
+		return RequirementRecord{}, nil, requirementLockedError()
+	}
+	if existing.Rev != expectedRev {
+		return RequirementRecord{}, nil, ErrRevConflict("")
+	}
+	guardCtx := withContextTx(ctx, tx)
+	if guard != nil {
+		if gerr := guard(guardCtx, cloneRequirementRecord(existing)); gerr != nil {
+			return RequirementRecord{}, nil, gerr
+		}
+	}
+	updated, updateErr := updateRequirementWith(guardCtx, tx, tenantID, id, expectedRev, rec, actor, now)
+	if updateErr != nil {
+		if updateErr.Code == CodeNotFound {
+			return RequirementRecord{}, nil, ErrRevConflict("")
+		}
+		return RequirementRecord{}, nil, updateErr
+	}
+	var createdNote *NoteRecord
+	if note != nil {
+		prepared := cloneNoteRecord(*note)
+		prepared.Scope = updated.Scope
+		prepared.RequirementID = updated.ID
+		if prepared.Kind == "" {
+			prepared.Kind = NoteKindTransition
+		}
+		created, noteErr := insertNoteWith(guardCtx, tx, prepared, actor, now)
+		if noteErr != nil {
+			return RequirementRecord{}, nil, noteErr
+		}
+		createdNote = &created
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return RequirementRecord{}, nil, ErrInternal()
+	}
+	return updated, createdNote, nil
+}
+
+func (s *PGRequirementStore) ArchiveGuarded(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time, guard RequirementWriteGuard) (RequirementRecord, *Error) {
+	if s == nil || s.db == nil {
+		return RequirementRecord{}, ErrInternal()
+	}
+	if !ValidUUID(id) {
+		return RequirementRecord{}, ErrNotFound()
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if s.tx == nil {
+		return RequirementRecord{}, ErrInternal()
+	}
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return RequirementRecord{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	existing, scanErr := scanRequirementRow(tx.QueryRow(ctx, `SELECT `+requirementColumns+` FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, id))
+	if scanErr != nil {
+		return RequirementRecord{}, scanErr
+	}
+	if existing.Archived() {
+		return RequirementRecord{}, requirementArchivedError()
+	}
+	if existing.HandoverLockID != "" {
+		return RequirementRecord{}, requirementLockedError()
+	}
+	if existing.Rev != expectedRev {
+		return RequirementRecord{}, ErrRevConflict("")
+	}
+	guardCtx := withContextTx(ctx, tx)
+	if guard != nil {
+		if gerr := guard(guardCtx, cloneRequirementRecord(existing)); gerr != nil {
+			return RequirementRecord{}, gerr
+		}
+	}
+	query := `UPDATE collab.requirement SET
+		archived_at = $1::timestamptz, archived_by = $2::uuid,
+		rev = rev + 1, updated_by = $2::uuid, updated_at = $1::timestamptz
+	WHERE tenant_id = $3::uuid AND id = $4::uuid AND rev = $5
+		AND archived_at IS NULL AND handover_lock_id IS NULL
+	RETURNING ` + requirementColumns
+	out, recErr := scanRequirementRow(tx.QueryRow(ctx, query, now.UTC(), actor, tenantID, id, expectedRev))
+	if recErr != nil {
+		if recErr.Code == CodeNotFound {
+			return RequirementRecord{}, ErrRevConflict("")
+		}
+		return RequirementRecord{}, recErr
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return RequirementRecord{}, ErrInternal()
+	}
+	return out, nil
 }
 
 func (s *PGRequirementStore) ApplyTransition(ctx context.Context, tenantID, id string, expectedRev int64, rec RequirementRecord, actor string, now time.Time, note *NoteRecord, _ NoteStore) (RequirementRecord, *NoteRecord, *Error) {

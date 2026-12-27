@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -28,10 +29,29 @@ type GateCreateResult struct {
 
 // GateVoteResult is returned by GateStore.Vote.
 type GateVoteResult struct {
+	Record            GateRecord
+	Event             GateEvent
+	Vote              GateVoteRecord
+	Plan              gateVotePlan
+	SupersededGateIDs []string
+}
+
+// GatePauseInput suspends an active gate after checker eligibility changes.
+type GatePauseInput struct {
+	TenantID        string
+	SubjectID       string
+	GateID          string
+	ExpectedRev     int64
+	ActorID         string
+	ActorKind       string
+	InvalidCheckers []string
+	Now             time.Time
+}
+
+// GateMutationResult is returned by GateStore.Pause.
+type GateMutationResult struct {
 	Record GateRecord
 	Event  GateEvent
-	Vote   GateVoteRecord
-	Plan   gateVotePlan
 }
 
 // GateStore persists stage gate rounds, frozen rosters, checker votes, and the
@@ -41,6 +61,7 @@ type GateStore interface {
 	GetByID(ctx context.Context, id string) (GateRecord, *Error)
 	List(ctx context.Context, tenantID string, scope Scope, filter GateFilter) ([]GateRecord, *Error)
 	Vote(ctx context.Context, in GateVoteInput) (GateVoteResult, *Error)
+	Pause(ctx context.Context, in GatePauseInput) (GateMutationResult, *Error)
 	HasPending(ctx context.Context, tenantID, subjectID string) (bool, *Error)
 	ListEvents(ctx context.Context, tenantID, stream string) ([]GateEvent, *Error)
 	ListNotices(ctx context.Context, tenantID, userID string) ([]GateNotice, *Error)
@@ -84,24 +105,25 @@ func buildGateCreatedEvent(rec GateRecord, actorKind, actorID string, now time.T
 		actorKind = "user"
 	}
 	payload := map[string]any{
-		"gate_id":               rec.ID,
-		"subject":               map[string]any{"kind": rec.SubjectKind, "id": rec.SubjectID},
-		"stage":                 rec.Stage,
-		"name":                  rec.Snapshot.Name,
-		"round":                 rec.Round,
-		"status":                rec.Status,
-		"source":                rec.Source,
-		"exempt":                rec.Status == GateStatusExempt,
-		"basis":                 rec.Basis,
-		"template_id":           rec.TemplateID,
-		"template_version":      rec.TemplateVersion,
-		"template_rev":          rec.TemplateRev,
-		"submitted_by":          actorID,
-		"submitted_by_kind":     rec.CreatedByKind,
-		"submitted_by_user":     rec.SubmittedByUser,
-		"proof_present":         proofPointer(rec.Proof) != nil,
-		"previous_gate_id":      rec.PreviousGateID,
-		"next_executable_stage": rec.NextExecutableStage,
+		"gate_id":                 rec.ID,
+		"subject":                 map[string]any{"kind": rec.SubjectKind, "id": rec.SubjectID},
+		"stage":                   rec.Stage,
+		"name":                    rec.Snapshot.Name,
+		"round":                   rec.Round,
+		"status":                  rec.Status,
+		"source":                  rec.Source,
+		"exempt":                  rec.Status == GateStatusExempt,
+		"basis":                   rec.Basis,
+		"template_id":             rec.TemplateID,
+		"template_version":        rec.TemplateVersion,
+		"template_rev":            rec.TemplateRev,
+		"submitted_by":            actorID,
+		"submitted_by_kind":       rec.CreatedByKind,
+		"submitted_by_user":       rec.SubmittedByUser,
+		"actual_executor_user_id": rec.ActualExecutor,
+		"proof_present":           proofPointer(rec.Proof) != nil,
+		"previous_gate_id":        rec.PreviousGateID,
+		"next_executable_stage":   rec.NextExecutableStage,
 		"config": map[string]any{
 			"roles":                append([]string(nil), rec.Snapshot.Roles...),
 			"countersign_mode":     rec.Snapshot.CountersignMode,
@@ -134,22 +156,59 @@ func buildGateVoteEvent(rec GateRecord, plan gateVotePlan, in GateVoteInput) Gat
 		actorKind = "user"
 	}
 	payload := map[string]any{
+		"gate_id":                 rec.ID,
+		"subject":                 map[string]any{"kind": rec.SubjectKind, "id": rec.SubjectID},
+		"stage":                   rec.Stage,
+		"name":                    rec.Snapshot.Name,
+		"round":                   rec.Round,
+		"status":                  rec.Status,
+		"result":                  plan.Vote.Result,
+		"source":                  GateSourceVotes,
+		"actual_checker":          plan.Vote.UserID,
+		"checker_role":            plan.Vote.Role,
+		"reason_present":          strings.TrimSpace(plan.Vote.Reason) != "",
+		"proof_present":           proofPointer(plan.Vote.Proof) != nil,
+		"separation_of_duties":    plan.Vote.SeparationOfDuties,
+		"sod_override":            plan.Vote.SODOverride,
+		"sod_override_basis":      plan.Vote.SODOverrideBasis,
+		"return_to":               plan.ReturnTo,
+		"returned_stage":          plan.ReturnedStage,
+		"next_executable_stage":   rec.NextExecutableStage,
+		"submitted_by_kind":       rec.CreatedByKind,
+		"submitted_by_user":       rec.SubmittedByUser,
+		"actual_executor_user_id": rec.ActualExecutor,
+		"superseded_gate_ids":     append([]string(nil), plan.SupersededGateIDs...),
+	}
+	return GateEvent{
+		TenantID:  rec.Scope.TenantID,
+		Scope:     rec.Scope,
+		Stream:    "requirement:" + rec.SubjectID,
+		Type:      plan.EventType,
+		Actor:     map[string]any{"type": actorKind, "id": in.ActorID},
+		Source:    "demand",
+		Refs:      gateEventRefs(rec),
+		Payload:   payload,
+		At:        in.Now.UTC(),
+		CreatedBy: in.ActorID,
+	}
+}
+
+func buildGatePausedEvent(rec GateRecord, in GatePauseInput) GateEvent {
+	actorKind := in.ActorKind
+	if actorKind == "" {
+		actorKind = "user"
+	}
+	invalid := append([]string(nil), in.InvalidCheckers...)
+	payload := map[string]any{
 		"gate_id":               rec.ID,
 		"subject":               map[string]any{"kind": rec.SubjectKind, "id": rec.SubjectID},
 		"stage":                 rec.Stage,
 		"name":                  rec.Snapshot.Name,
 		"round":                 rec.Round,
-		"status":                rec.Status,
-		"result":                plan.Vote.Result,
-		"source":                GateSourceVotes,
-		"actual_checker":        plan.Vote.UserID,
-		"checker_role":          plan.Vote.Role,
-		"reason_present":        strings.TrimSpace(plan.Vote.Reason) != "",
-		"proof_present":         proofPointer(plan.Vote.Proof) != nil,
-		"separation_of_duties":  plan.Vote.SeparationOfDuties,
-		"sod_override":          plan.Vote.SODOverride,
-		"return_to":             plan.ReturnTo,
-		"returned_stage":        plan.ReturnedStage,
+		"status":                GateStatusPaused,
+		"source":                rec.Source,
+		"invalid_checkers":      invalid,
+		"returned_stage":        rec.ReturnedStage,
 		"next_executable_stage": rec.NextExecutableStage,
 		"submitted_by_kind":     rec.CreatedByKind,
 		"submitted_by_user":     rec.SubmittedByUser,
@@ -158,7 +217,7 @@ func buildGateVoteEvent(rec GateRecord, plan gateVotePlan, in GateVoteInput) Gat
 		TenantID:  rec.Scope.TenantID,
 		Scope:     rec.Scope,
 		Stream:    "requirement:" + rec.SubjectID,
-		Type:      plan.EventType,
+		Type:      "gate.paused",
 		Actor:     map[string]any{"type": actorKind, "id": in.ActorID},
 		Source:    "demand",
 		Refs:      gateEventRefs(rec),
@@ -233,11 +292,12 @@ func gateNoticeUsers(users []string) []string {
 // MemoryGateStore is a concurrency-safe in-memory GateStore used by contract
 // and handler tests.
 type MemoryGateStore struct {
-	mu      sync.Mutex
-	records map[string]GateRecord
-	events  []GateEvent
-	notices []GateNotice
-	outbox  []map[string]any
+	mu           sync.Mutex
+	records      map[string]GateRecord
+	events       []GateEvent
+	notices      []GateNotice
+	outbox       []map[string]any
+	Requirements RequirementStore
 }
 
 func NewMemoryGateStore() *MemoryGateStore {
@@ -279,7 +339,7 @@ func (s *MemoryGateStore) appendEventLocked(ev GateEvent, noticeUsers []string) 
 	return ev
 }
 
-func (s *MemoryGateStore) Create(_ context.Context, rec GateRecord, actorKind, actorID string, now time.Time) (GateCreateResult, *Error) {
+func (s *MemoryGateStore) Create(ctx context.Context, rec GateRecord, actorKind, actorID string, now time.Time) (GateCreateResult, *Error) {
 	if s == nil {
 		return GateCreateResult{}, ErrInternal()
 	}
@@ -287,30 +347,44 @@ func (s *MemoryGateStore) Create(_ context.Context, rec GateRecord, actorKind, a
 		now = time.Now().UTC()
 	}
 	now = now.UTC()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var latest *GateRecord
-	for _, existing := range s.records {
-		if existing.Scope.TenantID != rec.Scope.TenantID || existing.SubjectKind != rec.SubjectKind ||
-			existing.SubjectID != rec.SubjectID || existing.Stage != rec.Stage {
-			continue
+	unlock := lockRequirementSubject(rec.Scope.TenantID, rec.SubjectID)
+	defer unlock()
+	if s.Requirements != nil && ValidUUID(rec.SubjectID) {
+		req, reqErr := s.Requirements.GetByID(ctx, rec.SubjectID)
+		if reqErr != nil {
+			return GateCreateResult{}, reqErr
 		}
-		cp := existing
-		if latest == nil || cp.Round > latest.Round {
-			latest = &cp
+		if req.Scope.TenantID != rec.Scope.TenantID {
+			return GateCreateResult{}, ErrNotFound()
+		}
+		if req.Archived() {
+			return GateCreateResult{}, requirementArchivedError()
+		}
+		if req.HandoverLockID != "" {
+			return GateCreateResult{}, requirementLockedError()
+		}
+		if rec.RequirementState != "" && req.State != rec.RequirementState {
+			return GateCreateResult{}, ErrInvalidEdge("requirement state changed; reload and retry")
+		}
+		if isClosedRequirementState(req.State) {
+			return GateCreateResult{}, ErrInvalidEdge(fmt.Sprintf("requirement cannot open a stage gate in state %q", req.State))
 		}
 	}
-	round := 1
-	prevID := ""
-	if latest != nil {
-		if gateIsActive(latest.Status) {
-			return GateCreateResult{}, ErrInvalidEdge("stage gate already has an in-flight check")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byStage := map[string]GateRecord{}
+	for _, existing := range s.records {
+		if existing.Scope.TenantID != rec.Scope.TenantID || existing.SubjectKind != rec.SubjectKind ||
+			existing.SubjectID != rec.SubjectID {
+			continue
 		}
-		if latest.Status == GateStatusPassed || latest.Status == GateStatusExempt {
-			return GateCreateResult{}, ErrInvalidEdge("stage gate has already passed")
+		if current, ok := byStage[existing.Stage]; !ok || existing.Round > current.Round {
+			byStage[existing.Stage] = existing
 		}
-		round = latest.Round + 1
-		prevID = latest.ID
+	}
+	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.AllowPausedReopen)
+	if orderErr != nil {
+		return GateCreateResult{}, orderErr
 	}
 	if rec.ID == "" {
 		rec.ID = uuid.NewString()
@@ -341,10 +415,9 @@ func (s *MemoryGateStore) Create(_ context.Context, rec GateRecord, actorKind, a
 		rec.Status = GateStatusPending
 	}
 	rec.NextExecutableStage = gateNextExecutableStage(rec.Snapshot, rec.Status, rec.ReturnTo)
-	if rec.Status == GateStatusExempt && rec.DecidedBy == "" {
-		rec.DecidedBy = actorID
-		decided := now
-		rec.DecidedAt = &decided
+	if rec.Status == GateStatusExempt {
+		rec.DecidedBy = ""
+		rec.DecidedAt = nil
 	}
 	event := buildGateCreatedEvent(rec, rec.CreatedByKind, actorID, now)
 	notices := []string{}
@@ -390,9 +463,31 @@ func (s *MemoryGateStore) List(_ context.Context, tenantID string, scope Scope, 
 	return out, nil
 }
 
-func (s *MemoryGateStore) Vote(_ context.Context, in GateVoteInput) (GateVoteResult, *Error) {
+func (s *MemoryGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResult, *Error) {
 	if s == nil {
 		return GateVoteResult{}, ErrInternal()
+	}
+	if in.SubjectID == "" {
+		s.mu.Lock()
+		existing, ok := s.records[in.GateID]
+		s.mu.Unlock()
+		if ok {
+			in.SubjectID = existing.SubjectID
+			if in.TenantID == "" {
+				in.TenantID = existing.Scope.TenantID
+			}
+		}
+	}
+	unlock := lockRequirementSubject(in.TenantID, in.SubjectID)
+	defer unlock()
+	if s.Requirements != nil && ValidUUID(in.SubjectID) {
+		req, reqErr := s.Requirements.GetByID(ctx, in.SubjectID)
+		if reqErr != nil {
+			return GateVoteResult{}, reqErr
+		}
+		if req.Archived() {
+			return GateVoteResult{}, requirementArchivedError()
+		}
 	}
 	now := in.Now
 	if now.IsZero() {
@@ -427,16 +522,90 @@ func (s *MemoryGateStore) Vote(_ context.Context, in GateVoteInput) (GateVoteRes
 	updated.UpdatedBy = in.ActorID
 	updated.UpdatedAt = now
 	updated.Votes = append(updated.Votes, plan.Vote)
+	superseded := []string{}
+	if updated.Status == GateStatusReturned && updated.ReturnTo == GateReturnPrevious {
+		stages := gateSupersededStages(updated.Snapshot, updated.ReturnedStage, updated.Stage)
+		stageSet := map[string]bool{}
+		for _, st := range stages {
+			stageSet[st] = true
+		}
+		for id, other := range s.records {
+			if id == updated.ID || other.Scope.TenantID != updated.Scope.TenantID ||
+				other.SubjectKind != updated.SubjectKind || other.SubjectID != updated.SubjectID ||
+				!stageSet[other.Stage] {
+				continue
+			}
+			if other.Status != GateStatusPassed && other.Status != GateStatusExempt &&
+				!gateIsActive(other.Status) {
+				continue
+			}
+			cp := cloneGateRecord(other)
+			cp.Status = GateStatusSuperseded
+			cp.Rev++
+			cp.UpdatedBy = in.ActorID
+			cp.UpdatedAt = now
+			s.records[id] = cp
+			superseded = append(superseded, id)
+		}
+		sort.Strings(superseded)
+		plan.SupersededGateIDs = superseded
+	}
 	event := buildGateVoteEvent(updated, plan, in)
 	event = s.appendEventLocked(event, plan.NoticeUsers)
 	s.records[updated.ID] = cloneGateRecord(updated)
 	plan.Vote.Round = updated.Round
 	return GateVoteResult{
-		Record: cloneGateRecord(updated),
-		Event:  event,
-		Vote:   plan.Vote,
-		Plan:   plan,
+		Record:            cloneGateRecord(updated),
+		Event:             event,
+		Vote:              plan.Vote,
+		Plan:              plan,
+		SupersededGateIDs: superseded,
 	}, nil
+}
+
+func (s *MemoryGateStore) Pause(ctx context.Context, in GatePauseInput) (GateMutationResult, *Error) {
+	if s == nil {
+		return GateMutationResult{}, ErrInternal()
+	}
+	if in.SubjectID == "" {
+		s.mu.Lock()
+		existing, ok := s.records[in.GateID]
+		s.mu.Unlock()
+		if ok {
+			in.SubjectID = existing.SubjectID
+			if in.TenantID == "" {
+				in.TenantID = existing.Scope.TenantID
+			}
+		}
+	}
+	unlock := lockRequirementSubject(in.TenantID, in.SubjectID)
+	defer unlock()
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	in.Now = now.UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.records[in.GateID]
+	if !ok || (in.TenantID != "" && existing.Scope.TenantID != in.TenantID) {
+		return GateMutationResult{}, ErrNotFound()
+	}
+	if existing.Rev != in.ExpectedRev {
+		return GateMutationResult{}, ErrRevConflict("")
+	}
+	if !gateIsActive(existing.Status) {
+		return GateMutationResult{}, ErrInvalidEdge(fmt.Sprintf("stage gate is already %s", existing.Status))
+	}
+	updated := cloneGateRecord(existing)
+	updated.Status = GateStatusPaused
+	updated.Rev = existing.Rev + 1
+	updated.UpdatedBy = in.ActorID
+	updated.UpdatedAt = in.Now
+	event := buildGatePausedEvent(updated, in)
+	event = s.appendEventLocked(event, nil)
+	s.records[updated.ID] = cloneGateRecord(updated)
+	return GateMutationResult{Record: cloneGateRecord(updated), Event: event}, nil
 }
 
 func (s *MemoryGateStore) HasPending(_ context.Context, tenantID, subjectID string) (bool, *Error) {

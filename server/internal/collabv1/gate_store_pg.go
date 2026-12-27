@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,12 +28,13 @@ func NewPGGateStore(db PGExecutor) *PGGateStore {
 }
 
 func NewPGGateStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGGateStore {
+	db = bindTxDB(db)
 	if tx == nil {
 		if beginner, ok := db.(PGTxBeginner); ok {
 			tx = beginner
 		}
 	}
-	return &PGGateStore{db: db, tx: tx}
+	return &PGGateStore{db: db, tx: bindTxStarter(tx)}
 }
 
 const gateSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
@@ -39,10 +42,12 @@ const gateSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(works
 	subject_kind, subject_id::text, stage, round, template_id::text, template_version, template_rev,
 	status, source, basis, created_by_kind, COALESCE(submitted_by_user::text, ''),
 	snapshot, roster, proof, return_to, returned_stage, next_executable_stage, outcome_reason,
-	COALESCE(decided_by::text, ''), decided_at, COALESCE(previous_gate_id::text, '')`
+	COALESCE(decided_by::text, ''), decided_at, COALESCE(previous_gate_id::text, ''),
+	COALESCE(actual_executor_user_id::text, '')`
 
 const voteSelectColumns = `id::text, gate_id::text, user_id::text, round, result, reason, proof,
-	separation_of_duties, sod_override, rev, created_by::text, updated_by::text, created_at, updated_at`
+	separation_of_duties, sod_override, rev, created_by::text, updated_by::text, created_at, updated_at,
+	COALESCE(sod_override_basis, '')`
 
 func scanGate(row interface{ Scan(dest ...any) error }) (GateRecord, error) {
 	var rec GateRecord
@@ -55,7 +60,7 @@ func scanGate(row interface{ Scan(dest ...any) error }) (GateRecord, error) {
 		&rec.SubjectKind, &rec.SubjectID, &rec.Stage, &rec.Round, &rec.TemplateID, &rec.TemplateVersion, &rec.TemplateRev,
 		&rec.Status, &rec.Source, &rec.Basis, &rec.CreatedByKind, &rec.SubmittedByUser,
 		&snapshotJSON, &rosterJSON, &proofJSON, &rec.ReturnTo, &rec.ReturnedStage, &rec.NextExecutableStage, &rec.OutcomeReason,
-		&rec.DecidedBy, &decidedAt, &rec.PreviousGateID,
+		&rec.DecidedBy, &decidedAt, &rec.PreviousGateID, &rec.ActualExecutor,
 	)
 	if err != nil {
 		return GateRecord{}, err
@@ -110,6 +115,7 @@ func scanVote(row interface{ Scan(dest ...any) error }) (GateVoteRecord, error) 
 	err := row.Scan(
 		&rec.ID, &rec.GateID, &rec.UserID, &rec.Round, &rec.Result, &rec.Reason, &proofJSON,
 		&rec.SeparationOfDuties, &rec.SODOverride, &rec.Rev, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.SODOverrideBasis,
 	)
 	if err != nil {
 		return GateVoteRecord{}, err
@@ -144,6 +150,11 @@ func (s *PGGateStore) attachVotes(ctx context.Context, q PGExecutor, rec GateRec
 	votes, err := loadGateVotesWith(ctx, q, rec.ID)
 	if err != nil {
 		return GateRecord{}, err
+	}
+	for i := range votes {
+		if votes[i].Role == "" {
+			votes[i].Role = gateVoteRole(rec.Roster, votes[i].UserID)
+		}
 	}
 	rec.Votes = votes
 	return rec, nil
@@ -263,31 +274,62 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 		return GateCreateResult{}, ErrInternal()
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	lockKey := "gate:" + rec.Scope.TenantID + ":" + rec.SubjectKind + ":" + rec.SubjectID + ":" + strings.TrimSpace(rec.Stage)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, lockKey); err != nil {
+
+	// Gate creation and requirement close/archive share the requirement row
+	// lock so neither can commit against a stale requirement state.
+	var reqState string
+	var archived bool
+	var handoverLock string
+	err = tx.QueryRow(ctx, `SELECT state, archived_at IS NOT NULL, COALESCE(handover_lock_id::text, '')
+		FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+		rec.Scope.TenantID, rec.SubjectID).Scan(&reqState, &archived, &handoverLock)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return GateCreateResult{}, ErrNotFound()
+		}
 		return GateCreateResult{}, ErrInternal()
 	}
-	var latestID, latestStatus string
-	var latestRound int
-	err = tx.QueryRow(ctx, `SELECT id::text, status, round FROM collab.gate
-		WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid AND stage = $4::text
-		ORDER BY round DESC LIMIT 1 FOR UPDATE`,
-		rec.Scope.TenantID, rec.SubjectKind, rec.SubjectID, strings.TrimSpace(rec.Stage),
-	).Scan(&latestID, &latestStatus, &latestRound)
-	round := 1
-	prevID := ""
-	if err == nil {
-		if gateIsActive(latestStatus) {
-			return GateCreateResult{}, ErrInvalidEdge("stage gate already has an in-flight check")
-		}
-		if latestStatus == GateStatusPassed || latestStatus == GateStatusExempt {
-			return GateCreateResult{}, ErrInvalidEdge("stage gate has already passed")
-		}
-		round = latestRound + 1
-		prevID = latestID
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if archived {
+		return GateCreateResult{}, requirementArchivedError()
+	}
+	if handoverLock != "" {
+		return GateCreateResult{}, requirementLockedError()
+	}
+	if rec.RequirementState != "" && reqState != rec.RequirementState {
+		return GateCreateResult{}, ErrInvalidEdge("requirement state changed; reload and retry")
+	}
+	if isClosedRequirementState(reqState) {
+		return GateCreateResult{}, ErrInvalidEdge("requirement cannot open a stage gate in a closed state")
+	}
+
+	byStage := map[string]GateRecord{}
+	rows, qerr := tx.Query(ctx, `SELECT id::text, stage, round, status FROM collab.gate
+		WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid
+		ORDER BY stage ASC, round DESC`,
+		rec.Scope.TenantID, GateSubjectRequirement, rec.SubjectID)
+	if qerr != nil {
 		return GateCreateResult{}, ErrInternal()
 	}
+	for rows.Next() {
+		var rowGate GateRecord
+		if scanErr := rows.Scan(&rowGate.ID, &rowGate.Stage, &rowGate.Round, &rowGate.Status); scanErr != nil {
+			rows.Close()
+			return GateCreateResult{}, ErrInternal()
+		}
+		if current, ok := byStage[rowGate.Stage]; !ok || rowGate.Round > current.Round {
+			byStage[rowGate.Stage] = rowGate
+		}
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return GateCreateResult{}, ErrInternal()
+	}
+	rows.Close()
+	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.AllowPausedReopen)
+	if orderErr != nil {
+		return GateCreateResult{}, orderErr
+	}
+
 	rec.SubjectKind = strings.TrimSpace(rec.SubjectKind)
 	rec.SubjectID = strings.TrimSpace(rec.SubjectID)
 	rec.Stage = strings.TrimSpace(rec.Stage)
@@ -314,10 +356,9 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 		rec.Status = GateStatusPending
 	}
 	rec.NextExecutableStage = gateNextExecutableStage(rec.Snapshot, rec.Status, rec.ReturnTo)
-	if rec.Status == GateStatusExempt && rec.DecidedBy == "" {
-		rec.DecidedBy = actorID
-		decided := now
-		rec.DecidedAt = &decided
+	if rec.Status == GateStatusExempt {
+		rec.DecidedBy = ""
+		rec.DecidedAt = nil
 	}
 	row := tx.QueryRow(ctx, `INSERT INTO collab.gate (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
@@ -325,20 +366,20 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 		subject_kind, subject_id, stage, round, template_id, template_version, template_rev,
 		status, source, basis, created_by_kind, submitted_by_user,
 		snapshot, roster, proof, return_to, returned_stage, next_executable_stage, outcome_reason,
-		decided_by, decided_at, previous_gate_id
+		decided_by, decided_at, previous_gate_id, actual_executor_user_id
 	) VALUES (
 		$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 		$7::uuid, $7::uuid, $8::timestamptz, $8::timestamptz,
 		$9::text, $10::uuid, $11::text, $12, $13::uuid, $14, $15,
 		$16::text, $17::text, $18::text, $19::text, $20::uuid,
 		$21::jsonb, $22::jsonb, $23::jsonb, $24::text, $25::text, $26::text, $27::text,
-		$28::uuid, $29::timestamptz, $30::uuid
+		$28::uuid, $29::timestamptz, $30::uuid, $31::uuid
 	) RETURNING `+gateSelectColumns,
 		rec.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 		actorID, now, rec.SubjectKind, rec.SubjectID, rec.Stage, rec.Round, rec.TemplateID, rec.TemplateVersion, rec.TemplateRev,
 		rec.Status, rec.Source, rec.Basis, rec.CreatedByKind, nullableScopeUUID(rec.SubmittedByUser),
 		gateJSONObject(rec.Snapshot), gateJSONObject(rec.Roster), gateProofJSON(rec.Proof), rec.ReturnTo, rec.ReturnedStage, rec.NextExecutableStage, rec.OutcomeReason,
-		nullableScopeUUID(rec.DecidedBy), nullableTimeValue(rec.DecidedAt), nullableScopeUUID(rec.PreviousGateID),
+		nullableScopeUUID(rec.DecidedBy), nullableTimeValue(rec.DecidedAt), nullableScopeUUID(rec.PreviousGateID), nullableScopeUUID(rec.ActualExecutor),
 	)
 	stored, scanErr := scanGateRow(row)
 	if scanErr != nil {
@@ -381,9 +422,34 @@ func (s *PGGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResul
 		return GateVoteResult{}, ErrInternal()
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	tenantID := strings.TrimSpace(in.TenantID)
+	subjectID := strings.TrimSpace(in.SubjectID)
+	if tenantID == "" || subjectID == "" {
+		if qerr := tx.QueryRow(ctx, `SELECT tenant_id::text, subject_id::text FROM collab.gate WHERE id = $1::uuid`, in.GateID).Scan(&tenantID, &subjectID); qerr != nil {
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				return GateVoteResult{}, ErrNotFound()
+			}
+			return GateVoteResult{}, ErrInternal()
+		}
+	}
+	var archived bool
+	var handoverLock string
+	if qerr := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL, COALESCE(handover_lock_id::text, '')
+		FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, subjectID).Scan(&archived, &handoverLock); qerr != nil {
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return GateVoteResult{}, ErrNotFound()
+		}
+		return GateVoteResult{}, ErrInternal()
+	}
+	if archived {
+		return GateVoteResult{}, requirementArchivedError()
+	}
+	if handoverLock != "" {
+		return GateVoteResult{}, requirementLockedError()
+	}
 	var row pgx.Row
-	if in.TenantID != "" {
-		row = tx.QueryRow(ctx, `SELECT `+gateSelectColumns+` FROM collab.gate WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, in.GateID, in.TenantID)
+	if tenantID != "" {
+		row = tx.QueryRow(ctx, `SELECT `+gateSelectColumns+` FROM collab.gate WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, in.GateID, tenantID)
 	} else {
 		row = tx.QueryRow(ctx, `SELECT `+gateSelectColumns+` FROM collab.gate WHERE id = $1::uuid FOR UPDATE`, in.GateID)
 	}
@@ -394,6 +460,11 @@ func (s *PGGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResul
 	votes, voteErr := loadGateVotesWith(ctx, tx, rec.ID)
 	if voteErr != nil {
 		return GateVoteResult{}, voteErr
+	}
+	for i := range votes {
+		if votes[i].Role == "" {
+			votes[i].Role = gateVoteRole(rec.Roster, votes[i].UserID)
+		}
 	}
 	rec.Votes = votes
 	if rec.Rev != in.ExpectedRev {
@@ -419,20 +490,52 @@ func (s *PGGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResul
 	if _, err := tx.Exec(ctx, `INSERT INTO collab.vote (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
-		gate_id, user_id, round, result, reason, proof, separation_of_duties, sod_override
+		gate_id, user_id, round, result, reason, proof, separation_of_duties, sod_override, sod_override_basis
 	) VALUES (
 		$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 		$7::uuid, $7::uuid, $8::timestamptz, $8::timestamptz,
-		$9::uuid, $10::uuid, $11, $12::text, $13::text, $14::jsonb, $15, $16
+		$9::uuid, $10::uuid, $11, $12::text, $13::text, $14::jsonb, $15, $16, $17::text
 	)`,
 		plan.Vote.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 		plan.Vote.UserID, now, rec.ID, plan.Vote.UserID, rec.Round, plan.Vote.Result, plan.Vote.Reason, gateProofJSON(plan.Vote.Proof),
-		plan.Vote.SeparationOfDuties, plan.Vote.SODOverride,
+		plan.Vote.SeparationOfDuties, plan.Vote.SODOverride, plan.Vote.SODOverrideBasis,
 	); err != nil {
 		if isUniqueViolation(err) {
 			return GateVoteResult{}, ErrInvalidEdge("checker has already voted in this round")
 		}
 		return GateVoteResult{}, ErrInternal()
+	}
+	superseded := []string{}
+	if updated.Status == GateStatusReturned && updated.ReturnTo == GateReturnPrevious {
+		stages := gateSupersededStages(updated.Snapshot, updated.ReturnedStage, updated.Stage)
+		if len(stages) > 0 {
+			rows, qerr := tx.Query(ctx, `UPDATE collab.gate SET
+				status = $1::text, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
+				WHERE tenant_id = $4::uuid AND subject_kind = $5::text AND subject_id = $6::uuid
+					AND id <> $7::uuid AND stage = ANY($8::text[])
+					AND status IN ('passed', 'exempt', 'pending', 'partially_passed')
+				RETURNING id::text`,
+				GateStatusSuperseded, in.ActorID, now, rec.Scope.TenantID, rec.SubjectKind, rec.SubjectID,
+				rec.ID, stages)
+			if qerr != nil {
+				return GateVoteResult{}, ErrInternal()
+			}
+			for rows.Next() {
+				var id string
+				if scanErr := rows.Scan(&id); scanErr != nil {
+					rows.Close()
+					return GateVoteResult{}, ErrInternal()
+				}
+				superseded = append(superseded, id)
+			}
+			if rerr := rows.Err(); rerr != nil {
+				rows.Close()
+				return GateVoteResult{}, ErrInternal()
+			}
+			rows.Close()
+			sort.Strings(superseded)
+			plan.SupersededGateIDs = superseded
+		}
 	}
 	hrow := tx.QueryRow(ctx, `UPDATE collab.gate SET
 		status = $1::text, return_to = $2::text, returned_stage = $3::text,
@@ -453,7 +556,9 @@ func (s *PGGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResul
 		}
 		return GateVoteResult{}, uErr
 	}
-	stored.Votes = append(votes, plan.Vote)
+	voteView := plan.Vote
+	voteView.Role = gateVoteRole(stored.Roster, voteView.UserID)
+	stored.Votes = append(votes, voteView)
 	event := buildGateVoteEvent(stored, plan, in)
 	event, evErr := pgAppendHandoverEvent(ctx, tx, event, plan.NoticeUsers, in.ActorID)
 	if evErr != nil {
@@ -463,11 +568,93 @@ func (s *PGGateStore) Vote(ctx context.Context, in GateVoteInput) (GateVoteResul
 		return GateVoteResult{}, ErrInternal()
 	}
 	return GateVoteResult{
-		Record: cloneGateRecord(stored),
-		Event:  event,
-		Vote:   plan.Vote,
-		Plan:   plan,
+		Record:            cloneGateRecord(stored),
+		Event:             event,
+		Vote:              voteView,
+		Plan:              plan,
+		SupersededGateIDs: superseded,
 	}, nil
+}
+
+func (s *PGGateStore) Pause(ctx context.Context, in GatePauseInput) (GateMutationResult, *Error) {
+	if s == nil || s.db == nil || s.tx == nil {
+		return GateMutationResult{}, ErrInternal()
+	}
+	if !ValidUUID(in.GateID) {
+		return GateMutationResult{}, ErrNotFound()
+	}
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	in.Now = now.UTC()
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return GateMutationResult{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tenantID := strings.TrimSpace(in.TenantID)
+	subjectID := strings.TrimSpace(in.SubjectID)
+	if tenantID == "" || subjectID == "" {
+		if qerr := tx.QueryRow(ctx, `SELECT tenant_id::text, subject_id::text FROM collab.gate WHERE id = $1::uuid`, in.GateID).Scan(&tenantID, &subjectID); qerr != nil {
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				return GateMutationResult{}, ErrNotFound()
+			}
+			return GateMutationResult{}, ErrInternal()
+		}
+	}
+	var ignored string
+	if qerr := tx.QueryRow(ctx, `SELECT id::text FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, subjectID).Scan(&ignored); qerr != nil {
+		if !errors.Is(qerr, pgx.ErrNoRows) {
+			return GateMutationResult{}, ErrInternal()
+		}
+	}
+	rec, scanErr := scanGateRow(tx.QueryRow(ctx, `SELECT `+gateSelectColumns+` FROM collab.gate WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, in.GateID, tenantID))
+	if scanErr != nil {
+		return GateMutationResult{}, scanErr
+	}
+	votes, voteErr := loadGateVotesWith(ctx, tx, rec.ID)
+	if voteErr != nil {
+		return GateMutationResult{}, voteErr
+	}
+	for i := range votes {
+		if votes[i].Role == "" {
+			votes[i].Role = gateVoteRole(rec.Roster, votes[i].UserID)
+		}
+	}
+	rec.Votes = votes
+	if rec.Rev != in.ExpectedRev {
+		return GateMutationResult{}, ErrRevConflict("")
+	}
+	if !gateIsActive(rec.Status) {
+		return GateMutationResult{}, ErrInvalidEdge(fmt.Sprintf("stage gate is already %s", rec.Status))
+	}
+	updated := cloneGateRecord(rec)
+	updated.Status = GateStatusPaused
+	updated.Rev = rec.Rev + 1
+	updated.UpdatedBy = in.ActorID
+	updated.UpdatedAt = in.Now
+	stored, uErr := scanGateRow(tx.QueryRow(ctx, `UPDATE collab.gate SET
+		status = $1::text, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
+		WHERE tenant_id = $4::uuid AND id = $5::uuid AND rev = $6
+		RETURNING `+gateSelectColumns,
+		GateStatusPaused, in.ActorID, in.Now, tenantID, rec.ID, in.ExpectedRev))
+	if uErr != nil {
+		if uErr.Code == CodeNotFound {
+			return GateMutationResult{}, ErrRevConflict("")
+		}
+		return GateMutationResult{}, uErr
+	}
+	stored.Votes = votes
+	event := buildGatePausedEvent(stored, in)
+	event, evErr := pgAppendHandoverEvent(ctx, tx, event, nil, in.ActorID)
+	if evErr != nil {
+		return GateMutationResult{}, evErr
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return GateMutationResult{}, ErrInternal()
+	}
+	return GateMutationResult{Record: cloneGateRecord(stored), Event: event}, nil
 }
 
 func (s *PGGateStore) HasPending(ctx context.Context, tenantID, subjectID string) (bool, *Error) {

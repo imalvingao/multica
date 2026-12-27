@@ -82,6 +82,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Audit:        auditSink,
 	})
 	requirementService.Gates = gateService
+	handoverService.Gates = gateService
 	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{
 		Requirements: reqStore,
 		Baselines:    baselineStore,
