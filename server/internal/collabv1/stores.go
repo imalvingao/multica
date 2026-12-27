@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -80,9 +81,12 @@ func (s *MemoryAuditSink) Reset() {
 }
 
 // PGAuditSink writes collaboration audit records to the existing audit table
-// through audit.Record. It is saturated only with desensitized fields.
+// through audit.Record. It is saturated only with desensitized fields. Write
+// failures are logged through Logger (slog.Default when nil) so a missing
+// security audit row is observable rather than silently dropped.
 type PGAuditSink struct {
-	DB audit.Execer
+	DB     audit.Execer
+	Logger *slog.Logger
 }
 
 func NewDBAuditSink(db audit.Execer) *PGAuditSink { return &PGAuditSink{DB: db} }
@@ -103,7 +107,7 @@ func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 	if actorType == "" {
 		actorType = audit.ActorUser
 	}
-	_ = audit.Record(ctx, s.DB, audit.Event{
+	err := audit.Record(ctx, s.DB, audit.Event{
 		OccurredAt:  rec.OccurredAt,
 		TenantID:    rec.TenantID,
 		WorkspaceID: rec.WorkspaceID,
@@ -120,6 +124,18 @@ func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 		RequestID:   rec.RequestID,
 		IP:          rec.IP,
 	})
+	if err != nil {
+		logger := s.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.ErrorContext(ctx, "collab audit record write failed",
+			"category", category,
+			"action", rec.Action,
+			"result", rec.Result,
+			"target_type", targetType,
+			"error", err)
+	}
 }
 
 // ---- idempotency ----

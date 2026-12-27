@@ -84,6 +84,8 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodPatch, "/requirements/{id}", PermRequirementUpdate, ScopeFromResource, "Edit requirement fields allowed by its state"),
 	ep(http.MethodDelete, "/requirements/{id}", PermRequirementArchive, ScopeFromResource, "Archive requirement (no hard delete)"),
 	ep(http.MethodPost, "/requirements/{id}/transition", PermRequirementTransition, ScopeFromResource, "Transition requirement state (validates template edges, required fields, comments, assignees, handover lock, baseline gate)"),
+	ep(http.MethodGet, "/requirements/{id}/nominations/{role}", PermRequirementRead, ScopeFromResource, "Get requirement role nominations (ordered active users and rev)"),
+	ep(http.MethodPut, "/requirements/{id}/nominations/{role}", PermRequirementUpdate, ScopeFromResource, "Replace requirement role nominations (ordered deduped users, [] revokes)"),
 	ep(http.MethodGet, "/requirements/{id}/notes", PermNoteRead, ScopeFromResource, "List requirement comments/notes"),
 	ep(http.MethodPost, "/requirements/{id}/notes", PermNoteCreate, ScopeFromResource, "Add comment/note (with attachment references)"),
 	ep(http.MethodGet, "/notes/{id}", PermNoteRead, ScopeFromResource, "Get comment/note"),
@@ -124,7 +126,7 @@ var EndpointCatalog = []Endpoint{
 	ep(http.MethodGet, "/bindings/{id}", PermBindingRead, ScopeFromResource, "Get binding"),
 	ep(http.MethodPatch, "/bindings/{id}", PermBindingUpdate, ScopeFromResource, "Update binding (including multi-assignee policy)"),
 	ep(http.MethodDelete, "/bindings/{id}", PermBindingArchive, ScopeFromResource, "Delete binding"),
-	ep(http.MethodPost, "/resolve", PermBindingRead, ScopeFromBody, "Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev)"),
+	ep(http.MethodPost, "/resolve", PermBindingRead, ScopeFromBody, "Resolve stage/acceptance role assignees (users, source, mode, blocked_reason, policy_rev, exempt, allow_basis)"),
 
 	// 04: policy, iterations, releases.
 	ep(http.MethodGet, "/policies", PermPolicyRead, ScopeFromQuery, "List authorization policies"),

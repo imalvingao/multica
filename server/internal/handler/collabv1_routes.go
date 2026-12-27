@@ -17,11 +17,24 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	if !tenantSaaSEnabled() {
 		return
 	}
+	// Upstream wiring dependencies:
+	//   - Requirements: authoritative requirement reader from the requirement
+	//     slice (T-01a). Nil intentionally fails closed, so resolve rejects
+	//     until that reader is injected; nomination routes return an internal
+	//     error instead of trusting client-supplied requirement data.
+	//   - GateConfig: trusted stage-gate config from the template/gate slice.
+	//     Nil means no gate is exempt and resolution evaluates gate.vote.
+	//   - Policies and Idempotency remain the shared-foundation in-memory
+	//     stores until the durable policy/idempotency slice supplies PG
+	//     implementations through the same Deps fields.
 	h.CollabV1 = collabv1.Mount(r, collabv1.Deps{
 		Directory:    collabv1.NewPGDirectory(h.DB),
 		Policies:     collabv1.NewMemoryPolicyStore(),
 		Idempotency:  collabv1.NewMemoryIdempotencyStore(),
 		Audit:        collabv1.NewDBAuditSink(h.DB),
+		People:       collabv1.NewPGPeopleStore(h.DB),
+		GateConfig:   h.CollabV1GateConfig,
+		Requirements: h.CollabV1Requirements,
 		TenantModeOn: tenantSaaSEnabled,
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
@@ -32,4 +45,5 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Attachments:  collabv1.NewPGAttachmentStore(h.DB),
 		Reviews:      collabv1.NewPGReviewStore(h.DB),
 	})
+	h.CollabV1.RegisterPeopleRoutes()
 }

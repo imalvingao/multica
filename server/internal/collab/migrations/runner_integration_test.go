@@ -232,7 +232,18 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"review_result_check":                         "c",
 		"review_opinion_check":                        "c",
 		"review_reviewer_type_check":                  "c",
-	} {
+		"org_state_check":                             "c",
+		"org_non_empty_check":                         "c",
+		"org_member_user_role_unique":                 "u",
+		"org_member_rank_non_negative_check":          "c",
+		"org_member_non_empty_check":                  "c",
+		"binding_state_check":                         "c",
+		"binding_mode_check":                          "c",
+		"binding_non_empty_check":                     "c",
+		"nomination_req_role_user_unique":             "u",
+		"nomination_non_empty_check":                  "c",
+		"nomination_state_check":                      "c",
+		"nomination_position_non_negative_check":      "c"} {
 		expectedConstraints[name] = kind
 	}
 	for name, wantKind := range expectedConstraints {
@@ -331,6 +342,13 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"review_tenant_id_id_key",
 		"review_scope_list_idx",
 		"review_requirement_list_idx",
+		"org_member_org_idx",
+		"org_member_primary_idx",
+		"org_member_user_role_unique",
+		"binding_active_scope_role_idx",
+		"binding_org_idx",
+		"nomination_req_role_user_unique",
+		"nomination_req_role_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -560,6 +578,16 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 			"relation window not after start", "relation",
 			[]string{"src_kind", "src_id", "dst_kind", "dst_id", "kind", "valid_from", "valid_to"},
 			[]any{"requirement", uuid.New(), "baseline", uuid.New(), "has", testNow, testNow}, "relation_valid_window_check",
+		},
+		{
+			"nomination invalid state", "nomination",
+			[]string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "reviewer", uuid.New(), "deleted", 0}, "nomination_state_check",
+		},
+		{
+			"nomination negative position", "nomination",
+			[]string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "reviewer", uuid.New(), "active", -1}, "nomination_position_non_negative_check",
 		},
 	}
 	for _, tt := range checkCases {
@@ -1442,7 +1470,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination"}
 }
 
 func collabTableNamesForTest() []string {
@@ -1578,6 +1606,30 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"opinion":        {"text", "NO"},
 			"reviewer_id":    {"uuid", "NO"},
 			"reviewer_type":  {"text", "NO"},
+		},
+		"org": {
+			"name":  {"text", "NO"},
+			"state": {"text", "NO"},
+		},
+		"org_member": {
+			"org_id":     {"uuid", "NO"},
+			"user_id":    {"uuid", "NO"},
+			"role":       {"text", "NO"},
+			"rank":       {"integer", "NO"},
+			"is_primary": {"boolean", "NO"},
+		},
+		"binding": {
+			"org_id": {"uuid", "NO"},
+			"role":   {"text", "NO"},
+			"mode":   {"text", "NO"},
+			"state":  {"text", "NO"},
+		},
+		"nomination": {
+			"req_id":   {"uuid", "NO"},
+			"role":     {"text", "NO"},
+			"user_id":  {"uuid", "NO"},
+			"state":    {"text", "NO"},
+			"position": {"integer", "NO"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
@@ -1719,6 +1771,18 @@ func defaultExtras(table string) ([]string, []any) {
 	case "notice":
 		return []string{"event_id", "user_id", "read_at"},
 			[]any{uuid.New(), uuid.New(), nil}
+	case "org":
+		return []string{"name", "state"},
+			[]any{"org-" + key, "active"}
+	case "org_member":
+		return []string{"org_id", "user_id", "role", "rank", "is_primary"},
+			[]any{uuid.New(), uuid.New(), "role-" + key, 0, false}
+	case "binding":
+		return []string{"org_id", "role", "mode", "state"},
+			[]any{uuid.New(), "role-" + key, "all", "active"}
+	case "nomination":
+		return []string{"req_id", "role", "user_id", "state", "position"},
+			[]any{uuid.New(), "role-" + key, uuid.New(), "active", 0}
 	default:
 		panic("unknown table " + table)
 	}
