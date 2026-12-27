@@ -150,7 +150,14 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 
 	// Roll back only the index increment, then only the table increment, and
 	// re-apply each increment in isolation.
-	res, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
+	res, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0026_template_scope_list_idx"})
+	if err != nil {
+		t.Fatalf("down to v01.0026 error = %v", err)
+	}
+	if len(res.RolledBack) != 13 || res.RolledBack[0] != "v01.0039_review_requirement_list_idx" || res.RolledBack[12] != "v01.0027_requirement_core" {
+		t.Fatalf("down to v01.0026 rolled back = %v", res.RolledBack)
+	}
+	res, err = Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
 	if err != nil {
 		t.Fatalf("down to v01.0025 error = %v", err)
 	}
@@ -198,7 +205,7 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("up to latest error = %v", err)
 	}
-	if len(res.Applied) != 1 || res.Applied[0] != "v01.0026_template_scope_list_idx" {
+	if len(res.Applied) != 14 || res.Applied[0] != "v01.0026_template_scope_list_idx" || res.Applied[13] != "v01.0039_review_requirement_list_idx" {
 		t.Fatalf("up to latest applied = %v", res.Applied)
 	}
 	var indexDef string

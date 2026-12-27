@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -173,45 +173,65 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	expectedConstraints := map[string]string{
 		"schema_version_pkey": "p",
 	}
-	for _, table := range V01TableNamesForTest() {
+	for _, table := range collabTableNamesForTest() {
 		expectedConstraints[table+"_pkey"] = "p"
 		expectedConstraints[table+"_tenant_id_id_key"] = "u"
 		expectedConstraints[table+"_scope_check"] = "c"
 		expectedConstraints[table+"_rev_check"] = "c"
 	}
 	for name, kind := range map[string]string{
-		"policy_effect_check":                    "c",
-		"policy_non_empty_check":                 "c",
-		"request_key_actor_key_unique":           "u",
-		"request_key_non_empty_check":            "c",
-		"import_map_source_old_id_unique":        "u",
-		"import_map_non_empty_check":             "c",
-		"event_stream_seq_unique":                "u",
-		"event_seq_positive_check":               "c",
-		"event_actor_object_check":               "c",
-		"event_non_empty_check":                  "c",
-		"outbox_event_destination_unique":        "u",
-		"outbox_attempt_non_negative_check":      "c",
-		"outbox_status_check":                    "c",
-		"outbox_non_empty_check":                 "c",
-		"inbox_event_consumer_event_unique":      "u",
-		"inbox_event_non_empty_check":            "c",
-		"projection_source_id_ref_unique":        "u",
-		"projection_last_seq_non_negative_check": "c",
-		"projection_non_empty_check":             "c",
-		"relation_valid_window_check":            "c",
-		"relation_non_empty_check":               "c",
-		"notice_event_user_unique":               "u",
-		"template_pkey":                          "p",
-		"template_tenant_id_id_key":              "u",
-		"template_scope_check":                   "c",
-		"template_rev_check":                     "c",
-		"template_version_positive_check":        "c",
-		"template_state_check":                   "c",
-		"template_type_format_check":             "c",
-		"template_name_non_empty_check":          "c",
-		"template_type_version_unique":           "u",
-		"template_config_arrays_check":           "c",
+		"policy_effect_check":                         "c",
+		"policy_non_empty_check":                      "c",
+		"request_key_actor_key_unique":                "u",
+		"request_key_non_empty_check":                 "c",
+		"import_map_source_old_id_unique":             "u",
+		"import_map_non_empty_check":                  "c",
+		"event_stream_seq_unique":                     "u",
+		"event_seq_positive_check":                    "c",
+		"event_actor_object_check":                    "c",
+		"event_non_empty_check":                       "c",
+		"outbox_event_destination_unique":             "u",
+		"outbox_attempt_non_negative_check":           "c",
+		"outbox_status_check":                         "c",
+		"outbox_non_empty_check":                      "c",
+		"inbox_event_consumer_event_unique":           "u",
+		"inbox_event_non_empty_check":                 "c",
+		"projection_source_id_ref_unique":             "u",
+		"projection_last_seq_non_negative_check":      "c",
+		"projection_non_empty_check":                  "c",
+		"relation_valid_window_check":                 "c",
+		"relation_non_empty_check":                    "c",
+		"notice_event_user_unique":                    "u",
+		"template_pkey":                               "p",
+		"template_tenant_id_id_key":                   "u",
+		"template_scope_check":                        "c",
+		"template_rev_check":                          "c",
+		"template_version_positive_check":             "c",
+		"template_state_check":                        "c",
+		"template_type_format_check":                  "c",
+		"template_name_non_empty_check":               "c",
+		"template_type_version_unique":                "u",
+		"template_config_arrays_check":                "c",
+		"requirement_type_format_check":               "c",
+		"requirement_template_version_positive_check": "c",
+		"requirement_template_rev_positive_check":     "c",
+		"requirement_title_non_empty_check":           "c",
+		"requirement_priority_non_empty_check":        "c",
+		"requirement_state_format_check":              "c",
+		"requirement_values_object_check":             "c",
+		"requirement_roles_array_check":               "c",
+		"requirement_archive_pair_check":              "c",
+		"note_kind_check":                             "c",
+		"note_body_check":                             "c",
+		"note_file_refs_array_check":                  "c",
+		"note_archive_pair_check":                     "c",
+		"attachment_filename_non_empty_check":         "c",
+		"attachment_content_type_non_empty_check":     "c",
+		"attachment_size_check":                       "c",
+		"attachment_sha256_format_check":              "c",
+		"review_result_check":                         "c",
+		"review_opinion_check":                        "c",
+		"review_reviewer_type_check":                  "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -226,7 +246,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		}
 	}
 	// Every table's scope CHECK must spell out all three legal shapes.
-	for _, table := range V01TableNamesForTest() {
+	for _, table := range collabTableNamesForTest() {
 		var def string
 		if err := pool.QueryRow(ctx, `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'collab'::regnamespace AND conname = $1`, table+"_scope_check").Scan(&def); err != nil {
 			t.Errorf("read %s_scope_check definition: %v", table, err)
@@ -294,6 +314,23 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"template_tenant_id_id_key",
 		"template_scope_list_idx",
 		"template_type_version_unique",
+		"requirement_pkey",
+		"requirement_tenant_id_id_key",
+		"requirement_scope_list_idx",
+		"requirement_title_unique",
+		"requirement_handover_lock_idx",
+		"note_pkey",
+		"note_tenant_id_id_key",
+		"note_scope_list_idx",
+		"note_requirement_list_idx",
+		"attachment_pkey",
+		"attachment_tenant_id_id_key",
+		"attachment_scope_list_idx",
+		"attachment_requirement_list_idx",
+		"review_pkey",
+		"review_tenant_id_id_key",
+		"review_scope_list_idx",
+		"review_requirement_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1408,6 +1445,10 @@ func V01TableNamesForTest() []string {
 	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice"}
 }
 
+func collabTableNamesForTest() []string {
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review")
+}
+
 func expectedCollabColumns() map[string]map[string]columnSpec {
 	common := map[string]columnSpec{
 		"id":           {"uuid", "NO"},
@@ -1499,9 +1540,48 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"gates_json":       {"jsonb", "NO"},
 			"acceptances_json": {"jsonb", "NO"},
 		},
+		"requirement": {
+			"type":             {"text", "NO"},
+			"template_id":      {"uuid", "NO"},
+			"template_version": {"bigint", "NO"},
+			"template_rev":     {"bigint", "NO"},
+			"title":            {"text", "NO"},
+			"owner":            {"uuid", "YES"},
+			"priority":         {"text", "YES"},
+			"values_json":      {"jsonb", "NO"},
+			"roles_json":       {"jsonb", "NO"},
+			"state":            {"text", "NO"},
+			"handover_lock_id": {"uuid", "YES"},
+			"archived_at":      {"timestamp with time zone", "YES"},
+			"archived_by":      {"uuid", "YES"},
+		},
+		"note": {
+			"requirement_id": {"uuid", "NO"},
+			"kind":           {"text", "NO"},
+			"body":           {"text", "NO"},
+			"file_refs_json": {"jsonb", "NO"},
+			"archived_at":    {"timestamp with time zone", "YES"},
+			"archived_by":    {"uuid", "YES"},
+		},
+		"attachment": {
+			"requirement_id": {"uuid", "NO"},
+			"note_id":        {"uuid", "YES"},
+			"filename":       {"text", "NO"},
+			"content_type":   {"text", "NO"},
+			"size_bytes":     {"bigint", "NO"},
+			"sha256":         {"text", "NO"},
+			"content":        {"bytea", "NO"},
+		},
+		"review": {
+			"requirement_id": {"uuid", "NO"},
+			"result":         {"text", "NO"},
+			"opinion":        {"text", "NO"},
+			"reviewer_id":    {"uuid", "NO"},
+			"reviewer_type":  {"text", "NO"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
-	for _, table := range append(V01TableNamesForTest(), "template") {
+	for _, table := range collabTableNamesForTest() {
 		cols := map[string]columnSpec{}
 		for name, spec := range common {
 			cols[name] = spec

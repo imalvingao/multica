@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 26 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 26 (base + 23 shared indexes + template table + template index)", len(plan))
+	if len(plan) != 39 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 39 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,12 +40,12 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 24 {
-		t.Errorf("registered concurrent index cleanups = %d, want 24", len(cleanups))
+	if len(cleanups) != 33 {
+		t.Errorf("registered concurrent index cleanups = %d, want 33", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
-		if migration.Version == "v01.0025_template_config" {
+		if isTableMigrationVersion(migration.Version) {
 			// Incremental domain migration: transactional table migration, not
 			// a concurrent index migration.
 			if migration.ConcurrentIndex != nil {
@@ -407,6 +407,14 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 	}
 }
 
+func isTableMigrationVersion(version string) bool {
+	switch version {
+	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review":
+		return true
+	}
+	return false
+}
+
 func expectedV01IndexNames() []string {
 	return []string{
 		"policy_scope_list_idx", "policy_lookup_idx",
@@ -419,5 +427,9 @@ func expectedV01IndexNames() []string {
 		"relation_scope_list_idx", "relation_open_edge_idx", "relation_src_idx", "relation_dst_idx",
 		"notice_scope_list_idx", "notice_user_unread_idx",
 		"template_scope_list_idx",
+		"requirement_scope_list_idx", "requirement_title_unique", "requirement_handover_lock_idx",
+		"note_scope_list_idx", "note_requirement_list_idx",
+		"attachment_scope_list_idx", "attachment_requirement_list_idx",
+		"review_scope_list_idx", "review_requirement_list_idx",
 	}
 }

@@ -238,15 +238,24 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			// decode it strictly after the guard passes.
 			var rawBody []byte
 			needsBody := spec.Write || spec.ScopeFrom == ScopeFromBody || spec.BodyProto != nil
+			multipartUpload := isMultipartAttachmentRequest(spec.Method, spec.Path, r.Header.Get("Content-Type"))
+			bodyLimit := int64(MaxBodyBytes)
+			if multipartUpload {
+				bodyLimit = int64(MaxAttachmentBodyBytes)
+			}
 			if needsBody {
-				limited := io.LimitReader(r.Body, MaxBodyBytes+1)
+				limited := io.LimitReader(r.Body, bodyLimit+1)
 				data, readErr := io.ReadAll(limited)
 				if readErr != nil {
 					WriteError(w, r, ErrInvalidField("", "request body could not be read"))
 					return
 				}
-				if len(data) > MaxBodyBytes {
-					WriteError(w, r, ErrInvalidField("", "request body too large"))
+				if int64(len(data)) > bodyLimit {
+					if multipartUpload {
+						WriteError(w, r, ErrInvalidField("file", "file must be at most 50 MB"))
+					} else {
+						WriteError(w, r, ErrInvalidField("", "request body too large"))
+					}
 					return
 				}
 				rawBody = data
@@ -256,7 +265,14 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			}
 
 			var bodyValue any
-			if spec.BodyProto != nil {
+			if multipartUpload {
+				parsed, parseErr := parseAttachmentUploadScope(rawBody, r.Header.Get("Content-Type"), r, id)
+				if parseErr != nil {
+					WriteError(w, r, parseErr)
+					return
+				}
+				bodyValue = parsed
+			} else if spec.BodyProto != nil {
 				if len(bytes.TrimSpace(rawBody)) == 0 {
 					WriteError(w, r, ErrInvalidField("", "request body is required"))
 					return

@@ -109,7 +109,7 @@ Errors use a single envelope with no `data` wrapper:
 | `BASELINE_REQUIRED` | 409 | no | Operation requires a confirmed baseline. |
 | `MERGE_REQUIRED` | 409 | no | Patch/temporary release cannot close until merge-back is complete. |
 | `GATE_PENDING` | 409 | no | Close/archive blocked by an unfinished required stage gate. |
-| `INVALID_EDGE` | 422 | no | State transition not allowed by the template edge set. |
+| `INVALID_EDGE` | 422 | no | State transition not allowed by the template edge set, operation on an archived/terminal resource, or handover transition whose execution flow is not yet available. |
 | `SCOPE_MISMATCH` | 422 | no | Association or request scope does not cover the target scope, or requested scope is not contained in the authorized scope. Only evaluated after the caller has read access to the target object. |
 | `ROLE_UNMAPPED` | 422 | no | Required role has no resolvable assignee. |
 | `ROLE_FORBIDDEN` | 422 | no | Resolved assignee lacks permission for the role. |
@@ -1520,6 +1520,279 @@ Resolution rules:
   `view=effective`. Both views paginate with `limit`/`cursor` bound to the
   query scope and filters.
 
+### 6.7 Requirement workflow, notes, attachments, and reviews
+
+Requirement endpoints require `requirement.read` (guest default) for reads,
+`requirement.create`, `requirement.update`, and `requirement.transition`
+(member default) for writes, and `requirement.archive` (admin default) for
+archiving; note endpoints use `note.read/create/update/archive`; attachment
+endpoints use `attachment.read` (list, metadata, download) and
+`attachment.create` (upload); review endpoints use `review.read` and
+`review.create`. Requirement writes validate the requested or loaded object
+scope in addition to the action permission, and collection list endpoints
+authorize each returned item before pagination.
+
+A requirement is created against the active template version resolved for its
+`type` at the requested scope (project → workspace → tenant inheritance,
+highest active version in the nearest scope). The created requirement pins
+`template_id`, `template_version`, and `template_rev`; later template edits or
+archiving never rewrite the pin. Values are validated against the pinned
+template's built-in and custom fields; defaults fill missing custom fields, and
+required custom fields must be present. `title` is required (trimmed, at most
+4000 characters) and unique case-insensitively among non-archived requirements
+in the same `(tenant, scope, type-independent storage scope)`; a duplicate
+returns `400 INVALID_FIELD` (`field=title`). `owner` is a canonical UUID or
+null; `priority` is a non-empty string or null; `roles` is an array of
+`{role, users}` with unique role slugs and canonical user UUIDs. Archiving is a
+soft delete that frees the title for reuse; archived requirements reject
+mutations with `422 INVALID_EDGE`. Requirement, note, and other resource writes
+use `If-Match` with the current `rev`; stale values return `409 REV_CONFLICT`.
+
+Requirement request shapes:
+
+| Route | Fields |
+| --- | --- |
+| `POST /requirements` (body scope) | `scope` `Scope`, `type` slug, `title`, optional `owner`, `priority`, `values` object, `roles` array |
+| `PATCH /requirements/{id}` (resource scope, `If-Match`) | Any subset of `title`, `owner`, `priority`, `values`, `roles`, at least one; each modified field must be in the current state's `editable_fields`; `title` cannot be null or blank; `owner`/`priority` may be null to clear; values update is a merge where a null entry deletes that custom field |
+| `POST /requirements/{id}/transition` (resource scope, `If-Match`) | `to`, optional `comment` (at most 40000 characters; required when the edge sets `comment_required`), optional `receivers` array of `{kind, id}`, optional `values` object of per-edge overrides |
+
+Transition validation against the pinned template: the `(from, to)` edge must
+exist (`422 INVALID_EDGE` otherwise); `values` may only set fields in the
+edge's `editable_fields` and must be valid template values; edge `defaults`
+are applied first; after applying defaults and overrides every field in
+`required_fields` must be non-empty (`400 INVALID_FIELD` naming the field).
+`receivers` is allowed only on an edge with `handover_required=true`, must
+contain at least one distinct receiver, and each receiver must satisfy the
+edge's `receiver_scope` (`kinds`, assigned `roles`, explicit `user_ids`). An
+in-flight handover lock blocks edits, transitions, and archive with
+`409 HANDOVER_LOCKED`; the basic `handover_locked` flag and
+`handover_pending=true|false` list filter reflect the lock. A transition
+comment is stored as a note of kind `transition` on the requirement. Handover
+execution (lock acquisition, recipient handover decision flow) is delivered by
+the handover slice: a transition across an edge with `handover_required=true`
+validates the edge and receivers and then returns `422 INVALID_EDGE` without
+mutating the requirement in this increment.
+
+Requirement views and lists:
+
+| Query parameter | Values |
+| --- | --- |
+| `scope_kind`, `tenant_id`, `workspace_id`, `project_id` | Query scope (`ScopeFromQuery`); workspace scope includes workspace and project rows in that workspace; tenant scope includes all rows in the tenant |
+| `view` | `all` (default), `participating` (owner, creator, assigned role user, note author, or review author), `created` (creator), `pending` (non-terminal, non-archived: owner if set, otherwise creator), `stale` (non-terminal, non-archived, with `values.expected_at` before the current UTC date) |
+| `type`, `state`, `owner`, `priority` | Optional exact filters (`owner` canonical UUID) |
+| `handover_pending` | Optional `true` or `false`; filters on an in-flight handover lock |
+| `limit`, `cursor` | Standard pagination; requirements sort by `updated_at DESC, id DESC` |
+
+Requirement response object (`GET /requirements/{id}`, and every requirement
+write response; `POST /requirements` returns `201 Created`):
+
+```json
+{
+  "data": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "type": "feature",
+    "template_id": "55555555-5555-4555-8555-555555555555",
+    "template_version": 1,
+    "template_rev": 2,
+    "title": "Add audit export",
+    "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "priority": "high",
+    "values": {
+      "goal": "Let auditors export the event timeline",
+      "expected_at": "2027-01-15"
+    },
+    "roles": [
+      {"role": "reviewer", "users": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]}
+    ],
+    "state": "draft",
+    "handover_locked": false,
+    "archived": false,
+    "rev": 1,
+    "created_by": "66666666-6666-4666-8666-666666666666",
+    "updated_by": "66666666-6666-4666-8666-666666666666",
+    "created_at": "2026-12-27T10:00:00Z",
+    "updated_at": "2026-12-27T10:00:00Z"
+  },
+  "allowed_actions": ["update", "transition", "archive"],
+  "trace_id": "trace-requirement-example"
+}
+```
+
+`allowed_actions` is the intersection of caller permissions and state: `update`
+when the caller may update, `transition` when the caller may transition and a
+non-terminal state has an outgoing edge, and `archive` when the caller may
+archive; archived or handover-locked requirements return `[]`. Fields not
+listed in the pinned state's `visible_fields` (when set) are hidden:
+`owner` and `priority` become null and hidden custom values are omitted from
+`values`; `title` is always visible.
+
+List response (`GET /requirements?view=all&scope_kind=project&...`):
+
+```json
+{
+  "items": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "type": "feature",
+      "template_id": "55555555-5555-4555-8555-555555555555",
+      "template_version": 1,
+      "template_rev": 2,
+      "title": "Add audit export",
+      "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "priority": "high",
+      "values": {},
+      "roles": [],
+      "state": "draft",
+      "handover_locked": false,
+      "archived": false,
+      "rev": 1,
+      "created_by": "66666666-6666-4666-8666-666666666666",
+      "updated_by": "66666666-6666-4666-8666-666666666666",
+      "created_at": "2026-12-27T10:00:00Z",
+      "updated_at": "2026-12-27T10:00:00Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-requirement-list-example"
+}
+```
+
+Notes (`/requirements/{id}/notes`, `/notes/{id}`): a note has kind `comment`
+(default) or `clarification` on create; `transition` notes are created only by
+transitions. `body` is required and at most 40000 characters. `file_refs` is an
+array of attachment UUIDs belonging to the same requirement (deduplicated);
+`file_ref` is accepted as a single-reference alias on create/update, and
+`file_ref` and `file_refs` cannot be combined on update. Creating, updating, or
+archiving a note increments only the note's own `rev`, never the requirement
+`rev`; note writes on `PATCH`/`DELETE` require `If-Match` with the note `rev`,
+while `POST /requirements/{id}/notes` requires the requirement `If-Match` and
+starts at note `rev=1`. Note lists sort by `created_at ASC, id ASC` and exclude
+archived notes; archived notes reject modification with `422 INVALID_EDGE`.
+Note response object (`201 Created` on create):
+
+```json
+{
+  "data": {
+    "id": "99999999-9999-4999-8999-999999999999",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "kind": "comment",
+    "body": "Please confirm the export retention window.",
+    "file_refs": ["77777777-7777-4777-8777-777777777777"],
+    "archived": false,
+    "rev": 1,
+    "created_by": "66666666-6666-4666-8666-666666666666",
+    "updated_by": "66666666-6666-4666-8666-666666666666",
+    "created_at": "2026-12-27T10:05:00Z",
+    "updated_at": "2026-12-27T10:05:00Z"
+  },
+  "allowed_actions": ["update", "archive"],
+  "trace_id": "trace-note-example"
+}
+```
+
+Attachments (`POST /attachments`): multipart/form-data upload with exactly one
+`file` part and optional text fields `scope_kind`, `tenant_id`, `workspace_id`,
+`project_id`, `requirement_id` (required, canonical UUID), and `note_id`
+(optional; must belong to the requirement and be non-archived). Unknown or
+duplicate fields are rejected. The file must be non-empty and at most 50 MB.
+Filenames are reduced to their base name (at most 255 characters). SVG is
+rejected by filename, magic content, or declared type; the declared content
+type is verified against content sniffing (images must match detected type,
+`image/webp` requires a WebP container, PDF must detect as PDF, JSON must parse,
+`text/*` must sniff as text/JSON, binary content must not sniff as
+image/PDF/HTML), and a missing declared type defaults to the detected type (or
+`application/octet-stream`). The attachment inherits the requirement scope and
+stores filename, content type, byte size, and SHA-256. Upload requires
+`attachment.create` on the request scope covering the requirement scope and
+`requirement.read` on the requirement; reads re-check both the attachment scope
+and the requirement scope (`attachment.read` and `requirement.read`). Attachment
+lists accept query scope, optional `requirement_id` and `note_id` exact filters,
+and standard pagination, sorted by `created_at DESC, id DESC`; `GET
+/attachments/{id}` returns metadata only, and `GET /attachments/{id}/download`
+returns the raw bytes with `Content-Type`, `Content-Disposition: attachment`,
+and `X-Content-Type-Options: nosniff`. Attachment response object (`201
+Created` on upload):
+
+```json
+{
+  "data": {
+    "id": "77777777-7777-4777-8777-777777777777",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "note_id": null,
+    "filename": "evidence.txt",
+    "content_type": "text/plain; charset=utf-8",
+    "size_bytes": 21,
+    "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    "rev": 1,
+    "created_by": "66666666-6666-4666-8666-666666666666",
+    "updated_by": "66666666-6666-4666-8666-666666666666",
+    "created_at": "2026-12-27T10:10:00Z",
+    "updated_at": "2026-12-27T10:10:00Z"
+  },
+  "allowed_actions": ["download"],
+  "trace_id": "trace-attachment-example"
+}
+```
+
+Reviews (`/requirements/{id}/reviews`, `/reviews/{id}`): create request fields
+`result` (`passed`, `returned`, or `rejected`) and `opinion` (required, at most
+4000 characters). A review is immutable and inherits the requirement scope;
+creating it requires `review.create` plus `requirement.read` and does not
+change the requirement `rev`. `reviewer_id` and `reviewer_type` (`user` or
+`agent`) record the acting principal. Lists sort by `created_at ASC, id ASC`
+and reads require `review.read` plus `requirement.read` on the owning
+requirement. Review response object (`201 Created` on create):
+
+```json
+{
+  "data": {
+    "id": "88888888-8888-4888-8888-888888888888",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "result": "passed",
+    "opinion": "Acceptance criteria are testable.",
+    "reviewer_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "reviewer_type": "user",
+    "rev": 1,
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T10:15:00Z",
+    "updated_at": "2026-12-27T10:15:00Z"
+  },
+  "allowed_actions": [],
+  "trace_id": "trace-review-example"
+}
+```
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -2361,6 +2634,48 @@ Envelope and baseline event sample:
   `template.create`, `template.update`, `template.activate`, and
   `template.archive`.
 
+- Requirement-domain persistence uses four isolated `collab` tables:
+  `v01.0027_requirement_core` (`requirement`), `v01.0028_note` (`note`),
+  `v01.0029_attachment` (`attachment`, including `BYTEA` content capped at 50
+  MB by CHECK), and `v01.0030_review` (`review`), plus nine concurrent index
+  migrations `v01.0031`–`v01.0039` (scope list, requirement title partial
+  unique, handover lock partial, note/attachment/review scope and requirement
+  list indexes). Row constraints cover shared scope/rev shapes, archive pair
+  consistency, JSONB object/array shape, title/priority/body non-empty rules,
+  attachment size and SHA-256 format, note kind, review result/opinion, and
+  reviewer type. `MemoryRequirementStore`, `MemoryNoteStore`,
+  `MemoryAttachmentStore`, and `MemoryReviewStore` mirror the PostgreSQL
+  stores (`PGRequirementStore`, `PGNoteStore`, `PGAttachmentStore`,
+  `PGReviewStore`) for contract tests. PostgreSQL unique title violations map
+  to `400 INVALID_FIELD` (`field=title`); stale `If-Match` returns
+  `409 REV_CONFLICT`; archived notes/requirements reject mutation with
+  `422 INVALID_EDGE`; an in-flight handover lock returns `409 HANDOVER_LOCKED`.
+  Cross-tenant reads/updates return `404 NOT_FOUND`; soft archive sets
+  `archived_at`/`archived_by` and excludes the row from default lists.
+- Requirement HTTP wiring is registered by `RegisterRequirementRoutes` through
+  `server/internal/collabv1/requirement_http.go` and
+  `requirement_child_http.go`, mounted from
+  `server/internal/handler/collabv1_routes.go` when tenant SaaS mode is on.
+  The middleware guard buffers JSON bodies up to 2 MB and raises the cap to
+  `MaxAttachmentBodyBytes` (51 MB) for multipart `POST /attachments`, parsing
+  the scope form fields before authorization; uploaded content is verified for
+  SVG and declared-vs-sniffed content type. Audit records are desensitized:
+  requirement actions record `scope_kind`, `type`, `state`, `rev`, and changed
+  field names or transition endpoints/comment presence/note id; note,
+  attachment, and review actions record ids, kind/result, counts, size, and
+  checksum but never note body, opinion text, file content, or reviewer-free
+  sensitive data. Handover execution beyond lock state and basic
+  `handover_pending` listing is left to the handover slice; transitions across
+  `handover_required` edges validate edge, required fields, comment, and
+  receivers, then return `422 INVALID_EDGE` without partial mutation.
+- `GET /requirements` filters by view and query filters in the store, then
+  applies per-item `requirement.read` object authorization and cursor paging
+  over `updated_at DESC, id DESC` keys. `GET /attachments` filters per item by
+  both attachment and owning requirement read authorization before pagination.
+  Note and review collection lists authorize the parent requirement read and
+  page over `created_at ASC, id ASC` keys. Cursors bind path, tenant context,
+  scope, and filters as described in section 2.2.
+
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
 
@@ -2466,6 +2781,20 @@ The test suite is self-contained and runs against in-memory stores
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
+- `requirement_http_test.go`, `requirement_child_http_test.go`,
+  `requirement_integration_test.go`: requirement CRUD, template pinning and
+  required-field validation, state-machine edge/required/comment/receiver
+  validation, handover lock blocking, soft archive and title reuse, list views
+  (`all`/`participating`/`created`/`pending`/`stale`), filters and
+  `handover_pending`, notes/comments with file references, review records,
+  attachment upload validation (size, empty, SVG, content-type mismatch,
+  multipart fields), metadata/download/list authorization, scope inheritance,
+  `If-Match`/idempotency/audit flows, and memory + PostgreSQL store/HTTP
+  integration against an isolated `collab_*_test` database (including direct
+  DB snapshots and constraint rejections). `internal/collab/migrations` tests
+  cover the 39-entry migration plan, static schema rules, template and
+  requirement-domain table constraints, up/down rollback, and concurrent
+  index cleanup.
 - `template_config_test.go`, `template_http_test.go`,
   `template_integration_test.go`: template configuration validation
   (fields, states, edges/transition matrix, stage gates, acceptance stages,
@@ -2476,9 +2805,7 @@ The test suite is self-contained and runs against in-memory stores
   resolution with shadowed versions, effective/version list views and cursor
   pagination, HTTP authorization/audit/idempotency/If-Match flows, and
   destructive-migration/DB-constraint checks against an isolated
-  `collab_*_test` database. `internal/collab/migrations` tests cover the
-  26-entry migration plan, static schema rules, template constraints, up/down
-  rollback, and concurrent index cleanup.
+  `collab_*_test` database.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -2493,10 +2820,12 @@ No fixed numerical coverage threshold is mandated for this contract slice; the
 recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this contract harness: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
-policy/idempotency persistence, and the remaining domain slice handlers
-(requirements, baselines, changes, handovers, gates, acceptances, sync
-worker). Template configuration is implemented and verified by its own
-store/HTTP/migration tests in `internal/collabv1` and
-`internal/collab/migrations`; the other slices are verified when implemented.
+policy/idempotency persistence, handover execution beyond the lock state and
+basic `handover_pending` list filter, and the remaining domain slice handlers
+(baselines, changes, handovers, gates, acceptances, sync worker). Template
+configuration and the requirement workflow/notes/attachments/reviews slice are
+implemented and verified by their own unit, HTTP, PostgreSQL integration, and
+migration tests in `internal/collabv1` and `internal/collab/migrations`; the
+other slices are verified when implemented.
 The mock stores and synthetic examples in this package are the contract test
 harness, not a substitute for those later integration tests.

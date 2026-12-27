@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 26 versions:
+- The v01 plan has 39 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -22,6 +22,12 @@ database.
   - `v01.0026_template_scope_list_idx` creates the
     `template_scope_list_idx` index in its own concurrent single-statement
     migration.
+  - `v01.0027_requirement_core`, `v01.0028_note`, `v01.0029_attachment`, and
+    `v01.0030_review` each create one requirement-domain table
+    (`requirement`, `note`, `attachment`, `review`) in a transactional
+    migration.
+  - `v01.0031` through `v01.0039` each create or drop one explicit
+    requirement-domain index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -34,19 +40,21 @@ database.
 - The existing `server/internal/collab` package is the realtime collaboration
   service and is not changed by v01.
 
-The v01 shared foundation creates nine shared tables, and the template slice
-increment creates one domain table:
+The v01 shared foundation creates nine shared tables; the template slice adds
+one configuration table and the requirement slice adds four requirement-domain
+tables:
 
 | Group | Tables |
 | --- | --- |
 | Shared foundation | `policy`, `request_key`, `import_map` |
 | Events | `event`, `outbox`, `inbox_event`, `projection`, `relation`, `notice` |
 | Template configuration (increment `v01.0025`) | `template` |
+| Requirements (increments `v01.0027`–`v01.0030`) | `requirement`, `note`, `attachment`, `review` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
-including its own reverse-order `.down.sql`; the template slice is the first
-such increment.
+including its own reverse-order `.down.sql`; the template and requirement
+slices are the increments added so far.
 
 ## Columns shared by every table
 
@@ -297,6 +305,123 @@ and validation of states/edges/gates/acceptances) are enforced by the
 Indexes: `template_scope_list_idx` on `(tenant_id, scope_kind, scope_key,
 state, updated_at DESC, id)`.
 
+### Requirement domain
+
+The requirement slice (`v01.0027_requirement_core` through
+`v01.0039_review_requirement_list_idx`) adds four tables. Each carries the
+shared metadata columns above, so each has the same `*_scope_check`,
+`*_rev_check`, `(tenant_id, id)` unique, and primary-key rules.
+
+#### `collab.requirement` (increment `v01.0027_requirement_core`)
+
+A requirement pinned to the template version active at creation, with lifecycle
+state, template field values, role assignments, an in-flight handover lock
+primitive, and soft archive metadata.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `type` | `TEXT` | Required; slug matching `^[a-z][a-z0-9_-]{0,63}$`. |
+| `template_id` | `UUID` | Required; identifies the pinned template row. |
+| `template_version` | `BIGINT` | Required, `>= 1`; pinned template version number. |
+| `template_rev` | `BIGINT` | Required, `>= 1`; pinned template revision at creation. |
+| `title` | `TEXT` | Required, non-blank (trimmed). |
+| `owner` | `UUID` | Nullable. |
+| `priority` | `TEXT` | Nullable; non-blank when present. |
+| `values_json` | `JSONB` | Required, default `{}`; must be a JSON object with template field values. |
+| `roles_json` | `JSONB` | Required, default `[]`; must be a JSON array of `{role, users}` assignments. |
+| `state` | `TEXT` | Required; slug matching `^[a-z][a-z0-9_-]{0,63}$`, validated against the pinned template's states by the service. |
+| `handover_lock_id` | `UUID` | Nullable; in-flight handover lock primitive. |
+| `archived_at` | `TIMESTAMPTZ` | Nullable; soft archive timestamp. |
+| `archived_by` | `UUID` | Nullable; soft archive actor. |
+
+Constraints: `requirement_pkey`, `requirement_tenant_id_id_key`,
+`requirement_scope_check`, `requirement_rev_check`,
+`requirement_type_format_check`, `requirement_template_version_positive_check`,
+`requirement_template_rev_positive_check`, `requirement_title_non_empty_check`,
+`requirement_priority_non_empty_check`, `requirement_state_format_check`,
+`requirement_values_object_check`, `requirement_roles_array_check`, and
+`requirement_archive_pair_check` (`archived_at` and `archived_by` are both null
+or both set). Title uniqueness among non-archived requirements is enforced by
+the partial unique index `requirement_title_unique`.
+
+Indexes (separate concurrent migrations): `requirement_scope_list_idx` on
+`(tenant_id, scope_kind, scope_key, updated_at DESC, id)`;
+`requirement_title_unique` on `(tenant_id, scope_kind, scope_key,
+lower(btrim(title)))` where `archived_at IS NULL`; and
+`requirement_handover_lock_idx` on `(tenant_id, handover_lock_id)` where
+`handover_lock_id IS NOT NULL`.
+
+#### `collab.note` (increment `v01.0028_note`)
+
+Comments, clarification notes, and transition comments attached to a
+requirement, with soft archive metadata.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `requirement_id` | `UUID` | Required; owning requirement in the same tenant and scope. |
+| `kind` | `TEXT` | Required, default `comment`; one of `comment`, `clarification`, `transition`. |
+| `body` | `TEXT` | Required, non-blank, at most 40000 characters. |
+| `file_refs_json` | `JSONB` | Required, default `[]`; JSON array of attachment UUIDs. |
+| `archived_at` | `TIMESTAMPTZ` | Nullable; soft archive timestamp. |
+| `archived_by` | `UUID` | Nullable; soft archive actor. |
+
+Constraints: `note_pkey`, `note_tenant_id_id_key`, `note_scope_check`,
+`note_rev_check`, `note_kind_check`, `note_body_check`,
+`note_file_refs_array_check`, and `note_archive_pair_check`.
+
+Indexes (separate concurrent migrations): `note_scope_list_idx` on
+`(tenant_id, scope_kind, scope_key, created_at DESC, id)`;
+`note_requirement_list_idx` on `(tenant_id, requirement_id, created_at ASC,
+id)`.
+
+#### `collab.attachment` (increment `v01.0029_attachment`)
+
+Uploaded binary metadata and content bound to a requirement (and optionally a
+note). Single file size is capped at 50 MB (`52428800` bytes).
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `requirement_id` | `UUID` | Required; owning requirement in the same tenant and scope. |
+| `note_id` | `UUID` | Nullable; optional owning note. |
+| `filename` | `TEXT` | Required, non-blank (trimmed). |
+| `content_type` | `TEXT` | Required, non-blank (trimmed). |
+| `size_bytes` | `BIGINT` | Required, `1` to `52428800`. |
+| `sha256` | `TEXT` | Required; 64 lowercase hex characters. |
+| `content` | `BYTEA` | Required; raw file bytes. |
+
+Constraints: `attachment_pkey`, `attachment_tenant_id_id_key`,
+`attachment_scope_check`, `attachment_rev_check`,
+`attachment_filename_non_empty_check`,
+`attachment_content_type_non_empty_check`, `attachment_size_check`, and
+`attachment_sha256_format_check`.
+
+Indexes (separate concurrent migrations): `attachment_scope_list_idx` on
+`(tenant_id, scope_kind, scope_key, created_at DESC, id)`;
+`attachment_requirement_list_idx` on `(tenant_id, requirement_id, created_at
+ASC, id)`.
+
+#### `collab.review` (increment `v01.0030_review`)
+
+Immutable review conclusions with reviewer identity and opinion for baseline
+confirmation reference.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `requirement_id` | `UUID` | Required; owning requirement in the same tenant and scope. |
+| `result` | `TEXT` | Required; one of `passed`, `returned`, `rejected`. |
+| `opinion` | `TEXT` | Required, non-blank, at most 4000 characters. |
+| `reviewer_id` | `UUID` | Required; reviewer actor UUID. |
+| `reviewer_type` | `TEXT` | Required; one of `user`, `agent`. |
+
+Constraints: `review_pkey`, `review_tenant_id_id_key`, `review_scope_check`,
+`review_rev_check`, `review_result_check`, `review_opinion_check`, and
+`review_reviewer_type_check`.
+
+Indexes (separate concurrent migrations): `review_scope_list_idx` on
+`(tenant_id, scope_kind, scope_key, created_at DESC, id)`;
+`review_requirement_list_idx` on `(tenant_id, requirement_id, created_at ASC,
+id)`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -367,12 +492,14 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024` and `v01.0026` each contain exactly one
+- `v01.0002` through `v01.0024`, `v01.0026`, and `v01.0031` through
+  `v01.0039` (33 versions in total) each contain exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The base migration `v01.0001_shared_foundation` and the transactional table
-  increment `v01.0025_template_config` contain no explicit index DDL.
+- The six transactional table migrations (`v01.0001_shared_foundation`,
+  `v01.0025_template_config`, and `v01.0027` through `v01.0030`) contain no
+  explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -531,8 +658,9 @@ Future slices extend the registry in `shared/ids.go` as follows:
   migrations; it is separate from the core migration lock. The runner polls a
   non-blocking try-lock while waiting so a blocked contender does not hold an
   open statement snapshot that can deadlock `CREATE INDEX CONCURRENTLY`.
-- Transactional migrations (the base migration and the template table
-  increment) run their SQL and ledger insert/delete in one transaction.
+- Transactional migrations (the base migration, the template table increment,
+  and the `v01.0027`–`v01.0030` requirement-domain table increments) run their
+  SQL and ledger insert/delete in one transaction.
   Concurrent-index migrations run their single statement outside a transaction
   and record or delete the ledger row in a short transaction, with
   invalid-index cleanup before and after as described under "Index strategy".
@@ -570,8 +698,8 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected nine tables, columns, constraints, 23 valid
-   indexes (none invalid), two functions, four triggers, and 24 ledger rows in
+1. `up` creates the expected 14 tables, columns, constraints, 33 valid
+   indexes (none invalid), two functions, four triggers, and 39 ledger rows in
    order; a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
@@ -584,7 +712,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 23 indexes, the nine tables, and all functions/triggers,
+5. `down` removes the 33 indexes, the 14 tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -613,21 +741,22 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=24 rolled_back=0
+# expected: collab migration up complete: applied=39 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: event, import_map, inbox_event, notice, outbox, policy,
-#           projection, relation, request_key, schema_version
+# expected: attachment, event, import_map, inbox_event, note, notice, outbox,
+#           policy, projection, relation, request_key, requirement, review,
+#           schema_version, template
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 24|v01.0001_shared_foundation|v01.0024_notice_user_unread_idx
+# expected: 39|v01.0001_shared_foundation|v01.0039_review_requirement_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=24
+# expected: collab migration down complete: applied=0 rolled_back=39
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables
