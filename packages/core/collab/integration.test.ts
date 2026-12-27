@@ -156,6 +156,175 @@ function validConfig(scope: CollabScope, type: string, name: string): CollabTemp
   };
 }
 
+function jointWorkflowConfig(scope: CollabScope, type: string): CollabTemplateConfig {
+  const emptyReceiverScope = { kinds: [], roles: [], user_ids: [] };
+  return {
+    scope: { ...scope },
+    type,
+    name: "Joint workflow",
+    fields: [
+      {
+        key: "impact",
+        label: "Impact",
+        type: "select",
+        required: false,
+        default: "high",
+        options: ["high", "low"],
+      },
+    ],
+    states: [
+      {
+        code: "draft",
+        name: "Draft",
+        initial: true,
+        terminal: false,
+        baseline_confirmed: false,
+        editable_fields: ["title", "goal", "scope", "impact", "owner", "priority"],
+        visible_fields: ["title", "goal", "scope", "impact", "owner", "priority"],
+      },
+      {
+        code: "reviewing",
+        name: "Reviewing",
+        initial: false,
+        terminal: false,
+        baseline_confirmed: false,
+        editable_fields: ["title", "scope"],
+        visible_fields: ["title", "goal", "scope", "impact"],
+      },
+      {
+        code: "approved",
+        name: "Approved",
+        initial: false,
+        terminal: false,
+        baseline_confirmed: false,
+        editable_fields: ["title"],
+        visible_fields: ["title", "scope"],
+      },
+      {
+        code: "baselined",
+        name: "Baselined",
+        initial: false,
+        terminal: false,
+        baseline_confirmed: true,
+        editable_fields: ["title"],
+        visible_fields: ["title"],
+      },
+      {
+        code: "done",
+        name: "Done",
+        initial: false,
+        terminal: true,
+        baseline_confirmed: false,
+        editable_fields: [],
+        visible_fields: ["title"],
+      },
+    ],
+    edges: [
+      {
+        from: "draft",
+        to: "reviewing",
+        label: "Start review",
+        required_fields: ["owner", "goal"],
+        defaults: { scope: "default scope" },
+        editable_fields: ["title", "goal", "scope", "impact", "owner"],
+        comment_required: false,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+      {
+        from: "draft",
+        to: "baselined",
+        label: "Direct baseline",
+        required_fields: [],
+        defaults: {},
+        editable_fields: ["title"],
+        comment_required: false,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+      {
+        from: "reviewing",
+        to: "approved",
+        label: "Approve",
+        required_fields: ["scope"],
+        defaults: {},
+        editable_fields: ["title", "scope"],
+        comment_required: true,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+      {
+        from: "reviewing",
+        to: "draft",
+        label: "Return to draft",
+        required_fields: [],
+        defaults: {},
+        editable_fields: ["title", "goal"],
+        comment_required: false,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+      {
+        from: "approved",
+        to: "done",
+        label: "Close",
+        required_fields: ["title"],
+        defaults: {},
+        editable_fields: ["title"],
+        comment_required: true,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+      {
+        from: "baselined",
+        to: "done",
+        label: "Finish baseline",
+        required_fields: [],
+        defaults: {},
+        editable_fields: ["title"],
+        comment_required: false,
+        handover_required: false,
+        receiver_scope: emptyReceiverScope,
+      },
+    ],
+    gates: [],
+    acceptances: [],
+  };
+}
+
+type RawResponse = { status: number; body: Record<string, unknown> };
+
+async function rawRequest(
+  path: string,
+  options: {
+    method?: string;
+    token: string;
+    tenant?: string;
+    body?: unknown;
+    ifMatch?: number;
+    idempotencyKey?: string;
+  },
+): Promise<RawResponse> {
+  const method = options.method ?? "GET";
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${options.token}`,
+    "X-Tenant-ID": options.tenant ?? IDS.tenantA,
+  };
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET") {
+    headers["Idempotency-Key"] =
+      options.idempotencyKey ?? `joint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+  if (options.ifMatch !== undefined) headers["If-Match"] = String(options.ifMatch);
+  const response = await fetch(`${BASE_URL}/api/collab/v1${path}`, {
+    method,
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} };
+}
+
 async function expectApiError(
   promise: Promise<unknown>,
   status: number,
@@ -433,5 +602,160 @@ describeIntegration("collab template API live integration", () => {
       rev: activated.rev,
       name: "Project draft",
     });
+  });
+
+  it("configures a workflow template, then creates a requirement and drives its transitions", async () => {
+    const type = `joint_${Date.now().toString(36)}`;
+    const project = scopeFor("project");
+
+    // 1. Configure and activate a project-scope workflow through the frontend API.
+    useIdentity(IDS.leadA);
+    const draft = await api.createTemplate(jointWorkflowConfig(project, type));
+    expect(draft).toMatchObject({ state: "draft", version: 1, rev: 1 });
+    const active = await api.activateTemplate(draft.id, { rev: draft.rev });
+    expect(active).toMatchObject({ state: "active", rev: 2 });
+
+    // 2. Create a requirement; it pins the active template version/rev.
+    const createdRes = await rawRequest("/requirements", {
+      method: "POST",
+      token: IDS.memberA,
+      body: {
+        scope: project,
+        type,
+        title: "Joint workflow requirement",
+        owner: IDS.memberA,
+        priority: "p1",
+        values: { impact: "high" },
+        roles: [{ role: "owner", users: [IDS.memberA] }],
+      },
+    });
+    expect(createdRes.status).toBe(201);
+    expect(createdRes.body.trace_id).toBeTruthy();
+    const created = createdRes.body.data as Record<string, unknown>;
+    const requirementId = created.id as string;
+    expect(requirementId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(created).toMatchObject({
+      state: "draft",
+      rev: 1,
+      template_id: active.id,
+      template_version: active.version,
+      template_rev: active.rev,
+    });
+
+    // 3. The configured baseline_confirmed state cannot be entered by an ordinary transition.
+    const baselineRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "baselined", comment: "Direct baseline attempt" },
+      ifMatch: 1,
+    });
+    expect(baselineRes.status).toBe(422);
+    expect(baselineRes.body.code).toBe("INVALID_EDGE");
+
+    // 4. The configured edge requires the custom goal field before draft -> reviewing.
+    const missingGoalRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "reviewing" },
+      ifMatch: 1,
+    });
+    expect(missingGoalRes.status).toBe(400);
+    expect(missingGoalRes.body).toMatchObject({
+      code: "INVALID_FIELD",
+      field: "values.goal",
+    });
+    const stillDraft = await rawRequest(`/requirements/${requirementId}`, {
+      token: IDS.memberA,
+    });
+    expect(stillDraft.status).toBe(200);
+    expect(stillDraft.body.data).toMatchObject({ state: "draft", rev: 1 });
+
+    const reviewingRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "reviewing", values: { goal: "Ship joint scenario" } },
+      ifMatch: 1,
+    });
+    expect(reviewingRes.status).toBe(200);
+    const reviewing = reviewingRes.body.data as Record<string, unknown>;
+    expect(reviewing).toMatchObject({
+      state: "reviewing",
+      rev: 2,
+      values: {
+        goal: "Ship joint scenario",
+        scope: "default scope",
+        impact: "high",
+      },
+    });
+
+    // 5. reviewing -> approved requires both the scope field and a comment.
+    const missingCommentRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "approved", values: { scope: "Project scope" } },
+      ifMatch: 2,
+    });
+    expect(missingCommentRes.status).toBe(400);
+    expect(missingCommentRes.body).toMatchObject({
+      code: "INVALID_FIELD",
+      field: "comment",
+    });
+    const stillReviewing = await rawRequest(`/requirements/${requirementId}`, {
+      token: IDS.memberA,
+    });
+    expect(stillReviewing.body.data).toMatchObject({ state: "reviewing", rev: 2 });
+
+    const approvedRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: {
+        to: "approved",
+        comment: "Approved with scope",
+        values: { scope: "Project scope" },
+      },
+      ifMatch: 2,
+    });
+    expect(approvedRes.status).toBe(200);
+    const approved = approvedRes.body.data as Record<string, unknown>;
+    expect(approved).toMatchObject({
+      state: "approved",
+      rev: 3,
+      values: { scope: "Project scope" },
+    });
+
+    const notesRes = await rawRequest(`/requirements/${requirementId}/notes`, {
+      token: IDS.memberA,
+    });
+    expect(notesRes.status).toBe(200);
+    const notes = notesRes.body.items as Record<string, unknown>[];
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({
+      kind: "transition",
+      body: "Approved with scope",
+    });
+
+    // 6. approved -> done requires a comment and lands in the terminal state.
+    const doneRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "done", comment: "Closing joint flow" },
+      ifMatch: 3,
+    });
+    expect(doneRes.status).toBe(200);
+    expect(doneRes.body.data).toMatchObject({ state: "done", rev: 4 });
+
+    const afterDoneRes = await rawRequest(`/requirements/${requirementId}/transition`, {
+      method: "POST",
+      token: IDS.memberA,
+      body: { to: "reviewing", comment: "Reopen attempt" },
+      ifMatch: 4,
+    });
+    expect(afterDoneRes.status).toBe(422);
+    expect(afterDoneRes.body.code).toBe("INVALID_EDGE");
+
+    const finalRequirement = await rawRequest(`/requirements/${requirementId}`, {
+      token: IDS.memberA,
+    });
+    expect(finalRequirement.body.data).toMatchObject({ state: "done", rev: 4 });
   });
 });
