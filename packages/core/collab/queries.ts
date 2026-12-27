@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
-import { collabApi, collabStoriesApi } from "./api";
+import { collabApi, collabExecutionApi, collabStoriesApi } from "./api";
 import { scopeKey, validateScope } from "./scope";
 import type { StoryListParams } from "./schema";
 import type { CollabScope } from "./types";
@@ -36,6 +36,36 @@ export const collabKeys = {
     [...collabKeys.releases(tenantId), "detail", id] as const,
   releaseParents: (tenantId: string, scope: CollabScope | null) =>
     [...collabKeys.releases(tenantId), "parents", scopeKey(scope)] as const,
+  executionIterations: (tenantId: string) =>
+    ["collab", tenantId, "execution", "iterations"] as const,
+  executionIterationList: (
+    tenantId: string,
+    scope: CollabScope | null,
+    state?: string,
+    includeArchived?: boolean,
+  ) =>
+    [
+      ...collabKeys.executionIterations(tenantId),
+      "list",
+      scopeKey(scope),
+      state ?? "",
+      includeArchived ? "archived" : "active",
+    ] as const,
+  executionReleases: (tenantId: string) =>
+    ["collab", tenantId, "execution", "releases"] as const,
+  executionReleaseList: (
+    tenantId: string,
+    scope: CollabScope | null,
+    state?: string,
+    includeArchived?: boolean,
+  ) =>
+    [
+      ...collabKeys.executionReleases(tenantId),
+      "list",
+      scopeKey(scope),
+      state ?? "",
+      includeArchived ? "archived" : "active",
+    ] as const,
   stories: (ctx: CollabQueryContext = {}, params: StoryListParams = {}) =>
     ["collab", collabContextKey(ctx), "stories", params] as const,
   story: (ctx: CollabQueryContext = {}, id = "") =>
@@ -128,6 +158,61 @@ export function collabStoryOptions(ctx: CollabQueryContext, id: string) {
     queryKey: collabKeys.story(ctx, id),
     queryFn: () => collabStoriesApi.get(id),
     enabled: id.length > 0,
+    retry: false,
+  });
+}
+
+/**
+ * Read-only execution-side iteration projection in the exact scope of the
+ * iteration being viewed (the endpoint filters by exact scope).
+ */
+export function executionIterationListOptions(
+  tenantId: string,
+  scope: CollabScope | null,
+  options: { state?: string; includeArchived?: boolean; limit?: number } = {},
+) {
+  const validScope = !!scope && validateScope(scope) === null;
+  return queryOptions({
+    queryKey: collabKeys.executionIterationList(
+      tenantId,
+      scope,
+      options.state,
+      options.includeArchived,
+    ),
+    queryFn: () =>
+      collabExecutionApi.listIterations({
+        scope: scope!,
+        state: options.state || undefined,
+        include_archived: options.includeArchived,
+        limit: options.limit ?? 500,
+      }),
+    enabled: !!tenantId && validScope,
+    retry: false,
+  });
+}
+
+/** Read-only execution-side release projection for parent/child and content resolution. */
+export function executionReleaseListOptions(
+  tenantId: string,
+  scope: CollabScope | null,
+  options: { state?: string; includeArchived?: boolean; limit?: number } = {},
+) {
+  const validScope = !!scope && validateScope(scope) === null;
+  return queryOptions({
+    queryKey: collabKeys.executionReleaseList(
+      tenantId,
+      scope,
+      options.state,
+      options.includeArchived,
+    ),
+    queryFn: () =>
+      collabExecutionApi.listReleases({
+        scope: scope!,
+        state: options.state || undefined,
+        include_archived: options.includeArchived,
+        limit: options.limit ?? 500,
+      }),
+    enabled: !!tenantId && validScope,
     retry: false,
   });
 }

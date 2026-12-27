@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "Maestro de requisitos (solo lectura)",
+    "master_readonly_hint": "Los campos maestros provienen de la gestión de requisitos y aquí son de solo lectura. Las actualizaciones de ejecución nunca cambian el maestro de requisitos.",
+    "stale_title": "La proyección de ejecución está desactualizada",
+    "stale_hint": "La proyección de ejecución va por detrás del maestro de requisitos. Reintenta después de sincronizar.",
+    "load_error": "No se pudieron cargar los campos de ejecución.",
+    "retry": "Reintentar",
+    "not_loaded": "Los campos de ejecución aún no están disponibles.",
+    "iteration": {
+      "title": "Vista de ejecución",
+      "period": "Periodo de la iteración",
+      "tasks": "Tareas e historias",
+      "tasks_empty": "No hay tareas ni historias atribuidas a esta iteración.",
+      "progress": "Progreso",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "Versiones",
+      "releases_empty": "Ninguna versión incluye esta iteración."
+    },
+    "release": {
+      "title": "Vista de ejecución",
+      "local_title": "Campos locales de ejecución",
+      "local_hint": "Los campos locales se almacenan en el lado de ejecución y son independientes del maestro de requisitos.",
+      "progress": "Progreso",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "Tareas e historias",
+      "tasks_empty": "No hay tareas ni historias atribuidas a esta versión.",
+      "acceptance_title": "Resumen de aceptación",
+      "acceptance_result": "Resultado",
+      "acceptance_round": "Ronda",
+      "acceptance_updated_at": "Actualizado el",
+      "acceptance_hint": "Los resultados de aceptación los mantiene el flujo de aceptación y aquí se muestran solo lectura.",
+      "acceptance_result_value": {
+        "pending": "Pendiente",
+        "passed": "Aprobado",
+        "returned": "Devuelto",
+        "rejected": "Rechazado",
+        "exempt": "Exento"
+      },
+      "relations_title": "Relaciones de versión",
+      "parent": "Versión padre",
+      "parent_unresolved": "La versión padre no aparece en este alcance.",
+      "children": "Versiones hijas",
+      "children_empty": "No hay versiones hijas.",
+      "publish_state": "Estado de publicación",
+      "content": "Contenido",
+      "content_empty": "No hay referencias de contenido.",
+      "merge_back": {
+        "title": "Retorno de fusión",
+        "status": "Estado",
+        "source": "Rama de origen",
+        "target": "Rama de destino",
+        "commit": "Commit de fusión",
+        "pr": "Solicitud de cambios",
+        "proof": "Evidencia",
+        "proof_type": "Tipo de evidencia",
+        "proof_ref": "Referencia de evidencia",
+        "proof_note": "Nota de evidencia",
+        "updated_at": "Registrado el",
+        "not_recorded": "Sin registrar",
+        "not_applicable": "No aplica: esta versión no requiere retorno de fusión.",
+        "audit_note": "Los registros de retorno de fusión no guardan operador; los cambios se escriben en el registro de auditoría.",
+        "status_value": {
+          "pending": "Pendiente",
+          "merged": "Fusionado",
+          "verified": "Verificado"
+        },
+        "gate": {
+          "merge_required": "El retorno de fusión está incompleto. Registra evidencia fusionada o verificada antes de cerrar esta versión.",
+          "merge_back_mismatch": "El retorno de fusión está marcado como fusionado o verificado, pero la evidencia está incompleta o la rama de destino no coincide con la rama principal.",
+          "projection_stale": "La proyección de ejecución está desactualizada. Actualiza y reintenta tras sincronizar antes de cerrar.",
+          "projection_unavailable": "No se pudieron cargar los campos de ejecución. El servidor sigue validando la compuerta de fusión al cerrar.",
+          "complete": "Se cumple el requisito de retorno de fusión."
+        },
+        "form": {
+          "title": "Registrar evidencia de retorno de fusión",
+          "submit": "Guardar retorno de fusión",
+          "saved": "Evidencia de retorno de fusión guardada.",
+          "gate_satisfied": "Se cumple el retorno de fusión obligatorio.",
+          "gate_not_satisfied": "El retorno de fusión obligatorio aún no se cumple."
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "Selecciona un estado de retorno de fusión válido.",
+      "invalid_commit": "Introduce un SHA de commit hexadecimal de 7 a 64 caracteres.",
+      "invalid_type": "Selecciona un tipo de evidencia válido."
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "Introduce un SHA de commit hexadecimal de 7 a 64 caracteres.",
+    "invalid_status": "Selecciona un estado de retorno de fusión válido.",
+    "invalid_type": "Selecciona un tipo de evidencia válido."
   },
   "storyType": {
     "user_story": "Historia de usuario",

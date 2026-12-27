@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { collabApi, collabStoriesApi } from "./api";
+import { collabApi, collabExecutionApi, collabStoriesApi } from "./api";
 import { isPermissionError } from "./errors";
 import { collabKeys, type CollabQueryContext } from "./queries";
 import type {
@@ -10,6 +10,8 @@ import type {
   IterationUpdateInput,
   Release,
   ReleaseCreateInput,
+  ReleaseMergeInput,
+  ReleaseMergeResult,
   ReleaseTransitionInput,
   ReleaseUpdateInput,
 } from "./types";
@@ -107,6 +109,28 @@ export function useTransitionRelease(tenantId: string) {
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+      ]);
+    },
+  });
+}
+
+export function useMergeRelease(tenantId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { id: string; rev: number; input: ReleaseMergeInput }) =>
+      collabExecutionApi.mergeRelease(vars.id, vars.input, vars.rev),
+    onSuccess: (envelope, vars) => {
+      // The merge endpoint updates the execution projection; refresh both the
+      // execution lists and the release master views so gate hints stay true.
+      queryClient.setQueryData<CollabEnvelope<ReleaseMergeResult>>(
+        ["collab", tenantId, "execution", "release-merge", vars.id],
+        envelope,
+      );
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionReleases(tenantId) }),
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionIterations(tenantId) }),
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
       ]);
     },
   });

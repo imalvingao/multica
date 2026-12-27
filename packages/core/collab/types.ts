@@ -191,3 +191,148 @@ export const BRANCH_NAME_MIN = 1;
 export const BRANCH_NAME_MAX = 255;
 export const DEFAULT_ITERATION_WEEKS = 3;
 export const DEFAULT_ITERATION_DAYS = DEFAULT_ITERATION_WEEKS * 7;
+
+// ---------------------------------------------------------------------------
+// Execution-side projections and merge-back (contract §6.4)
+// ---------------------------------------------------------------------------
+
+export const MERGE_BACK_STATUSES = ["pending", "merged", "verified"] as const;
+export type MergeBackStatus = (typeof MERGE_BACK_STATUSES)[number];
+
+export const ACCEPTANCE_RESULTS = [
+  "pending",
+  "passed",
+  "returned",
+  "rejected",
+  "exempt",
+] as const;
+export type AcceptanceResult = (typeof ACCEPTANCE_RESULTS)[number];
+
+/** Proof types accepted by merge-back / baseline / gate evidence. */
+export const COLLAB_PROOF_TYPES = [
+  "file",
+  "link",
+  "text",
+  "commit",
+  "pr",
+  "test",
+  "run",
+] as const;
+export type CollabProofType = (typeof COLLAB_PROOF_TYPES)[number];
+
+export interface CollabProof {
+  type: CollabProofType;
+  ref: string;
+  note: string | null;
+}
+
+export interface ExecutionProgress {
+  total: number;
+  done: number;
+}
+
+export interface IterationExecutionMaster {
+  name: string;
+  goal: string;
+  requirement_ids: string[];
+  start_at: string;
+  end_at: string;
+  state: IterationStatus;
+  source_version: number;
+  updated_at: string;
+}
+
+export interface IterationExecutionLocal {
+  story_ids: string[];
+  progress: ExecutionProgress;
+}
+
+export interface ExecutionIterationItem {
+  id: string;
+  scope: CollabScope;
+  master: IterationExecutionMaster;
+  local: IterationExecutionLocal;
+  stale: boolean;
+  stale_reason: string | null;
+  sync_status: SyncStatus;
+}
+
+export interface ReleaseExecutionMaster {
+  number: string;
+  name: string;
+  kind: ReleaseKind;
+  parent: string | null;
+  main: string;
+  target: string;
+  must_merge: boolean;
+  content: ReleaseContentRef[];
+  state: ReleaseStatus;
+  published_at: string | null;
+  closed_at: string | null;
+  source_version: number;
+  updated_at: string;
+}
+
+export interface AcceptanceSummary {
+  result: AcceptanceResult;
+  round: number;
+  updated_at: string;
+}
+
+export interface MergeBack {
+  status: MergeBackStatus;
+  source: string;
+  target: string;
+  commit: string | null;
+  pr: string | null;
+  proof: CollabProof | null;
+  updated_at: string | null;
+}
+
+export interface ReleaseExecutionLocal {
+  story_ids: string[];
+  progress: ExecutionProgress;
+  acceptance_summary: AcceptanceSummary;
+  merge_back: MergeBack;
+}
+
+export interface ExecutionReleaseItem {
+  id: string;
+  scope: CollabScope;
+  master: ReleaseExecutionMaster;
+  local: ReleaseExecutionLocal;
+  stale: boolean;
+  stale_reason: string | null;
+  sync_status: SyncStatus;
+}
+
+export interface ExecutionListParams extends CollabListParams {
+  include_archived?: boolean;
+}
+
+export interface ReleaseMergeInput {
+  source: string;
+  target: string;
+  status: MergeBackStatus;
+  commit?: string | null;
+  pr?: string | null;
+  proof?: CollabProof | null;
+}
+
+export interface MissingGateItem {
+  gate_id: string;
+  stage: string;
+  status: string;
+  reason: string;
+}
+
+export interface ReleaseMergeResult {
+  release_id: string;
+  merge_back: MergeBack;
+  missing_gate_items: MissingGateItem[];
+  required_merge_satisfied: boolean;
+}
+
+export type MergeBackFieldErrors = Partial<
+  Record<"source" | "target" | "commit" | "pr" | "status" | "proof_type" | "proof_ref", string>
+>;

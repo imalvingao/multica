@@ -7,6 +7,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@multica/ui/components
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import {
+  executionIterationListOptions,
+  executionReleaseListOptions,
+  findRuntimeItem,
   isNotFoundOrHidden,
   isScopeChangeLocked,
   iterationDetailOptions,
@@ -40,6 +43,7 @@ import {
   SyncStatusBadge,
   formatDateTime,
 } from "./components/common";
+import { IterationExecutionCard } from "./components/execution";
 import { FormErrorsSummary, FormField } from "./components/form";
 import { RequirementIdsEditor } from "./components/requirement-ids-editor";
 import { ScopeSelector } from "./components/scope-selector";
@@ -74,6 +78,13 @@ export function IterationDetailPage({
   const { t } = useT("collab");
   const ctx = useCollabPageContext(tenantIdProp, pathsProp);
   const query = useQuery(iterationDetailOptions(ctx.tenantId, id));
+  const loadedScope = query.data?.data?.scope ?? null;
+  const executionIterations = useQuery(
+    executionIterationListOptions(ctx.tenantId, loadedScope, { includeArchived: true }),
+  );
+  const executionReleases = useQuery(
+    executionReleaseListOptions(ctx.tenantId, loadedScope, { includeArchived: true }),
+  );
   const paths = ctx.paths;
 
   if (!paths) {
@@ -225,6 +236,23 @@ export function IterationDetailPage({
               {iteration.id}
             </DetailField>
           </dl>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="pt-6">
+          <IterationExecutionCard
+            iteration={iteration}
+            runtime={findRuntimeItem(executionIterations.data?.items, iteration.id)}
+            releases={executionReleases.data?.items ?? []}
+            loading={executionIterations.isLoading || executionReleases.isLoading}
+            error={executionIterations.isError || executionReleases.isError}
+            onRetry={() => {
+              void executionIterations.refetch();
+              void executionReleases.refetch();
+            }}
+            paths={paths}
+          />
         </CardContent>
       </Card>
 

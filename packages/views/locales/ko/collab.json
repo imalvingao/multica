@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "요구 마스터(읽기 전용)",
+    "master_readonly_hint": "마스터 필드는 요구 관리에서 제공되며 여기서는 읽기 전용입니다. 실행 측 갱신은 요구 마스터를 변경하지 않습니다.",
+    "stale_title": "실행 프로젝션이 오래되었습니다",
+    "stale_hint": "실행 프로젝션이 요구 마스터보다 뒤처져 있습니다. 동기화 후 다시 시도하세요.",
+    "load_error": "실행 필드를 불러오지 못했습니다.",
+    "retry": "다시 시도",
+    "not_loaded": "실행 필드를 아직 사용할 수 없습니다.",
+    "iteration": {
+      "title": "실행 보기",
+      "period": "이터레이션 기간",
+      "tasks": "작업 및 스토리",
+      "tasks_empty": "이 이터레이션에 연결된 작업이나 스토리가 없습니다.",
+      "progress": "진행률",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "버전",
+      "releases_empty": "이 이터레이션을 포함하는 버전이 없습니다."
+    },
+    "release": {
+      "title": "실행 보기",
+      "local_title": "실행 로컬 필드",
+      "local_hint": "로컬 필드는 실행 측에 저장되며 요구 마스터와 독립적입니다.",
+      "progress": "진행률",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "작업 및 스토리",
+      "tasks_empty": "이 릴리스에 연결된 작업이나 스토리가 없습니다.",
+      "acceptance_title": "수용 요약",
+      "acceptance_result": "결과",
+      "acceptance_round": "회차",
+      "acceptance_updated_at": "업데이트 시간",
+      "acceptance_hint": "수용 결과는 수용 흐름에서 관리되며 여기서는 읽기 전용으로 표시됩니다.",
+      "acceptance_result_value": {
+        "pending": "대기",
+        "passed": "통과",
+        "returned": "반려",
+        "rejected": "거부",
+        "exempt": "면제"
+      },
+      "relations_title": "버전 관계",
+      "parent": "상위 버전",
+      "parent_unresolved": "이 범위에 상위 버전이 표시되지 않습니다.",
+      "children": "하위 버전",
+      "children_empty": "하위 버전이 없습니다.",
+      "publish_state": "게시 상태",
+      "content": "콘텐츠",
+      "content_empty": "콘텐츠 참조가 없습니다.",
+      "merge_back": {
+        "title": "병합 복귀",
+        "status": "상태",
+        "source": "소스 브랜치",
+        "target": "대상 브랜치",
+        "commit": "병합 커밋",
+        "pr": "풀 리퀘스트",
+        "proof": "증빙",
+        "proof_type": "증빙 유형",
+        "proof_ref": "증빙 참조",
+        "proof_note": "증빙 메모",
+        "updated_at": "기록 시간",
+        "not_recorded": "기록되지 않음",
+        "not_applicable": "해당 없음: 이 릴리스는 병합 복귀가 필요하지 않습니다.",
+        "audit_note": "병합 복귀 기록에는 작업자가 저장되지 않으며 변경 사항은 감사 로그에 기록됩니다.",
+        "status_value": {
+          "pending": "대기",
+          "merged": "병합됨",
+          "verified": "검증됨"
+        },
+        "gate": {
+          "merge_required": "병합 복귀가 완료되지 않았습니다. 이 릴리스를 닫기 전에 병합됨 또는 검증됨 증빙을 기록하세요.",
+          "merge_back_mismatch": "병합 복귀가 병합됨 또는 검증됨으로 표시되어 있지만 증빙이 불완전하거나 대상 브랜치가 메인 브랜치와 다릅니다.",
+          "projection_stale": "실행 프로젝션이 오래되었습니다. 새로 고치고 동기화 후 다시 시도한 뒤 닫으세요.",
+          "projection_unavailable": "실행 필드를 불러오지 못했습니다. 닫을 때 서버에서도 병합 게이트를 검증합니다.",
+          "complete": "필수 병합 복귀 조건을 충족했습니다."
+        },
+        "form": {
+          "title": "병합 복귀 증빙 기록",
+          "submit": "병합 복귀 저장",
+          "saved": "병합 복귀 증빙을 저장했습니다.",
+          "gate_satisfied": "필수 병합 복귀 조건을 충족했습니다.",
+          "gate_not_satisfied": "필수 병합 복귀 조건이 아직 충족되지 않았습니다."
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "유효한 병합 복귀 상태를 선택하세요.",
+      "invalid_commit": "7~64자 16진수 커밋 SHA를 입력하세요.",
+      "invalid_type": "유효한 증빙 유형을 선택하세요."
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "7~64자 16진수 커밋 SHA를 입력하세요.",
+    "invalid_status": "유효한 병합 복귀 상태를 선택하세요.",
+    "invalid_type": "유효한 증빙 유형을 선택하세요."
   },
   "storyType": {
     "user_story": "사용자 스토리",

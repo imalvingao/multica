@@ -16,6 +16,9 @@ import {
 } from "@multica/ui/components/ui/select";
 import { Switch } from "@multica/ui/components/ui/switch";
 import {
+  evaluateReleaseMergeGate,
+  executionReleaseListOptions,
+  findRuntimeItem,
   isNotFoundOrHidden,
   isScopeChangeLocked,
   releaseDetailOptions,
@@ -29,6 +32,7 @@ import {
   type Release,
   type ReleaseContentKind,
   type ReleaseContentRow,
+  type ReleaseMergeGate,
   type ReleaseStatus,
 } from "@multica/core/collab";
 import { AppLink } from "../navigation";
@@ -54,6 +58,7 @@ import {
   formatDateTime,
 } from "./components/common";
 import { ContentRefsEditor } from "./components/content-refs-editor";
+import { CloseGateNotice, ReleaseExecutionCard } from "./components/execution";
 import { FormErrorsSummary, FormField } from "./components/form";
 import {
   releaseOptionLabel,
@@ -108,8 +113,12 @@ export function ReleaseDetailPage({
   const { t } = useT("collab");
   const ctx = useCollabPageContext(tenantIdProp, pathsProp);
   const query = useQuery(releaseDetailOptions(ctx.tenantId, id));
+  const loadedScope = query.data?.data?.scope ?? null;
   const parentQuery = useQuery(
-    releaseParentOptionsOptions(ctx.tenantId, query.data?.data?.scope ?? null),
+    releaseParentOptionsOptions(ctx.tenantId, loadedScope),
+  );
+  const executionReleases = useQuery(
+    executionReleaseListOptions(ctx.tenantId, loadedScope, { includeArchived: true }),
   );
   const paths = ctx.paths;
 
@@ -160,6 +169,12 @@ export function ReleaseDetailPage({
   const allowedActions = query.data?.allowed_actions ?? [];
   const canUpdate = allowedActions.includes("update");
   const canTransition = allowedActions.includes("transition");
+  const executionItems = executionReleases.data?.items ?? [];
+  const runtime = findRuntimeItem(executionItems, release.id);
+  const mergeGate = evaluateReleaseMergeGate(
+    runtime?.master ?? { must_merge: release.must_merge, main: release.main },
+    runtime,
+  );
   const parentDisplay = resolveReleaseParent({
     parent: release.parent,
     releaseKind: release.kind,
@@ -284,13 +299,33 @@ export function ReleaseDetailPage({
         </CardContent>
       </Card>
 
+      <Card>
+        <CardContent className="pt-6">
+          <ReleaseExecutionCard
+            tenantId={ctx.tenantId}
+            release={release}
+            runtime={runtime}
+            allReleases={executionItems}
+            loading={executionReleases.isLoading}
+            error={executionReleases.isError}
+            onRetry={() => void executionReleases.refetch()}
+            paths={paths}
+            canEdit={canUpdate}
+          />
+        </CardContent>
+      </Card>
+
       {canTransition ? (
         <Card>
           <CardHeader>
             <CardTitle>{t(($) => $.releases.transitions.title)}</CardTitle>
           </CardHeader>
           <CardContent>
-            <ReleaseTransitionSection release={release} tenantId={ctx.tenantId} />
+            <ReleaseTransitionSection
+              release={release}
+              tenantId={ctx.tenantId}
+              mergeGate={mergeGate}
+            />
           </CardContent>
         </Card>
       ) : null}
@@ -309,7 +344,15 @@ export function ReleaseDetailPage({
   );
 }
 
-function ReleaseTransitionSection({ release, tenantId }: { release: Release; tenantId: string }) {
+function ReleaseTransitionSection({
+  release,
+  tenantId,
+  mergeGate,
+}: {
+  release: Release;
+  tenantId: string;
+  mergeGate: ReleaseMergeGate;
+}) {
   const { t } = useT("collab");
   const ctx = useCollabPageContext(tenantId);
   const transition = useTransitionRelease(ctx.tenantId);
@@ -324,6 +367,11 @@ function ReleaseTransitionSection({ release, tenantId }: { release: Release; ten
         targetLabels={(to) => releaseTargetLabel(t, to)}
         pending={transition.isPending}
         error={transition.error}
+        guard={(to) =>
+          to === "closed"
+            ? { content: <CloseGateNotice gate={mergeGate} />, blocked: !mergeGate.canClose }
+            : null
+        }
         onApply={(to, reason) => {
           transition.mutate({
             id: release.id,

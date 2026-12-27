@@ -1,5 +1,24 @@
 import { ApiError } from "../api/errors";
-import type { CollabScope } from "./types";
+import type {
+  AcceptanceSummary,
+  CollabProof,
+  CollabScope,
+  ExecutionIterationItem,
+  ExecutionReleaseItem,
+  Iteration,
+  IterationExecutionLocal,
+  IterationStatus,
+  MergeBack,
+  Release,
+  ReleaseContentRef,
+  ReleaseExecutionLocal,
+  ReleaseMergeResult,
+  ReleaseStatus,
+} from "./types";
+import { MERGE_BACK_STATUSES } from "./types";
+import { mergeBackComplete, MERGE_BACK_COMMIT_RE } from "./execution";
+import { isUuid } from "./scope";
+import { iterationTransitions, releaseTransitions } from "./transitions";
 import type {
   Receiver,
   Story,
@@ -32,7 +51,15 @@ import { COLLAB_BASE } from "./api";
 
 export interface MockCollabServerOptions {
   stories?: Story[];
+  iterations?: Iteration[];
+  releases?: Release[];
+  /** Optional execution-side local overlays keyed by id. */
+  execution?: {
+    iterations?: Record<string, Partial<IterationExecutionLocal>>;
+    releases?: Record<string, Partial<ReleaseExecutionLocal>>;
+  };
   allowedActions?: string[];
+  planningActions?: string[];
   unauthenticated?: boolean;
   traceIdPrefix?: string;
 }
@@ -50,16 +77,40 @@ export interface MockCollaboratorRequest {
 
 export interface MockCollabServer {
   stories: Story[];
+  iterations: Iteration[];
+  releases: Release[];
   requests: MockCollaboratorRequest[];
   client: { request(path: string, init?: RequestInit): Promise<unknown> };
   setAllowedActions(actions: string[]): void;
+  setPlanningActions(actions: string[]): void;
   /** Force the next write's `If-Match` to fail, simulating a concurrent edit. */
   bumpRev(id: string): void;
+  /** Mark an execution projection stale (blocks merge and release close). */
+  setStaleRelease(id: string, stale?: boolean): void;
+  setStaleIteration(id: string, stale?: boolean): void;
+  /** Make the merge endpoint return 503 SYNC_UNAVAILABLE. */
+  setSyncUnavailable(value: boolean): void;
   setUnauthenticated(value: boolean): void;
   archivedIds: Set<string>;
 }
 
 const ALL_STORY_ACTIONS = [...STORY_PERMISSION_ACTIONS];
+
+export const PLANNING_PERMISSION_ACTIONS = [
+  "iteration.read",
+  "iteration.create",
+  "iteration.update",
+  "iteration.reopen",
+  "iteration.scope_change",
+  "iteration.archive",
+  "release.read",
+  "release.create",
+  "release.update",
+  "release.scope_change",
+  "release.archive",
+  "release.merge",
+] as const;
+const ALL_PLANNING_ACTIONS = [...PLANNING_PERMISSION_ACTIONS];
 
 export const MOCK_COLLAB_IDS = {
   tenant: "11111111-1111-4111-8111-111111111111",
@@ -445,6 +496,123 @@ export function createSeedStories(): Story[] {
   ]);
 }
 
+export function createSeedIterations(): Iteration[] {
+  return [
+    {
+      id: IDS.iteration1,
+      scope: { ...DEFAULT_SCOPE },
+      rev: 1,
+      name: "Sprint 1",
+      goal: "Ship the execution planning projection",
+      requirement_ids: [IDS.requirement1],
+      start_at: "2026-12-01T00:00:00Z",
+      end_at: "2026-12-15T00:00:00Z",
+      state: "in_progress",
+      source_version: 1,
+      sync_status: "success",
+      sync_event_id: null,
+      synced_at: "2026-11-30T08:00:00Z",
+      source: "demand",
+      created_by: IDS.user1,
+      created_at: "2026-11-29T08:00:00Z",
+      updated_at: "2026-11-30T08:00:00Z",
+    },
+  ];
+}
+
+export function createSeedReleases(): Release[] {
+  const base = {
+    scope: { ...DEFAULT_SCOPE },
+    rev: 1,
+    sync_status: "success" as const,
+    sync_event_id: null,
+    synced_at: "2026-11-30T08:00:00Z",
+    source: "demand" as const,
+    created_by: IDS.user1,
+    created_at: "2026-11-29T08:00:00Z",
+    updated_at: "2026-11-30T08:00:00Z",
+    source_version: 1,
+  };
+  return [
+    {
+      ...base,
+      id: IDS.release1,
+      number: "1.0.0",
+      name: "Release 1.0.0",
+      kind: "major",
+      parent: null,
+      main: "main",
+      target: "release/1.0.0",
+      must_merge: true,
+      content: [{ kind: "iteration", id: IDS.iteration1 }],
+      state: "published",
+      published_at: "2026-12-01T08:00:00Z",
+      closed_at: null,
+    },
+    {
+      ...base,
+      id: IDS.release2,
+      number: "1.0.1",
+      name: "Release 1.0.1",
+      kind: "patch",
+      parent: IDS.release1,
+      main: "main",
+      target: "release/1.0.1",
+      must_merge: false,
+      content: [{ kind: "story", id: IDS.story101 }],
+      state: "plan",
+      published_at: null,
+      closed_at: null,
+    },
+  ];
+}
+
+const DEFAULT_ACCEPTANCE: AcceptanceSummary = {
+  result: "pending",
+  round: 0,
+  updated_at: "",
+};
+
+function planningFingerprint(params: URLSearchParams): string {
+  return [
+    "state",
+    "include_archived",
+    "scope_kind",
+    "tenant_id",
+    "workspace_id",
+    "project_id",
+  ]
+    .map((key) => `${key}=${params.get(key) ?? ""}`)
+    .join("&");
+}
+
+function queryScope(params: URLSearchParams, trace: string): CollabScope {
+  const kind = params.get("scope_kind") ?? "workspace";
+  const tenantId = params.get("tenant_id") ?? "";
+  if (!tenantId) fail(400, "INVALID_FIELD", "tenant_id is required", trace, "tenant_id");
+  if (kind !== "tenant" && kind !== "workspace" && kind !== "project") {
+    fail(400, "INVALID_FIELD", "scope_kind is invalid", trace, "scope_kind");
+  }
+  return {
+    kind,
+    tenant_id: tenantId,
+    ...(params.get("workspace_id") ? { workspace_id: params.get("workspace_id") as string } : {}),
+    ...(params.get("project_id") ? { project_id: params.get("project_id") as string } : {}),
+  };
+}
+
+function scopeMatches(record: CollabScope, filter: CollabScope): boolean {
+  if (record.kind !== filter.kind) return false;
+  if (record.tenant_id !== filter.tenant_id) return false;
+  if (filter.kind === "workspace" || filter.kind === "project") {
+    if ((record.workspace_id ?? "") !== (filter.workspace_id ?? "")) return false;
+  }
+  if (filter.kind === "project") {
+    if ((record.project_id ?? "") !== (filter.project_id ?? "")) return false;
+  }
+  return true;
+}
+
 function traceId(prefix: string): string {
   return `${prefix}-${Math.random().toString(16).slice(2, 10)}`;
 }
@@ -615,6 +783,14 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
   let allowedActions = [...(options.allowedActions ?? ALL_STORY_ACTIONS)];
   let unauthenticated = options.unauthenticated ?? false;
   let sequence = 200;
+  const iterations: Iteration[] = clone(options.iterations ?? createSeedIterations());
+  const releases: Release[] = clone(options.releases ?? createSeedReleases());
+  let planningActions = [...(options.planningActions ?? ALL_PLANNING_ACTIONS)];
+  const staleIterations = new Set<string>();
+  const staleReleases = new Set<string>();
+  let syncUnavailable = false;
+  const mergeBacks = new Map<string, MergeBack>();
+  const executionOverlays = options.execution ?? {};
 
   const nextId = () => {
     sequence += 1;
@@ -794,6 +970,707 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     stories[index] = story;
   };
 
+  const requirePlanningPermission = (action: string, trace: string) => {
+    if (!planningActions.includes(action)) {
+      fail(403, "DENIED", "Permission denied", trace);
+    }
+  };
+
+  const nowIso = () => new Date().toISOString();
+
+  const planningActionsFor = () => ["update", "transition", "archive"];
+
+  const planningEnvelope = (data: unknown, trace: string, actions = planningActionsFor()) => ({
+    data: clone(data),
+    allowed_actions: actions,
+    trace_id: trace,
+  });
+
+  const requirePlanningIfMatch = (headers: Record<string, string>, rev: number, trace: string) => {
+    const raw = headers["If-Match"];
+    if (typeof raw !== "string" || raw.startsWith("W/")) {
+      fail(400, "INVALID_FIELD", "If-Match is required", trace, "If-Match");
+    }
+    const unquoted = raw.replace(/^"|"$/g, "");
+    if (!/^\d+$/.test(unquoted)) {
+      fail(400, "INVALID_FIELD", "If-Match must be a revision integer", trace, "If-Match");
+    }
+    if (Number(unquoted) !== rev) {
+      fail(409, "REV_CONFLICT", "Revision conflict", trace, "If-Match");
+    }
+  };
+
+  const derivedStoryIds = (kind: "iteration" | "release", id: string): string[] =>
+    stories
+      .filter((story) => (kind === "iteration" ? currentIteration(story) : currentRelease(story)) === id)
+      .map((story) => story.id);
+
+  const derivedProgress = (storyIds: string[]) => {
+    const done = storyIds.filter((storyId) => {
+      const story = stories.find((item) => item.id === storyId);
+      return !!story && ["done", "completed", "accepted", "verified"].includes(story.state);
+    }).length;
+    return { total: storyIds.length, done };
+  };
+
+  const iterationLocal = (iter: Iteration): IterationExecutionLocal => {
+    const overlay = executionOverlays.iterations?.[iter.id];
+    const storyIds = overlay?.story_ids ?? derivedStoryIds("iteration", iter.id);
+    return {
+      story_ids: [...storyIds],
+      progress: overlay?.progress
+        ? { ...overlay.progress }
+        : derivedProgress(storyIds),
+    };
+  };
+
+  const currentMergeBack = (rel: Release): MergeBack => {
+    const stored = mergeBacks.get(rel.id);
+    if (stored) return clone(stored);
+    const overlay = executionOverlays.releases?.[rel.id]?.merge_back;
+    if (overlay) return clone(overlay);
+    return {
+      status: "pending",
+      source: rel.target,
+      target: rel.main,
+      commit: null,
+      pr: null,
+      proof: null,
+      updated_at: null,
+    };
+  };
+
+  const releaseLocal = (rel: Release): ReleaseExecutionLocal => {
+    const overlay = executionOverlays.releases?.[rel.id];
+    const storyIds = overlay?.story_ids ?? derivedStoryIds("release", rel.id);
+    return {
+      story_ids: [...storyIds],
+      progress: overlay?.progress ? { ...overlay.progress } : derivedProgress(storyIds),
+      acceptance_summary: overlay?.acceptance_summary
+        ? { ...overlay.acceptance_summary }
+        : { ...DEFAULT_ACCEPTANCE },
+      merge_back: currentMergeBack(rel),
+    };
+  };
+
+  const executionIterationItem = (iter: Iteration): ExecutionIterationItem => {
+    const stale = staleIterations.has(iter.id);
+    return {
+      id: iter.id,
+      scope: clone(iter.scope),
+      master: {
+        name: iter.name,
+        goal: iter.goal,
+        requirement_ids: [...iter.requirement_ids],
+        start_at: iter.start_at,
+        end_at: iter.end_at,
+        state: iter.state,
+        source_version: iter.source_version,
+        updated_at: iter.updated_at,
+      },
+      local: iterationLocal(iter),
+      stale,
+      stale_reason: stale ? "master version is ahead of the execution projection" : null,
+      sync_status: iter.sync_status,
+    };
+  };
+
+  const executionReleaseItem = (rel: Release): ExecutionReleaseItem => {
+    const stale = staleReleases.has(rel.id);
+    return {
+      id: rel.id,
+      scope: clone(rel.scope),
+      master: {
+        number: rel.number,
+        name: rel.name,
+        kind: rel.kind,
+        parent: rel.parent,
+        main: rel.main,
+        target: rel.target,
+        must_merge: rel.must_merge,
+        content: clone(rel.content),
+        state: rel.state,
+        published_at: rel.published_at,
+        closed_at: rel.closed_at,
+        source_version: rel.source_version,
+        updated_at: rel.updated_at,
+      },
+      local: releaseLocal(rel),
+      stale,
+      stale_reason: stale ? "master version is ahead of the execution projection" : null,
+      sync_status: rel.sync_status,
+    };
+  };
+
+  const listPlanning = <T extends { scope: CollabScope; state: string }>(
+    all: T[],
+    url: URL,
+    trace: string,
+    kind: "iteration" | "release",
+  ) => {
+    const params = url.searchParams;
+    const scope = queryScope(params, trace);
+    const state = (params.get("state") ?? "").trim().toLowerCase();
+    const validStates =
+      kind === "iteration"
+        ? ["plan", "in_progress", "completed", "cancelled"]
+        : ["plan", "in_development", "pending_publish", "published", "closed", "cancelled"];
+    if (state && state !== "all" && !validStates.includes(state)) {
+      fail(400, "INVALID_FIELD", "state is invalid", trace, "state");
+    }
+    const includeArchivedRaw = params.get("include_archived");
+    if (includeArchivedRaw !== null && includeArchivedRaw !== "" && includeArchivedRaw !== "true" && includeArchivedRaw !== "false") {
+      fail(400, "INVALID_FIELD", "include_archived must be true or false", trace, "include_archived");
+    }
+    const fingerprint = `${kind}|${planningFingerprint(params)}`;
+    const limitRaw = params.get("limit");
+    const limit = limitRaw == null || limitRaw === "" ? 50 : Number(limitRaw);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+      fail(400, "INVALID_FIELD", "limit must be between 1 and 500", trace, "limit");
+    }
+    let offset = 0;
+    const cursor = params.get("cursor");
+    if (cursor) {
+      const decoded = cursorDecode(cursor);
+      if (!decoded) fail(400, "INVALID_FIELD", "Malformed cursor", trace, "cursor");
+      if (decoded.f !== fingerprint) {
+        fail(400, "INVALID_FIELD", "Cursor does not match the current filters", trace, "cursor");
+      }
+      offset = decoded.offset;
+    }
+    const filtered = all.filter((item) => {
+      if (!scopeMatches(item.scope, scope)) return false;
+      if (state && state !== "all" && item.state !== state) return false;
+      return true;
+    });
+    const page = filtered.slice(offset, offset + limit);
+    const next = offset + limit < filtered.length ? cursorEncode(offset + limit, fingerprint) : "";
+    return {
+      items: clone(page),
+      next_cursor: next,
+      trace_id: trace,
+    };
+  };
+
+  const requireUuidField = (value: unknown, field: string, trace: string): string => {
+    if (typeof value !== "string" || !isUuid(value.trim())) {
+      fail(400, "INVALID_FIELD", `${field} must be a UUID`, trace, field);
+    }
+    return value.trim();
+  };
+
+  const normalizeReleaseContent = (value: unknown, trace: string): ReleaseContentRef[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) {
+      fail(400, "INVALID_FIELD", "content must be an array", trace, "content");
+    }
+    const kinds = ["baseline", "change", "story", "fix", "iteration"];
+    const seen = new Set<string>();
+    return value.map((raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        fail(400, "INVALID_FIELD", "content entries must have kind and id", trace, "content");
+      }
+      const entry = raw as Record<string, unknown>;
+      if (typeof entry.kind !== "string" || !kinds.includes(entry.kind)) {
+        fail(400, "INVALID_FIELD", "content.kind is invalid", trace, "content");
+      }
+      if (typeof entry.id !== "string" || !isUuid(entry.id.trim())) {
+        fail(400, "INVALID_FIELD", "content.id must be a UUID", trace, "content");
+      }
+      const key = `${entry.kind}:${entry.id.trim()}`;
+      if (seen.has(key)) {
+        fail(400, "INVALID_FIELD", "content must not contain duplicates", trace, "content");
+      }
+      seen.add(key);
+      return { kind: entry.kind as ReleaseContentRef["kind"], id: entry.id.trim() };
+    });
+  };
+
+  const handlePlanningRoute = (
+    method: string,
+    path: string,
+    url: URL,
+    headers: Record<string, string>,
+    body: Record<string, unknown>,
+    trace: string,
+  ): unknown | undefined => {
+    const iterMatch = new RegExp(`^${COLLAB_BASE}/iterations/([^/]+)(?:/(transition))?$`).exec(path);
+    const relMatch = new RegExp(`^${COLLAB_BASE}/releases/([^/]+)(?:/(transition))?$`).exec(path);
+    const mergeMatch = new RegExp(`^${COLLAB_BASE}/execution/releases/([^/]+)/merge$`).exec(path);
+
+    // ---- execution projections ----
+    if (method === "GET" && path === `${COLLAB_BASE}/execution/iterations`) {
+      requirePlanningPermission("iteration.read", trace);
+      const page = listPlanning(iterations, url, trace, "iteration");
+      return {
+        items: page.items.map((item) =>
+          executionIterationItem(iterations.find((iter) => iter.id === item.id)!),
+        ),
+        next_cursor: page.next_cursor,
+        trace_id: trace,
+      };
+    }
+    if (method === "GET" && path === `${COLLAB_BASE}/execution/releases`) {
+      requirePlanningPermission("release.read", trace);
+      const page = listPlanning(releases, url, trace, "release");
+      return {
+        items: page.items.map((item) =>
+          executionReleaseItem(releases.find((rel) => rel.id === item.id)!),
+        ),
+        next_cursor: page.next_cursor,
+        trace_id: trace,
+      };
+    }
+    if (method === "POST" && mergeMatch) {
+      requirePlanningPermission("release.merge", trace);
+      const id = mergeMatch[1]!;
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const rel = releases.find((item) => item.id === id);
+      if (!rel) fail(404, "NOT_FOUND", "Release not found", trace);
+      requirePlanningIfMatch(headers, rel.rev, trace);
+      if (syncUnavailable || staleReleases.has(rel.id)) {
+        fail(503, "SYNC_UNAVAILABLE", "release projection is stale; retry after sync", trace);
+      }
+      rejectUnknown(body, ["source", "target", "status", "commit", "pr", "proof"], trace);
+      const branch = (value: unknown, field: string): string => {
+        if (typeof value !== "string") {
+          fail(400, "INVALID_FIELD", `${field} is required`, trace, field);
+        }
+        const trimmed = value.trim();
+        if (!trimmed || Array.from(trimmed).length > 255) {
+          fail(400, "INVALID_FIELD", `${field} must be 1-255 characters`, trace, field);
+        }
+        return trimmed;
+      };
+      const sourceBranch = branch(body.source, "source");
+      const targetBranch = branch(body.target, "target");
+      if (typeof body.status !== "string") {
+        fail(400, "INVALID_FIELD", "status is required", trace, "status");
+      }
+      const status = body.status.trim().toLowerCase();
+      if (!(MERGE_BACK_STATUSES as readonly string[]).includes(status)) {
+        fail(400, "INVALID_FIELD", "status must be pending, merged or verified", trace, "status");
+      }
+      let commit: string | null = null;
+      if (body.commit !== undefined && body.commit !== null) {
+        if (typeof body.commit !== "string") {
+          fail(400, "INVALID_FIELD", "commit must be a string", trace, "commit");
+        }
+        const trimmed = body.commit.trim();
+        if (trimmed) {
+          if (!MERGE_BACK_COMMIT_RE.test(trimmed)) {
+            fail(400, "INVALID_FIELD", "commit must be a 7-64 character hex SHA", trace, "commit");
+          }
+          commit = trimmed;
+        }
+      }
+      let pr: string | null = null;
+      if (body.pr !== undefined && body.pr !== null) {
+        if (typeof body.pr !== "string") {
+          fail(400, "INVALID_FIELD", "pr must be a string", trace, "pr");
+        }
+        const trimmed = body.pr.trim();
+        if (trimmed) {
+          if (!isUuid(trimmed)) {
+            fail(400, "INVALID_FIELD", "pr must be a canonical UUID", trace, "pr");
+          }
+          pr = trimmed;
+        }
+      }
+      let proof: CollabProof | null = null;
+      if (body.proof !== undefined && body.proof !== null) {
+        if (typeof body.proof !== "object" || Array.isArray(body.proof)) {
+          fail(400, "INVALID_FIELD", "proof must be an object with type, ref, optional note", trace, "proof");
+        }
+        const rawProof = body.proof as Record<string, unknown>;
+        rejectUnknown(rawProof, ["type", "ref", "note"], trace);
+        const proofTypes = ["file", "link", "text", "commit", "pr", "test", "run"];
+        if (typeof rawProof.type !== "string" || !proofTypes.includes(rawProof.type)) {
+          fail(400, "INVALID_FIELD", "proof type must be file, link, text, commit, pr, test, or run", trace, "proof.type");
+        }
+        if (
+          typeof rawProof.ref !== "string" ||
+          rawProof.ref.trim().length === 0 ||
+          Array.from(rawProof.ref).length > 2048
+        ) {
+          fail(400, "INVALID_FIELD", "proof ref must be 1-2048 characters", trace, "proof.ref");
+        }
+        if (rawProof.note !== undefined && rawProof.note !== null && typeof rawProof.note !== "string") {
+          fail(400, "INVALID_FIELD", "proof note must be a string", trace, "proof.note");
+        }
+        proof = {
+          type: rawProof.type as CollabProof["type"],
+          ref: rawProof.ref as string,
+          note: typeof rawProof.note === "string" ? rawProof.note : null,
+        };
+      }
+      if (status === "merged" || status === "verified") {
+        if (!commit) fail(400, "INVALID_FIELD", "commit is required when status is merged or verified", trace, "commit");
+        if (!pr) fail(400, "INVALID_FIELD", "pr is required when status is merged or verified", trace, "pr");
+        if (!proof) fail(400, "INVALID_FIELD", "proof is required when status is merged or verified", trace, "proof");
+      }
+      const existing = currentMergeBack(rel);
+      const rank: Record<string, number> = { pending: 0, merged: 1, verified: 2 };
+      if (rank[status]! < rank[existing.status]!) {
+        fail(422, "INVALID_EDGE", "merge-back status cannot move backwards", trace, "status");
+      }
+      const updated: MergeBack = {
+        status: status as MergeBack["status"],
+        source: sourceBranch,
+        target: targetBranch,
+        commit,
+        pr,
+        proof,
+        updated_at: nowIso(),
+      };
+      mergeBacks.set(rel.id, updated);
+      const result: ReleaseMergeResult = {
+        release_id: rel.id,
+        merge_back: clone(updated),
+        missing_gate_items: [],
+        required_merge_satisfied:
+          !rel.must_merge || updated.status === "merged" || updated.status === "verified",
+      };
+      const response = {
+        data: result,
+        allowed_actions: [],
+        trace_id: trace,
+      };
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+
+    // ---- iterations master data ----
+    if (method === "GET" && path === `${COLLAB_BASE}/iterations`) {
+      requirePlanningPermission("iteration.read", trace);
+      return listPlanning(iterations, url, trace, "iteration");
+    }
+    if (method === "POST" && path === `${COLLAB_BASE}/iterations`) {
+      requirePlanningPermission("iteration.create", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const scope = parseScope(body.scope, trace);
+      if (typeof body.name !== "string" || body.name.trim().length === 0) {
+        fail(400, "INVALID_FIELD", "name is required", trace, "name");
+      }
+      if (typeof body.start_at !== "string" || typeof body.end_at !== "string") {
+        fail(400, "INVALID_FIELD", "start_at and end_at are required", trace, "start_at");
+      }
+      const requirementIds = Array.isArray(body.requirement_ids)
+        ? (body.requirement_ids as unknown[]).map((item) => requireUuidField(item, "requirement_ids", trace))
+        : [];
+      const now = nowIso();
+      const created: Iteration = {
+        id: nextId(),
+        scope,
+        rev: 1,
+        name: body.name.trim(),
+        goal: typeof body.goal === "string" ? body.goal : "",
+        requirement_ids: requirementIds,
+        start_at: body.start_at,
+        end_at: body.end_at,
+        state: "plan",
+        source_version: 1,
+        sync_status: "pending",
+        sync_event_id: null,
+        synced_at: null,
+        source: "demand",
+        created_by: IDS.user1,
+        created_at: now,
+        updated_at: now,
+      };
+      iterations.push(created);
+      const response = planningEnvelope(created, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+    if (iterMatch && method === "GET" && !iterMatch[2]) {
+      requirePlanningPermission("iteration.read", trace);
+      const iter = iterations.find((item) => item.id === iterMatch[1]);
+      if (!iter) fail(404, "NOT_FOUND", "Iteration not found", trace);
+      return planningEnvelope(iter, trace);
+    }
+    if (iterMatch && method === "PATCH" && !iterMatch[2]) {
+      requirePlanningPermission("iteration.update", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const iter = iterations.find((item) => item.id === iterMatch[1]);
+      if (!iter) fail(404, "NOT_FOUND", "Iteration not found", trace);
+      requirePlanningIfMatch(headers, iter.rev, trace);
+      rejectUnknown(body, ["scope", "name", "goal", "requirement_ids", "start_at", "end_at"], trace);
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string" || body.name.trim().length === 0) {
+          fail(400, "INVALID_FIELD", "name is required", trace, "name");
+        }
+        iter.name = body.name.trim();
+      }
+      if (body.goal !== undefined) iter.goal = typeof body.goal === "string" ? body.goal : "";
+      if (body.requirement_ids !== undefined) {
+        if (!Array.isArray(body.requirement_ids)) {
+          fail(400, "INVALID_FIELD", "requirement_ids must be an array", trace, "requirement_ids");
+        }
+        iter.requirement_ids = (body.requirement_ids as unknown[]).map((item) =>
+          requireUuidField(item, "requirement_ids", trace),
+        );
+      }
+      if (body.start_at !== undefined) {
+        if (typeof body.start_at !== "string") fail(400, "INVALID_FIELD", "start_at is invalid", trace, "start_at");
+        iter.start_at = body.start_at;
+      }
+      if (body.end_at !== undefined) {
+        if (typeof body.end_at !== "string") fail(400, "INVALID_FIELD", "end_at is invalid", trace, "end_at");
+        iter.end_at = body.end_at;
+      }
+      if (body.scope !== undefined) {
+        const nextScope = parseScope(body.scope, trace);
+        if (!scopeMatches(iter.scope, nextScope) || !scopeMatches(nextScope, iter.scope)) {
+          requirePlanningPermission("iteration.scope_change", trace);
+          iter.scope = nextScope;
+        }
+      }
+      iter.rev += 1;
+      iter.source_version += 1;
+      iter.updated_at = nowIso();
+      iter.sync_status = "pending";
+      const response = planningEnvelope(iter, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+    if (iterMatch && iterMatch[2] === "transition" && method === "POST") {
+      requirePlanningPermission("iteration.update", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const iter = iterations.find((item) => item.id === iterMatch[1]);
+      if (!iter) fail(404, "NOT_FOUND", "Iteration not found", trace);
+      requirePlanningIfMatch(headers, iter.rev, trace);
+      rejectUnknown(body, ["to", "reason"], trace);
+      const to = typeof body.to === "string" ? body.to.trim() : "";
+      const option = iterationTransitions(iter.state).find((item) => item.to === to);
+      if (!option) {
+        fail(422, "INVALID_EDGE", "transition is not allowed from the current state", trace, "to");
+      }
+      if (option.kind === "reopen") {
+        requirePlanningPermission("iteration.reopen", trace);
+        if (typeof body.reason !== "string" || body.reason.trim().length === 0) {
+          fail(400, "INVALID_FIELD", "reason is required to reopen", trace, "reason");
+        }
+      }
+      iter.state = to as IterationStatus;
+      iter.rev += 1;
+      iter.source_version += 1;
+      iter.updated_at = nowIso();
+      iter.sync_status = "pending";
+      const response = planningEnvelope(iter, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+
+    // ---- releases master data ----
+    if (method === "GET" && path === `${COLLAB_BASE}/releases`) {
+      requirePlanningPermission("release.read", trace);
+      return listPlanning(releases, url, trace, "release");
+    }
+    if (method === "POST" && path === `${COLLAB_BASE}/releases`) {
+      requirePlanningPermission("release.create", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const scope = parseScope(body.scope, trace);
+      if (typeof body.number !== "string" || body.number.trim().length === 0) {
+        fail(400, "INVALID_FIELD", "number is required", trace, "number");
+      }
+      const kinds = ["major", "patch", "temp"];
+      const kind = typeof body.kind === "string" ? body.kind.trim().toLowerCase() : "";
+      if (!kinds.includes(kind)) {
+        fail(400, "INVALID_FIELD", "kind must be major, patch or temp", trace, "kind");
+      }
+      if (typeof body.main !== "string" || !body.main.trim()) {
+        fail(400, "INVALID_FIELD", "main is required", trace, "main");
+      }
+      if (typeof body.target !== "string" || !body.target.trim()) {
+        fail(400, "INVALID_FIELD", "target is required", trace, "target");
+      }
+      const parent =
+        body.parent === null || body.parent === undefined
+          ? null
+          : requireUuidField(body.parent, "parent", trace);
+      const now = nowIso();
+      const created: Release = {
+        id: nextId(),
+        scope,
+        rev: 1,
+        number: body.number.trim(),
+        name: typeof body.name === "string" ? body.name : "",
+        kind: kind as Release["kind"],
+        parent,
+        main: body.main.trim(),
+        target: body.target.trim(),
+        must_merge: body.must_merge === true,
+        content: normalizeReleaseContent(body.content, trace),
+        state: "plan",
+        published_at: null,
+        closed_at: null,
+        source_version: 1,
+        sync_status: "pending",
+        sync_event_id: null,
+        synced_at: null,
+        source: "demand",
+        created_by: IDS.user1,
+        created_at: now,
+        updated_at: now,
+      };
+      releases.push(created);
+      const response = planningEnvelope(created, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+    if (relMatch && method === "GET" && !relMatch[2]) {
+      requirePlanningPermission("release.read", trace);
+      const rel = releases.find((item) => item.id === relMatch[1]);
+      if (!rel) fail(404, "NOT_FOUND", "Release not found", trace);
+      return planningEnvelope(rel, trace);
+    }
+    if (relMatch && method === "PATCH" && !relMatch[2]) {
+      requirePlanningPermission("release.update", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const rel = releases.find((item) => item.id === relMatch[1]);
+      if (!rel) fail(404, "NOT_FOUND", "Release not found", trace);
+      requirePlanningIfMatch(headers, rel.rev, trace);
+      rejectUnknown(
+        body,
+        ["scope", "number", "name", "parent", "main", "target", "must_merge", "content"],
+        trace,
+      );
+      if (body.number !== undefined) {
+        if (typeof body.number !== "string" || !body.number.trim()) {
+          fail(400, "INVALID_FIELD", "number is required", trace, "number");
+        }
+        rel.number = body.number.trim();
+      }
+      if (body.name !== undefined) rel.name = typeof body.name === "string" ? body.name : "";
+      if (body.parent !== undefined) {
+        rel.parent = body.parent === null ? null : requireUuidField(body.parent, "parent", trace);
+      }
+      if (body.main !== undefined) {
+        if (typeof body.main !== "string" || !body.main.trim()) {
+          fail(400, "INVALID_FIELD", "main is required", trace, "main");
+        }
+        rel.main = body.main.trim();
+      }
+      if (body.target !== undefined) {
+        if (typeof body.target !== "string" || !body.target.trim()) {
+          fail(400, "INVALID_FIELD", "target is required", trace, "target");
+        }
+        rel.target = body.target.trim();
+      }
+      if (body.must_merge !== undefined) {
+        if (typeof body.must_merge !== "boolean") {
+          fail(400, "INVALID_FIELD", "must_merge must be a boolean", trace, "must_merge");
+        }
+        rel.must_merge = body.must_merge;
+      }
+      if (body.content !== undefined) rel.content = normalizeReleaseContent(body.content, trace);
+      if (body.scope !== undefined) {
+        const nextScope = parseScope(body.scope, trace);
+        if (!scopeMatches(rel.scope, nextScope) || !scopeMatches(nextScope, rel.scope)) {
+          requirePlanningPermission("release.scope_change", trace);
+          rel.scope = nextScope;
+        }
+      }
+      rel.rev += 1;
+      rel.source_version += 1;
+      rel.updated_at = nowIso();
+      rel.sync_status = "pending";
+      const response = planningEnvelope(rel, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+    if (relMatch && relMatch[2] === "transition" && method === "POST") {
+      requirePlanningPermission("release.update", trace);
+      const key = requireIdempotency(headers, trace);
+      const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
+      const prior = idempotency.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
+        }
+        return clone(prior.response);
+      }
+      const rel = releases.find((item) => item.id === relMatch[1]);
+      if (!rel) fail(404, "NOT_FOUND", "Release not found", trace);
+      requirePlanningIfMatch(headers, rel.rev, trace);
+      rejectUnknown(body, ["to", "reason"], trace);
+      const to = typeof body.to === "string" ? body.to.trim() : "";
+      const option = releaseTransitions(rel.state).find((item) => item.to === to);
+      if (!option) {
+        fail(422, "INVALID_EDGE", "transition is not allowed from the current state", trace, "to");
+      }
+      if (to === "closed" && rel.must_merge) {
+        if (staleReleases.has(rel.id)) {
+          fail(409, "MERGE_REQUIRED", "release merge-back projection is stale; retry after sync", trace);
+        }
+        if (!mergeBackComplete(currentMergeBack(rel), rel.main)) {
+          fail(409, "MERGE_REQUIRED", "release must complete merge-back before closing", trace);
+        }
+      }
+      rel.state = to as ReleaseStatus;
+      const now = nowIso();
+      if (to === "published") rel.published_at = now;
+      if (to === "closed") rel.closed_at = now;
+      rel.rev += 1;
+      rel.source_version += 1;
+      rel.updated_at = now;
+      rel.sync_status = "pending";
+      const response = planningEnvelope(rel, trace);
+      idempotency.set(key, { fingerprint, response });
+      return clone(response);
+    }
+    return undefined;
+  };
+
   const request = async (rawPath: string, init?: RequestInit): Promise<unknown> => {
     const method = (init?.method ?? "GET").toUpperCase();
     const url = new URL(rawPath, "https://mock.collab.test");
@@ -809,6 +1686,8 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
 
     try {
       requireAuth(trace);
+      const planningResult = handlePlanningRoute(method, path, url, headers, body, trace);
+      if (planningResult !== undefined) return planningResult;
       const storyMatch = new RegExp(`^${COLLAB_BASE}/stories/([^/]+)(?:/(links|dispatch))?$`).exec(path);
 
       if (method === "GET" && path === `${COLLAB_BASE}/stories`) {
@@ -1381,14 +2260,34 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
 
   return {
     stories,
+    iterations,
+    releases,
     requests,
     client: { request },
     setAllowedActions(actions: string[]) {
       allowedActions = [...actions];
     },
+    setPlanningActions(actions: string[]) {
+      planningActions = [...actions];
+    },
     bumpRev(id: string) {
       const story = stories.find((item) => item.id === id);
       if (story) story.rev += 1;
+      const iter = iterations.find((item) => item.id === id);
+      if (iter) iter.rev += 1;
+      const rel = releases.find((item) => item.id === id);
+      if (rel) rel.rev += 1;
+    },
+    setStaleRelease(id: string, stale = true) {
+      if (stale) staleReleases.add(id);
+      else staleReleases.delete(id);
+    },
+    setStaleIteration(id: string, stale = true) {
+      if (stale) staleIterations.add(id);
+      else staleIterations.delete(id);
+    },
+    setSyncUnavailable(value: boolean) {
+      syncUnavailable = value;
     },
     setUnauthenticated(value: boolean) {
       unauthenticated = value;

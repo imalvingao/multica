@@ -220,6 +220,94 @@
     "name_hint": "可选，最多 200 个字符。",
     "references_filter_hint": "仅显示你可读取的父版本与内容引用；如存在隐藏引用，替换内容将被服务端拒绝。"
   },
+  "execution": {
+    "master_readonly_badge": "需求主数据（只读）",
+    "master_readonly_hint": "主数据字段来自需求管理，此处只读展示；执行侧更新不会修改需求主数据。",
+    "stale_title": "执行投影已过期",
+    "stale_hint": "执行投影落后于需求主数据，请在同步后重试。",
+    "load_error": "加载执行字段失败。",
+    "retry": "重试",
+    "not_loaded": "执行字段暂不可用。",
+    "iteration": {
+      "title": "执行视图",
+      "period": "迭代周期",
+      "tasks": "任务与需求",
+      "tasks_empty": "该迭代尚未关联任务或需求。",
+      "progress": "进度",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "关联版本",
+      "releases_empty": "暂无版本包含该迭代。"
+    },
+    "release": {
+      "title": "执行视图",
+      "local_title": "执行本地字段",
+      "local_hint": "本地字段存储在执行侧，独立于需求主数据。",
+      "progress": "进度",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "任务与需求",
+      "tasks_empty": "该版本尚未关联任务或需求。",
+      "acceptance_title": "验收摘要",
+      "acceptance_result": "验收结果",
+      "acceptance_round": "验收轮次",
+      "acceptance_updated_at": "更新时间",
+      "acceptance_hint": "验收结果由验收流程维护，此处只读展示。",
+      "acceptance_result_value": {
+        "pending": "待验收",
+        "passed": "已通过",
+        "returned": "已退回",
+        "rejected": "已拒绝",
+        "exempt": "已豁免"
+      },
+      "relations_title": "版本关系",
+      "parent": "父版本",
+      "parent_unresolved": "当前作用域未列出该父版本。",
+      "children": "子版本",
+      "children_empty": "暂无子版本。",
+      "publish_state": "发布状态",
+      "content": "内容",
+      "content_empty": "暂无内容引用。",
+      "merge_back": {
+        "title": "合并回",
+        "status": "状态",
+        "source": "来源分支",
+        "target": "目标分支",
+        "commit": "合并提交",
+        "pr": "合并请求",
+        "proof": "证据",
+        "proof_type": "证据类型",
+        "proof_ref": "证据引用",
+        "proof_note": "证据备注",
+        "updated_at": "记录时间",
+        "not_recorded": "未记录",
+        "not_applicable": "不适用：该版本不要求合并回。",
+        "audit_note": "合并回记录不保存操作人，变更会写入审计日志。",
+        "status_value": {
+          "pending": "待合并",
+          "merged": "已合并",
+          "verified": "已验证"
+        },
+        "gate": {
+          "merge_required": "合并回未完成，请先记录已合并或已验证的证据再关闭版本。",
+          "merge_back_mismatch": "合并回状态为已合并或已验证，但证据不完整或目标分支与主干分支不一致。",
+          "projection_stale": "执行投影已过期，请刷新并在同步后重试关闭。",
+          "projection_unavailable": "执行字段暂不可用，关闭时仍由服务端校验合并门禁。",
+          "complete": "已满足必须合并回的要求。"
+        },
+        "form": {
+          "title": "记录合并回证据",
+          "submit": "保存合并回",
+          "saved": "合并回证据已保存。",
+          "gate_satisfied": "已满足必须合并回的要求。",
+          "gate_not_satisfied": "尚未满足必须合并回的要求。"
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "请选择有效的合并回状态。",
+      "invalid_commit": "请输入 7 到 64 位十六进制提交 SHA。",
+      "invalid_type": "请选择有效的证据类型。"
+    }
+  },
   "sync": {
     "pending": "待同步",
     "success": "已同步",
@@ -292,7 +380,10 @@
     "duplicate_content": "请移除重复的内容引用。",
     "no_changes": "请至少修改一个字段后再保存。",
     "parent_cannot_clear": "已关联的父版本不能移除。",
-    "duplicate_requirement": "请移除重复的需求 ID。"
+    "duplicate_requirement": "请移除重复的需求 ID。",
+    "invalid_commit": "请输入 7 到 64 位十六进制提交 SHA。",
+    "invalid_status": "请选择有效的合并回状态。",
+    "invalid_type": "请选择有效的证据类型。"
   },
   "storyType": {
     "user_story": "用户故事",

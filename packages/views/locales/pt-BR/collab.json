@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "Mestre de requisitos (somente leitura)",
+    "master_readonly_hint": "Os campos mestres vêm do gerenciamento de requisitos e são somente leitura aqui. Atualizações do lado de execução nunca alteram o mestre de requisitos.",
+    "stale_title": "A projeção de execução está desatualizada",
+    "stale_hint": "A projeção de execução está atrás do mestre de requisitos. Tente novamente após sincronizar.",
+    "load_error": "Não foi possível carregar os campos de execução.",
+    "retry": "Tentar novamente",
+    "not_loaded": "Os campos de execução ainda não estão disponíveis.",
+    "iteration": {
+      "title": "Visão de execução",
+      "period": "Período da iteração",
+      "tasks": "Tarefas e histórias",
+      "tasks_empty": "Nenhuma tarefa ou história está atribuída a esta iteração.",
+      "progress": "Progresso",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "Versões",
+      "releases_empty": "Nenhuma versão inclui esta iteração."
+    },
+    "release": {
+      "title": "Visão de execução",
+      "local_title": "Campos locais de execução",
+      "local_hint": "Os campos locais são armazenados no lado de execução e permanecem independentes do mestre de requisitos.",
+      "progress": "Progresso",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "Tarefas e histórias",
+      "tasks_empty": "Nenhuma tarefa ou história está atribuída a esta versão.",
+      "acceptance_title": "Resumo de aceitação",
+      "acceptance_result": "Resultado",
+      "acceptance_round": "Rodada",
+      "acceptance_updated_at": "Atualizado em",
+      "acceptance_hint": "Os resultados de aceitação são mantidos pelo fluxo de aceitação e exibidos somente leitura aqui.",
+      "acceptance_result_value": {
+        "pending": "Pendente",
+        "passed": "Aprovado",
+        "returned": "Devolvido",
+        "rejected": "Rejeitado",
+        "exempt": "Isento"
+      },
+      "relations_title": "Relações de versão",
+      "parent": "Versão pai",
+      "parent_unresolved": "A versão pai não está listada neste escopo.",
+      "children": "Versões filhas",
+      "children_empty": "Nenhuma versão filha.",
+      "publish_state": "Estado de publicação",
+      "content": "Conteúdo",
+      "content_empty": "Nenhuma referência de conteúdo.",
+      "merge_back": {
+        "title": "Retorno de merge",
+        "status": "Status",
+        "source": "Branch de origem",
+        "target": "Branch de destino",
+        "commit": "Commit de merge",
+        "pr": "Pull request",
+        "proof": "Evidência",
+        "proof_type": "Tipo de evidência",
+        "proof_ref": "Referência de evidência",
+        "proof_note": "Nota de evidência",
+        "updated_at": "Registrado em",
+        "not_recorded": "Não registrado",
+        "not_applicable": "Não aplicável: esta versão não exige retorno de merge.",
+        "audit_note": "Os registros de retorno de merge não armazenam operador; as alterações são gravadas no log de auditoria.",
+        "status_value": {
+          "pending": "Pendente",
+          "merged": "Mesclado",
+          "verified": "Verificado"
+        },
+        "gate": {
+          "merge_required": "O retorno de merge está incompleto. Registre evidência mesclada ou verificada antes de encerrar esta versão.",
+          "merge_back_mismatch": "O retorno de merge está marcado como mesclado ou verificado, mas a evidência está incompleta ou o branch de destino não corresponde ao branch principal.",
+          "projection_stale": "A projeção de execução está desatualizada. Atualize e tente novamente após sincronizar antes de encerrar.",
+          "projection_unavailable": "Não foi possível carregar os campos de execução. O servidor ainda valida o bloqueio de merge ao encerrar.",
+          "complete": "O requisito de retorno de merge foi atendido."
+        },
+        "form": {
+          "title": "Registrar evidência de retorno de merge",
+          "submit": "Salvar retorno de merge",
+          "saved": "Evidência de retorno de merge salva.",
+          "gate_satisfied": "O retorno de merge obrigatório foi atendido.",
+          "gate_not_satisfied": "O retorno de merge obrigatório ainda não foi atendido."
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "Selecione um status de retorno de merge válido.",
+      "invalid_commit": "Informe um SHA de commit hexadecimal de 7 a 64 caracteres.",
+      "invalid_type": "Selecione um tipo de evidência válido."
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "Informe um SHA de commit hexadecimal de 7 a 64 caracteres.",
+    "invalid_status": "Selecione um status de retorno de merge válido.",
+    "invalid_type": "Selecione um tipo de evidência válido."
   },
   "storyType": {
     "user_story": "História de usuário",

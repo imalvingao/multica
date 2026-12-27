@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "Мастер требований (только чтение)",
+    "master_readonly_hint": "Поля мастера приходят из управления требованиями и здесь доступны только для чтения. Обновления на стороне исполнения никогда не изменяют мастер требований.",
+    "stale_title": "Проекция исполнения устарела",
+    "stale_hint": "Проекция исполнения отстаёт от мастера требований. Повторите попытку после синхронизации.",
+    "load_error": "Не удалось загрузить поля исполнения.",
+    "retry": "Повторить",
+    "not_loaded": "Поля исполнения пока недоступны.",
+    "iteration": {
+      "title": "Вид исполнения",
+      "period": "Период итерации",
+      "tasks": "Задачи и истории",
+      "tasks_empty": "К этой итерации пока не привязаны задачи или истории.",
+      "progress": "Прогресс",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "Версии",
+      "releases_empty": "Ни одна версия не включает эту итерацию."
+    },
+    "release": {
+      "title": "Вид исполнения",
+      "local_title": "Локальные поля исполнения",
+      "local_hint": "Локальные поля хранятся на стороне исполнения и не зависят от мастера требований.",
+      "progress": "Прогресс",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "Задачи и истории",
+      "tasks_empty": "К этой версии пока не привязаны задачи или истории.",
+      "acceptance_title": "Сводка приёмки",
+      "acceptance_result": "Результат",
+      "acceptance_round": "Раунд",
+      "acceptance_updated_at": "Обновлено",
+      "acceptance_hint": "Результаты приёмки поддерживаются процессом приёмки и здесь показаны только для чтения.",
+      "acceptance_result_value": {
+        "pending": "Ожидает",
+        "passed": "Принято",
+        "returned": "Возвращено",
+        "rejected": "Отклонено",
+        "exempt": "Не требуется"
+      },
+      "relations_title": "Связи версий",
+      "parent": "Родительская версия",
+      "parent_unresolved": "Родительская версия не указана в этой области.",
+      "children": "Дочерние версии",
+      "children_empty": "Дочерних версий нет.",
+      "publish_state": "Состояние публикации",
+      "content": "Содержимое",
+      "content_empty": "Ссылок на содержимое нет.",
+      "merge_back": {
+        "title": "Обратное слияние",
+        "status": "Статус",
+        "source": "Исходная ветка",
+        "target": "Целевая ветка",
+        "commit": "Коммит слияния",
+        "pr": "Запрос на слияние",
+        "proof": "Подтверждение",
+        "proof_type": "Тип подтверждения",
+        "proof_ref": "Ссылка на подтверждение",
+        "proof_note": "Заметка к подтверждению",
+        "updated_at": "Записано",
+        "not_recorded": "Не записано",
+        "not_applicable": "Не применимо: эта версия не требует обратного слияния.",
+        "audit_note": "Записи обратного слияния не хранят исполнителя; изменения записываются в журнал аудита.",
+        "status_value": {
+          "pending": "Ожидает",
+          "merged": "Слито",
+          "verified": "Проверено"
+        },
+        "gate": {
+          "merge_required": "Обратное слияние не завершено. Запишите подтверждение со статусом «Слито» или «Проверено» перед закрытием версии.",
+          "merge_back_mismatch": "Обратное слияние отмечено как слитое или проверенное, но подтверждение неполное или целевая ветка не совпадает с основной.",
+          "projection_stale": "Проекция исполнения устарела. Обновите её и повторите после синхронизации перед закрытием.",
+          "projection_unavailable": "Поля исполнения не загружены. Сервер всё равно проверит условие слияния при закрытии.",
+          "complete": "Обязательное обратное слияние выполнено."
+        },
+        "form": {
+          "title": "Записать подтверждение обратного слияния",
+          "submit": "Сохранить обратное слияние",
+          "saved": "Подтверждение обратного слияния сохранено.",
+          "gate_satisfied": "Обязательное обратное слияние выполнено.",
+          "gate_not_satisfied": "Обязательное обратное слияние пока не выполнено."
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "Выберите допустимый статус обратного слияния.",
+      "invalid_commit": "Введите шестнадцатеричный SHA коммита длиной от 7 до 64 символов.",
+      "invalid_type": "Выберите допустимый тип подтверждения."
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "Введите шестнадцатеричный SHA коммита длиной от 7 до 64 символов.",
+    "invalid_status": "Выберите допустимый статус обратного слияния.",
+    "invalid_type": "Выберите допустимый тип подтверждения."
   },
   "storyType": {
     "user_story": "Пользовательская история",

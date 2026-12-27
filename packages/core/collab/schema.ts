@@ -1,6 +1,30 @@
 import { z } from "zod";
-import type { CollabEnvelope, CollabListPage, CollabScope, Iteration, Release } from "./types";
-import { COLLAB_SCOPE_KINDS, type CollabScopeKind } from "./types";
+import type {
+  AcceptanceSummary,
+  CollabEnvelope,
+  CollabListPage,
+  CollabProof,
+  CollabScope,
+  ExecutionIterationItem,
+  ExecutionReleaseItem,
+  Iteration,
+  MergeBack,
+  Release,
+  ReleaseContentRef,
+  ReleaseMergeResult,
+} from "./types";
+import {
+  ACCEPTANCE_RESULTS,
+  COLLAB_PROOF_TYPES,
+  COLLAB_SCOPE_KINDS,
+  ITERATION_STATUSES,
+  MERGE_BACK_STATUSES,
+  RELEASE_CONTENT_KINDS,
+  RELEASE_KINDS,
+  RELEASE_STATUSES,
+  SYNC_STATUSES,
+  type CollabScopeKind,
+} from "./types";
 
 /**
  * Lenient response schemas (per repo convention: unknown server enums still
@@ -708,5 +732,341 @@ export function storyOwner(story: Pick<Story, "owner_type" | "owner_id">): Recei
     id: story.owner_id,
     name: null,
     email: null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Execution projections and release merge-back (T-07b)               */
+/* ------------------------------------------------------------------ */
+
+const objectWithFallback = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess(
+    (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}),
+    schema,
+  );
+
+export const CollabProofSchema = z.object({
+  type: stringWithDefault("text"),
+  ref: stringWithDefault(""),
+  note: nullableString.default(null),
+});
+
+export const ExecutionProgressSchema = objectWithFallback(
+  z.object({
+    total: numberWithDefault(0),
+    done: numberWithDefault(0),
+  }),
+);
+
+export const AcceptanceSummarySchema = objectWithFallback(
+  z.object({
+    result: stringWithDefault("pending"),
+    round: numberWithDefault(0),
+    updated_at: nullableString.default(null),
+  }),
+);
+
+export const MergeBackSchema = objectWithFallback(
+  z.object({
+    status: stringWithDefault("pending"),
+    source: stringWithDefault(""),
+    target: stringWithDefault(""),
+    commit: nullableString.default(null),
+    pr: nullableString.default(null),
+    proof: CollabProofSchema.nullish(),
+    updated_at: nullableString.default(null),
+  }),
+);
+
+export const IterationExecutionMasterSchema = objectWithFallback(
+  z
+    .object({
+      name: stringWithDefault(""),
+      goal: stringWithDefault(""),
+      requirement_ids: stringList,
+      start_at: stringWithDefault(""),
+      end_at: stringWithDefault(""),
+      state: stringWithDefault("plan"),
+      source_version: numberWithDefault(0),
+      updated_at: stringWithDefault(""),
+    })
+    .loose(),
+);
+
+export const IterationExecutionLocalSchema = objectWithFallback(
+  z
+    .object({
+      story_ids: stringList,
+      progress: ExecutionProgressSchema.default({ total: 0, done: 0 }),
+    })
+    .loose(),
+);
+
+export const ExecutionIterationItemSchema = z
+  .object({
+    id: z.string(),
+    scope: CollabScopeSchema,
+    master: IterationExecutionMasterSchema,
+    local: IterationExecutionLocalSchema,
+    stale: boolWithDefault(false),
+    stale_reason: nullableString.default(null),
+    sync_status: z.string().default("pending"),
+  })
+  .loose();
+
+export const ReleaseExecutionMasterSchema = objectWithFallback(
+  z
+    .object({
+      number: stringWithDefault(""),
+      name: stringWithDefault(""),
+      kind: stringWithDefault("major"),
+      parent: nullableString.default(null),
+      main: stringWithDefault(""),
+      target: stringWithDefault(""),
+      must_merge: boolWithDefault(false),
+      content: listOf(ReleaseContentRefSchema),
+      state: stringWithDefault("plan"),
+      published_at: nullableString.default(null),
+      closed_at: nullableString.default(null),
+      source_version: numberWithDefault(0),
+      updated_at: stringWithDefault(""),
+    })
+    .loose(),
+);
+
+export const ReleaseExecutionLocalSchema = objectWithFallback(
+  z
+    .object({
+      story_ids: stringList,
+      progress: ExecutionProgressSchema.default({ total: 0, done: 0 }),
+      acceptance_summary: AcceptanceSummarySchema.default({
+        result: "pending",
+        round: 0,
+        updated_at: null,
+      }),
+      merge_back: MergeBackSchema.default({
+        status: "pending",
+        source: "",
+        target: "",
+        commit: null,
+        pr: null,
+        proof: null,
+        updated_at: null,
+      }),
+    })
+    .loose(),
+);
+
+export const ExecutionReleaseItemSchema = z
+  .object({
+    id: z.string(),
+    scope: CollabScopeSchema,
+    master: ReleaseExecutionMasterSchema,
+    local: ReleaseExecutionLocalSchema,
+    stale: boolWithDefault(false),
+    stale_reason: nullableString.default(null),
+    sync_status: z.string().default("pending"),
+  })
+  .loose();
+
+export const ExecutionIterationEnvelopeSchema = envelopeSchema(ExecutionIterationItemSchema);
+export const ExecutionReleaseEnvelopeSchema = envelopeSchema(ExecutionReleaseItemSchema);
+export const ExecutionIterationListSchema = listSchema(ExecutionIterationItemSchema);
+export const ExecutionReleaseListSchema = listSchema(ExecutionReleaseItemSchema);
+
+export const MissingGateItemSchema = z
+  .object({
+    gate_id: stringWithDefault(""),
+    stage: stringWithDefault(""),
+    status: stringWithDefault(""),
+    reason: stringWithDefault(""),
+  })
+  .loose();
+
+export const ReleaseMergeResultSchema = z
+  .object({
+    release_id: stringWithDefault(""),
+    merge_back: MergeBackSchema,
+    missing_gate_items: listOf(MissingGateItemSchema),
+    required_merge_satisfied: boolWithDefault(false),
+  })
+  .loose();
+
+export const ReleaseMergeEnvelopeSchema = envelopeSchema(ReleaseMergeResultSchema);
+
+export const EMPTY_EXECUTION_ITERATION_LIST: CollabListPage<ExecutionIterationItem> = {
+  items: [],
+  next_cursor: null,
+};
+export const EMPTY_EXECUTION_RELEASE_LIST: CollabListPage<ExecutionReleaseItem> = {
+  items: [],
+  next_cursor: null,
+};
+
+export function normalizeCollabProof(raw: z.infer<typeof CollabProofSchema>): CollabProof {
+  const type = (COLLAB_PROOF_TYPES as readonly string[]).includes(raw.type)
+    ? (raw.type as CollabProof["type"])
+    : "text";
+  return { type, ref: raw.ref, note: raw.note ?? null };
+}
+
+function enumOrDefault<T extends string>(value: string, allowed: readonly T[], fallback: T): T {
+  return (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+function normalizedProgress(progress: { total: number; done: number }): { total: number; done: number } {
+  const total = Math.max(0, Math.floor(progress.total));
+  const done = Math.min(total, Math.max(0, Math.floor(progress.done)));
+  return { total, done };
+}
+
+export function normalizeIterationExecutionItem(
+  raw: z.infer<typeof ExecutionIterationItemSchema>,
+): ExecutionIterationItem {
+  return {
+    id: raw.id,
+    scope: normalizeScope(raw.scope),
+    master: {
+      name: raw.master.name,
+      goal: raw.master.goal,
+      requirement_ids: raw.master.requirement_ids,
+      start_at: raw.master.start_at,
+      end_at: raw.master.end_at,
+      state: enumOrDefault(raw.master.state, ITERATION_STATUSES, "plan"),
+      source_version: raw.master.source_version,
+      updated_at: raw.master.updated_at,
+    },
+    local: {
+      story_ids: raw.local.story_ids,
+      progress: normalizedProgress(raw.local.progress),
+    },
+    stale: raw.stale,
+    stale_reason: raw.stale_reason ?? null,
+    sync_status: enumOrDefault(raw.sync_status, SYNC_STATUSES, "pending"),
+  };
+}
+
+export function normalizeExecutionReleaseItem(
+  raw: z.infer<typeof ExecutionReleaseItemSchema>,
+): ExecutionReleaseItem {
+  const proof = raw.local.merge_back.proof;
+  const statusRaw = raw.local.merge_back.status;
+  const mergeStatus = (MERGE_BACK_STATUSES as readonly string[]).includes(statusRaw)
+    ? (statusRaw as MergeBack["status"])
+    : "pending";
+  const resultRaw = raw.local.acceptance_summary.result;
+  const acceptanceResult = (ACCEPTANCE_RESULTS as readonly string[]).includes(resultRaw)
+    ? (resultRaw as AcceptanceSummary["result"])
+    : "pending";
+  return {
+    id: raw.id,
+    scope: normalizeScope(raw.scope),
+    master: {
+      number: raw.master.number,
+      name: raw.master.name,
+      kind: enumOrDefault(raw.master.kind, RELEASE_KINDS, "major"),
+      parent: raw.master.parent ?? null,
+      main: raw.master.main,
+      target: raw.master.target,
+      must_merge: raw.master.must_merge,
+      content: raw.master.content
+        .filter((item) =>
+          (RELEASE_CONTENT_KINDS as readonly string[]).includes(item.kind) && item.id.length > 0,
+        )
+        .map((item) => ({
+          kind: item.kind as ReleaseContentRef["kind"],
+          id: item.id,
+        })),
+      state: enumOrDefault(raw.master.state, RELEASE_STATUSES, "plan"),
+      published_at: raw.master.published_at ?? null,
+      closed_at: raw.master.closed_at ?? null,
+      source_version: raw.master.source_version,
+      updated_at: raw.master.updated_at,
+    },
+    local: {
+      story_ids: raw.local.story_ids,
+      progress: normalizedProgress(raw.local.progress),
+      acceptance_summary: {
+        result: acceptanceResult,
+        round: raw.local.acceptance_summary.round,
+        updated_at: raw.local.acceptance_summary.updated_at ?? "",
+      },
+      merge_back: {
+        status: mergeStatus,
+        source: raw.local.merge_back.source,
+        target: raw.local.merge_back.target,
+        commit: raw.local.merge_back.commit ?? null,
+        pr: raw.local.merge_back.pr ?? null,
+        proof: proof ? normalizeCollabProof(proof) : null,
+        updated_at: raw.local.merge_back.updated_at ?? null,
+      },
+    },
+    stale: raw.stale,
+    stale_reason: raw.stale_reason ?? null,
+    sync_status: enumOrDefault(raw.sync_status, SYNC_STATUSES, "pending"),
+  };
+}
+
+export function normalizeExecutionIterationList(page: {
+  items: z.infer<typeof ExecutionIterationItemSchema>[];
+  next_cursor?: string | null;
+  trace_id?: string;
+}): CollabListPage<ExecutionIterationItem> {
+  return {
+    items: page.items.map(normalizeIterationExecutionItem),
+    next_cursor: page.next_cursor ?? null,
+    ...(page.trace_id ? { trace_id: page.trace_id } : {}),
+  };
+}
+
+export function normalizeExecutionReleaseList(page: {
+  items: z.infer<typeof ExecutionReleaseItemSchema>[];
+  next_cursor?: string | null;
+  trace_id?: string;
+}): CollabListPage<ExecutionReleaseItem> {
+  return {
+    items: page.items.map(normalizeExecutionReleaseItem),
+    next_cursor: page.next_cursor ?? null,
+    ...(page.trace_id ? { trace_id: page.trace_id } : {}),
+  };
+}
+
+export function normalizeReleaseMergeResult(
+  raw: z.infer<typeof ReleaseMergeResultSchema>,
+): ReleaseMergeResult {
+  const mb = raw.merge_back;
+  const status = (MERGE_BACK_STATUSES as readonly string[]).includes(mb.status)
+    ? (mb.status as MergeBack["status"])
+    : "pending";
+  return {
+    release_id: raw.release_id,
+    merge_back: {
+      status,
+      source: mb.source,
+      target: mb.target,
+      commit: mb.commit ?? null,
+      pr: mb.pr ?? null,
+      proof: mb.proof ? normalizeCollabProof(mb.proof) : null,
+      updated_at: mb.updated_at ?? null,
+    },
+    missing_gate_items: raw.missing_gate_items.map((item) => ({
+      gate_id: item.gate_id,
+      stage: item.stage,
+      status: item.status,
+      reason: item.reason,
+    })),
+    required_merge_satisfied: raw.required_merge_satisfied,
+  };
+}
+
+export function normalizeReleaseMergeEnvelope(raw: {
+  data: z.infer<typeof ReleaseMergeResultSchema>;
+  allowed_actions?: string[] | null;
+  trace_id?: string;
+}): CollabEnvelope<ReleaseMergeResult> {
+  return {
+    data: normalizeReleaseMergeResult(raw.data),
+    allowed_actions: raw.allowed_actions ?? [],
+    trace_id: raw.trace_id ?? "",
   };
 }

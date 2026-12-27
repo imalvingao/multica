@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Select,
@@ -26,6 +26,7 @@ export function TransitionPanel<S extends string>({
   pending,
   error,
   reopenHint,
+  guard,
 }: {
   options: TransitionOption<S>[];
   targetLabels: (to: S) => string;
@@ -33,6 +34,8 @@ export function TransitionPanel<S extends string>({
   pending?: boolean;
   error?: unknown;
   reopenHint?: string;
+  /** Optional target-specific notice; `blocked` disables submitting. */
+  guard?: (to: S) => { content: ReactNode; blocked: boolean } | null;
 }) {
   const { t } = useT("collab");
   const [target, setTarget] = useState<string>(options[0]?.to ?? "");
@@ -57,8 +60,10 @@ export function TransitionPanel<S extends string>({
   if (!selected) return null;
   const current = selected;
   const items = options.map((option) => ({ value: option.to, label: targetLabels(option.to) }));
+  const guardState = guard?.(current.to) ?? null;
 
   function submit() {
+    if (guardState?.blocked) return;
     if (current.requiresReason && !reason.trim()) {
       setReasonError(true);
       return;
@@ -115,11 +120,17 @@ export function TransitionPanel<S extends string>({
         ) : null}
       </div>
 
+      {guardState?.content}
       {selected.kind === "reopen" && reopenHint ? <PermissionHint>{reopenHint}</PermissionHint> : null}
       {error ? <ErrorAlert error={error} /> : null}
 
       <div>
-        <Button type="button" onClick={submit} disabled={pending} data-testid="transition-submit">
+        <Button
+          type="button"
+          onClick={submit}
+          disabled={pending || Boolean(guardState?.blocked)}
+          data-testid="transition-submit"
+        >
           {t(($) => $.iterations.transitions.submit)}
         </Button>
       </div>

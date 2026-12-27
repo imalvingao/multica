@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "要件マスタ（読み取り専用）",
+    "master_readonly_hint": "マスタ項目は要件管理側で管理され、ここでは読み取り専用です。実行側の更新が要件マスタを変更することはありません。",
+    "stale_title": "実行プロジェクションが古くなっています",
+    "stale_hint": "実行プロジェクションが要件マスタより遅れています。同期後に再試行してください。",
+    "load_error": "実行項目を読み込めませんでした。",
+    "retry": "再試行",
+    "not_loaded": "実行項目はまだ利用できません。",
+    "iteration": {
+      "title": "実行ビュー",
+      "period": "イテレーション期間",
+      "tasks": "タスクとストーリー",
+      "tasks_empty": "このイテレーションにはまだタスクやストーリーが割り当てられていません。",
+      "progress": "進捗",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "バージョン",
+      "releases_empty": "このイテレーションを含むバージョンはありません。"
+    },
+    "release": {
+      "title": "実行ビュー",
+      "local_title": "実行側のローカル項目",
+      "local_hint": "ローカル項目は実行側に保存され、要件マスタとは独立しています。",
+      "progress": "進捗",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "タスクとストーリー",
+      "tasks_empty": "このリリースにはまだタスクやストーリーが割り当てられていません。",
+      "acceptance_title": "受け入れ概要",
+      "acceptance_result": "結果",
+      "acceptance_round": "ラウンド",
+      "acceptance_updated_at": "更新日時",
+      "acceptance_hint": "受け入れ結果は受け入れフローで管理され、ここでは読み取り専用で表示されます。",
+      "acceptance_result_value": {
+        "pending": "保留中",
+        "passed": "合格",
+        "returned": "差し戻し",
+        "rejected": "却下",
+        "exempt": "免除"
+      },
+      "relations_title": "バージョン関係",
+      "parent": "親バージョン",
+      "parent_unresolved": "このスコープに親バージョンが表示されていません。",
+      "children": "子バージョン",
+      "children_empty": "子バージョンはありません。",
+      "publish_state": "公開状態",
+      "content": "内容",
+      "content_empty": "内容の参照はありません。",
+      "merge_back": {
+        "title": "マージバック",
+        "status": "状態",
+        "source": "ソースブランチ",
+        "target": "ターゲットブランチ",
+        "commit": "マージコミット",
+        "pr": "プルリクエスト",
+        "proof": "証跡",
+        "proof_type": "証跡の種類",
+        "proof_ref": "証跡の参照",
+        "proof_note": "証跡のメモ",
+        "updated_at": "記録日時",
+        "not_recorded": "未記録",
+        "not_applicable": "対象外：このリリースはマージバックを必須としていません。",
+        "audit_note": "マージバック記録には操作者が保存されません。変更は監査ログに記録されます。",
+        "status_value": {
+          "pending": "保留中",
+          "merged": "マージ済み",
+          "verified": "検証済み"
+        },
+        "gate": {
+          "merge_required": "マージバックが完了していません。このリリースを閉じる前に、マージ済みまたは検証済みの証跡を記録してください。",
+          "merge_back_mismatch": "マージバックはマージ済みまたは検証済みですが、証跡が不完全か、ターゲットブランチがメインブランチと一致しません。",
+          "projection_stale": "実行プロジェクションが古くなっています。更新して同期後に再試行してから閉じてください。",
+          "projection_unavailable": "実行項目を読み込めませんでした。閉じる際のマージゲートはサーバー側でも検証されます。",
+          "complete": "必須のマージバック要件を満たしています。"
+        },
+        "form": {
+          "title": "マージバック証跡を記録",
+          "submit": "マージバックを保存",
+          "saved": "マージバック証跡を保存しました。",
+          "gate_satisfied": "必須のマージバック要件を満たしています。",
+          "gate_not_satisfied": "必須のマージバック要件はまだ満たされていません。"
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "有効なマージバック状態を選択してください。",
+      "invalid_commit": "7〜64 文字の 16 進数のコミット SHA を入力してください。",
+      "invalid_type": "有効な証跡の種類を選択してください。"
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "7〜64 文字の 16 進数のコミット SHA を入力してください。",
+    "invalid_status": "有効なマージバック状態を選択してください。",
+    "invalid_type": "有効な証跡の種類を選択してください。"
   },
   "storyType": {
     "user_story": "ユーザーストーリー",

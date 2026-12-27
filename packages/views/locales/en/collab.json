@@ -220,6 +220,94 @@
     "name_hint": "Optional. Up to 200 characters.",
     "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
   },
+  "execution": {
+    "master_readonly_badge": "Demand master (read only)",
+    "master_readonly_hint": "Master fields come from demand management and are read only here. Execution updates never change the demand master.",
+    "stale_title": "Execution projection is stale",
+    "stale_hint": "The execution projection is behind the demand master. Retry after sync.",
+    "load_error": "Could not load execution fields.",
+    "retry": "Retry",
+    "not_loaded": "Execution fields are not available yet.",
+    "iteration": {
+      "title": "Execution view",
+      "period": "Iteration period",
+      "tasks": "Tasks and stories",
+      "tasks_empty": "No tasks or stories are attributed to this iteration.",
+      "progress": "Progress",
+      "progress_value": "{{done}} / {{total}}",
+      "releases": "Versions",
+      "releases_empty": "No versions include this iteration."
+    },
+    "release": {
+      "title": "Execution view",
+      "local_title": "Execution local fields",
+      "local_hint": "Local fields are stored on the execution side and stay independent of the demand master.",
+      "progress": "Progress",
+      "progress_value": "{{done}} / {{total}}",
+      "tasks": "Tasks and stories",
+      "tasks_empty": "No tasks or stories are attributed to this release.",
+      "acceptance_title": "Acceptance summary",
+      "acceptance_result": "Result",
+      "acceptance_round": "Round",
+      "acceptance_updated_at": "Updated at",
+      "acceptance_hint": "Acceptance results are maintained by the acceptance flow and shown read only here.",
+      "acceptance_result_value": {
+        "pending": "Pending",
+        "passed": "Passed",
+        "returned": "Returned",
+        "rejected": "Rejected",
+        "exempt": "Exempt"
+      },
+      "relations_title": "Version relations",
+      "parent": "Parent version",
+      "parent_unresolved": "Parent version is not listed in this scope.",
+      "children": "Child versions",
+      "children_empty": "No child versions.",
+      "publish_state": "Publish state",
+      "content": "Content",
+      "content_empty": "No content references.",
+      "merge_back": {
+        "title": "Merge-back",
+        "status": "Status",
+        "source": "Source branch",
+        "target": "Target branch",
+        "commit": "Merge commit",
+        "pr": "Pull request",
+        "proof": "Evidence",
+        "proof_type": "Evidence type",
+        "proof_ref": "Evidence reference",
+        "proof_note": "Evidence note",
+        "updated_at": "Recorded at",
+        "not_recorded": "Not recorded",
+        "not_applicable": "Not applicable: this release does not require merge-back.",
+        "audit_note": "Merge-back records do not store an operator; changes are written to the audit log.",
+        "status_value": {
+          "pending": "Pending",
+          "merged": "Merged",
+          "verified": "Verified"
+        },
+        "gate": {
+          "merge_required": "Merge-back is incomplete. Record merged or verified evidence before closing this release.",
+          "merge_back_mismatch": "Merge-back is marked merged or verified, but the evidence is incomplete or the target branch does not match the main branch.",
+          "projection_stale": "The execution projection is stale. Refresh and retry after sync before closing.",
+          "projection_unavailable": "Execution fields could not be loaded. The server still validates the merge gate when closing.",
+          "complete": "The required merge-back is satisfied."
+        },
+        "form": {
+          "title": "Record merge-back evidence",
+          "submit": "Save merge-back",
+          "saved": "Merge-back evidence saved.",
+          "gate_satisfied": "Required merge-back is satisfied.",
+          "gate_not_satisfied": "Required merge-back is not yet satisfied."
+        }
+      }
+    },
+    "errors": {
+      "invalid_status": "Select a valid merge-back status.",
+      "invalid_commit": "Enter a 7 to 64 character hex commit SHA.",
+      "invalid_type": "Select a valid evidence type."
+    }
+  },
   "sync": {
     "pending": "Pending",
     "success": "Synced",
@@ -292,7 +380,10 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "Remove duplicate requirement IDs.",
+    "invalid_commit": "Enter a 7 to 64 character hex commit SHA.",
+    "invalid_status": "Select a valid merge-back status.",
+    "invalid_type": "Select a valid evidence type."
   },
   "storyType": {
     "user_story": "User story",

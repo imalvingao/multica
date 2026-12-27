@@ -29,17 +29,32 @@ import {
   normalizeReleaseList,
 } from "./schema";
 import { scopeQueryParams } from "./scope";
+import {
+  EMPTY_EXECUTION_ITERATION_LIST,
+  EMPTY_EXECUTION_RELEASE_LIST,
+  ExecutionIterationListSchema,
+  ExecutionReleaseListSchema,
+  ReleaseMergeEnvelopeSchema,
+  normalizeExecutionIterationList,
+  normalizeExecutionReleaseList,
+  normalizeReleaseMergeEnvelope,
+} from "./schema";
 import type {
   CollabEnvelope,
   CollabListPage,
   CollabListParams,
   CollabScope,
+  ExecutionIterationItem,
+  ExecutionListParams,
+  ExecutionReleaseItem,
   Iteration,
   IterationCreateInput,
   IterationTransitionInput,
   IterationUpdateInput,
   Release,
   ReleaseCreateInput,
+  ReleaseMergeInput,
+  ReleaseMergeResult,
   ReleaseTransitionInput,
   ReleaseUpdateInput,
 } from "./types";
@@ -404,3 +419,85 @@ export const collabStoriesApi = {
 };
 
 export type CollabStoriesApi = typeof collabStoriesApi;
+
+
+function executionListPath(resource: string, params: ExecutionListParams): string {
+  const query = new URLSearchParams(scopeQueryParams(params.scope));
+  if (params.state) query.set("state", params.state);
+  if (params.include_archived !== undefined) {
+    query.set("include_archived", String(params.include_archived));
+  }
+  if (params.cursor) query.set("cursor", params.cursor);
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  return `${COLLAB_API_PREFIX}/execution/${resource}?${query.toString()}`;
+}
+
+function wireMergeInput(input: ReleaseMergeInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    source: input.source.trim(),
+    target: input.target.trim(),
+    status: input.status,
+  };
+  if (input.commit) body.commit = input.commit.trim();
+  if (input.pr) body.pr = input.pr.trim();
+  if (input.proof) {
+    const proof: Record<string, unknown> = {
+      type: input.proof.type,
+      ref: input.proof.ref.trim(),
+    };
+    if (input.proof.note) proof.note = input.proof.note;
+    body.proof = proof;
+  }
+  return body;
+}
+
+/** Execution-side planning projections and release merge-back (T-07a). */
+export const collabExecutionApi = {
+  async listIterations(
+    params: ExecutionListParams,
+  ): Promise<CollabListPage<ExecutionIterationItem>> {
+    const raw = await api.request(executionListPath("iterations", params));
+    return decode(
+      raw,
+      ExecutionIterationListSchema,
+      normalizeExecutionIterationList as never,
+      "GET /api/collab/v1/execution/iterations",
+    );
+  },
+
+  async listReleases(params: ExecutionListParams): Promise<CollabListPage<ExecutionReleaseItem>> {
+    const raw = await api.request(executionListPath("releases", params));
+    return decode(
+      raw,
+      ExecutionReleaseListSchema,
+      normalizeExecutionReleaseList as never,
+      "GET /api/collab/v1/execution/releases",
+    );
+  },
+
+  async mergeRelease(
+    id: string,
+    input: ReleaseMergeInput,
+    rev: number,
+    options?: { idempotencyKey?: string },
+  ): Promise<CollabEnvelope<ReleaseMergeResult>> {
+    const raw = await api.request(
+      `${COLLAB_API_PREFIX}/execution/releases/${encodeURIComponent(id)}/merge`,
+      {
+        method: "POST",
+        headers: writeHeaders(rev, options?.idempotencyKey ?? newIdempotencyKey()),
+        ...jsonBody(wireMergeInput(input)),
+      },
+    );
+    return decode(
+      raw,
+      ReleaseMergeEnvelopeSchema,
+      normalizeReleaseMergeEnvelope as never,
+      "POST /api/collab/v1/execution/releases/{id}/merge",
+    );
+  },
+};
+
+// Re-exported fallbacks so callers can seed empty lists consistently.
+export { EMPTY_EXECUTION_ITERATION_LIST, EMPTY_EXECUTION_RELEASE_LIST };
+export type { ExecutionIterationItem, ExecutionReleaseItem };
