@@ -30,10 +30,17 @@ describe("appRoutes titles", () => {
     expect(workspacePaths.length).toBeGreaterThan(20);
   });
 
-  it("registers the collab layout and its sync subroute", () => {
+  it("registers the collab layout and its index, sync, and history routes", () => {
     const collab = workspaceRoute?.children?.find((route) => route.path === "collab");
     expect(collab).toBeDefined();
-    expect((collab?.children ?? []).map((route) => route.path)).toEqual(["sync"]);
+    expect(collab?.children?.[0]?.index).toBe(true);
+    expect((collab?.children ?? []).map((route) => route.path)).toEqual([
+      undefined,
+      "sync",
+      "history",
+    ]);
+    expect(parseTabSubject("/acme/collab")).toEqual({ kind: "page", page: "collab" });
     expect(parseTabSubject("/acme/collab/sync")).toEqual({ kind: "page", page: "collab" });
+    expect(parseTabSubject("/acme/collab/history")).toEqual({ kind: "page", page: "collab" });
   });
 });

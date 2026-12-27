@@ -451,8 +451,8 @@ export function AppRail({
       fullLabel: t(($) => $.spaces.work),
     },
     collab: {
-      href: workspace?.slug ? collabEntryHref(workspace.slug) : p.collabSync(),
-      icon: routeIconForPath(p.collabSync()),
+      href: workspace?.slug ? collabEntryHref(workspace.slug) : p.collab(),
+      icon: routeIconForPath(p.collab()),
       label: t(($) => $.rail.collab),
       fullLabel: t(($) => $.nav.collab),
     },

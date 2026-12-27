@@ -1206,7 +1206,7 @@ function V1WorkspaceSidebarContent({
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
-  const collabHref = collabEntryHref(workspace?.slug ?? "");
+  const collabHref = workspace?.slug ? collabEntryHref(workspace.slug) : p.collab();
   const onRuntimes = isPathWithin(pathname, p.runtimes());
   const onUsage = isPathWithin(pathname, p.usage());
   const onSettings = isPathWithin(pathname, p.settings());
@@ -2238,7 +2238,7 @@ function V1CollapsedRailContent({
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
-  const collabHref = collabEntryHref(workspace?.slug ?? "");
+  const collabHref = workspace?.slug ? collabEntryHref(workspace.slug) : p.collab();
 
   const isBuiltinActive = (key: BuiltinViewKey) => {
     if (effectiveActivePinnedRoute) return false;

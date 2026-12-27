@@ -1,5 +1,5 @@
 import { COLLAB_API_PREFIX } from "./api";
-import { codePointLength, type CollabErrorEnvelope, type CollabScope, type SyncRecord } from "./schema";
+import { codePointLength, type CollabErrorEnvelope, type CollabSyncScope, type SyncRecord } from "./schema";
 
 /**
  * In-memory contract simulation for the sync endpoints of contract v0.1
@@ -415,7 +415,7 @@ export class CollabContractMock {
     return true;
   }
 
-  private parseQueryScope(search: URLSearchParams, headers: Record<string, string>): CollabScope | MockResponse {
+  private parseQueryScope(search: URLSearchParams, headers: Record<string, string>): CollabSyncScope | MockResponse {
     const kindRaw = search.get("scope_kind") || "tenant";
     if (kindRaw !== "tenant" && kindRaw !== "workspace" && kindRaw !== "project") {
       return this.invalid("scope_kind", "scope_kind must be tenant, workspace or project");

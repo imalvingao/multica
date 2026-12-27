@@ -1678,13 +1678,24 @@ export class ApiClient {
   }
 
   /**
+   * A raw GET that returns the response body as a Blob together with response
+   * headers, with the same auth, tenant/workspace headers and error handling
+   * as `request`. Used for audited read-only downloads that expose metadata
+   * such as `X-Export-Truncated` or `X-Trace-ID`.
+   */
+  async fetchBlobWithHeaders(path: string, init?: RequestInit): Promise<{ blob: Blob; headers: Headers }> {
+    const res = await this.fetchRaw(path, { ...init, method: init?.method ?? "GET" });
+    return { blob: await res.blob(), headers: res.headers };
+  }
+
+  /**
    * A raw GET that returns the response body as a Blob, with the same auth,
    * tenant/workspace headers and error handling as `request`. Used for
    * audited read-only downloads such as platform content attachments.
    */
   async fetchBlob(path: string, init?: RequestInit): Promise<Blob> {
-    const res = await this.fetchRaw(path, { ...init, method: init?.method ?? "GET" });
-    return res.blob();
+    const { blob } = await this.fetchBlobWithHeaders(path, init);
+    return blob;
   }
 
   // Auth

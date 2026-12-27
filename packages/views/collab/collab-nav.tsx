@@ -42,6 +42,11 @@ function useActiveCollabKey(): string | null {
   return activeCollabDestination(pathname)?.key ?? null;
 }
 
+/**
+ * Destination row inside the collab area. `data-permission` lives only on
+ * these slice links; the top-level AppRail/V1Sidebar space entry represents
+ * the whole area and intentionally carries no permission metadata.
+ */
 function CollabDestinationLink({
   destination,
   slug,

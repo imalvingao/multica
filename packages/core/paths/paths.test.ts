@@ -40,6 +40,8 @@ describe("paths.workspace(slug)", () => {
     expect(ws.collab()).toBe("/acme/collab");
     expect(ws.collabSync()).toBe("/acme/collab/sync");
     expect(ws.collabSync("p 1")).toBe("/acme/collab/sync?project_id=p%201");
+    expect(ws.collabHistory()).toBe("/acme/collab/history");
+    expect(ws.collabHistory("p 1")).toBe("/acme/collab/history?project_id=p%201");
   });
 
   it("URL-encodes special characters in ids", () => {

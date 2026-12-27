@@ -40,7 +40,7 @@ import {
   SYNC_STATUSES,
   normalizeSyncAction,
   syncRetryActionKind,
-  type CollabScope,
+  type CollabSyncScope,
   type SyncPermissions,
   type SyncRecord,
   type SyncRecordList,
@@ -105,7 +105,7 @@ export function CollabSyncPage({
     () => ({ userId: userId ?? "anonymous", tenantId, workspaceId, projectId, permissionVersion }),
     [userId, tenantId, workspaceId, projectId, permissionVersion],
   );
-  const scope = React.useMemo<CollabScope>(
+  const scope = React.useMemo<CollabSyncScope>(
     () =>
       projectId
         ? { kind: "project", tenant_id: tenantId, workspace_id: workspaceId, project_id: projectId }
@@ -274,8 +274,8 @@ export function CollabSyncPage({
   return (
     <div className="flex flex-col gap-4" data-testid="collab-sync-page">
       <PageHeader
-        title={t(($) => $.title)}
-        subtitle={t(($) => $.subtitle)}
+        title={t(($) => $.syncTitle)}
+        subtitle={t(($) => $.syncSubtitle)}
         actions={
           <>
             <ReadOnlySourceBadge />

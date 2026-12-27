@@ -27,6 +27,10 @@ describe("resolveTabPresentation — pages", () => {
       visual: { kind: "icon", icon: "Layers" },
       title: { kind: "nav", navKey: "collab" },
     });
+    expect(present("/acme/collab/history")).toEqual({
+      visual: { kind: "icon", icon: "Layers" },
+      title: { kind: "nav", navKey: "collab" },
+    });
   });
 
   it("titles My agents' work as its own page rather than My issues", () => {

@@ -127,6 +127,12 @@ function workspaceScoped(slug: string) {
       projectId
         ? `${ws}/collab/sync?project_id=${encode(projectId)}`
         : `${ws}/collab/sync`,
+    // Read-only shared change history. Project scope is forwarded through
+    // `project_id` on the route when present.
+    collabHistory: (projectId?: string | null) =>
+      projectId
+        ? `${ws}/collab/history?project_id=${encode(projectId)}`
+        : `${ws}/collab/history`,
   };
 }
 

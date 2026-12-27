@@ -196,8 +196,9 @@ describe("AppRail order", () => {
   it("marks the collab entry active on collab routes", () => {
     const { visit } = renderRail();
     visit("/acme/collab/sync");
-    const collab = link("/acme/collab/sync");
-    expect(collab).toHaveAttribute("aria-current", "page");
+    expect(link("/acme/collab/sync")).toHaveAttribute("aria-current", "page");
+    visit("/acme/collab/history");
+    expect(link("/acme/collab/sync")).toHaveAttribute("aria-current", "page");
     expect(link("/acme/issues")).not.toHaveAttribute("aria-current");
   });
 

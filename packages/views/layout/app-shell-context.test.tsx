@@ -75,6 +75,7 @@ describe("AppShellProvider", () => {
       ["/acme/my-issues", "work", true],
       ["/acme/collab", "collab", true],
       ["/acme/collab/sync", "collab", true],
+      ["/acme/collab/history", "collab", true],
       ["/acme/squads/s-1", "team", true],
       ["/acme/autopilots", "autopilots", true],
       ["/acme/inbox", "work", true],

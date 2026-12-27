@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { collabSyncApi, type ListSyncParams } from "./api";
-import type { CollabScope, SyncRecordList } from "./schema";
+import type { CollabSyncScope, SyncRecordList } from "./schema";
 
 /**
  * Cache context for collab views. Per ARCH-MUL-002 §3.5 the cache key carries
@@ -43,7 +43,7 @@ export const collabSyncKeys = {
 };
 
 export interface SyncListQueryInput {
-  scope: CollabScope;
+  scope: CollabSyncScope;
   filters: SyncListFilters;
 }
 
@@ -76,3 +76,5 @@ export function flattenSyncPages(pages: SyncRecordList[] | undefined): SyncRecor
   if (!pages) return [];
   return pages.flatMap((page) => page.items);
 }
+
+export * from "./trace-queries";

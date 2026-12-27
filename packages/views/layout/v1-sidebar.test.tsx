@@ -1050,6 +1050,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     ["/acme/chat", "Chat"],
     ["/acme/collab", "Demand collaboration"],
     ["/acme/collab/sync", "Demand collaboration"],
+    ["/acme/collab/history", "Demand collaboration"],
     ["/acme/agents", "Agents & squads"],
     ["/acme/agents/ag-1", "Agents & squads"],
     ["/acme/squads", "Agents & squads"],

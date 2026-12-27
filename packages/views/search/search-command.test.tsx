@@ -626,6 +626,21 @@ describe("SearchCommand", () => {
       expect(useSearchStore.getState().open).toBe(false);
     });
 
+    it("navigates the collab page row to the shared entry destination on Enter", async () => {
+      const user = userEvent.setup();
+      renderSearch();
+      for (const query of ["collab", "同步", "需求协作"]) {
+        await user.clear(input());
+        await user.type(input(), query);
+        await waitFor(() => expect(selectedValue()).toBe("page:collab"));
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(mockPush).toHaveBeenLastCalledWith("/ws-test/collab/sync");
+        expect(useSearchStore.getState().open).toBe(false);
+        mockPush.mockClear();
+        act(() => useSearchStore.getState().setOpen(true));
+      }
+    });
+
     it("cmd-click on a result opens it in a new tab instead of navigating in place", async () => {
       const user = userEvent.setup();
       const open = vi.spyOn(window, "open").mockReturnValue(null);

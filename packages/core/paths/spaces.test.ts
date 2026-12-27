@@ -31,6 +31,7 @@ describe("spaceForPath", () => {
     [ws.autopilotDetail("ap-1"), "autopilots"],
     [ws.collab(), "collab"],
     [ws.collabSync(), "collab"],
+    [ws.collabHistory(), "collab"],
     [`${ws.settings()}?tab=members`, "settings"],
   ])("maps %s to %s", (path, space) => {
     expect(spaceForPath(path)).toBe(space);

@@ -43,15 +43,24 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     permissionKey: "sync.read",
     href: (slug) => paths.workspace(slug).collabSync(),
   },
+  {
+    key: "history",
+    segment: "history",
+    labelKey: "nav.history",
+    permissionKey: "event.read",
+    href: (slug) => paths.workspace(slug).collabHistory(),
+  },
 ];
 
 /** Base path of the collaboration area for a workspace slug. */
 export function collabBasePath(slug: string): string {
+  if (!slug) return "";
   return paths.workspace(slug).collab();
 }
 
 /** Target of the top-level collaboration entry (the first registered destination). */
 export function collabEntryHref(slug: string): string {
+  if (!slug) return "";
   const first = COLLAB_NAV_DESTINATIONS[0];
   return first ? first.href(slug) : collabBasePath(slug);
 }

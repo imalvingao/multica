@@ -92,6 +92,7 @@ const WORKSPACE_ROUTES: readonly RoutePattern[] = [
   ["attachments", ":id", "preview"],
   ["collab"],
   ["collab", "sync"],
+  ["collab", "history"],
 ];
 
 const GLOBAL_ROUTES: readonly RoutePattern[] = [

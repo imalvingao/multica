@@ -32,18 +32,18 @@ import {
   SyncPermissionsSchema,
   SyncRecordListSchema,
   syncRetryActionKind,
-  type CollabScope,
+  type CollabSyncScope,
 } from "./schema";
 import { collabSyncKeys, syncListOptions } from "./queries";
 import { COLLAB_ERROR_KEYS, collabErrorKey } from "./errors";
 
-const WORKSPACE_A_SCOPE: CollabScope = {
+const WORKSPACE_A_SCOPE: CollabSyncScope = {
   kind: "workspace",
   tenant_id: MOCK_TENANT_A,
   workspace_id: MOCK_WORKSPACE_A,
 };
-const TENANT_A_SCOPE: CollabScope = { kind: "tenant", tenant_id: MOCK_TENANT_A };
-const PROJECT_A_SCOPE: CollabScope = {
+const TENANT_A_SCOPE: CollabSyncScope = { kind: "tenant", tenant_id: MOCK_TENANT_A };
+const PROJECT_A_SCOPE: CollabSyncScope = {
   kind: "project",
   tenant_id: MOCK_TENANT_A,
   workspace_id: MOCK_WORKSPACE_A,

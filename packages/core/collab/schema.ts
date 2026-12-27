@@ -42,7 +42,7 @@ export function codePointLength(value: string): number {
 export const COLLAB_SCOPE_KINDS = ["tenant", "workspace", "project"] as const;
 export type CollabScopeKind = (typeof COLLAB_SCOPE_KINDS)[number];
 
-export interface CollabScope {
+export interface CollabSyncScope {
   kind: CollabScopeKind;
   tenant_id: string;
   workspace_id?: string;
@@ -207,3 +207,5 @@ export const EMPTY_SYNC_RECORD_LIST: SyncRecordList = {
   next_cursor: "",
   permissions: { ...EMPTY_SYNC_PERMISSIONS },
 };
+
+export * from "./trace-schema";

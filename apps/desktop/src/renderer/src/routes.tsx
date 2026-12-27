@@ -47,7 +47,9 @@ const InboxPage = lazy(() => import("@multica/views/inbox").then((m) => ({ defau
 const ChatPage = lazy(() => import("@multica/views/chat").then((m) => ({ default: m.ChatPage })));
 const DesktopSettingsRoute = lazy(() => import("./pages/settings-page").then((m) => ({ default: m.DesktopSettingsRoute })));
 const CollabLayoutRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabLayoutRoute })));
+const CollabIndexRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabIndexRoute })));
 const CollabSyncRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabSyncRoute })));
+const CollabHistoryRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabHistoryRoute })));
 
 const WORKSPACE_VIEW_SCOPE = { scope_type: "workspace" } as const;
 const MY_VIEW_SCOPE = { scope_type: "my" } as const;
@@ -167,7 +169,11 @@ export const appRoutes: RouteObject[] = [
           {
             path: "collab",
             element: <CollabLayoutRoute />,
-            children: [{ path: "sync", element: <CollabSyncRoute /> }],
+            children: [
+              { index: true, element: <CollabIndexRoute /> },
+              { path: "sync", element: <CollabSyncRoute /> },
+              { path: "history", element: <CollabHistoryRoute /> },
+            ],
           },
           { path: "attachments/:id/preview", element: <AttachmentPreviewRoute /> },
           { path: "usage", element: <DashboardPage /> },

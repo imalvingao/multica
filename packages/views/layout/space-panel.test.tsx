@@ -103,6 +103,26 @@ describe("SpacePanel", () => {
     expect(collabLink).toHaveAttribute("data-permission", "sync.read");
     expect(collabLink).toHaveAttribute("aria-current", "page");
     expect(collabLink).toHaveTextContent("Sync records");
+    const historyLink = document.querySelector<HTMLAnchorElement>(
+      '[data-slot="space-panel"] a[data-collab-destination="history"]',
+    );
+    expect(historyLink).toHaveAttribute("href", "/acme/collab/history");
+    expect(historyLink).toHaveAttribute("data-permission", "event.read");
+    expect(historyLink).toHaveTextContent("History");
+  });
+
+  it("marks the history destination active on the history route", () => {
+    navigation.pathname = "/acme/collab/history";
+    renderPanel();
+    const historyLink = document.querySelector<HTMLAnchorElement>(
+      '[data-slot="space-panel"] a[data-collab-destination="history"]',
+    );
+    expect(historyLink).toHaveAttribute("href", "/acme/collab/history");
+    expect(historyLink).toHaveAttribute("data-permission", "event.read");
+    expect(historyLink).toHaveAttribute("aria-current", "page");
+    expect(
+      document.querySelector('[data-slot="space-panel"] a[data-collab-destination="sync"]'),
+    ).not.toHaveAttribute("aria-current");
   });
 
   it("collapses from a click on its edge and keeps its content out of reach", () => {

@@ -30,20 +30,39 @@ function renderWithNavigation(
 }
 
 describe("CollabNav", () => {
-  it("registers the sync destination with its permission metadata", () => {
+  it("registers the sync and history destinations with their permission metadata", () => {
+    renderWithNavigation(<CollabNav />, "/acme/collab/history");
+    const historyLink = screen.getByRole("link", { name: "History" });
+    expect(historyLink).toHaveAttribute("href", "/acme/collab/history");
+    expect(historyLink).toHaveAttribute("data-collab-destination", "history");
+    expect(historyLink).toHaveAttribute("data-permission", "event.read");
+    expect(historyLink).toHaveAttribute("aria-current", "page");
+
+    const syncLink = screen.getByRole("link", { name: "Sync records" });
+    expect(syncLink).toHaveAttribute("href", "/acme/collab/sync");
+    expect(syncLink).toHaveAttribute("data-collab-destination", "sync");
+    expect(syncLink).toHaveAttribute("data-permission", "sync.read");
+    expect(syncLink).not.toHaveAttribute("aria-current");
+  });
+
+  it("marks sync active on the sync route and history inactive", () => {
     renderWithNavigation(<CollabNav />, "/acme/collab/sync");
     const link = screen.getByRole("link", { name: "Sync records" });
     expect(link).toHaveAttribute("href", "/acme/collab/sync");
     expect(link).toHaveAttribute("data-collab-destination", "sync");
     expect(link).toHaveAttribute("data-permission", "sync.read");
     expect(link).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "History" })).not.toHaveAttribute("aria-current");
   });
 
-  it("leaves the entry available and inactive on other workspace routes", () => {
+  it("leaves both destinations available and inactive on other workspace routes", () => {
     renderWithNavigation(<CollabNav />, "/acme/issues");
-    const link = screen.getByRole("link", { name: "Sync records" });
-    expect(link).toHaveAttribute("href", "/acme/collab/sync");
-    expect(link).not.toHaveAttribute("aria-current");
+    const syncLink = screen.getByRole("link", { name: "Sync records" });
+    expect(syncLink).toHaveAttribute("href", "/acme/collab/sync");
+    expect(syncLink).not.toHaveAttribute("aria-current");
+    const historyLink = screen.getByRole("link", { name: "History" });
+    expect(historyLink).toHaveAttribute("href", "/acme/collab/history");
+    expect(historyLink).not.toHaveAttribute("aria-current");
   });
 
   it("derives the workspace slug from the navigation path outside the slug provider", () => {
@@ -51,6 +70,10 @@ describe("CollabNav", () => {
     expect(screen.getByRole("link", { name: "Sync records" })).toHaveAttribute(
       "href",
       "/beta/collab/sync",
+    );
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/beta/collab/history",
     );
   });
 
@@ -68,6 +91,19 @@ describe("CollabNavPanel", () => {
     expect(link).toHaveAttribute("href", "/acme/collab/sync");
     expect(link).toHaveAttribute("data-permission", "sync.read");
     expect(link).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "data-permission",
+      "event.read",
+    );
+  });
+
+  it("marks the history row active on the history route", () => {
+    renderWithNavigation(<CollabNavPanel />, "/acme/collab/history");
+    const historyLink = screen.getByRole("link", { name: "History" });
+    expect(historyLink).toHaveAttribute("href", "/acme/collab/history");
+    expect(historyLink).toHaveAttribute("data-permission", "event.read");
+    expect(historyLink).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Sync records" })).not.toHaveAttribute("aria-current");
   });
 });
 

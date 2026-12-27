@@ -4,7 +4,7 @@ import {
   EMPTY_SYNC_RECORD_LIST,
   SyncRetryEnvelopeSchema,
   SyncRecordListSchema,
-  type CollabScope,
+  type CollabSyncScope,
   type SyncRecordList,
   type SyncRetryEnvelope,
 } from "./schema";
@@ -12,7 +12,7 @@ import {
 export const COLLAB_API_PREFIX = "/api/collab/v1";
 
 export interface ListSyncParams {
-  scope: CollabScope;
+  scope: CollabSyncScope;
   /** Sync status filter, sent as the contract list `status` query parameter. */
   status?: string;
   object_type?: string;
@@ -81,3 +81,5 @@ export const collabSyncApi = {
     return parsed.data;
   },
 };
+
+export * from "./trace-api";

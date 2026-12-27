@@ -10,7 +10,8 @@ import { inboxUnreadSummaryOptions, unreadWorkspaceIds } from "@multica/core/inb
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
 import { MULTICA_V1_FLAG } from "@multica/core/feature-flags";
 import { issueViewTarget } from "@multica/core/issue-views/view-target";
-import { paths, useWorkspaceFeatureEnabled, useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
+import { paths, useWorkspaceFeatureEnabled, useWorkspacePaths, issueRouteRef, useCurrentWorkspace } from "@multica/core/paths";
+import { collabEntryHref } from "@multica/core/collab/nav";
 import { projectListOptions } from "@multica/core/projects/queries";
 import type { InboxWorkspaceUnread } from "@multica/core/types";
 import { openCreateIssueWithPreference } from "@multica/core/issues/stores";
@@ -68,6 +69,7 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
   const { t } = useT("search");
   const palette = usePalette();
   const p = useWorkspacePaths();
+  const workspace = useCurrentWorkspace();
   const { data: unreadSummary = EMPTY_UNREAD_SUMMARY } = useQuery(inboxUnreadSummaryOptions());
   const unreadWsIds = unreadWorkspaceIds(unreadSummary);
   // A guest (MUL-9420) can neither create issues, assign them nor hand work to an agent.
@@ -106,7 +108,13 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
       node: (
         <PaletteGroup key="pages" heading={t(($) => $.groups.pages)}>
           {model.pages.map(({ item: page }) => {
-            const PageIcon = routeIconForPath(p[page.key]());
+            const href =
+              page.key === "collab"
+                ? workspace?.slug
+                  ? collabEntryHref(workspace.slug)
+                  : p.collab()
+                : p[page.key]();
+            const PageIcon = routeIconForPath(href);
             return (
               <CommandPrimitive.Item
                 data-mc="palette-item"
@@ -115,7 +123,7 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                 value={`page:${page.key}`}
                 onSelect={() => {
                   useCommandFrecencyStore.getState().recordUse(`page:${page.key}`);
-                  palette.navigate(p[page.key]());
+                  palette.navigate(href);
                 }}
                 className={ROW_CLASS}
               >

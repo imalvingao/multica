@@ -58,7 +58,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   usage: ["usage", "analytics", "stats", "metrics", "统计", "分析", "用量"],
   runtimes: ["runtimes", "environments", "machines", "运行时"],
   docs: ["docs", "knowledge", "知识库"],
-  collab: ["collab", "collaboration", "sync", "协作", "协同", "同步"],
+  collab: ["collab", "collaboration", "sync", "history", "协作", "协同", "需求协作", "需求協作", "同步", "历史"],
   skills: ["skills", "library", "技能"],
   apps: ["apps", "integrations", "connected", "accounts", "composio", "应用", "集成"],
   settings: ["settings", "config", "preferences", "设置", "配置"],
