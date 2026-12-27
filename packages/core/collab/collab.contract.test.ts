@@ -554,23 +554,146 @@ describe("collabStoriesApi against the contract mock server", () => {
     );
   });
 
-  it("archives with If-Match returning an envelope with empty allowed_actions, then hides the story", async () => {
-    install(createCollabMockServer());
+  it("archives with If-Match returning an envelope with empty allowed_actions, then hides it from active lists only", async () => {
+    const server = install(createCollabMockServer());
     const result = await collabStoriesApi.archive(IDS.story103, 2, {
       idempotencyKey: "key-archive-1",
     });
     expect(result).not.toBeNull();
+    expect(result?.story.rev).toBe(3);
     expect(result?.story.archived_at).toBeTruthy();
     expect(result?.allowed_actions).toEqual([]);
     expect(result?.story.allowed_actions).toEqual([]);
-    await expectApiError(collabStoriesApi.get(IDS.story103), "NOT_FOUND", 404);
+
+    // Replaying the same idempotency key returns the stored response without bumping rev again.
+    const replay = await collabStoriesApi.archive(IDS.story103, 2, {
+      idempotencyKey: "key-archive-1",
+    });
+    expect(replay?.story.rev).toBe(3);
+    expect(replay?.story.archived_at).toBe(result?.story.archived_at);
+    expect(server.requests.at(-1)?.replayed).toBe(true);
+
+    // Default list hides archived stories, while include_archived still returns them.
     const list = await collabStoriesApi.list(SCOPE_QUERY);
     expect(list.items.map((item) => item.id)).not.toContain(IDS.story103);
+    const archivedList = (await server.client.request(
+      `/api/collab/v1/stories?scope_kind=workspace&tenant_id=${IDS.tenant}&workspace_id=${IDS.workspace}&include_archived=true`,
+    )) as { items: Record<string, unknown>[] };
+    const archivedItem = archivedList.items.find((item) => item.id === IDS.story103);
+    expect(archivedItem?.rev).toBe(3);
+    expect(archivedItem?.archived_at).toBe(result?.story.archived_at);
+
+    // Archived detail stays readable with empty allowed_actions.
+    const detail = await collabStoriesApi.get(IDS.story103);
+    expect(detail.story.rev).toBe(3);
+    expect(detail.story.archived_at).toBe(result?.story.archived_at);
+    expect(detail.allowed_actions).toEqual([]);
+    expect(detail.story.allowed_actions).toEqual([]);
+
+    // New keys with the current rev reject every mutation as INVALID_EDGE rather than NOT_FOUND.
     await expectApiError(
-      collabStoriesApi.archive(IDS.story103, 2, { idempotencyKey: "key-archive-2" }),
-      "NOT_FOUND",
-      404,
+      collabStoriesApi.update(IDS.story103, { title: "Nope" }, 3, {
+        idempotencyKey: "key-archive-patch",
+      }),
+      "INVALID_EDGE",
+      422,
     );
+    await expectApiError(
+      collabStoriesApi.link(IDS.story103, { release: IDS.release1 }, 3, {
+        idempotencyKey: "key-archive-links",
+      }),
+      "INVALID_EDGE",
+      422,
+    );
+    await expectApiError(
+      collabStoriesApi.dispatch(
+        IDS.story103,
+        { assignee: { kind: "agent", id: IDS.agent1, name: null, email: null }, stage: "review" },
+        3,
+        { idempotencyKey: "key-archive-dispatch" },
+      ),
+      "INVALID_EDGE",
+      422,
+    );
+    await expectApiError(
+      collabStoriesApi.archive(IDS.story103, 3, { idempotencyKey: "key-archive-again" }),
+      "INVALID_EDGE",
+      422,
+    );
+
+    // Stale If-Match on an active story remains REV_CONFLICT (409), not INVALID_EDGE.
+    await expectApiError(
+      collabStoriesApi.update(IDS.story102, { title: "Stale" }, 0, {
+        idempotencyKey: "key-stale-patch",
+      }),
+      "REV_CONFLICT",
+      409,
+    );
+    await expectApiError(
+      collabStoriesApi.archive(IDS.story102, 0, { idempotencyKey: "key-stale-archive" }),
+      "REV_CONFLICT",
+      409,
+    );
+  });
+
+  it("preserves explicit non-primary issue links and promotes exactly one primary on request", async () => {
+    install(createCollabMockServer());
+    const loaded = await collabStoriesApi.get(IDS.story102);
+    const first = await collabStoriesApi.link(
+      IDS.story102,
+      { issue: IDS.issue102, primary: false },
+      loaded.story.rev,
+      { idempotencyKey: "key-nonprimary-1" },
+    );
+    expect(first.story.links).toHaveLength(1);
+    expect(first.story.links[0]).toMatchObject({
+      kind: "issue",
+      issue_id: IDS.issue102,
+      primary: false,
+    });
+
+    const second = await collabStoriesApi.link(
+      IDS.story102,
+      { issue: IDS.issue103, primary: false },
+      first.story.rev,
+      { idempotencyKey: "key-nonprimary-2" },
+    );
+    const nonPrimaryIssues = second.story.links.filter((link) => link.kind === "issue");
+    expect(nonPrimaryIssues).toHaveLength(2);
+    expect(nonPrimaryIssues.every((link) => !link.primary)).toBe(true);
+    expect(second.story.trace?.issues).toEqual([IDS.issue102, IDS.issue103]);
+
+    const promoted = await collabStoriesApi.link(
+      IDS.story102,
+      { issue: IDS.issue103, primary: true },
+      second.story.rev,
+      { idempotencyKey: "key-nonprimary-promote" },
+    );
+    expect(promoted.story.links.filter((link) => link.kind === "issue" && link.primary)).toHaveLength(1);
+    expect(
+      promoted.story.links.find((link) => link.kind === "issue" && link.issue_id === IDS.issue103)
+        ?.primary,
+    ).toBe(true);
+    expect(
+      promoted.story.links.find((link) => link.kind === "issue" && link.issue_id === IDS.issue102)
+        ?.primary,
+    ).toBe(false);
+
+    const switched = await collabStoriesApi.link(
+      IDS.story102,
+      { issue: IDS.issue102, primary: true },
+      promoted.story.rev,
+      { idempotencyKey: "key-nonprimary-switch" },
+    );
+    const refreshed = await collabStoriesApi.get(IDS.story102);
+    expect(switched.story.rev).toBe(refreshed.story.rev);
+    const primaries = refreshed.story.links.filter((link) => link.kind === "issue" && link.primary);
+    expect(primaries).toHaveLength(1);
+    expect(primaries[0]?.issue_id).toBe(IDS.issue102);
+    expect(
+      refreshed.story.links.find((link) => link.kind === "issue" && link.issue_id === IDS.issue103)
+        ?.primary,
+    ).toBe(false);
   });
 
   it("returns DENIED when the permission set omits the action and UNAUTHENTICATED without identity", async () => {

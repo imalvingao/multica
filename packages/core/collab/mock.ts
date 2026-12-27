@@ -610,7 +610,6 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
   const stories: Story[] = clone(options.stories ?? createSeedStories());
   const requests: MockCollaboratorRequest[] = [];
   const idempotency = new Map<string, { fingerprint: string; response: unknown }>();
-  const archivedIds = new Set<string>();
   const tracePrefix = options.traceIdPrefix ?? "mock-trace";
   let allowedActions = [...(options.allowedActions ?? ALL_STORY_ACTIONS)];
   let unauthenticated = options.unauthenticated ?? false;
@@ -644,8 +643,11 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     story: Story | undefined,
     trace: string,
   ): Story => {
-    if (!story || archivedIds.has(story.id)) {
+    if (!story) {
       fail(404, "NOT_FOUND", "Story not found", trace);
+    }
+    if (story.archived_at) {
+      fail(422, "INVALID_EDGE", "story is archived", trace);
     }
     const raw = headers["If-Match"];
     if (typeof raw !== "string" || raw.startsWith("W/")) {
@@ -662,7 +664,7 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
   };
 
   const actionsFor = (story?: Story): string[] => {
-    if (story?.archived_at || (story && archivedIds.has(story.id))) return [];
+    if (story?.archived_at) return [];
     return contractActions(allowedActions);
   };
 
@@ -718,7 +720,7 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     const requirement = params.get("requirement_id");
     const includeArchived = params.get("include_archived") === "true";
     return stories.filter((story) => {
-      if (!includeArchived && (archivedIds.has(story.id) || story.archived_at)) return false;
+      if (!includeArchived && story.archived_at) return false;
       if (type && story.type !== type) return false;
       if (owner && story.owner_id !== owner) return false;
       if (state && story.state !== state) return false;
@@ -930,7 +932,7 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
 
         if (method === "GET" && !action) {
           requirePermission("story.read", trace);
-          if (!story || archivedIds.has(id)) {
+          if (!story) {
             fail(404, "NOT_FOUND", "Story not found", trace);
           }
           return envelope(story, trace);
@@ -1029,10 +1031,16 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
           }
           const target = requireIfMatch(headers, story, trace);
           const now = new Date().toISOString();
-          archivedIds.add(id);
-          target.archived_at = now;
-          target.updated_at = now;
-          const response = envelope(target, trace, []);
+          const archived: Story = {
+            ...target,
+            archived_at: now,
+            rev: target.rev + 1,
+            updated_by: IDS.user1,
+            updated_at: now,
+          };
+          const index = stories.findIndex((item) => item.id === id);
+          saveStory(index, archived);
+          const response = envelope(archived, trace, []);
           idempotency.set(key, { fingerprint, response });
           return clone(response);
         }
@@ -1380,7 +1388,9 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     setUnauthenticated(value: boolean) {
       unauthenticated = value;
     },
-    archivedIds,
+    get archivedIds() {
+      return new Set(stories.filter((story) => !!story.archived_at).map((story) => story.id));
+    },
   };
 }
 

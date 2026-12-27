@@ -515,6 +515,69 @@ describe("StoryDetailPage against the collab contract mock", () => {
     expect(link?.body).toEqual({ release: null });
   });
 
+  it("does not promote a non-primary issue link into the main issue or dispatch default", async () => {
+    const base = createSeedStories()[1]!;
+    const nonPrimaryStory: Story = {
+      ...base,
+      links: [
+        {
+          id: "link-non-primary-issue",
+          kind: "issue",
+          issue_id: IDS.issue201,
+          iteration_id: null,
+          release_id: null,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "Non-primary issue",
+          target_state: "todo",
+          issue_number: 201,
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-12-02T08:00:00Z",
+          updated_at: "2026-12-02T08:00:00Z",
+        },
+      ],
+      trace: base.trace ? { ...base.trace, issues: [IDS.issue201] } : base.trace,
+    };
+    const server = createCollabMockServer({ stories: [nonPrimaryStory] });
+    install(server);
+    renderPage(<StoryDetailPage storyId={IDS.story102} />);
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByRole("heading", { name: "Add story evidence lookup endpoint" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("No linked issue")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "COLL-201" })).toHaveAttribute(
+      "href",
+      "/acme/issues/COLL-201",
+    );
+    expect(screen.queryByRole("link", { name: "Open issue" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Dispatch" }));
+    const dialog = await screen.findByRole("dialog", { name: "Dispatch story" });
+    expect(within(dialog).getByLabelText("Main issue")).toHaveValue("");
+    expect(within(dialog).getByLabelText("Sub-issues")).toHaveValue(IDS.issue201);
+    await user.type(within(dialog).getByLabelText("Assignee ID"), IDS.agent1);
+    await user.type(within(dialog).getByLabelText("Stage"), "review");
+    await user.click(within(dialog).getByRole("button", { name: "Dispatch" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Story dispatched"));
+    const dispatch = server.requests.find(
+      (request) => request.method === "POST" && request.path.endsWith("/dispatch"),
+    );
+    expect(dispatch?.body).toEqual({
+      assignee: { type: "agent", id: IDS.agent1 },
+      stage: "review",
+    });
+    expect(await screen.findByRole("link", { name: "COLL-201" })).toHaveAttribute(
+      "href",
+      "/acme/issues/COLL-201",
+    );
+    expect(screen.queryByRole("link", { name: "Open issue" })).not.toBeInTheDocument();
+  });
+
   it("dispatches with wire assignee, stage, validation, and If-Match", async () => {
     const server = createCollabMockServer();
     install(server);

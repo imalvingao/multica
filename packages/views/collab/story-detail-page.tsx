@@ -311,7 +311,7 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
   const canDispatch = hasAction(allowed, "dispatch");
   const canArchive = hasAction(allowed, "archive");
   const issueLinks = story.links.filter((link) => link.kind === "issue" && !!link.issue_id);
-  const mainIssue = issueLinks.find((link) => link.primary) ?? issueLinks[0] ?? null;
+  const mainIssue = issueLinks.find((link) => link.primary) ?? null;
   const subIssues = issueLinks.filter((link) => link !== mainIssue);
   const iterationLink = story.links.find((link) => link.kind === "iteration") ?? null;
   const releaseLink = story.links.find((link) => link.kind === "release") ?? null;
