@@ -540,6 +540,7 @@ type AgentTaskResponse struct {
 	Result             any                      `json:"result"`
 	Error              *string                  `json:"error"`
 	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	StoppedReason      *string                  `json:"stopped_reason,omitempty"` // tenant/project revocation stop reason
 	Attempt            int32                    `json:"attempt"`
 	MaxAttempts        int32                    `json:"max_attempts"`
 	// Run guard limits in effect for new runs (see handler.Config). They are
@@ -1130,6 +1131,10 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string, limits ...taskRunLi
 		RuntimeID:              uuidToString(t.RuntimeID),
 		IssueID:                uuidToString(t.IssueID),
 		WorkspaceID:            workspaceID,
+		TenantID:               uuidToString(t.TenantID),
+		ExecutionNamespace:     t.ExecutionNamespace,
+		ProjectID:              uuidToString(t.ProjectID),
+		StoppedReason:          textToPtr(t.StoppedReason),
 		Status:                 t.Status,
 		Priority:               t.Priority,
 		DispatchedAt:           timestampToPtr(t.DispatchedAt),
@@ -1428,9 +1433,9 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 	var agents []db.Agent
 	var err error
 	if r.URL.Query().Get("include_archived") == "true" {
-		agents, err = h.Queries.ListAllAgentsForWorkspace(r.Context(), parseUUID(workspaceID))
+		agents, err = h.listAgentsForWorkspaceIn(r.Context(), parseUUID(workspaceID), true)
 	} else {
-		agents, err = h.Queries.ListAgentsForWorkspace(r.Context(), parseUUID(workspaceID))
+		agents, err = h.listAgentsForWorkspaceIn(r.Context(), parseUUID(workspaceID), false)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agents")
@@ -3732,17 +3737,14 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 	// lifecycle events, so it reads the replica when one is configured. Agent
 	// access and hidden projects are still resolved on primary below. A lagging
 	// replica can show the previous membership until the next task event.
-	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
-			return q.ListWorkspaceWorkingAgents(ctx, db.ListWorkspaceWorkingAgentsParams{
-				WorkspaceID:   parseUUID(workspaceID),
-				WorkType:      workType,
-				MineRelation:  mineRelation,
-				MemberID:      memberID,
-				ParentIssueID: parentIssueID,
-				ProjectID:     projectID,
-			})
-		})
+	rows, err := h.listWorkspaceWorkingAgentsIn(r.Context(), db.ListWorkspaceWorkingAgentsParams{
+		WorkspaceID:   parseUUID(workspaceID),
+		WorkType:      workType,
+		MineRelation:  mineRelation,
+		MemberID:      memberID,
+		ParentIssueID: parentIssueID,
+		ProjectID:     projectID,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
 		return
@@ -3760,7 +3762,7 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 	// redacted run list.
 	var issueIDs []pgtype.UUID
 	for _, row := range rows {
-		issueIDs = append(issueIDs, row.IssueIds...)
+		issueIDs = append(issueIDs, row.IssueIDs...)
 	}
 	hiddenIssues, err := h.hiddenIssueIDs(r, hidden, issueIDs)
 	if err != nil {
@@ -3774,10 +3776,10 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 		if _, ok := allowed[agentID]; !ok {
 			continue
 		}
-		visibleIssues := row.IssueIds
+		visibleIssues := row.IssueIDs
 		if len(hiddenIssues) > 0 {
-			visibleIssues = make([]pgtype.UUID, 0, len(row.IssueIds))
-			for _, id := range row.IssueIds {
+			visibleIssues = make([]pgtype.UUID, 0, len(row.IssueIDs))
+			for _, id := range row.IssueIDs {
 				if _, hide := hiddenIssues[id]; !hide {
 					visibleIssues = append(visibleIssues, id)
 				}
@@ -3786,7 +3788,7 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 		resp = append(resp, WorkspaceWorkingAgent{
 			ID:               agentID,
 			Name:             row.Name,
-			AvatarURL:        h.resolveAvatarURLPtr(textToPtr(row.AvatarUrl)),
+			AvatarURL:        h.resolveAvatarURLPtr(textToPtr(row.AvatarURL)),
 			RunningTaskCount: row.RunningTaskCount,
 			IssueIDs:         uuidStringsOrEmpty(visibleIssues),
 		})
@@ -3805,7 +3807,7 @@ func (h *Handler) GetWorkspaceAgentRunCounts(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	rows, err := h.Queries.GetWorkspaceAgentRunCounts(r.Context(), parseUUID(workspaceID))
+	rows, err := h.listWorkspaceAgentRunCountsIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to get agent run counts")
 		return
@@ -3846,7 +3848,7 @@ func (h *Handler) GetWorkspaceAgentActivity30d(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	rows, err := h.Queries.GetWorkspaceAgentActivity30d(r.Context(), parseUUID(workspaceID))
+	rows, err := h.listWorkspaceAgentActivity30dIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to get agent activity")
 		return
@@ -3902,7 +3904,7 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 	// Stays on primary: the rows carry each agent's latest run output, which a
 	// lagging replica could still return after an admin purged that run's log,
 	// and the issue menu's Stop action picks its tasks from this snapshot.
-	tasks, err := h.Queries.ListWorkspaceAgentTaskSnapshot(r.Context(), parseUUID(workspaceID))
+	tasks, err := h.listWorkspaceAgentTaskSnapshotIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return

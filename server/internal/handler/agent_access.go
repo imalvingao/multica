@@ -753,7 +753,7 @@ func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, ac
 	if err != nil {
 		return nil, false
 	}
-	agents, err := h.Queries.ListAllAgentsForWorkspace(ctx, wsUUID)
+	agents, err := h.listAllAgentsForWorkspaceIn(ctx, wsUUID)
 	if err != nil {
 		return nil, false
 	}
@@ -813,7 +813,7 @@ func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, ac
 	if err != nil {
 		return nil, false
 	}
-	agents, err := h.Queries.ListAllAgentsAnyKind(ctx, wsUUID)
+	agents, err := h.listAllAgentsAnyKindForWorkspaceIn(ctx, wsUUID)
 	if err != nil {
 		return nil, false
 	}

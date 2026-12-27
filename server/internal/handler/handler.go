@@ -1501,10 +1501,7 @@ func (h *Handler) loadAgentForUserInWorkspace(w http.ResponseWriter, r *http.Req
 	var agent db.Agent
 	var err error
 	if includeTenantShared {
-		agent, err = h.Queries.GetAgentForWorkspace(r.Context(), db.GetAgentForWorkspaceParams{
-			ID:          agentUUID,
-			WorkspaceID: wsUUID,
-		})
+		agent, err = h.getAgentForWorkspaceIn(r.Context(), agentUUID, wsUUID)
 	} else {
 		agent, err = h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
 			ID:          agentUUID,
