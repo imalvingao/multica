@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 39 versions:
+- The v01 plan has 49 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -28,6 +28,10 @@ database.
     migration.
   - `v01.0031` through `v01.0039` each create or drop one explicit
     requirement-domain index as a single concurrent statement.
+  - `v01.0040_people_org` creates the four people-organization tables (`org`,
+    `org_member`, `binding`, `nomination`) in one transactional migration.
+  - `v01.0041` through `v01.0049` each create or drop one explicit
+    people-organization index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -41,8 +45,8 @@ database.
   service and is not changed by v01.
 
 The v01 shared foundation creates nine shared tables; the template slice adds
-one configuration table and the requirement slice adds four requirement-domain
-tables:
+one configuration table, the requirement slice adds four requirement-domain
+tables, and the people slice adds four people-organization tables:
 
 | Group | Tables |
 | --- | --- |
@@ -50,11 +54,12 @@ tables:
 | Events | `event`, `outbox`, `inbox_event`, `projection`, `relation`, `notice` |
 | Template configuration (increment `v01.0025`) | `template` |
 | Requirements (increments `v01.0027`–`v01.0030`) | `requirement`, `note`, `attachment`, `review` |
+| People organization (increments `v01.0040`, slice 04) | `org`, `org_member`, `binding`, `nomination` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
-including its own reverse-order `.down.sql`; the template and requirement
-slices are the increments added so far.
+including its own reverse-order `.down.sql`; the template, requirement, and
+people-organization slices are the increments added so far.
 
 ## Columns shared by every table
 
@@ -421,6 +426,79 @@ Indexes (separate concurrent migrations): `review_scope_list_idx` on
 `(tenant_id, scope_kind, scope_key, created_at DESC, id)`;
 `review_requirement_list_idx` on `(tenant_id, requirement_id, created_at ASC,
 id)`.
+### People organization (`v01.0040_people_org`)
+
+#### `collab.org`
+
+Organization container bound to a tenant, workspace, or project scope.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `name` | `TEXT` | Required; trimmed non-empty, at most 200 characters. |
+| `state` | `TEXT` | `active` (default) or `archived`. |
+
+Constraints: `org_state_check`, `org_non_empty_check`.
+
+Indexes (separate concurrent migrations): `org_scope_list_idx`.
+
+#### `collab.org_member`
+
+User membership and role assignment inside an organization.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `org_id` | `UUID` | Required; application-validated to reference an org in the same tenant. |
+| `user_id` | `UUID` | Required; application-validated as an active tenant member on add. |
+| `role` | `TEXT` | Required, non-blank; normalized role key. |
+| `rank` | `INTEGER` | Required, default `0`; `rank >= 0`, ascending resolution order. |
+| `is_primary` | `BOOLEAN` | Required, default `false`; at most one primary member per `(tenant_id, org_id, role)`. |
+
+Constraints: `org_member_user_role_unique` (`UNIQUE (tenant_id, org_id, user_id, role)`),
+`org_member_rank_non_negative_check`, `org_member_non_empty_check`.
+
+Indexes (separate concurrent migrations): `org_member_scope_list_idx`;
+`org_member_org_idx` on `(tenant_id, org_id, role, rank, id)`; partial unique
+`org_member_primary_idx` on `(tenant_id, org_id, role) WHERE is_primary`.
+
+#### `collab.binding`
+
+Scope-to-organization role binding used by the resolution engine. At most one
+active binding per `(tenant_id, scope_kind, scope_key, role)`.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `org_id` | `UUID` | Required; organization scope must cover the binding scope and the organization must be active (application-validated under row lock). |
+| `role` | `TEXT` | Required, non-blank. |
+| `mode` | `TEXT` | `primary`, `all` (default), `any`, or `sequential`. |
+| `state` | `TEXT` | `active` (default) or `archived`. |
+
+Constraints: `binding_state_check`, `binding_mode_check`,
+`binding_non_empty_check`.
+
+Indexes (separate concurrent migrations): `binding_scope_list_idx`; partial
+unique `binding_active_scope_role_idx` on
+`(tenant_id, scope_kind, scope_key, role) WHERE state = 'active'`;
+`binding_org_idx` on `(tenant_id, org_id, state)`.
+
+#### `collab.nomination`
+
+Explicit requirement-level (or task-level) person nomination for a role.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `req_id` | `UUID` | Required; requirement or task stable ID. |
+| `role` | `TEXT` | Required, non-blank. |
+| `user_id` | `UUID` | Required; application-validated as an active tenant member. |
+| `state` | `TEXT` | `active` (default) or `archived`; removed assignments are soft-archived to keep revisions monotonic. |
+| `position` | `INTEGER` | Required, default `0`; `position >= 0`, ascending resolution order. |
+
+Constraints: `nomination_req_role_user_unique`
+(`UNIQUE (tenant_id, req_id, role, user_id)`), `nomination_non_empty_check`,
+`nomination_state_check`, `nomination_position_non_negative_check`.
+
+Indexes (separate concurrent migrations): `nomination_scope_list_idx`;
+`nomination_req_role_idx` on
+`(tenant_id, req_id, role, state, position, created_at, id)`.
 
 ## Relationship enforcement
 
@@ -492,14 +570,15 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024`, `v01.0026`, and `v01.0031` through
-  `v01.0039` (33 versions in total) each contain exactly one
+- `v01.0002` through `v01.0024`, `v01.0026`, `v01.0031` through `v01.0039`,
+  and `v01.0041` through `v01.0049` (42 versions in total) each contain
+  exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The six transactional table migrations (`v01.0001_shared_foundation`,
-  `v01.0025_template_config`, and `v01.0027` through `v01.0030`) contain no
-  explicit index DDL.
+- The seven transactional table migrations (`v01.0001_shared_foundation`,
+  `v01.0025_template_config`, `v01.0027` through `v01.0030`, and
+  `v01.0040_people_org`) contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -698,8 +777,8 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 14 tables, columns, constraints, 33 valid
-   indexes (none invalid), two functions, four triggers, and 39 ledger rows in
+1. `up` creates the expected 18 tables, columns, constraints, 42 valid
+   indexes (none invalid), two functions, four triggers, and 49 ledger rows in
    order; a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
@@ -712,7 +791,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 33 indexes, the 14 tables, and all functions/triggers,
+5. `down` removes the 42 indexes, the 18 tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -753,7 +832,7 @@ psql "$DATABASE_URL" -Atc "
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 39|v01.0001_shared_foundation|v01.0039_review_requirement_list_idx
+# expected: 49|v01.0001_shared_foundation|v01.0049_nomination_req_role_idx
 
 go run ./cmd/migrate collab down
 # expected: collab migration down complete: applied=0 rolled_back=39

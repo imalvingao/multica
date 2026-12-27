@@ -57,6 +57,7 @@ type testHarness struct {
 	policies *MemoryPolicyStore
 	idem     *MemoryIdempotencyStore
 	audit    *MemoryAuditSink
+	reqs     *stubRequirements
 
 	mu         sync.Mutex
 	calls      map[string]int
@@ -84,12 +85,21 @@ type testHarness struct {
 
 func newHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newHarnessWith(t, nil, true)
+}
+
+// newHarnessWith mounts the same harness with an optional trusted gate config
+// reader. withRequirements=false wires a nil RequirementReader to verify
+// fail-closed behavior through the real Mount path.
+func newHarnessWith(t *testing.T, gate GateConfigReader, withRequirements bool) *testHarness {
+	t.Helper()
 	h := &testHarness{
 		t:                t,
 		dir:              NewMemoryDirectory(),
 		policies:         NewMemoryPolicyStore(),
 		idem:             NewMemoryIdempotencyStore(),
 		audit:            NewMemoryAuditSink(),
+		reqs:             newStubRequirements(),
 		calls:            map[string]int{},
 		resources:        map[string]*ResourceMeta{},
 		cursorNext:       testUUID(t, 200),
@@ -226,13 +236,23 @@ func newHarness(t *testing.T) *testHarness {
 	h.resources[h.iterRelated] = &ResourceMeta{ID: h.iterRelated, Kind: "iteration", Scope: projAScope, State: IterationStatusPlan, Rev: 2, RelatedScopes: []Scope{projPrivScope}}
 	h.resources[h.iterSynced] = &ResourceMeta{ID: h.iterSynced, Kind: "iteration", Scope: projAScope, State: IterationStatusPlan, Rev: 2, Synced: true}
 	h.resources[h.relPlan] = &ResourceMeta{ID: h.relPlan, Kind: "release", Scope: projAScope, State: ReleaseStatusPlan, Rev: 2}
+	h.reqs.add(mustUUID(t, h.reqA), projAScope, "draft", 3, true)
+	h.reqs.add(mustUUID(t, h.reqPriv), projPrivScope, "draft", 1, true)
+	h.reqs.add(mustUUID(t, h.reqB), projBScope, "draft", 1, true)
+	h.reqs.add(mustUUID(t, h.reqA2), Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}, "draft", 2, true)
 
 	h.router = chi.NewRouter()
+	var requirements RequirementReader
+	if withRequirements {
+		requirements = h.reqs
+	}
 	h.rt = Mount(h.router, Deps{
-		Directory:   h.dir,
-		Policies:    h.policies,
-		Idempotency: h.idem,
-		Audit:       h.audit,
+		Directory:    h.dir,
+		Policies:     h.policies,
+		Idempotency:  h.idem,
+		Audit:        h.audit,
+		GateConfig:   gate,
+		Requirements: requirements,
 	})
 	h.registerRoutes()
 	return h
