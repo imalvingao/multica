@@ -513,8 +513,20 @@ func TestTemplatePostgresStoreIntegration(t *testing.T) {
 		// Project1 lifecycle through HTTP persists to PostgreSQL.
 		rec := do(http.MethodPost, APIPrefix+"/templates", leadA, createBody(proj1, "requirement", "Project1 requirement", cfg),
 			map[string]string{HeaderIdempotencyKey: "pg-http-create-project"})
-		created := templateData(t, decodeSuccess(t, rec, http.StatusCreated))
+		createdEnvelope := decodeSuccess(t, rec, http.StatusCreated)
+		if got := strings.Join(templateActions(t, createdEnvelope), ","); got != "update,activate,archive" {
+			t.Errorf("project1 draft create allowed_actions = [%s]", got)
+		}
+		created := templateData(t, createdEnvelope)
 		id := created["id"].(string)
+		rec = do(http.MethodGet, APIPrefix+"/templates/"+id, guestA, "", nil)
+		if got := templateActions(t, decodeSuccess(t, rec, http.StatusOK)); len(got) != 0 {
+			t.Errorf("guest draft GET allowed_actions = %v, want empty", got)
+		}
+		rec = do(http.MethodGet, APIPrefix+"/templates/"+id, leadA, "", nil)
+		if got := strings.Join(templateActions(t, decodeSuccess(t, rec, http.StatusOK)), ","); got != "update,activate,archive" {
+			t.Errorf("lead draft GET allowed_actions = [%s]", got)
+		}
 		var storedState, storedName string
 		var storedRev int64
 		if err := pool.QueryRow(ctx, `SELECT state, name, rev FROM collab.template WHERE id = $1::uuid`, id).Scan(&storedState, &storedName, &storedRev); err != nil {
@@ -539,9 +551,17 @@ func TestTemplatePostgresStoreIntegration(t *testing.T) {
 
 		rec = do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", leadA, "",
 			map[string]string{HeaderIdempotencyKey: "pg-http-activate-project", HeaderIfMatch: "2"})
-		activated := templateData(t, decodeSuccess(t, rec, http.StatusOK))
+		activatedEnvelope := decodeSuccess(t, rec, http.StatusOK)
+		if got := templateActions(t, activatedEnvelope); len(got) != 0 {
+			t.Errorf("activated allowed_actions = %v, want empty", got)
+		}
+		activated := templateData(t, activatedEnvelope)
 		if activated["state"] != TemplateVersionActive || activated["rev"] != float64(3) {
 			t.Errorf("activated = %#v", activated)
+		}
+		rec = do(http.MethodGet, APIPrefix+"/templates/"+id, guestA, "", nil)
+		if got := templateActions(t, decodeSuccess(t, rec, http.StatusOK)); len(got) != 0 {
+			t.Errorf("guest active GET allowed_actions = %v, want empty", got)
 		}
 		if err := pool.QueryRow(ctx, `SELECT state, rev FROM collab.template WHERE id = $1::uuid`, id).Scan(&storedState, &storedRev); err != nil {
 			t.Fatalf("query activated template row: %v", err)

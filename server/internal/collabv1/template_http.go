@@ -17,6 +17,7 @@ type TemplateService struct {
 	Store TemplateStore
 	Audit AuditSink
 	Now   func() time.Time
+	authz *Authorizer
 }
 
 func NewTemplateService(store TemplateStore) *TemplateService {
@@ -61,11 +62,52 @@ type EffectiveTemplateView struct {
 	Shadowed    []ShadowedTemplate `json:"shadowed"`
 }
 
-func templateAllowedActions(state string) []string {
-	if state == TemplateVersionDraft {
-		return []string{"update", "activate", "archive"}
+// allowedActions returns the intersection of the lifecycle-allowed actions for
+// the template version state and the caller's effective permissions on the
+// template scope. Draft versions may offer update, activate, and archive;
+// active and archived versions are immutable and always yield an empty list.
+func (s *TemplateService) allowedActions(ctx context.Context, id Identity, rec TemplateRecord) []string {
+	actions := []string{}
+	if s == nil || s.authz == nil || rec.State != TemplateVersionDraft {
+		return actions
 	}
-	return []string{}
+	a := s.authz
+	if !a.tenantModeEnabled() || id.PlatformAdmin {
+		return actions
+	}
+	scope := rec.Scope
+	if scope.TenantID == "" || scope.Validate() != nil {
+		return actions
+	}
+	if id.TenantID != "" && scope.TenantID != id.TenantID {
+		return actions
+	}
+	access, err := a.Directory.LoadAccess(ctx, id, scope)
+	if err != nil {
+		return actions
+	}
+	if err := a.checkAccess(id, scope, access, true); err != nil {
+		return actions
+	}
+	readable, allowErr := a.allowed(ctx, id, access, scope, PermTemplateRead)
+	if allowErr != nil || !readable {
+		return actions
+	}
+	can := func(perm Permission) bool {
+		spec, ok := LookupPermission(perm)
+		if !ok || (spec.HumanOnly && !id.IsHuman()) {
+			return false
+		}
+		allowed, allowErr := a.allowed(ctx, id, access, scope, perm)
+		return allowErr == nil && allowed
+	}
+	if can(PermTemplateUpdate) {
+		actions = append(actions, "update", "activate")
+	}
+	if can(PermTemplateArchive) {
+		actions = append(actions, "archive")
+	}
+	return actions
 }
 
 // RegisterTemplateRoutes mounts the template configuration endpoints on the
@@ -79,6 +121,7 @@ func RegisterTemplateRoutes(rt *Router, store TemplateStore) *TemplateService {
 	}
 	svc := NewTemplateService(store)
 	if a := rt.Authorizer(); a != nil {
+		svc.authz = a
 		if a.Audit != nil {
 			svc.Audit = a.Audit
 		}
@@ -92,13 +135,12 @@ func RegisterTemplateRoutes(rt *Router, store TemplateStore) *TemplateService {
 			return nil, err
 		}
 		return &ResourceMeta{
-			ID:             rec.ID,
-			Kind:           "template",
-			Subtype:        "template",
-			Scope:          rec.Scope,
-			State:          rec.State,
-			Rev:            rec.Rev,
-			AllowedActions: templateAllowedActions(rec.State),
+			ID:      rec.ID,
+			Kind:    "template",
+			Subtype: "template",
+			Scope:   rec.Scope,
+			State:   rec.State,
+			Rev:     rec.Rev,
 		}, nil
 	}
 	rt.RegisterEndpoint(http.MethodGet, "/templates", nil, nil, svc.handleList)
@@ -198,10 +240,11 @@ func (s *TemplateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.create", created, "")
-	WriteData(w, r, http.StatusCreated, created.View(), templateAllowedActions(created.State))
+	WriteData(w, r, http.StatusCreated, created.View(), s.allowedActions(r.Context(), id, created))
 }
 
 func (s *TemplateService) handleGet(w http.ResponseWriter, r *http.Request) {
+	id, _ := IdentityFromContext(r.Context())
 	meta, ok := ResourceFromContext(r.Context())
 	if !ok || meta == nil {
 		WriteError(w, r, ErrNotFound())
@@ -212,7 +255,7 @@ func (s *TemplateService) handleGet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	WriteData(w, r, http.StatusOK, rec.View(), AllowedActionsFor(r.Context()))
+	WriteData(w, r, http.StatusOK, rec.View(), s.allowedActions(r.Context(), id, rec))
 }
 
 func (s *TemplateService) handlePatch(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +323,7 @@ func (s *TemplateService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.update", updated, "")
-	WriteData(w, r, http.StatusOK, updated.View(), templateAllowedActions(updated.State))
+	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), id, updated))
 }
 
 func (s *TemplateService) handleActivate(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +352,7 @@ func (s *TemplateService) handleActivate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.activate", updated, TemplateVersionDraft)
-	WriteData(w, r, http.StatusOK, updated.View(), templateAllowedActions(updated.State))
+	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), id, updated))
 }
 
 func (s *TemplateService) handleArchive(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +377,7 @@ func (s *TemplateService) handleArchive(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.archive", updated, TemplateVersionDraft)
-	WriteData(w, r, http.StatusOK, updated.View(), templateAllowedActions(updated.State))
+	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), id, updated))
 }
 
 func decodeOptionalEmptyBody(r *http.Request) *Error {

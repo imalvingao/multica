@@ -331,11 +331,12 @@ func TestTemplateHTTPValidationAndLifecycle(t *testing.T) {
 		t.Errorf("invalid create persisted a row: records = %d", n)
 	}
 
-	// Read access: guest can read in-project template; foreign tenant sees 404.
+	// Read access: guest can read in-project template but receives no write
+	// actions because effective permission is empty; foreign tenant sees 404.
 	rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.guestA, "", nil)
 	guestBody := decodeSuccess(t, rec, http.StatusOK)
-	if strings.Join(templateActions(t, guestBody), ",") != "update,activate,archive" {
-		t.Errorf("GET draft allowed_actions = %v", templateActions(t, guestBody))
+	if got := templateActions(t, guestBody); len(got) != 0 {
+		t.Errorf("GET draft guest allowed_actions = %v, want empty", got)
 	}
 	rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminB, "", nil)
 	assertError(t, rec, http.StatusNotFound, CodeNotFound)
@@ -754,4 +755,219 @@ func TestTemplateHTTPInheritanceListsAndAuthorization(t *testing.T) {
 	if len(proj2Versions) != 1 || proj2Versions[0].(map[string]any)["id"] != proj2Override["id"] {
 		t.Errorf("project2 versions = %#v", proj2Versions)
 	}
+}
+
+func TestTemplateHTTPAllowedActionsAndPermissionSeparation(t *testing.T) {
+	policySeq := 700
+	addPolicy := func(t *testing.T, h *templateHarness, scope Scope, action Permission, user string, effect Effect) {
+		t.Helper()
+		policySeq++
+		h.policies.Add(Policy{
+			ID:          testUUID(t, policySeq),
+			TenantID:    h.tenantA,
+			Scope:       scope,
+			Action:      action,
+			SubjectKind: SubjectUser,
+			SubjectID:   user,
+			Effect:      effect,
+		})
+	}
+	expectActions := func(t *testing.T, body map[string]any, want string) {
+		t.Helper()
+		if got := strings.Join(templateActions(t, body), ","); got != want {
+			t.Errorf("allowed_actions = [%s], want [%s]", got, want)
+		}
+	}
+	assertUnchanged := func(t *testing.T, h *templateHarness, id string, wantState string, wantRev int64) {
+		t.Helper()
+		rec, err := h.store.GetByID(t.Context(), id)
+		if err != nil {
+			t.Fatalf("reload template: %v", err)
+		}
+		if rec.State != wantState || rec.Rev != wantRev {
+			t.Errorf("stored template changed: state=%s rev=%d, want state=%s rev=%d", rec.State, rec.Rev, wantState, wantRev)
+		}
+	}
+
+	t.Run("read-only member and guest receive empty actions for every state", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		draft := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Draft", validTemplateConfig(t))
+		active := h.createActiveViaHTTP(t, h.adminA, proj1, "requirement", "Active")
+		archived := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Archived", validTemplateConfig(t))
+		h.archiveViaHTTP(t, h.adminA, archived["id"].(string), 1)
+		for _, caller := range []struct {
+			name string
+			id   string
+		}{{"member", h.memberA}, {"guest", h.guestA}} {
+			for _, tc := range []struct {
+				state string
+				id    string
+			}{
+				{TemplateVersionDraft, draft["id"].(string)},
+				{TemplateVersionActive, active["id"].(string)},
+				{TemplateVersionArchived, archived["id"].(string)},
+			} {
+				rec := h.do(http.MethodGet, APIPrefix+"/templates/"+tc.id, caller.id, "", nil)
+				body := decodeSuccess(t, rec, http.StatusOK)
+				if got := templateData(t, body)["state"]; got != tc.state {
+					t.Errorf("%s read %s state = %v", caller.name, tc.state, got)
+				}
+				expectActions(t, body, "")
+			}
+		}
+	})
+
+	t.Run("create-only caller receives empty actions", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		addPolicy(t, h, proj1, PermTemplateCreate, h.memberA, EffectAllow)
+		rec := h.do(http.MethodPost, APIPrefix+"/templates", h.memberA,
+			h.createBody(proj1, "requirement", "Member created", validTemplateConfig(t)),
+			map[string]string{HeaderIdempotencyKey: h.nextKey("create")})
+		body := decodeSuccess(t, rec, http.StatusCreated)
+		expectActions(t, body, "")
+		id := templateData(t, body)["id"].(string)
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.memberA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.memberA, `{"name":"No update"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+id, h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertUnchanged(t, h, id, TemplateVersionDraft, 1)
+	})
+
+	t.Run("update grant yields update and activate only", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		addPolicy(t, h, proj1, PermTemplateUpdate, h.memberA, EffectAllow)
+		draft := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Draft", validTemplateConfig(t))
+		id := draft["id"].(string)
+
+		rec := h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.memberA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "update,activate")
+
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.memberA, `{"name":"Member updated"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch"), HeaderIfMatch: "1"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "update,activate")
+		assertUnchanged(t, h, id, TemplateVersionDraft, 2)
+
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "2"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		assertUnchanged(t, h, id, TemplateVersionActive, 3)
+
+		other := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Cannot archive", validTemplateConfig(t))
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+other["id"].(string), h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertUnchanged(t, h, other["id"].(string), TemplateVersionDraft, 1)
+	})
+
+	t.Run("archive grant yields archive only and blocks update and activate", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		addPolicy(t, h, proj1, PermTemplateArchive, h.memberA, EffectAllow)
+		draft := h.createViaHTTP(t, h.adminA, proj1, "requirement", "Draft", validTemplateConfig(t))
+		id := draft["id"].(string)
+
+		rec := h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.memberA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "archive")
+
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.memberA, `{"name":"No update"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertUnchanged(t, h, id, TemplateVersionDraft, 1)
+
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+id, h.memberA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		assertUnchanged(t, h, id, TemplateVersionArchived, 2)
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.memberA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+	})
+
+	t.Run("full manager sees all draft actions and none after lifecycle", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		rec := h.do(http.MethodPost, APIPrefix+"/templates", h.adminA,
+			h.createBody(proj1, "requirement", "Admin draft", validTemplateConfig(t)),
+			map[string]string{HeaderIdempotencyKey: h.nextKey("create")})
+		body := decodeSuccess(t, rec, http.StatusCreated)
+		expectActions(t, body, "update,activate,archive")
+		id := templateData(t, body)["id"].(string)
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "update,activate,archive")
+
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA, `{"name":"Admin updated"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch"), HeaderIfMatch: "1"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "update,activate,archive")
+
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "2"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+	})
+
+	t.Run("explicit archive deny wins over admin default and leaves record unchanged", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		addPolicy(t, h, h.tenantScope(), PermTemplateArchive, h.adminA, EffectDeny)
+		rec := h.do(http.MethodPost, APIPrefix+"/templates", h.adminA,
+			h.createBody(proj1, "requirement", "Denied archive", validTemplateConfig(t)),
+			map[string]string{HeaderIdempotencyKey: h.nextKey("create")})
+		body := decodeSuccess(t, rec, http.StatusCreated)
+		expectActions(t, body, "update,activate")
+		id := templateData(t, body)["id"].(string)
+
+		rec = h.do(http.MethodGet, APIPrefix+"/templates/"+id, h.adminA, "", nil)
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "update,activate")
+
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+id, h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertUnchanged(t, h, id, TemplateVersionDraft, 1)
+		if n := len(h.store.records); n != 1 {
+			t.Errorf("store records after denied archive = %d, want 1", n)
+		}
+	})
+
+	t.Run("explicit update deny blocks update and activate while archive remains allowed", func(t *testing.T) {
+		h := newTemplateHarness(t)
+		proj1 := h.proj1Scope()
+		addPolicy(t, h, h.tenantScope(), PermTemplateUpdate, h.adminA, EffectDeny)
+		rec := h.do(http.MethodPost, APIPrefix+"/templates", h.adminA,
+			h.createBody(proj1, "requirement", "Denied update", validTemplateConfig(t)),
+			map[string]string{HeaderIdempotencyKey: h.nextKey("create")})
+		body := decodeSuccess(t, rec, http.StatusCreated)
+		expectActions(t, body, "archive")
+		id := templateData(t, body)["id"].(string)
+
+		rec = h.do(http.MethodPatch, APIPrefix+"/templates/"+id, h.adminA, `{"name":"Blocked"}`,
+			map[string]string{HeaderIdempotencyKey: h.nextKey("patch"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		rec = h.do(http.MethodPost, APIPrefix+"/templates/"+id+"/activate", h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("activate"), HeaderIfMatch: "1"})
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		assertUnchanged(t, h, id, TemplateVersionDraft, 1)
+
+		rec = h.do(http.MethodDelete, APIPrefix+"/templates/"+id, h.adminA, "",
+			map[string]string{HeaderIdempotencyKey: h.nextKey("archive"), HeaderIfMatch: "1"})
+		expectActions(t, decodeSuccess(t, rec, http.StatusOK), "")
+		assertUnchanged(t, h, id, TemplateVersionArchived, 2)
+	})
 }

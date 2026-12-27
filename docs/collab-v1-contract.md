@@ -1220,11 +1220,13 @@ Full event samples for planning and delivery payloads are in section 10.
 
 A template version configures one requirement type's workflow data. Template
 creation requires `template.create` on the requested scope (admin or project
-lead by default, or an explicit grant); reads require `template.read`; edits,
-activation, and archiving require `template.update`, and draft archiving
-requires `template.archive`. Configuration content is validated by the
-handler; invalid configurations are rejected with `400 INVALID_FIELD` (or
-`422 INVALID_EDGE` for lifecycle failures on immutable or non-draft
+lead by default, or an explicit grant); reads require `template.read`;
+`PATCH /templates/{id}` and `POST /templates/{id}/activate` require
+`template.update`; `DELETE /templates/{id}` (draft archiving) requires only
+`template.archive`. These write grants are checked independently, and an
+explicit policy deny takes precedence. Configuration content is validated by
+the handler; invalid configurations are rejected with `400 INVALID_FIELD`
+(or `422 INVALID_EDGE` for lifecycle failures on immutable or non-draft
 versions), never persisted.
 
 Configuration object shapes:
@@ -1356,9 +1358,12 @@ Create request (`POST /templates`, body scope):
 ```
 
 Create/update/activate/archive response (`201 Created` for create, `200 OK`
-otherwise; `allowed_actions` is `["update", "activate", "archive"]` for a
-`draft` and `[]` otherwise; configuration arrays are abbreviated here and echo
-the normalized request values):
+otherwise; `allowed_actions` is the intersection of lifecycle actions for the
+version state and the caller's effective permissions: a `draft` may include
+`update` and `activate` (both require `template.update`) and `archive`
+(requires `template.archive`) in that order, while `active` and `archived`
+versions always return `[]`; configuration arrays are abbreviated here and
+echo the normalized request values):
 
 ```json
 {
@@ -1421,7 +1426,8 @@ the normalized request values):
 Version allocation is automatic: each new template in one `(tenant, scope,
 type)` receives the next integer `version` starting at 1; activation never
 changes the version number. `GET /templates/{id}` returns the same `data`
-shape with `allowed_actions` derived from the version state.
+shape with `allowed_actions` filtered by the caller's effective permissions
+using the same lifecycle and permission rules.
 
 Effective list (`GET /templates` with query scope, for example
 `scope_kind=project&tenant_id=...&workspace_id=...&project_id=...`; `view`
