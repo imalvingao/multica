@@ -100,6 +100,7 @@
     "./locales/pt-BR": "./locales/pt-BR.ts",
     "./locales/*": "./locales/*",
     "./docs": "./docs/index.ts",
+    "./collab": "./collab/index.ts",
     "./tenant": "./tenant/index.ts",
     "./apply": "./apply/index.ts",
     "./platform-console": "./platform-console/index.ts"

@@ -1,5 +1,5 @@
 import { lazy, useLayoutEffect } from "react";
-import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, useLocation, useParams } from "react-router-dom";
 import type { RouteObject } from "react-router-dom";
 import { CreateIssueTab } from "./components/create-issue-tab";
 import { WorkspaceRouteLayout } from "./components/workspace-route-layout";
@@ -30,6 +30,9 @@ const RuntimeDetailPage = lazy(() => import("./pages/runtime-detail-page").then(
 const RuntimeSettingsPage = lazy(() => import("./pages/runtime-detail-page").then((m) => ({ default: m.RuntimeSettingsPage })));
 const AttachmentPreviewRoute = lazy(() => import("./pages/attachment-preview-page").then((m) => ({ default: m.AttachmentPreviewRoute })));
 const ProjectsPage = lazy(() => import("@multica/views/projects/components").then((m) => ({ default: m.ProjectsPage })));
+const CollabRequirementsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabRequirementsPage })));
+const CollabRequirementCreatePage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabRequirementCreatePage })));
+const CollabRequirementDetailPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabRequirementDetailPage })));
 const DashboardPage = lazy(() => import("@multica/views/dashboard").then((m) => ({ default: m.DashboardPage })));
 const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components").then((m) => ({ default: m.AutopilotsPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
@@ -61,6 +64,11 @@ function RenderedPathnameSync() {
     setPathname(pathname);
   }, [pathname, setPathname]);
   return null;
+}
+
+function CollabRequirementDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabRequirementDetailPage requirementId={id} />;
 }
 
 function PageShell() {
@@ -126,6 +134,12 @@ export const appRoutes: RouteObject[] = [
           },
           { path: "projects", element: <ProjectsPage /> },
           { path: "projects/:id", element: <ProjectDetailPage /> },
+          { path: "collab", element: <CollabRequirementsPage /> },
+          { path: "collab/new", element: <CollabRequirementCreatePage /> },
+          {
+            path: "collab/requirements/:id",
+            element: <CollabRequirementDetailRoute />,
+          },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
           {

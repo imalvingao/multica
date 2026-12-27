@@ -1,0 +1,403 @@
+"use client";
+
+import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Plus } from "@multica/ui/icons";
+import { Badge } from "@multica/ui/components/ui/badge";
+import { Button } from "@multica/ui/components/ui/button";
+import {
+  Card,
+  CardContent,
+} from "@multica/ui/components/ui/card";
+import { Input } from "@multica/ui/components/ui/input";
+import { Label } from "@multica/ui/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@multica/ui/components/ui/table";
+import {
+  collabRequirementListOptions,
+  collabTemplateOptions,
+} from "@multica/core/collab/queries";
+import type {
+  CollabRequirement,
+  RequirementEnvelope,
+} from "@multica/core/collab/schema";
+import {
+  COLLAB_VIEWS,
+  DEFAULT_REQUIREMENT_STATES,
+  type CollabScope,
+  type CollabView,
+} from "@multica/core/collab/types";
+import {
+  hasAction,
+  isScopeValid,
+} from "@multica/core/collab/validation";
+import { useT } from "../i18n";
+import {
+  CollabEmpty,
+  CollabErrorNotice,
+  CollabLink,
+  CollabLoadingBlock,
+  CollabPageHeader,
+  CollabShell,
+  NativeSelect,
+  RequirementStateBadge,
+  ScopeFields,
+  formatDateTime,
+  useCollabBaseContext,
+  useCollabLabel,
+  useCollabLinks,
+  useCollabScopeContext,
+  useDefaultCollabScope,
+} from "./shared";
+import { CollabTransitionDialog } from "./transition-dialog";
+
+export interface CollabRequirementsPageProps {
+  initialScope?: CollabScope;
+  initialView?: CollabView;
+}
+
+export function CollabRequirementsPage(props: CollabRequirementsPageProps) {
+  if (props.initialScope) {
+    return (
+      <CollabRequirementsListBody
+        initialScope={props.initialScope}
+        initialView={props.initialView}
+      />
+    );
+  }
+  return <AutoScopedRequirementsPage initialView={props.initialView} />;
+}
+
+function AutoScopedRequirementsPage({ initialView }: { initialView?: CollabView }) {
+  const scope = useDefaultCollabScope();
+  if (!scope) {
+    return <ScopeMissingPage />;
+  }
+  return (
+    <CollabRequirementsListBody initialScope={scope} initialView={initialView} />
+  );
+}
+
+function ScopeMissingPage() {
+  const { t } = useT("collab");
+  return (
+    <CollabShell>
+      <CollabPageHeader title={t(($) => $.list.title)} />
+      <CollabEmpty
+        title={t(($) => $.list.scopeMissingTitle)}
+        description={t(($) => $.list.scopeMissingDesc)}
+      />
+    </CollabShell>
+  );
+}
+
+function CollabRequirementsListBody({
+  initialScope,
+  initialView,
+}: {
+  initialScope: CollabScope;
+  initialView?: CollabView;
+}) {
+  const { t } = useT("collab");
+  const label = useCollabLabel();
+  const links = useCollabLinks();
+  const [scope, setScope] = React.useState<CollabScope>(initialScope);
+  const [view, setView] = React.useState<CollabView>(initialView ?? "all");
+  const [stateFilter, setStateFilter] = React.useState("");
+  const [typeFilter, setTypeFilter] = React.useState("");
+  const [cursorStack, setCursorStack] = React.useState<Array<string | null>>([null]);
+  const [transitionTarget, setTransitionTarget] =
+    React.useState<CollabRequirement | null>(null);
+
+  const ctx = useCollabScopeContext(scope);
+  const baseCtx = useCollabBaseContext();
+  const scopeValid = isScopeValid(scope);
+  const cursor = cursorStack[cursorStack.length - 1] ?? null;
+
+  const query = useQuery({
+    ...collabRequirementListOptions({
+      scope,
+      ctx,
+      view,
+      state: stateFilter || undefined,
+      type: typeFilter || undefined,
+      cursor,
+      limit: 50,
+    }),
+    enabled: scopeValid,
+  });
+
+  const items = query.data?.items ?? [];
+  const selectedItem = transitionTarget
+    ? items.find((item) => item.id === transitionTarget.id) ?? transitionTarget
+    : null;
+
+  const templateQuery = useQuery({
+    ...collabTemplateOptions(
+      transitionTarget?.template_id ?? "",
+      baseCtx,
+    ),
+    enabled: !!transitionTarget?.template_id,
+  });
+
+  function resetPaging() {
+    setCursorStack([null]);
+  }
+
+  function updateScope(next: CollabScope) {
+    setScope(next);
+    resetPaging();
+  }
+
+  function clearFilters() {
+    setStateFilter("");
+    setTypeFilter("");
+    resetPaging();
+  }
+
+  function handleTransitioned(_envelope: RequirementEnvelope) {
+    setTransitionTarget(null);
+    void query.refetch();
+  }
+
+  const filtersActive = stateFilter !== "" || typeFilter !== "";
+  const nextCursor = query.data?.next_cursor ?? null;
+
+  return (
+    <CollabShell>
+      <CollabPageHeader
+        title={t(($) => $.list.title)}
+        subtitle={t(($) => $.list.subtitle)}
+        actions={
+          <Button
+            render={<CollabLink href={links.create} />}
+            nativeButton={false}
+          >
+            <Plus />
+            {t(($) => $.list.create)}
+          </Button>
+        }
+      />
+
+      <Card>
+        <CardContent className="flex flex-col gap-4 pt-4">
+          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t(($) => $.list.viewsLabel)}>
+            {COLLAB_VIEWS.map((candidate) => (
+              <Button
+                key={candidate}
+                type="button"
+                role="tab"
+                size="sm"
+                variant={view === candidate ? "brand" : "ghost"}
+                aria-selected={view === candidate}
+                onClick={() => {
+                  setView(candidate);
+                  resetPaging();
+                }}
+              >
+                {label(`views.${candidate}`)}
+              </Button>
+            ))}
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="collab-list-state">{t(($) => $.list.stateFilter)}</Label>
+              <NativeSelect
+                id="collab-list-state"
+                value={stateFilter}
+                onChange={(event) => {
+                  setStateFilter(event.target.value);
+                  resetPaging();
+                }}
+              >
+                <option value="">{t(($) => $.list.allStates)}</option>
+                {DEFAULT_REQUIREMENT_STATES.map((state) => (
+                  <option key={state} value={state}>
+                    {label(`state.${state}`)}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="collab-list-type">{t(($) => $.list.typeFilter)}</Label>
+              <Input
+                id="collab-list-type"
+                value={typeFilter}
+                placeholder={t(($) => $.list.typePlaceholder)}
+                onChange={(event) => {
+                  setTypeFilter(event.target.value);
+                  resetPaging();
+                }}
+              />
+            </div>
+          </div>
+
+          <ScopeFields value={scope} onChange={updateScope} idPrefix="collab-list-scope" />
+
+          {filtersActive ? (
+            <div>
+              <Button type="button" variant="ghost" size="xs" onClick={clearFilters}>
+                {t(($) => $.list.clearFilters)}
+              </Button>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {!scopeValid ? (
+        <CollabEmpty
+          title={t(($) => $.list.scopeInvalidTitle)}
+          description={t(($) => $.list.scopeInvalidDesc)}
+        />
+      ) : query.isLoading ? (
+        <CollabLoadingBlock />
+      ) : query.isError ? (
+        <CollabErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+      ) : items.length === 0 ? (
+        filtersActive ? (
+          <CollabEmpty
+            title={t(($) => $.list.emptyFilterTitle)}
+            description={t(($) => $.list.emptyFilterDesc)}
+            action={
+              <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+                {t(($) => $.list.clearFilters)}
+              </Button>
+            }
+          />
+        ) : view !== "all" ? (
+          <CollabEmpty
+            title={t(($) => $.list.emptyViewTitle)}
+            description={t(($) => $.list.emptyViewDesc)}
+          />
+        ) : (
+          <CollabEmpty
+            title={t(($) => $.list.emptyAllTitle)}
+            description={t(($) => $.list.emptyAllDesc)}
+            action={
+              <Button
+                render={<CollabLink href={links.create} />}
+                nativeButton={false}
+                size="sm"
+              >
+                <Plus />
+                {t(($) => $.list.create)}
+              </Button>
+            }
+          />
+        )
+      ) : (
+        <Card>
+          <CardContent className="pt-4">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t(($) => $.list.colTitle)}</TableHead>
+                  <TableHead>{t(($) => $.list.colState)}</TableHead>
+                  <TableHead>{t(($) => $.list.colType)}</TableHead>
+                  <TableHead>{t(($) => $.list.colPriority)}</TableHead>
+                  <TableHead>{t(($) => $.list.colOwner)}</TableHead>
+                  <TableHead>{t(($) => $.list.colUpdated)}</TableHead>
+                  <TableHead>{t(($) => $.list.colActions)}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((item) => {
+                  const canTransitionItem = hasAction(item, "transition");
+                  return (
+                    <TableRow key={item.id}>
+                      <TableCell className="max-w-xs">
+                        <CollabLink
+                          href={links.detail(item.id)}
+                          className="font-medium hover:underline"
+                        >
+                          {item.title || item.id}
+                        </CollabLink>
+                      </TableCell>
+                      <TableCell>
+                        <RequirementStateBadge state={item.state} />
+                      </TableCell>
+                      <TableCell>{item.type || "—"}</TableCell>
+                      <TableCell>{item.priority || "—"}</TableCell>
+                      <TableCell className="max-w-[10rem] truncate">
+                        {item.owner || "—"}
+                      </TableCell>
+                      <TableCell>{formatDateTime(item.updated_at)}</TableCell>
+                      <TableCell>
+                        {canTransitionItem ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setTransitionTarget(item)}
+                          >
+                            {t(($) => $.list.transitionAction)}
+                          </Button>
+                        ) : (
+                          <Badge variant="neutral">
+                            {t(($) => $.list.readOnly)}
+                          </Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+
+            {cursorStack.length > 1 || nextCursor ? (
+              <div className="mt-4 flex items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={cursorStack.length <= 1}
+                  onClick={() =>
+                    setCursorStack((current) =>
+                      current.length > 1 ? current.slice(0, -1) : current,
+                    )
+                  }
+                >
+                  {t(($) => $.list.previous)}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!nextCursor}
+                  onClick={() => {
+                    if (nextCursor) setCursorStack((current) => [...current, nextCursor]);
+                  }}
+                >
+                  {t(($) => $.list.next)}
+                </Button>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedItem ? (
+        <CollabTransitionDialog
+          open={!!transitionTarget}
+          onOpenChange={(open) => {
+            if (!open) setTransitionTarget(null);
+          }}
+          requirement={selectedItem}
+          template={templateQuery.data?.data}
+          templateLoading={templateQuery.isLoading}
+          onTransitioned={handleTransitioned}
+          onReload={() => {
+            void query.refetch();
+          }}
+        />
+      ) : null}
+    </CollabShell>
+  );
+}

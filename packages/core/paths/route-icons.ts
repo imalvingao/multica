@@ -51,6 +51,7 @@ export type NavLabelKey =
   | "chat"
   | "my_issues"
   | "issues"
+  | "collab"
   | "projects"
   | "views"
   | "autopilots"
@@ -69,6 +70,7 @@ export type WorkspacePageKey =
   | "chat"
   | "myIssues"
   | "issues"
+  | "collab"
   | "projects"
   | "views"
   | "autopilots"
@@ -99,6 +101,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   chat: { segment: "chat", icon: "MessageSquare", navKey: "chat" },
   myIssues: { segment: "my-issues", icon: "CircleUser", navKey: "my_issues" },
   issues: { segment: "issues", icon: "ListTodo", navKey: "issues" },
+  collab: { segment: "collab", icon: "ListTodo", navKey: "collab" },
   projects: { segment: "projects", icon: "FolderKanban", navKey: "projects" },
   views: { segment: "views", icon: "Layers", navKey: "views" },
   autopilots: { segment: "autopilots", icon: "Zap", navKey: "autopilots" },

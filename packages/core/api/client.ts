@@ -1678,6 +1678,25 @@ export class ApiClient {
   }
 
   /**
+   * A multipart form request with the same auth, tenant/workspace headers and
+   * error path as `request`. The browser sets the multipart boundary, so no
+   * `Content-Type` header is added here.
+   */
+  async requestForm(
+    path: string,
+    form: FormData,
+    init?: RequestInit,
+  ): Promise<unknown> {
+    const res = await this.fetchRaw(path, {
+      ...init,
+      method: init?.method ?? "POST",
+      body: form,
+    });
+    if (res.status === 204) return undefined;
+    return res.json() as Promise<unknown>;
+  }
+
+  /**
    * A raw GET that returns the response body as a Blob, with the same auth,
    * tenant/workspace headers and error handling as `request`. Used for
    * audited read-only downloads such as platform content attachments.

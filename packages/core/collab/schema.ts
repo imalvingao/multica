@@ -1,0 +1,1005 @@
+import { z } from "zod";
+import type {
+  CollabScope,
+  CollabView,
+  CreateRequirementInput,
+  Receiver,
+  RoleAssignmentInput,
+  TransitionInput,
+} from "./types";
+import { COLLAB_VIEWS, DEFAULT_REQUIREMENT_STATES } from "./types";
+
+/**
+ * Lenient Zod schemas for the collab v1 contract.
+ *
+ * Responses are normalized before parsing so newer servers adding fields or
+ * wrapping template configuration do not blank a page. Unknown enums stay
+ * strings; missing collections default to empty arrays.
+ */
+
+const str = (fallback = "") =>
+  z.preprocess(
+    (value) =>
+      typeof value === "string"
+        ? value
+        : value == null
+          ? fallback
+          : typeof value === "number" || typeof value === "boolean"
+            ? String(value)
+            : fallback,
+    z.string(),
+  );
+
+const optStr = z.preprocess(
+  (value) =>
+    value == null
+      ? undefined
+      : typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : undefined,
+  z.string().optional(),
+);
+
+const nullableStr = z.preprocess(
+  (value) =>
+    value == null
+      ? null
+      : typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : null,
+  z.string().nullable(),
+);
+
+const num = (fallback = 0) =>
+  z.preprocess((value) => {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+  }, z.number().default(fallback));
+
+const bool = (fallback = false) =>
+  z.preprocess(
+    (value) => (typeof value === "boolean" ? value : undefined),
+    z.boolean().default(fallback),
+  );
+
+const listOf = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess(
+    (value) => (Array.isArray(value) ? value : []),
+    z.array(schema).default([]),
+  );
+
+const stringList = z.preprocess(
+  (value) =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [],
+  z.array(z.string()).default([]),
+);
+
+const recordOfUnknown = z.preprocess(
+  (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : {},
+  z.record(z.string(), z.unknown()),
+);
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+const DEFAULT_SCOPE: CollabScope = {
+  kind: "tenant",
+  tenant_id: "",
+};
+
+export const ScopeSchema = z
+  .object({
+    kind: z.preprocess(
+      (value) => (value === "workspace" || value === "project" ? value : "tenant"),
+      z.enum(["tenant", "workspace", "project"]),
+    ),
+    tenant_id: str(""),
+    workspace_id: optStr,
+    project_id: optStr,
+  });
+
+/** Loose scope that never fails parsing (used as a nested field fallback). */
+const SafeScopeSchema = z.preprocess(
+  (value) => (asRecord(value) ?? {}),
+  ScopeSchema,
+).catch(DEFAULT_SCOPE);
+
+export const RoleAssignmentSchema = z.preprocess(
+  (raw) => {
+    if (typeof raw === "string") return { role: raw };
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    return {
+      ...obj,
+      role: obj.role ?? obj.code ?? obj.name ?? "",
+      user: obj.user ?? obj.user_id ?? obj.assignee ?? obj.assignee_id,
+      users: obj.users,
+      name: obj.name,
+      kind: obj.kind,
+    };
+  },
+  z
+    .object({
+      role: str(""),
+      user: nullableStr,
+      users: stringList,
+      name: nullableStr,
+      kind: nullableStr,
+    })
+    .loose(),
+);
+
+export const AttachmentSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    return {
+      ...obj,
+      name: obj.name ?? obj.filename ?? obj.file_name ?? "",
+      size: obj.size ?? obj.size_bytes ?? 0,
+      content_type: obj.content_type ?? obj.mime_type ?? obj.contentType,
+      created_by: obj.created_by ?? obj.uploaded_by ?? obj.uploader_id,
+    };
+  },
+  z
+    .object({
+      id: str(""),
+      requirement_id: nullableStr,
+      name: str(""),
+      size: num(0),
+      content_type: nullableStr,
+      created_by: nullableStr,
+      author_name: nullableStr,
+      created_at: nullableStr,
+      download_url: nullableStr,
+      allowed_actions: stringList,
+    })
+    .loose(),
+);
+
+export const RequirementSchema = z
+  .object({
+    id: str(""),
+    scope: SafeScopeSchema,
+    rev: num(0),
+    state: str(""),
+    type: str(""),
+    title: str(""),
+    owner: nullableStr,
+    priority: nullableStr,
+    values: recordOfUnknown,
+    roles: listOf(RoleAssignmentSchema),
+    template_id: nullableStr,
+    created_by: nullableStr,
+    created_at: nullableStr,
+    updated_at: nullableStr,
+    handover_locked: bool(false),
+    in_flight: bool(false),
+    attachments: listOf(AttachmentSchema),
+    allowed_actions: stringList,
+  })
+  .loose();
+
+export type CollabRoleAssignment = z.infer<typeof RoleAssignmentSchema>;
+export type CollabAttachment = z.infer<typeof AttachmentSchema>;
+export type CollabRequirement = z.infer<typeof RequirementSchema>;
+
+export const RequirementEnvelopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const data = { ...(asRecord(obj.data) ?? {}) };
+    if (Array.isArray(obj.allowed_actions)) {
+      data.allowed_actions = obj.allowed_actions;
+    }
+    return { ...obj, data };
+  },
+  z
+    .object({
+      data: RequirementSchema,
+      allowed_actions: stringList,
+      trace_id: str(""),
+    })
+    .loose(),
+);
+
+export type RequirementEnvelope = z.infer<typeof RequirementEnvelopeSchema>;
+
+const cursorSchema = z.preprocess(
+  (value) =>
+    value == null || value === ""
+      ? null
+      : typeof value === "string"
+        ? value
+        : null,
+  z.string().nullable(),
+);
+
+export const RequirementListSchema = z
+  .object({
+    items: listOf(RequirementSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type RequirementList = z.infer<typeof RequirementListSchema>;
+
+export const NoteSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const author = asRecord(obj.author) ?? asRecord(obj.actor);
+    return {
+      ...obj,
+      kind: obj.kind ?? "comment",
+      author_id: obj.author_id ?? author?.id ?? obj.created_by ?? null,
+      author_name:
+        obj.author_name ??
+        author?.name ??
+        (typeof obj.author === "string" ? obj.author : null),
+    };
+  },
+  z
+    .object({
+      id: str(""),
+      requirement_id: nullableStr,
+      kind: str("comment"),
+      body: str(""),
+      file_ref: nullableStr,
+      author_id: nullableStr,
+      author_name: nullableStr,
+      created_by: nullableStr,
+      created_at: nullableStr,
+      updated_at: nullableStr,
+      rev: num(0),
+      scope: SafeScopeSchema,
+      allowed_actions: stringList,
+    })
+    .loose(),
+);
+
+export type CollabNote = z.infer<typeof NoteSchema>;
+
+export const NoteEnvelopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const data = { ...(asRecord(obj.data) ?? {}) };
+    if (Array.isArray(obj.allowed_actions)) {
+      data.allowed_actions = obj.allowed_actions;
+    }
+    return { ...obj, data };
+  },
+  z
+    .object({
+      data: NoteSchema,
+      allowed_actions: stringList,
+      trace_id: str(""),
+    })
+    .loose(),
+);
+
+export type NoteEnvelope = z.infer<typeof NoteEnvelopeSchema>;
+
+export const NoteListSchema = z
+  .object({
+    items: listOf(NoteSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type NoteList = z.infer<typeof NoteListSchema>;
+
+export const AttachmentListSchema = z
+  .object({
+    items: listOf(AttachmentSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type AttachmentList = z.infer<typeof AttachmentListSchema>;
+
+export const AttachmentEnvelopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const data = { ...(asRecord(obj.data) ?? {}) };
+    if (Array.isArray(obj.allowed_actions)) {
+      data.allowed_actions = obj.allowed_actions;
+    }
+    return { ...obj, data };
+  },
+  z
+    .object({
+      data: AttachmentSchema,
+      allowed_actions: stringList,
+      trace_id: str(""),
+    })
+    .loose(),
+);
+
+export type AttachmentEnvelope = z.infer<typeof AttachmentEnvelopeSchema>;
+
+export const ReviewSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const reviewer = asRecord(obj.reviewer) ?? asRecord(obj.author);
+    return {
+      ...obj,
+      reviewer_id: obj.reviewer_id ?? reviewer?.id ?? obj.created_by ?? null,
+      reviewer_name:
+        obj.reviewer_name ??
+        reviewer?.name ??
+        (typeof obj.reviewer === "string" ? obj.reviewer : null),
+    };
+  },
+  z
+    .object({
+      id: str(""),
+      requirement_id: nullableStr,
+      result: str(""),
+      opinion: str(""),
+      reviewer_id: nullableStr,
+      reviewer_name: nullableStr,
+      created_by: nullableStr,
+      created_at: nullableStr,
+      rev: num(0),
+      scope: SafeScopeSchema,
+      allowed_actions: stringList,
+    })
+    .loose(),
+);
+
+export type CollabReview = z.infer<typeof ReviewSchema>;
+
+export const ReviewEnvelopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const data = { ...(asRecord(obj.data) ?? {}) };
+    if (Array.isArray(obj.allowed_actions)) {
+      data.allowed_actions = obj.allowed_actions;
+    }
+    return { ...obj, data };
+  },
+  z
+    .object({
+      data: ReviewSchema,
+      allowed_actions: stringList,
+      trace_id: str(""),
+    })
+    .loose(),
+);
+
+export type ReviewEnvelope = z.infer<typeof ReviewEnvelopeSchema>;
+
+export const ReviewListSchema = z
+  .object({
+    items: listOf(ReviewSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type ReviewList = z.infer<typeof ReviewListSchema>;
+
+export const TemplateFieldOptionSchema = z.preprocess(
+  (raw) => {
+    if (typeof raw === "string") return { value: raw, label: raw };
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const value = obj.value ?? obj.code ?? obj.key ?? obj.label ?? "";
+    return { ...obj, value, label: obj.label ?? obj.name ?? value };
+  },
+  z.object({ value: str(""), label: str("") }).loose(),
+);
+
+export type TemplateFieldOption = z.infer<typeof TemplateFieldOptionSchema>;
+
+export const TemplateFieldSchema = z.preprocess(
+  (raw) => {
+    if (typeof raw === "string") {
+      return {
+        key: raw,
+        label: raw,
+        type: "text",
+        required: false,
+        required_on_transition: false,
+        options: [],
+      };
+    }
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const key = obj.key ?? obj.code ?? obj.name ?? obj.id ?? "";
+    const rawOptions = Array.isArray(obj.options)
+      ? obj.options
+      : Array.isArray(obj.enum)
+        ? obj.enum
+        : [];
+    const type = typeof obj.type === "string" && obj.type ? obj.type : "text";
+    return {
+      ...obj,
+      key,
+      label: obj.label ?? obj.title ?? obj.name ?? key,
+      type,
+      required: obj.required === true,
+      required_on_transition:
+        obj.required_on_transition === true ||
+        obj.required_for_transition === true,
+      options: rawOptions,
+    };
+  },
+  z
+    .object({
+      key: str(""),
+      label: str(""),
+      type: str("text"),
+      required: bool(false),
+      required_on_transition: bool(false),
+      options: listOf(TemplateFieldOptionSchema),
+    })
+    .loose(),
+);
+
+export type TemplateField = z.infer<typeof TemplateFieldSchema>;
+
+export const TemplateStateSchema = z.preprocess(
+  (raw) => {
+    if (typeof raw === "string") return { code: raw, label: raw };
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const code = obj.code ?? obj.name ?? obj.state ?? obj.key ?? "";
+    return {
+      ...obj,
+      code,
+      label: obj.label ?? obj.title ?? obj.name ?? code,
+      initial: obj.initial === true || obj.is_initial === true || obj.start === true,
+    };
+  },
+  z
+    .object({
+      code: str(""),
+      label: str(""),
+      initial: bool(false),
+    })
+    .loose(),
+);
+
+export type TemplateState = z.infer<typeof TemplateStateSchema>;
+
+/*
+ * Edge requirement flags distinguish "absent" (apply defaults) from an
+ * explicit boolean. Anything non-boolean degrades to undefined.
+ */
+const optBool = z.preprocess(
+  (value) => (typeof value === "boolean" ? value : undefined),
+  z.boolean().optional(),
+);
+
+export const TemplateEdgeSchema = z.preprocess(
+  (raw) => {
+    if (Array.isArray(raw)) {
+      return { from: raw[0] ?? "", to: raw[1] ?? "" };
+    }
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const from = obj.from ?? obj.from_state ?? obj.source ?? "";
+    const to = obj.to ?? obj.to_state ?? obj.target ?? "";
+    const requiredFields = Array.isArray(obj.required_fields)
+      ? obj.required_fields.filter((item): item is string => typeof item === "string")
+      : Array.isArray(obj.fields)
+        ? obj.fields.filter((item): item is string => typeof item === "string")
+        : [];
+    const commentFlag =
+      typeof obj.requires_comment === "boolean"
+        ? obj.requires_comment
+        : typeof obj.comment_required === "boolean"
+          ? obj.comment_required
+          : typeof obj.required_comment === "boolean"
+            ? obj.required_comment
+            : undefined;
+    const receiverFlag =
+      typeof obj.requires_receivers === "boolean"
+        ? obj.requires_receivers
+        : typeof obj.receivers_required === "boolean"
+          ? obj.receivers_required
+          : undefined;
+    return {
+      ...obj,
+      from,
+      to,
+      requires_comment: commentFlag,
+      requires_receivers: receiverFlag,
+      required_fields: requiredFields,
+    };
+  },
+  z
+    .object({
+      from: str(""),
+      to: str(""),
+      label: nullableStr,
+      requires_comment: optBool,
+      requires_receivers: optBool,
+      required_fields: stringList,
+    })
+    .loose(),
+);
+
+export type TemplateEdge = z.infer<typeof TemplateEdgeSchema>;
+
+export const TemplateRoleSchema = z.preprocess(
+  (raw) => {
+    if (typeof raw === "string") return { role: raw, label: raw };
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const role = obj.role ?? obj.code ?? obj.name ?? "";
+    return { ...obj, role, label: obj.label ?? obj.title ?? obj.name ?? role };
+  },
+  z
+    .object({
+      role: str(""),
+      label: str(""),
+      required: bool(false),
+    })
+    .loose(),
+);
+
+export type TemplateRole = z.infer<typeof TemplateRoleSchema>;
+
+const TemplateBaseSchema = z
+  .object({
+    id: str(""),
+    scope: SafeScopeSchema,
+    rev: num(0),
+    state: str(""),
+    type: str(""),
+    name: str(""),
+    description: nullableStr,
+    fields: listOf(TemplateFieldSchema),
+    states: listOf(TemplateStateSchema),
+    edges: listOf(TemplateEdgeSchema),
+    roles: listOf(TemplateRoleSchema),
+    allowed_actions: stringList,
+    created_at: nullableStr,
+    updated_at: nullableStr,
+  })
+  .loose();
+
+const normalizeEdges = (raw: unknown): unknown => {
+  if (Array.isArray(raw)) return raw;
+  const obj = asRecord(raw);
+  if (!obj) return [];
+  const edges: Array<{ from: string; to: string }> = [];
+  for (const [from, targets] of Object.entries(obj)) {
+    if (Array.isArray(targets)) {
+      for (const target of targets) {
+        if (typeof target === "string") edges.push({ from, to: target });
+      }
+    } else if (typeof targets === "string") {
+      edges.push({ from, to: targets });
+    }
+  }
+  return edges;
+};
+
+export const TemplateSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const config = asRecord(obj.config) ?? {};
+    const merged = { ...config, ...obj };
+    const mergedObj = asRecord(merged) ?? {};
+    const name = mergedObj.name ?? mergedObj.title ?? config.name ?? "";
+    return {
+      ...merged,
+      name,
+      fields: mergedObj.fields ?? config.fields ?? [],
+      states: mergedObj.states ?? config.states ?? [],
+      edges: normalizeEdges(mergedObj.edges ?? config.edges),
+      roles: mergedObj.roles ?? config.roles ?? [],
+    };
+  },
+  TemplateBaseSchema,
+);
+
+export type RequirementTemplate = z.infer<typeof TemplateSchema>;
+
+export const TemplateEnvelopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const data = { ...(asRecord(obj.data) ?? {}) };
+    if (Array.isArray(obj.allowed_actions)) {
+      data.allowed_actions = obj.allowed_actions;
+    }
+    return { ...obj, data };
+  },
+  z
+    .object({
+      data: TemplateSchema,
+      allowed_actions: stringList,
+      trace_id: str(""),
+    })
+    .loose(),
+);
+
+export type TemplateEnvelope = z.infer<typeof TemplateEnvelopeSchema>;
+
+export const TemplateListSchema = z
+  .object({
+    items: listOf(TemplateSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type TemplateList = z.infer<typeof TemplateListSchema>;
+
+export const EventSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    const actor = asRecord(obj.actor) ?? asRecord(obj.operator);
+    const action = obj.action ?? obj.event_type ?? obj.type ?? obj.summary ?? "";
+    return {
+      ...obj,
+      action,
+      actor_id: obj.actor_id ?? actor?.id ?? obj.user_id ?? obj.created_by ?? null,
+      actor_name:
+        obj.actor_name ??
+        actor?.name ??
+        (typeof obj.actor === "string" ? obj.actor : null),
+      actor_type: obj.actor_type ?? actor?.type ?? null,
+      created_at: obj.created_at ?? obj.occurred_at ?? obj.at ?? null,
+    };
+  },
+  z
+    .object({
+      id: str(""),
+      action: str(""),
+      summary: nullableStr,
+      entity_type: nullableStr,
+      entity_id: nullableStr,
+      actor_id: nullableStr,
+      actor_name: nullableStr,
+      actor_type: nullableStr,
+      created_at: nullableStr,
+      from_state: nullableStr,
+      to_state: nullableStr,
+    })
+    .loose(),
+);
+
+export type CollabEvent = z.infer<typeof EventSchema>;
+
+export const EventListSchema = z
+  .object({
+    items: listOf(EventSchema),
+    next_cursor: cursorSchema,
+    trace_id: str(""),
+  })
+  .loose();
+
+export type EventList = z.infer<typeof EventListSchema>;
+
+export const CollabErrorEnvelopeSchema = z
+  .object({
+    code: str(""),
+    message: str(""),
+    field: optStr,
+    trace_id: str(""),
+    retryable: bool(false),
+  })
+  .loose();
+
+export type CollabErrorEnvelope = z.infer<typeof CollabErrorEnvelopeSchema>;
+
+export const EMPTY_SCOPE: CollabScope = { kind: "tenant", tenant_id: "" };
+
+export function emptyRequirement(scope: CollabScope = EMPTY_SCOPE): CollabRequirement {
+  return {
+    id: "",
+    scope,
+    rev: 0,
+    state: "",
+    type: "",
+    title: "",
+    owner: null,
+    priority: null,
+    values: {},
+    roles: [],
+    template_id: null,
+    created_by: null,
+    created_at: null,
+    updated_at: null,
+    handover_locked: false,
+    in_flight: false,
+    attachments: [],
+    allowed_actions: [],
+  };
+}
+
+export function emptyRequirementEnvelope(scope?: CollabScope): RequirementEnvelope {
+  return {
+    data: emptyRequirement(scope),
+    allowed_actions: [],
+    trace_id: "",
+  };
+}
+
+export function emptyRequirementList(): RequirementList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+export function emptyNoteEnvelope(scope?: CollabScope): NoteEnvelope {
+  return {
+    data: {
+      id: "",
+      requirement_id: null,
+      kind: "comment",
+      body: "",
+      file_ref: null,
+      author_id: null,
+      author_name: null,
+      created_by: null,
+      created_at: null,
+      updated_at: null,
+      rev: 0,
+      scope: scope ?? DEFAULT_SCOPE,
+      allowed_actions: [],
+    },
+    allowed_actions: [],
+    trace_id: "",
+  };
+}
+
+export function emptyNoteList(): NoteList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+export function emptyAttachmentEnvelope(): AttachmentEnvelope {
+  return {
+    data: {
+      id: "",
+      requirement_id: null,
+      name: "",
+      size: 0,
+      content_type: null,
+      created_by: null,
+      author_name: null,
+      created_at: null,
+      download_url: null,
+      allowed_actions: [],
+    },
+    allowed_actions: [],
+    trace_id: "",
+  };
+}
+
+export function emptyAttachmentList(): AttachmentList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+export function emptyReviewEnvelope(scope?: CollabScope): ReviewEnvelope {
+  return {
+    data: {
+      id: "",
+      requirement_id: null,
+      result: "",
+      opinion: "",
+      reviewer_id: null,
+      reviewer_name: null,
+      created_by: null,
+      created_at: null,
+      rev: 0,
+      scope: scope ?? DEFAULT_SCOPE,
+      allowed_actions: [],
+    },
+    allowed_actions: [],
+    trace_id: "",
+  };
+}
+
+export function emptyReviewList(): ReviewList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+export function emptyTemplate(): RequirementTemplate {
+  return {
+    id: "",
+    scope: DEFAULT_SCOPE,
+    rev: 0,
+    state: "",
+    type: "",
+    name: "",
+    description: null,
+    fields: [],
+    states: [],
+    edges: [],
+    roles: [],
+    allowed_actions: [],
+    created_at: null,
+    updated_at: null,
+  };
+}
+
+export function emptyTemplateEnvelope(): TemplateEnvelope {
+  return { data: emptyTemplate(), allowed_actions: [], trace_id: "" };
+}
+
+export function emptyTemplateList(): TemplateList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+export function emptyEventList(): EventList {
+  return { items: [], next_cursor: null, trace_id: "" };
+}
+
+// ---------------------------------------------------------------------------
+// Helpers shared by core and views
+// ---------------------------------------------------------------------------
+
+export function normalizeScope(scope: CollabScope): CollabScope {
+  if (scope.kind === "tenant") {
+    return { kind: "tenant", tenant_id: scope.tenant_id.trim() };
+  }
+  if (scope.kind === "workspace") {
+    return {
+      kind: "workspace",
+      tenant_id: scope.tenant_id.trim(),
+      workspace_id: (scope.workspace_id ?? "").trim(),
+    };
+  }
+  return {
+    kind: "project",
+    tenant_id: scope.tenant_id.trim(),
+    workspace_id: (scope.workspace_id ?? "").trim(),
+    project_id: (scope.project_id ?? "").trim(),
+  };
+}
+
+export function scopeToQuery(scope: CollabScope): Record<string, string | undefined> {
+  const normalized = normalizeScope(scope);
+  return {
+    scope_kind: normalized.kind,
+    tenant_id: normalized.tenant_id || undefined,
+    workspace_id: normalized.kind === "tenant" ? undefined : normalized.workspace_id,
+    project_id: normalized.kind === "project" ? normalized.project_id : undefined,
+  };
+}
+
+export function scopeLabelKey(kind: string): string {
+  return kind === "workspace" || kind === "project" ? `scope.${kind}` : "scope.tenant";
+}
+
+export function templateInitialState(template: RequirementTemplate | null | undefined): string {
+  if (!template) return "";
+  const initial = template.states.find((state) => state.initial);
+  if (initial?.code) return initial.code;
+  const draft = template.states.find((state) => state.code === "draft");
+  if (draft?.code) return draft.code;
+  return template.states[0]?.code ?? "";
+}
+
+export function allowedTransitionTargets(
+  template: RequirementTemplate | null | undefined,
+  state: string,
+): string[] {
+  if (!template || !state) return [];
+  const seen = new Set<string>();
+  for (const edge of template.edges) {
+    if (edge.from !== state) continue;
+    if (!edge.to || edge.to === state) continue;
+    seen.add(edge.to);
+  }
+  return [...seen];
+}
+
+export function findTransitionEdge(
+  template: RequirementTemplate | null | undefined,
+  state: string,
+  target: string,
+): TemplateEdge | null {
+  if (!template) return null;
+  return (
+    template.edges.find((edge) => edge.from === state && edge.to === target) ?? null
+  );
+}
+
+export function isCollabView(value: unknown): value is CollabView {
+  return typeof value === "string" && (COLLAB_VIEWS as readonly string[]).includes(value);
+}
+
+export function requirementStateLabelKey(state: string): string | null {
+  return (DEFAULT_REQUIREMENT_STATES as readonly string[]).includes(state)
+    ? `state.${state}`
+    : null;
+}
+
+/** Build the wire body for POST /requirements from validated form input. */
+export function buildRequirementCreateBody(input: CreateRequirementInput): Record<string, unknown> {
+  const roles = input.roles
+    .filter((role): role is RoleAssignmentInput => !!role && typeof role.role === "string")
+    .map((role) => {
+      const entry: Record<string, unknown> = { role: role.role.trim() };
+      if (role.user && role.user.trim()) entry.user = role.user.trim();
+      if (role.users && role.users.length > 0) {
+        const users = role.users.map((u) => u.trim()).filter(Boolean);
+        if (users.length > 0) entry.users = users;
+      }
+      return entry;
+    })
+    .filter((entry) => typeof entry.role === "string" && entry.role.length > 0);
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input.values ?? {})) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && value.trim() === "") continue;
+    values[key] = typeof value === "string" ? value.trim() : value;
+  }
+  return {
+    scope: normalizeScope(input.scope),
+    type: input.type.trim(),
+    title: input.title.trim(),
+    owner: input.owner.trim(),
+    priority: input.priority.trim(),
+    values,
+    roles,
+  };
+}
+
+/** Build the wire body for POST /requirements/{id}/transition. */
+export function buildTransitionBody(input: TransitionInput): Record<string, unknown> {
+  const body: Record<string, unknown> = { to: input.to.trim() };
+  if (typeof input.comment === "string" && input.comment.trim() !== "") {
+    body.comment = input.comment.trim();
+  }
+  if (input.receivers && input.receivers.length > 0) {
+    body.receivers = input.receivers
+      .map((receiver) => ({ kind: receiver.kind, id: receiver.id.trim() }))
+      .filter((receiver) => receiver.id.length > 0);
+  }
+  if (input.values && Object.keys(input.values).length > 0) {
+    const values: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input.values)) {
+      if (value === undefined || value === null) continue;
+      if (typeof value === "string" && value.trim() === "") continue;
+      values[key] = typeof value === "string" ? value.trim() : value;
+    }
+    if (Object.keys(values).length > 0) body.values = values;
+  }
+  return body;
+}
+
+export function receiversFromRaw(raw: unknown): Receiver[] {
+  if (!Array.isArray(raw)) return [];
+  const receivers: Receiver[] = [];
+  for (const item of raw) {
+    const obj = asRecord(item);
+    if (!obj) continue;
+    const kind = obj.kind === "agent" ? "agent" : "user";
+    const id = typeof obj.id === "string" ? obj.id : "";
+    if (id) receivers.push({ kind, id });
+  }
+  return receivers;
+}
+
+export { optBool as optionalBooleanSchema, recordOfUnknown };

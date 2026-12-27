@@ -1,0 +1,653 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COLLAB_MAX_ATTACHMENT_BYTES } from "@multica/core/collab/types";
+import { renderWithI18n } from "../test/i18n";
+import { CollabRequirementDetailPage } from "./requirement-detail-page";
+import {
+  TEST_IDS,
+  TEST_TEMPLATE,
+  findCalls,
+  installCollabServer,
+  makeRequirement,
+  type CollabTestRequest,
+  type CollabTestResponse,
+} from "../test/collab-harness";
+
+vi.mock("@multica/core/auth", () => ({
+  useAuthStore: (selector: (state: { user: { id: string } }) => unknown) =>
+    selector({ user: { id: "tester" } }),
+}));
+
+function renderDetail(requirementId = TEST_IDS.requirement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return renderWithI18n(
+    <QueryClientProvider client={qc}>
+      <CollabRequirementDetailPage requirementId={requirementId} />
+    </QueryClientProvider>,
+  );
+}
+
+const DETAIL_PATH = `/api/collab/v1/requirements/${TEST_IDS.requirement}`;
+const TEMPLATE_PATH = `/api/collab/v1/templates/${TEST_IDS.template}`;
+const NOTES_PATH = `${DETAIL_PATH}/notes`;
+const REVIEWS_PATH = `${DETAIL_PATH}/reviews`;
+const TRANSITION_PATH = `${DETAIL_PATH}/transition`;
+const ATTACHMENTS_PATH = "/api/collab/v1/attachments";
+const EVENTS_PATH = "/api/collab/v1/events";
+
+interface DetailServerState {
+  requirement?: Record<string, unknown>;
+  allowedActions?: string[];
+  template?: Record<string, unknown>;
+  notes?: Record<string, unknown>[];
+  reviews?: Record<string, unknown>[];
+  attachments?: Record<string, unknown>[];
+  events?: Record<string, unknown>[];
+  transitionResponse?: CollabTestResponse;
+  detailStatus?: number;
+  detailBody?: unknown;
+  onRequest?: (request: CollabTestRequest) => CollabTestResponse | undefined;
+}
+
+function installDetailServer(state: DetailServerState = {}) {
+  let requirement = makeRequirement(state.requirement ?? {});
+  const template = state.template ?? TEST_TEMPLATE;
+  const notes = [...(state.notes ?? [])];
+  const reviews = [...(state.reviews ?? [])];
+  const attachments = [...(state.attachments ?? [])];
+  const events = [...(state.events ?? [])];
+  const envelopeActions = state.allowedActions ?? ["update", "transition"];
+
+  const server = installCollabServer((request) => {
+    const override = state.onRequest?.(request);
+    if (override) return override;
+    const { pathname } = request.url;
+    if (request.method === "GET" && pathname === DETAIL_PATH) {
+      if (state.detailStatus !== undefined) {
+        return {
+          status: state.detailStatus,
+          body: state.detailBody ?? { code: "INTERNAL", message: "boom", trace_id: "t" },
+        };
+      }
+      return {
+        body: {
+          data: requirement,
+          allowed_actions: envelopeActions,
+          trace_id: "t-detail",
+        },
+      };
+    }
+    if (request.method === "GET" && pathname === TEMPLATE_PATH) {
+      return {
+        body: { data: template, allowed_actions: [], trace_id: "t-template" },
+      };
+    }
+    if (request.method === "GET" && pathname === NOTES_PATH) {
+      return { body: { items: notes, next_cursor: null, trace_id: "t-notes" } };
+    }
+    if (request.method === "GET" && pathname === REVIEWS_PATH) {
+      return { body: { items: reviews, next_cursor: null, trace_id: "t-reviews" } };
+    }
+    if (request.method === "GET" && pathname === ATTACHMENTS_PATH) {
+      return {
+        body: { items: attachments, next_cursor: null, trace_id: "t-attachments" },
+      };
+    }
+    if (request.method === "GET" && pathname === EVENTS_PATH) {
+      return { body: { items: events, next_cursor: null, trace_id: "t-events" } };
+    }
+    if (request.method === "POST" && pathname === NOTES_PATH) {
+      const body = request.body as { kind: string; body: string };
+      const note = {
+        id: "99999999-9999-4999-8999-999999999991",
+        requirement_id: TEST_IDS.requirement,
+        kind: body.kind,
+        body: body.body,
+        author_name: "Tester",
+        created_at: "2026-01-04T00:00:00Z",
+      };
+      notes.push(note);
+      return { body: { data: note, allowed_actions: [], trace_id: "t-note" } };
+    }
+    if (request.method === "POST" && pathname === REVIEWS_PATH) {
+      const body = request.body as { result: string; opinion: string };
+      const review = {
+        id: "99999999-9999-4999-8999-999999999992",
+        requirement_id: TEST_IDS.requirement,
+        result: body.result,
+        opinion: body.opinion,
+        reviewer_name: "Tester",
+        created_at: "2026-01-04T00:00:00Z",
+      };
+      reviews.push(review);
+      return { body: { data: review, allowed_actions: [], trace_id: "t-review" } };
+    }
+    if (request.method === "POST" && pathname === ATTACHMENTS_PATH) {
+      const form = request.rawBody as FormData;
+      const file = form.get("file") as File | null;
+      const attachment = {
+        id: "99999999-9999-4999-8999-999999999993",
+        requirement_id: form.get("requirement_id") ?? null,
+        name: file?.name ?? "upload.bin",
+        size: file?.size ?? 0,
+        content_type: file?.type ?? null,
+        created_by: TEST_IDS.owner,
+        created_at: "2026-01-04T00:00:00Z",
+      };
+      attachments.push(attachment);
+      return { body: { data: attachment, allowed_actions: [], trace_id: "t-attach" } };
+    }
+    if (request.method === "POST" && pathname === TRANSITION_PATH) {
+      if (state.transitionResponse) return state.transitionResponse;
+      const body = request.body as { to: string };
+      requirement = makeRequirement({
+        ...requirement,
+        state: body.to,
+        rev: Number(requirement.rev) + 1,
+      });
+      return {
+        body: {
+          data: requirement,
+          allowed_actions: envelopeActions,
+          trace_id: "t-transition",
+        },
+      };
+    }
+    return undefined;
+  });
+  return server;
+}
+
+const baseNotes = [
+  {
+    id: "99999999-9999-4999-8999-999999999901",
+    requirement_id: TEST_IDS.requirement,
+    kind: "clarification",
+    body: "Need more detail",
+    author_name: "Alice",
+    created_at: "2026-01-02T04:00:00Z",
+  },
+];
+const baseReviews = [
+  {
+    id: "99999999-9999-4999-8999-999999999902",
+    requirement_id: TEST_IDS.requirement,
+    result: "pass",
+    opinion: "Baseline looks good",
+    reviewer_name: "Bob",
+    created_at: "2026-01-02T05:00:00Z",
+  },
+];
+const baseAttachments = [
+  {
+    id: "99999999-9999-4999-8999-999999999903",
+    requirement_id: TEST_IDS.requirement,
+    name: "spec.pdf",
+    size: 2048,
+    content_type: "application/pdf",
+    created_by: TEST_IDS.owner,
+    created_at: "2026-01-02T06:00:00Z",
+  },
+];
+const baseEvents = [
+  {
+    id: "99999999-9999-4999-8999-999999999904",
+    action: "transitioned",
+    from_state: "draft",
+    to_state: "clarifying",
+    actor_name: "Alice",
+    created_at: "2026-01-02T07:00:00Z",
+    summary: "Moved to clarifying",
+  },
+];
+
+let server: ReturnType<typeof installCollabServer>;
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("CollabRequirementDetailPage", () => {
+  it("renders fields, roles, comments, reviews, attachments and history for authorized users", async () => {
+    const user = userEvent.setup();
+    server = installDetailServer({
+      notes: baseNotes,
+      reviews: baseReviews,
+      attachments: baseAttachments,
+      events: baseEvents,
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(screen.getByText("Teams need a shared intake flow")).toBeVisible();
+    expect(screen.getAllByText("Clarifying").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(TEST_IDS.owner, { selector: "dd" }).length).toBeGreaterThanOrEqual(2);
+    expect(await screen.findByText("Need more detail")).toBeVisible();
+    expect(await screen.findByText("Baseline looks good")).toBeVisible();
+    expect(await screen.findByText("spec.pdf")).toBeVisible();
+    expect(await screen.findByText("Moved to clarifying")).toBeVisible();
+    expect(screen.getAllByText("Clarification").length).toBeGreaterThan(0);
+
+    const notesCall = findCalls(server.calls, "GET", NOTES_PATH)[0]!;
+    expect(notesCall.method).toBe("GET");
+    const eventsCall = findCalls(server.calls, "GET", EVENTS_PATH)[0]!;
+    expect(eventsCall.url.searchParams.get("entity")).toBe(
+      `requirement:${TEST_IDS.requirement}`,
+    );
+    expect(eventsCall.url.searchParams.get("format")).toBe("json");
+    expect(findCalls(server.calls, "GET", REVIEWS_PATH)).toHaveLength(1);
+    const attachmentsCall = findCalls(server.calls, "GET", ATTACHMENTS_PATH)[0]!;
+    expect(attachmentsCall.url.searchParams.get("requirement_id")).toBe(
+      TEST_IDS.requirement,
+    );
+    expect(attachmentsCall.url.searchParams.get("scope_kind")).toBe("workspace");
+    expect(attachmentsCall.url.searchParams.get("tenant_id")).toBe(TEST_IDS.tenant);
+
+    // Add a clarification note.
+    await user.selectOptions(screen.getByLabelText("Type"), "clarification");
+    await user.type(screen.getByLabelText("Message"), "Clarified the scope");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", NOTES_PATH)).toHaveLength(1);
+    });
+    const notePost = findCalls(server.calls, "POST", NOTES_PATH)[0]!;
+    expect(notePost.body).toEqual({
+      kind: "clarification",
+      body: "Clarified the scope",
+    });
+    expect(notePost.headers["Idempotency-Key"]).toBeTruthy();
+    expect(notePost.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
+    expect(await screen.findByText("Clarified the scope")).toBeVisible();
+
+    // Record a review opinion.
+    await user.selectOptions(
+      screen.getByLabelText("Result", { selector: "select" }),
+      "pass",
+    );
+    await user.type(screen.getByLabelText("Opinion"), "Ready for baseline");
+    await user.click(screen.getByRole("button", { name: "Save review" }));
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", REVIEWS_PATH)).toHaveLength(1);
+    });
+    const reviewPost = findCalls(server.calls, "POST", REVIEWS_PATH)[0]!;
+    expect(reviewPost.body).toEqual({
+      result: "pass",
+      opinion: "Ready for baseline",
+    });
+    expect(reviewPost.headers["Idempotency-Key"]).toBeTruthy();
+    expect(await screen.findByText("Ready for baseline")).toBeVisible();
+
+    // Upload a valid attachment through the multipart boundary.
+    const fileInput = screen.getByLabelText("Upload attachment");
+    await user.upload(
+      fileInput,
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", ATTACHMENTS_PATH)).toHaveLength(1);
+    });
+    const uploadPost = findCalls(server.calls, "POST", ATTACHMENTS_PATH)[0]!;
+    expect(uploadPost.rawBody).toBeInstanceOf(FormData);
+    const form = uploadPost.rawBody as FormData;
+    expect(JSON.parse(String(form.get("scope")))).toMatchObject({
+      kind: "workspace",
+      tenant_id: TEST_IDS.tenant,
+      workspace_id: TEST_IDS.workspace,
+    });
+    expect(form.get("requirement_id")).toBe(TEST_IDS.requirement);
+    expect((form.get("file") as File).name).toBe("notes.txt");
+    expect(uploadPost.headers["Idempotency-Key"]).toBeTruthy();
+    expect(uploadPost.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
+    expect(await screen.findByText("notes.txt")).toBeVisible();
+  });
+
+  it("rejects SVG and oversized attachments before sending a request", async () => {
+    const user = userEvent.setup();
+    server = installDetailServer();
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const fileInput = screen.getByLabelText("Upload attachment");
+
+    await user.upload(
+      fileInput,
+      new File(["<svg xmlns='http://www.w3.org/2000/svg'/>"], "diagram.svg", {
+        type: "image/svg+xml",
+      }),
+    );
+    expect(await screen.findByText("SVG files are not accepted.")).toBeVisible();
+    expect(fileInput).toHaveAttribute("aria-invalid", "true");
+    expect(findCalls(server.calls, "POST", ATTACHMENTS_PATH)).toHaveLength(0);
+
+    const huge = new File(["x"], "huge.bin", {
+      type: "application/octet-stream",
+    });
+    Object.defineProperty(huge, "size", {
+      value: COLLAB_MAX_ATTACHMENT_BYTES + 1,
+    });
+    await user.upload(fileInput, huge);
+    expect(await screen.findByText("This file exceeds the 50 MB limit.")).toBeVisible();
+    expect(findCalls(server.calls, "POST", ATTACHMENTS_PATH)).toHaveLength(0);
+  });
+
+  it("hides write entries, comments and history when the item has no allowed actions", async () => {
+    server = installDetailServer({
+      requirement: { allowed_actions: [] },
+      allowedActions: [],
+      notes: baseNotes,
+      reviews: baseReviews,
+      attachments: baseAttachments,
+      events: baseEvents,
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(screen.getByText("Read only")).toBeVisible();
+    expect(screen.getByText("View only")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Transition" })).toBeNull();
+    expect(screen.queryByText("Clarifications & comments")).toBeNull();
+    expect(screen.queryByText("Review records")).toBeNull();
+    expect(screen.queryByText("Attachments")).toBeNull();
+    expect(screen.queryByText("Change history")).toBeNull();
+    expect(screen.queryByText("Need more detail")).toBeNull();
+    expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(screen.queryByLabelText("Upload attachment")).toBeNull();
+    expect(screen.queryByText("Operation in progress")).toBeNull();
+
+    await waitFor(() => {
+      expect(findCalls(server.calls, "GET", NOTES_PATH)).toHaveLength(0);
+      expect(findCalls(server.calls, "GET", REVIEWS_PATH)).toHaveLength(0);
+      expect(findCalls(server.calls, "GET", ATTACHMENTS_PATH)).toHaveLength(0);
+      expect(findCalls(server.calls, "GET", EVENTS_PATH)).toHaveLength(0);
+    });
+    expect(findCalls(server.calls, "GET", TEMPLATE_PATH)).toHaveLength(1);
+  });
+
+  it("shows lock and in-flight notices on the detail page", async () => {
+    server = installDetailServer({
+      requirement: { handover_locked: true, in_flight: true },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(screen.getByText("Handover locked")).toBeVisible();
+    expect(screen.getByText("Operation in progress")).toBeVisible();
+  });
+
+  it("shows a not-found state when the requirement is missing", async () => {
+    server = installDetailServer({
+      detailStatus: 404,
+      detailBody: { code: "NOT_FOUND", message: "missing", trace_id: "t" },
+    });
+    renderDetail();
+
+    expect(await screen.findByText("Requirement not found")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Transition" })).toBeNull();
+  });
+
+  it("shows an access-denied state for DENIED and HUMAN_REQUIRED responses", async () => {
+    server = installDetailServer({
+      detailStatus: 403,
+      detailBody: { code: "DENIED", message: "nope", trace_id: "t" },
+    });
+    const { unmount } = renderDetail();
+    expect(await screen.findByText("Access denied")).toBeVisible();
+    unmount();
+
+    server = installDetailServer({
+      detailStatus: 403,
+      detailBody: { code: "HUMAN_REQUIRED", message: "confirm", trace_id: "t" },
+    });
+    renderDetail();
+    expect(await screen.findByText("Access denied")).toBeVisible();
+  });
+
+  it("offers retry when loading the requirement fails", async () => {
+    const user = userEvent.setup();
+    server = installDetailServer({
+      detailStatus: 500,
+      detailBody: { code: "INTERNAL", message: "boom", trace_id: "t" },
+    });
+    renderDetail();
+
+    expect(await screen.findByText("The server hit an unexpected error.")).toBeVisible();
+    const before = findCalls(server.calls, "GET", DETAIL_PATH).length;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(findCalls(server.calls, "GET", DETAIL_PATH).length).toBeGreaterThan(before);
+    });
+  });
+});
+
+describe("CollabTransitionDialog", () => {
+  async function openTransition() {
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: "Transition" });
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog");
+    return { user, dialog };
+  }
+
+  it("shows only allowed targets and validates required comment, fields and receivers", async () => {
+    const user = userEvent.setup();
+    server = installDetailServer();
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    await user.click(await screen.findByRole("button", { name: "Transition" }));
+    const dialog = await screen.findByRole("dialog");
+
+    const target = within(dialog).getByLabelText("Target state") as HTMLSelectElement;
+    expect(Array.from(target.options).map((option) => option.value)).toEqual([
+      "",
+      "reviewing",
+    ]);
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+    expect(submit).toBeDisabled();
+
+    await user.selectOptions(target, "reviewing");
+    expect(within(dialog).queryByText("Handover receivers")).toBeNull();
+
+    await user.click(submit);
+    const errors = await within(dialog).findAllByText("This field is required.");
+    expect(errors.length).toBeGreaterThanOrEqual(3);
+    expect(dialog.querySelector("#collab-transition-comment")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(dialog.querySelector("#collab-transition-field-level")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(dialog.querySelector("#collab-transition-field-budget")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
+
+    await user.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready for review",
+    );
+    await user.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await user.type(
+      dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
+      "42",
+    );
+    await user.click(submit);
+
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    });
+    const post = findCalls(server.calls, "POST", TRANSITION_PATH)[0]!;
+    expect(post.headers["If-Match"]).toBe("3");
+    expect(post.headers["Idempotency-Key"]).toBeTruthy();
+    expect(post.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
+    expect(post.body).toEqual({
+      to: "reviewing",
+      comment: "Ready for review",
+      values: { level: "p0", budget: 42 },
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect((await screen.findAllByText("In review")).length).toBeGreaterThan(0);
+  });
+
+  it("validates handover receivers before submitting and sends the receiver payload", async () => {
+    const user = userEvent.setup();
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+    };
+    server = installDetailServer({
+      requirement: { state: "reviewing" },
+      template,
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    await user.click(await screen.findByRole("button", { name: "Transition" }));
+    const dialog = await screen.findByRole("dialog");
+
+    const target = within(dialog).getByLabelText("Target state") as HTMLSelectElement;
+    expect(Array.from(target.options).map((option) => option.value)).toEqual([
+      "",
+      "handing_over",
+      "done",
+    ]);
+
+    await user.selectOptions(target, "handing_over");
+    expect(within(dialog).getByText("Handover receivers")).toBeVisible();
+    const receiverId = within(dialog).getByLabelText("Receiver ID");
+    await user.type(receiverId, "not-a-uuid");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(await within(dialog).findByText("Enter a valid value.")).toBeVisible();
+    expect(receiverId).toHaveAttribute("aria-invalid", "true");
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
+
+    await user.clear(receiverId);
+    await user.type(receiverId, TEST_IDS.owner);
+    await user.selectOptions(
+      within(dialog).getByLabelText("Receiver type"),
+      "user",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    });
+    const post = findCalls(server.calls, "POST", TRANSITION_PATH)[0]!;
+    expect(post.headers["If-Match"]).toBe("3");
+    expect(post.body).toEqual({
+      to: "handing_over",
+      receivers: [{ kind: "user", id: TEST_IDS.owner }],
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("disables transitions while the requirement is locked or in flight", async () => {
+    server = installDetailServer({
+      requirement: { handover_locked: true },
+    });
+    const { unmount } = renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const { dialog } = await openTransition();
+    expect(within(dialog).getByText("Transition unavailable")).toBeVisible();
+    expect(
+      within(dialog).getByText(
+        "This requirement is locked and cannot be changed right now.",
+      ),
+    ).toBeVisible();
+    expect(within(dialog).getByLabelText("Target state")).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    ).toBeDisabled();
+    unmount();
+
+    server = installDetailServer({
+      requirement: { in_flight: true },
+    });
+    renderDetail();
+    await screen.findByText("Collaboration workbench");
+    const second = await openTransition();
+    expect(within(second.dialog).getByText("Transition unavailable")).toBeVisible();
+    expect(within(second.dialog).getByLabelText("Target state")).toBeDisabled();
+    expect(
+      within(second.dialog).getByRole("button", { name: "Confirm transition" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps the dialog open on revision conflict and refetches on reload", async () => {
+    const user = userEvent.setup();
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+    };
+    server = installDetailServer({
+      template,
+      transitionResponse: {
+        status: 409,
+        body: {
+          code: "REV_CONFLICT",
+          message: "stale revision",
+          trace_id: "t",
+          retryable: true,
+        },
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const before = findCalls(server.calls, "GET", DETAIL_PATH).length;
+    const { dialog } = await openTransition();
+    await user.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await user.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready",
+    );
+    await user.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(findCalls(server.calls, "GET", DETAIL_PATH).length).toBeGreaterThan(before);
+    });
+  });
+});
