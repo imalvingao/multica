@@ -39,7 +39,7 @@ the endpoint catalog, and verification steps. It matches the implementation in
 | --- | --- | --- |
 | `X-Tenant-ID` | request | Optional tenant selection hint; identity is still resolved server-side. |
 | `Idempotency-Key` | request (writes) | Required on every write. Opaque string, 1–255 characters. |
-| `If-Match` | request (writes on resources) | Current `rev` as an integer, optionally quoted. |
+| `If-Match` | request (writes on resources) | Current `rev` as an integer, optionally quoted; weak validator prefixes (`W/`) are rejected with `400 INVALID_FIELD`. |
 | `X-Trace-ID` | response | Request trace identifier, same value as `trace_id` in the body. |
 | `Idempotent-Replayed` | response | `true` when the response was replayed from the idempotency store. |
 
@@ -100,9 +100,9 @@ Errors use a single envelope with no `data` wrapper:
 | --- | --- | --- | --- |
 | `INVALID_FIELD` | 400 | no | Malformed JSON or non-object body, unknown field, missing required field or invalid type, invalid pagination or cursor for the current context, `If-Match` missing or invalid, invalid enum value, scope change after a master record was synced, or invalid transition request. |
 | `UNAUTHENTICATED` | 401 | no | Missing or invalid credentials; revoked, expired, or stale-epoch task binding. |
-| `DENIED` | 403 | no | Authenticated but not authorized; legacy tenant mode; platform admin action outside the read-only audit view; suspended tenant; inactive membership; inactive agent; target outside agent delegation scope. |
+| `DENIED` | 403 | no | Authenticated but not authorized; legacy tenant mode; platform admin action outside the read-only audit view; suspended tenant; inactive membership; inactive agent; restricted guest on a collection route; target outside agent delegation scope on a collection/create route. |
 | `HUMAN_REQUIRED` | 403 | no | Agent principal attempts a human-only action on an object the caller can read. |
-| `NOT_FOUND` | 404 | no | Object missing, hidden because the caller lacks read permission on its object, cross-tenant target, cross-tenant requested scope, or requested scope not covering the visible object. Missing and hidden objects return identical responses. |
+| `NOT_FOUND` | 404 | no | Object missing, hidden because the caller lacks read permission on its object, object target outside the agent delegation scope or restricted-guest tenant access, cross-tenant target, cross-tenant requested scope, or requested scope not covering the visible object. Missing and hidden objects return identical responses. |
 | `REV_CONFLICT` | 409 | no | `If-Match` does not equal the current resource `rev`. |
 | `KEY_REUSED` | 409 | no | `Idempotency-Key` reused with a different request fingerprint. |
 | `HANDOVER_LOCKED` | 409 | no | Mutation blocked by an in-flight handover. |
@@ -184,10 +184,16 @@ Query parsing (`GET` lists): `scope_kind` (default `tenant`), `tenant_id`
 Object routes (`ScopeFromResource`): the resource loader loads the object by ID
 globally across the domain and supplies its authoritative scope. A loader must
 not pre-filter by caller visibility; the authorizer decides visibility from the
-loaded object's real scope. If the caller also supplies a scope (body or
-query), it is evaluated only after visibility and read access: a different
-tenant returns `404 NOT_FOUND` and a scope that does not cover the resource
-scope returns `422 SCOPE_MISMATCH`.
+loaded object's real scope. If the caller also supplies a requested visibility
+scope (body or query), it is evaluated only after visibility and read access: a
+different tenant returns `404 NOT_FOUND` and a scope that does not cover the
+resource scope returns `422 SCOPE_MISMATCH`.
+
+Exception: on `PATCH /iterations/{id}` and `PATCH /releases/{id}` the body
+`scope` field is the target new scope of the object (section 6.3), not a
+requested visibility scope; a visibility scope for those routes is supplied
+only through query parameters. The loaded target also supplies the scopes of
+associated edges that the new scope must cover.
 
 Containment (`ScopeCovers(outer, inner)`):
 
@@ -232,7 +238,8 @@ Order of checks on a guarded route:
       denial is audited. A requested scope that is wider than the object's
       scope is allowed.
 5. Idempotency lookup for writes (section 4). A replay is returned only after
-   authorization has succeeded again.
+   authorization has succeeded again, including dynamic transition and
+   scope-change checks resolved from the current target state.
 6. `If-Match` check for resource writes.
 7. Handler, then idempotency completion on 2xx or release otherwise.
 
@@ -245,10 +252,11 @@ DENIED`.
 
 Access requires: an active tenant; active tenant membership (or a restricted
 guest treated by the existing authz kernel rules, which cannot access
-tenant-scope data); for workspace/project scopes, an existing workspace
-with a role and workspace content read access; for project scopes, project
-membership/lead/visibility per `authz.CanAccessProject`. Tenant or workspace
-mismatch returns `404 NOT_FOUND`.
+tenant-scope data: collection routes return `403 DENIED`, while object routes
+hide the target with `404 NOT_FOUND` and a desensitized audit); for
+workspace/project scopes, an existing workspace with a role and workspace
+content read access; for project scopes, project membership/lead/visibility per
+`authz.CanAccessProject`. Tenant or workspace mismatch returns `404 NOT_FOUND`.
 
 Agent delegation:
 
@@ -256,8 +264,9 @@ Agent delegation:
 - The agent row must exist and be active (`403 DENIED`).
 - The agent's configured scope must cover the target: tenant scope covers its
   tenant, workspace scope covers that workspace's scope, project scope covers
-  that project only. Personal agents have no collaboration-domain scope
-  (`403 DENIED`).
+  that project only. Personal agents have no collaboration-domain scope. On
+  collection/create routes an out-of-scope target returns `403 DENIED`; on
+  object routes it is hidden with `404 NOT_FOUND` and a desensitized audit.
 - The agent must hold an explicit allow for the permission and the effective
   user must also be allowed (explicit or default). Agents never receive default
   role grants.
@@ -275,12 +284,22 @@ before authorization:
   "user_final"` or `Kind == "user_final"` (section 7).
 - `POST /iterations/{id}/transition` replaces `iteration.update` with
   `iteration.reopen` when the iteration is currently `completed` or `cancelled`
-  and the requested target state differs from the current state. A successful
-  reopen records an audit metadata map containing `from_state`, `to_state`,
-  and `reopen: true`.
+  and the requested target state differs from the current state. The public
+  guard applies this mapping before idempotency replay, not only the authorizer
+  helper. A passed authorization is audited with `phase: "authorized"`; an
+  actual 2xx mutation is audited with `phase: "applied"`, `from_state`,
+  `to_state`, and `reopen: true` only after the idempotency, `If-Match`, and
+  handler steps succeed. A stale rev or handler failure never records an
+  applied reopen. Release transitions keep `release.update`.
 - `PATCH /iterations/{id}` and `PATCH /releases/{id}` require an independent
   scope-change key in addition to the update authorization when the request
-  changes `scope` (section 8.3).
+  body includes `scope` (section 8.3). The guard treats that body scope as the
+  target new scope, not a requested visibility scope. After primary update
+  authorization it runs the scope-change chain: old-scope visibility and
+  authorization, new-scope validation and same-tenant check, sync lock,
+  new-scope authorization, and associated-edge coverage. Authorization and
+  applied outcomes are audited with distinct `phase` metadata and are checked
+  before idempotency replay.
 
 Object visibility rules:
 
@@ -288,6 +307,7 @@ Object visibility rules:
 | --- | --- |
 | Object ID does not exist | `404 NOT_FOUND`; audited as a loader miss |
 | Object exists but the caller lacks read permission on its object | `404 NOT_FOUND`; audited |
+| Object exists but is outside the agent delegation scope or restricted guest tenant access | `404 NOT_FOUND`; audited; collection routes keep `403 DENIED` |
 | Object is hidden and the request carries a scope in another tenant or a scope that does not cover the object | `404 NOT_FOUND`; audited; requested scope not evaluated |
 | Hidden human-only object requested by an agent without read access | `404 NOT_FOUND`; audited |
 | Readable human-only object requested by an agent | `403 HUMAN_REQUIRED`; audited |
@@ -326,11 +346,13 @@ Audit records:
 - A policy store read failure emits an `INTERNAL` denial audit and returns
   `500 INTERNAL`; it never falls back to default role grants and never reaches
   the handler or an idempotency replay.
-- Reopen audits include `from_state`, `to_state`, `reopen: true`. Scope-change
-  audits include the old and new scope keys and the count of validated
-  associated edges; locked and cross-tenant scope-change denials include
-  `locked`, `synced`, and `cross_tenant` metadata as applicable without foreign
-  identifiers.
+- Reopen audits distinguish `phase: "authorized"` (authorization passed) from
+  `phase: "applied"` (handler completed with 2xx); only the applied record
+  includes `from_state`, `to_state`, and `reopen: true`. Scope-change audits
+  likewise distinguish `phase: "authorized"` from `phase: "applied"` and include
+  the old and new scope keys and the count of validated associated edges;
+  locked and cross-tenant scope-change denials include `locked`, `synced`, and
+  `cross_tenant` metadata as applicable without foreign identifiers.
 
 ## 4. Idempotency and optimistic concurrency
 
@@ -364,8 +386,9 @@ Audit records:
   caller can correct the request and retry. Authorization failures, policy
   store failures, `If-Match` failures, and handler errors never enter the
   replay store.
-- `If-Match` is required on resource writes. Missing or non-integer values
-  return `400 INVALID_FIELD` (`field=If-Match`) and release the key. A stale
+- `If-Match` is required on resource writes. Missing, non-integer, or
+  weak-prefixed (`W/`) values return `400 INVALID_FIELD`
+  (`field=If-Match`) and release the key. A stale
   value returns `409 REV_CONFLICT` and releases the key. Callers reload the
   resource, diff, and retry.
 
@@ -625,14 +648,19 @@ Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
 - `scope` may only be changed before sync. After `synced_at` is set the request
   returns `400 INVALID_FIELD` (`field=scope`, reason "scope change is locked
   after sync").
-- A scope change requires the independent `iteration.scope_change` key in
-  addition to `iteration.update` authorization on the target; the authorizer
-  checks the permission on both the old and new scopes, requires the new scope
-  to be in the same tenant (otherwise `404 NOT_FOUND`), requires the new scope
-  to cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`), and
-  audits the old/new scope keys and the number of checked edges. A cross-tenant
-  new scope or locked change is audited with desensitized metadata. On success
-  the master increments `rev` and `source_version` and emits a new sync event.
+- The body `scope` is the target new scope, not a requested visibility scope;
+  a visibility scope for this route uses query parameters. A scope change
+  requires the independent `iteration.scope_change` key in addition to
+  `iteration.update` authorization on the target. The guard checks the old
+  scope visibility and permission, validates the new scope and same tenant
+  (otherwise `404 NOT_FOUND`), checks the sync lock (`400 INVALID_FIELD`,
+  `field=scope`), authorizes the new scope, and requires the new scope to
+  cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`). It
+  audits authorization (`phase: "authorized"`) and, after a 2xx handler, the
+  applied outcome (`phase: "applied"`) with the old/new scope keys and the
+  number of checked edges. A cross-tenant new scope or locked change is
+  audited with desensitized metadata. On success the master increments `rev`
+  and `source_version` and emits a new sync event.
 
 Iteration transition (`POST /iterations/{id}/transition`, resource write,
 requires `If-Match` and `Idempotency-Key`):
@@ -643,14 +671,17 @@ requires `If-Match` and `Idempotency-Key`):
 | `reason` | request | string | conditional | Required when leaving `completed` or `cancelled` for a different state; optional otherwise. |
 | `id`, `scope`, `rev`, `state`, `source_version`, `sync_status`, `updated_at` | response | mixed | yes | Updated iteration master data. |
 
-Leaving `completed` or `cancelled` to a different state is a reopen. The guard
-maps the operation to the dedicated `iteration.reopen` key instead of
-`iteration.update`; holding only `iteration.update` returns `403 DENIED`. A
-successful reopen records an audit record with `from_state`, `to_state`, and
-`reopen: true`, increments `rev` and `source_version`, and emits a
-`planning.iteration.changed` event. A deny policy for `iteration.reopen` wins
-over any allow. Moving a terminal iteration to its current state does not
-reopen; a non-terminal transition keeps `iteration.update`.
+Leaving `completed` or `cancelled` to a different state is a reopen. The public
+guard maps the operation to the dedicated `iteration.reopen` key instead of
+`iteration.update`; holding only `iteration.update` returns `403 DENIED`, while
+holding read plus `iteration.reopen` is sufficient even without
+`iteration.update`. A passed authorization records `phase: "authorized"`; only
+a 2xx handler records `phase: "applied"` with `from_state`, `to_state`, and
+`reopen: true`, then increments `rev` and `source_version` and emits a
+`planning.iteration.changed` event. A stale `If-Match` or handler failure does
+not record an applied reopen. A deny policy for `iteration.reopen` wins over any
+allow. Moving a terminal iteration to its current state does not reopen; a
+non-terminal transition keeps `iteration.update`.
 
 Iteration create request:
 
@@ -728,12 +759,14 @@ Release PATCH (`PATCH /releases/{id}`, resource write):
 - Editable request fields: `number`, `parent`, `main`, `target`, `must_merge`,
   `content`, and `scope`. `kind` is immutable and rejected if sent.
 - A `scope` change follows the same rules as iteration scope change with the
-  independent `release.scope_change` key: target `release.update`
-  authorization plus `release.scope_change` on old and new scopes, same tenant,
-  all associated edge scopes covered, locked with `400 INVALID_FIELD`
-  (`field=scope`) after sync, and audited with old/new scope keys and the
-  checked edge count. Cross-tenant and locked attempts are audited with
-  desensitized metadata.
+  independent `release.scope_change` key: the body `scope` is the target new
+  scope (not a requested visibility scope), the guard requires target
+  `release.update` authorization plus `release.scope_change` on old and new
+  scopes, same tenant, all associated edge scopes covered, locked with `400
+  INVALID_FIELD` (`field=scope`) after sync, and audited with distinct
+  `phase: "authorized"` and `phase: "applied"` records including old/new scope
+  keys and the checked edge count. Cross-tenant and locked attempts are audited
+  with desensitized metadata. Release transitions keep `release.update`.
 - Changing `parent` validates tenant, self, and cycle rules and re-validates
   parent visibility.
 
@@ -1275,10 +1308,10 @@ project lead. Scope admins receive every permission on default.
 | Operation | Key(s) | Entry endpoint | Check mode |
 | --- | --- | --- | --- |
 | Create iteration | `iteration.create` | `POST /iterations` | Primary permission on the requested scope. |
-| Edit iteration fields | `iteration.update` | `PATCH /iterations/{id}` | Primary on the target. If the body includes `scope`, the independent `iteration.scope_change` is checked as a secondary permission on the old and new scopes; all associated edge scopes must remain covered; locked after sync. |
-| Transition iteration | `iteration.update` or `iteration.reopen` | `POST /iterations/{id}/transition` | Primary on the target. If the current state is `completed` or `cancelled` and `to` differs, `iteration.reopen` replaces `iteration.update`; a successful reopen is audited with `from_state`, `to_state`, and `reopen: true`. |
+| Edit iteration fields | `iteration.update` | `PATCH /iterations/{id}` | Primary on the target. If the body includes `scope`, it is the target new scope (not a requested visibility scope); the public guard checks the independent `iteration.scope_change` on the old and new scopes, same tenant, sync lock, and all associated edge scopes; audits distinguish authorized and applied phases. |
+| Transition iteration | `iteration.update` or `iteration.reopen` | `POST /iterations/{id}/transition` | Primary on the target in the public guard. If the current state is `completed` or `cancelled` and `to` differs, `iteration.reopen` replaces `iteration.update`; a passed authorization is audited with `phase: "authorized"`, while only a 2xx handler records `phase: "applied"` with `from_state`, `to_state`, and `reopen: true`. Stale rev and handler failures never record an applied reopen. |
 | Create release | `release.create` | `POST /releases` | Primary permission on the requested scope. |
-| Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, the independent `release.scope_change` is checked as a secondary permission on the old and new scopes; all associated edge scopes must remain covered; locked after sync. |
+| Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, it is the target new scope (not a requested visibility scope); the public guard checks the independent `release.scope_change` on the old and new scopes, same tenant, sync lock, and all associated edge scopes; audits distinguish authorized and applied phases. |
 | Decide acceptance | `acceptance.decide` or `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Primary on the target. For a `user_final` acceptance, `acceptance.user_confirm` replaces `acceptance.decide` (section 7). |
 | Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `DELETE /templates/{id}` | Primary on the template scope; configuration content is validated by the handler. |
 | Read resources and lists | The resource's `.read` key, for example `requirement.read`, `iteration.read`, `release.read` | Corresponding `GET` endpoints | Primary on scope; object reads check visibility first; list endpoints filter unauthorized items before pagination. |
@@ -1894,8 +1927,11 @@ Envelope and baseline event sample:
 - Object loaders must load by ID globally and must not pre-filter by caller
   visibility. Visibility is evaluated on the object's real scope before the
   action permission, human-only status, and requested scope; missing and hidden
-  objects return identical `404 NOT_FOUND` responses. Cross-tenant denial
-  audits are written under the caller tenant with no foreign identifiers.
+  objects return identical `404 NOT_FOUND` responses. Agent targets outside the
+  delegation scope and restricted-guest tenant-level objects are hidden with
+  `404 NOT_FOUND` on object routes while collection routes keep `403 DENIED`.
+  Cross-tenant denial audits are written under the caller tenant with no foreign
+  identifiers.
 - Pagination cursors bind the resolved context tenant in addition to path and
   filters; a cursor issued for one tenant is rejected with `400 INVALID_FIELD`
   (`field=cursor`) when used under another tenant.
@@ -1911,9 +1947,16 @@ Envelope and baseline event sample:
   SaaS router group and is enabled only when tenant SaaS mode is on.
 - Scope changes on iterations and releases are allowed only before sync and
   require the independent scope-change key; once `synced_at` is set they are
-  locked. The guard checks the old scope visibility and permission first, then
-  the sync lock, same-tenant rule, new-scope authorization, and every
-  associated edge scope. Denials and successful changes are audited.
+  locked. The public guard treats the PATCH body `scope` as the target new
+  scope (distinct from a query visibility scope) and checks the old scope
+  visibility and permission first, then new-scope validation and same-tenant
+  rule, sync lock, new-scope authorization, and every associated edge scope.
+  The guard applies dynamic transition and scope-change mapping before replay
+  and audits `phase: "authorized"` separately from `phase: "applied"` after a
+  2xx handler; stale-rev and handler failures never record applied outcomes.
+- `If-Match` accepts a non-negative integer, optionally quoted, and rejects
+  weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
+  (`field=If-Match`).
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -1921,9 +1964,9 @@ endpoint row's static permission column):
 | Key | Endpoint | Trigger | Effect |
 | --- | --- | --- | --- |
 | `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Loaded acceptance has `Subtype == "user_final"` or `Kind == "user_final"` | Replaces `acceptance.decide`; both human-only; deny wins; audit records the effective key. |
-| `iteration.reopen` | `POST /iterations/{id}/transition` | Current iteration state is `completed` or `cancelled` and `to` differs from the current state | Replaces `iteration.update`; holding only `iteration.update` is denied; success audit includes `from_state`, `to_state`, `reopen: true`; deny wins. |
-| `iteration.scope_change` | `PATCH /iterations/{id}` | Request body includes `scope` | Secondary check to `iteration.update`: old scope access plus permission on old and new scopes; same tenant; all associated edge scopes covered; locked after sync (`400 INVALID_FIELD`, `field=scope`); audited. |
-| `release.scope_change` | `PATCH /releases/{id}` | Request body includes `scope` | Secondary check to `release.update` with the same old/new scope, edge, lock, and audit rules as iteration scope change. |
+| `iteration.reopen` | `POST /iterations/{id}/transition` | Current iteration state is `completed` or `cancelled` and `to` differs from the current state | Replaces `iteration.update` in the public guard; holding only `iteration.update` is denied; authorization audit has `phase: "authorized"`, applied 2xx audit has `phase: "applied"` plus `from_state`, `to_state`, `reopen: true`; deny wins. |
+| `iteration.scope_change` | `PATCH /iterations/{id}` | Request body includes target `scope` | Public-guard secondary check to `iteration.update`: old scope access plus permission on old and new scopes; new-scope validation and same tenant; locked after sync (`400 INVALID_FIELD`, `field=scope`); all associated edge scopes covered; authorization and applied audits are phased. |
+| `release.scope_change` | `PATCH /releases/{id}` | Request body includes target `scope` | Public-guard secondary check to `release.update` with the same old/new scope, edge, lock, and phased audit rules as iteration scope change. |
 
 The catalog integrity tests enforce that every permission key other than these
 four is directly referenced by at least one endpoint row, that none is both
@@ -1953,9 +1996,11 @@ The test suite is self-contained and runs against in-memory stores
 - `contract_test.go`: scope validation/containment, association checks, strict
   decoding (non-object bodies, unknown fields, trailing content, nested
   unknown fields), body-path handling, query scope parsing, `If-Match`
-  parsing, pagination and cursor tenant binding (`TestCursorTenantBinding`,
-  `TestDecodeStrict`, `TestDecodeBodyPaths`, `TestRouteRegistrationConstraints`),
-  response envelopes, error status mapping.
+  parsing including weak-prefix rejection (`W/"7"` returns `400 INVALID_FIELD`),
+  pagination and cursor tenant binding (`TestParseIfMatch`,
+  `TestCursorTenantBinding`, `TestDecodeStrict`, `TestDecodeBodyPaths`,
+  `TestRouteRegistrationConstraints`), response envelopes, error status
+  mapping.
 - `permissions_test.go`: catalog integrity (unique keys, one-to-one
   resource/operation, default role classes, human-only set, bidirectional
   endpoint coverage), endpoint catalog integrity (unique route/method,
@@ -1965,12 +2010,14 @@ The test suite is self-contained and runs against in-memory stores
   (`TestEndpointCatalogIntegrity`, `TestEndpointCatalogCoversEveryPermissionKey`).
 - `authorizer_test.go`: default role matrix, scope admin inheritance, explicit
   grants and deny-wins, cross-tenant hiding, platform admin audit-only view,
-  human-only enforcement, object visibility ordering, requested-scope
-  validation after visibility, policy store failure stops authorization,
-  iteration reopen mapping and audit, scope-change old/new scope and edge
+  human-only enforcement, object visibility ordering including agent
+  delegation scope hiding objects with 404, requested-scope validation after
+  visibility, policy store failure stops authorization, iteration reopen
+  mapping and `phase: "authorized"` audit, scope-change old/new scope and edge
   validation, sync lock, cross-tenant and locked audit sanitization, scope
   containment, agent delegation and epoch/revocation checks
-  (`TestAuthorizerVisibilityOrderingAndPolicyFailure`,
+  (`TestAuthorizerObjectHidingAndScopeContainment`,
+  `TestAuthorizerVisibilityOrderingAndPolicyFailure`,
   `TestAuthorizerIterationReopen`, `TestAuthorizerScopeChange`).
 - `middleware_test.go`: end-to-end HTTP guard behavior with the mock
   directory/resources: unauthenticated and invalid credential handling, human
@@ -1980,13 +2027,27 @@ The test suite is self-contained and runs against in-memory stores
   agent authorization and delegation scope, idempotency replay/key reuse
   ordering, delegation isolation by effective user and task with same-key/body
   replay for the original delegation, `If-Match` conflict and field errors,
-  acceptance `user_final` permission substitution, iteration reopen with
-  dedicated permission and audit, scope change authorization and lock, scope
-  mismatch, list pagination, cursor tenant binding switch rejection,
-  attachment detail/download, sync retry with `{event}`, and audit record
-  content (`TestHTTPObjectVisibilityOrderingAndAudit`,
+  acceptance `user_final` permission substitution, public-guard iteration
+  transition mapping for completed/cancelled states (update-only denied,
+  read+reopen without update allowed, deny-wins, revocation blocks replay, and
+  stale-rev failures record only `phase: "authorized"`), scope-change PATCH
+  flows distinguishing target new scope from requested visibility scope
+  (same-tenant move succeeds, either-side or both-side scope_change missing
+  denied, uncovered edge 422, synced 400, cross-tenant 404, revocation blocks
+  replay, stale rev not applied), delegation-limited agent and restricted guest
+  missing vs hidden 404 parity with audit shape parity while collection 403 and
+  readable action 403 remain, scope mismatch, list pagination, cursor tenant
+  binding switch rejection, attachment detail/download, sync retry with
+  `{event}`, and audit record content
+  (`TestHTTPObjectVisibilityOrderingAndAudit`,
+  `TestHTTPObjectVisibilityDelegationAndRestrictedGuest`,
+  `TestHTTPIterationTransitionDynamicAuthorization`,
+  `TestHTTPIterationReopenStaleRevIsNotApplied`,
+  `TestHTTPScopeChangeAuthorizationAndLock`,
+  `TestHTTPScopeChangeStaleRevIsNotApplied`,
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
-  `TestHTTPDelegationIdempotencyIsolation`, `TestHTTPCursorBoundToTenantContext`).
+  `TestHTTPDelegationIdempotencyIsolation`,
+  `TestHTTPCursorBoundToTenantContext`).
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,

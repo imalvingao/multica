@@ -26,6 +26,20 @@ type testPatchBody struct {
 	Title string `json:"title"`
 }
 
+type testScopePatchBody struct {
+	Scope *Scope `json:"scope,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+func (b *testScopePatchBody) RequestScope() *Scope { return b.Scope }
+
+type testTransitionBody struct {
+	To     string `json:"to"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (b *testTransitionBody) TransitionTarget() string { return b.To }
+
 type testVoteBody struct {
 	Vote string `json:"vote"`
 }
@@ -63,6 +77,9 @@ type testHarness struct {
 	reqA, reqPriv, reqB, reqA2            string
 	gateA, accStage, accFinal             string
 	syncEvent, attachA                    string
+	iterCompleted, iterCancelled          string
+	iterPlan, iterRelated, iterSynced     string
+	relPlan, tenantTemplate               string
 }
 
 func newHarness(t *testing.T) *testHarness {
@@ -117,6 +134,13 @@ func newHarness(t *testing.T) *testHarness {
 		accFinal:         testUUID(t, 112),
 		syncEvent:        testUUID(t, 113),
 		attachA:          testUUID(t, 114),
+		iterCompleted:    testUUID(t, 120),
+		iterCancelled:    testUUID(t, 121),
+		iterPlan:         testUUID(t, 122),
+		iterRelated:      testUUID(t, 123),
+		iterSynced:       testUUID(t, 124),
+		relPlan:          testUUID(t, 125),
+		tenantTemplate:   testUUID(t, 126),
 	}
 
 	future := time.Now().Add(24 * time.Hour)
@@ -185,6 +209,7 @@ func newHarness(t *testing.T) *testHarness {
 	projAScope := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA}
 	projPrivScope := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projPriv}
 	projBScope := Scope{Kind: ScopeKindProject, TenantID: h.tenantB, WorkspaceID: h.wsB1, ProjectID: h.projB}
+	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}
 	h.resources[h.reqA] = &ResourceMeta{ID: h.reqA, Kind: "requirement", Subtype: "requirement", Scope: projAScope, State: "draft", Rev: 3, AllowedActions: []string{"requirement.update", "requirement.archive"}}
 	h.resources[h.reqPriv] = &ResourceMeta{ID: h.reqPriv, Kind: "requirement", Subtype: "requirement", Scope: projPrivScope, State: "draft", Rev: 1}
 	h.resources[h.reqB] = &ResourceMeta{ID: h.reqB, Kind: "requirement", Subtype: "requirement", Scope: projBScope, State: "draft", Rev: 1}
@@ -194,6 +219,13 @@ func newHarness(t *testing.T) *testHarness {
 	h.resources[h.accFinal] = &ResourceMeta{ID: h.accFinal, Kind: "acceptance", Subtype: AcceptanceKindUserFinal, Scope: projAScope, State: "pending", Rev: 1, AllowedActions: []string{"acceptance.user_confirm"}}
 	h.resources[h.syncEvent] = &ResourceMeta{ID: h.syncEvent, Kind: "sync_event", Scope: projAScope, State: "pending", Rev: 0}
 	h.resources[h.attachA] = &ResourceMeta{ID: h.attachA, Kind: "attachment", Scope: projAScope, Rev: 1}
+	h.resources[h.tenantTemplate] = &ResourceMeta{ID: h.tenantTemplate, Kind: "template", Scope: tenantScope, Rev: 1}
+	h.resources[h.iterCompleted] = &ResourceMeta{ID: h.iterCompleted, Kind: "iteration", Scope: projAScope, State: IterationStatusCompleted, Rev: 4}
+	h.resources[h.iterCancelled] = &ResourceMeta{ID: h.iterCancelled, Kind: "iteration", Scope: projAScope, State: IterationStatusCancelled, Rev: 2}
+	h.resources[h.iterPlan] = &ResourceMeta{ID: h.iterPlan, Kind: "iteration", Scope: projAScope, State: IterationStatusPlan, Rev: 2}
+	h.resources[h.iterRelated] = &ResourceMeta{ID: h.iterRelated, Kind: "iteration", Scope: projAScope, State: IterationStatusPlan, Rev: 2, RelatedScopes: []Scope{projPrivScope}}
+	h.resources[h.iterSynced] = &ResourceMeta{ID: h.iterSynced, Kind: "iteration", Scope: projAScope, State: IterationStatusPlan, Rev: 2, Synced: true}
+	h.resources[h.relPlan] = &ResourceMeta{ID: h.relPlan, Kind: "release", Scope: projAScope, State: ReleaseStatusPlan, Rev: 2}
 
 	h.router = chi.NewRouter()
 	h.rt = Mount(h.router, Deps{
@@ -208,6 +240,7 @@ func newHarness(t *testing.T) *testHarness {
 
 func (h *testHarness) registerRoutes() {
 	h.rt.RegisterEndpoint(http.MethodGet, "/templates", nil, nil, h.handleList("listTemplates"))
+	h.rt.RegisterEndpoint(http.MethodGet, "/templates/{id}", h.load, nil, h.handleGet("getTemplate"))
 	h.rt.RegisterEndpoint(http.MethodGet, "/attachments", nil, nil, h.handleList("listAttachments"))
 	h.rt.RegisterEndpoint(http.MethodGet, "/attachments/{id}", h.load, nil, h.handleGet("getAttachment"))
 	h.rt.RegisterEndpoint(http.MethodPost, "/requirements", nil, func() any { return &testCreateBody{} }, h.handleCreateRequirement)
@@ -216,6 +249,10 @@ func (h *testHarness) registerRoutes() {
 	h.rt.RegisterEndpoint(http.MethodPost, "/gates/{id}/vote", h.load, func() any { return &testVoteBody{} }, h.handleVote)
 	h.rt.RegisterEndpoint(http.MethodPost, "/acceptances/{id}/decide", h.load, func() any { return &testDecisionBody{} }, h.handleDecide)
 	h.rt.RegisterEndpoint(http.MethodPost, "/sync/{event}/retry", h.loadSyncEvent, nil, h.handleSyncRetry)
+	h.rt.RegisterEndpoint(http.MethodPatch, "/iterations/{id}", h.load, func() any { return &testScopePatchBody{} }, h.handlePatchIteration)
+	h.rt.RegisterEndpoint(http.MethodPost, "/iterations/{id}/transition", h.load, func() any { return &testTransitionBody{} }, h.handleIterationTransition)
+	h.rt.RegisterEndpoint(http.MethodPatch, "/releases/{id}", h.load, func() any { return &testScopePatchBody{} }, h.handlePatchRelease)
+	h.rt.RegisterEndpoint(http.MethodPost, "/releases/{id}/transition", h.load, func() any { return &testTransitionBody{} }, h.handleReleaseTransition)
 }
 
 func (h *testHarness) bump(name string) {
@@ -239,6 +276,7 @@ func (h *testHarness) load(_ context.Context, _ *http.Request, id string) (*Reso
 	}
 	cp := *res
 	cp.AllowedActions = append([]string(nil), res.AllowedActions...)
+	cp.RelatedScopes = append([]Scope(nil), res.RelatedScopes...)
 	return &cp, nil
 }
 
@@ -337,6 +375,62 @@ func (h *testHarness) handleVote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteData(w, r, http.StatusOK, map[string]any{"vote": body.Vote}, []string{})
+}
+
+func (h *testHarness) handlePatchIteration(w http.ResponseWriter, r *http.Request) {
+	h.bump("patchIteration")
+	res, _ := ResourceFromContext(r.Context())
+	body := &testScopePatchBody{}
+	if err := DecodeBody(r, body); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	scopeKey := res.Scope.ScopeKey()
+	if body.Scope != nil {
+		scopeKey = body.Scope.ScopeKey()
+	}
+	WriteData(w, r, http.StatusOK, map[string]any{
+		"id": res.ID, "name": body.Name, "scope": scopeKey, "rev": res.Rev,
+	}, res.AllowedActions)
+}
+
+func (h *testHarness) handlePatchRelease(w http.ResponseWriter, r *http.Request) {
+	h.bump("patchRelease")
+	res, _ := ResourceFromContext(r.Context())
+	body := &testScopePatchBody{}
+	if err := DecodeBody(r, body); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	scopeKey := res.Scope.ScopeKey()
+	if body.Scope != nil {
+		scopeKey = body.Scope.ScopeKey()
+	}
+	WriteData(w, r, http.StatusOK, map[string]any{
+		"id": res.ID, "name": body.Name, "scope": scopeKey, "rev": res.Rev,
+	}, res.AllowedActions)
+}
+
+func (h *testHarness) handleIterationTransition(w http.ResponseWriter, r *http.Request) {
+	h.bump("transitionIteration")
+	res, _ := ResourceFromContext(r.Context())
+	body := &testTransitionBody{}
+	if err := DecodeBody(r, body); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	WriteData(w, r, http.StatusOK, map[string]any{"id": res.ID, "state": body.To}, res.AllowedActions)
+}
+
+func (h *testHarness) handleReleaseTransition(w http.ResponseWriter, r *http.Request) {
+	h.bump("transitionRelease")
+	res, _ := ResourceFromContext(r.Context())
+	body := &testTransitionBody{}
+	if err := DecodeBody(r, body); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	WriteData(w, r, http.StatusOK, map[string]any{"id": res.ID, "state": body.To}, res.AllowedActions)
 }
 
 func (h *testHarness) handleDecide(w http.ResponseWriter, r *http.Request) {
@@ -900,11 +994,19 @@ func TestHTTPIdempotencyAndVersionPrecedence(t *testing.T) {
 		t.Errorf("quoted If-Match retry rev = %#v", body["data"])
 	}
 
-	// Non-numeric If-Match -> 400.
+	// Non-numeric and weak-prefix If-Match -> 400 INVALID_FIELD field=If-Match.
 	rec = h.do(http.MethodPatch, APIPrefix+"/requirements/"+h.reqA, humanP(h.memberA), `{"title":"x"}`, writeHeaders("patch-key-4", "abc"))
 	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
 	if e.Field != HeaderIfMatch {
 		t.Errorf("invalid If-Match field = %q", e.Field)
+	}
+	rec = h.do(http.MethodPatch, APIPrefix+"/requirements/"+h.reqA, humanP(h.memberA), `{"title":"x"}`, writeHeaders("patch-key-weak", `W/"6"`))
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != HeaderIfMatch || !strings.Contains(e.Message, "integer rev") {
+		t.Errorf("weak If-Match error = %+v", e)
+	}
+	if h.callsFor("patchRequirement") != 3 {
+		t.Errorf("weak If-Match ran handler: calls = %d", h.callsFor("patchRequirement"))
 	}
 
 	// Authorization precedes If-Match: guest gets DENIED, not INVALID_FIELD,
@@ -1240,6 +1342,503 @@ func TestHTTPObjectVisibilityOrderingAndAudit(t *testing.T) {
 			hiddenGateLast.ReasonCode != CodeNotFound || missingGateLast.ReasonCode != CodeNotFound ||
 			hiddenGateLast.TargetType != "gate" || missingGateLast.TargetType != "gate" {
 			t.Errorf("gate audits hidden=%+v missing=%+v", hiddenGateLast, missingGateLast)
+		}
+	})
+}
+
+func TestHTTPIterationTransitionDynamicAuthorization(t *testing.T) {
+	h := newHarness(t)
+	projA := h.projAScope()
+	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}
+	transition := func(id, key, ifMatch, to string) *httptest.ResponseRecorder {
+		return h.do(http.MethodPost, APIPrefix+"/iterations/"+id+"/transition", humanP(h.memberA), jsonBody(map[string]any{"to": to, "reason": "workflow check"}), writeHeaders(key, ifMatch))
+	}
+
+	// A caller holding only iteration.update cannot reopen a terminal state.
+	h.audit.Reset()
+	rec := transition(h.iterCompleted, "reopen-update-only", "4", IterationStatusInProgress)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("transitionIteration") != 0 {
+		t.Fatalf("transition handler ran for update-only member")
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "denied" || last.ReasonCode != CodeDenied || last.Action != string(PermIterationReopen) {
+		t.Errorf("update-only reopen audit = %+v", last)
+	}
+
+	// The same rule applies to cancelled iterations.
+	rec = transition(h.iterCancelled, "reopen-cancelled-update-only", "2", IterationStatusPlan)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("transitionIteration") != 0 {
+		t.Fatalf("transition handler ran for cancelled update-only member")
+	}
+
+	// A caller with read + explicit reopen but no iteration.update enters the
+	// handler because the guard replaces the static key before replay.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1500), TenantID: h.tenantA, Scope: tenantScope, Action: PermIterationUpdate, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny},
+		{ID: testUUID(t, 1501), TenantID: h.tenantA, Scope: projA, Action: PermIterationReopen, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = transition(h.iterCompleted, "reopen-read-only", "4", IterationStatusInProgress)
+	body := decodeSuccess(t, rec, http.StatusOK)
+	if body["data"].(map[string]any)["state"] != IterationStatusInProgress {
+		t.Errorf("reopen response = %#v", body["data"])
+	}
+	if h.callsFor("transitionIteration") != 1 {
+		t.Fatalf("reopen handler calls = %d, want 1", h.callsFor("transitionIteration"))
+	}
+	records := h.audit.Records()
+	sawAuthorized, sawApplied := false, false
+	for _, record := range records {
+		if record.Action != string(PermIterationReopen) || record.Result != "success" {
+			continue
+		}
+		switch record.Metadata["phase"] {
+		case "authorized":
+			sawAuthorized = true
+			if _, hasReopen := record.Metadata["reopen"]; hasReopen {
+				t.Errorf("authorization audit claimed reopen applied: %+v", record.Metadata)
+			}
+		case "applied":
+			sawApplied = true
+		}
+	}
+	if !sawAuthorized || !sawApplied {
+		t.Errorf("reopen audit phases authorized=%v applied=%v records=%+v", sawAuthorized, sawApplied, records)
+	}
+	last = lastAudit(t, h.audit)
+	if last.Result != "success" || last.Action != string(PermIterationReopen) || last.Metadata["phase"] != "applied" ||
+		last.Metadata["from_state"] != IterationStatusCompleted || last.Metadata["to_state"] != IterationStatusInProgress || last.Metadata["reopen"] != true {
+		t.Errorf("applied reopen audit = %+v", last)
+	}
+
+	// The original delegation still replays while authorized.
+	rec = transition(h.iterCompleted, "reopen-read-only", "4", IterationStatusInProgress)
+	decodeSuccess(t, rec, http.StatusOK)
+	if rec.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("authorized replay header = %q, want true", rec.Header().Get(HeaderReplayed))
+	}
+	if h.callsFor("transitionIteration") != 1 {
+		t.Errorf("authorized replay re-ran handler: calls = %d", h.callsFor("transitionIteration"))
+	}
+
+	// Explicit deny wins over the explicit allow even though the member still
+	// has default iteration.update; revocation also blocks idempotency replay.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1501), TenantID: h.tenantA, Scope: projA, Action: PermIterationReopen, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+		{ID: testUUID(t, 1502), TenantID: h.tenantA, Scope: tenantScope, Action: PermIterationReopen, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny},
+	})
+	h.audit.Reset()
+	rec = transition(h.iterCompleted, "reopen-deny", "4", IterationStatusInProgress)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("transitionIteration") != 1 {
+		t.Errorf("deny-wins reopen ran handler: calls = %d", h.callsFor("transitionIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Result != "denied" || last.Action != string(PermIterationReopen) || last.ReasonCode != CodeDenied {
+		t.Errorf("deny-wins reopen audit = %+v", last)
+	}
+	rec = transition(h.iterCompleted, "reopen-read-only", "4", IterationStatusInProgress)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Error("revoked reopen unexpectedly replayed cached response")
+	}
+	if h.callsFor("transitionIteration") != 1 {
+		t.Errorf("revoked replay re-ran handler: calls = %d", h.callsFor("transitionIteration"))
+	}
+
+	// Admin defaults can reopen cancelled iterations too, with applied audit.
+	h.policies.Replace(nil)
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/iterations/"+h.iterCancelled+"/transition", humanP(h.adminA), jsonBody(map[string]any{"to": IterationStatusPlan, "reason": "rollover"}), writeHeaders("reopen-admin-cancelled", "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	if h.callsFor("transitionIteration") != 2 {
+		t.Errorf("admin cancelled reopen calls = %d, want 2", h.callsFor("transitionIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Metadata["phase"] != "applied" || last.Metadata["from_state"] != IterationStatusCancelled || last.Metadata["to_state"] != IterationStatusPlan || last.Metadata["reopen"] != true {
+		t.Errorf("cancelled applied reopen audit = %+v", last)
+	}
+
+	// Release transitions keep the static release.update key for member defaults.
+	rec = h.do(http.MethodPost, APIPrefix+"/releases/"+h.relPlan+"/transition", humanP(h.memberA), jsonBody(map[string]any{"to": ReleaseStatusInDevelopment}), writeHeaders("release-transition-1", "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	if h.callsFor("transitionRelease") != 1 {
+		t.Errorf("release transition calls = %d, want 1", h.callsFor("transitionRelease"))
+	}
+}
+
+func TestHTTPIterationReopenStaleRevIsNotApplied(t *testing.T) {
+	h := newHarness(t)
+	body := jsonBody(map[string]any{"to": IterationStatusInProgress, "reason": "stale rev"})
+	headers := writeHeaders("reopen-stale-rev", "1")
+	h.audit.Reset()
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations/"+h.iterCompleted+"/transition", humanP(h.adminA), body, headers)
+	assertError(t, rec, http.StatusConflict, CodeRevConflict)
+	if h.callsFor("transitionIteration") != 0 {
+		t.Fatalf("stale rev transition handler calls = %d, want 0", h.callsFor("transitionIteration"))
+	}
+	records := h.audit.Records()
+	sawAuthorized := false
+	for _, record := range records {
+		if record.Action != string(PermIterationReopen) || record.Result != "success" {
+			continue
+		}
+		if record.Metadata["phase"] == "applied" || record.Metadata["reopen"] == true {
+			t.Errorf("stale rev was recorded as an applied reopen: %+v", record)
+		}
+		if record.Metadata["phase"] == "authorized" {
+			sawAuthorized = true
+		}
+	}
+	if !sawAuthorized {
+		t.Errorf("stale rev did not record authorization phase: %+v", records)
+	}
+
+	// The failed If-Match released the key, so retrying with the current rev
+	// succeeds and records the applied reopen outcome.
+	headers = writeHeaders("reopen-stale-rev", "4")
+	rec = h.do(http.MethodPost, APIPrefix+"/iterations/"+h.iterCompleted+"/transition", humanP(h.adminA), body, headers)
+	decodeSuccess(t, rec, http.StatusOK)
+	if h.callsFor("transitionIteration") != 1 {
+		t.Errorf("retry transition handler calls = %d, want 1", h.callsFor("transitionIteration"))
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "success" || last.Metadata["phase"] != "applied" || last.Metadata["reopen"] != true || last.Metadata["from_state"] != IterationStatusCompleted || last.Metadata["to_state"] != IterationStatusInProgress {
+		t.Errorf("retry applied audit = %+v", last)
+	}
+}
+
+func TestHTTPScopeChangeAuthorizationAndLock(t *testing.T) {
+	h := newHarness(t)
+	projA := h.projAScope()
+	projA2 := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
+	projB := Scope{Kind: ScopeKindProject, TenantID: h.tenantB, WorkspaceID: h.wsB1, ProjectID: h.projB}
+	body := jsonBody(map[string]any{"scope": projA2, "name": "moved"})
+
+	// The PATCH body scope is the target new scope (even when the DTO also
+	// implements ScopedRequest); a same-tenant project move succeeds for admin.
+	h.audit.Reset()
+	rec := h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.adminA), body, writeHeaders("scope-admin-iteration", "2"))
+	bodyResp := decodeSuccess(t, rec, http.StatusOK)
+	if bodyResp["data"].(map[string]any)["scope"] != projA2.ScopeKey() {
+		t.Errorf("scope change response = %#v", bodyResp["data"])
+	}
+	if h.callsFor("patchIteration") != 1 {
+		t.Fatalf("iteration patch calls = %d, want 1", h.callsFor("patchIteration"))
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "success" || last.Action != string(PermIterationScopeChange) || last.Metadata["phase"] != "applied" ||
+		last.Metadata["old_scope"] != projA.ScopeKey() || last.Metadata["new_scope"] != projA2.ScopeKey() || last.Metadata["related_count"] != 0 {
+		t.Errorf("applied iteration scope change audit = %+v", last)
+	}
+	sawAuthorized := false
+	for _, record := range h.audit.Records() {
+		if record.Action == string(PermIterationScopeChange) && record.Result == "success" && record.Metadata["phase"] == "authorized" {
+			sawAuthorized = true
+		}
+	}
+	if !sawAuthorized {
+		t.Errorf("iteration scope change missing authorized audit: %+v", h.audit.Records())
+	}
+
+	// Release scope changes use release.scope_change through the same guard.
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+h.relPlan, humanP(h.adminA), body, writeHeaders("scope-admin-release", "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	if h.callsFor("patchRelease") != 1 {
+		t.Fatalf("release patch calls = %d, want 1", h.callsFor("patchRelease"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermReleaseScopeChange) || last.Metadata["phase"] != "applied" || last.Metadata["old_scope"] != projA.ScopeKey() || last.Metadata["new_scope"] != projA2.ScopeKey() {
+		t.Errorf("applied release scope change audit = %+v", last)
+	}
+
+	// Release scope changes also require release.scope_change on the new side.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1505), TenantID: h.tenantA, Scope: projA, Action: PermReleaseScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+h.relPlan, humanP(h.memberA), body, writeHeaders("scope-release-member-old-only", "2"))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("patchRelease") != 1 {
+		t.Errorf("release missing new-side scope change ran handler: calls = %d", h.callsFor("patchRelease"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermReleaseScopeChange) || last.Result != "denied" {
+		t.Errorf("release missing new-side audit = %+v", last)
+	}
+	h.policies.Replace(nil)
+
+	// Release scope changes enforce edge coverage and the post-sync lock too.
+	projPriv := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projPriv}
+	h.resources[h.relPlan].RelatedScopes = []Scope{projPriv}
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+h.relPlan, humanP(h.adminA), body, writeHeaders("scope-release-edge", "2"))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if h.callsFor("patchRelease") != 1 {
+		t.Errorf("release uncovered-edge change ran handler: calls = %d", h.callsFor("patchRelease"))
+	}
+	h.resources[h.relPlan].RelatedScopes = nil
+	h.resources[h.relPlan].Synced = true
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+h.relPlan, humanP(h.adminA), body, writeHeaders("scope-release-synced", "2"))
+	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "scope" {
+		t.Errorf("release synced lock field = %q, want scope", e.Field)
+	}
+	if h.callsFor("patchRelease") != 1 {
+		t.Errorf("release synced scope change ran handler: calls = %d", h.callsFor("patchRelease"))
+	}
+	h.resources[h.relPlan].Synced = false
+
+	// Scope change requires the primary iteration.update key in addition to
+	// scope_change: denying update blocks even when both scope_change sides
+	// are allowed.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1510), TenantID: h.tenantA, Scope: projA, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+		{ID: testUUID(t, 1511), TenantID: h.tenantA, Scope: projA2, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+		{ID: testUUID(t, 1513), TenantID: h.tenantA, Scope: Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}, Action: PermIterationUpdate, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.memberA), body, writeHeaders("scope-member-no-update", "2"))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("patchIteration") != 1 {
+		t.Errorf("no-update scope change ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationUpdate) || last.Result != "denied" || last.ReasonCode != CodeDenied {
+		t.Errorf("no-update scope change audit = %+v", last)
+	}
+
+	// Missing either side of scope_change authorization is denied: old only,
+	// then new only, then both sides allowed.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1510), TenantID: h.tenantA, Scope: projA, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.memberA), body, writeHeaders("scope-member-old-only", "2"))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("patchIteration") != 1 {
+		t.Errorf("old-only scope change ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationScopeChange) || last.Result != "denied" || last.ReasonCode != CodeDenied {
+		t.Errorf("old-only scope change audit = %+v", last)
+	}
+
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1511), TenantID: h.tenantA, Scope: projA2, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.memberA), body, writeHeaders("scope-member-new-only", "2"))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if h.callsFor("patchIteration") != 1 {
+		t.Errorf("new-only scope change ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationScopeChange) || last.Result != "denied" || last.ReasonCode != CodeDenied {
+		t.Errorf("new-only scope change audit = %+v", last)
+	}
+
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1510), TenantID: h.tenantA, Scope: projA, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+		{ID: testUUID(t, 1511), TenantID: h.tenantA, Scope: projA2, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow},
+	})
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.memberA), body, writeHeaders("scope-member-both", "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	if h.callsFor("patchIteration") != 2 {
+		t.Fatalf("member scope change calls = %d, want 2", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationScopeChange) || last.Metadata["phase"] != "applied" {
+		t.Errorf("member applied scope change audit = %+v", last)
+	}
+
+	// Authorization runs before replay: revoking scope_change rejects reuse of
+	// the successful idempotency key instead of replaying the cached response.
+	h.policies.Replace([]Policy{
+		{ID: testUUID(t, 1512), TenantID: h.tenantA, Scope: projA, Action: PermIterationScopeChange, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny},
+	})
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.memberA), body, writeHeaders("scope-member-both", "2"))
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Error("revoked scope_change unexpectedly replayed cached response")
+	}
+	if h.callsFor("patchIteration") != 2 {
+		t.Errorf("revoked scope change replay ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	h.policies.Replace(nil)
+
+	// Associated edge scopes must remain covered by the new scope.
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterRelated, humanP(h.adminA), body, writeHeaders("scope-related-uncovered", "2"))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if h.callsFor("patchIteration") != 2 {
+		t.Errorf("uncovered-edge scope change ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationScopeChange) || last.ReasonCode != CodeScopeMismatch || last.Metadata["relation"] != "edge" {
+		t.Errorf("uncovered-edge scope change audit = %+v", last)
+	}
+
+	// Synced records are locked after old-scope authorization and same-tenant
+	// validation.
+	h.audit.Reset()
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterSynced, humanP(h.adminA), body, writeHeaders("scope-synced", "2"))
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "scope" {
+		t.Errorf("synced lock field = %q, want scope", e.Field)
+	}
+	if h.callsFor("patchIteration") != 2 {
+		t.Errorf("synced scope change ran handler: calls = %d", h.callsFor("patchIteration"))
+	}
+	last = lastAudit(t, h.audit)
+	if last.Action != string(PermIterationScopeChange) || last.ReasonCode != CodeInvalidField || last.Metadata["locked"] != true || last.Metadata["synced"] != true {
+		t.Errorf("synced scope change audit = %+v", last)
+	}
+
+	// Same-tenant validation precedes the sync lock: a cross-tenant new scope
+	// returns 404 and the audit contains no foreign identifiers.
+	h.audit.Reset()
+	crossBody := jsonBody(map[string]any{"scope": projB, "name": "cross"})
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterSynced, humanP(h.adminA), crossBody, writeHeaders("scope-synced-cross", "2"))
+	assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	last = lastAudit(t, h.audit)
+	if last.TenantID != h.tenantA || last.Metadata["cross_tenant"] != true || last.ReasonCode != CodeNotFound {
+		t.Errorf("cross-tenant scope change audit = %+v", last)
+	}
+	for k, v := range last.Metadata {
+		s := fmt.Sprint(v)
+		for _, foreign := range []string{h.tenantB, h.wsB1, h.projB} {
+			if strings.Contains(s, foreign) {
+				t.Errorf("cross-tenant scope change metadata %q leaks foreign identifier: %v", k, v)
+			}
+		}
+	}
+}
+
+func TestHTTPScopeChangeStaleRevIsNotApplied(t *testing.T) {
+	h := newHarness(t)
+	projA2 := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
+	body := jsonBody(map[string]any{"scope": projA2, "name": "stale"})
+	h.audit.Reset()
+	rec := h.do(http.MethodPatch, APIPrefix+"/iterations/"+h.iterPlan, humanP(h.adminA), body, writeHeaders("scope-stale-rev", "1"))
+	assertError(t, rec, http.StatusConflict, CodeRevConflict)
+	if h.callsFor("patchIteration") != 0 {
+		t.Fatalf("stale scope change handler calls = %d, want 0", h.callsFor("patchIteration"))
+	}
+	sawAuthorized := false
+	for _, record := range h.audit.Records() {
+		if record.Action != string(PermIterationScopeChange) || record.Result != "success" {
+			continue
+		}
+		if record.Metadata["phase"] == "applied" {
+			t.Errorf("stale scope change was recorded as applied: %+v", record)
+		}
+		if record.Metadata["phase"] == "authorized" {
+			sawAuthorized = true
+		}
+	}
+	if !sawAuthorized {
+		t.Errorf("stale scope change missing authorized audit: %+v", h.audit.Records())
+	}
+}
+
+func sameAuditShapeExceptTarget(t *testing.T, a, b AuditRecord) {
+	t.Helper()
+	if a.Category != b.Category || a.Action != b.Action || a.ActorType != b.ActorType || a.ActorID != b.ActorID ||
+		a.TargetType != b.TargetType || a.Result != b.Result || a.ReasonCode != b.ReasonCode || a.TenantID != b.TenantID {
+		t.Errorf("audit records differ in shape:\nA=%+v\nB=%+v", a, b)
+	}
+	if len(a.Metadata) != len(b.Metadata) {
+		t.Errorf("audit metadata keys differ: A=%+v B=%+v", a.Metadata, b.Metadata)
+	}
+	for k := range a.Metadata {
+		if _, ok := b.Metadata[k]; !ok {
+			t.Errorf("audit metadata key %q missing from second record: A=%+v B=%+v", k, a.Metadata, b.Metadata)
+		}
+	}
+	for _, key := range []string{"agent_id", "effective_user_id", "task_id", "method"} {
+		if a.Metadata[key] != b.Metadata[key] {
+			t.Errorf("audit metadata %q differs: A=%v B=%v", key, a.Metadata[key], b.Metadata[key])
+		}
+	}
+}
+
+func TestHTTPObjectVisibilityDelegationAndRestrictedGuest(t *testing.T) {
+	t.Run("delegation-limited agent missing and hidden ids return identical 404 and audits", func(t *testing.T) {
+		h := newHarness(t)
+		tenantScope := Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}
+		h.policies.Add(Policy{ID: testUUID(t, 1600), TenantID: h.tenantA, Scope: tenantScope, Action: PermRequirementRead, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow})
+		missingID := testUUID(t, 1992)
+		agent := taskP(h.agentA, h.taskA, h.memberA)
+
+		h.audit.Reset()
+		hiddenRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA2, agent, "", nil)
+		hiddenLast := lastAudit(t, h.audit)
+		h.audit.Reset()
+		missingRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+missingID, agent, "", nil)
+		missingLast := lastAudit(t, h.audit)
+
+		assertError(t, hiddenRec, http.StatusNotFound, CodeNotFound)
+		assertError(t, missingRec, http.StatusNotFound, CodeNotFound)
+		sameErrorShape(t, hiddenRec, missingRec)
+		if h.callsFor("getRequirement") != 0 {
+			t.Errorf("get handler ran for delegation-hidden or missing requirement: calls = %d", h.callsFor("getRequirement"))
+		}
+		if hiddenLast.TargetID != h.reqA2 || missingLast.TargetID != missingID {
+			t.Errorf("audit target ids hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
+		}
+		sameAuditShapeExceptTarget(t, hiddenLast, missingLast)
+		if hiddenLast.Metadata["agent_id"] != h.agentA || hiddenLast.Metadata["effective_user_id"] != h.memberA || hiddenLast.Metadata["task_id"] != h.taskA {
+			t.Errorf("delegation audit metadata = %+v", hiddenLast.Metadata)
+		}
+	})
+
+	t.Run("restricted guest tenant-level missing and hidden ids return identical 404 and audits", func(t *testing.T) {
+		h := newHarness(t)
+		tenantScope := Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}
+		missingID := testUUID(t, 1993)
+		headers := map[string]string{HeaderTenantID: h.tenantA}
+
+		h.audit.Reset()
+		hiddenRec := h.do(http.MethodGet, APIPrefix+"/templates/"+h.tenantTemplate, humanP(h.restrictedGuestA), "", headers)
+		hiddenLast := lastAudit(t, h.audit)
+		h.audit.Reset()
+		missingRec := h.do(http.MethodGet, APIPrefix+"/templates/"+missingID, humanP(h.restrictedGuestA), "", headers)
+		missingLast := lastAudit(t, h.audit)
+
+		assertError(t, hiddenRec, http.StatusNotFound, CodeNotFound)
+		assertError(t, missingRec, http.StatusNotFound, CodeNotFound)
+		sameErrorShape(t, hiddenRec, missingRec)
+		if h.callsFor("getTemplate") != 0 {
+			t.Errorf("template get handler ran for restricted guest: calls = %d", h.callsFor("getTemplate"))
+		}
+		if hiddenLast.TargetID != h.tenantTemplate || missingLast.TargetID != missingID {
+			t.Errorf("template audit target ids hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
+		}
+		sameAuditShapeExceptTarget(t, hiddenLast, missingLast)
+		if hiddenLast.Action != string(PermTemplateRead) || hiddenLast.TargetType != "template" {
+			t.Errorf("template hidden audit = %+v", hiddenLast)
+		}
+
+		// Collection-level restricted guest denial remains 403 DENIED.
+		rec := h.do(http.MethodGet, APIPrefix+"/templates?"+h.scopeQuery(tenantScope), humanP(h.restrictedGuestA), "", nil)
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+
+		// A readable object whose caller lacks the action permission remains 403.
+		h.audit.Reset()
+		rec = h.do(http.MethodPatch, APIPrefix+"/requirements/"+h.reqA, humanP(h.guestA), `{"title":"guest update"}`, writeHeaders("guest-object-update", "3"))
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		if h.callsFor("patchRequirement") != 0 {
+			t.Errorf("guest object update ran handler: calls = %d", h.callsFor("patchRequirement"))
+		}
+		last := lastAudit(t, h.audit)
+		if last.Result != "denied" || last.ReasonCode != CodeDenied || last.TargetID != h.reqA {
+			t.Errorf("readable action denial audit = %+v", last)
 		}
 	})
 }

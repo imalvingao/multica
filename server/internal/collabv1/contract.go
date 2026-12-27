@@ -481,9 +481,19 @@ func WriteError(w http.ResponseWriter, r *http.Request, err *Error) {
 
 // ---- strict decoding & request helpers ----
 
-// ScopedRequest is implemented by create request bodies that carry a scope.
+// ScopedRequest is implemented by request bodies that carry a scope. On
+// create routes (ScopeFromBody) the scope is the target scope of the new
+// resource. On iteration and release PATCH routes it is the target new scope
+// of the scope change, not the caller's requested visibility scope.
 type ScopedRequest interface {
 	RequestScope() *Scope
+}
+
+// TransitionRequest is implemented by transition bodies that carry the target
+// state. The guard uses it (or the raw JSON "to" field as a fallback) to map
+// terminal-state transitions to the effective runtime permission.
+type TransitionRequest interface {
+	TransitionTarget() string
 }
 
 // DecodeStrict decodes exactly one JSON object into dst and rejects unknown
@@ -558,12 +568,15 @@ func ParseQueryScope(r *http.Request, defaultTenantID string) (Scope, *Error) {
 }
 
 // ParseIfMatch parses an If-Match header carrying a rev (bare or quoted).
+// Weak validator prefixes such as W/"7" are rejected.
 func ParseIfMatch(r *http.Request) (int64, *Error) {
 	raw := strings.TrimSpace(r.Header.Get(HeaderIfMatch))
 	if raw == "" {
 		return 0, ErrInvalidField(HeaderIfMatch, "If-Match with the current rev is required")
 	}
-	raw = strings.TrimPrefix(raw, "W/")
+	if strings.HasPrefix(raw, "W/") {
+		return 0, ErrInvalidField(HeaderIfMatch, "If-Match must carry an integer rev")
+	}
 	raw = strings.Trim(raw, "\"")
 	rev, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || rev < 0 {

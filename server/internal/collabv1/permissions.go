@@ -489,6 +489,10 @@ type ResourceMeta struct {
 	// Synced reports whether the master record has already been synchronized
 	// to the execution side. Scope changes are locked once Synced is true.
 	Synced bool
+	// RelatedScopes lists the scopes of associated edges that a scope change
+	// must continue to cover. Loaders provide these for iteration and release
+	// master records; the guard passes them to AuthorizeScopeChange.
+	RelatedScopes []Scope
 }
 
 // Access is the caller's authorization view of a scope, aligned with the
@@ -689,10 +693,28 @@ func (a *Authorizer) authorizeObject(ctx context.Context, id Identity, perm Perm
 // operation key. Leaving a completed or cancelled state requires
 // iteration.reopen even when the caller holds iteration.update.
 func IterationTransitionPermission(res *ResourceMeta, toState string) Permission {
-	if res != nil && isTerminalIterationState(res.State) && toState != res.State {
+	if res != nil && toState != "" && isTerminalIterationState(res.State) && toState != res.State {
 		return PermIterationReopen
 	}
 	return PermIterationUpdate
+}
+
+// TransitionPermissionFor maps a resource transition to the effective action
+// key used by the public guard. Iterations may map terminal-state exits to
+// iteration.reopen; releases keep release.update.
+func TransitionPermissionFor(res *ResourceMeta, toState string) Permission {
+	if res == nil {
+		return ""
+	}
+	name := strings.ToLower(res.Kind + "." + res.Subtype)
+	switch {
+	case strings.HasPrefix(name, "iteration"):
+		return IterationTransitionPermission(res, toState)
+	case strings.HasPrefix(name, "release"):
+		return PermReleaseUpdate
+	default:
+		return ""
+	}
 }
 
 func isTerminalIterationState(state string) bool {
@@ -700,18 +722,34 @@ func isTerminalIterationState(state string) bool {
 }
 
 // AuthorizeIterationTransition authorizes an iteration state transition with
-// terminal-state reopen mapping and records a success audit on reopen.
+// terminal-state reopen mapping. A reopen that passes authorization is audited
+// with phase=authorized; the guard records phase=applied only after the handler
+// succeeds, so a stale rev or handler failure is not recorded as a reopen.
 func (a *Authorizer) AuthorizeIterationTransition(ctx context.Context, id Identity, scope Scope, res *ResourceMeta, toState string) (Access, *Error) {
 	perm := IterationTransitionPermission(res, toState)
 	access, err := a.AuthorizeObject(ctx, id, perm, scope, res)
 	if err == nil && perm == PermIterationReopen && res != nil {
 		a.audit(ctx, id, perm, res.Scope, res, "success", "", map[string]any{
+			"phase":      "authorized",
 			"from_state": res.State,
 			"to_state":   toState,
-			"reopen":     true,
 		})
 	}
 	return access, err
+}
+
+// AuditIterationReopenApplied records the applied outcome of a reopen after
+// the handler completed successfully.
+func (a *Authorizer) AuditIterationReopenApplied(ctx context.Context, id Identity, res *ResourceMeta, fromState, toState string) {
+	if res == nil {
+		return
+	}
+	a.audit(ctx, id, PermIterationReopen, res.Scope, res, "success", "", map[string]any{
+		"phase":      "applied",
+		"from_state": fromState,
+		"to_state":   toState,
+		"reopen":     true,
+	})
 }
 
 // ScopeChangePermissionFor returns the independent scope-change key for an
@@ -746,9 +784,6 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 	if req.Target == nil {
 		return Access{}, ErrNotFound()
 	}
-	if err := req.NewScope.Validate(); err != nil {
-		return Access{}, err
-	}
 	oldScope := req.Target.Scope
 	perm, ok := ScopeChangePermissionFor(req.Target.Kind, req.Target.Subtype)
 	if !ok {
@@ -757,10 +792,23 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 	}
 
 	// Visibility and old-scope authorization run before business-rule checks so
-	// a hidden or unauthorized target never reveals its sync or lock state.
+	// a hidden or unauthorized target never reveals its new scope, sync, or
+	// lock state. The chain is old-scope auth -> new-scope validation ->
+	// same-tenant -> sync lock -> new-scope auth -> associated-edge coverage.
 	oldAccess, err := a.AuthorizeObject(ctx, id, perm, oldScope, req.Target)
 	if err != nil {
 		return Access{}, err
+	}
+	if err := req.NewScope.Validate(); err != nil {
+		a.audit(ctx, id, perm, oldScope, req.Target, "denied", err.Code, map[string]any{"field": err.Field})
+		return Access{}, err
+	}
+	if req.NewScope.TenantID != oldScope.TenantID {
+		a.audit(ctx, id, perm, oldScope, req.Target, "denied", CodeNotFound, map[string]any{
+			"cross_tenant":         true,
+			"requested_scope_kind": string(req.NewScope.Kind),
+		})
+		return Access{}, ErrNotFound()
 	}
 	if req.Target.Synced {
 		a.audit(ctx, id, perm, oldScope, req.Target, "denied", CodeInvalidField, map[string]any{
@@ -769,13 +817,6 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 			"locked":    true,
 		})
 		return Access{}, ErrInvalidField("scope", "scope change is locked after sync")
-	}
-	if req.NewScope.TenantID != oldScope.TenantID {
-		a.audit(ctx, id, perm, oldScope, req.Target, "denied", CodeNotFound, map[string]any{
-			"cross_tenant":         true,
-			"requested_scope_kind": string(req.NewScope.Kind),
-		})
-		return Access{}, ErrNotFound()
 	}
 
 	newAccess, err := a.AuthorizeScope(ctx, id, perm, req.NewScope)
@@ -793,6 +834,7 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 		}
 	}
 	a.audit(ctx, id, perm, req.NewScope, req.Target, "success", "", map[string]any{
+		"phase":         "authorized",
 		"old_scope":     oldScope.ScopeKey(),
 		"new_scope":     req.NewScope.ScopeKey(),
 		"related_count": len(req.RelatedScopes),
@@ -801,6 +843,20 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 		return newAccess, nil
 	}
 	return oldAccess, nil
+}
+
+// AuditScopeChangeApplied records the applied outcome of a scope change after
+// the handler completed successfully.
+func (a *Authorizer) AuditScopeChangeApplied(ctx context.Context, id Identity, perm Permission, oldScope, newScope Scope, target *ResourceMeta, relatedCount int) {
+	if target == nil {
+		return
+	}
+	a.audit(ctx, id, perm, newScope, target, "success", "", map[string]any{
+		"phase":         "applied",
+		"old_scope":     oldScope.ScopeKey(),
+		"new_scope":     newScope.ScopeKey(),
+		"related_count": relatedCount,
+	})
 }
 
 func (a *Authorizer) checkAccess(id Identity, scope Scope, access Access, object bool) *Error {
@@ -826,6 +882,9 @@ func (a *Authorizer) checkAccess(id Identity, scope Scope, access Access, object
 	actor := id.authzActor()
 	if scope.Kind == ScopeKindTenant {
 		if restrictedGuest {
+			if object {
+				return ErrNotFound()
+			}
 			return ErrDenied("restricted guest cannot access tenant-scope data")
 		}
 	} else {
@@ -856,6 +915,9 @@ func (a *Authorizer) checkAccess(id Identity, scope Scope, access Access, object
 			return ErrDenied("agent is not active")
 		}
 		if !agentScopeCovers(*agent, scope) {
+			if object {
+				return ErrNotFound()
+			}
 			return ErrDenied("scope is outside the agent delegation scope")
 		}
 	}

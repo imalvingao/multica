@@ -217,8 +217,13 @@ func TestAuthorizerObjectHidingAndScopeContainment(t *testing.T) {
 	h.policies.Replace([]Policy{
 		{ID: testUUID(t, 802), TenantID: h.tenantA, Scope: Scope{Kind: ScopeKindTenant, TenantID: h.tenantA}, Action: PermRequirementRead, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow},
 	})
-	if _, err := a.AuthorizeObject(ctx, agent, PermRequirementRead, wsA1, &ResourceMeta{ID: testUUID(t, 803), Kind: "requirement", Scope: wsA1, Rev: 1}); err == nil || err.Status != 403 || err.Code != CodeDenied {
-		t.Errorf("project agent workspace object = %+v, want 403 DENIED", err)
+	h.audit.Reset()
+	if _, err := a.AuthorizeObject(ctx, agent, PermRequirementRead, wsA1, &ResourceMeta{ID: testUUID(t, 803), Kind: "requirement", Scope: wsA1, Rev: 1}); err == nil || err.Status != 404 || err.Code != CodeNotFound {
+		t.Errorf("project agent workspace object = %+v, want 404 NOT_FOUND", err)
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.Action != string(PermRequirementRead) {
+		t.Errorf("project agent workspace object audit = %+v", last)
 	}
 }
 
@@ -339,6 +344,15 @@ func TestAuthorizerIterationReopen(t *testing.T) {
 	if got := IterationTransitionPermission(completed, IterationStatusCompleted); got != PermIterationUpdate {
 		t.Errorf("completed -> completed permission = %s, want iteration.update", got)
 	}
+	if got := IterationTransitionPermission(completed, ""); got != PermIterationUpdate {
+		t.Errorf("completed -> missing to permission = %s, want iteration.update", got)
+	}
+	if got := TransitionPermissionFor(&ResourceMeta{Kind: "release", State: ReleaseStatusClosed}, ReleaseStatusPlan); got != PermReleaseUpdate {
+		t.Errorf("release terminal exit permission = %s, want release.update", got)
+	}
+	if got := TransitionPermissionFor(completed, IterationStatusInProgress); got != PermIterationReopen {
+		t.Errorf("TransitionPermissionFor iteration = %s, want iteration.reopen", got)
+	}
 
 	// Member defaults include iteration.update but not iteration.reopen, so a
 	// terminal state cannot be reopened with update alone.
@@ -355,8 +369,9 @@ func TestAuthorizerIterationReopen(t *testing.T) {
 		t.Errorf("member non-terminal transition denied: %v", err)
 	}
 
-	// Explicit iteration.reopen grant allows reopening and leaves a success
-	// audit with the state transition details.
+	// Explicit iteration.reopen grant allows reopening and leaves an
+	// authorization audit (phase=authorized) with the state transition details;
+	// the public guard separately records phase=applied after the handler succeeds.
 	h.policies.Add(Policy{ID: testUUID(t, 920), TenantID: h.tenantA, Scope: projA, Action: PermIterationReopen, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectAllow})
 	h.audit.Reset()
 	if _, err := a.AuthorizeIterationTransition(ctx, member, projA, completed, IterationStatusInProgress); err != nil {
@@ -364,10 +379,13 @@ func TestAuthorizerIterationReopen(t *testing.T) {
 	}
 	last = lastAudit(t, h.audit)
 	if last.Result != "success" || last.Action != string(PermIterationReopen) || last.ActorID != h.memberA {
-		t.Errorf("reopen success audit = %+v", last)
+		t.Errorf("reopen authorization audit = %+v", last)
 	}
-	if last.Metadata["from_state"] != IterationStatusCompleted || last.Metadata["to_state"] != IterationStatusInProgress || last.Metadata["reopen"] != true {
-		t.Errorf("reopen audit metadata = %+v", last.Metadata)
+	if last.Metadata["phase"] != "authorized" || last.Metadata["from_state"] != IterationStatusCompleted || last.Metadata["to_state"] != IterationStatusInProgress {
+		t.Errorf("reopen authorization metadata = %+v", last.Metadata)
+	}
+	if _, hasReopen := last.Metadata["reopen"]; hasReopen {
+		t.Errorf("authorization audit must not claim an applied reopen: %+v", last.Metadata)
 	}
 	// Cancelled -> plan is also reopen-mapped and audited.
 	h.audit.Reset()
@@ -375,7 +393,7 @@ func TestAuthorizerIterationReopen(t *testing.T) {
 		t.Fatalf("cancelled reopen denied: %v", err)
 	}
 	last = lastAudit(t, h.audit)
-	if last.Metadata["from_state"] != IterationStatusCancelled || last.Metadata["to_state"] != IterationStatusPlan {
+	if last.Metadata["phase"] != "authorized" || last.Metadata["from_state"] != IterationStatusCancelled || last.Metadata["to_state"] != IterationStatusPlan {
 		t.Errorf("cancelled reopen metadata = %+v", last.Metadata)
 	}
 
@@ -425,12 +443,27 @@ func TestAuthorizerScopeChange(t *testing.T) {
 		t.Error("requirement unexpectedly supports scope change")
 	}
 
+	// New-scope validation runs after old-scope visibility/authorization, so a
+	// hidden target returns 404 rather than leaking an invalid new scope.
+	hiddenTarget := &ResourceMeta{ID: testUUID(t, 932), Kind: "iteration", Scope: projPriv, State: IterationStatusPlan, Rev: 2}
+	if _, err := a.AuthorizeScopeChange(ctx, member, ScopeChangeRequest{Target: hiddenTarget, NewScope: Scope{Kind: "bad"}}); err == nil || err.Status != 404 || err.Code != CodeNotFound {
+		t.Errorf("hidden target with invalid new scope = %+v, want 404 NOT_FOUND", err)
+	}
+	h.audit.Reset()
+	if _, err := a.AuthorizeScopeChange(ctx, admin, ScopeChangeRequest{Target: iteration, NewScope: Scope{Kind: "bad"}}); err == nil || err.Status != 400 || err.Code != CodeInvalidField || err.Field != "scope.kind" {
+		t.Errorf("invalid new scope = %+v, want 400 INVALID_FIELD field=scope.kind", err)
+	}
+	last := lastAudit(t, h.audit)
+	if last.Result != "denied" || last.ReasonCode != CodeInvalidField {
+		t.Errorf("invalid new scope audit = %+v", last)
+	}
+
 	// iteration.update alone cannot change the scope.
 	h.audit.Reset()
 	if _, err := a.AuthorizeScopeChange(ctx, member, ScopeChangeRequest{Target: iteration, NewScope: projA2}); err == nil || err.Status != 403 || err.Code != CodeDenied {
 		t.Errorf("member scope change without scope_change = %+v, want 403 DENIED", err)
 	}
-	last := lastAudit(t, h.audit)
+	last = lastAudit(t, h.audit)
 	if last.Result != "denied" || last.Action != string(PermIterationScopeChange) {
 		t.Errorf("scope change denial audit = %+v", last)
 	}
@@ -453,8 +486,8 @@ func TestAuthorizerScopeChange(t *testing.T) {
 		t.Fatalf("member scope change with old/new grants denied: %v", err)
 	}
 	last = lastAudit(t, h.audit)
-	if last.Result != "success" || last.Action != string(PermIterationScopeChange) || last.Metadata["old_scope"] != projA.ScopeKey() || last.Metadata["new_scope"] != projA2.ScopeKey() {
-		t.Errorf("scope change success audit = %+v", last)
+	if last.Result != "success" || last.Action != string(PermIterationScopeChange) || last.Metadata["phase"] != "authorized" || last.Metadata["old_scope"] != projA.ScopeKey() || last.Metadata["new_scope"] != projA2.ScopeKey() {
+		t.Errorf("scope change authorization audit = %+v", last)
 	}
 	h.policies.Replace(nil)
 

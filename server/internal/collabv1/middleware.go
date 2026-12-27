@@ -206,7 +206,7 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				return
 			}
 
-			scope, res, requested, err := rt.resolveTarget(r, spec, bodyValue, id)
+			resolved, err := rt.resolveTarget(r, spec, bodyValue, rawBody, id)
 			if err != nil {
 				if spec.ScopeFrom == ScopeFromResource && err.Code == CodeNotFound {
 					resID := chi.URLParam(r, spec.EffectiveIDParam())
@@ -215,6 +215,8 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				WriteError(w, r, err)
 				return
 			}
+			scope, res := resolved.Scope, resolved.Resource
+			requested, newScope := resolved.Requested, resolved.NewScope
 
 			perm := spec.Permission
 			if perm == PermAcceptanceDecide && res != nil && (res.Subtype == AcceptanceKindUserFinal || res.Kind == AcceptanceKindUserFinal) {
@@ -222,13 +224,68 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				// is never derived from internal acceptance decisions.
 				perm = PermAcceptanceUserConfirm
 			}
+			// Dynamic transition mapping runs in the public guard, not only in
+			// the authorizer helper: leaving a terminal iteration maps to
+			// iteration.reopen, while release transitions keep release.update.
+			isReopen := false
+			reopenFrom, transitionTo := "", ""
+			if res != nil && isTransitionEndpoint(spec.Endpoint) {
+				transitionTo = transitionTarget(bodyValue, rawBody)
+				if actual := TransitionPermissionFor(res, transitionTo); actual != "" {
+					perm = actual
+				}
+				if perm == PermIterationReopen {
+					isReopen = true
+					reopenFrom = res.State
+				}
+			}
+			isScopeChange := false
+			var scopeChangePerm Permission
+			if res != nil && newScope != nil && isScopeChangeEndpoint(spec.Endpoint, res) {
+				if actual, ok := ScopeChangePermissionFor(res.Kind, res.Subtype); ok {
+					isScopeChange = true
+					scopeChangePerm = actual
+				}
+			}
 
+			var appliedAudit func(context.Context)
 			if res != nil {
 				authScope := scope
 				if requested != nil {
 					authScope = *requested
 				}
-				_, err = rt.authz.AuthorizeObject(r.Context(), id, perm, authScope, res)
+				if isReopen {
+					_, err = rt.authz.AuthorizeIterationTransition(r.Context(), id, authScope, res, transitionTo)
+				} else {
+					_, err = rt.authz.AuthorizeObject(r.Context(), id, perm, authScope, res)
+				}
+				if err == nil && isScopeChange {
+					// The body scope is the target new scope of the scope
+					// change, not a requested visibility scope. The chain
+					// re-checks old-scope access, same tenant, sync lock, new
+					// scope authorization, and associated edge coverage.
+					_, err = rt.authz.AuthorizeScopeChange(r.Context(), id, ScopeChangeRequest{
+						Target:        res,
+						NewScope:      *newScope,
+						RelatedScopes: res.RelatedScopes,
+					})
+				}
+				if err == nil && isReopen {
+					fromState, toState := reopenFrom, transitionTo
+					target := res
+					appliedAudit = func(auditCtx context.Context) {
+						rt.authz.AuditIterationReopenApplied(auditCtx, id, target, fromState, toState)
+					}
+				}
+				if err == nil && isScopeChange {
+					oldScope := res.Scope
+					newScopeValue := *newScope
+					relatedCount := len(res.RelatedScopes)
+					target := res
+					appliedAudit = func(auditCtx context.Context) {
+						rt.authz.AuditScopeChangeApplied(auditCtx, id, scopeChangePerm, oldScope, newScopeValue, target, relatedCount)
+					}
+				}
 			} else {
 				_, err = rt.authz.AuthorizeScope(r.Context(), id, perm, scope)
 			}
@@ -298,6 +355,9 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
 			if rec.status >= 200 && rec.status < 300 {
+				if appliedAudit != nil {
+					appliedAudit(ctx)
+				}
 				rt.deps.Idempotency.Complete(ctx, namespace, key, fingerprint, rec.status, rec.Header().Get("Content-Type"), rec.body.Bytes())
 			} else {
 				rt.deps.Idempotency.Abort(ctx, namespace, key, fingerprint)
@@ -306,60 +366,137 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 	}
 }
 
-func (rt *Router) resolveTarget(r *http.Request, spec RouteSpec, bodyValue any, id Identity) (Scope, *ResourceMeta, *Scope, *Error) {
+type targetResolution struct {
+	Scope     Scope
+	Resource  *ResourceMeta
+	Requested *Scope
+	NewScope  *Scope
+}
+
+func (rt *Router) resolveTarget(r *http.Request, spec RouteSpec, bodyValue any, rawBody []byte, id Identity) (targetResolution, *Error) {
 	switch spec.ScopeFrom {
 	case ScopeFromQuery:
 		scope, err := ParseQueryScope(r, id.TenantID)
 		if err != nil {
-			return Scope{}, nil, nil, err
+			return targetResolution{}, err
 		}
-		return scope, nil, nil, nil
+		return targetResolution{Scope: scope}, nil
 
 	case ScopeFromBody:
 		scoped, ok := bodyValue.(ScopedRequest)
 		if !ok || scoped.RequestScope() == nil {
-			return Scope{}, nil, nil, ErrInvalidField("scope", "scope is required")
+			return targetResolution{}, ErrInvalidField("scope", "scope is required")
 		}
 		scope := *scoped.RequestScope()
 		if err := scope.Validate(); err != nil {
-			return Scope{}, nil, nil, err
+			return targetResolution{}, err
 		}
-		return scope, nil, nil, nil
+		return targetResolution{Scope: scope}, nil
 
 	case ScopeFromResource:
 		if spec.Loader == nil {
-			return Scope{}, nil, nil, ErrInternal()
+			return targetResolution{}, ErrInternal()
 		}
 		resID := chi.URLParam(r, spec.EffectiveIDParam())
 		if resID == "" {
-			return Scope{}, nil, nil, ErrNotFound()
+			return targetResolution{}, ErrNotFound()
 		}
 		// Loaders must load by id globally and never pre-filter by caller
 		// visibility. Visibility and scope coverage are decided by the
 		// Authorizer, after which both missing and hidden ids look the same.
 		res, err := spec.Loader(r.Context(), r, resID)
 		if err != nil {
-			return Scope{}, nil, nil, err
+			return targetResolution{}, err
 		}
 		if res == nil {
-			return Scope{}, nil, nil, ErrNotFound()
+			return targetResolution{}, ErrNotFound()
 		}
 		if res.Scope.TenantID == "" || res.Scope.Validate() != nil {
-			return Scope{}, nil, nil, ErrInternal()
+			return targetResolution{}, ErrInternal()
 		}
-		var requested *Scope
-		if s, ok := requestedScope(r, bodyValue); ok {
+		var requested, newScope *Scope
+		if isScopeChangeEndpoint(spec.Endpoint, res) {
+			if s, ok := scopeChangeBodyScope(bodyValue, rawBody); ok {
+				newScope = &s
+			}
+			if s, ok := queryRequestedScope(r); ok {
+				requested = &s
+			}
+		} else if s, ok := requestedScope(r, bodyValue); ok {
 			requested = &s
 		}
-		return res.Scope, res, requested, nil
+		return targetResolution{
+			Scope:     res.Scope,
+			Resource:  res,
+			Requested: requested,
+			NewScope:  newScope,
+		}, nil
 
 	default:
-		return Scope{}, nil, nil, ErrInternal()
+		return targetResolution{}, ErrInternal()
 	}
 }
 
-// requestedScope extracts an optional scope from the body (ScopedRequest) or
-// the query string on object routes.
+func isTransitionEndpoint(e Endpoint) bool {
+	if e.Method != http.MethodPost || e.ScopeFrom != ScopeFromResource {
+		return false
+	}
+	return e.Path == "/iterations/{id}/transition" || e.Path == "/releases/{id}/transition"
+}
+
+func isScopeChangeEndpoint(e Endpoint, res *ResourceMeta) bool {
+	if res == nil || e.Method != http.MethodPatch || e.ScopeFrom != ScopeFromResource {
+		return false
+	}
+	if e.Path != "/iterations/{id}" && e.Path != "/releases/{id}" {
+		return false
+	}
+	_, ok := ScopeChangePermissionFor(res.Kind, res.Subtype)
+	return ok
+}
+
+// transitionTarget reads the target state from a transition body. Typed
+// bodies may implement TransitionRequest; the raw JSON fallback keeps the
+// runtime mapping independent of business handler DTOs.
+func transitionTarget(bodyValue any, rawBody []byte) string {
+	if tr, ok := bodyValue.(TransitionRequest); ok {
+		if to := strings.TrimSpace(tr.TransitionTarget()); to != "" {
+			return to
+		}
+	}
+	var payload struct {
+		To string `json:"to"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(rawBody), &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.To)
+}
+
+// scopeChangeBodyScope returns the target new scope carried by an iteration
+// or release PATCH body. It accepts a typed ScopedRequest or the raw JSON
+// "scope" field; null and absent scopes are not scope changes.
+func scopeChangeBodyScope(bodyValue any, rawBody []byte) (Scope, bool) {
+	if scoped, ok := bodyValue.(ScopedRequest); ok && scoped.RequestScope() != nil {
+		return *scoped.RequestScope(), true
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(rawBody), &payload); err != nil {
+		return Scope{}, false
+	}
+	raw, ok := payload["scope"]
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return Scope{}, false
+	}
+	var scope Scope
+	if err := json.Unmarshal(raw, &scope); err != nil {
+		return Scope{}, false
+	}
+	return scope, true
+}
+
+// requestedScope extracts an optional visibility scope from the body
+// (ScopedRequest) or the query string on object routes.
 func requestedScope(r *http.Request, bodyValue any) (Scope, bool) {
 	if scoped, ok := bodyValue.(ScopedRequest); ok && scoped.RequestScope() != nil {
 		s := *scoped.RequestScope()
@@ -367,6 +504,10 @@ func requestedScope(r *http.Request, bodyValue any) (Scope, bool) {
 			return s, true
 		}
 	}
+	return queryRequestedScope(r)
+}
+
+func queryRequestedScope(r *http.Request) (Scope, bool) {
 	q := r.URL.Query()
 	if q.Get("scope_kind") != "" || q.Get("tenant_id") != "" || q.Get("workspace_id") != "" || q.Get("project_id") != "" {
 		s := Scope{
