@@ -2068,8 +2068,8 @@ Epic creation (`POST /epics`, body scope, `epic.create`):
 | --- | --- | --- | --- |
 | `scope` | `Scope` | yes | Requested scope; must cover the referenced requirement and baseline scope (`422 SCOPE_MISMATCH` otherwise). |
 | `title` | string | yes | Non-empty, at most 4000 bytes. |
-| `baseline` | uuid | yes | Canonical UUID of a confirmed requirement baseline in the same tenant. Missing, malformed, or non-canonical values return `400 INVALID_FIELD` (`field=baseline`). Unknown, unconfirmed/draft, cross-tenant, or unreadable baselines return `409 BASELINE_REQUIRED` (`field=baseline`) without creating an epic. The baseline's requirement must be unarchived (`422 INVALID_EDGE` otherwise). |
-| `owner` | identity ref `{type,id}` or null | no | `type` is `user` or `agent`; `id` is a canonical UUID. Omitted or `null` leaves the epic unowned. |
+| `baseline` | uuid | yes | Canonical UUID of a confirmed requirement baseline in the same tenant. Missing, malformed, or non-canonical values return `400 INVALID_FIELD` (`field=baseline`). Unknown, unconfirmed/draft baselines, and baselines whose requirement is missing return `409 BASELINE_REQUIRED` (`field=baseline`) without creating an epic. Cross-tenant or unreadable baselines and requirements return `404 NOT_FOUND` (`field=baseline`) with a desensitized denial audit; baselines or requirements whose scope is not covered by the requested scope return `422 SCOPE_MISMATCH`. The baseline's requirement must share the baseline scope, be readable by the caller, and be unarchived (`422 INVALID_EDGE` otherwise). |
+| `owner` | uuid string or null | no | Canonical lowercase UUID string or null. Omitted or `null` leaves the epic unowned; a non-string value (including an identity object) or a non-canonical UUID returns `400 INVALID_FIELD` (`field=owner`). |
 | `followers` | uuid[] | no | Canonical lowercase UUIDs; duplicates are removed preserving order. Defaults to `[]`. |
 | `progress` | int | no | Completion percentage `0..100`; defaults to `0`. |
 
@@ -2080,11 +2080,16 @@ and returns the detail view with empty `solutions` and `stories` arrays. Epic
 detail (`GET /epics/{id}`) returns the related solution IDs in `solutions` and
 related story IDs in `stories` (both arrays, possibly empty). `PATCH
 /epics/{id}` (`If-Match`, `epic.update`) accepts any non-empty subset of
-`title`, `owner`, `followers`, and `progress`; `owner: null` clears the owner,
-and baseline/requirement links are immutable. `DELETE /epics/{id}` (`If-Match`,
-`epic.archive`) soft-archives the epic at `rev+1` and returns `200` with state
-`state: "archived"`, `archived_at`, and `allowed_actions: []`. Archived epics
-reject patch, archive, and new solution creation with `422 INVALID_EDGE`.
+`title`, `owner`, `followers`, and `progress`; omitted `owner` retains the
+current value, `owner: null` clears it, and baseline/requirement links are
+immutable. `DELETE /epics/{id}` (`If-Match`, `epic.archive`) soft-archives an
+unreferenced epic at `rev+1` and returns `200` with `archived_at` set (archival
+is represented by `archived_at`; the stored `state` remains `"draft"`) and
+`allowed_actions: []`. An epic with any
+unarchived solution version or unarchived story cannot be archived and returns
+`422 INVALID_EDGE`; the reference check and archive write run in one
+transaction with the epic row locked first. Archived epics reject patch,
+archive, and new solution creation with `422 INVALID_EDGE`.
 `GET /epics` accepts filters `requirement_id`, `baseline_id`, `state`, `owner`
 (canonical UUID), and `include_archived=true` (default excludes archived), and
 paginates by `updated_at DESC, id DESC`; list items omit the detail-only
@@ -2107,7 +2112,9 @@ create and update: the attachment must exist, belong to the same tenant and
 requirement as the epic's pinned requirement, be non-empty (`> 0` bytes), be at
 most 50 MB, and must not be an SVG by filename (`.svg`/`.svgz`) or content type
 (`image/svg+xml`). Failures return `400 INVALID_FIELD` with `field=file`; a
-cross-tenant attachment is hidden as `404 NOT_FOUND`. Solution versions start
+cross-tenant or unreadable attachment is hidden as `404 NOT_FOUND` with a
+desensitized denial audit, and solution creation/update verifies the caller can
+read the parent epic (`epic.read`) and attachment (`attachment.read`). Solution versions start
 inactive (`active: false`, `state: "inactive"`, `rev: 1`). `PATCH
 /solutions/{id}` (`If-Match`, `solution.update`) edits `no`, `tag`, `reason`,
 and `file`; `epic` and `type` are immutable. Responses include resolved
@@ -2124,17 +2131,21 @@ the target at `rev+1` with `activated_by`/`activated_at`/`activation_reason`,
 and returns the activated version with `active: true`, `state: "active"`,
 `stale: false`, and `allowed_actions` without `activate`. Only one unarchived
 active version per epic and type may exist; a partial unique index enforces the
-same invariant in PostgreSQL and competing concurrent activations fail the
-loser with `409 REV_CONFLICT`. Reactivating a previously active version follows
-the same rules.
+same invariant in PostgreSQL. Concurrent activations serialize on the parent
+epic row: activating different targets both succeed sequentially with only the
+last one active, while competing requests for the same target based on the same
+`If-Match` revision fail the loser with `409 REV_CONFLICT` without incrementing
+revision or recording a success audit. Reactivating a previously active version
+follows the same rules.
 
 Stale-reference judgment is computed at read time and never rewrites stored
 references:
 
 - A solution version has `stale: true` and `stale_reason:
-  "non_current_reference"` when it is not active and another active version
-  exists for the same epic and type. Active versions and versions with no
-  active sibling are not stale; `stale_reason` is `null`.
+  "non_current_reference"` when it is referenced by an unarchived story, is not
+  active, and another active version exists for the same epic and type. Active
+  versions and versions with no active sibling or no unarchived story
+  reference are not stale; `stale_reason` is `null`.
 - A story has `stale: true` with the same `stale_reason` when any ID in
   `solution_refs` refers to a missing solution version or to a non-active
   version while another active version exists for that referenced version's
@@ -2143,12 +2154,17 @@ references:
   or have no references are not stale.
 
 Archiving (`DELETE /solutions/{id}`, `If-Match`, `solution.archive`) is
-admin-only and soft-archives the version at `rev+1`, returning `200` with
-`state: "archived"`, `active: false`, `archived_at`, and `allowed_actions: []`.
-A version referenced by any unarchived story cannot be archived and fails with
-`422 INVALID_EDGE`; archived versions reject patch and activation with `422
-INVALID_EDGE`. Archiving an epic does not delete its solution versions or
-stories. `allowed_actions` is evaluated per caller: readable callers receive an
+admin-only and soft-archives an unactivated draft version at `rev+1`, returning
+`200` with `state: "archived"`, `active: false`, `archived_at`, and
+`allowed_actions: []`. A draft here means inactive with no activation metadata
+(`activated_at`, `activated_by`, and `activation_reason` all empty). Active or
+previously activated versions fail with `422 INVALID_EDGE`, as do versions
+referenced by any unarchived story; the reference check and archive write run
+in one transaction after locking the parent epic then the target version.
+Archived versions reject patch and activation with `422 INVALID_EDGE`.
+Archiving an epic does not delete its solution versions or stories, and an epic
+with unarchived solution versions or stories cannot itself be archived
+(`422 INVALID_EDGE`). `allowed_actions` is evaluated per caller: readable callers receive an
 empty list or write actions actually permitted (`update` with `epic.update`,
 `archive` with `epic.archive`, `update`/`activate` with `solution.update`,
 `archive` with `solution.archive`); they never include `view`, and archived
@@ -2174,10 +2190,7 @@ Epic create request:
   },
   "title": "Audit export epic",
   "baseline": "12121212-1212-4121-8121-121212121212",
-  "owner": {
-    "type": "user",
-    "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
-  },
+  "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
   "followers": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
   "progress": 10
 }
@@ -3426,23 +3439,33 @@ Envelope and baseline event sample:
   `v01.0055_epic_solution_core` plus six single-statement concurrent index
   migrations (`0056`–`0061`), including the partial unique index
   `collab.solution_active_unique` that permits at most one unarchived active
-  version per epic and type. PG solution activation locks the epic row before
-  the target version row in one transaction, deactivates any active sibling
-  with a revision bump, and activates the target with a revision bump, so
-  concurrent activations serialize and the losing request returns
-  `409 REV_CONFLICT`. Epic creation requires a same-tenant confirmed baseline
-  (`409 BASELINE_REQUIRED`, `field=baseline` for unknown/draft/cross-tenant
-  baselines; `400 INVALID_FIELD` for missing/malformed values) and keeps the
-  baseline and requirement IDs immutable. Solution attachments are re-validated
-  against stored attachment metadata (existence, same tenant/requirement,
-  non-empty, ≤ 50 MB, no SVG filename or content type) on create and update.
-  Stale judgment is computed per request without rewriting story references;
-  `solution_refs` keep the pinned version and report `stale: true` with
+  version per epic and type. PG solution activation requires a transaction and
+  locks the epic row before the target version row, deactivates any active
+  sibling with a revision bump, and activates the target with a revision bump,
+  so concurrent activations serialize; competing requests for the same target
+  based on the same revision return `409 REV_CONFLICT` without side effects.
+  Epic creation requires a same-tenant confirmed baseline
+  (`409 BASELINE_REQUIRED`, `field=baseline` for unknown/draft baselines and
+  missing requirements; `404 NOT_FOUND` for cross-tenant or unreadable
+  baselines/requirements; `422 SCOPE_MISMATCH` for scope mismatches; `400
+  INVALID_FIELD` for missing/malformed values), verifies requirement/baseline
+  association and caller read permissions, and keeps the baseline and
+  requirement IDs immutable. Solution attachments are re-validated against
+  stored attachment metadata (existence, same tenant/requirement, non-empty,
+  ≤ 50 MB, no SVG filename or content type) on create and update, and the
+  caller must be able to read the parent epic and attachment. Stale judgment is
+  computed per request without rewriting story references; `solution_refs` keep
+  the pinned version and report `stale: true` with
   `stale_reason: "non_current_reference"` when a referenced version is missing
-  or non-active while an active sibling exists. Archiving a solution version
-  referenced by any unarchived story fails with `422 INVALID_EDGE` (the error
-  catalog defines no separate `SOLUTION_REFERENCED` code); archived epics and
-  solution versions return `200` with `allowed_actions: []`. Epic `progress`
+  or non-active while an active sibling exists, and a solution version is stale
+  only when referenced by an unarchived story. Archiving a solution version
+  requires an unactivated draft with no unarchived story references, and
+  archiving an epic requires no unarchived solution versions or stories; both
+  run the reference check and update in one transaction with the parent epic
+  locked first (T-09a reference writes must take the same parent epic lock) and
+  reject with `422 INVALID_EDGE` (the error catalog defines no separate
+  `SOLUTION_REFERENCED` code); archived epics and solution versions return
+  `200` with `allowed_actions: []`. Epic `progress`
   is accepted on create and patch (the frontend simulation's write whitelist
   omits it, and the backend keeps it to satisfy progress query/update
   requirements). `GET /stories` in this slice is the read-core query used for

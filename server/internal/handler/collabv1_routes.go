@@ -44,7 +44,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	baselineStore := collabv1.NewPGBaselineStoreWithTx(h.DB, h.TxStarter)
 	changeStore := collabv1.NewPGChangeStoreWithTx(h.DB, h.TxStarter)
 	attachmentStore := collabv1.NewPGAttachmentStore(h.DB)
-	epicStore := collabv1.NewPGEpicStore(h.DB)
+	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStore(h.DB)
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{

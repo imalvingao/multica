@@ -88,11 +88,21 @@ func scanEpicRow(row interface{ Scan(dest ...any) error }) (EpicRecord, *Error) 
 // PGEpicStore persists epics in collab.epic.
 type PGEpicStore struct {
 	db PGExecutor
+	tx PGTxBeginner
 }
 
 var _ EpicStore = (*PGEpicStore)(nil)
 
-func NewPGEpicStore(db PGExecutor) *PGEpicStore { return &PGEpicStore{db: db} }
+func NewPGEpicStore(db PGExecutor) *PGEpicStore { return NewPGEpicStoreWithTx(db, nil) }
+
+func NewPGEpicStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGEpicStore {
+	if tx == nil {
+		if beginner, ok := db.(PGTxBeginner); ok {
+			tx = beginner
+		}
+	}
+	return &PGEpicStore{db: db, tx: tx}
+}
 
 func (s *PGEpicStore) Create(ctx context.Context, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
 	if s == nil || s.db == nil {
@@ -185,7 +195,7 @@ func (s *PGEpicStore) Update(ctx context.Context, tenantID, id string, expectedR
 }
 
 func (s *PGEpicStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (EpicRecord, *Error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.tx == nil {
 		return EpicRecord{}, ErrInternal()
 	}
 	if !ValidUUID(id) || !ValidUUID(tenantID) {
@@ -194,26 +204,51 @@ func (s *PGEpicStore) Archive(ctx context.Context, tenantID, id string, expected
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	row := s.db.QueryRow(ctx, `UPDATE collab.epic SET
+	tx, txErr := s.tx.Begin(ctx)
+	if txErr != nil {
+		return EpicRecord{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Fixed lock order: lock the epic row before reading solution/story
+	// references so archive serializes with reference writers that lock the
+	// parent epic first.
+	current, err := scanEpic(tx.QueryRow(ctx, `SELECT `+epicColumns+` FROM collab.epic
+		WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, id, tenantID))
+	if err != nil {
+		return EpicRecord{}, mapEpicSolutionPGError(err, nil)
+	}
+	if current.Archived() {
+		return EpicRecord{}, ErrInvalidEdge("epic is already archived")
+	}
+	if current.Rev != expectedRev {
+		return EpicRecord{}, ErrRevConflict("")
+	}
+	var hasSolutions, hasStories bool
+	if err := tx.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM collab.solution WHERE tenant_id = $1::uuid AND epic_id = $2::uuid AND archived_at IS NULL),
+		EXISTS(SELECT 1 FROM collab.story WHERE tenant_id = $1::uuid AND epic_id = $2::uuid AND archived_at IS NULL)`,
+		tenantID, id).Scan(&hasSolutions, &hasStories); err != nil {
+		return EpicRecord{}, ErrInternal()
+	}
+	if hasSolutions || hasStories {
+		return EpicRecord{}, ErrInvalidEdge("epic has associated solution versions or stories and cannot be archived")
+	}
+	row := tx.QueryRow(ctx, `UPDATE collab.epic SET
 		archived_at = $3::timestamptz, archived_by = $4::uuid, rev = rev + 1, updated_by = $4::uuid, updated_at = $3::timestamptz
 		WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND rev = $5
 		RETURNING `+epicColumns,
 		id, tenantID, now.UTC(), nullableScopeUUID(actor), expectedRev)
 	out, err := scanEpic(row)
-	if err == nil {
-		return out, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		current, gerr := s.GetByID(ctx, id)
-		if gerr != nil || current.Scope.TenantID != tenantID {
-			return EpicRecord{}, ErrNotFound()
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return EpicRecord{}, ErrRevConflict("")
 		}
-		if current.Archived() {
-			return EpicRecord{}, ErrInvalidEdge("epic is already archived")
-		}
-		return EpicRecord{}, ErrRevConflict("")
+		return EpicRecord{}, mapEpicSolutionPGError(err, nil)
 	}
-	return EpicRecord{}, mapEpicSolutionPGError(err, nil)
+	if err := tx.Commit(ctx); err != nil {
+		return EpicRecord{}, ErrInternal()
+	}
+	return out, nil
 }
 
 func (s *PGEpicStore) List(ctx context.Context, tenantID string, scope Scope, filter EpicFilter) ([]EpicRecord, *Error) {
@@ -401,7 +436,7 @@ func (s *PGSolutionStore) Update(ctx context.Context, tenantID, id string, expec
 }
 
 func (s *PGSolutionStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (SolutionRecord, *Error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.tx == nil {
 		return SolutionRecord{}, ErrInternal()
 	}
 	if !ValidUUID(id) || !ValidUUID(tenantID) {
@@ -410,27 +445,62 @@ func (s *PGSolutionStore) Archive(ctx context.Context, tenantID, id string, expe
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	row := s.db.QueryRow(ctx, `UPDATE collab.solution SET
+	tx, txErr := s.tx.Begin(ctx)
+	if txErr != nil {
+		return SolutionRecord{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Fixed lock order: epic -> solution -> story reference check. Reference
+	// writers take the same parent epic lock before touching children.
+	peek, peekErr := scanSolution(tx.QueryRow(ctx, `SELECT `+solutionColumns+` FROM collab.solution
+		WHERE id = $1::uuid AND tenant_id = $2::uuid`, id, tenantID))
+	if peekErr != nil {
+		return SolutionRecord{}, mapEpicSolutionPGError(peekErr, nil)
+	}
+	var lockedEpic string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM collab.epic
+		WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, peek.EpicID, tenantID).Scan(&lockedEpic); err != nil {
+		return SolutionRecord{}, mapEpicSolutionPGError(err, nil)
+	}
+	current, scanErr := scanSolution(tx.QueryRow(ctx, `SELECT `+solutionColumns+` FROM collab.solution
+		WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, id, tenantID))
+	if scanErr != nil {
+		return SolutionRecord{}, mapEpicSolutionPGError(scanErr, nil)
+	}
+	if current.Archived() {
+		return SolutionRecord{}, ErrInvalidEdge("solution version is already archived")
+	}
+	if current.Rev != expectedRev {
+		return SolutionRecord{}, ErrRevConflict("")
+	}
+	if !solutionIsDraft(current) {
+		return SolutionRecord{}, ErrInvalidEdge("only unactivated draft solution versions can be archived")
+	}
+	var referenced bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM collab.story
+		WHERE tenant_id = $1::uuid AND archived_at IS NULL AND solution_refs_json ? $2::text)`,
+		tenantID, id).Scan(&referenced); err != nil {
+		return SolutionRecord{}, ErrInternal()
+	}
+	if referenced {
+		return SolutionRecord{}, ErrInvalidEdge("solution version is referenced by stories and cannot be archived")
+	}
+	out, err := scanSolution(tx.QueryRow(ctx, `UPDATE collab.solution SET
 		active = FALSE, archived_at = $3::timestamptz, archived_by = $4::uuid,
 		rev = rev + 1, updated_by = $4::uuid, updated_at = $3::timestamptz
 		WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND rev = $5
 		RETURNING `+solutionColumns,
-		id, tenantID, now.UTC(), nullableScopeUUID(actor), expectedRev)
-	out, err := scanSolution(row)
-	if err == nil {
-		return out, nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		current, gerr := s.GetByID(ctx, id)
-		if gerr != nil || current.Scope.TenantID != tenantID {
-			return SolutionRecord{}, ErrNotFound()
+		id, tenantID, now.UTC(), nullableScopeUUID(actor), expectedRev))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SolutionRecord{}, ErrRevConflict("")
 		}
-		if current.Archived() {
-			return SolutionRecord{}, ErrInvalidEdge("solution version is already archived")
-		}
-		return SolutionRecord{}, ErrRevConflict("")
+		return SolutionRecord{}, mapEpicSolutionPGError(err, solutionUniqueErrors())
 	}
-	return SolutionRecord{}, mapEpicSolutionPGError(err, solutionUniqueErrors())
+	if err := tx.Commit(ctx); err != nil {
+		return SolutionRecord{}, ErrInternal()
+	}
+	return out, nil
 }
 
 func (s *PGSolutionStore) List(ctx context.Context, tenantID string, scope Scope, filter SolutionFilter) ([]SolutionRecord, *Error) {
@@ -475,7 +545,7 @@ func (s *PGSolutionStore) List(ctx context.Context, tenantID string, scope Scope
 }
 
 func (s *PGSolutionStore) Activate(ctx context.Context, in SolutionActivateInput) (SolutionActivateResult, *Error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.tx == nil {
 		return SolutionActivateResult{}, ErrInternal()
 	}
 	if !ValidUUID(in.SolutionID) || !ValidUUID(in.TenantID) {
@@ -548,22 +618,19 @@ func (s *PGSolutionStore) Activate(ctx context.Context, in SolutionActivateInput
 		sortSolutionRecords(deactivated)
 		return SolutionActivateResult{Solution: updated, Deactivated: deactivated}, nil
 	}
-	if s.tx != nil {
-		tx, err := s.tx.Begin(ctx)
-		if err != nil {
-			return SolutionActivateResult{}, ErrInternal()
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		result, opErr := run(tx)
-		if opErr != nil {
-			return SolutionActivateResult{}, opErr
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return SolutionActivateResult{}, ErrInternal()
-		}
-		return result, nil
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return SolutionActivateResult{}, ErrInternal()
 	}
-	return run(s.db)
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, opErr := run(tx)
+	if opErr != nil {
+		return SolutionActivateResult{}, opErr
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SolutionActivateResult{}, ErrInternal()
+	}
+	return result, nil
 }
 
 // ---- story read-core PG store ----

@@ -298,6 +298,12 @@ type SolutionActivateResult struct {
 	Deactivated []SolutionRecord
 }
 
+// solutionIsDraft reports whether a solution version is still an unactivated
+// draft: it is inactive and has never been activated (no activation metadata).
+func solutionIsDraft(rec SolutionRecord) bool {
+	return !rec.Active && rec.ActivatedAt == nil && rec.ActivatedBy == "" && rec.ActivationReason == ""
+}
+
 // SolutionStore persists solution versions.
 type SolutionStore interface {
 	Create(ctx context.Context, rec SolutionRecord, actor string, now time.Time) (SolutionRecord, *Error)
@@ -524,12 +530,48 @@ func epicCodeForID(id string) string {
 // ---- memory stores ----
 
 type MemoryEpicStore struct {
-	mu      sync.RWMutex
-	records map[string]EpicRecord
+	mu        sync.RWMutex
+	records   map[string]EpicRecord
+	solutions SolutionStore
+	stories   StoryStore
 }
 
 func NewMemoryEpicStore() *MemoryEpicStore {
 	return &MemoryEpicStore{records: map[string]EpicRecord{}}
+}
+
+// SetChildren optionally wires the solution and story stores consulted by the
+// archive guard so in-memory archival enforces the same reference boundary as
+// the PostgreSQL store. It is safe to leave nil for stores used only for
+// unrelated tests.
+func (s *MemoryEpicStore) SetChildren(solutions SolutionStore, stories StoryStore) {
+	s.mu.Lock()
+	s.solutions = solutions
+	s.stories = stories
+	s.mu.Unlock()
+}
+
+func (s *MemoryEpicStore) hasUnarchivedChildrenLocked(ctx context.Context, rec EpicRecord) (bool, *Error) {
+	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: rec.Scope.TenantID}
+	if s.solutions != nil {
+		sols, err := s.solutions.List(ctx, rec.Scope.TenantID, tenantScope, SolutionFilter{EpicID: rec.ID, IncludeArchive: false})
+		if err != nil {
+			return false, err
+		}
+		if len(sols) > 0 {
+			return true, nil
+		}
+	}
+	if s.stories != nil {
+		stories, err := s.stories.List(ctx, rec.Scope.TenantID, tenantScope, StoryFilter{EpicID: rec.ID, IncludeArchive: false})
+		if err != nil {
+			return false, err
+		}
+		if len(stories) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *MemoryEpicStore) Create(_ context.Context, rec EpicRecord, actor string, now time.Time) (EpicRecord, *Error) {
@@ -604,7 +646,7 @@ func (s *MemoryEpicStore) Update(_ context.Context, tenantID, id string, expecte
 	return cloneEpicRecord(current), nil
 }
 
-func (s *MemoryEpicStore) Archive(_ context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (EpicRecord, *Error) {
+func (s *MemoryEpicStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (EpicRecord, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, ok := s.records[id]
@@ -616,6 +658,13 @@ func (s *MemoryEpicStore) Archive(_ context.Context, tenantID, id string, expect
 	}
 	if current.Rev != expectedRev {
 		return EpicRecord{}, ErrRevConflict("")
+	}
+	blocked, refErr := s.hasUnarchivedChildrenLocked(ctx, current)
+	if refErr != nil {
+		return EpicRecord{}, refErr
+	}
+	if blocked {
+		return EpicRecord{}, ErrInvalidEdge("epic has associated solution versions or stories and cannot be archived")
 	}
 	at := now.UTC()
 	current.ArchivedAt = &at
@@ -670,10 +719,31 @@ func sortEpicRecords(records []EpicRecord) {
 type MemorySolutionStore struct {
 	mu      sync.RWMutex
 	records map[string]SolutionRecord
+	stories StoryStore
 }
 
 func NewMemorySolutionStore() *MemorySolutionStore {
 	return &MemorySolutionStore{records: map[string]SolutionRecord{}}
+}
+
+// SetStories optionally wires the story store consulted by the archive guard
+// so in-memory archival enforces the same reference boundary as PostgreSQL.
+func (s *MemorySolutionStore) SetStories(stories StoryStore) {
+	s.mu.Lock()
+	s.stories = stories
+	s.mu.Unlock()
+}
+
+func (s *MemorySolutionStore) hasUnarchivedStoryRefsLocked(ctx context.Context, rec SolutionRecord) (bool, *Error) {
+	if s.stories == nil {
+		return false, nil
+	}
+	tenantScope := Scope{Kind: ScopeKindTenant, TenantID: rec.Scope.TenantID}
+	stories, err := s.stories.List(ctx, rec.Scope.TenantID, tenantScope, StoryFilter{SolutionRef: rec.ID, IncludeArchive: false})
+	if err != nil {
+		return false, err
+	}
+	return len(stories) > 0, nil
 }
 
 func (s *MemorySolutionStore) uniqueNoLocked(tenantID, epicID, typ, no, excludeID string) bool {
@@ -758,7 +828,7 @@ func (s *MemorySolutionStore) Update(_ context.Context, tenantID, id string, exp
 	return cloneSolutionRecord(current), nil
 }
 
-func (s *MemorySolutionStore) Archive(_ context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (SolutionRecord, *Error) {
+func (s *MemorySolutionStore) Archive(ctx context.Context, tenantID, id string, expectedRev int64, actor string, now time.Time) (SolutionRecord, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, ok := s.records[id]
@@ -770,6 +840,16 @@ func (s *MemorySolutionStore) Archive(_ context.Context, tenantID, id string, ex
 	}
 	if current.Rev != expectedRev {
 		return SolutionRecord{}, ErrRevConflict("")
+	}
+	if !solutionIsDraft(current) {
+		return SolutionRecord{}, ErrInvalidEdge("only unactivated draft solution versions can be archived")
+	}
+	referenced, refErr := s.hasUnarchivedStoryRefsLocked(ctx, current)
+	if refErr != nil {
+		return SolutionRecord{}, refErr
+	}
+	if referenced {
+		return SolutionRecord{}, ErrInvalidEdge("solution version is referenced by stories and cannot be archived")
 	}
 	at := now.UTC()
 	current.Active = false

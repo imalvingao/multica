@@ -34,6 +34,8 @@ func newEpicHarness(t *testing.T) *epicHarness {
 		solStore:   NewMemorySolutionStore(),
 		storyStore: NewMemoryStoryStore(),
 	}
+	h.epicStore.SetChildren(h.solStore, h.storyStore)
+	h.solStore.SetStories(h.storyStore)
 	h.epicSvc = RegisterEpicRoutes(h.rt, EpicDeps{
 		Epics:        h.epicStore,
 		Baselines:    h.baseStore,
@@ -159,14 +161,13 @@ func TestEpicCreateBaselineGateAndCRUD(t *testing.T) {
 		t.Errorf("empty title field = %q", e.Field)
 	}
 
-	// Unconfirmed, unknown, cross-tenant and non-covering baselines are rejected.
+	// Unconfirmed and unknown baselines are rejected as baseline-required.
 	for _, tc := range []struct {
 		name       string
 		baselineID string
 	}{
 		{"draft", draftBaselineID},
 		{"unknown", uuid.NewString()},
-		{"cross tenant", crossTenantBaseline},
 	} {
 		rec := post(map[string]any{"scope": scope, "title": "Epic " + tc.name, "baseline": tc.baselineID})
 		err := assertError(t, rec, http.StatusConflict, CodeBaselineRequired)
@@ -174,7 +175,30 @@ func TestEpicCreateBaselineGateAndCRUD(t *testing.T) {
 			t.Errorf("%s: error = %#v", tc.name, err)
 		}
 	}
-	rec := post(map[string]any{"scope": scope, "title": "Scope mismatch", "baseline": otherProjectBaseline})
+	// Cross-tenant baselines are hidden as not found and audited without the
+	// foreign baseline identifier.
+	h.audit.Reset()
+	rec := post(map[string]any{"scope": scope, "title": "Epic cross tenant", "baseline": crossTenantBaseline})
+	e = assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	if e.Field != "baseline" {
+		t.Errorf("cross tenant baseline field = %q", e.Field)
+	}
+	denials := 0
+	for _, a := range h.audit.Records() {
+		if a.Action == string(PermBaselineRead) && a.Result == "denied" {
+			denials++
+			if a.ReasonCode != CodeNotFound || a.TargetID != "" || a.TenantID != h.tenantA || a.Metadata["cross_tenant"] != true {
+				t.Errorf("cross tenant baseline denial audit = %#v", a)
+			}
+		}
+	}
+	if denials != 1 {
+		t.Errorf("cross tenant baseline denial audits = %d, records = %#v", denials, h.audit.Records())
+	}
+	if items := listItems(t, h.listEnvelope(t, h.memberA, "/epics?"+h.scopeQuery(scope), nil)); len(items) != 0 {
+		t.Errorf("failed baseline gates created epics: %#v", items)
+	}
+	rec = post(map[string]any{"scope": scope, "title": "Scope mismatch", "baseline": otherProjectBaseline})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
 	rec = post(map[string]any{"scope": scope, "title": "Archived requirement", "baseline": archivedReqBaseline})
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
@@ -538,11 +562,26 @@ func TestSolutionCreateValidationAndAttachmentRules(t *testing.T) {
 		t.Errorf("reattached solution = %#v", reattached)
 	}
 
-	// Archived epic rejects new solution versions.
+	// An epic with unarchived solution versions cannot be archived; rejection
+	// preserves the epic revision and child versions.
 	epicRev := int64(epicDetail["rev"].(float64))
 	rec = h.do(http.MethodDelete, APIPrefix+"/epics/"+epicID, h.adminA, "", writeHeaders(h.nextKey("epic-arch"), fmt.Sprint(epicRev)))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.do(http.MethodGet, APIPrefix+"/epics/"+epicID, h.memberA, "", nil)
+	afterBlocked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if afterBlocked["rev"] != float64(epicRev) || afterBlocked["state"] != "draft" || afterBlocked["archived_at"] != nil {
+		t.Errorf("epic changed after blocked archive = %#v", afterBlocked)
+	}
+	if gotSols, _ := afterBlocked["solutions"].([]any); len(gotSols) != 2 {
+		t.Errorf("epic children changed after blocked archive = %#v", afterBlocked["solutions"])
+	}
+	// Archived epic rejects new solution versions.
+	archivedEpic := requirementData(t, h.createEpic(t, h.memberA, baselineID, map[string]any{"title": "Archived solution epic"}))
+	archivedEpicID := archivedEpic["id"].(string)
+	rec = h.do(http.MethodDelete, APIPrefix+"/epics/"+archivedEpicID, h.adminA, "", writeHeaders(h.nextKey("epic-arch"), "1"))
 	decodeSuccess(t, rec, http.StatusOK)
 	payload = basePayload()
+	payload["epic"] = archivedEpicID
 	payload["no"] = "v9"
 	assertError(t, create(payload), http.StatusUnprocessableEntity, CodeInvalidEdge)
 }
@@ -667,36 +706,73 @@ func TestSolutionActivationStaleAndArchive(t *testing.T) {
 		t.Errorf("type filter = %#v", techItems)
 	}
 
-	// Referenced solutions cannot be archived; unreferenced ones can.
-	// Reset stale check by activating v1 is not needed: archive rejection applies
-	// to any story reference regardless of active state.
-	activeV1Rev := int64(3)
-	rec = h.do(http.MethodDelete, APIPrefix+"/solutions/"+productV1["id"].(string), h.adminA, "", writeHeaders(h.nextKey("sol-del"), fmt.Sprint(activeV1Rev)))
+	// Archive boundary: only unreferenced unactivated drafts may be archived.
+	// Active, previously activated, and referenced drafts are rejected without
+	// changing active state, revision, or references.
+	productV3 := post(h.memberA, map[string]any{
+		"scope": scope, "epic": epicID, "type": "product", "no": "v3", "tag": "Product v3", "reason": "Draft product",
+	})
+	productV4 := post(h.memberA, map[string]any{
+		"scope": scope, "epic": epicID, "type": "product", "no": "v4", "tag": "Product v4", "reason": "Referenced draft product",
+	})
+	referencedDraftStory := h.seedStory(t, scope, epicID, "Story using draft v4", []string{productV4["id"].(string)})
+	_ = referencedDraftStory
+
+	// Active and ever-activated versions are rejected even without story refs.
+	archive := func(user, solID, ifMatch string) *httptest.ResponseRecorder {
+		return h.do(http.MethodDelete, APIPrefix+"/solutions/"+solID, user, "", writeHeaders(h.nextKey("sol-del"), ifMatch))
+	}
+	rec = archive(h.adminA, productV1["id"].(string), "3")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	// Member cannot archive unreferenced version.
-	rec = h.do(http.MethodDelete, APIPrefix+"/solutions/"+productV2["id"].(string), h.memberA, "", writeHeaders(h.nextKey("sol-del"), "2"))
+	rec = archive(h.adminA, productV2["id"].(string), "2")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+productV2["id"].(string), h.memberA, "", nil)
+	v2AfterBlocked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if v2AfterBlocked["active"] != true || v2AfterBlocked["rev"] != float64(2) || v2AfterBlocked["archived_at"] != nil {
+		t.Errorf("active v2 changed after rejected archive = %#v", v2AfterBlocked)
+	}
+	// tech v1 was activated previously and is still active.
+	rec = archive(h.adminA, techV1["id"].(string), "3")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+techV1["id"].(string), h.memberA, "", nil)
+	techAfterBlocked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if techAfterBlocked["active"] != true || techAfterBlocked["rev"] != float64(3) || techAfterBlocked["archived_at"] != nil {
+		t.Errorf("active tech v1 changed after rejected archive = %#v", techAfterBlocked)
+	}
+	// A draft referenced by an unarchived story cannot be archived.
+	rec = archive(h.adminA, productV4["id"].(string), "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+productV4["id"].(string), h.memberA, "", nil)
+	v4AfterBlocked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if v4AfterBlocked["active"] != false || v4AfterBlocked["rev"] != float64(1) || v4AfterBlocked["archived_at"] != nil {
+		t.Errorf("referenced draft changed after rejected archive = %#v", v4AfterBlocked)
+	}
+	// Member cannot archive even an unreferenced draft.
+	rec = archive(h.memberA, productV3["id"].(string), "1")
 	assertError(t, rec, http.StatusForbidden, CodeDenied)
-	rec = h.do(http.MethodDelete, APIPrefix+"/solutions/"+productV2["id"].(string), h.adminA, "", writeHeaders(h.nextKey("sol-del"), "2"))
+	// An unreferenced unactivated draft archives successfully.
+	rec = archive(h.adminA, productV3["id"].(string), "1")
 	archivedBody := decodeSuccess(t, rec, http.StatusOK)
 	archived := requirementData(t, archivedBody)
-	if archived["state"] != "archived" || archived["active"] != false || archived["archived_at"] == nil || archived["rev"] != float64(3) {
+	if archived["state"] != "archived" || archived["active"] != false || archived["archived_at"] == nil || archived["rev"] != float64(2) {
 		t.Errorf("archived solution = %#v", archived)
 	}
 	if actions := templateActions(t, archivedBody); len(actions) != 0 {
 		t.Errorf("archived solution actions = %v", actions)
 	}
 	// Archived versions reject activate and patch; default list hides them.
-	assertError(t, activate(h.memberA, productV2["id"].(string), "Reactivate", "3"), http.StatusUnprocessableEntity, CodeInvalidEdge)
-	assertError(t, h.do(http.MethodPatch, APIPrefix+"/solutions/"+productV2["id"].(string), h.memberA, `{"tag":"x"}`, writeHeaders(h.nextKey("sol-patch"), "3")), http.StatusUnprocessableEntity, CodeInvalidEdge)
+	assertError(t, activate(h.memberA, productV3["id"].(string), "Reactivate", "2"), http.StatusUnprocessableEntity, CodeInvalidEdge)
+	assertError(t, h.do(http.MethodPatch, APIPrefix+"/solutions/"+productV3["id"].(string), h.memberA, `{"tag":"x"}`, writeHeaders(h.nextKey("sol-patch"), "2")), http.StatusUnprocessableEntity, CodeInvalidEdge)
 	rec = h.do(http.MethodGet, APIPrefix+"/solutions?"+h.scopeQuery(scope)+"&epic="+epicID, h.memberA, "", nil)
-	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 2 {
+	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 4 {
 		t.Errorf("archived solution listed by default: %#v", items)
 	}
 	rec = h.do(http.MethodGet, APIPrefix+"/solutions?"+h.scopeQuery(scope)+"&epic="+epicID+"&include_archived=true", h.memberA, "", nil)
-	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 3 {
+	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 5 {
 		t.Errorf("include_archived solutions = %#v", items)
 	}
-	// Admin actions on an inactive version include archive; active omits activate.
+	// Admin actions on an active version still reflect permission-level write
+	// actions; the archive request is rejected by the draft boundary above.
 	rec = h.do(http.MethodGet, APIPrefix+"/solutions/"+techV1["id"].(string), h.adminA, "", nil)
 	if actions := templateActions(t, decodeSuccess(t, rec, http.StatusOK)); fmt.Sprint(actions) != "[update archive]" {
 		t.Errorf("admin active solution actions = %v", actions)

@@ -200,6 +200,28 @@ func recordEpicSolutionAudit(ctx context.Context, r *http.Request, sink AuditSin
 	})
 }
 
+// authorizeRelatedRead performs a secondary object read check for a related
+// resource and records the authorizer's desensitized denial audit when hidden.
+func authorizeRelatedRead(ctx context.Context, a *Authorizer, ident Identity, perm Permission, requested Scope, res *ResourceMeta) *Error {
+	if a == nil {
+		return nil
+	}
+	_, err := a.AuthorizeObject(ctx, ident, perm, requested, res)
+	return err
+}
+
+func withNotFoundField(err *Error, field string) *Error {
+	if err == nil {
+		return nil
+	}
+	if err.Code == CodeNotFound && err.Field == "" {
+		copied := *err
+		copied.Field = field
+		return &copied
+	}
+	return err
+}
+
 // referenceState captures tenant-wide solution/story references used for
 // stale markers. It is computed per request from the read-core projections.
 type referenceState struct {
@@ -401,23 +423,50 @@ func (s *EpicService) allowedActions(ctx context.Context, ident Identity, rec Ep
 	return actions
 }
 
-func (s *EpicService) requirementTitle(ctx context.Context, rec EpicRecord, cache map[string]string) string {
+func (s *EpicService) requirementTitle(ctx context.Context, ident Identity, rec EpicRecord, cache map[string]string) (string, *Error) {
+	cacheKey := "req:" + rec.RequirementID + "|base:" + rec.BaselineID
 	if cache != nil {
-		if title, ok := cache[rec.RequirementID]; ok {
-			return title
+		if title, ok := cache[cacheKey]; ok {
+			return title, nil
 		}
 	}
 	title := ""
 	if s.Requirements != nil && rec.RequirementID != "" {
-		if req, err := s.Requirements.GetByID(ctx, rec.RequirementID); err == nil {
-			if req.Scope.TenantID == rec.Scope.TenantID {
+		req, err := s.Requirements.GetByID(ctx, rec.RequirementID)
+		if err != nil {
+			if err.Code != CodeNotFound {
+				return "", err
+			}
+		} else {
+			authErr := authorizeRelatedRead(ctx, s.authz, ident, PermRequirementRead, rec.Scope, requirementResourceMeta(req))
+			switch {
+			case authErr != nil:
+				if authErr.Code == CodeInternal {
+					return "", authErr
+				}
+			case s.authz == nil && req.Scope.TenantID != rec.Scope.TenantID:
+				// Hidden without an authorizer.
+			default:
 				title = req.Title
 			}
 		}
 	}
 	if title == "" && s.Baselines != nil && rec.BaselineID != "" {
-		if baseline, err := s.Baselines.GetByID(ctx, rec.BaselineID); err == nil {
-			if baseline.Scope.TenantID == rec.Scope.TenantID {
+		baseline, err := s.Baselines.GetByID(ctx, rec.BaselineID)
+		if err != nil {
+			if err.Code != CodeNotFound {
+				return "", err
+			}
+		} else {
+			authErr := authorizeRelatedRead(ctx, s.authz, ident, PermBaselineRead, rec.Scope, baselineResourceMeta(baseline))
+			switch {
+			case authErr != nil:
+				if authErr.Code == CodeInternal {
+					return "", authErr
+				}
+			case s.authz == nil && baseline.Scope.TenantID != rec.Scope.TenantID:
+				// Hidden without an authorizer.
+			default:
 				if t, ok := baseline.Snapshot["title"].(string); ok && strings.TrimSpace(t) != "" {
 					title = t
 				} else {
@@ -427,19 +476,28 @@ func (s *EpicService) requirementTitle(ctx context.Context, rec EpicRecord, cach
 		}
 	}
 	if cache != nil {
-		cache[rec.RequirementID] = title
+		cache[cacheKey] = title
 	}
-	return title
+	return title, nil
 }
 
-func (s *EpicService) detailView(ctx context.Context, rec EpicRecord, cache map[string]string) (EpicView, *Error) {
-	solutionIDs := []string{}
-	storyIDs := []string{}
+type epicDetailData struct {
+	requirementTitle      string
+	solutionIDs           []string
+	storyIDs              []string
+	hasUnarchivedChildren bool
+}
+
+func (s *EpicService) loadDetailData(ctx context.Context, ident Identity, rec EpicRecord, cache map[string]string) (epicDetailData, *Error) {
+	data := epicDetailData{solutionIDs: []string{}, storyIDs: []string{}}
 	if s.Solutions != nil {
 		tenantScope := Scope{Kind: ScopeKindTenant, TenantID: rec.Scope.TenantID}
 		sols, err := s.Solutions.List(ctx, rec.Scope.TenantID, tenantScope, SolutionFilter{EpicID: rec.ID})
 		if err != nil {
-			return EpicView{}, err
+			return epicDetailData{}, err
+		}
+		if len(sols) > 0 {
+			data.hasUnarchivedChildren = true
 		}
 		sort.SliceStable(sols, func(i, j int) bool {
 			if !sols[i].CreatedAt.Equal(sols[j].CreatedAt) {
@@ -448,14 +506,24 @@ func (s *EpicService) detailView(ctx context.Context, rec EpicRecord, cache map[
 			return sols[i].ID < sols[j].ID
 		})
 		for _, sol := range sols {
-			solutionIDs = append(solutionIDs, sol.ID)
+			authErr := authorizeRelatedRead(ctx, s.authz, ident, PermSolutionRead, sol.Scope, solutionResourceMeta(sol))
+			if authErr != nil {
+				if authErr.Code == CodeInternal {
+					return epicDetailData{}, authErr
+				}
+				continue
+			}
+			data.solutionIDs = append(data.solutionIDs, sol.ID)
 		}
 	}
 	if s.Stories != nil {
 		tenantScope := Scope{Kind: ScopeKindTenant, TenantID: rec.Scope.TenantID}
 		stories, err := s.Stories.List(ctx, rec.Scope.TenantID, tenantScope, StoryFilter{EpicID: rec.ID})
 		if err != nil {
-			return EpicView{}, err
+			return epicDetailData{}, err
+		}
+		if len(stories) > 0 {
+			data.hasUnarchivedChildren = true
 		}
 		sort.SliceStable(stories, func(i, j int) bool {
 			if !stories[i].CreatedAt.Equal(stories[j].CreatedAt) {
@@ -464,30 +532,78 @@ func (s *EpicService) detailView(ctx context.Context, rec EpicRecord, cache map[
 			return stories[i].ID < stories[j].ID
 		})
 		for _, story := range stories {
-			storyIDs = append(storyIDs, story.ID)
+			authErr := authorizeRelatedRead(ctx, s.authz, ident, PermStoryRead, story.Scope, storyResourceMeta(story))
+			if authErr != nil {
+				if authErr.Code == CodeInternal {
+					return epicDetailData{}, authErr
+				}
+				continue
+			}
+			data.storyIDs = append(data.storyIDs, story.ID)
 		}
 	}
-	return rec.View(s.requirementTitle(ctx, rec, cache), solutionIDs, storyIDs, true), nil
+	title, titleErr := s.requirementTitle(ctx, ident, rec, cache)
+	if titleErr != nil {
+		return epicDetailData{}, titleErr
+	}
+	data.requirementTitle = title
+	return data, nil
 }
 
-func (s *EpicService) loadConfirmedBaseline(ctx context.Context, baselineID string, scope Scope) (BaselineRecord, *Error) {
-	if s.Baselines == nil {
-		return BaselineRecord{}, ErrInternal()
+func (s *EpicService) detailView(ctx context.Context, ident Identity, rec EpicRecord, cache map[string]string) (EpicView, *Error) {
+	data, err := s.loadDetailData(ctx, ident, rec, cache)
+	if err != nil {
+		return EpicView{}, err
+	}
+	return rec.View(data.requirementTitle, data.solutionIDs, data.storyIDs, true), nil
+}
+
+func (s *EpicService) loadConfirmedBaseline(ctx context.Context, ident Identity, baselineID string, scope Scope) (BaselineRecord, RequirementRecord, *Error) {
+	if s.Baselines == nil || s.Requirements == nil {
+		return BaselineRecord{}, RequirementRecord{}, ErrInternal()
 	}
 	baseline, err := s.Baselines.GetByID(ctx, baselineID)
 	if err != nil {
 		if err.Code == CodeNotFound {
-			return BaselineRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
+			return BaselineRecord{}, RequirementRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
 		}
-		return BaselineRecord{}, err
+		return BaselineRecord{}, RequirementRecord{}, err
 	}
-	if baseline.Scope.TenantID != scope.TenantID || baseline.State != "confirmed" {
-		return BaselineRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermBaselineRead, scope, baselineResourceMeta(baseline)); authErr != nil {
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
+	}
+	if s.authz == nil && baseline.Scope.TenantID != scope.TenantID {
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
 	}
 	if assocErr := ValidateAssociationScopes(scope, baseline.Scope); assocErr != nil {
-		return BaselineRecord{}, assocErr
+		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
-	return baseline, nil
+	if baseline.State != "confirmed" || strings.TrimSpace(baseline.RequirementID) == "" {
+		return BaselineRecord{}, RequirementRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
+	}
+	requirement, reqErr := s.Requirements.GetByID(ctx, baseline.RequirementID)
+	if reqErr != nil {
+		if reqErr.Code == CodeNotFound {
+			return BaselineRecord{}, RequirementRecord{}, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline")
+		}
+		return BaselineRecord{}, RequirementRecord{}, reqErr
+	}
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermRequirementRead, scope, requirementResourceMeta(requirement)); authErr != nil {
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
+	}
+	if baseline.Scope.TenantID != scope.TenantID || requirement.Scope.TenantID != scope.TenantID {
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
+	}
+	if !baselineScopeMatches(baseline.Scope, requirement.Scope) {
+		return BaselineRecord{}, RequirementRecord{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	if assocErr := ValidateAssociationScopes(scope, requirement.Scope); assocErr != nil {
+		return BaselineRecord{}, RequirementRecord{}, assocErr
+	}
+	if requirement.Archived() {
+		return BaselineRecord{}, RequirementRecord{}, ErrInvalidEdge("requirement is archived")
+	}
+	return baseline, requirement, nil
 }
 
 func (s *EpicService) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -520,7 +636,7 @@ func (s *EpicService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidField("baseline", "baseline must be a canonical UUID"))
 		return
 	}
-	baseline, baseErr := s.loadConfirmedBaseline(r.Context(), baselineID, scope)
+	baseline, requirement, baseErr := s.loadConfirmedBaseline(r.Context(), ident, baselineID, scope)
 	if baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
@@ -559,18 +675,6 @@ func (s *EpicService) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if baseline.RequirementID != "" && s.Requirements != nil {
-		if requirement, reqErr := s.Requirements.GetByID(r.Context(), baseline.RequirementID); reqErr == nil {
-			if requirement.Scope.TenantID != scope.TenantID {
-				WriteError(w, r, newError(http.StatusConflict, CodeBaselineRequired, "baseline must be confirmed", "baseline"))
-				return
-			}
-			if requirement.Archived() {
-				WriteError(w, r, ErrInvalidEdge("requirement is archived"))
-				return
-			}
-		}
-	}
 	rec := EpicRecord{
 		Scope:         scope,
 		Title:         title,
@@ -586,11 +690,7 @@ func (s *EpicService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	view, viewErr := s.detailView(r.Context(), created, map[string]string{})
-	if viewErr != nil {
-		WriteError(w, r, viewErr)
-		return
-	}
+	view := created.View(requirement.Title, []string{}, []string{}, true)
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "epic.create", created.Scope, "epic", created.ID, map[string]any{
 		"baseline_id": created.BaselineID, "requirement_id": created.RequirementID,
 	})
@@ -609,7 +709,7 @@ func (s *EpicService) handleGet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	view, viewErr := s.detailView(r.Context(), rec, map[string]string{})
+	view, viewErr := s.detailView(r.Context(), ident, rec, map[string]string{})
 	if viewErr != nil {
 		WriteError(w, r, viewErr)
 		return
@@ -701,16 +801,17 @@ func (s *EpicService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		candidate.Progress = progress
 		changed = append(changed, "progress")
 	}
+	detail, detailErr := s.loadDetailData(r.Context(), ident, current, map[string]string{})
+	if detailErr != nil {
+		WriteError(w, r, detailErr)
+		return
+	}
 	updated, err := s.Epics.Update(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now())
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	view, viewErr := s.detailView(r.Context(), updated, map[string]string{})
-	if viewErr != nil {
-		WriteError(w, r, viewErr)
-		return
-	}
+	view := updated.View(detail.requirementTitle, detail.solutionIDs, detail.storyIDs, true)
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "epic.update", updated.Scope, "epic", updated.ID, map[string]any{"fields": changed})
 	WriteData(w, r, http.StatusOK, view, s.allowedActions(r.Context(), ident, updated))
 }
@@ -736,16 +837,21 @@ func (s *EpicService) handleArchive(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidEdge("epic is already archived"))
 		return
 	}
+	detail, detailErr := s.loadDetailData(r.Context(), ident, current, map[string]string{})
+	if detailErr != nil {
+		WriteError(w, r, detailErr)
+		return
+	}
+	if detail.hasUnarchivedChildren {
+		WriteError(w, r, ErrInvalidEdge("epic has associated solution versions or stories and cannot be archived"))
+		return
+	}
 	archived, err := s.Epics.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	view, viewErr := s.detailView(r.Context(), archived, map[string]string{})
-	if viewErr != nil {
-		WriteError(w, r, viewErr)
-		return
-	}
+	view := archived.View(detail.requirementTitle, detail.solutionIDs, detail.storyIDs, true)
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "epic.archive", archived.Scope, "epic", archived.ID, nil)
 	WriteData(w, r, http.StatusOK, view, s.allowedActions(r.Context(), ident, archived))
 }
@@ -802,7 +908,11 @@ func (s *EpicService) handleList(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		title := s.requirementTitle(r.Context(), rec, titleCache)
+		title, titleErr := s.requirementTitle(r.Context(), ident, rec, titleCache)
+		if titleErr != nil {
+			WriteError(w, r, titleErr)
+			return
+		}
 		view := rec.View(title, nil, nil, false)
 		items = append(items, epicListItem{key: rec.UpdatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), view: view})
 	}
@@ -957,6 +1067,10 @@ func (s *SolutionService) allowedActions(ctx context.Context, ident Identity, re
 	return actions
 }
 
+func attachmentMetaFromRecord(rec AttachmentRecord) *AttachmentMeta {
+	return &AttachmentMeta{ID: rec.ID, Filename: rec.Filename, ContentType: rec.ContentType, SizeBytes: rec.SizeBytes}
+}
+
 func (s *SolutionService) attachmentMetaFor(ctx context.Context, tenantID, fileID string) *AttachmentMeta {
 	if fileID == "" || s.Attachments == nil {
 		return nil
@@ -965,7 +1079,7 @@ func (s *SolutionService) attachmentMetaFor(ctx context.Context, tenantID, fileI
 	if err != nil || rec.Scope.TenantID != tenantID {
 		return nil
 	}
-	return &AttachmentMeta{ID: rec.ID, Filename: rec.Filename, ContentType: rec.ContentType, SizeBytes: rec.SizeBytes}
+	return attachmentMetaFromRecord(rec)
 }
 
 func (s *SolutionService) loadAttachmentMetas(ctx context.Context, tenantID string) map[string]AttachmentMeta {
@@ -998,41 +1112,62 @@ func fileMetaFromMap(metas map[string]AttachmentMeta, fileID string) *Attachment
 	return &meta
 }
 
-func (s *SolutionService) validateSolutionFile(ctx context.Context, raw string, epic EpicRecord) (string, *Error) {
+func (s *SolutionService) validateSolutionFile(ctx context.Context, ident Identity, raw string, epic EpicRecord) (string, *AttachmentMeta, *Error) {
 	fileID := strings.TrimSpace(raw)
 	if fileID == "" || !ValidUUID(fileID) || strings.ToLower(fileID) != fileID {
-		return "", ErrInvalidField("file", "file must reference an uploaded attachment")
+		return "", nil, ErrInvalidField("file", "file must reference an uploaded attachment")
 	}
 	if s.Attachments == nil {
-		return "", ErrInvalidField("file", "file must reference an uploaded attachment")
+		return "", nil, ErrInvalidField("file", "file must reference an uploaded attachment")
 	}
 	rec, err := s.Attachments.GetMeta(ctx, fileID)
 	if err != nil {
 		if err.Code == CodeNotFound {
-			return "", ErrInvalidField("file", "file must reference an uploaded attachment")
+			return "", nil, ErrInvalidField("file", "file must reference an uploaded attachment")
 		}
-		return "", err
+		return "", nil, err
+	}
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermAttachmentRead, rec.Scope, attachmentResourceMeta(rec)); authErr != nil {
+		return "", nil, authErr
 	}
 	if rec.Scope.TenantID != epic.Scope.TenantID {
-		return "", ErrNotFound()
+		return "", nil, ErrNotFound()
 	}
 	if rec.RequirementID == "" || rec.RequirementID != epic.RequirementID {
-		return "", ErrInvalidField("file", "file must belong to the epic requirement")
+		return "", nil, ErrInvalidField("file", "file must belong to the epic requirement")
 	}
 	lowerName := strings.ToLower(rec.Filename)
 	if strings.HasSuffix(lowerName, ".svg") || strings.HasSuffix(lowerName, ".svgz") {
-		return "", ErrInvalidField("file", "SVG files are not allowed")
+		return "", nil, ErrInvalidField("file", "SVG files are not allowed")
 	}
 	if strings.Contains(normalizeMediaType(rec.ContentType), "svg") {
-		return "", ErrInvalidField("file", "SVG content is not allowed")
+		return "", nil, ErrInvalidField("file", "SVG content is not allowed")
 	}
 	if rec.SizeBytes <= 0 {
-		return "", ErrInvalidField("file", "file must not be empty")
+		return "", nil, ErrInvalidField("file", "file must not be empty")
 	}
 	if rec.SizeBytes > MaxAttachmentBytes {
-		return "", ErrInvalidField("file", "file must be at most 50 MB")
+		return "", nil, ErrInvalidField("file", "file must be at most 50 MB")
 	}
-	return rec.ID, nil
+	return rec.ID, attachmentMetaFromRecord(rec), nil
+}
+
+func epicNotFoundWithField() *Error {
+	return newError(http.StatusNotFound, CodeNotFound, "epic not found", "epic")
+}
+
+func withEpicNotFoundField(err *Error) *Error {
+	return withNotFoundField(err, "epic")
+}
+
+func (s *SolutionService) authorizeParentEpic(ctx context.Context, ident Identity, epic EpicRecord, requested Scope) *Error {
+	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermEpicRead, requested, epicResourceMeta(epic)); authErr != nil {
+		return withEpicNotFoundField(authErr)
+	}
+	if s.authz == nil && epic.Scope.TenantID != requested.TenantID {
+		return epicNotFoundWithField()
+	}
+	return nil
 }
 
 func (s *SolutionService) loadEpicForSolution(ctx context.Context, epicID string) (EpicRecord, *Error) {
@@ -1075,8 +1210,8 @@ func (s *SolutionService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, epicErr)
 		return
 	}
-	if epic.Scope.TenantID != scope.TenantID {
-		WriteError(w, r, newError(http.StatusNotFound, CodeNotFound, "epic not found", "epic"))
+	if parentErr := s.authorizeParentEpic(r.Context(), ident, epic, scope); parentErr != nil {
+		WriteError(w, r, parentErr)
 		return
 	}
 	if epic.Archived() {
@@ -1124,12 +1259,13 @@ func (s *SolutionService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fileID := ""
+	var fileMeta *AttachmentMeta
 	if req.File.Set && !req.File.Null {
 		if req.File.Invalid {
 			WriteError(w, r, ErrInvalidField("file", "file must reference an uploaded attachment"))
 			return
 		}
-		fileID, err = s.validateSolutionFile(r.Context(), req.File.Value, epic)
+		fileID, fileMeta, err = s.validateSolutionFile(r.Context(), ident, req.File.Value, epic)
 		if err != nil {
 			WriteError(w, r, err)
 			return
@@ -1152,8 +1288,7 @@ func (s *SolutionService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	meta := s.attachmentMetaFor(r.Context(), created.Scope.TenantID, created.FileID)
-	view := created.View(meta, false)
+	view := created.View(fileMeta, false)
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "solution.create", created.Scope, "solution", created.ID, map[string]any{
 		"epic_id": created.EpicID, "type": created.Type, "no": created.No,
 	})
@@ -1213,6 +1348,7 @@ func (s *SolutionService) handlePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	candidate := cloneSolutionRecord(current)
 	changed := []string{}
+	var fileMeta *AttachmentMeta
 	if req.No.Set {
 		if req.No.Invalid || req.No.Null {
 			WriteError(w, r, ErrInvalidField("no", "no is required"))
@@ -1269,30 +1405,33 @@ func (s *SolutionService) handlePatch(w http.ResponseWriter, r *http.Request) {
 				WriteError(w, r, epicErr)
 				return
 			}
-			if epic.Scope.TenantID != current.Scope.TenantID {
-				WriteError(w, r, ErrInternal())
+			if parentErr := s.authorizeParentEpic(r.Context(), ident, epic, epic.Scope); parentErr != nil {
+				WriteError(w, r, parentErr)
 				return
 			}
-			fileID, fileErr := s.validateSolutionFile(r.Context(), req.File.Value, epic)
+			fileID, validatedMeta, fileErr := s.validateSolutionFile(r.Context(), ident, req.File.Value, epic)
 			if fileErr != nil {
 				WriteError(w, r, fileErr)
 				return
 			}
 			candidate.FileID = fileID
+			fileMeta = validatedMeta
 		}
 		changed = append(changed, "file")
+	}
+	refs, refErr := loadReferenceState(r.Context(), s.Solutions, s.Stories, current.Scope.TenantID)
+	if refErr != nil {
+		WriteError(w, r, refErr)
+		return
+	}
+	if !req.File.Set && candidate.FileID != "" {
+		fileMeta = s.attachmentMetaFor(r.Context(), current.Scope.TenantID, candidate.FileID)
 	}
 	updated, err := s.Solutions.Update(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now())
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	refs, refErr := loadReferenceState(r.Context(), s.Solutions, s.Stories, updated.Scope.TenantID)
-	if refErr != nil {
-		WriteError(w, r, refErr)
-		return
-	}
-	fileMeta := s.attachmentMetaFor(r.Context(), updated.Scope.TenantID, updated.FileID)
 	view := updated.View(fileMeta, refs.solutionStale(updated))
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "solution.update", updated.Scope, "solution", updated.ID, map[string]any{"fields": changed})
 	WriteData(w, r, http.StatusOK, view, s.allowedActions(r.Context(), ident, updated))
@@ -1319,6 +1458,10 @@ func (s *SolutionService) handleArchive(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, r, ErrInvalidEdge("solution version is already archived"))
 		return
 	}
+	if !solutionIsDraft(current) {
+		WriteError(w, r, ErrInvalidEdge("only unactivated draft solution versions can be archived"))
+		return
+	}
 	if s.Stories != nil {
 		tenantScope := Scope{Kind: ScopeKindTenant, TenantID: current.Scope.TenantID}
 		referencing, listErr := s.Stories.List(r.Context(), current.Scope.TenantID, tenantScope, StoryFilter{SolutionRef: current.ID, IncludeArchive: false})
@@ -1331,18 +1474,13 @@ func (s *SolutionService) handleArchive(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	fileMeta := s.attachmentMetaFor(r.Context(), current.Scope.TenantID, current.FileID)
 	archived, err := s.Solutions.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	refs, refErr := loadReferenceState(r.Context(), s.Solutions, s.Stories, archived.Scope.TenantID)
-	if refErr != nil {
-		WriteError(w, r, refErr)
-		return
-	}
-	fileMeta := s.attachmentMetaFor(r.Context(), archived.Scope.TenantID, archived.FileID)
-	view := archived.View(fileMeta, refs.solutionStale(archived))
+	view := archived.View(fileMeta, false)
 	recordEpicSolutionAudit(r.Context(), r, s.Audit, s.now(), ident, "solution.archive", archived.Scope, "solution", archived.ID, nil)
 	WriteData(w, r, http.StatusOK, view, s.allowedActions(r.Context(), ident, archived))
 }
@@ -1382,6 +1520,7 @@ func (s *SolutionService) handleActivate(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, ErrInvalidEdge("archived solution version cannot be activated"))
 		return
 	}
+	fileMeta := s.attachmentMetaFor(r.Context(), current.Scope.TenantID, current.FileID)
 	result, err := s.Solutions.Activate(r.Context(), SolutionActivateInput{
 		TenantID:    scope.TenantID,
 		SolutionID:  current.ID,
@@ -1394,13 +1533,7 @@ func (s *SolutionService) handleActivate(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, err)
 		return
 	}
-	refs, refErr := loadReferenceState(r.Context(), s.Solutions, s.Stories, result.Solution.Scope.TenantID)
-	if refErr != nil {
-		WriteError(w, r, refErr)
-		return
-	}
-	fileMeta := s.attachmentMetaFor(r.Context(), result.Solution.Scope.TenantID, result.Solution.FileID)
-	view := result.Solution.View(fileMeta, refs.solutionStale(result.Solution))
+	view := result.Solution.View(fileMeta, false)
 	deactivatedIDs := make([]string, 0, len(result.Deactivated))
 	for _, rec := range result.Deactivated {
 		deactivatedIDs = append(deactivatedIDs, rec.ID)
