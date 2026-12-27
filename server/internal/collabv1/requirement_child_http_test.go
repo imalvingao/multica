@@ -306,6 +306,24 @@ func TestRequirementChildHTTPNotes(t *testing.T) {
 	decodeSuccess(t, rec, http.StatusOK)
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/notes", h.memberA, `{"body":"Too late"}`, "2")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+
+	// Existing unarchived notes on an archived requirement are immutable.
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/notes/"+note1ID, h.memberA, `{"body":"After parent archive"}`, "3")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/notes/"+note1ID, h.adminA, "", "3")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	note1Get := h.do(http.MethodGet, APIPrefix+"/notes/"+note1ID, h.memberA, "", nil)
+	note1After := decodeSuccess(t, note1Get, http.StatusOK)
+	note1Data := requirementData(t, note1After)
+	if note1Data["body"] != "Edited comment" || note1Data["rev"] != float64(3) || note1Data["archived"] != false {
+		t.Errorf("note after parent archive = %#v", note1Data)
+	}
+	if refs, ok := note1Data["file_refs"].([]any); !ok || len(refs) != 0 {
+		t.Errorf("note file_refs after parent archive = %#v", note1Data["file_refs"])
+	}
+	if got := templateActions(t, note1After); len(got) != 0 {
+		t.Errorf("note actions under archived requirement = %v, want empty", got)
+	}
 }
 
 func TestRequirementChildHTTPReviews(t *testing.T) {

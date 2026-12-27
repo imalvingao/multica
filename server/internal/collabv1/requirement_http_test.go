@@ -20,6 +20,30 @@ type reqHarness struct {
 	reqSvc    *RequirementService
 }
 
+type failCreateNoteStore struct {
+	NoteStore
+	fail bool
+}
+
+func (s *failCreateNoteStore) Create(ctx context.Context, rec NoteRecord, actor string, now time.Time) (NoteRecord, *Error) {
+	if s.fail {
+		return NoteRecord{}, ErrInternal()
+	}
+	return s.NoteStore.Create(ctx, rec, actor, now)
+}
+
+type templateGetOverride struct {
+	TemplateStore
+	get func(ctx context.Context, id string) (TemplateRecord, *Error)
+}
+
+func (s templateGetOverride) GetByID(ctx context.Context, id string) (TemplateRecord, *Error) {
+	if s.get != nil {
+		return s.get(ctx, id)
+	}
+	return s.TemplateStore.GetByID(ctx, id)
+}
+
 func newReqHarness(t *testing.T) *reqHarness {
 	t.Helper()
 	h := &reqHarness{
@@ -111,7 +135,7 @@ func requirementWorkflowConfig() TemplateConfig {
 				VisibleFields:  []string{"title", "goal", "owner", "priority", "scope", "expected_at"},
 			},
 			{
-				Code: "reviewing", Name: "Reviewing", BaselineConfirmed: true,
+				Code: "reviewing", Name: "Reviewing",
 				EditableFields: []string{"title", "scope"},
 				VisibleFields:  []string{"title", "goal", "scope", "expected_at"},
 			},
@@ -119,6 +143,11 @@ func requirementWorkflowConfig() TemplateConfig {
 				Code: "approved", Name: "Approved",
 				EditableFields: []string{"title"},
 				VisibleFields:  []string{"title", "scope", "priority"},
+			},
+			{
+				Code: "baselined", Name: "Baselined", BaselineConfirmed: true,
+				EditableFields: []string{"title"},
+				VisibleFields:  []string{"title"},
 			},
 			{
 				Code: "closed", Name: "Closed", Terminal: true,
@@ -132,6 +161,12 @@ func requirementWorkflowConfig() TemplateConfig {
 				RequiredFields: []string{"owner", "goal"},
 				Defaults:       map[string]any{"scope": "default scope"},
 				EditableFields: []string{"title", "owner", "goal", "priority", "scope", "expected_at"},
+			},
+			{
+				From: "draft", To: "baselined", Label: "Attempt baseline",
+				RequiredFields: []string{},
+				Defaults:       map[string]any{},
+				EditableFields: []string{"title"},
 			},
 			{
 				From: "reviewing", To: "approved", Label: "Approve",
@@ -155,6 +190,12 @@ func requirementWorkflowConfig() TemplateConfig {
 				HandoverRequired: true,
 				ReceiverScope:    &ReceiverScope{Kinds: []string{"user", "agent"}, Roles: []string{"owner"}},
 			},
+			{
+				From: "baselined", To: "closed", Label: "Finish baseline",
+				RequiredFields: []string{},
+				Defaults:       map[string]any{},
+				EditableFields: []string{"title"},
+			},
 		},
 		Gates:       []GateDef{},
 		Acceptances: []AcceptanceDef{},
@@ -170,9 +211,39 @@ func requirementConfig(t *testing.T) TemplateConfig {
 			cfg.States[i].EditableFields = append(cfg.States[i].EditableFields, "owner", "priority")
 			cfg.States[i].VisibleFields = append(cfg.States[i].VisibleFields, "owner", "priority")
 		case "baselined":
+			// Keep the ordinary transition path away from the baseline_confirmed
+			// state; T-03a owns baseline confirmation.
+			cfg.States[i].Code = "in_progress"
+			cfg.States[i].Name = "In progress"
+			cfg.States[i].BaselineConfirmed = false
 			cfg.States[i].VisibleFields = append(cfg.States[i].VisibleFields, "tags")
 		}
 	}
+	for i := range cfg.Edges {
+		if cfg.Edges[i].From == "baselined" {
+			cfg.Edges[i].From = "in_progress"
+		}
+		if cfg.Edges[i].To == "baselined" {
+			cfg.Edges[i].To = "in_progress"
+		}
+	}
+	cfg.States = append(cfg.States, StateDef{
+		Code: "baseline_confirmed", Name: "Baseline confirmed", BaselineConfirmed: true,
+		EditableFields: []string{"title"},
+		VisibleFields:  []string{"title"},
+	})
+	cfg.Edges = append(cfg.Edges,
+		EdgeDef{
+			From: "draft", To: "baseline_confirmed", Label: "Confirm baseline",
+			RequiredFields: []string{}, Defaults: map[string]any{},
+			EditableFields: []string{"title"},
+		},
+		EdgeDef{
+			From: "baseline_confirmed", To: "done", Label: "Finish baseline",
+			RequiredFields: []string{}, Defaults: map[string]any{},
+			EditableFields: []string{"title"},
+		},
+	)
 	return cfg
 }
 
@@ -466,6 +537,7 @@ func TestRequirementHTTPPatchStateEditabilityAndVisibility(t *testing.T) {
 		"owner":    h.memberA,
 		"priority": "low",
 		"values":   map[string]any{"category": "feature"},
+		"roles":    []any{map[string]any{"role": "owner", "users": []string{h.memberA}}},
 	})
 	id := created["id"].(string)
 
@@ -541,22 +613,48 @@ func TestRequirementHTTPPatchStateEditabilityAndVisibility(t *testing.T) {
 	if e.Field != "values.category" {
 		t.Errorf("required removal field = %q, want values.category", e.Field)
 	}
-	// roles update succeeds alongside title edit.
+	// roles is not a declarable editable_fields field in this increment, so a
+	// PATCH attempting to rewrite roles is rejected without changing roles or rev.
 	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA,
 		`{"roles":[{"role":"reviewer","users":["`+h.leadA+`"]}]}`, "2")
-	rolesBody := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "roles" {
+		t.Errorf("roles patch field = %q, want roles", e.Field)
+	}
+	rolesBody := requirementData(t, h.getRequirement(t, h.memberA, id))
 	roles, _ := rolesBody["roles"].([]any)
-	if len(roles) != 1 || rolesBody["rev"] != float64(3) {
-		t.Errorf("roles patch = %#v", rolesBody)
+	if len(roles) != 1 || rolesBody["rev"] != float64(2) {
+		t.Errorf("roles patch mutated requirement = %#v", rolesBody)
+	}
+	roleEntry, _ := roles[0].(map[string]any)
+	roleUsers, _ := roleEntry["users"].([]any)
+	if roleEntry["role"] != "owner" || len(roleUsers) != 1 || roleUsers[0] != h.memberA {
+		t.Errorf("roles after rejected patch = %#v", roles)
 	}
 
-	// Transition draft -> baselined applies defaults and changes
+	// Ordinary transitions cannot enter the baseline_confirmed state.
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"baseline_confirmed"}`, "2")
+	e = assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "baseline") {
+		t.Errorf("baseline transition rejection message = %q", e.Message)
+	}
+	rejectedBaseline := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if rejectedBaseline["state"] != "draft" || rejectedBaseline["rev"] != float64(2) {
+		t.Errorf("rejected baseline transition mutated requirement: %#v", rejectedBaseline)
+	}
+	for _, a := range h.audit.Records() {
+		if a.Action == "requirement.transition" && a.TargetID == id {
+			t.Errorf("rejected baseline transition emitted audit: %+v", a)
+		}
+	}
+
+	// Transition draft -> in_progress applies defaults and changes
 	// visibility/editability.
-	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"baselined"}`, "3")
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"in_progress"}`, "2")
 	body = decodeSuccess(t, rec, http.StatusOK)
 	baselined := requirementData(t, body)
-	if baselined["state"] != "baselined" || baselined["rev"] != float64(4) {
-		t.Errorf("baselined = %#v", baselined)
+	if baselined["state"] != "in_progress" || baselined["rev"] != float64(3) {
+		t.Errorf("in_progress = %#v", baselined)
 	}
 	bv, _ := baselined["values"].(map[string]any)
 	if bv["estimate"] != float64(5) {
@@ -566,21 +664,21 @@ func TestRequirementHTTPPatchStateEditabilityAndVisibility(t *testing.T) {
 		t.Errorf("edge default tags = %#v", bv["tags"])
 	}
 	if got := strings.Join(templateActions(t, body), ","); got != "update,transition" {
-		t.Errorf("baselined actions = %q", got)
+		t.Errorf("in_progress actions = %q", got)
 	}
 
 	// Non-editable fields in the current state are rejected.
-	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"values":{"estimate":9}}`, "4")
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"values":{"estimate":9}}`, "3")
 	assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
-	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"owner":"`+h.memberA+`"}`, "4")
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"owner":"`+h.memberA+`"}`, "3")
 	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
 	if e.Field != "owner" {
 		t.Errorf("non-editable owner field = %q", e.Field)
 	}
-	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"priority":"p2"}`, "4")
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"priority":"p2"}`, "3")
 	assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
 
-	// Baselined visible_fields = title + estimate; owner/priority are hidden.
+	// In-progress visible_fields = title + estimate + tags; owner/priority/category are hidden.
 	hb := h.getRequirement(t, h.memberA, id)
 	hbData := requirementData(t, hb)
 	if hbData["owner"] != nil || hbData["priority"] != nil {
@@ -601,28 +699,28 @@ func TestRequirementHTTPPatchStateEditabilityAndVisibility(t *testing.T) {
 		t.Errorf("guest baselined title = %#v", gb["title"])
 	}
 
-	// Only title is editable in baselined.
-	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"title":"Title in baseline"}`, "4")
+	// Only title is editable in in_progress.
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"title":"Title in development"}`, "3")
 	updated := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if updated["title"] != "Title in baseline" || updated["rev"] != float64(5) || updated["state"] != "baselined" {
-		t.Errorf("baselined title patch = %#v", updated)
+	if updated["title"] != "Title in development" || updated["rev"] != float64(4) || updated["state"] != "in_progress" {
+		t.Errorf("in_progress title patch = %#v", updated)
 	}
 
 	// Archive requires admin; archived resources are immutable and hidden from lists.
-	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+id, h.adminA, "", "5")
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+id, h.adminA, "", "4")
 	archivedBody := decodeSuccess(t, rec, http.StatusOK)
 	archived := requirementData(t, archivedBody)
-	if archived["archived"] != true || archived["rev"] != float64(6) {
+	if archived["archived"] != true || archived["rev"] != float64(5) {
 		t.Errorf("archived = %#v", archived)
 	}
 	if got := templateActions(t, archivedBody); len(got) != 0 {
 		t.Errorf("archived actions = %v, want empty", got)
 	}
-	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"title":"After archive"}`, "6")
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"title":"After archive"}`, "5")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"done"}`, "6")
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"done"}`, "5")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+id, h.adminA, "", "6")
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+id, h.adminA, "", "5")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 	if items := listItems(t, h.listRequirements(t, h.memberA, h.proj1Scope(), "")); len(items) != 0 {
 		t.Errorf("archived requirement listed in all view: %#v", items)
@@ -664,6 +762,47 @@ func TestRequirementHTTPTransitionMatrixReceiversAndLock(t *testing.T) {
 	if !strings.Contains(e.Message, "not allowed") {
 		t.Errorf("illegal transition message = %q", e.Message)
 	}
+	// PATCH cannot rewrite roles; the original role assignment must keep
+	// determining receiver scope eligibility.
+	recRoles := h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA,
+		`{"roles":[{"role":"owner","users":["`+h.leadA+`"]}]}`, rev)
+	e = assertError(t, recRoles, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "roles" {
+		t.Errorf("roles patch field = %q, want roles", e.Field)
+	}
+	rolesAfter := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if rolesAfter["rev"] != float64(1) {
+		t.Errorf("rejected roles patch bumped rev: %#v", rolesAfter)
+	}
+	rolesRaw, _ := rolesAfter["roles"].([]any)
+	if len(rolesRaw) != 1 {
+		t.Fatalf("roles after rejected patch = %#v", rolesRaw)
+	}
+	roleMap, _ := rolesRaw[0].(map[string]any)
+	roleUsers, _ := roleMap["users"].([]any)
+	if roleMap["role"] != "owner" || len(roleUsers) != 1 || roleUsers[0] != h.memberA {
+		t.Errorf("roles changed by rejected patch = %#v", rolesRaw)
+	}
+
+	// Ordinary transitions cannot enter the baseline_confirmed state and must
+	// not mutate state, rev, notes, or audit.
+	e = assertError(t, transition(`{"to":"baselined","comment":"attempt baseline"}`), http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "baseline") {
+		t.Errorf("baseline rejection message = %q", e.Message)
+	}
+	afterBaseline := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if afterBaseline["state"] != "draft" || afterBaseline["rev"] != float64(1) {
+		t.Errorf("baseline reject mutated requirement: %#v", afterBaseline)
+	}
+	if notesBaseline := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+id+"/notes", h.memberA, "", nil), http.StatusOK)); len(notesBaseline) != 0 {
+		t.Errorf("baseline reject created notes: %#v", notesBaseline)
+	}
+	for _, a := range h.audit.Records() {
+		if a.Action == "requirement.transition" && a.TargetID == id {
+			t.Errorf("baseline reject emitted transition audit: %+v", a)
+		}
+	}
+
 	// Unknown transition value field.
 	e = assertError(t, transition(`{"to":"reviewing","values":{"bogus":"x"}}`), http.StatusBadRequest, CodeInvalidField)
 	if e.Field != "values.bogus" {
@@ -724,6 +863,32 @@ func TestRequirementHTTPTransitionMatrixReceiversAndLock(t *testing.T) {
 	notes := listItems(t, decodeSuccess(t, notesRec, http.StatusOK))
 	if len(notes) != 1 || notes[0]["kind"] != NoteKindTransition || notes[0]["body"] != "Looks good" {
 		t.Errorf("transition notes = %#v", notes)
+	}
+	transitionNoteID, _ := notes[0]["id"].(string)
+	// Transition notes are immutable trace records: PATCH/DELETE are rejected
+	// and no update/archive action is offered.
+	noteRec := h.mutatingDo(t, http.MethodPatch, APIPrefix+"/notes/"+transitionNoteID, h.memberA, `{"body":"Rewrite transition"}`, "1")
+	e = assertError(t, noteRec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "immutable") {
+		t.Errorf("transition note patch message = %q", e.Message)
+	}
+	noteRec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/notes/"+transitionNoteID, h.adminA, "", "1")
+	e = assertError(t, noteRec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "immutable") {
+		t.Errorf("transition note delete message = %q", e.Message)
+	}
+	_, storeErr := h.noteStore.Update(context.Background(), h.tenantA, transitionNoteID, 1, "store rewrite", nil, h.memberA, time.Now().UTC())
+	requireStoreError(t, storeErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, storeErr = h.noteStore.Archive(context.Background(), h.tenantA, transitionNoteID, 1, h.adminA, time.Now().UTC())
+	requireStoreError(t, storeErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	transitionNoteGet := h.do(http.MethodGet, APIPrefix+"/notes/"+transitionNoteID, h.memberA, "", nil)
+	transitionNoteResp := decodeSuccess(t, transitionNoteGet, http.StatusOK)
+	transitionNoteData := requirementData(t, transitionNoteResp)
+	if transitionNoteData["body"] != "Looks good" || transitionNoteData["rev"] != float64(1) || transitionNoteData["archived"] != false {
+		t.Errorf("transition note after rejected writes = %#v", transitionNoteData)
+	}
+	if got := templateActions(t, transitionNoteResp); len(got) != 0 {
+		t.Errorf("transition note actions = %v, want empty", got)
 	}
 	if h.getRequirement(t, h.memberA, id)["data"].(map[string]any)["rev"] != float64(3) {
 		t.Errorf("transition note changed requirement rev")
@@ -839,6 +1004,218 @@ func TestRequirementHTTPTransitionMatrixReceiversAndLock(t *testing.T) {
 	// Stale If-Match on a transition is a rev conflict and does not change state.
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"reviewing"}`, "1")
 	assertError(t, rec, http.StatusConflict, CodeRevConflict)
+}
+
+func TestRequirementHTTPAllowedActionsOmitBaselineOnlyTransition(t *testing.T) {
+	h := newReqHarness(t)
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "baseline_only", "Baseline only template", TemplateConfig{
+		Fields: []FieldDef{},
+		States: []StateDef{
+			{Code: "draft", Name: "Draft", Initial: true, EditableFields: []string{"title"}, VisibleFields: []string{"title"}},
+			{Code: "baselined", Name: "Baselined", BaselineConfirmed: true, EditableFields: []string{"title"}, VisibleFields: []string{"title"}},
+			{Code: "closed", Name: "Closed", Terminal: true, EditableFields: []string{}, VisibleFields: []string{"title"}},
+		},
+		Edges: []EdgeDef{
+			{From: "draft", To: "baselined", Label: "Baseline", RequiredFields: []string{}, Defaults: map[string]any{}, EditableFields: []string{"title"}},
+			{From: "baselined", To: "closed", Label: "Finish", RequiredFields: []string{}, Defaults: map[string]any{}, EditableFields: []string{"title"}},
+		},
+		Gates:       []GateDef{},
+		Acceptances: []AcceptanceDef{},
+	})
+	created := h.createRequirement(t, h.memberA, map[string]any{
+		"scope": h.proj1Scope(), "type": "baseline_only", "title": "Baseline-only actions",
+	})
+	id := created["id"].(string)
+	body := h.getRequirement(t, h.memberA, id)
+	for _, action := range templateActions(t, body) {
+		if action == "transition" {
+			t.Errorf("allowed_actions offered transition for a baseline-only edge: %v", templateActions(t, body))
+		}
+	}
+	rec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"baselined"}`, "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+}
+
+func TestRequirementHTTPTransitionAtomicityAndIdempotency(t *testing.T) {
+	h := newReqHarness(t)
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template", requirementWorkflowConfig())
+
+	created := h.createRequirement(t, h.memberA, map[string]any{
+		"scope":    h.proj1Scope(),
+		"type":     "workflow",
+		"title":    "Atomic transition",
+		"owner":    h.memberA,
+		"priority": "p1",
+		"values":   map[string]any{"goal": "before"},
+	})
+	id := created["id"].(string)
+
+	failing := &failCreateNoteStore{NoteStore: h.noteStore, fail: true}
+	h.reqSvc.Notes = failing
+	body := jsonBody(map[string]any{
+		"to":      "reviewing",
+		"comment": "  Atomic comment  ",
+		"values":  map[string]any{"owner": h.memberA, "goal": "after", "scope": "Server"},
+	})
+	key := h.nextKey("req-transition-atomic")
+	transition := func(ifMatch string) *httptest.ResponseRecorder {
+		return h.do(http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, body, writeHeaders(key, ifMatch))
+	}
+	transitionAudits := func() []AuditRecord {
+		var out []AuditRecord
+		for _, a := range h.audit.Records() {
+			if a.Action == "requirement.transition" && a.TargetID == id {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
+	// Injected note write failure must leave the requirement, rev, notes, and
+	// success audit untouched, and release the idempotency key.
+	rec := transition("1")
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	afterFail := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if afterFail["state"] != "draft" || afterFail["rev"] != float64(1) {
+		t.Errorf("failed transition mutated requirement = %#v", afterFail)
+	}
+	failValues, _ := afterFail["values"].(map[string]any)
+	if failValues["goal"] != "before" || failValues["scope"] != nil {
+		t.Errorf("failed transition mutated values = %#v", failValues)
+	}
+	if notes := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+id+"/notes", h.memberA, "", nil), http.StatusOK)); len(notes) != 0 {
+		t.Errorf("failed transition created notes = %#v", notes)
+	}
+	if audits := transitionAudits(); len(audits) != 0 {
+		t.Errorf("failed transition emitted audit = %#v", audits)
+	}
+
+	// The same key now succeeds once and writes one rev, one note, one audit.
+	failing.fail = false
+	retry := transition("1")
+	retriedBody := decodeSuccess(t, retry, http.StatusOK)
+	if retry.Header().Get(HeaderReplayed) == "true" {
+		t.Errorf("retry after failed attempt unexpectedly replayed")
+	}
+	retried := requirementData(t, retriedBody)
+	if retried["state"] != "reviewing" || retried["rev"] != float64(2) {
+		t.Errorf("retried transition = %#v", retried)
+	}
+	retryValues, _ := retried["values"].(map[string]any)
+	if retryValues["goal"] != "after" || retryValues["scope"] != "Server" {
+		t.Errorf("retried transition values = %#v", retryValues)
+	}
+	notes := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+id+"/notes", h.memberA, "", nil), http.StatusOK))
+	if len(notes) != 1 || notes[0]["kind"] != NoteKindTransition || notes[0]["body"] != "Atomic comment" {
+		t.Errorf("retried transition notes = %#v", notes)
+	}
+	if audits := transitionAudits(); len(audits) != 1 {
+		t.Errorf("retried transition audit count = %d, want 1", len(audits))
+	}
+
+	// Replaying the successful key returns the stored response without a second
+	// rev, note, or success audit.
+	replay := transition("1")
+	replayBody := decodeSuccess(t, replay, http.StatusOK)
+	if replay.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("successful replay header = %q, want true", replay.Header().Get(HeaderReplayed))
+	}
+	replayed := requirementData(t, replayBody)
+	if replayed["state"] != "reviewing" || replayed["rev"] != float64(2) {
+		t.Errorf("replayed transition = %#v", replayed)
+	}
+	if got := h.getRequirement(t, h.memberA, id)["data"].(map[string]any)["rev"]; got != float64(2) {
+		t.Errorf("requirement rev after replay = %v, want 2", got)
+	}
+	if notesAfter := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+id+"/notes", h.memberA, "", nil), http.StatusOK)); len(notesAfter) != 1 {
+		t.Errorf("replay created notes = %#v", notesAfter)
+	}
+	if audits := transitionAudits(); len(audits) != 1 {
+		t.Errorf("replay transition audit count = %d, want 1", len(audits))
+	}
+}
+
+func TestRequirementHTTPTemplateLookupFailuresHideFields(t *testing.T) {
+	h := newReqHarness(t)
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "requirement", "Default requirement workflow", requirementConfig(t))
+
+	created := h.createRequirement(t, h.memberA, map[string]any{
+		"scope":    h.proj1Scope(),
+		"type":     "requirement",
+		"title":    "Template failure requirement",
+		"owner":    h.memberA,
+		"priority": "secret-priority",
+		"values":   map[string]any{"category": "bug"},
+	})
+	id := created["id"].(string)
+	rec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"in_progress"}`, "1")
+	decoded := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if decoded["state"] != "in_progress" || decoded["rev"] != float64(2) {
+		t.Fatalf("transitioned for failure test = %#v", decoded)
+	}
+	stored, storeErr := h.reqStore.GetByID(context.Background(), id)
+	if storeErr != nil || stored.Owner != h.memberA || stored.Priority != "secret-priority" || stored.Values["category"] != "bug" {
+		t.Fatalf("stored hidden fields = %+v, err=%+v", stored, storeErr)
+	}
+	assertNoHidden := func(context string, body []byte) {
+		t.Helper()
+		text := string(body)
+		for _, needle := range []string{h.memberA, "secret-priority", `"category"`, `"owner"`, `"priority"`} {
+			if strings.Contains(text, needle) {
+				t.Errorf("%s leaked hidden field %q: %s", context, needle, text)
+			}
+		}
+	}
+
+	original := h.reqSvc.Templates
+	h.reqSvc.Templates = templateGetOverride{
+		TemplateStore: original,
+		get: func(context.Context, string) (TemplateRecord, *Error) {
+			return TemplateRecord{}, ErrInternal()
+		},
+	}
+	detail := h.do(http.MethodGet, APIPrefix+"/requirements/"+id, h.memberA, "", nil)
+	assertError(t, detail, http.StatusInternalServerError, CodeInternal)
+	assertNoHidden("detail template read failure", detail.Body.Bytes())
+	listBody := h.listRequirements(t, h.memberA, h.proj1Scope(), "")
+	if items := listItems(t, listBody); len(items) != 0 {
+		t.Errorf("list with template read failure exposed items: %#v", items)
+	}
+	assertNoHidden("list template read failure", []byte(jsonBody(listBody)))
+	h.reqSvc.Templates = original
+
+	h.reqSvc.Templates = templateGetOverride{
+		TemplateStore: original,
+		get: func(ctx context.Context, templateID string) (TemplateRecord, *Error) {
+			tpl, getErr := original.GetByID(ctx, templateID)
+			if getErr != nil {
+				return TemplateRecord{}, getErr
+			}
+			states := make([]StateDef, 0, len(tpl.States))
+			for _, state := range tpl.States {
+				if state.Code != "in_progress" {
+					states = append(states, state)
+				}
+			}
+			tpl.States = states
+			return tpl, nil
+		},
+	}
+	detail = h.do(http.MethodGet, APIPrefix+"/requirements/"+id, h.memberA, "", nil)
+	assertError(t, detail, http.StatusInternalServerError, CodeInternal)
+	assertNoHidden("detail missing state", detail.Body.Bytes())
+	listBody = h.listRequirements(t, h.memberA, h.proj1Scope(), "")
+	if items := listItems(t, listBody); len(items) != 0 {
+		t.Errorf("list with missing state exposed items: %#v", items)
+	}
+	assertNoHidden("list missing state", []byte(jsonBody(listBody)))
+	patchRec := h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"title":"Should fail"}`, "2")
+	assertError(t, patchRec, http.StatusInternalServerError, CodeInternal)
+	h.reqSvc.Templates = original
+	after := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if after["title"] != "Template failure requirement" || after["rev"] != float64(2) {
+		t.Errorf("missing state patch mutated requirement: %#v", after)
+	}
 }
 
 func TestRequirementHTTPListViewsFiltersScopeAndPagination(t *testing.T) {

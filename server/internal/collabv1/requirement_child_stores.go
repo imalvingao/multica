@@ -176,6 +176,9 @@ func (s *MemoryNoteStore) Update(_ context.Context, tenantID, id string, expecte
 	if existing.Archived() {
 		return NoteRecord{}, ErrInvalidEdge("note is archived and cannot be modified")
 	}
+	if existing.Kind == NoteKindTransition {
+		return NoteRecord{}, ErrInvalidEdge("transition note is immutable and cannot be modified")
+	}
 	if existing.Rev != expectedRev {
 		return NoteRecord{}, ErrRevConflict("")
 	}
@@ -201,6 +204,9 @@ func (s *MemoryNoteStore) Archive(_ context.Context, tenantID, id string, expect
 	}
 	if existing.Archived() {
 		return NoteRecord{}, ErrInvalidEdge("note is already archived")
+	}
+	if existing.Kind == NoteKindTransition {
+		return NoteRecord{}, ErrInvalidEdge("transition note is immutable and cannot be modified")
 	}
 	if existing.Rev != expectedRev {
 		return NoteRecord{}, ErrRevConflict("")
@@ -260,6 +266,47 @@ func scanNoteRow(row interface{ Scan(dest ...any) error }) (NoteRecord, *Error) 
 	return NoteRecord{}, ErrInternal()
 }
 
+func requirementChildWriteError(ctx context.Context, db PGExecutor, tenantID, requirementID string) *Error {
+	if db == nil {
+		return ErrInternal()
+	}
+	var archived bool
+	err := db.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid`, tenantID, requirementID).Scan(&archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound()
+	}
+	if err != nil {
+		return ErrInternal()
+	}
+	if archived {
+		return requirementArchivedError()
+	}
+	return nil
+}
+
+func insertNoteWith(ctx context.Context, q PGExecutor, rec NoteRecord, actor string, now time.Time) (NoteRecord, *Error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if rec.Kind == "" {
+		rec.Kind = NoteKindComment
+	}
+	refs, err := json.Marshal(dedupeStrings(rec.FileRefs))
+	if err != nil {
+		return NoteRecord{}, ErrInternal()
+	}
+	query := `INSERT INTO collab.note (
+		tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+		created_by, updated_by, created_at, updated_at, requirement_id, kind, body, file_refs_json
+	) VALUES ($1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
+		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz, $8::uuid, $9::text, $10::text, $11::jsonb)
+	RETURNING ` + noteColumns
+	return scanNoteRow(q.QueryRow(ctx, query,
+		rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
+		actor, now.UTC(), rec.RequirementID, rec.Kind, rec.Body, refs,
+	))
+}
+
 type PGNoteStore struct{ db PGExecutor }
 
 func NewPGNoteStore(db PGExecutor) *PGNoteStore { return &PGNoteStore{db: db} }
@@ -281,13 +328,26 @@ func (s *PGNoteStore) Create(ctx context.Context, rec NoteRecord, actor string, 
 	query := `INSERT INTO collab.note (
 		tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at, requirement_id, kind, body, file_refs_json
-	) VALUES ($1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
-		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz, $8::uuid, $9::text, $10::text, $11::jsonb)
+	) SELECT $1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
+		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz, $8::uuid, $9::text, $10::text, $11::jsonb
+	FROM collab.requirement AS r
+	WHERE r.tenant_id = $1::uuid AND r.id = $8::uuid AND r.archived_at IS NULL
+	FOR SHARE
 	RETURNING ` + noteColumns
-	return scanNoteRow(s.db.QueryRow(ctx, query,
+	created, recErr := scanNoteRow(s.db.QueryRow(ctx, query,
 		rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 		actor, now.UTC(), rec.RequirementID, rec.Kind, rec.Body, refs,
 	))
+	if recErr == nil {
+		return created, nil
+	}
+	if recErr.Code == CodeNotFound {
+		if parentErr := requirementChildWriteError(ctx, s.db, rec.Scope.TenantID, rec.RequirementID); parentErr != nil {
+			return NoteRecord{}, parentErr
+		}
+		return NoteRecord{}, ErrInternal()
+	}
+	return NoteRecord{}, recErr
 }
 
 func (s *PGNoteStore) GetByID(ctx context.Context, id string) (NoteRecord, *Error) {
@@ -342,9 +402,23 @@ func (s *PGNoteStore) Update(ctx context.Context, tenantID, id string, expectedR
 	if err != nil {
 		return NoteRecord{}, ErrInternal()
 	}
-	query := `UPDATE collab.note SET body = $1::text, file_refs_json = $2::jsonb,
-		rev = rev + 1, updated_by = $3::uuid, updated_at = $4::timestamptz
-	WHERE tenant_id = $5::uuid AND id = $6::uuid AND rev = $7 AND archived_at IS NULL
+	query := `WITH parent AS (
+		SELECT r.tenant_id AS parent_tenant_id, r.id AS parent_id
+		FROM collab.requirement AS r
+		WHERE r.tenant_id = $5::uuid
+			AND r.id = (
+				SELECT n.requirement_id FROM collab.note AS n
+				WHERE n.tenant_id = $5::uuid AND n.id = $6::uuid
+			)
+			AND r.archived_at IS NULL
+		FOR SHARE
+	)
+	UPDATE collab.note AS n SET body = $1::text, file_refs_json = $2::jsonb,
+		rev = n.rev + 1, updated_by = $3::uuid, updated_at = $4::timestamptz
+	FROM parent AS p
+	WHERE n.tenant_id = $5::uuid AND n.id = $6::uuid AND n.rev = $7 AND n.archived_at IS NULL
+		AND n.kind <> 'transition'
+		AND n.tenant_id = p.parent_tenant_id AND n.requirement_id = p.parent_id
 	RETURNING ` + noteColumns
 	rec, recErr := scanNoteRow(s.db.QueryRow(ctx, query, body, refs, actor, now.UTC(), tenantID, id, expectedRev))
 	if recErr == nil {
@@ -363,6 +437,12 @@ func (s *PGNoteStore) Update(ctx context.Context, tenantID, id string, expectedR
 	if current.Archived() {
 		return NoteRecord{}, ErrInvalidEdge("note is archived and cannot be modified")
 	}
+	if current.Kind == NoteKindTransition {
+		return NoteRecord{}, ErrInvalidEdge("transition note is immutable and cannot be modified")
+	}
+	if parentErr := requirementChildWriteError(ctx, s.db, tenantID, current.RequirementID); parentErr != nil {
+		return NoteRecord{}, parentErr
+	}
 	return NoteRecord{}, ErrRevConflict("")
 }
 
@@ -376,9 +456,23 @@ func (s *PGNoteStore) Archive(ctx context.Context, tenantID, id string, expected
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	query := `UPDATE collab.note SET archived_at = $1::timestamptz, archived_by = $2::uuid,
-		rev = rev + 1, updated_by = $2::uuid, updated_at = $1::timestamptz
-	WHERE tenant_id = $3::uuid AND id = $4::uuid AND rev = $5 AND archived_at IS NULL
+	query := `WITH parent AS (
+		SELECT r.tenant_id AS parent_tenant_id, r.id AS parent_id
+		FROM collab.requirement AS r
+		WHERE r.tenant_id = $3::uuid
+			AND r.id = (
+				SELECT n.requirement_id FROM collab.note AS n
+				WHERE n.tenant_id = $3::uuid AND n.id = $4::uuid
+			)
+			AND r.archived_at IS NULL
+		FOR SHARE
+	)
+	UPDATE collab.note AS n SET archived_at = $1::timestamptz, archived_by = $2::uuid,
+		rev = n.rev + 1, updated_by = $2::uuid, updated_at = $1::timestamptz
+	FROM parent AS p
+	WHERE n.tenant_id = $3::uuid AND n.id = $4::uuid AND n.rev = $5 AND n.archived_at IS NULL
+		AND n.kind <> 'transition'
+		AND n.tenant_id = p.parent_tenant_id AND n.requirement_id = p.parent_id
 	RETURNING ` + noteColumns
 	rec, recErr := scanNoteRow(s.db.QueryRow(ctx, query, now.UTC(), actor, tenantID, id, expectedRev))
 	if recErr == nil {
@@ -396,6 +490,12 @@ func (s *PGNoteStore) Archive(ctx context.Context, tenantID, id string, expected
 	}
 	if current.Archived() {
 		return NoteRecord{}, ErrInvalidEdge("note is already archived")
+	}
+	if current.Kind == NoteKindTransition {
+		return NoteRecord{}, ErrInvalidEdge("transition note is immutable and cannot be modified")
+	}
+	if parentErr := requirementChildWriteError(ctx, s.db, tenantID, current.RequirementID); parentErr != nil {
+		return NoteRecord{}, parentErr
 	}
 	return NoteRecord{}, ErrRevConflict("")
 }
@@ -622,14 +722,27 @@ func (s *PGAttachmentStore) Create(ctx context.Context, rec AttachmentRecord, ac
 		tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
 		requirement_id, note_id, filename, content_type, size_bytes, sha256, content
-	) VALUES ($1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
+	) SELECT $1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
 		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz,
-		$8::uuid, $9::uuid, $10::text, $11::text, $12, $13::text, $14::bytea)
+		$8::uuid, $9::uuid, $10::text, $11::text, $12, $13::text, $14::bytea
+	FROM collab.requirement AS r
+	WHERE r.tenant_id = $1::uuid AND r.id = $8::uuid AND r.archived_at IS NULL
+	FOR SHARE
 	RETURNING ` + attachmentColumns
-	return scanAttachmentRow(s.db.QueryRow(ctx, query,
+	created, recErr := scanAttachmentRow(s.db.QueryRow(ctx, query,
 		rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 		actor, now.UTC(), rec.RequirementID, nullableScopeUUID(rec.NoteID), rec.Filename, rec.ContentType, rec.SizeBytes, rec.SHA256, rec.Content,
 	), true)
+	if recErr == nil {
+		return created, nil
+	}
+	if recErr.Code == CodeNotFound {
+		if parentErr := requirementChildWriteError(ctx, s.db, rec.Scope.TenantID, rec.RequirementID); parentErr != nil {
+			return AttachmentRecord{}, parentErr
+		}
+		return AttachmentRecord{}, ErrInternal()
+	}
+	return AttachmentRecord{}, recErr
 }
 
 func (s *PGAttachmentStore) GetByID(ctx context.Context, id string) (AttachmentRecord, *Error) {
@@ -872,14 +985,27 @@ func (s *PGReviewStore) Create(ctx context.Context, rec ReviewRecord, actor stri
 		tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
 		requirement_id, result, opinion, reviewer_id, reviewer_type
-	) VALUES ($1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
+	) SELECT $1::uuid, $2::text, $3::uuid, $4::uuid, $5::uuid, 1,
 		$6::uuid, $6::uuid, $7::timestamptz, $7::timestamptz,
-		$8::uuid, $9::text, $10::text, $11::uuid, $12::text)
+		$8::uuid, $9::text, $10::text, $11::uuid, $12::text
+	FROM collab.requirement AS r
+	WHERE r.tenant_id = $1::uuid AND r.id = $8::uuid AND r.archived_at IS NULL
+	FOR SHARE
 	RETURNING ` + reviewColumns
-	return scanReviewRow(s.db.QueryRow(ctx, query,
+	created, recErr := scanReviewRow(s.db.QueryRow(ctx, query,
 		rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
 		actor, now.UTC(), rec.RequirementID, rec.Result, rec.Opinion, rec.ReviewerID, rec.ReviewerType,
 	))
+	if recErr == nil {
+		return created, nil
+	}
+	if recErr.Code == CodeNotFound {
+		if parentErr := requirementChildWriteError(ctx, s.db, rec.Scope.TenantID, rec.RequirementID); parentErr != nil {
+			return ReviewRecord{}, parentErr
+		}
+		return ReviewRecord{}, ErrInternal()
+	}
+	return ReviewRecord{}, recErr
 }
 
 func (s *PGReviewStore) GetByID(ctx context.Context, id string) (ReviewRecord, *Error) {

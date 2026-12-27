@@ -494,10 +494,15 @@ func (s *RequirementService) allowedActions(ctx context.Context, ident Identity,
 	}
 	if can(PermRequirementTransition) && cfg != nil && st != nil && !st.Terminal {
 		for _, edge := range cfg.Edges {
-			if edge.From == rec.State {
-				actions = append(actions, "transition")
-				break
+			if edge.From != rec.State {
+				continue
 			}
+			target := findStateDef(*cfg, edge.To)
+			if target == nil || target.BaselineConfirmed {
+				continue
+			}
+			actions = append(actions, "transition")
+			break
 		}
 	}
 	if can(PermRequirementArchive) {
@@ -624,6 +629,10 @@ func (s *RequirementService) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := findStateDef(cfg, rec.State)
+	if st == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
 	WriteData(w, r, http.StatusOK, rec.View(st), s.allowedActions(r.Context(), ident, rec, st, &cfg))
 }
 
@@ -667,8 +676,12 @@ func (s *RequirementService) handlePatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	st := findStateDef(cfg, current.State)
+	if st == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
 	editable := func(field string) bool {
-		return st != nil && containsString(st.EditableFields, field)
+		return containsString(st.EditableFields, field)
 	}
 	candidate := cloneRequirementRecord(current)
 	changed := []string{}
@@ -740,6 +753,10 @@ func (s *RequirementService) handlePatch(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if req.Roles != nil {
+		if !editable("roles") {
+			WriteError(w, r, ErrInvalidField("roles", "field is not editable in the current state"))
+			return
+		}
 		roles, roleErr := validateRequirementRoles(*req.Roles)
 		if roleErr != nil {
 			WriteError(w, r, roleErr)
@@ -787,15 +804,20 @@ func (s *RequirementService) handleArchive(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, requirementLockedError())
 		return
 	}
-	archived, err := s.Requirements.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
+	cfg, err := s.loadPinnedTemplate(r.Context(), current)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	cfg, cfgErr := s.loadPinnedTemplate(r.Context(), archived)
-	var st *StateDef
-	if cfgErr == nil {
-		st = findStateDef(cfg, archived.State)
+	st := findStateDef(cfg, current.State)
+	if st == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	archived, err := s.Requirements.Archive(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now())
+	if err != nil {
+		WriteError(w, r, err)
+		return
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.archive", archived, nil)
 	WriteData(w, r, http.StatusOK, archived.View(st), s.allowedActions(r.Context(), ident, archived, st, &cfg))
@@ -891,6 +913,10 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, err)
 		return
 	}
+	if findStateDef(cfg, current.State) == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
 	var edge *EdgeDef
 	for i := range cfg.Edges {
 		if cfg.Edges[i].From == current.State && cfg.Edges[i].To == to {
@@ -901,6 +927,15 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 	}
 	if edge == nil {
 		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q is not allowed by the pinned template", current.State, to)))
+		return
+	}
+	targetState := findStateDef(cfg, to)
+	if targetState == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	if targetState.BaselineConfirmed {
+		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
 		return
 	}
 	comment := strings.TrimSpace(req.Comment)
@@ -1003,24 +1038,23 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		return
 	}
 	candidate.State = to
-	updated, err := s.Requirements.Update(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now())
+	var transitionNote *NoteRecord
+	if comment != "" {
+		transitionNote = &NoteRecord{
+			Scope:         current.Scope,
+			RequirementID: current.ID,
+			Kind:          NoteKindTransition,
+			Body:          comment,
+		}
+	}
+	updated, createdNote, err := s.Requirements.ApplyTransition(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now(), transitionNote, s.Notes)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	noteID := ""
-	if comment != "" {
-		note, noteErr := s.Notes.Create(r.Context(), NoteRecord{
-			Scope:         updated.Scope,
-			RequirementID: updated.ID,
-			Kind:          NoteKindTransition,
-			Body:          comment,
-		}, ident.ActorID(), s.now())
-		if noteErr != nil {
-			WriteError(w, r, noteErr)
-			return
-		}
-		noteID = note.ID
+	if createdNote != nil {
+		noteID = createdNote.ID
 	}
 	extra := map[string]any{
 		"from_state":     current.State,
@@ -1032,8 +1066,7 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		extra["note_id"] = noteID
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.transition", updated, extra)
-	st := findStateDef(cfg, updated.State)
-	WriteData(w, r, http.StatusOK, updated.View(st), s.allowedActions(r.Context(), ident, updated, st, &cfg))
+	WriteData(w, r, http.StatusOK, updated.View(targetState), s.allowedActions(r.Context(), ident, updated, targetState, &cfg))
 }
 
 // ---- list ----
@@ -1065,8 +1098,10 @@ func (s *RequirementService) listStates(ctx context.Context, rec RequirementReco
 	cfg := tpl.TemplateConfig()
 	cfg.Normalize()
 	st := findStateDef(cfg, rec.State)
-	terminal := st != nil && st.Terminal
-	return st, terminal
+	if st == nil {
+		return nil, false
+	}
+	return st, true
 }
 
 func (s *RequirementService) handleList(w http.ResponseWriter, r *http.Request) {
@@ -1148,7 +1183,13 @@ func (s *RequirementService) handleList(w http.ResponseWriter, r *http.Request) 
 	}
 	items := make([]listItem, 0, len(records))
 	for _, rec := range records {
-		st, terminal := s.listStates(r.Context(), rec, tplCache)
+		st, stateOK := s.listStates(r.Context(), rec, tplCache)
+		if !stateOK || st == nil {
+			// A missing template or state definition makes field visibility
+			// unknowable; omit the row instead of exposing hidden fields.
+			continue
+		}
+		terminal := st.Terminal
 		visible := true
 		switch view {
 		case RequirementViewParticipating:

@@ -163,7 +163,7 @@ func (s *RequirementService) authorizeRequirementRead(ctx context.Context, ident
 
 func (s *RequirementService) noteAllowedActions(ctx context.Context, ident Identity, rec NoteRecord) []string {
 	actions := []string{}
-	if rec.Archived() {
+	if rec.Archived() || rec.Kind == NoteKindTransition {
 		return actions
 	}
 	if s.canOnScope(ctx, ident, rec.Scope, PermNoteUpdate) {
@@ -387,12 +387,16 @@ func (s *RequirementService) handleGetNote(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, ErrNotFound())
 		return
 	}
-	note, _, err := s.loadNoteWithRequirement(r.Context(), ident, meta.ID)
+	note, reqRec, err := s.loadNoteWithRequirement(r.Context(), ident, meta.ID)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
-	WriteData(w, r, http.StatusOK, note.View(), s.noteAllowedActions(r.Context(), ident, note))
+	actions := s.noteAllowedActions(r.Context(), ident, note)
+	if reqRec.Archived() {
+		actions = []string{}
+	}
+	WriteData(w, r, http.StatusOK, note.View(), actions)
 }
 
 func (s *RequirementService) handlePatchNote(w http.ResponseWriter, r *http.Request) {
@@ -427,6 +431,14 @@ func (s *RequirementService) handlePatchNote(w http.ResponseWriter, r *http.Requ
 	}
 	if note.Archived() {
 		WriteError(w, r, ErrInvalidEdge("note is archived and cannot be modified"))
+		return
+	}
+	if note.Kind == NoteKindTransition {
+		WriteError(w, r, ErrInvalidEdge("transition note is immutable and cannot be modified"))
+		return
+	}
+	if reqRec.Archived() {
+		WriteError(w, r, requirementArchivedError())
 		return
 	}
 	newBody := note.Body
@@ -480,13 +492,21 @@ func (s *RequirementService) handleArchiveNote(w http.ResponseWriter, r *http.Re
 		WriteError(w, r, ErrNotFound())
 		return
 	}
-	note, _, err := s.loadNoteWithRequirement(r.Context(), ident, meta.ID)
+	note, reqRec, err := s.loadNoteWithRequirement(r.Context(), ident, meta.ID)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	if note.Archived() {
 		WriteError(w, r, ErrInvalidEdge("note is already archived"))
+		return
+	}
+	if note.Kind == NoteKindTransition {
+		WriteError(w, r, ErrInvalidEdge("transition note is immutable and cannot be modified"))
+		return
+	}
+	if reqRec.Archived() {
+		WriteError(w, r, requirementArchivedError())
 		return
 	}
 	archived, err := s.Notes.Archive(r.Context(), scope.TenantID, note.ID, meta.Rev, ident.ActorID(), s.now())

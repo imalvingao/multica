@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -390,6 +391,34 @@ func TestRequirementPostgresStoreIntegration(t *testing.T) {
 		t.Fatalf("get unknown review = %+v", err)
 	}
 
+	// Archiving the parent blocks every child write at the store boundary.
+	if _, err := reqStore.Archive(ctx, tenant.TenantID, recreated.ID, recreated.Rev, actor, now.Add(32*time.Second)); err != nil {
+		t.Fatalf("archive parent requirement: %+v", err)
+	}
+	_, err = noteStore.Update(ctx, tenant.TenantID, note2.ID, note2.Rev, "after parent archive", nil, actor, now.Add(33*time.Second))
+	requireStoreError(t, err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, err = noteStore.Archive(ctx, tenant.TenantID, note2.ID, note2.Rev, actor, now.Add(33*time.Second))
+	requireStoreError(t, err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, err = noteStore.Create(ctx, NoteRecord{
+		Scope: noteProjScope, RequirementID: recreated.ID, Body: "after parent archive",
+	}, actor, now.Add(34*time.Second))
+	requireStoreError(t, err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, err = attStore.Create(ctx, AttachmentRecord{
+		Scope: noteProjScope, RequirementID: recreated.ID, Filename: "late.txt",
+		ContentType: "text/plain; charset=utf-8", Content: []byte("late"), SizeBytes: 4,
+		SHA256: sha256HexForTest([]byte("late")),
+	}, actor, now.Add(34*time.Second))
+	requireStoreError(t, err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, err = revStore.Create(ctx, ReviewRecord{
+		Scope: noteProjScope, RequirementID: recreated.ID, Result: ReviewResultPassed,
+		Opinion: "late review", ReviewerID: actor, ReviewerType: "user",
+	}, actor, now.Add(34*time.Second))
+	requireStoreError(t, err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	note2After, err := noteStore.GetByID(ctx, note2.ID)
+	if err != nil || note2After.Rev != note2.Rev || note2After.Body != note2.Body || note2After.Archived() || len(note2After.FileRefs) != len(note2.FileRefs) {
+		t.Fatalf("note2 after rejected parent-archive writes = %+v, err=%+v", note2After, err)
+	}
+
 	// Database constraints guard direct writes and row counts match fixtures.
 	var (
 		reqCount  int
@@ -481,8 +510,16 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 		t.Fatalf("guest read = %#v", guestRead)
 	}
 
-	// Draft -> reviewing requires owner and goal and persists values.
+	// Ordinary transitions cannot enter the baseline_confirmed state.
 	rec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA,
+		jsonBody(map[string]any{"to": "baselined", "comment": "Attempt direct baseline"}), "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if afterBaseline := requirementData(t, h.getRequirement(t, h.memberA, reqID)); afterBaseline["state"] != "draft" || afterBaseline["rev"] != float64(1) {
+		t.Fatalf("baseline reject mutated requirement = %#v", afterBaseline)
+	}
+
+	// Draft -> reviewing requires owner and goal and persists values.
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA,
 		jsonBody(map[string]any{"to": "reviewing", "values": map[string]any{"goal": "Ship persisted flow", "scope": "Server"}}), "1")
 	transitioned := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	if transitioned["state"] != "reviewing" || transitioned["rev"] != float64(2) {
@@ -547,6 +584,31 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 		t.Fatalf("approved = %#v", approved)
 	}
 
+	// Transition notes are immutable trace records at HTTP and store boundaries.
+	approvedNotes := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+reqID+"/notes", h.memberA, "", nil), http.StatusOK))
+	transitionNoteID := ""
+	for _, n := range approvedNotes {
+		if n["kind"] == NoteKindTransition {
+			transitionNoteID, _ = n["id"].(string)
+		}
+	}
+	if !ValidUUID(transitionNoteID) {
+		t.Fatalf("missing transition note in %#v", approvedNotes)
+	}
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/notes/"+transitionNoteID, h.memberA, `{"body":"Rewrite transition"}`, "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/notes/"+transitionNoteID, h.adminA, "", "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	pgNotes := NewPGNoteStore(pool)
+	_, noteErr := pgNotes.Update(ctx, h.tenantA, transitionNoteID, 1, "direct rewrite", nil, h.memberA, time.Now().UTC())
+	requireStoreError(t, noteErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, noteErr = pgNotes.Archive(ctx, h.tenantA, transitionNoteID, 1, h.adminA, time.Now().UTC())
+	requireStoreError(t, noteErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	transitionNoteGet := requirementData(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/notes/"+transitionNoteID, h.memberA, "", nil), http.StatusOK))
+	if transitionNoteGet["body"] != "Approved with scope" || transitionNoteGet["rev"] != float64(1) || transitionNoteGet["archived"] != false {
+		t.Errorf("transition note after rejected writes = %#v", transitionNoteGet)
+	}
+
 	// approved -> closed is handover-gated: rejected without mutating state.
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA,
 		jsonBody(map[string]any{"to": "closed", "comment": "Attempt handover early", "receivers": []any{map[string]any{"kind": "user", "id": h.memberA}}}), "3")
@@ -586,6 +648,25 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 	if items := listItems(t, h.listRequirements(t, h.memberA, h.proj1Scope(), "")); len(items) != 0 {
 		t.Fatalf("list after archive = %#v", items)
+	}
+
+	// Existing unarchived notes on an archived requirement reject PATCH/DELETE,
+	// and the PostgreSQL note store enforces the parent-archive guard directly.
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/notes/"+note1ID, h.memberA, `{"body":"After parent archive"}`, "1")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/notes/"+note2ID, h.adminA, "", "2")
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	directNotes := NewPGNoteStore(pool)
+	_, noteErr = directNotes.Update(ctx, h.tenantA, note2ID, 2, "direct after archive", nil, h.memberA, time.Now().UTC())
+	requireStoreError(t, noteErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	_, noteErr = directNotes.Archive(ctx, h.tenantA, note2ID, 2, h.adminA, time.Now().UTC())
+	requireStoreError(t, noteErr, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+	notesAfterArchive := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+reqID+"/notes", h.memberA, "", nil), http.StatusOK))
+	if len(notesAfterArchive) != 3 || notesAfterArchive[0]["id"] != note1ID || notesAfterArchive[0]["body"] != "Ready for review" || notesAfterArchive[0]["rev"] != float64(1) {
+		t.Errorf("notes after archived parent writes = %#v", notesAfterArchive)
+	}
+	if notesAfterArchive[1]["id"] != note2ID || notesAfterArchive[1]["body"] != "Clarify scope boundary" || notesAfterArchive[1]["rev"] != float64(2) || len(notesAfterArchive[1]["file_refs"].([]any)) != 1 {
+		t.Errorf("note2 after archived parent writes = %#v", notesAfterArchive[1])
 	}
 
 	// Direct PostgreSQL snapshots confirm persisted state and desensitized fields.
@@ -669,4 +750,269 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 		}
 	}
 
+}
+
+func TestRequirementPostgresTransitionAtomicityIntegration(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	h, _, _ := newPGReqHarness(t, pool, ctx)
+
+	created := h.createRequirement(t, h.memberA, map[string]any{
+		"scope":    h.proj1Scope(),
+		"type":     "workflow",
+		"title":    "PG atomic transition",
+		"owner":    h.memberA,
+		"priority": "p1",
+		"values":   map[string]any{"goal": "before"},
+	})
+	reqID := created["id"].(string)
+
+	if _, err := pool.Exec(ctx, `CREATE OR REPLACE FUNCTION collab.test_fail_transition_note() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	RAISE EXCEPTION 'injected transition note failure';
+END $$`); err != nil {
+		t.Fatalf("create failure trigger function: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS test_fail_transition_note ON collab.note`)
+		_, _ = pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS collab.test_fail_transition_note()`)
+	})
+	if _, err := pool.Exec(ctx, `DROP TRIGGER IF EXISTS test_fail_transition_note ON collab.note`); err != nil {
+		t.Fatalf("drop stale failure trigger: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TRIGGER test_fail_transition_note
+		BEFORE INSERT ON collab.note
+		FOR EACH ROW WHEN (NEW.requirement_id = '`+reqID+`'::uuid)
+		EXECUTE FUNCTION collab.test_fail_transition_note()`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+
+	body := jsonBody(map[string]any{
+		"to":      "reviewing",
+		"comment": "  Atomic PG comment  ",
+		"values":  map[string]any{"owner": h.memberA, "goal": "after", "scope": "Server"},
+	})
+	key := h.nextKey("pg-transition-atomic")
+	doTransition := func(ifMatch string) *httptest.ResponseRecorder {
+		return h.do(http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA, body, writeHeaders(key, ifMatch))
+	}
+	transitionAuditCount := func() int {
+		n := 0
+		for _, a := range h.audit.Records() {
+			if a.Action == "requirement.transition" && a.TargetID == reqID {
+				n++
+			}
+		}
+		return n
+	}
+	noteCount := func() int {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.note WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, h.tenantA, reqID).Scan(&n); err != nil {
+			t.Fatalf("count notes: %v", err)
+		}
+		return n
+	}
+	requirementSnapshot := func() (string, int64, string) {
+		var state, valuesJSON string
+		var rev int64
+		if err := pool.QueryRow(ctx, `SELECT state, rev, values_json::text FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, reqID).Scan(&state, &rev, &valuesJSON); err != nil {
+			t.Fatalf("query requirement snapshot: %v", err)
+		}
+		return state, rev, valuesJSON
+	}
+
+	// Inject a note insert failure: the transaction must roll back the
+	// requirement update, note insert, and success audit, and release the key.
+	failed := doTransition("1")
+	assertError(t, failed, http.StatusInternalServerError, CodeInternal)
+	state, rev, valuesJSON := requirementSnapshot()
+	if state != "draft" || rev != 1 || !strings.Contains(valuesJSON, `"before"`) || strings.Contains(valuesJSON, `"after"`) {
+		t.Errorf("requirement after injected failure = state:%s rev:%d values:%s", state, rev, valuesJSON)
+	}
+	if got := noteCount(); got != 0 {
+		t.Errorf("notes after injected failure = %d, want 0", got)
+	}
+	if got := transitionAuditCount(); got != 0 {
+		t.Errorf("transition audits after injected failure = %d, want 0", got)
+	}
+
+	if _, err := pool.Exec(ctx, `DROP TRIGGER IF EXISTS test_fail_transition_note ON collab.note`); err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+
+	// Retrying the same key now succeeds exactly once.
+	retriedRec := doTransition("1")
+	retriedBody := decodeSuccess(t, retriedRec, http.StatusOK)
+	if retriedRec.Header().Get(HeaderReplayed) == "true" {
+		t.Errorf("retry after injected failure unexpectedly replayed")
+	}
+	retried := requirementData(t, retriedBody)
+	if retried["state"] != "reviewing" || retried["rev"] != float64(2) {
+		t.Errorf("retried transition = %#v", retried)
+	}
+	state, rev, valuesJSON = requirementSnapshot()
+	if state != "reviewing" || rev != 2 || !strings.Contains(valuesJSON, `"after"`) {
+		t.Errorf("requirement after retry = state:%s rev:%d values:%s", state, rev, valuesJSON)
+	}
+	if got := noteCount(); got != 1 {
+		t.Errorf("notes after retry = %d, want 1", got)
+	}
+	var noteKind, noteBody string
+	if err := pool.QueryRow(ctx, `SELECT kind, body FROM collab.note WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, h.tenantA, reqID).Scan(&noteKind, &noteBody); err != nil {
+		t.Fatalf("query transition note: %v", err)
+	}
+	if noteKind != NoteKindTransition || noteBody != "Atomic PG comment" {
+		t.Errorf("transition note = kind:%s body:%q", noteKind, noteBody)
+	}
+	if got := transitionAuditCount(); got != 1 {
+		t.Errorf("transition audits after retry = %d, want 1", got)
+	}
+
+	// Replaying the successful key must not create another rev, note, or audit.
+	replayRec := doTransition("1")
+	replayBody := decodeSuccess(t, replayRec, http.StatusOK)
+	if replayRec.Header().Get(HeaderReplayed) != "true" {
+		t.Errorf("replay header = %q, want true", replayRec.Header().Get(HeaderReplayed))
+	}
+	replayed := requirementData(t, replayBody)
+	if replayed["state"] != "reviewing" || replayed["rev"] != float64(2) {
+		t.Errorf("replayed transition = %#v", replayed)
+	}
+	state, rev, _ = requirementSnapshot()
+	if state != "reviewing" || rev != 2 {
+		t.Errorf("requirement after replay = state:%s rev:%d", state, rev)
+	}
+	if got := noteCount(); got != 1 {
+		t.Errorf("notes after replay = %d, want 1", got)
+	}
+	if got := transitionAuditCount(); got != 1 {
+		t.Errorf("transition audits after replay = %d, want 1", got)
+	}
+}
+
+func TestRequirementPostgresArchiveRaceSerializesChildWrites(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	h, _, _ := newPGReqHarness(t, pool, ctx)
+	notes := NewPGNoteStore(pool)
+
+	cases := []struct {
+		name       string
+		needsNote  bool
+		childWrite func(reqID, noteID string) (NoteRecord, *Error)
+	}{
+		{
+			name: "create_note",
+			childWrite: func(reqID, _ string) (NoteRecord, *Error) {
+				return notes.Create(ctx, NoteRecord{
+					Scope:         h.proj1Scope(),
+					RequirementID: reqID,
+					Kind:          NoteKindComment,
+					Body:          "child write during archive",
+				}, h.memberA, time.Now().UTC())
+			},
+		},
+		{
+			name:      "update_note",
+			needsNote: true,
+			childWrite: func(_, noteID string) (NoteRecord, *Error) {
+				return notes.Update(ctx, h.tenantA, noteID, 1, "updated during archive", nil, h.memberA, time.Now().UTC())
+			},
+		},
+		{
+			name:      "archive_note",
+			needsNote: true,
+			childWrite: func(_, noteID string) (NoteRecord, *Error) {
+				return notes.Archive(ctx, h.tenantA, noteID, 1, h.adminA, time.Now().UTC())
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			created := h.createRequirement(t, h.memberA, map[string]any{
+				"scope": h.proj1Scope(),
+				"type":  "workflow",
+				"title": "PG archive race " + tc.name,
+			})
+			reqID := created["id"].(string)
+			noteID := ""
+			if tc.needsNote {
+				note, noteErr := notes.Create(ctx, NoteRecord{
+					Scope:         h.proj1Scope(),
+					RequirementID: reqID,
+					Kind:          NoteKindComment,
+					Body:          "before archive race",
+				}, h.memberA, time.Now().UTC())
+				if noteErr != nil {
+					t.Fatalf("create race note: %+v", noteErr)
+				}
+				noteID = note.ID
+			}
+
+			// Hold the requirement row lock in an uncommitted archive transaction,
+			// then start a child write. The child write must wait for the archive
+			// transaction and then observe the archived parent instead of racing
+			// past the guard.
+			archiveTx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin archive transaction: %v", err)
+			}
+			defer func() { _ = archiveTx.Rollback(ctx) }()
+			var archivePID int32
+			if err := archiveTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&archivePID); err != nil {
+				t.Fatalf("read archive backend pid: %v", err)
+			}
+			if _, err := archiveTx.Exec(ctx, `UPDATE collab.requirement SET archived_at = now(), archived_by = $3::uuid WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, reqID, h.adminA); err != nil {
+				t.Fatalf("archive requirement in transaction: %v", err)
+			}
+
+			type childResult struct {
+				rec NoteRecord
+				err *Error
+			}
+			resultCh := make(chan childResult, 1)
+			started := make(chan struct{})
+			go func() {
+				close(started)
+				rec, childErr := tc.childWrite(reqID, noteID)
+				resultCh <- childResult{rec: rec, err: childErr}
+			}()
+			<-started
+
+			for blocked := false; !blocked; {
+				select {
+				case res := <-resultCh:
+					t.Fatalf("child write completed before parent archive committed: rec=%+v err=%+v", res.rec, res.err)
+				default:
+				}
+				var waiting bool
+				if err := pool.QueryRow(ctx, `SELECT EXISTS (
+					SELECT 1 FROM pg_stat_activity AS a
+					WHERE a.datname = current_database() AND $1::int = ANY(pg_blocking_pids(a.pid))
+				)`, archivePID).Scan(&waiting); err != nil {
+					t.Fatalf("check blocked child write: %v", err)
+				}
+				if !waiting {
+					time.Sleep(5 * time.Millisecond)
+					continue
+				}
+				blocked = true
+			}
+			if err := archiveTx.Commit(ctx); err != nil {
+				t.Fatalf("commit archive transaction: %v", err)
+			}
+			res := <-resultCh
+			requireStoreError(t, res.err, http.StatusUnprocessableEntity, CodeInvalidEdge, "")
+
+			gotNotes, listErr := notes.ListByRequirement(ctx, h.tenantA, reqID, true)
+			if listErr != nil {
+				t.Fatalf("list notes after race: %+v", listErr)
+			}
+			if tc.needsNote {
+				if len(gotNotes) != 1 || gotNotes[0].ID != noteID || gotNotes[0].Body != "before archive race" || gotNotes[0].Rev != 1 || gotNotes[0].Archived() {
+					t.Errorf("note after lost race = %+v", gotNotes)
+				}
+			} else if len(gotNotes) != 0 {
+				t.Errorf("notes created during archive race = %+v", gotNotes)
+			}
+		})
+	}
 }

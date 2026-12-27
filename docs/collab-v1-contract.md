@@ -1543,7 +1543,11 @@ required custom fields must be present. `title` is required (trimmed, at most
 in the same `(tenant, scope, type-independent storage scope)`; a duplicate
 returns `400 INVALID_FIELD` (`field=title`). `owner` is a canonical UUID or
 null; `priority` is a non-empty string or null; `roles` is an array of
-`{role, users}` with unique role slugs and canonical user UUIDs. Archiving is a
+`{role, users}` with unique role slugs and canonical user UUIDs. `roles` may be
+supplied on create; because template `editable_fields` can reference only
+built-in and custom value fields, this increment rejects any `roles` entry in
+`PATCH /requirements/{id}` with `400 INVALID_FIELD` (`field=roles`) without
+changing roles, revision, or receiver eligibility. Archiving is a
 soft delete that frees the title for reuse; archived requirements reject
 mutations with `422 INVALID_EDGE`. Requirement, note, and other resource writes
 use `If-Match` with the current `rev`; stale values return `409 REV_CONFLICT`.
@@ -1557,21 +1561,28 @@ Requirement request shapes:
 | `POST /requirements/{id}/transition` (resource scope, `If-Match`) | `to`, optional `comment` (at most 40000 characters; required when the edge sets `comment_required`), optional `receivers` array of `{kind, id}`, optional `values` object of per-edge overrides |
 
 Transition validation against the pinned template: the `(from, to)` edge must
-exist (`422 INVALID_EDGE` otherwise); `values` may only set fields in the
-edge's `editable_fields` and must be valid template values; edge `defaults`
-are applied first; after applying defaults and overrides every field in
-`required_fields` must be non-empty (`400 INVALID_FIELD` naming the field).
-`receivers` is allowed only on an edge with `handover_required=true`, must
-contain at least one distinct receiver, and each receiver must satisfy the
-edge's `receiver_scope` (`kinds`, assigned `roles`, explicit `user_ids`). An
-in-flight handover lock blocks edits, transitions, and archive with
-`409 HANDOVER_LOCKED`; the basic `handover_locked` flag and
-`handover_pending=true|false` list filter reflect the lock. A transition
-comment is stored as a note of kind `transition` on the requirement. Handover
-execution (lock acquisition, recipient handover decision flow) is delivered by
-the handover slice: a transition across an edge with `handover_required=true`
-validates the edge and receivers and then returns `422 INVALID_EDGE` without
-mutating the requirement in this increment.
+exist (`422 INVALID_EDGE` otherwise); a target state with
+`baseline_confirmed=true` is rejected with `422 INVALID_EDGE` until baseline
+confirmation is delivered, writing no state, comment note, or audit event;
+`values` may only set fields in the edge's `editable_fields` and must be valid
+template values; edge `defaults` are applied first; after applying defaults
+and overrides every field in `required_fields` must be non-empty
+(`400 INVALID_FIELD` naming the field). `receivers` is allowed only on an edge
+with `handover_required=true`, must contain at least one distinct receiver,
+and each receiver must satisfy the edge's `receiver_scope` (`kinds`, assigned
+`roles`, explicit `user_ids`). An in-flight handover lock blocks edits,
+transitions, and archive with `409 HANDOVER_LOCKED`; the basic
+`handover_locked` flag and `handover_pending=true|false` list filter reflect
+the lock. A transition comment is stored as a note of kind `transition` on the
+requirement; the requirement update and note insert run in one transaction, so
+a note write failure leaves requirement fields, state, rev, notes, and success
+audit unchanged. A failed transition releases its idempotency key for retry;
+replaying a successful transition key returns the stored response without a
+second rev, note, or audit. Handover execution (lock acquisition, recipient
+handover decision flow) is delivered by the handover slice: a transition
+across an edge with `handover_required=true` validates the edge and receivers
+and then returns `422 INVALID_EDGE` without mutating the requirement in this
+increment.
 
 Requirement views and lists:
 
@@ -1626,11 +1637,14 @@ write response; `POST /requirements` returns `201 Created`):
 
 `allowed_actions` is the intersection of caller permissions and state: `update`
 when the caller may update, `transition` when the caller may transition and a
-non-terminal state has an outgoing edge, and `archive` when the caller may
-archive; archived or handover-locked requirements return `[]`. Fields not
-listed in the pinned state's `visible_fields` (when set) are hidden:
-`owner` and `priority` become null and hidden custom values are omitted from
-`values`; `title` is always visible.
+non-terminal state has an outgoing edge whose target is not a
+`baseline_confirmed` state, and `archive` when the caller may archive; archived
+or handover-locked requirements return `[]`. Fields not listed in the pinned
+state's `visible_fields` (when set) are hidden: `owner` and `priority` become
+null and hidden custom values are omitted from `values`; `title` is always
+visible. If the pinned template or the requirement's current state definition
+cannot be resolved, list responses omit the affected item and detail/write
+requests return a controlled error instead of widening field visibility.
 
 List response (`GET /requirements?view=all&scope_kind=project&...`):
 
@@ -1680,6 +1694,14 @@ archiving a note increments only the note's own `rev`, never the requirement
 while `POST /requirements/{id}/notes` requires the requirement `If-Match` and
 starts at note `rev=1`. Note lists sort by `created_at ASC, id ASC` and exclude
 archived notes; archived notes reject modification with `422 INVALID_EDGE`.
+Transition notes (`kind=transition`) are immutable trace records: `PATCH` and
+`DELETE` are rejected with `422 INVALID_EDGE` and their `allowed_actions` is
+always `[]`; corrections are added as new comments.
+Archiving the parent requirement also makes its existing notes immutable:
+`PATCH`/`DELETE` of an unarchived note under an archived requirement returns
+`422 INVALID_EDGE`, and child writes lock and require an active parent
+requirement in the same statement, so a concurrent archive serializes with
+child note, attachment, and review writes.
 Note response object (`201 Created` on create):
 
 ```json
@@ -2650,12 +2672,24 @@ Envelope and baseline event sample:
   to `400 INVALID_FIELD` (`field=title`); stale `If-Match` returns
   `409 REV_CONFLICT`; archived notes/requirements reject mutation with
   `422 INVALID_EDGE`; an in-flight handover lock returns `409 HANDOVER_LOCKED`.
+  Transitions with a comment update the requirement and insert the transition
+  note in one PostgreSQL transaction (`PGRequirementStore.ApplyTransition`);
+  transition notes reject update/archive at HTTP and store boundaries; child
+  note/attachment/review writes require an active parent requirement and lock
+  the parent row (`FOR SHARE`) in the same statement, so a concurrent parent
+  archive serializes with child writes and cannot leave writable children. Transitions
+  targeting a `baseline_confirmed` state are rejected before any write, `PATCH`
+  rejects `roles` updates because templates cannot declare `roles` in
+  `editable_fields`, and template/state resolution failures omit list rows and
+  fail detail/write requests rather than widening field visibility.
   Cross-tenant reads/updates return `404 NOT_FOUND`; soft archive sets
   `archived_at`/`archived_by` and excludes the row from default lists.
 - Requirement HTTP wiring is registered by `RegisterRequirementRoutes` through
   `server/internal/collabv1/requirement_http.go` and
   `requirement_child_http.go`, mounted from
-  `server/internal/handler/collabv1_routes.go` when tenant SaaS mode is on.
+  `server/internal/handler/collabv1_routes.go` when tenant SaaS mode is on and
+  wired with `NewPGRequirementStoreWithTx` so transition comments share one
+  transaction.
   The middleware guard buffers JSON bodies up to 2 MB and raises the cap to
   `MaxAttachmentBodyBytes` (51 MB) for multipart `POST /attachments`, parsing
   the scope form fields before authorization; uploaded content is verified for
@@ -2789,9 +2823,12 @@ The test suite is self-contained and runs against in-memory stores
   `handover_pending`, notes/comments with file references, review records,
   attachment upload validation (size, empty, SVG, content-type mismatch,
   multipart fields), metadata/download/list authorization, scope inheritance,
-  `If-Match`/idempotency/audit flows, and memory + PostgreSQL store/HTTP
-  integration against an isolated `collab_*_test` database (including direct
-  DB snapshots and constraint rejections). `internal/collab/migrations` tests
+  `If-Match`/idempotency/audit flows, atomic transition failure/retry/replay,
+  baseline-state rejection, roles patch rejection, template lookup/state
+  failure visibility, transition-note immutability, parent-archive note
+  immutability and concurrent parent-archive serialization, and memory + PostgreSQL
+  store/HTTP integration against an isolated `collab_*_test` database
+  (including direct DB snapshots and constraint rejections). `internal/collab/migrations` tests
   cover the 39-entry migration plan, static schema rules, template and
   requirement-domain table constraints, up/down rollback, and concurrent
   index cleanup.

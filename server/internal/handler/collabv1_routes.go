@@ -26,7 +26,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
-		Requirements: collabv1.NewPGRequirementStore(h.DB),
+		Requirements: collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter),
 		Templates:    collabv1.NewPGTemplateStore(h.DB),
 		Notes:        collabv1.NewPGNoteStore(h.DB),
 		Attachments:  collabv1.NewPGAttachmentStore(h.DB),
