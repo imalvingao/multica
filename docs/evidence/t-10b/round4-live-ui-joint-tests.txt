@@ -1,0 +1,9 @@
+
+[1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views[39m
+
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 22:04:34
+[2m   Duration [22m 3.57s[2m (transform 429ms, setup 80ms, import 876ms, tests 2.17s, environment 399ms)[22m
+

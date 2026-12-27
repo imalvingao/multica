@@ -15,6 +15,12 @@ adapted to the handover endpoints delivered by T-10a (`d6df71a19`, merged in
   requirement detail page, and fixes D-03 through D-08 from the second review (`1f38f10e6`
   makes the live lock-race case satisfy the required comment; `51f175887` stabilizes
   live UI waits for cold-start runs).
+- Round 4 (`40fb4b9aa`) fixes the two P2 items from the third product review (N-01,
+  N-02): the panel no longer reports missing permission when a handover lock or archive
+  blocks initiation, and it renders the baseline/receiver workflow entries only when
+  the host actually provides handlers. The earlier wording that all three lock entries
+  were always shown on the requirement detail page was inaccurate and is corrected in
+  this document.
 
 ## Delivered
 
@@ -64,17 +70,22 @@ adapted to the handover endpoints delivered by T-10a (`d6df71a19`, merged in
   overview, receiver decisions, reminders, server-authoritative action buttons,
   not-found / forbidden / load-error handling and refresh after conflicts.
 - `subject-handover-panel.tsx` — subject-side panel: template config read, create
-  action, in-flight lock notice and workflow entries disabled while in flight
-  (state change, baseline edit, receiver changes). When the effective template scopes
+  action, in-flight lock notice and workflow entries disabled while in flight. The host
+  passes `canInitiate`, `archived` and `handoverLocked`; when `canInitiate` is false
+  the panel disables Start and shows a visible reason
+  (`data-slot="handover-no-permission-hint"`, `subject.no_permission`) only when the
+  subject is neither locked nor archived. In-flight locks and archive/read-only states
+  already have their own notices, so they suppress the permission hint instead of
+  misreporting a permission failure. The `Change state` entry is always present; the
+  baseline and receiver entries are rendered only when the host passes
+  `onEditBaseline` / `onDeleteReceivers`, and all rendered entries are disabled with
+  their lock hints while a handover is in flight. When the effective template scopes
   receivers by `roles`, the panel reads the requirement's role assignments and merges
-  them into per-target scope data before creating the handover. The host passes
-  `canInitiate`; when it is false the panel disables Start and shows a visible reason
-  (`data-slot="handover-no-permission-hint"`, `subject.no_permission`) in addition to
-  checking context, config, identity and lock. Start is also disabled while role
-  resolution is loading or failed, and when the config has no usable handover edge for
-  the current state (`handover-no-edge-hint`); role load failures show
-  `handover-roles-error` with Retry. `onHandoverCreated` lets the host refetch after a
-  successful create.
+  them into per-target scope data before creating the handover. Start is also disabled
+  while role resolution is loading or failed, and when the config has no usable
+  handover edge for the current state (`handover-no-edge-hint`); role load failures
+  show `handover-roles-error` with Retry. `onHandoverCreated` lets the host refetch
+  after a successful create.
 - `components/create-handover-dialog.tsx` — per-edge receiver candidates (role ∩
   user_ids), target state selection that clears the previous selection, manual draft,
   touched/validation state and error state when switching edges, canonical lowercase
@@ -109,15 +120,22 @@ with:
 - `canInitiate={canWrite}`, where `canWrite` is the effective capability derived from
   the requirement envelope's allowed actions (`update` or `transition`); guests and
   read-only actors receive an empty action list and therefore cannot start
-  (`handover-no-permission-hint` is shown and Start is disabled)
+  (`handover-no-permission-hint` is shown and Start is disabled). While locked or
+  archived the requirement also returns an empty action list, but the host passes
+  `archived={requirement.archived}` and
+  `handoverLocked={requirement.handover_locked || requirement.in_flight}` so the panel
+  keeps the lock/archive notices and does not show the permission hint.
 - `onChangeState` opening the host transition dialog and `onHandoverCreated` refetching
   the requirement so the in-flight lock is reflected immediately
 
 The old duplicate top-of-page handover alerts were removed; the panel now owns the
 in-flight notice and locked workflow entries. The host does not wire
 `onEditBaseline` / `onDeleteReceivers` because the current T-02b page has no baseline
-edit or receiver deletion actions. `transition-dialog.tsx` applies server
-`INVALID_FIELD` errors with `field=comment` to the comment field (`issues.comment`).
+edit or receiver deletion actions. Since Round 4 the panel omits those two entries when
+the handlers are absent, so the mounted page only shows the real `Change state` entry
+(disabled while locked) instead of clickable no-op buttons. `transition-dialog.tsx`
+applies server `INVALID_FIELD` errors with `field=comment` to the comment field
+(`issues.comment`).
 
 ### Routes and entry points
 
@@ -175,9 +193,11 @@ edit or receiver deletion actions. `transition-dialog.tsx` applies server
   when the server sent a non-empty `allowed_actions` list.
 - The T-10a slice has no handover `PATCH` / receiver-edit route and no `/baselines`
   route yet. Receivers are frozen at creation; the create dialog shows the freeze
-  notice, the UI does not expose in-place receiver editing, and in-flight lock entries
-  are disabled. Baseline lock is verified through requirement
-  PATCH/transition/archive rejection while in flight.
+  notice, the UI does not expose in-place receiver editing, and rendered workflow
+  entries are disabled while in flight. Baseline and receiver entries are omitted when
+  the host does not pass handlers (as on the requirement detail page), so unbacked
+  actions are not presented as clickable controls. Baseline lock is verified through
+  requirement PATCH/transition/archive rejection while in flight.
 - The detail view tolerates both the extended read model (subject, receivers,
   decisions, reminders, timestamps) and minimal samples; missing fields render empty
   states instead of failing.
@@ -185,7 +205,9 @@ edit or receiver deletion actions. `transition-dialog.tsx` applies server
   redirected by the dashboard guard and do not see the sidebar entry. Guest initiation
   is rejected by the server (`403 DENIED`); hosts that know the actor lacks initiate
   rights pass `canInitiate={false}`, and the requirement detail page derives this from
-  the effective requirement allowed actions.
+  the effective requirement allowed actions. Locked and archived requirements also
+  return an empty action list, so the detail page marks those states separately and the
+  permission hint is reserved for actual missing write permission.
 - `approved -> closed` validation order on the server checks the comment before
   receivers; archived defaults to admin. Local validation blocks missing required
   comments before submission and the client surfaces server errors on the matching
@@ -233,29 +255,73 @@ Round 3 targeted and live suites.
 | D-07 | P3 / product F-05: host must pass `canInitiate`; creation dialog needs receiver freeze notice | Host passes effective write capability (`update`/`transition`), panel shows reason when false; integration test asserts no-permission hint; create dialog always shows `receivers-frozen-hint` in all locales; detail-page test covers no-write host. | `subject-handover-panel.tsx`, `requirement-detail-page.tsx`, `create-handover-dialog.tsx`, 9 locale `handovers.json`, `requirement-detail-page.test.tsx` (`disables handover initiation with a reason...`), `handovers.integration.test.tsx` (`disables Start with a reason...`) |
 | D-08 | P3 test robustness: live UI cold-start waits for dialog unmount / stable assertions | Added `configure({ asyncUtilTimeout: 5000 })`, a `waitForDialogClosed()` helper used after create/cancel paths, and `waitFor` on locked-entry state after race refresh in the live UI suite; rerun clean + two repeats all pass. | `packages/views/handovers/handovers.live.integration.test.tsx` (`51f175887`) |
 
+## Round 4 rectification (third review: N-01, N-02)
+
+| ID | Review requirement | Resolution | Code / tests |
+|---|---|---|---|
+| N-01 | In the real in-flight state the server returns an empty `allowed_actions`; the page turned that into `canInitiate=false` and showed the “no permission to start a handover” hint, misreporting a lock as missing permission | `SubjectHandoverPanel` now accepts `archived` and `handoverLocked`; `locked` is true when the host marks a lock or the lock query is locked/loading, and `handover-no-permission-hint` renders only when `!canInitiate && !locked && !archived`. The requirement detail page passes `archived={requirement.archived}` and `handoverLocked={requirement.handover_locked || requirement.in_flight}`. Lock and archive keep their own notices. | `packages/views/handovers/subject-handover-panel.tsx`, `packages/views/collab/requirement-detail-page.tsx`, `requirement-detail-page.test.tsx` (in-flight with `allowed_actions: []`, archive with empty actions, read-only guest still gets the hint), `handovers.integration.test.tsx` (`does not show the no-permission hint when a lock or archive blocks initiation`), live UI detail-page assertions |
+| N-02 | Unwired `onEditBaseline` / `onDeleteReceivers` rendered as clickable no-op buttons when not locked | Implemented option A: baseline and receiver entries are rendered only when the host provides the corresponding handler. The requirement detail page wires neither, so it renders only the real `Change state` entry; host-provided panels still render and lock all three entries. | `packages/views/handovers/subject-handover-panel.tsx`, `requirement-detail-page.test.tsx` (page shows no baseline/receiver buttons or hints; only `Change state` locks), `handovers.integration.test.tsx` (`omits baseline and receiver entries when the host does not provide handlers`), live UI detail-page assertions |
+
+Document correction: the Round 3 delivery note claimed the three locked entries
+remained visible on the requirement detail page and described the wiring gap as a
+future T-02b concern. In fact those two entries had no host action behind them and
+looked clickable when idle. Round 4 removes those unbacked entries (option A) rather
+than claiming the capability exists; the panel prop contract still supports both
+handlers for hosts that implement the actions.
+
 ## Verification
 
-Round 3 evidence is in `docs/evidence/t-10b/round3-*`. It was captured on 2026-12-27
-against build commit `51f175887f8aea172870df16b60830aa9dfe1731` (`build_dirty: "0"`)
+Round 4 evidence is in `docs/evidence/t-10b/round4-*`. It was captured on 2026-12-27
+against build commit `40fb4b9aa00447b455088224cc4f104a3c921743` (`build_dirty: "0"`)
 with an isolated PostgreSQL database (`collab_t10b_test`) that was dropped and
-remigrated before the run. Round 1 and Round 2 evidence remain unchanged for
+remigrated before the run. Round 1, Round 2 and Round 3 evidence remain unchanged for
 traceability.
 
 | Check | Command | Result |
 |---|---|---|
-| Core collab tests | `pnpm --filter @multica/core exec vitest run collab` | 7 files / 117 tests passed, 1 live file / 6 tests skipped without env (`round3-targeted-tests.txt`; verbose names in `round3-targeted-verbose.txt`) |
-| Views collab + handover tests | `pnpm --filter @multica/views exec vitest run collab handovers` | 9 files / 77 tests passed, 1 live file / 8 tests skipped without env (`round3-targeted-tests.txt`; verbose names in `round3-targeted-verbose.txt`) |
-| Core live joint tests (`@10b-J`) | `pnpm exec vitest run packages/core/collab/handover.live.integration.test.ts` | 6 tests passed against isolated T-10a harness (`round3-live-core-joint-tests.txt`, report `round3-live-joint-test-report.json`) |
-| UI live joint tests (`@10b-J`) | `pnpm --filter @multica/views exec vitest run handovers/handovers.live.integration.test.tsx` | 8 tests passed, plus 2 repeat runs 8 passed each (`round3-live-ui-joint-tests.txt`, `round3-live-ui-repeat-tests.txt`) |
-| Full core suite | `pnpm --filter @multica/core test` | 354 files / 4942 tests passed, 1 file / 7 tests skipped (`round3-full-checks.txt`) |
-| Full views suite | `pnpm --filter @multica/views test` | 918 files / 13184 tests passed, 1 file / 8 tests skipped; 3 failures in unrelated files untouched by this slice (`layout/dashboard-layout.v1-toggle`, `onboarding/steps/cli-install-instructions`, `runtimes/components/connect-remote-dialog`); `round3-views-full-tests.txt`) |
-| Route icon regression | `pnpm --filter @multica/views exec vitest run layout/route-icon-components.test.tsx` | 28 passed; `@multica/ui` icon tests 305 passed (`round3-icon-tests.txt`) |
-| Typecheck core / views | `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck` | passed (`round3-targeted-tests.txt`) |
+| Views collab + handover tests | `pnpm --filter @multica/views exec vitest run collab handovers` | 9 files / 80 tests passed, 1 live file / 8 tests skipped without env (`round4-targeted-verbose.txt`) |
+| Core live joint tests (`@10b-J`) | `pnpm exec vitest run packages/core/collab/handover.live.integration.test.ts` | 6 tests passed against isolated T-10a harness (`round4-live-core-joint-tests.txt`, report `round4-live-joint-test-report.json`) |
+| UI live joint tests (`@10b-J`) | `pnpm --filter @multica/views exec vitest run handovers/handovers.live.integration.test.tsx` | 8 tests passed, plus 1 repeat run 8 passed (`round4-live-ui-joint-tests.txt`, `round4-live-ui-repeat-tests.txt`) |
+| Full core suite | `pnpm --filter @multica/core test` | 354 files / 4942 tests passed, 1 file / 7 tests skipped (`round4-full-checks.txt`) |
+| Full views suite | `pnpm --filter @multica/views test` | 918 files / 13187 tests passed, 1 file / 8 tests skipped; 3 failures in unrelated files untouched by this slice (`layout/dashboard-layout.v1-toggle`, `onboarding/steps/cli-install-instructions`, `runtimes/components/connect-remote-dialog`; `round4-views-full-tests.txt`) |
+| Typecheck views | `pnpm --filter @multica/views typecheck` | passed (`round4-full-checks.txt`) |
 | Root lint | `pnpm lint` | passed: 0 errors, 25 pre-existing warnings (UI 3, core 2, views 20; none in this slice's changed files) |
 | UI checks | `pnpm check:ui-tokens`, `pnpm check:ui-motion` | clean (1751 source files) |
 | Root typecheck | `pnpm typecheck` | only pre-existing desktop main-process errors remain (`apps/desktop/src/main/cli-bootstrap.ts`, `updater.ts`) |
 
-### Round 3 live joint evidence details (`@10b-J`)
+Round 3 checks (including the route icon regression) remain recorded in
+`docs/evidence/t-10b/round3-*`; Round 4 changed no icon files.
+
+### Round 4 live joint evidence details (`@10b-J`)
+
+- Harness health: `build_sha=40fb4b9aa00447b455088224cc4f104a3c921743`,
+  `build_dirty=0`, database `collab_t10b_test`, mode
+  `isolated-simulated-identity` (`round4-harness-health.json`).
+- Database before the run: all collab tables and `public.audit_event` zero
+  (`round4-live-db-before.json`).
+- Database after the core run plus the UI main run and 1 UI repeat: 26 handovers,
+  28 recipients, 25 requirements, 43 events, 43 outbox rows, 46 notices, 15 templates,
+  149 audit events (`round4-live-db-after.json`). The snapshot contains 2
+  `detail page live handover` handovers (one per UI run), each with
+  `to_state: "closed"`, receiver member `10000000-...-000000000013`, `created_by` the
+  lead actor, and a locked requirement (`handover_locked: true`, `archived: false`).
+- HTTP request/response log: 389 redacted entries covering the core and UI runs, with
+  0 occurrences of `Bearer`, `sim:`, `password` or `authorization`
+  (`round4-live-joint-http.jsonl`).
+- N-01 real-response evidence: 32 `GET /api/collab/v1/requirements/{id}` responses across
+  14 requirements returned `200` with `allowed_actions: []`, `handover_locked: true`
+  and `archived: false`; 8 of those responses belong to the two detail-page live
+  subjects (`round4-locked-requirement-responses.json`). The page and live UI assertions
+  confirm `handover-no-permission-hint` is absent in that state and only the rendered
+  `Change state` entry is locked.
+- N-02 real-page evidence: the mounted requirement detail page renders no
+  `Edit baseline` / `Delete receivers` buttons or lock hints because the host does not
+  provide those handlers; the host-provided panel live scenario still renders and locks
+  all three entries. Live UI tests cover list views/accept, subject panel create and
+  lock, lock race, detail conflict refresh, formal multi-target role ∩ user_ids,
+  agent-only manual UUID, user-only manual UUID, and the requirement detail page flow.
+
+### Round 3 live joint evidence details (`@10b-J`, retained)
 
 - Harness health: `build_sha=51f175887f8aea172870df16b60830aa9dfe1731`,
   `build_dirty=0`, database `collab_t10b_test`, mode
@@ -297,11 +363,13 @@ listed above. Evidence contains only synthetic fixture identifiers and no creden
 - Baseline editing and receiver deletion routes are outside the T-10a handover slice;
   the requirement detail page mounts the panel without `onEditBaseline` /
   `onDeleteReceivers` wiring because those host actions do not exist in the merged
-  T-02b page. The live run verifies requirement fields/values, transition and archive
-  lock rejection instead of a `/baselines` endpoint.
+  T-02b page. Since Round 4 the panel does not render those entries when the handlers
+  are absent, so the page exposes only the real `Change state` action. The live run
+  verifies requirement fields/values, transition and archive lock rejection instead of
+  a `/baselines` endpoint.
 - User-facing documentation under `apps/docs/content/docs`: no existing page covers
   this unreleased slice, and the routes are not usable until the server endpoints
   ship. Add all-locale docs when the feature becomes available to users.
 
 Evidence, including the retained contract-simulation logs, Round 1/Round 2 live joint
-artifacts and Round 3 artifacts, is stored in `docs/evidence/t-10b/`.
+artifacts and Round 3/Round 4 artifacts, is stored in `docs/evidence/t-10b/`.

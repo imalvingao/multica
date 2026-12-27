@@ -147,6 +147,64 @@ final commit and restarted against a freshly dropped/remigrated isolated
 | `round3-full-checks.txt` | Full core suite, root lint, UI token/motion checks and root typecheck on the final commit |
 | `round3-icon-tests.txt` | Route icon component tests and `@multica/ui` icon tests (28 + 305 passed) |
 
+## Round 4 rectification live joint integration (`@10b-J`, 2026-12-27)
+
+Re-executed after the third product review rectification: the panel no longer shows
+the no-permission hint when a handover lock or archive blocks initiation (N-01), and
+the unwired baseline/receiver entries are omitted unless the host passes handlers
+(N-02, option A). The harness was rebuilt at the final code commit and restarted
+against a freshly dropped/remigrated isolated `collab_t10b_test` database; Round 1,
+Round 2 and Round 3 evidence is retained unchanged.
+
+- Build commit under test: `40fb4b9aa00447b455088224cc4f104a3c921743` (`build_dirty: "0"`).
+- Harness health: `round4-harness-health.json` (isolated simulated-identity mode,
+  database `collab_t10b_test`, same build SHA as recorded in the report health block).
+- Core live suite: `packages/core/collab/handover.live.integration.test.ts` — 6 tests passed.
+- UI live suite: `packages/views/handovers/handovers.live.integration.test.tsx` — 8 tests passed;
+  1 additional repeat run passed 8 tests.
+- Database before the run: all collab tables and `public.audit_event` empty
+  (`round4-live-db-before.json`).
+- Database after the core run plus UI main run and 1 UI repeat: 26 handovers,
+  28 recipients, 25 requirements, 43 events, 43 outbox rows, 46 notices, 15 templates,
+  149 audit events (`round4-live-db-after.json`). Contains 2 `detail page live handover`
+  records (one per UI run), each closed to `closed` with the member receiver, lead
+  creator, and locked requirement (`handover_locked: true`, `archived: false`).
+- HTTP request/response log: 389 redacted entries, 0 occurrences of `Bearer`, `sim:`,
+  `password` or `authorization` (`round4-live-joint-http.jsonl`).
+- N-01 evidence: 32 `GET /api/collab/v1/requirements/{id}` responses across 14
+  requirements returned `allowed_actions: []`, `handover_locked: true` and
+  `archived: false`; 8 belong to the two detail-page live subjects
+  (`round4-locked-requirement-responses.json`). Page, component and live UI assertions
+  confirm `handover-no-permission-hint` is absent and only rendered entries lock.
+- N-02 evidence: the mounted requirement detail page renders no `Edit baseline` /
+  `Delete receivers` buttons or lock hints because the host passes no handlers; the
+  host-provided panel live scenario still renders and locks all three entries.
+- Targeted checks on the final commit: views collab+handovers 9 files / 80 tests
+  passed (1 live file / 8 skipped); views typecheck passed.
+- Full checks on the final commit: core 354 files / 4942 tests passed (1 file / 7
+  skipped); views 918 files / 13187 tests passed (1 file / 8 skipped) with the same 3
+  unrelated pre-existing/environment failures (`layout/dashboard-layout.v1-toggle`,
+  `onboarding/steps/cli-install-instructions`,
+  `runtimes/components/connect-remote-dialog`) and 0 T-10b failures; root lint passed
+  with 0 errors and 25 warnings (UI 3, core 2, views 20; none in changed files);
+  UI tokens/motion clean (1751 source files); root typecheck has only the pre-existing
+  desktop main-process errors (`cli-bootstrap.ts`, `updater.ts`).
+
+| File | Content |
+|---|---|
+| `round4-harness-health.json` | Harness `/__health` response before the run (build SHA, dirty flag, database, mode) |
+| `round4-live-joint-test-report.json` | Core live step report for `T-10-C01-C03@10b-J`, including per-edge scope and supplements |
+| `round4-live-joint-http.jsonl` | Redacted harness request/response log for the core, UI main and UI repeat runs |
+| `round4-locked-requirement-responses.json` | Extracted locked requirement `GET` responses showing `allowed_actions: []` with `handover_locked: true` and `archived: false` |
+| `round4-live-db-before.json` | Row counts before the round 4 run (all zero) |
+| `round4-live-db-after.json` | Detailed counts, handovers, receivers, requirement locks/archive flags and audit events after all round 4 runs |
+| `round4-live-core-joint-tests.txt` | Vitest output for the core live suite (6 passed) |
+| `round4-live-ui-joint-tests.txt` | Vitest output for the UI live suite (8 passed) |
+| `round4-live-ui-repeat-tests.txt` | Additional UI live repeat run (8 passed) |
+| `round4-targeted-verbose.txt` | Verbose test-name output for views collab + handover suite on the final commit (80 passed, 8 skipped) |
+| `round4-views-full-tests.txt` | Full views suite on the final commit (3 unrelated failures, 0 T-10b failures) |
+| `round4-full-checks.txt` | Full core suite, root lint, UI token/motion checks, views typecheck and root typecheck on the final commit |
+
 ### How to rerun
 
 Start the isolated harness (or any environment exposing the same routes and mock
