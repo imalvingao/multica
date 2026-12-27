@@ -1544,10 +1544,15 @@ in the same `(tenant, scope, type-independent storage scope)`; a duplicate
 returns `400 INVALID_FIELD` (`field=title`). `owner` is a canonical UUID or
 null; `priority` is a non-empty string or null; `roles` is an array of
 `{role, users}` with unique role slugs and canonical user UUIDs. `roles` may be
-supplied on create; because template `editable_fields` can reference only
-built-in and custom value fields, this increment rejects any `roles` entry in
-`PATCH /requirements/{id}` with `400 INVALID_FIELD` (`field=roles`) without
-changing roles, revision, or receiver eligibility. Archiving is a
+supplied on create. Every `PATCH /requirements/{id}` request whose top-level
+body contains a `roles` key is rejected with `400 INVALID_FIELD`
+(`field=roles`), regardless of the JSON value (including an empty array, a role
+array, explicit null, or a mixed update) and regardless of whether the pinned
+template defines a custom field also named `roles`. The rejection leaves
+top-level roles, other fields, revision, receiver eligibility, and success
+audit unchanged. A template-defined custom field named `roles` is distinct and
+is addressed only through `values.roles`, where it follows normal custom-field
+validation. Archiving is a
 soft delete that frees the title for reuse; archived requirements reject
 mutations with `422 INVALID_EDGE`. Requirement, note, and other resource writes
 use `If-Match` with the current `rev`; stale values return `409 REV_CONFLICT`.
@@ -1557,7 +1562,7 @@ Requirement request shapes:
 | Route | Fields |
 | --- | --- |
 | `POST /requirements` (body scope) | `scope` `Scope`, `type` slug, `title`, optional `owner`, `priority`, `values` object, `roles` array |
-| `PATCH /requirements/{id}` (resource scope, `If-Match`) | Any subset of `title`, `owner`, `priority`, `values`, `roles`, at least one; each modified field must be in the current state's `editable_fields`; `title` cannot be null or blank; `owner`/`priority` may be null to clear; values update is a merge where a null entry deletes that custom field |
+| `PATCH /requirements/{id}` (resource scope, `If-Match`) | Any subset of `title`, `owner`, `priority`, `values`, at least one; top-level `roles` is always rejected with `400 INVALID_FIELD` (`field=roles`); each modified field must be in the current state's `editable_fields`; `title` cannot be null or blank; `owner`/`priority` may be null to clear; values update is a merge where a null entry deletes that custom field |
 | `POST /requirements/{id}/transition` (resource scope, `If-Match`) | `to`, optional `comment` (at most 40000 characters; required when the edge sets `comment_required`), optional `receivers` array of `{kind, id}`, optional `values` object of per-edge overrides |
 
 Transition validation against the pinned template: the `(from, to)` edge must
@@ -2679,9 +2684,12 @@ Envelope and baseline event sample:
   the parent row (`FOR SHARE`) in the same statement, so a concurrent parent
   archive serializes with child writes and cannot leave writable children. Transitions
   targeting a `baseline_confirmed` state are rejected before any write, `PATCH`
-  rejects `roles` updates because templates cannot declare `roles` in
-  `editable_fields`, and template/state resolution failures omit list rows and
-  fail detail/write requests rather than widening field visibility.
+  rejects any top-level `roles` key (including null, empty, or mixed updates)
+  with `400 INVALID_FIELD` (`field=roles`) independent of template
+  `editable_fields` or a same-name custom field, while `values.roles` remains a
+  normal custom field when configured, and template/state resolution failures
+  omit list rows and fail detail/write requests rather than widening field
+  visibility.
   Cross-tenant reads/updates return `404 NOT_FOUND`; soft archive sets
   `archived_at`/`archived_by` and excludes the row from default lists.
 - Requirement HTTP wiring is registered by `RegisterRequirementRoutes` through
@@ -2824,7 +2832,8 @@ The test suite is self-contained and runs against in-memory stores
   attachment upload validation (size, empty, SVG, content-type mismatch,
   multipart fields), metadata/download/list authorization, scope inheritance,
   `If-Match`/idempotency/audit flows, atomic transition failure/retry/replay,
-  baseline-state rejection, roles patch rejection, template lookup/state
+  baseline-state rejection, top-level roles patch rejection including templates
+  with a custom `roles` field, template lookup/state
   failure visibility, transition-note immutability, parent-archive note
   immutability and concurrent parent-archive serialization, and memory + PostgreSQL
   store/HTTP integration against an isolated `collab_*_test` database

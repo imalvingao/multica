@@ -889,6 +889,25 @@ END $$`); err != nil {
 	}
 }
 
+func TestRequirementPostgresRolesFieldPatchIsolationIntegration(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	h, templates, _ := newPGReqHarness(t, pool, ctx)
+
+	seedTime := time.Date(2026, 12, 27, 9, 5, 0, 0, time.UTC)
+	rec := TemplateRecord{Scope: h.proj1Scope(), Type: "roles_field", Name: "PG roles field template"}
+	rec.ApplyTemplateConfig(requirementRolesFieldConfig())
+	created, err := templates.Create(ctx, rec, h.adminA, seedTime)
+	if err != nil {
+		t.Fatalf("create PG roles field template: %+v", err)
+	}
+	active, err := templates.UpdateState(ctx, h.tenantA, created.ID, created.Rev, TemplateVersionDraft, TemplateVersionActive, h.adminA, seedTime.Add(time.Second))
+	if err != nil || active.State != TemplateVersionActive {
+		t.Fatalf("activate PG roles field template: active=%+v err=%+v", active, err)
+	}
+
+	verifyRolesFieldPatchIsolation(t, h, "roles_field", "PG custom roles field item")
+}
+
 func TestRequirementPostgresArchiveRaceSerializesChildWrites(t *testing.T) {
 	pool, ctx := newTemplateIntegrationPool(t)
 	h, _, _ := newPGReqHarness(t, pool, ctx)

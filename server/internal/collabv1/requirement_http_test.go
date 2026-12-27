@@ -202,6 +202,39 @@ func requirementWorkflowConfig() TemplateConfig {
 	}
 }
 
+func requirementRolesFieldConfig() TemplateConfig {
+	cfg := requirementWorkflowConfig()
+	cfg.Fields = []FieldDef{{Key: "roles", Label: "Custom roles text", Type: "text"}}
+	for i := range cfg.States {
+		if cfg.States[i].Code == "draft" {
+			cfg.States[i].EditableFields = append(cfg.States[i].EditableFields, "roles")
+			cfg.States[i].VisibleFields = append(cfg.States[i].VisibleFields, "roles")
+		}
+	}
+	cfg.States = append(cfg.States, StateDef{
+		Code: "handover", Name: "Handover",
+		EditableFields: []string{"title"},
+		VisibleFields:  []string{"title"},
+	})
+	cfg.Edges = append(cfg.Edges,
+		EdgeDef{
+			From: "draft", To: "handover", Label: "Handover",
+			RequiredFields:   []string{},
+			Defaults:         map[string]any{},
+			EditableFields:   []string{"title"},
+			HandoverRequired: true,
+			ReceiverScope:    &ReceiverScope{Kinds: []string{"user"}, Roles: []string{"owner"}},
+		},
+		EdgeDef{
+			From: "handover", To: "closed", Label: "Finish handover",
+			RequiredFields: []string{},
+			Defaults:       map[string]any{},
+			EditableFields: []string{"title"},
+		},
+	)
+	return cfg
+}
+
 func requirementConfig(t *testing.T) TemplateConfig {
 	t.Helper()
 	cfg := validTemplateConfig(t)
@@ -1034,6 +1067,136 @@ func TestRequirementHTTPAllowedActionsOmitBaselineOnlyTransition(t *testing.T) {
 	}
 	rec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA, `{"to":"baselined"}`, "1")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+}
+
+func verifyRolesFieldPatchIsolation(t *testing.T, h *reqHarness, reqType, title string) {
+	t.Helper()
+	created := h.createRequirement(t, h.memberA, map[string]any{
+		"scope":    h.proj1Scope(),
+		"type":     reqType,
+		"title":    title,
+		"owner":    h.memberA,
+		"priority": "p1",
+		"roles":    []any{map[string]any{"role": "owner", "users": []string{h.memberA}}},
+		"values":   map[string]any{"roles": "custom initial"},
+	})
+	id := created["id"].(string)
+	updateAuditCount := func() int {
+		n := 0
+		for _, a := range h.audit.Records() {
+			if a.Action == "requirement.update" && a.TargetID == id {
+				n++
+			}
+		}
+		return n
+	}
+	checkUnchanged := func(stage string) {
+		t.Helper()
+		data := requirementData(t, h.getRequirement(t, h.memberA, id))
+		if data["title"] != title || data["rev"] != float64(1) || data["priority"] != "p1" || data["owner"] != h.memberA {
+			t.Errorf("%s changed requirement fields: %#v", stage, data)
+		}
+		roles, _ := data["roles"].([]any)
+		if len(roles) != 1 {
+			t.Fatalf("%s top-level roles = %#v", stage, data["roles"])
+		}
+		role, _ := roles[0].(map[string]any)
+		users, _ := role["users"].([]any)
+		if role["role"] != "owner" || len(users) != 1 || users[0] != h.memberA {
+			t.Errorf("%s top-level roles = %#v", stage, roles)
+		}
+		values, _ := data["values"].(map[string]any)
+		if values["roles"] != "custom initial" {
+			t.Errorf("%s custom values.roles = %#v", stage, values["roles"])
+		}
+		if got := updateAuditCount(); got != 0 {
+			t.Errorf("%s emitted %d requirement.update audits", stage, got)
+		}
+	}
+
+	// Top-level roles is rejected whenever the key appears, independent of the
+	// template's custom field named roles.
+	rejectedBodies := []string{
+		`{"roles":[]}`,
+		`{"roles":[{"role":"owner","users":["` + h.leadA + `"]}]}`,
+		`{"roles":null}`,
+		`{"roles":[],"title":"Changed title","values":{"roles":"changed custom"}}`,
+		`{"roles":"not-an-array"}`,
+	}
+	for _, body := range rejectedBodies {
+		rec := h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, body, "1")
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "roles" {
+			t.Errorf("top-level roles patch %s field = %q, want roles", body, e.Field)
+		}
+		checkUnchanged("rejected roles patch " + body)
+	}
+
+	// values.roles is still validated as the template's custom text field.
+	rec := h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"values":{"roles":123}}`, "1")
+	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "values.roles" {
+		t.Errorf("invalid values.roles field = %q, want values.roles", e.Field)
+	}
+	checkUnchanged("invalid values.roles patch")
+
+	rec = h.mutatingDo(t, http.MethodPatch, APIPrefix+"/requirements/"+id, h.memberA, `{"values":{"roles":"updated custom"}}`, "1")
+	patched := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if patched["rev"] != float64(2) {
+		t.Fatalf("values.roles patch rev = %v", patched["rev"])
+	}
+	patchedValues, _ := patched["values"].(map[string]any)
+	if patchedValues["roles"] != "updated custom" {
+		t.Errorf("patched values.roles = %#v", patchedValues["roles"])
+	}
+	patchedRoles, _ := patched["roles"].([]any)
+	if len(patchedRoles) != 1 {
+		t.Fatalf("values.roles patch changed top-level roles: %#v", patched["roles"])
+	}
+	role, _ := patchedRoles[0].(map[string]any)
+	users, _ := role["users"].([]any)
+	if role["role"] != "owner" || len(users) != 1 || users[0] != h.memberA {
+		t.Errorf("values.roles patch changed top-level roles = %#v", patchedRoles)
+	}
+	if got := updateAuditCount(); got != 1 {
+		t.Errorf("values.roles patch update audits = %d, want 1", got)
+	}
+
+	// Receiver eligibility still follows the original owner role assignment.
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA,
+		`{"to":"handover","receivers":[{"kind":"user","id":"`+h.leadA+`"}]}`, "2")
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "receivers" || !strings.Contains(e.Message, "allowed role") {
+		t.Errorf("out-of-role receiver error = %+v", e)
+	}
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA,
+		`{"to":"handover","receivers":[{"kind":"user","id":"`+h.memberA+`"}]}`, "2")
+	e = assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	if !strings.Contains(e.Message, "handover flow") {
+		t.Errorf("handover boundary message = %q", e.Message)
+	}
+	afterHandover := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if afterHandover["state"] != "draft" || afterHandover["rev"] != float64(2) || afterHandover["title"] != title {
+		t.Errorf("handover attempt mutated requirement: %#v", afterHandover)
+	}
+	afterRoles, _ := afterHandover["roles"].([]any)
+	if len(afterRoles) != 1 {
+		t.Errorf("handover attempt changed roles: %#v", afterHandover["roles"])
+	}
+	if got := updateAuditCount(); got != 1 {
+		t.Errorf("handover attempts changed update audit count: %d", got)
+	}
+	for _, a := range h.audit.Records() {
+		if a.Action == "requirement.transition" && a.TargetID == id {
+			t.Errorf("rejected handover emitted transition audit: %+v", a)
+		}
+	}
+}
+
+func TestRequirementHTTPCustomRolesFieldPatchIsolation(t *testing.T) {
+	h := newReqHarness(t)
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "roles_field", "Roles field template", requirementRolesFieldConfig())
+	verifyRolesFieldPatchIsolation(t, h, "roles_field", "Custom roles field item")
 }
 
 func TestRequirementHTTPTransitionAtomicityAndIdempotency(t *testing.T) {

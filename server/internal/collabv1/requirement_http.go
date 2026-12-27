@@ -94,12 +94,23 @@ func (n *nullableString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// jsonKeyPresent records whether a JSON key appeared, including explicit null,
+// while accepting any JSON value so handlers can reject the key consistently.
+type jsonKeyPresent struct {
+	Set bool
+}
+
+func (p *jsonKeyPresent) UnmarshalJSON([]byte) error {
+	p.Set = true
+	return nil
+}
+
 type requirementPatchRequest struct {
-	Title    nullableString     `json:"title,omitempty"`
-	Owner    nullableString     `json:"owner,omitempty"`
-	Priority nullableString     `json:"priority,omitempty"`
-	Values   *map[string]any    `json:"values,omitempty"`
-	Roles    *[]RequirementRole `json:"roles,omitempty"`
+	Title    nullableString  `json:"title,omitempty"`
+	Owner    nullableString  `json:"owner,omitempty"`
+	Priority nullableString  `json:"priority,omitempty"`
+	Values   *map[string]any `json:"values,omitempty"`
+	Roles    jsonKeyPresent  `json:"roles,omitempty"`
 }
 
 // TransitionReceiver is one handover receiver named on a transition request.
@@ -653,7 +664,11 @@ func (s *RequirementService) handlePatch(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, err)
 		return
 	}
-	if !req.Title.Set && !req.Owner.Set && !req.Priority.Set && req.Values == nil && req.Roles == nil {
+	if req.Roles.Set {
+		WriteError(w, r, ErrInvalidField("roles", "roles cannot be modified via PATCH; roles may only be provided on create"))
+		return
+	}
+	if !req.Title.Set && !req.Owner.Set && !req.Priority.Set && req.Values == nil {
 		WriteError(w, r, ErrInvalidField("", "at least one editable field must be provided"))
 		return
 	}
@@ -751,19 +766,6 @@ func (s *RequirementService) handlePatch(w http.ResponseWriter, r *http.Request)
 			}
 			changed = append(changed, "values."+key)
 		}
-	}
-	if req.Roles != nil {
-		if !editable("roles") {
-			WriteError(w, r, ErrInvalidField("roles", "field is not editable in the current state"))
-			return
-		}
-		roles, roleErr := validateRequirementRoles(*req.Roles)
-		if roleErr != nil {
-			WriteError(w, r, roleErr)
-			return
-		}
-		candidate.Roles = roles
-		changed = append(changed, "roles")
 	}
 	if err := validateRequirementRecord(&candidate, cfg); err != nil {
 		WriteError(w, r, err)
