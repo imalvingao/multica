@@ -43,17 +43,19 @@ import {
   collabKeys,
   collabTemplateApi,
   collabTemplateListOptions,
+  collectTemplateTypeCodes,
   createIdempotencyKey,
   isCollabDeniedError,
   isCollabRevConflictError,
-  isCompleteTemplate,
-  listTemplateTypeCodes,
-  resolveTemplateInheritance,
+  previewActiveArchiveFallback,
+  versionsInScope,
+  type ActiveArchiveFallback,
   type CollabScope,
   type CollabScopeKind,
   type CollabTemplateConfig,
   type CollabTemplateRecord,
-  type TemplateInheritance,
+  useActivateCollabTemplate,
+  useArchiveActiveCollabTemplate,
   useArchiveCollabTemplate,
   useCreateCollabTemplate,
   useUpdateCollabTemplate,
@@ -69,12 +71,17 @@ import {
   availableScopes,
   defaultScopeKind,
   diffConfigPaths as localDiffConfigPaths,
+  editorCanActivate,
+  editorCanArchive,
+  editorCanUpdate,
   editorFromInherited,
   editorFromOwn,
   editorFromOverride,
+  editorFromVersion,
   editorNew,
   identityFor,
   isEditorDirty,
+  isEditorRecordEditable,
   scopePermissionsRecord,
   updateEditorDraft,
   useCollabErrorText,
@@ -99,10 +106,56 @@ interface ConflictState {
   paths: string[];
 }
 
+interface TypeRow {
+  typeCode: string;
+  name: string;
+  effective: CollabTemplateRecord | null;
+  inheritedFrom: CollabScopeKind | null;
+  shadowed: CollabTemplateRecord["shadowed"];
+  ownVersions: CollabTemplateRecord[];
+  activeVersions: CollabTemplateRecord[];
+  draftVersions: CollabTemplateRecord[];
+}
+
 function lifecycleBadgeVariant(state: string): NonNullable<BadgeProps["variant"]> {
-  if (state === "published") return "success";
+  if (state === "active") return "success";
   if (state === "archived") return "neutral";
   return "warning";
+}
+
+function buildRows(
+  effectiveRecords: CollabTemplateRecord[],
+  versionRecords: CollabTemplateRecord[],
+  scope: CollabScope,
+): TypeRow[] {
+  const codes = collectTemplateTypeCodes(effectiveRecords, versionRecords);
+  return codes
+    .map((typeCode) => {
+      const effective = effectiveRecords.find((item) => item.type.trim() === typeCode) ?? null;
+      const ownVersions = versionsInScope(versionRecords, scope, typeCode);
+      const activeVersions = ownVersions.filter((item) => item.state === "active");
+      const draftVersions = ownVersions.filter((item) => item.state === "draft");
+      const inheritedFrom =
+        effective?.inherited
+          ? effective.source_scope?.kind ?? effective.scope.kind
+          : null;
+      return {
+        typeCode,
+        name: effective?.name || ownVersions[0]?.name || typeCode,
+        effective,
+        inheritedFrom,
+        shadowed: effective?.shadowed ?? [],
+        ownVersions,
+        activeVersions,
+        draftVersions,
+      };
+    })
+    .filter(
+      (row) =>
+        row.effective !== null ||
+        row.ownVersions.length > 0 ||
+        versionRecords.some((item) => item.type.trim() === row.typeCode),
+    );
 }
 
 export function CollabTemplatesPage({
@@ -132,6 +185,8 @@ export function CollabTemplatesPage({
     [scopes, scopeKind],
   );
   const scopeKeyStr = `${scope.kind}:${scope.tenant_id}:${scope.workspace_id ?? ""}:${scope.project_id ?? ""}`;
+  const scopeKeyRef = React.useRef(scopeKeyStr);
+  scopeKeyRef.current = scopeKeyStr;
 
   const [permissionEpoch, setPermissionEpoch] = React.useState(0);
   const [permissionDenied, setPermissionDenied] = React.useState(false);
@@ -154,18 +209,22 @@ export function CollabTemplatesPage({
     [resolvedUserId, tenantId, workspaceId, projectId, permissionVersion, permissionEpoch],
   );
 
-  const listQuery = useQuery(collabTemplateListOptions(identity, scope));
-  const records = React.useMemo(
-    () => (listQuery.data ?? []).filter((record) => record.state !== "archived"),
-    [listQuery.data],
+  const effectiveQuery = useQuery(
+    collabTemplateListOptions(identity, scope, { view: "effective" }),
   );
-  const rows = React.useMemo(() => {
-    const codes = listTemplateTypeCodes(records, scope);
-    return codes.map((code) => resolveTemplateInheritance(records, scope, code));
-  }, [records, scope]);
+  const versionsQuery = useQuery(
+    collabTemplateListOptions(identity, scope, { view: "versions" }),
+  );
+  const effectiveRecords = React.useMemo(() => effectiveQuery.data ?? [], [effectiveQuery.data]);
+  const versionRecords = React.useMemo(() => versionsQuery.data ?? [], [versionsQuery.data]);
+  const rows = React.useMemo(
+    () => buildRows(effectiveRecords, versionRecords, scope),
+    [effectiveRecords, versionRecords, scope],
+  );
 
   const [editor, setEditor] = React.useState<CollabEditorModel | null>(null);
   const [selectedType, setSelectedType] = React.useState<string | null>(null);
+  const [openingId, setOpeningId] = React.useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = React.useState<{ run: () => void } | null>(null);
   const [pendingScope, setPendingScope] = React.useState<CollabScope | null>(null);
   const [conflict, setConflict] = React.useState<ConflictState | null>(null);
@@ -175,23 +234,33 @@ export function CollabTemplatesPage({
 
   const createMutation = useCreateCollabTemplate(identity, scope);
   const updateMutation = useUpdateCollabTemplate(identity, scope);
+  const activateMutation = useActivateCollabTemplate(identity, scope);
   const archiveMutation = useArchiveCollabTemplate(identity, scope);
+  const archiveActiveMutation = useArchiveActiveCollabTemplate(identity, scope);
   const pending =
-    createMutation.isPending || updateMutation.isPending || archiveMutation.isPending;
+    createMutation.isPending ||
+    updateMutation.isPending ||
+    activateMutation.isPending ||
+    archiveMutation.isPending ||
+    archiveActiveMutation.isPending;
 
   const issues = React.useMemo(
     () => (editor ? validateTemplateConfig(editor.draft) : []),
     [editor],
   );
   const dirty = isEditorDirty(editor);
-  const readOnly = permissionBlocked || editor?.mode === "inherited";
+  const readOnly = !isEditorRecordEditable(editor);
+  const canUpdate = editorCanUpdate(editor, permissionBlocked);
+  const canActivate = editorCanActivate(editor, permissionBlocked);
+  const canArchive = editorCanArchive(editor, permissionBlocked);
   const canSubmit =
     !!editor &&
-    editor.mode !== "inherited" &&
-    !readOnly &&
+    canUpdate &&
     !pending &&
     issues.length === 0 &&
-    (dirty || editor.mode === "new" || editor.mode === "override");
+    dirty;
+  const isLoading = effectiveQuery.isLoading || versionsQuery.isLoading;
+  const loadError = effectiveQuery.error ?? versionsQuery.error;
 
   // Scope changes start a fresh editing session; late responses from the old
   // scope land under its own query key and cannot overwrite this draft.
@@ -199,6 +268,7 @@ export function CollabTemplatesPage({
     autoOpenedRef.current = false;
     setEditor(null);
     setSelectedType(null);
+    setOpeningId(null);
     setPendingSwitch(null);
     setPendingScope(null);
     setConflict(null);
@@ -208,24 +278,73 @@ export function CollabTemplatesPage({
   }, [scopeKeyStr]);
 
   React.useEffect(() => {
+    if (isCollabDeniedError(effectiveQuery.error) || isCollabDeniedError(versionsQuery.error)) {
+      setPermissionDenied(true);
+    }
+  }, [effectiveQuery.error, versionsQuery.error]);
+
+  async function loadOwnRecord(
+    record: CollabTemplateRecord,
+    options: { keepSelection?: boolean } = {},
+  ): Promise<void> {
+    const requestScope = scopeKeyStr;
+    setOpeningId(record.id);
+    setSaveError(null);
+    try {
+      const latest = await collabTemplateApi.getTemplate(record.id);
+      if (scopeKeyRef.current !== requestScope) return;
+      setSelectedType(latest.type.trim());
+      setEditor(editorFromOwn(latest, scope));
+      setConflict(null);
+      autoOpenedRef.current = true;
+      if (!options.keepSelection) {
+        setPendingSwitch(null);
+      }
+    } catch (err) {
+      if (scopeKeyRef.current !== requestScope) return;
+      await handleWriteError(err, null);
+    } finally {
+      if (scopeKeyRef.current === requestScope) {
+        setOpeningId((current) => (current === record.id ? null : current));
+      }
+    }
+  }
+
+  React.useEffect(() => {
     if (
       autoOpenedRef.current ||
       editor ||
-      listQuery.isLoading ||
-      listQuery.error ||
+      isLoading ||
+      loadError ||
       rows.length === 0
     ) {
       return;
     }
     const row = rows[0]!;
     autoOpenedRef.current = true;
-    setSelectedType(row.typeCode);
-    if (row.own) {
-      setEditor(editorFromOwnRecord(row.own, scope, row.inherited, row.inheritedFrom));
-    } else if (row.inherited) {
-      setEditor(editorFromInherited(row.inherited, scope, row.inheritedFrom ?? "tenant"));
+    const draft = row.draftVersions[0];
+    if (draft) {
+      void loadOwnRecord(draft);
+      return;
     }
-  }, [rows, editor, listQuery.isLoading, listQuery.error, scope]);
+    if (row.effective?.inherited) {
+      setSelectedType(row.typeCode);
+      setEditor(
+        editorFromInherited(
+          row.effective,
+          scope,
+          row.inheritedFrom ?? "tenant",
+        ),
+      );
+      return;
+    }
+    const own = row.ownVersions[0] ?? row.effective;
+    if (own) {
+      void loadOwnRecord(own);
+    }
+    // loadOwnRecord depends on scope/identity; scope changes reset the session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, editor, isLoading, loadError, scope]);
 
   function guardUnsaved(action: () => void) {
     if (isEditorDirty(editor)) {
@@ -235,31 +354,40 @@ export function CollabTemplatesPage({
     action();
   }
 
-  function openOwnRow(row: TemplateInheritance, record: CollabTemplateRecord) {
+  function openOwnRow(record: CollabTemplateRecord) {
+    guardUnsaved(() => {
+      void loadOwnRecord(record);
+    });
+  }
+
+  function openInheritedRow(row: TypeRow) {
+    if (!row.effective || !row.effective.inherited) return;
     guardUnsaved(() => {
       setSelectedType(row.typeCode);
-      setEditor(editorFromOwnRecord(record, scope, row.inherited, row.inheritedFrom));
+      setEditor(
+        editorFromInherited(
+          row.effective!,
+          scope,
+          row.inheritedFrom ?? "tenant",
+        ),
+      );
       setConflict(null);
       setSaveError(null);
       autoOpenedRef.current = true;
     });
   }
 
-  function openInheritedRow(row: TemplateInheritance, record: CollabTemplateRecord) {
+  function startOverride(row: TypeRow) {
+    if (!row.effective || !row.effective.inherited || permissionBlocked) return;
     guardUnsaved(() => {
       setSelectedType(row.typeCode);
-      setEditor(editorFromInherited(record, scope, row.inheritedFrom ?? "tenant"));
-      setConflict(null);
-      setSaveError(null);
-      autoOpenedRef.current = true;
-    });
-  }
-
-  function startOverride(row: TemplateInheritance) {
-    if (!row.inherited || permissionBlocked) return;
-    guardUnsaved(() => {
-      setSelectedType(row.typeCode);
-      setEditor(editorFromOverride(row.inherited!, scope, row.inheritedFrom ?? "tenant"));
+      setEditor(
+        editorFromOverride(
+          row.effective!,
+          scope,
+          row.inheritedFrom ?? "tenant",
+        ),
+      );
       setConflict(null);
       setSaveError(null);
       autoOpenedRef.current = true;
@@ -268,8 +396,28 @@ export function CollabTemplatesPage({
 
   function startOverrideFromEditor() {
     if (!editor?.record || permissionBlocked) return;
-    const source = editor.inheritedSource ?? "tenant";
+    const source = editor.inheritedSource ?? editor.record.scope.kind;
     setEditor(editorFromOverride(editor.record, scope, source));
+    setConflict(null);
+    setSaveError(null);
+  }
+
+  function startVersionFromRow(row: TypeRow) {
+    if (permissionBlocked) return;
+    const source = row.activeVersions[0] ?? row.ownVersions[0];
+    if (!source) return;
+    guardUnsaved(() => {
+      setSelectedType(row.typeCode);
+      setEditor(editorFromVersion(source, scope));
+      setConflict(null);
+      setSaveError(null);
+      autoOpenedRef.current = true;
+    });
+  }
+
+  function startVersionFromEditor() {
+    if (!editor?.record || permissionBlocked) return;
+    setEditor(editorFromVersion(editor.record, scope));
     setConflict(null);
     setSaveError(null);
   }
@@ -348,8 +496,9 @@ export function CollabTemplatesPage({
           idempotencyKey: createIdempotencyKey(),
         });
       }
-      setEditor(editorFromOwnRecord(saved, scope));
-      setSelectedType(saved.type.code.trim());
+      if (scopeKeyRef.current !== scopeKeyStr) return;
+      setEditor(editorFromOwn(saved, scope));
+      setSelectedType(saved.type.trim());
       setConflict(null);
       autoOpenedRef.current = true;
       toast.success(t(($) => $.editor.saved));
@@ -358,19 +507,46 @@ export function CollabTemplatesPage({
     }
   }
 
-  async function handleArchive() {
-    if (!editor?.id || editor.rev === null) return;
+  async function handleActivate() {
+    if (!editor?.id || editor.rev === null || !canActivate) return;
     setSaveError(null);
     try {
-      await archiveMutation.mutateAsync({
+      const saved = await activateMutation.mutateAsync({
         id: editor.id,
         rev: editor.rev,
         idempotencyKey: createIdempotencyKey(),
       });
+      if (scopeKeyRef.current !== scopeKeyStr) return;
+      setEditor(editorFromOwn(saved, scope));
+      setSelectedType(saved.type.trim());
+      toast.success(t(($) => $.editor.activateSuccess));
+    } catch (err) {
+      await handleWriteError(err, editor);
+    }
+  }
+
+  async function handleArchive() {
+    if (!editor?.id || editor.rev === null) return;
+    const isActive = editor.record?.state === "active";
+    setSaveError(null);
+    try {
+      const variables = {
+        id: editor.id,
+        rev: editor.rev,
+        idempotencyKey: createIdempotencyKey(),
+      };
+      if (isActive) {
+        await archiveActiveMutation.mutateAsync(variables);
+      } else {
+        await archiveMutation.mutateAsync(variables);
+      }
+      if (scopeKeyRef.current !== scopeKeyStr) return;
       setArchiveOpen(false);
       setEditor(null);
       setSelectedType(null);
-      toast.success(t(($) => $.editor.archiveSuccess));
+      toast.success(
+        t(($) => (isActive ? $.editor.archiveActiveSuccess : $.editor.archiveSuccess)),
+      );
     } catch (err) {
       setArchiveOpen(false);
       await handleWriteError(err, editor);
@@ -380,8 +556,8 @@ export function CollabTemplatesPage({
   function reloadLatest() {
     if (!conflict) return;
     const latest = conflict.server;
-    setEditor(editorFromOwnRecord(latest, scope));
-    setSelectedType(latest.type.code.trim());
+    setEditor(editorFromOwn(latest, scope));
+    setSelectedType(latest.type.trim());
     setConflict(null);
     setSaveError(null);
     autoOpenedRef.current = true;
@@ -393,6 +569,39 @@ export function CollabTemplatesPage({
     setPermissionEpoch((value) => value + 1);
     void queryClient.invalidateQueries({ queryKey: collabKeys.all() });
     void onPermissionRefresh?.();
+  }
+
+  const archiveRecord = editor?.mode === "own" ? editor.record : null;
+  const archiveRow = rows.find((row) => row.typeCode === editor?.typeCode) ?? null;
+  const archivePreview: ActiveArchiveFallback | null =
+    archiveRecord?.state === "active" && archiveRow
+      ? previewActiveArchiveFallback(
+          archiveRecord,
+          archiveRow.ownVersions,
+          archiveRow.effective,
+        )
+      : null;
+  const archivingActive = archiveRecord?.state === "active";
+
+  function archiveFallbackText(preview: ActiveArchiveFallback): string {
+    switch (preview.mode) {
+      case "same_scope":
+        return t(($) => $.editor.archiveFallbackSameScope, {
+          version: preview.nextActive?.version ?? 0,
+        });
+      case "inherited":
+        return t(($) => $.editor.archiveFallbackInherited, {
+          source: text(`scopeLabel.${preview.inheritedScope?.kind ?? "tenant"}`),
+          version: preview.inheritedVersion ?? 0,
+        });
+      case "none":
+        return t(($) => $.editor.archiveFallbackNone);
+      case "unchanged":
+      default:
+        return t(($) => $.editor.archiveFallbackUnchanged, {
+          version: preview.nextActive?.version ?? 0,
+        });
+    }
   }
 
   const scopeLabel = text(`scopeLabel.${scope.kind}`);
@@ -419,7 +628,9 @@ export function CollabTemplatesPage({
             <Select
               items={scopeItems}
               value={scope.kind}
-              onValueChange={(value) => requestScopeChange(String(value ?? scope.kind) as CollabScopeKind)}
+              onValueChange={(value) =>
+                requestScopeChange(String(value ?? scope.kind) as CollabScopeKind)
+              }
             >
               <SelectTrigger aria-label={t(($) => $.scope)} className="w-52">
                 <SelectValue />
@@ -483,21 +694,24 @@ export function CollabTemplatesPage({
           </div>
         </CardHeader>
         <CardContent>
-          {listQuery.isLoading ? (
+          {isLoading ? (
             <p className="text-caption text-muted-foreground" role="status">
-              {t(($) => $.list.title)}
+              {t(($) => $.list.loading)}
             </p>
-          ) : listQuery.error ? (
+          ) : loadError ? (
             <Alert variant="destructive">
               <AlertCircle />
               <AlertTitle>{t(($) => $.list.loadError)}</AlertTitle>
               <AlertDescription>
-                <span>{errorText(listQuery.error)}</span>
+                <span>{errorText(loadError)}</span>
                 <Button
                   size="sm"
                   variant="outline"
                   className="ml-2"
-                  onClick={() => void listQuery.refetch()}
+                  onClick={() => {
+                    void effectiveQuery.refetch();
+                    void versionsQuery.refetch();
+                  }}
                 >
                   {t(($) => $.list.retry)}
                 </Button>
@@ -514,26 +728,26 @@ export function CollabTemplatesPage({
                 <TableRow>
                   <TableHead>{t(($) => $.list.type)}</TableHead>
                   <TableHead>{t(($) => $.list.source)}</TableHead>
-                  <TableHead>{t(($) => $.list.state)}</TableHead>
-                  <TableHead>{t(($) => $.list.revision)}</TableHead>
+                  <TableHead>{t(($) => $.list.versions)}</TableHead>
                   <TableHead>{t(($) => $.list.actions)}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((row) => {
-                  const effective = row.effective ?? row.own ?? row.inherited;
-                  const typeName =
-                    effective?.type.name || row.typeCode || t(($) => $.list.noCode);
-                  const ownIncomplete =
-                    !!row.own && !!row.inherited && !isCompleteTemplate(row.own);
-                  const sourceKind = row.inheritedFrom ?? "tenant";
-                  const lifecycle = effective?.state ?? "draft";
+                  const effective = row.effective;
+                  const latestDraft = row.draftVersions[0] ?? null;
+                  const ownActive = row.activeVersions[0] ?? null;
+                  const versionToCopy = ownActive ?? row.ownVersions[0] ?? null;
                   const selected = selectedType === row.typeCode && !!editor;
+                  const inheritedActive = !!effective?.inherited;
                   return (
-                    <TableRow key={row.typeCode} data-state={selected ? "selected" : undefined}>
+                    <TableRow
+                      key={row.typeCode}
+                      data-state={selected ? "selected" : undefined}
+                    >
                       <TableCell>
                         <div className="flex flex-col">
-                          <span className="font-medium">{typeName}</span>
+                          <span className="font-medium">{row.name}</span>
                           <span className="font-mono text-caption text-muted-foreground">
                             {row.typeCode}
                           </span>
@@ -541,57 +755,135 @@ export function CollabTemplatesPage({
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
-                          {row.own && !ownIncomplete ? (
-                            <Badge variant="success">{t(($) => $.inheritance.sourceBadgeOwn)}</Badge>
-                          ) : row.inherited ? (
-                            <Badge variant="info">
-                              {t(($) => $.inheritance.sourceBadgeInherited, {
-                                source: text(`scopeLabel.${sourceKind}`),
-                              })}
-                            </Badge>
+                          {effective ? (
+                            <>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {inheritedActive ? (
+                                  <Badge variant="info">
+                                    {t(($) => $.inheritance.sourceBadgeInherited, {
+                                      source: text(
+                                        `scopeLabel.${row.inheritedFrom ?? effective.scope.kind ?? "tenant"}`,
+                                      ),
+                                    })}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="success">
+                                    {t(($) => $.inheritance.sourceBadgeOwn)}
+                                  </Badge>
+                                )}
+                                <Badge variant={lifecycleBadgeVariant(effective.state)}>
+                                  {text(`states.${effective.state}`)}
+                                </Badge>
+                                <span className="text-caption tabular-nums text-muted-foreground">
+                                  {t(($) => $.list.versionRev, {
+                                    version: effective.version,
+                                    rev: effective.rev,
+                                  })}
+                                </span>
+                              </div>
+                              {inheritedActive ? (
+                                <span className="text-caption text-muted-foreground">
+                                  {t(($) => $.inheritance.inheritedHint, {
+                                    source: text(
+                                      `scopeLabel.${row.inheritedFrom ?? effective.scope.kind ?? "tenant"}`,
+                                    ),
+                                  })}
+                                </span>
+                              ) : null}
+                            </>
                           ) : (
-                            <Badge variant="neutral">{t(($) => $.scopeLabel.tenant)}</Badge>
+                            <Badge variant="neutral">{t(($) => $.inheritance.noneEffective)}</Badge>
                           )}
-                          {ownIncomplete ? (
+                          {row.shadowed.length > 0 ? (
                             <span className="text-caption text-muted-foreground">
-                              {t(($) => $.inheritance.ownDraftIncomplete)}
+                              {t(($) => $.inheritance.shadowed, {
+                                items: row.shadowed
+                                  .map(
+                                    (item) =>
+                                      `${text(`scopeLabel.${item.scope.kind}`)} v${item.version}`,
+                                  )
+                                  .join(", "),
+                              })}
                             </span>
                           ) : null}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={lifecycleBadgeVariant(lifecycle)}>
-                          {text(`states.${lifecycle}`)}
-                        </Badge>
+                        <div className="flex flex-col items-start gap-1">
+                          {row.ownVersions.length === 0 ? (
+                            <span className="text-caption text-muted-foreground">
+                              {t(($) => $.inheritance.noOwnVersions)}
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {row.ownVersions.map((version) => (
+                                <Button
+                                  key={version.id}
+                                  size="sm"
+                                  variant={
+                                    editor?.record?.id === version.id ? "default" : "outline"
+                                  }
+                                  disabled={openingId === version.id}
+                                  onClick={() => openOwnRow(version)}
+                                >
+                                  {t(($) => $.list.versionBadge, {
+                                    version: version.version,
+                                  })}{" "}
+                                  · {text(`states.${version.state}`)}
+                                </Button>
+                              ))}
+                            </div>
+                          )}
+                          {row.activeVersions.length > 0 ? (
+                            <span className="text-caption text-muted-foreground">
+                              {t(($) => $.inheritance.activeStack, {
+                                versions: row.activeVersions
+                                  .map((version) => `v${version.version}`)
+                                  .join(", "),
+                              })}
+                            </span>
+                          ) : null}
+                        </div>
                       </TableCell>
-                      <TableCell className="tabular-nums">{effective?.rev ?? 0}</TableCell>
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-1">
-                          {row.own ? (
+                          {latestDraft ? (
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => openOwnRow(row, row.own!)}
+                              disabled={openingId === latestDraft.id}
+                              onClick={() => openOwnRow(latestDraft)}
                             >
-                              {t(($) => $.list.edit)}
+                              {t(($) => $.list.editDraft)}
                             </Button>
                           ) : null}
-                          {row.inherited && (!row.own || ownIncomplete) ? (
+                          {inheritedActive ? (
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => openInheritedRow(row, row.inherited!)}
+                              onClick={() => openInheritedRow(row)}
                             >
                               {t(($) => $.list.viewInherited)}
                             </Button>
                           ) : null}
-                          {!row.own && row.inherited ? (
+                          {inheritedActive && !latestDraft ? (
                             <Button
                               size="sm"
                               onClick={() => startOverride(row)}
                               disabled={permissionBlocked}
                             >
                               {t(($) => $.list.override, { scope: scopeLabel })}
+                            </Button>
+                          ) : null}
+                          {versionToCopy && !latestDraft ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => startVersionFromRow(row)}
+                              disabled={permissionBlocked}
+                            >
+                              <Plus className="size-4" />
+                              {t(($) => $.list.newVersion)}
                             </Button>
                           ) : null}
                         </div>
@@ -617,15 +909,20 @@ export function CollabTemplatesPage({
           <TemplateEditor
             editor={editor}
             scope={scope}
-            readOnly={!!readOnly}
+            readOnly={readOnly}
+            canUpdate={canUpdate}
+            canActivate={canActivate}
+            canArchive={canArchive}
             permissionBlocked={permissionBlocked}
             issues={issues}
-            pending={pending}
+            pending={pending || openingId !== null}
             canSubmit={canSubmit}
             onDraftChange={handleDraftChange}
             onSave={() => void handleSave()}
+            onActivate={() => void handleActivate()}
             onArchive={() => setArchiveOpen(true)}
             onOverride={startOverrideFromEditor}
+            onNewVersion={startVersionFromEditor}
           />
         </>
       ) : null}
@@ -721,9 +1018,30 @@ export function CollabTemplatesPage({
       <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t(($) => $.editor.archiveConfirmTitle)}</DialogTitle>
-            <DialogDescription>{t(($) => $.editor.archiveConfirmDesc)}</DialogDescription>
+            <DialogTitle>
+              {archivingActive
+                ? t(($) => $.editor.archiveActiveConfirmTitle)
+                : t(($) => $.editor.archiveConfirmTitle)}
+            </DialogTitle>
+            <DialogDescription>
+              {archivingActive
+                ? t(($) => $.editor.archiveActiveConfirmDesc)
+                : t(($) => $.editor.archiveConfirmDesc)}
+            </DialogDescription>
           </DialogHeader>
+          {archivingActive && archivePreview ? (
+            <Alert>
+              <AlertDescription>
+                <span className="font-medium">{t(($) => $.editor.archiveFallbackTitle)}</span>{" "}
+                {archiveFallbackText(archivePreview)}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {archivingActive ? (
+            <p className="text-caption text-muted-foreground">
+              {t(($) => $.editor.archiveNoReenableHint)}
+            </p>
+          ) : null}
           <DialogFooter>
             <Button variant="outline" onClick={() => setArchiveOpen(false)}>
               {t(($) => $.editor.cancel)}
@@ -735,26 +1053,15 @@ export function CollabTemplatesPage({
             >
               {pending
                 ? t(($) => $.editor.archivePending)
-                : t(($) => $.editor.archiveConfirm)}
+                : archivingActive
+                  ? t(($) => $.editor.deactivateConfirm)
+                  : t(($) => $.editor.archiveConfirm)}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
   );
-}
-
-function editorFromOwnRecord(
-  record: CollabTemplateRecord,
-  scope: CollabScope,
-  fallback?: CollabTemplateRecord | null,
-  fallbackSource?: CollabScopeKind | null,
-): CollabEditorModel {
-  return {
-    ...editorFromOwn(record, scope),
-    fallbackRecord: fallback ?? null,
-    fallbackSource: fallbackSource ?? null,
-  };
 }
 
 export function TenantCollabTemplatesPage({ tenantId }: { tenantId: string }) {

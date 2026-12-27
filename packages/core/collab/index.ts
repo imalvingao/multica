@@ -9,9 +9,11 @@ export type {
   CollabUpdateOptions,
 } from "./api";
 export { collabKeys, collabTemplateListOptions } from "./queries";
-export type { CollabIdentity } from "./queries";
+export type { CollabIdentity, CollabTemplateListQueryParams } from "./queries";
 export {
   useCreateCollabTemplate,
   useUpdateCollabTemplate,
+  useActivateCollabTemplate,
   useArchiveCollabTemplate,
+  useArchiveActiveCollabTemplate,
 } from "./mutations";

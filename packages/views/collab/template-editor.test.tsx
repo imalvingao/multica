@@ -1,49 +1,70 @@
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   validateTemplateConfig,
   type CollabTemplateConfig,
 } from "@multica/core/collab";
 import { renderWithI18n } from "../test/i18n";
-import { editorFromInherited, editorFromOwn, updateEditorDraft, type CollabEditorModel } from "./helpers";
+import {
+  editorFromInherited,
+  editorFromOwn,
+  editorFromVersion,
+  editorNew,
+  editorCanActivate,
+  editorCanArchive,
+  editorCanUpdate,
+  isEditorDirty,
+  isEditorRecordEditable,
+  updateEditorDraft,
+  type CollabEditorModel,
+} from "./helpers";
 import { TemplateEditor } from "./template-editor";
 import {
+  QA_USER_ID,
   TENANT_SCOPE,
   WORKSPACE_SCOPE,
+  makeFeatureConfig,
   makeFeatureRecord,
 } from "./test-fixtures";
 
 function Harness({
   initial,
-  readOnly = false,
+  readOnly,
   permissionBlocked = false,
   onSave = vi.fn(),
+  onActivate = vi.fn(),
   onArchive = vi.fn(),
   onOverride = vi.fn(),
+  onNewVersion,
 }: {
   initial: CollabEditorModel;
   readOnly?: boolean;
   permissionBlocked?: boolean;
   onSave?: () => void;
+  onActivate?: () => void;
   onArchive?: () => void;
   onOverride?: () => void;
+  onNewVersion?: () => void;
 }) {
   const [editor, setEditor] = React.useState(initial);
+  const resolvedReadOnly = readOnly ?? !isEditorRecordEditable(initial);
   const issues = validateTemplateConfig(editor.draft);
-  const dirty = JSON.stringify(editor.draft) !== editor.baseline;
-  const canSubmit =
-    !readOnly &&
-    !permissionBlocked &&
-    issues.length === 0 &&
-    (dirty || editor.mode === "new" || editor.mode === "override");
+  const dirty = isEditorDirty(editor);
+  const canUpdate = editorCanUpdate(editor, permissionBlocked);
+  const canActivate = editorCanActivate(editor, permissionBlocked);
+  const canArchive = editorCanArchive(editor, permissionBlocked);
+  const canSubmit = canUpdate && issues.length === 0 && dirty;
   return (
     <>
       <TemplateEditor
         editor={editor}
         scope={editor.draft.scope}
-        readOnly={readOnly}
+        readOnly={resolvedReadOnly}
+        canUpdate={canUpdate}
+        canActivate={canActivate}
+        canArchive={canArchive}
         permissionBlocked={permissionBlocked}
         issues={issues}
         pending={false}
@@ -52,8 +73,10 @@ function Harness({
           setEditor((current) => updateEditorDraft(current, mutate) ?? current)
         }
         onSave={onSave}
+        onActivate={onActivate}
         onArchive={onArchive}
         onOverride={onOverride}
+        onNewVersion={onNewVersion}
       />
       <pre data-testid="draft">{JSON.stringify(editor.draft)}</pre>
     </>
@@ -71,16 +94,32 @@ function renderEditor(
     readOnly?: boolean;
     permissionBlocked?: boolean;
     onSave?: () => void;
+    onActivate?: () => void;
     onArchive?: () => void;
     onOverride?: () => void;
+    onNewVersion?: () => void;
+    locale?: "en" | "zh-Hans";
   } = {},
 ) {
-  return renderWithI18n(<Harness initial={initial} {...options} />);
+  return renderWithI18n(<Harness initial={initial} {...options} />, {
+    locale: options.locale,
+  });
 }
 
-function ownEditor(overrides: { typeName?: string; typeCode?: string; description?: string } = {}) {
+function ownDraftEditor(overrides: { typeName?: string } = {}) {
   return editorFromOwn(
-    makeFeatureRecord("tpl-1", WORKSPACE_SCOPE, { rev: 2, ...overrides }),
+    makeFeatureRecord("tpl-1", WORKSPACE_SCOPE, {
+      rev: 2,
+      state: "draft",
+      ...overrides,
+    }),
+    WORKSPACE_SCOPE,
+  );
+}
+
+function ownActiveEditor() {
+  return editorFromOwn(
+    makeFeatureRecord("tpl-1", WORKSPACE_SCOPE, { rev: 3, state: "active", version: 2 }),
     WORKSPACE_SCOPE,
   );
 }
@@ -89,25 +128,50 @@ afterEach(() => {
   cleanup();
 });
 
-describe("TemplateEditor basics and validation", () => {
-  it("blocks saving invalid basics and restores validity when fixed", async () => {
+describe("TemplateEditor basics, validation, and lifecycle actions", () => {
+  it("shows own draft basics and enables saving only after a valid change", async () => {
     const user = userEvent.setup();
     const onSave = vi.fn();
-    renderEditor(ownEditor(), { onSave });
+    renderEditor(ownDraftEditor(), { onSave });
 
+    expect(screen.getByText("Configure Feature")).toBeInTheDocument();
     expect(screen.getByLabelText("Type code")).toHaveValue("feature");
+    expect(screen.getByLabelText("Type code")).toBeDisabled();
     expect(screen.getByLabelText("Display name")).toHaveValue("Feature");
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
+    expect(screen.getByText("Draft only — no active version yet")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Feature v2" } });
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save template" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks invalid type basics for new-version drafts and restores validity", async () => {
+    const user = userEvent.setup();
+    const source = makeFeatureRecord("tpl-1", WORKSPACE_SCOPE, {
+      rev: 4,
+      state: "active",
+      version: 2,
+    });
+    renderEditor(editorFromVersion(source, WORKSPACE_SCOPE));
+
+    expect(screen.getByText("New version of Feature")).toBeInTheDocument();
+    expect(screen.getByLabelText("Type code")).toBeEnabled();
+    expect(screen.getByLabelText("Type code")).toHaveValue("feature");
 
     fireEvent.change(screen.getByLabelText("Type code"), { target: { value: "" } });
     expect(screen.getByText("Type code is required.")).toBeInTheDocument();
     expect(screen.getByText("Fix 1 validation issue(s) before saving.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText("Type code"), { target: { value: "Feature" } });
+    fireEvent.change(screen.getByLabelText("Type code"), { target: { value: "Bad Type" } });
     expect(
       screen.getByText(
-        "Type code must start with a lowercase letter and use lowercase letters, digits, or underscores.",
+        "Type code must start with a lowercase letter and use lowercase letters, digits, hyphens, or underscores.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
@@ -116,129 +180,366 @@ describe("TemplateEditor basics and validation", () => {
     await waitFor(() =>
       expect(screen.queryByText(/validation issue\(s\) before saving/)).toBeNull(),
     );
+    // Back to the original baseline: clean and unchanged.
+    expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Updated" } });
-    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    const save = screen.getByRole("button", { name: "Save template" });
-    expect(save).toBeEnabled();
-    await user.click(save);
-    expect(onSave).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "" } });
+    expect(screen.getByText("Display name is required.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Feature v3" } });
+    expect(screen.getByRole("button", { name: "Save template" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save template" }));
   });
 
-  it("shows inherited templates read-only with override and hides editing actions when permission is blocked", async () => {
+  it("shows validation pills on tabs and localized validation copy", async () => {
+    const user = userEvent.setup();
+    const config = makeFeatureConfig(WORKSPACE_SCOPE);
+    config.states[0]!.name = "";
+    config.fields[0]!.options = [];
+    const record = makeFeatureRecord("tpl-invalid", WORKSPACE_SCOPE, {
+      state: "draft",
+      rev: 1,
+    });
+    record.states = config.states;
+    record.fields = config.fields;
+    renderEditor(editorFromOwn(record, WORKSPACE_SCOPE));
+
+    expect(screen.getByText("State draft needs a name.")).toBeInTheDocument();
+    expect(screen.getByText("Field impact needs at least one option.")).toBeInTheDocument();
+    const statesTab = screen.getByRole("tab", { name: /States/ });
+    expect(within(statesTab).getByText("1 issue(s)")).toBeInTheDocument();
+    expect(within(screen.getByRole("tab", { name: /Fields/ })).getByText(/issue\(s\)/)).toBeInTheDocument();
+
+    cleanup();
+    renderEditor(
+      editorFromOwn(
+        {
+          ...makeFeatureRecord("tpl-invalid-zh", WORKSPACE_SCOPE, { state: "draft" }),
+          states: config.states,
+          fields: makeFeatureConfig(WORKSPACE_SCOPE).fields,
+        },
+        WORKSPACE_SCOPE,
+      ),
+      { locale: "zh-Hans" },
+    );
+    expect(screen.getByText(/保存前请修复/)).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /状态/ })).toBeInTheDocument();
+    expect(screen.getByText("状态 draft 需要名称。")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /状态/ }));
+    expect(screen.getAllByLabelText(/状态码/)).toHaveLength(10);
+  });
+
+  it("shows inherited templates read-only with an override action", async () => {
     const user = userEvent.setup();
     const onOverride = vi.fn();
     const record = makeFeatureRecord("tpl-tenant", TENANT_SCOPE, { rev: 3 });
-    const inherited = editorFromInherited(record, WORKSPACE_SCOPE, "tenant");
-    const first = renderEditor(inherited, { readOnly: true, onOverride });
+    renderEditor(editorFromInherited(record, WORKSPACE_SCOPE, "tenant"), {
+      readOnly: true,
+      onOverride,
+    });
 
     expect(screen.getByText("Inherited template preview")).toBeInTheDocument();
-    expect(screen.getByText("Inherited · Tenant default")).toBeInTheDocument();
+    expect(screen.getAllByText("Inherited · Tenant default").length).toBeGreaterThan(0);
     expect(
       screen.getByText(
-        "This scope uses the nearest complete template from Tenant default. Saving an override here only affects this scope.",
+        "This scope inherits the active template from Tenant default. Overrides saved here apply only to this scope.",
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText("Tenant default (rev 3)")).toBeInTheDocument();
     expect(screen.getByLabelText("Type code")).toBeDisabled();
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Archive template" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deactivate" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Override in this scope" }));
     expect(onOverride).toHaveBeenCalledTimes(1);
-    first.unmount();
-
-    renderEditor(ownEditor(), { permissionBlocked: true });
-    expect(screen.getByLabelText("Type code")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Archive template" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Override in this scope" })).toBeNull();
   });
 
-  it("keeps the inherited fallback effective while an own draft is incomplete", () => {
-    const tenantRecord = makeFeatureRecord("tpl-tenant", TENANT_SCOPE, { rev: 4 });
-    const invalidOwn = makeFeatureRecord("tpl-ws", WORKSPACE_SCOPE, {
-      rev: 1,
-      typeName: "",
+  it("hides inherited override and editing controls when permission is blocked", () => {
+    const record = makeFeatureRecord("tpl-tenant", TENANT_SCOPE, { rev: 3 });
+    renderEditor(editorFromInherited(record, WORKSPACE_SCOPE, "tenant"), {
+      readOnly: true,
+      permissionBlocked: true,
     });
-    renderEditor({
-      ...editorFromOwn(invalidOwn, WORKSPACE_SCOPE),
-      fallbackRecord: tenantRecord,
-      fallbackSource: "tenant",
-    });
+    expect(screen.getByLabelText("Type code")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Override in this scope" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
 
-    expect(screen.getByText("Inherited · Tenant default")).toBeInTheDocument();
+    cleanup();
+    renderEditor(ownDraftEditor(), { permissionBlocked: true });
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Archive draft" })).toBeNull();
+  });
+
+  it("respects independently granted allowed_actions for draft records", () => {
+    const archiveOnly = makeFeatureRecord("tpl-archive", WORKSPACE_SCOPE, {
+      state: "draft",
+      allowedActions: ["archive"],
+    });
+    renderEditor(editorFromOwn(archiveOnly, WORKSPACE_SCOPE));
     expect(
-      screen.getAllByText(
-        "This scope has an incomplete draft; the inherited complete version remains effective until the draft is fixed.",
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(screen.getByText("Tenant default (rev 4)")).toBeInTheDocument();
-    expect(screen.getByText("Display name is required.")).toBeInTheDocument();
+      screen.getByText("You do not have permission to edit this template version."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Archive draft" })).toBeEnabled();
+  });
+
+  it("activates, saves, and archives own drafts based on state and allowed actions", async () => {
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    const onArchive = vi.fn();
+    const onSave = vi.fn();
+    renderEditor(ownDraftEditor(), { onActivate, onArchive, onSave });
+
+    const activate = screen.getByRole("button", { name: "Activate" });
+    expect(activate).toBeEnabled();
+    await user.click(activate);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Feature v2" } });
+    expect(screen.getByText("Save your changes before activating this version.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Activate" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Archive draft" }));
+    expect(onArchive).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides activate and archive when allowed_actions omits them", () => {
+    const updateOnly = makeFeatureRecord("tpl-update", WORKSPACE_SCOPE, {
+      state: "draft",
+      allowedActions: ["update"],
+    });
+    renderEditor(editorFromOwn(updateOnly, WORKSPACE_SCOPE));
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Archive draft" })).toBeNull();
+  });
+
+  it("shows active versions as immutable with deactivation and new-version actions", async () => {
+    const user = userEvent.setup();
+    const onNewVersion = vi.fn();
+    const onArchive = vi.fn();
+    renderEditor(ownActiveEditor(), { onNewVersion, onArchive });
+
+    expect(screen.getByText("Active template Feature")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Active versions are immutable. Deactivate this version or create a new version to make changes.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("This scope · v2 (rev 3)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New version" }));
+    expect(onNewVersion).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Deactivate" }));
+    expect(onArchive).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    const noArchive = makeFeatureRecord("tpl-active", WORKSPACE_SCOPE, {
+      state: "active",
+      allowedActions: [],
+    });
+    renderEditor(editorFromOwn(noArchive, WORKSPACE_SCOPE), { onNewVersion });
+    expect(screen.queryByRole("button", { name: "Deactivate" })).toBeNull();
+    expect(screen.getByRole("button", { name: "New version" })).toBeEnabled();
+  });
+
+  it("shows archived versions read-only and offers new version only", () => {
+    const archived = makeFeatureRecord("tpl-archived", WORKSPACE_SCOPE, {
+      state: "archived",
+      version: 3,
+      allowedActions: [],
+    });
+    renderEditor(editorFromOwn(archived, WORKSPACE_SCOPE), { onNewVersion: vi.fn() });
+    expect(screen.getByText("Archived template Feature")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Archived versions are read-only and never effective. Create a new version and activate it to use this configuration again.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Archived — not effective")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Deactivate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save template" })).toBeNull();
+    expect(screen.getByRole("button", { name: "New version" })).toBeEnabled();
+  });
+
+  it("renders new templates from defaults with editable type code", () => {
+    renderEditor(editorNew(WORKSPACE_SCOPE));
+    expect(screen.getByText("New template")).toBeInTheDocument();
+    expect(screen.getByLabelText("Type code")).toBeEnabled();
+    expect(screen.getByLabelText("Type code")).toHaveValue("");
+    expect(screen.getByText("Add at least one transition.")).toBeInTheDocument();
+    expect(screen.getByText("No active version")).toBeInTheDocument();
   });
 });
 
-describe("TemplateEditor transition matrix", () => {
-  it("edits required fields, defaults, comment requirement, receiver scope, handover, and editable/visible fields", async () => {
+describe("TemplateEditor states and transition matrix tabs", () => {
+  it("edits states, enforces single initial/baseline flags, and field visibility rules", async () => {
     const user = userEvent.setup();
-    renderEditor(ownEditor());
+    renderEditor(ownDraftEditor());
+    await user.click(screen.getByRole("tab", { name: /States/ }));
+    expect(await screen.findByText("State set")).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/^State code /)).toHaveLength(10);
 
+    const initialSwitches = screen.getAllByRole("switch", { name: "Initial" });
+    await user.click(initialSwitches[1]!);
+    expect(draft().states[0]!.initial).toBe(false);
+    expect(draft().states[1]!.initial).toBe(true);
+    expect(
+      screen.getByText("State draft is not reachable from the initial state."),
+    ).toBeInTheDocument();
+    await user.click(screen.getAllByRole("switch", { name: "Initial" })[0]!);
+    expect(draft().states[0]!.initial).toBe(true);
+    expect(draft().states[1]!.initial).toBe(false);
+    await waitFor(() =>
+      expect(screen.queryByText(/is not reachable from the initial state/)).toBeNull(),
+    );
+
+    const baselineSwitches = screen.getAllByRole("switch", { name: "Baseline confirmed" });
+    await user.click(baselineSwitches[0]!);
+    expect(draft().states[4]!.baseline_confirmed).toBe(false);
+    expect(draft().states[0]!.baseline_confirmed).toBe(true);
+    expect(
+      screen.getByText("The initial state cannot also be baseline-confirmed."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+
+    await user.click(screen.getAllByRole("switch", { name: "Baseline confirmed" })[4]!);
+    expect(draft().states[4]!.baseline_confirmed).toBe(true);
+    await waitFor(() =>
+      expect(screen.queryByText("The initial state cannot also be baseline-confirmed.")).toBeNull(),
+    );
+
+    // State-level editable/visible field rules.
+    const editableGroups = screen.getAllByRole("group", { name: "Editable fields in this state" });
+    const visibleGroups = screen.getAllByRole("group", { name: "Visible fields in this state" });
+    await user.click(within(editableGroups[0]!).getByRole("checkbox", { name: "Impact (impact)" }));
+    expect(draft().states[0]!.editable_fields).toEqual(["impact"]);
+    await user.click(within(visibleGroups[0]!).getByRole("checkbox", { name: "title" }));
+    expect(draft().states[0]!.visible_fields).toEqual(["title"]);
+    expect(
+      screen.getByText("State draft has editable field impact that is not listed as visible."),
+    ).toBeInTheDocument();
+    await user.click(within(visibleGroups[0]!).getByRole("checkbox", { name: "Impact (impact)" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("State draft has editable field impact that is not listed as visible."),
+      ).toBeNull(),
+    );
+
+    // Adding an incomplete state fails validation; removing it restores validity.
+    await user.click(screen.getByRole("button", { name: "Add state" }));
+    expect(screen.getAllByLabelText(/^State code /)).toHaveLength(11);
+    expect(screen.getByText("State code is required.")).toBeInTheDocument();
+    expect(screen.getByText("State 11 needs a name.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    const codes = screen.getAllByLabelText(/^State code /);
+    fireEvent.change(codes[10]!, { target: { value: "Bad Code" } });
+    expect(
+      screen.getByText(
+        "State code Bad Code must start with a lowercase letter and use lowercase letters, digits, hyphens, or underscores.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove state Bad Code" }));
+    expect(screen.getAllByLabelText(/^State code /)).toHaveLength(10);
+    await waitFor(() =>
+      expect(screen.queryByText(/State code is required/)).toBeNull(),
+    );
+  });
+
+  it("edits transitions: states, label, comments, handover receiver scope, fields, and typed defaults", async () => {
+    const user = userEvent.setup();
+    renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: /Transitions/ }));
     expect(await screen.findByText("Transition matrix")).toBeInTheDocument();
 
-    expect(screen.getByRole("combobox", { name: "From state" })).toHaveTextContent("Draft");
-    expect(screen.getByRole("combobox", { name: "To state" })).toHaveTextContent("Clarifying");
-    expect(screen.getByRole("switch", { name: "Comment required" })).toBeChecked();
-    expect(screen.getByRole("switch", { name: "Handover required" })).toBeChecked();
-    expect(screen.getByRole("combobox", { name: "Receiver scope" })).toHaveTextContent("Roles");
-    expect(screen.getByLabelText("Receiver roles")).toHaveValue("pm");
+    expect(screen.getAllByRole("combobox", { name: "From state" })[0]).toHaveTextContent("Draft");
+    expect(screen.getAllByRole("combobox", { name: "To state" })[0]).toHaveTextContent("Clarifying");
+    expect(screen.getAllByRole("switch", { name: "Comment required" })[0]).toBeChecked();
+    expect(screen.getAllByRole("switch", { name: "Handover required" })[0]).toBeChecked();
+    expect(screen.getAllByLabelText("Receiver roles")[0]).toHaveValue("pm");
+    const receiverKinds = screen.getByRole("group", { name: "Receiver kinds" });
+    expect(within(receiverKinds).getByRole("checkbox", { name: "User" })).toBeChecked();
+    expect(within(receiverKinds).getByRole("checkbox", { name: "Agent" })).not.toBeChecked();
 
-    const descriptionChecks = screen.getAllByRole("checkbox", { name: "description" });
-    expect(descriptionChecks).toHaveLength(3);
-    expect(descriptionChecks[0]).toHaveAttribute("aria-checked", "false");
-    expect(descriptionChecks[1]).toHaveAttribute("aria-checked", "false");
-    expect(descriptionChecks[2]).toHaveAttribute("aria-checked", "true");
-
-    await user.click(screen.getByRole("switch", { name: "Comment required" }));
-    await user.click(screen.getByRole("switch", { name: "Handover required" }));
-    await user.click(descriptionChecks[0]!);
-    await user.click(descriptionChecks[1]!);
-    await user.click(descriptionChecks[2]!);
-    fireEvent.change(screen.getByLabelText("Receiver roles"), {
+    fireEvent.change(screen.getAllByLabelText("Transition label")[0]!, {
+      target: { value: "Clarify request" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Receiver roles")[0]!, {
       target: { value: "qa, tech_lead" },
     });
+    fireEvent.change(screen.getAllByLabelText("Receiver user IDs")[0]!, {
+      target: { value: QA_USER_ID },
+    });
+    await user.click(within(receiverKinds).getByRole("checkbox", { name: "Agent" }));
+    await user.click(within(receiverKinds).getByRole("checkbox", { name: "User" }));
+    expect(draft().edges[0]).toMatchObject({
+      label: "Clarify request",
+      required_fields: ["title", "impact"],
+      editable_fields: ["title", "impact"],
+      receiver_scope: { kinds: ["agent"], roles: ["qa", "tech_lead"], user_ids: [QA_USER_ID] },
+    });
+    expect(validateTemplateConfig(draft())).toEqual([]);
 
-    await user.click(screen.getByRole("combobox", { name: "Receiver scope" }));
-    await user.click(await screen.findByRole("option", { name: "All members" }));
-    await user.click(screen.getByRole("combobox", { name: "To state" }));
-    await user.click(await screen.findByRole("option", { name: "Reviewing (reviewing)" }));
+    // Required fields must be editable.
+    const requiredGroups = screen.getAllByRole("group", { name: "Required fields" });
+    const editableGroups = screen.getAllByRole("group", { name: "Editable fields" });
+    await user.click(within(requiredGroups[0]!).getByRole("checkbox", { name: "title" }));
+    expect(draft().edges[0]!.required_fields).toEqual(["impact"]);
+    await user.click(within(editableGroups[0]!).getByRole("checkbox", { name: "title" }));
+    await user.click(within(requiredGroups[0]!).getByRole("checkbox", { name: "title" }));
+    expect(
+      screen.getByText(
+        "Required field title on draft → clarifying must also be editable.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    await user.click(within(editableGroups[0]!).getByRole("checkbox", { name: "title" }));
+    await waitFor(() =>
+      expect(screen.queryByText(/must also be editable/)).toBeNull(),
+    );
 
-    await user.click(screen.getByRole("button", { name: "Add default" }));
-    const valueInputs = screen.getAllByLabelText("Value");
-    expect(valueInputs).toHaveLength(2);
-    expect(valueInputs[0]).toHaveValue("high");
-    fireEvent.change(valueInputs[1]!, { target: { value: "Release" } });
+    // Typed defaults: edit existing text and select defaults, add and remove one.
+    fireEvent.change(screen.getByLabelText("Value priority"), { target: { value: "urgent" } });
+    await user.click(screen.getByRole("combobox", { name: "Value impact" }));
+    await user.click(await screen.findByRole("option", { name: "low" }));
+    expect(draft().edges[0]!.defaults).toEqual({ priority: "urgent", impact: "low" });
+    await user.click(screen.getAllByRole("button", { name: "Add default" })[0]!);
+    fireEvent.change(screen.getByLabelText("Value title"), { target: { value: "Release" } });
+    expect(draft().edges[0]!.defaults).toEqual({
+      priority: "urgent",
+      impact: "low",
+      title: "Release",
+    });
+    await user.click(screen.getByRole("button", { name: "Remove default title" }));
+    expect(draft().edges[0]!.defaults).toEqual({ priority: "urgent", impact: "low" });
 
-    const edge = draft().edges[0]!;
-    expect(edge.to).toBe("reviewing");
-    expect(edge.comment_required).toBe(false);
-    expect(edge.handover_required).toBe(false);
-    expect(edge.required_fields).toEqual(["title", "impact", "description"]);
-    expect(edge.editable_fields).toEqual(["title", "impact", "description"]);
-    expect(edge.visible_fields).toEqual(["priority", "impact"]);
-    expect(edge.receiver_scope).toBe("members");
-    expect(edge.receiver_roles).toEqual(["qa", "tech_lead"]);
-    expect(edge.default_values).toEqual({ priority: "high", title: "Release" });
-    expect(screen.getByRole("button", { name: "Save template" })).toBeEnabled();
+    // Changing to-state to itself triggers self-loop validation, then restores.
+    await user.click(screen.getAllByRole("combobox", { name: "To state" })[0]!);
+    await user.click(await screen.findByRole("option", { name: "Draft (draft)" }));
+    expect(draft().edges[0]!.to).toBe("draft");
+    expect(screen.getByText("Transition draft → draft cannot loop to the same state.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("combobox", { name: "To state" })[0]!);
+    await user.click(await screen.findByRole("option", { name: "Clarifying (clarifying)" }));
+    await waitFor(() => expect(screen.queryByText(/cannot loop/)).toBeNull());
 
-    const removeDefaults = screen.getAllByRole("button", { name: "Remove default" });
-    await user.click(removeDefaults[1]!);
-    expect(draft().edges[0]!.default_values).toEqual({ priority: "high" });
+    // Turn handover off: receiver scope clears and panel disappears.
+    await user.click(screen.getAllByRole("switch", { name: "Handover required" })[0]!);
+    expect(draft().edges[0]!.handover_required).toBe(false);
+    expect(draft().edges[0]!.receiver_scope).toBeUndefined();
+    expect(screen.queryByRole("group", { name: "Receiver kinds" })).toBeNull();
+    await user.click(screen.getAllByRole("switch", { name: "Comment required" })[0]!);
+    expect(draft().edges[0]!.comment_required).toBe(false);
   });
 
-  it("validates added transitions and restores validity when removed", async () => {
+  it("adds transitions with validation errors and validates receiver scope values", async () => {
     const user = userEvent.setup();
-    renderEditor(ownEditor());
+    renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: /Transitions/ }));
     await screen.findByText("Transition matrix");
 
@@ -246,66 +547,32 @@ describe("TemplateEditor transition matrix", () => {
     expect(screen.getByText("Choose a from state.")).toBeInTheDocument();
     expect(screen.getByText("Choose a to state.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Remove transition 10 → 10" }));
+    await waitFor(() => expect(screen.queryByText("Choose a from state.")).toBeNull());
 
-    const removeButtons = screen.getAllByRole("button", { name: "Remove transition" });
-    await user.click(removeButtons[1]!);
-    await waitFor(() =>
-      expect(screen.queryByText("Choose a from state.")).toBeNull(),
-    );
-    await user.click(screen.getByRole("tab", { name: "Basics" }));
-    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Feature v2" } });
-    expect(screen.getByRole("button", { name: "Save template" })).toBeEnabled();
+    // Clear receiver scope kinds on the handover edge and set an invalid role/id.
+    const receiverKinds = screen.getByRole("group", { name: "Receiver kinds" });
+    await user.click(within(receiverKinds).getByRole("checkbox", { name: "User" }));
+    expect(screen.getByText(/needs at least one receiver kind/)).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Receiver roles")[0]!, {
+      target: { value: "Bad Role" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Receiver user IDs")[0]!, {
+      target: { value: "u-1" },
+    });
+    expect(screen.getByText(/is invalid\./)).toBeInTheDocument();
+    expect(screen.getByText(/must be a canonical UUID/)).toBeInTheDocument();
   });
 });
 
-describe("TemplateEditor states, fields, gates, and acceptances", () => {
-  it("edits workflow states and validates start/terminal rules", async () => {
+describe("TemplateEditor fields, gates, and acceptances tabs", () => {
+  it("adds and configures custom fields with options and typed defaults", async () => {
     const user = userEvent.setup();
-    renderEditor(ownEditor());
-    await user.click(screen.getByRole("tab", { name: /States/ }));
-    expect(await screen.findByText("State set")).toBeInTheDocument();
-    expect(screen.getAllByLabelText("State code")).toHaveLength(10);
-
-    const startSwitches = screen.getAllByRole("switch", { name: "Start" });
-    await user.click(startSwitches[1]!);
-    expect(screen.getByText("Only one state can be the starting state.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
-    await user.click(screen.getAllByRole("switch", { name: "Start" })[1]!);
-    await waitFor(() => expect(screen.queryByText("Only one state can be the starting state.")).toBeNull());
-
-    await user.click(screen.getByRole("button", { name: "Add state" }));
-    const codes = screen.getAllByLabelText("State code");
-    const names = screen.getAllByLabelText("State name");
-    expect(codes).toHaveLength(11);
-    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
-
-    fireEvent.change(codes[10]!, { target: { value: "blocked" } });
-    fireEvent.change(names[10]!, { target: { value: "Blocked" } });
-    const categories = screen.getAllByRole("combobox", { name: "Category" });
-    await user.click(categories[10]!);
-    await user.click(await screen.findByRole("option", { name: "Closed" }));
-    const terminalSwitches = screen.getAllByRole("switch", { name: "Terminal" });
-    await user.click(terminalSwitches[10]!);
-
-    expect(draft().states[10]).toMatchObject({
-      code: "blocked",
-      name: "Blocked",
-      category: "closed",
-      is_terminal: true,
-    });
-    await waitFor(() => expect(screen.queryByText(/validation issue\(s\)/)).toBeNull());
-
-    await user.click(screen.getAllByRole("button", { name: "Remove state" })[10]!);
-    expect(draft().states).toHaveLength(10);
-  });
-
-  it("adds, configures, and removes custom fields with option validation", async () => {
-    const user = userEvent.setup();
-    renderEditor(ownEditor());
+    renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: "Fields & required" }));
     expect(await screen.findByRole("heading", { name: "Fields & required" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("impact")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Required" })).toBeChecked();
+    expect(screen.getAllByRole("switch", { name: "Required" })[0]).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Add field" }));
     expect(screen.getByText("Field key is required.")).toBeInTheDocument();
@@ -315,100 +582,185 @@ describe("TemplateEditor states, fields, gates, and acceptances", () => {
     const labels = screen.getAllByLabelText("Label");
     fireEvent.change(keys[1]!, { target: { value: "customer" } });
     fireEvent.change(labels[1]!, { target: { value: "Customer" } });
-    const types = screen.getAllByRole("combobox", { name: "Type" });
-    await user.click(types[1]!);
+    await user.click(screen.getAllByRole("combobox", { name: "Type" })[1]!);
     await user.click(await screen.findByRole("option", { name: "Single select" }));
-
     expect(screen.getByText("Field customer needs at least one option.")).toBeInTheDocument();
+
     const options = screen.getAllByLabelText("Options")[1]!;
     fireEvent.change(options, { target: { value: "gold\nsilver" } });
-    const defaultValues = screen.getAllByLabelText("Default value");
-    fireEvent.change(defaultValues[1]!, { target: { value: "bronze" } });
-    expect(
-      screen.getByText("Default value for customer must match one of its options."),
-    ).toBeInTheDocument();
-    fireEvent.change(defaultValues[1]!, { target: { value: "gold" } });
-    const requiredSwitches = screen.getAllByRole("switch", { name: "Required" });
-    await user.click(requiredSwitches[1]!);
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[1]!);
+    expect(draft().fields[1]!.default).toBe("gold");
+    await user.click(screen.getAllByRole("combobox", { name: "Default value" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "silver" }));
+    expect(draft().fields[1]!.default).toBe("silver");
 
+    fireEvent.change(options, { target: { value: "gold" } });
+    expect(
+      screen.getByText("Default value for customer must be one of its configured options."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    fireEvent.change(options, { target: { value: "gold\nsilver" } });
+    await user.click(screen.getAllByRole("switch", { name: "Required" })[1]!);
     expect(draft().fields[1]).toMatchObject({
       key: "customer",
       label: "Customer",
       type: "select",
       required: true,
       options: ["gold", "silver"],
-      default_value: "gold",
+      default: "silver",
     });
     expect(validateTemplateConfig(draft())).toEqual([]);
 
-    await user.click(screen.getAllByRole("button", { name: "Remove field" })[1]!);
+    // Switching to a non-option type clears options and the typed default.
+    await user.click(screen.getAllByRole("combobox", { name: "Type" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "Number" }));
+    expect(draft().fields[1]).toMatchObject({ type: "number", options: [] });
+    expect(draft().fields[1]!.default).toBeUndefined();
+    expect(screen.getAllByLabelText("Options")).toHaveLength(1);
+
+    await user.click(screen.getAllByRole("button", { name: "Remove field customer" })[0]!);
     expect(draft().fields).toHaveLength(1);
   });
 
-  it("configures stage gates including sign mode, roles, evidence, exemption, duties, and timeout", async () => {
+  it("supports typed defaults for number, boolean, date, user, and multiselect fields", async () => {
     const user = userEvent.setup();
-    renderEditor(ownEditor());
+    const config = makeFeatureConfig(WORKSPACE_SCOPE);
+    config.fields = [
+      {
+        key: "impact",
+        label: "Impact",
+        type: "select",
+        required: true,
+        default: "high",
+        options: ["high", "low"],
+      },
+      { key: "tags", label: "Tags", type: "multiselect", required: false, options: ["a", "b"] },
+      { key: "flag", label: "Flag", type: "boolean", required: false, options: [] },
+      { key: "estimate", label: "Estimate", type: "number", required: false, options: [] },
+      { key: "due", label: "Due", type: "date", required: false, options: [] },
+      { key: "reviewer", label: "Reviewer", type: "user", required: false, options: [] },
+    ];
+    const record = makeFeatureRecord("tpl-types", WORKSPACE_SCOPE, { state: "draft" });
+    record.fields = config.fields;
+    renderEditor(editorFromOwn(record, WORKSPACE_SCOPE));
+    await user.click(screen.getByRole("tab", { name: "Fields & required" }));
+    await screen.findByRole("heading", { name: "Fields & required" });
+
+    // multiselect
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[1]!);
+    expect(draft().fields[1]!.default).toEqual([]);
+    const tagsGroup = screen.getByRole("group", { name: "Default value" });
+    await user.click(within(tagsGroup).getByRole("checkbox", { name: "b" }));
+    expect(draft().fields[1]!.default).toEqual(["b"]);
+    // boolean
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[2]!);
+    expect(draft().fields[2]!.default).toBe(false);
+    // number (index 4: the enabled boolean field adds its own "Default value" switch)
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[4]!);
+    expect(draft().fields[3]!.default).toBe(0);
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Default value" }), {
+      target: { value: "3.5" },
+    });
+    expect(draft().fields[3]!.default).toBe(3.5);
+    // date
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[5]!);
+    fireEvent.change(screen.getByRole("textbox", { name: "Default value" }), {
+      target: { value: "2026-02-30" },
+    });
+    expect(
+      screen.getByText("Default value for due must be a valid date value."),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Default value" }), {
+      target: { value: "2026-02-28" },
+    });
+    expect(draft().fields[4]!.default).toBe("2026-02-28");
+    // user
+    await user.click(screen.getAllByRole("switch", { name: "Default value" })[6]!);
+    const userInput = screen.getAllByRole("textbox", { name: "Default value" })[1]!;
+    fireEvent.change(userInput, { target: { value: "nope" } });
+    expect(
+      screen.getByText("Default value for reviewer must be a valid user value."),
+    ).toBeInTheDocument();
+    fireEvent.change(userInput, { target: { value: QA_USER_ID } });
+    expect(draft().fields[5]!.default).toBe(QA_USER_ID);
+    expect(validateTemplateConfig(draft())).toEqual([]);
+  });
+
+  it("configures stage gates independently from states", async () => {
+    const user = userEvent.setup();
+    renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: "Stage gates" }));
     expect(await screen.findByRole("heading", { name: "Stage gates" })).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Stage identifier")[0]).toHaveValue("to_baseline_confirm");
+    expect(screen.getAllByLabelText("Gate name")[0]).toHaveValue("Baseline check");
+    expect(screen.getAllByLabelText("Check roles")[0]).toHaveValue("pm, architect");
+    expect(screen.getAllByRole("switch", { name: "Enabled" })[0]).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Add stage gate" }));
-    expect(screen.getAllByText("Gate key is required.").length).toBeGreaterThan(0);
+    expect(screen.getByText("Stage identifier is required.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
 
-    fireEvent.change(screen.getAllByLabelText("Gate key")[1]!, { target: { value: "design_gate" } });
-    fireEvent.change(screen.getAllByLabelText("Gate name")[1]!, { target: { value: "Design gate" } });
-    await user.click(screen.getAllByRole("combobox", { name: "Stage (state)" })[1]!);
-    await user.click(await screen.findByRole("option", { name: "Baselined (baselined)" }));
-    await user.click(screen.getAllByRole("combobox", { name: "Sign-off mode" })[1]!);
-    await user.click(await screen.findByRole("option", { name: "Any one approves" }));
+    fireEvent.change(screen.getAllByLabelText("Stage identifier")[1]!, {
+      target: { value: "Bad Stage" },
+    });
+    expect(
+      screen.getByText(
+        "Stage identifier Bad Stage must start with a letter or digit and use letters, digits, hyphens, or underscores.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Stage identifier")[1]!, {
+      target: { value: "design_gate" },
+    });
+    expect(screen.getAllByText(/needs at least one check role/).length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getAllByLabelText("Gate name")[1]!, {
+      target: { value: "Design gate" },
+    });
     fireEvent.change(screen.getAllByLabelText("Check roles")[1]!, {
       target: { value: "tech_lead, qa" },
     });
-    fireEvent.change(screen.getAllByLabelText("Pass condition")[1]!, {
-      target: { value: "Design approved" },
-    });
-    fireEvent.change(screen.getAllByLabelText("Return condition")[1]!, {
-      target: { value: "Revise design" },
-    });
-    await user.click(screen.getAllByRole("switch", { name: "Handover on pass" })[1]!);
+    await user.click(screen.getAllByRole("combobox", { name: "Countersign mode" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "Any one approves" }));
+    await user.click(screen.getAllByRole("combobox", { name: "Return target" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "Previous stage" }));
+    await user.click(screen.getAllByRole("switch", { name: "Evidence required" })[1]!);
+    await user.click(screen.getAllByRole("switch", { name: "Handover required" })[1]!);
     await user.click(screen.getAllByRole("switch", { name: "Exemption allowed" })[1]!);
     await user.click(screen.getAllByRole("switch", { name: "Separation of duties" })[1]!);
-    fireEvent.change(screen.getAllByLabelText("Timeout reminder (hours, optional)")[1]!, {
-      target: { value: "48" },
-    });
 
-    expect(draft().gates[1]).toMatchObject({
-      key: "design_gate",
+    expect(draft().gates[1]).toEqual({
+      stage: "design_gate",
       name: "Design gate",
-      stage: "baselined",
-      sign_mode: "any",
-      check_roles: ["tech_lead", "qa"],
-      pass_condition: "Design approved",
-      return_condition: "Revise design",
-      handover_required: true,
+      enabled: true,
+      roles: ["tech_lead", "qa"],
+      countersign_mode: "any",
+      evidence_required: true,
       allow_exempt: true,
-      separation_of_duties: true,
-      timeout_hours: 48,
+      separation_of_duties: false,
+      handover_required: true,
+      return_to: "previous",
     });
     expect(validateTemplateConfig(draft())).toEqual([]);
 
-    fireEvent.change(screen.getAllByLabelText("Timeout reminder (hours, optional)")[1]!, {
-      target: { value: "0" },
+    // A stage identifier may equal a state code; duplicate stages are rejected.
+    fireEvent.change(screen.getAllByLabelText("Stage identifier")[1]!, {
+      target: { value: "to_baseline_confirm" },
     });
-    expect(
-      screen.getByText("Timeout for Design gate must be a positive number of hours."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
-
-    await user.click(screen.getAllByRole("button", { name: "Remove stage gate" })[1]!);
+    expect(screen.getByText("Stage identifier to_baseline_confirm is used more than once.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: /^Remove stage gate / })[1]!);
     expect(draft().gates).toHaveLength(1);
   });
 
-  it("configures acceptance stages including kind, verifiers, criteria, evidence, comments, and return path", async () => {
+  it("configures acceptances, gate return targets, and cross-tab return validation", async () => {
     const user = userEvent.setup();
-    renderEditor(ownEditor());
+    renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: "Acceptances" }));
     expect(await screen.findByText("Acceptance stages")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Acceptance key")[0]).toHaveValue("qa");
+    expect(screen.getAllByLabelText("Named verifiers")[0]).toHaveValue(QA_USER_ID);
+    expect(screen.getAllByRole("combobox", { name: "Return target" })[0]).toHaveTextContent(
+      "to_baseline_confirm",
+    );
 
     await user.click(screen.getByRole("button", { name: "Add acceptance" }));
     expect(screen.getByText("Acceptance key is required.")).toBeInTheDocument();
@@ -422,37 +774,49 @@ describe("TemplateEditor states, fields, gates, and acceptances", () => {
     });
     await user.click(screen.getAllByRole("combobox", { name: "Acceptance kind" })[1]!);
     await user.click(await screen.findByRole("option", { name: "User final acceptance" }));
+    expect(screen.getAllByText(/needs at least one verification role or named verifier/).length).toBeGreaterThan(0);
     fireEvent.change(screen.getAllByLabelText("Verification roles")[1]!, {
       target: { value: "user" },
     });
     fireEvent.change(screen.getAllByLabelText("Named verifiers")[1]!, {
       target: { value: "u-owner" },
     });
+    expect(screen.getByText(/has invalid named verifier u-owner/)).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Named verifiers")[1]!, {
+      target: { value: QA_USER_ID },
+    });
+    expect(screen.getAllByText(/needs acceptance criteria/).length).toBeGreaterThan(0);
     fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[1]!, {
       target: { value: "Owner confirms delivery" },
     });
-    expect(
-      screen.getByText("Acceptance User acceptance needs a return path."),
-    ).toBeInTheDocument();
-    await user.click(screen.getAllByRole("combobox", { name: "Return path (state)" })[1]!);
-    await user.click(await screen.findByRole("option", { name: "Handing over (handing_over)" }));
+    await user.click(screen.getAllByRole("combobox", { name: "Return target" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "Resubmit" }));
     await user.click(screen.getAllByRole("switch", { name: "Evidence required" })[1]!);
-    await user.click(screen.getAllByRole("switch", { name: "Comment required" })[1]!);
 
-    expect(draft().acceptances[1]).toMatchObject({
+    expect(draft().acceptances[1]).toEqual({
       key: "user_accept",
       name: "User acceptance",
       kind: "user_final",
       roles: ["user"],
-      assignees: ["u-owner"],
+      assignees: [QA_USER_ID],
       criteria: "Owner confirms delivery",
-      evidence_required: false,
-      comment_required: false,
-      return_path: "handing_over",
+      evidence_required: true,
+      return_to: "resubmit",
     });
     expect(validateTemplateConfig(draft())).toEqual([]);
 
-    await user.click(screen.getAllByRole("button", { name: "Remove acceptance" })[1]!);
+    await user.click(screen.getAllByRole("button", { name: /^Remove acceptance / })[1]!);
     expect(draft().acceptances).toHaveLength(1);
+
+    // First acceptance returns to the gate stage; removing that gate makes it invalid.
+    await user.click(screen.getByRole("tab", { name: "Stage gates" }));
+    await screen.findByRole("heading", { name: "Stage gates" });
+    await user.click(screen.getAllByRole("button", { name: /^Remove stage gate / })[0]!);
+    expect(
+      screen.getByText(
+        "Return target to_baseline_confirm for acceptance QA acceptance must be resubmit or a configured gate stage.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
   });
 });

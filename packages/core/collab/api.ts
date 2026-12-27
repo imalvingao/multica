@@ -11,6 +11,7 @@ import {
   type CollabTemplateList,
   type CollabTemplateListParams,
   type CollabTemplateRecord,
+  type CollabScope,
 } from "./schema";
 
 export const COLLAB_API_BASE = "/api/collab/v1";
@@ -20,7 +21,7 @@ export interface CollabWriteOptions {
 }
 
 export interface CollabUpdateOptions extends CollabWriteOptions {
-  /** Current revision; sent as `If-Match` per contract §3.2. */
+  /** Current revision; sent as `If-Match` per contract §1/§4. */
   rev: number;
 }
 
@@ -36,7 +37,18 @@ export interface CollabTemplateApi {
     config: CollabTemplateConfig,
     options: CollabUpdateOptions,
   ): Promise<CollabTemplateRecord>;
+  /** `POST /templates/{id}/activate`: draft → active. */
+  activateTemplate(
+    id: string,
+    options: CollabUpdateOptions,
+  ): Promise<CollabTemplateRecord>;
+  /** `DELETE /templates/{id}`: archives a draft version. */
   archiveTemplate(
+    id: string,
+    options: CollabUpdateOptions,
+  ): Promise<CollabTemplateRecord | null>;
+  /** `POST /templates/{id}/archive`: deactivates an active version (active → archived). */
+  archiveActiveTemplate(
     id: string,
     options: CollabUpdateOptions,
   ): Promise<CollabTemplateRecord | null>;
@@ -81,16 +93,94 @@ function templatePath(id: string): string {
   return `${COLLAB_API_BASE}/templates/${encodeURIComponent(id)}`;
 }
 
-function templatePayload(config: CollabTemplateConfig): Record<string, unknown> {
-  return {
-    scope: config.scope,
-    type: config.type,
-    fields: config.fields,
-    states: config.states,
-    edges: config.edges,
-    gates: config.gates,
-    acceptances: config.acceptances,
+function encodeScope(scope: CollabScope): Record<string, string> {
+  const out: Record<string, string> = {
+    kind: scope.kind,
+    tenant_id: scope.tenant_id,
   };
+  if (scope.kind !== "tenant" && scope.workspace_id) out.workspace_id = scope.workspace_id;
+  if (scope.kind === "project" && scope.project_id) out.project_id = scope.project_id;
+  return out;
+}
+
+function serializeConfig(config: CollabTemplateConfig) {
+  return {
+    name: config.name,
+    fields: config.fields.map((field) => {
+      const out: Record<string, unknown> = {
+        key: field.key,
+        label: field.label,
+        type: field.type,
+        required: field.required,
+      };
+      if (field.default !== undefined && field.default !== null) out.default = field.default;
+      if (field.options.length > 0) out.options = field.options;
+      return out;
+    }),
+    states: config.states.map((state) => ({
+      code: state.code,
+      name: state.name,
+      initial: state.initial,
+      terminal: state.terminal,
+      baseline_confirmed: state.baseline_confirmed,
+      editable_fields: state.editable_fields,
+      visible_fields: state.visible_fields,
+    })),
+    edges: config.edges.map((edge) => {
+      const out: Record<string, unknown> = {
+        from: edge.from,
+        to: edge.to,
+        required_fields: edge.required_fields,
+        defaults: edge.defaults,
+        editable_fields: edge.editable_fields,
+        comment_required: edge.comment_required,
+        handover_required: edge.handover_required,
+      };
+      if (edge.label.trim()) out.label = edge.label;
+      if (edge.handover_required && edge.receiver_scope) {
+        const receiver: Record<string, unknown> = { kinds: edge.receiver_scope.kinds };
+        if (edge.receiver_scope.roles.length > 0) receiver.roles = edge.receiver_scope.roles;
+        if (edge.receiver_scope.user_ids.length > 0) receiver.user_ids = edge.receiver_scope.user_ids;
+        out.receiver_scope = receiver;
+      }
+      return out;
+    }),
+    gates: config.gates.map((gate) => ({
+      stage: gate.stage,
+      name: gate.name,
+      enabled: gate.enabled,
+      roles: gate.roles,
+      countersign_mode: gate.countersign_mode,
+      evidence_required: gate.evidence_required,
+      allow_exempt: gate.allow_exempt,
+      separation_of_duties: gate.separation_of_duties,
+      handover_required: gate.handover_required,
+      return_to: gate.return_to,
+    })),
+    acceptances: config.acceptances.map((acceptance) => ({
+      key: acceptance.key,
+      name: acceptance.name,
+      kind: acceptance.kind,
+      roles: acceptance.roles,
+      assignees: acceptance.assignees,
+      criteria: acceptance.criteria,
+      evidence_required: acceptance.evidence_required,
+      return_to: acceptance.return_to,
+    })),
+  };
+}
+
+function templateCreatePayload(config: CollabTemplateConfig): Record<string, unknown> {
+  return {
+    scope: encodeScope(config.scope),
+    type: config.type,
+    ...serializeConfig(config),
+  };
+}
+
+/** PATCH accepts only mutable sections; scope and type are immutable. */
+function templateUpdatePayload(config: CollabTemplateConfig): Record<string, unknown> {
+  return serializeConfig(config);
 }
 
 function mergeAllowedActions(
@@ -99,13 +189,13 @@ function mergeAllowedActions(
 ): CollabTemplateRecord {
   return {
     ...record,
-    allowed_actions: envelopeActions.length > 0 ? envelopeActions : record.allowed_actions,
+    allowed_actions: envelopeActions,
   };
 }
 
 function normalizeRecordScope(
   record: CollabTemplateRecord,
-  fallback: CollabTemplateConfig["scope"],
+  fallback: CollabScope,
 ): CollabTemplateRecord {
   return record.scope.tenant_id ? record : { ...record, scope: fallback };
 }
@@ -115,9 +205,11 @@ export const collabTemplateApi: CollabTemplateApi = {
     const query = withQuery(`${COLLAB_API_BASE}/templates`, {
       scope_kind: params.scope.kind,
       tenant_id: params.scope.tenant_id,
-      workspace_id: params.scope.workspace_id,
-      project_id: params.scope.project_id,
+      workspace_id: params.scope.kind === "tenant" ? undefined : params.scope.workspace_id,
+      project_id: params.scope.kind === "project" ? params.scope.project_id : undefined,
+      view: params.view,
       type: params.type,
+      state: params.state,
       limit: params.limit,
       cursor: params.cursor,
     });
@@ -125,7 +217,7 @@ export const collabTemplateApi: CollabTemplateApi = {
     const parsed = parseRead(
       raw,
       CollabTemplateListSchema,
-      { items: [], next_cursor: null, trace_id: "" },
+      { items: [], next_cursor: "", trace_id: "" },
       "GET /api/collab/v1/templates",
     );
     return {
@@ -154,7 +246,7 @@ export const collabTemplateApi: CollabTemplateApi = {
     const raw = await api.request(`${COLLAB_API_BASE}/templates`, {
       method: "POST",
       headers: { "Idempotency-Key": options?.idempotencyKey ?? createIdempotencyKey() },
-      ...jsonBody(templatePayload(config)),
+      ...jsonBody(templateCreatePayload(config)),
     });
     const envelope = parseWrite(raw, CollabTemplateEnvelopeSchema, endpoint);
     return normalizeRecordScope(
@@ -171,7 +263,7 @@ export const collabTemplateApi: CollabTemplateApi = {
         "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
         "If-Match": String(options.rev),
       },
-      ...jsonBody(templatePayload(config)),
+      ...jsonBody(templateUpdatePayload(config)),
     });
     const envelope = parseWrite(raw, CollabTemplateEnvelopeSchema, endpoint);
     return normalizeRecordScope(
@@ -180,10 +272,37 @@ export const collabTemplateApi: CollabTemplateApi = {
     );
   },
 
+  async activateTemplate(id, options) {
+    const endpoint = `POST /api/collab/v1/templates/${id}/activate`;
+    const raw = await api.request(`${templatePath(id)}/activate`, {
+      method: "POST",
+      headers: {
+        "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
+        "If-Match": String(options.rev),
+      },
+    });
+    const envelope = parseWrite(raw, CollabTemplateEnvelopeSchema, endpoint);
+    return mergeAllowedActions(envelope.data, envelope.allowed_actions);
+  },
+
   async archiveTemplate(id, options) {
     const endpoint = `DELETE /api/collab/v1/templates/${id}`;
     const raw = await api.request(templatePath(id), {
       method: "DELETE",
+      headers: {
+        "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
+        "If-Match": String(options.rev),
+      },
+    });
+    if (raw === undefined || raw === null || raw === "") return null;
+    const envelope = parseWrite(raw, CollabTemplateEnvelopeSchema, endpoint);
+    return mergeAllowedActions(envelope.data, envelope.allowed_actions);
+  },
+
+  async archiveActiveTemplate(id, options) {
+    const endpoint = `POST /api/collab/v1/templates/${id}/archive`;
+    const raw = await api.request(`${templatePath(id)}/archive`, {
+      method: "POST",
       headers: {
         "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
         "If-Match": String(options.rev),

@@ -30,16 +30,17 @@ import {
   BUILT_IN_FIELDS,
   COLLAB_TAB_KEYS,
   FIELD_TYPES,
-  GATE_SIGN_MODES,
-  RECEIVER_SCOPES,
-  STATE_CATEGORIES,
+  GATE_COUNTERSIGN_MODES,
+  GATE_RETURN_TARGETS,
+  RECEIVER_KINDS,
   issuesAtPath,
   issuesForTab,
   type CollabScope,
   type CollabTabKey,
   type CollabTemplateConfig,
   type CollabValidationIssue,
-  validateTemplateConfig,
+  type FieldType,
+  type TemplateField,
 } from "@multica/core/collab";
 import { useT } from "../i18n";
 import { useCollabText, type CollabEditorModel } from "./helpers";
@@ -50,14 +51,19 @@ interface TemplateEditorProps {
   editor: CollabEditorModel;
   scope: CollabScope;
   readOnly: boolean;
+  canUpdate: boolean;
+  canActivate: boolean;
+  canArchive: boolean;
   permissionBlocked: boolean;
   issues: CollabValidationIssue[];
   pending: boolean;
   canSubmit: boolean;
   onDraftChange: UpdateDraft;
   onSave: () => void;
+  onActivate: () => void;
   onArchive: () => void;
   onOverride: () => void;
+  onNewVersion?: () => void;
 }
 
 function splitList(value: string): string[] {
@@ -85,7 +91,13 @@ function FieldBlock({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
+      {id ? (
+        <Label htmlFor={id}>{label}</Label>
+      ) : (
+        <span className="flex items-center gap-2 text-body leading-none font-medium select-none">
+          {label}
+        </span>
+      )}
       {children}
       {hint ? <p className="text-caption text-muted-foreground">{hint}</p> : null}
     </div>
@@ -119,523 +131,7 @@ function issueText(
   text: (key: string, options?: Record<string, unknown>) => string,
   issues: CollabValidationIssue[],
 ): string[] {
-  return issues.map((issue) =>
-    text(`validation.${issue.code}`, issue.params ?? {}),
-  );
-}
-
-export function TemplateEditor({
-  editor,
-  scope,
-  readOnly,
-  permissionBlocked,
-  issues,
-  pending,
-  canSubmit,
-  onDraftChange,
-  onSave,
-  onArchive,
-  onOverride,
-}: TemplateEditorProps) {
-  const { t } = useT("collab");
-  const text = useCollabText();
-  const [activeTab, setActiveTab] = React.useState<CollabTabKey>("basics");
-
-  const draft = editor.draft;
-  const scopeLabel = text(`scopeLabel.${scope.kind}`);
-  const sourceLabel = editor.inheritedSource
-    ? text(`scopeLabel.${editor.inheritedSource}`)
-    : scopeLabel;
-
-  const title =
-    editor.mode === "new"
-      ? t(($) => $.editor.newTitle)
-      : editor.mode === "override"
-        ? t(($) => $.editor.overrideTitle, { source: sourceLabel })
-        : editor.mode === "inherited"
-          ? t(($) => $.editor.inheritedTitle)
-          : t(($) => $.editor.editTitle, {
-              type:
-                draft.type.name ||
-                draft.type.code ||
-                t(($) => $.list.noCode),
-            });
-
-  const dirty = JSON.stringify(draft) !== editor.baseline;
-  const locked = readOnly || permissionBlocked;
-  const ownIncomplete =
-    editor.mode === "own" &&
-    !!editor.record &&
-    !!editor.fallbackRecord &&
-    validateTemplateConfig(editor.record).length > 0;
-
-  const stateOptions = React.useMemo(() => {
-    const seen = new Set<string>();
-    const options: Array<{ value: string; label: string }> = [];
-    for (const state of draft.states) {
-      const code = state.code.trim();
-      if (!code || seen.has(code)) continue;
-      seen.add(code);
-      options.push({ value: code, label: state.name ? `${state.name} (${code})` : code });
-    }
-    return options;
-  }, [draft.states]);
-
-  const fromOptions = React.useMemo(
-    () => [{ value: "", label: t(($) => $.transitionsTab.selectPlaceholder) }, ...stateOptions],
-    [stateOptions, t],
-  );
-
-  const tabLabel: Record<CollabTabKey, string> = {
-    basics: t(($) => $.tabs.basics),
-    states: t(($) => $.tabs.states),
-    transitions: t(($) => $.tabs.transitions),
-    fields: t(($) => $.tabs.fields),
-    gates: t(($) => $.tabs.gates),
-    acceptances: t(($) => $.tabs.acceptances),
-  };
-
-  return (
-    <>
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle>{title}</CardTitle>
-                <Badge variant="neutral">{scopeLabel}</Badge>
-                {editor.mode === "inherited" || ownIncomplete ? (
-                  <Badge variant="info">
-                    {t(($) => $.inheritance.sourceBadgeInherited, {
-                      source: text(`scopeLabel.${editor.mode === "own" ? editor.fallbackSource ?? "tenant" : editor.inheritedSource ?? "tenant"}`),
-                    })}
-                  </Badge>
-                ) : editor.mode === "own" ? (
-                  <Badge variant="success">{t(($) => $.inheritance.sourceBadgeOwn)}</Badge>
-                ) : editor.mode === "override" ? (
-                  <Badge variant="warning">{t(($) => $.inheritance.ownOverride)}</Badge>
-                ) : null}
-                {editor.mode === "inherited" ? (
-                  <Badge variant="neutral">{t(($) => $.editor.readOnly)}</Badge>
-                ) : null}
-              </div>
-              <CardDescription>
-                {editor.mode === "inherited"
-                  ? t(($) => $.editor.readOnlyHint)
-                  : editor.mode === "override"
-                    ? t(($) => $.editor.draftOverridesInherited, {
-                        source: sourceLabel,
-                        scope: scopeLabel,
-                      })
-                    : editor.mode === "new"
-                      ? t(($) => $.editor.createNewHint)
-                      : ownIncomplete
-                        ? t(($) => $.inheritance.ownDraftIncomplete)
-                        : t(($) => $.inheritance.ownOverrideHint, { scope: scopeLabel })}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {editor.mode === "inherited" && !permissionBlocked ? (
-                <Button size="sm" onClick={onOverride} disabled={pending}>
-                  {t(($) => $.editor.startOverride)}
-                </Button>
-              ) : null}
-              {editor.mode === "own" && editor.id && !permissionBlocked ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={onArchive}
-                  disabled={pending || readOnly}
-                >
-                  <Trash2 className="size-4" />
-                  {t(($) => $.editor.archive)}
-                </Button>
-              ) : null}
-              {editor.mode !== "inherited" ? (
-                <Button size="sm" onClick={onSave} disabled={!canSubmit || pending || readOnly}>
-                  <Save className="size-4" />
-                  {pending ? t(($) => $.editor.saving) : t(($) => $.editor.save)}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          {editor.mode === "inherited" ? (
-            <Alert>
-              <AlertDescription>
-                {t(($) => $.inheritance.inheritedHint, { source: sourceLabel })}
-              </AlertDescription>
-            </Alert>
-          ) : ownIncomplete ? (
-            <Alert>
-              <AlertDescription>{t(($) => $.inheritance.ownDraftIncomplete)}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          {issues.length > 0 ? (
-            <Alert variant="destructive">
-              <AlertCircle />
-              <AlertTitle>
-                {t(($) => $.editor.validationSummary, { count: issues.length })}
-              </AlertTitle>
-              <AlertDescription>
-                <ul className="mt-1 list-disc space-y-1 pl-4">
-                  {issueText(text, issues).map((message, index) => (
-                    <li key={`${issues[index]?.path ?? index}-${index}`}>{message}</li>
-                  ))}
-                </ul>
-              </AlertDescription>
-            </Alert>
-          ) : null}
-
-          <Tabs
-            value={activeTab}
-            onValueChange={(value) => setActiveTab(value as CollabTabKey)}
-          >
-            <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
-              {COLLAB_TAB_KEYS.map((tab) => {
-                const count = issuesForTab(issues, tab).length;
-                return (
-                  <TabsTrigger key={tab} value={tab} className="flex-none">
-                    {tabLabel[tab]}
-                    {count > 0 ? (
-                      <Badge variant="destructive" className="ml-1">
-                        {t(($) => $.editor.invalidTab, { count })}
-                      </Badge>
-                    ) : null}
-                  </TabsTrigger>
-                );
-              })}
-            </TabsList>
-
-            <TabsContent value="basics">
-              <BasicsTab
-                editor={editor}
-                scopeLabel={scopeLabel}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-            <TabsContent value="states">
-              <StatesTab
-                draft={draft}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-            <TabsContent value="transitions">
-              <TransitionsTab
-                draft={draft}
-                stateOptions={fromOptions}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-            <TabsContent value="fields">
-              <FieldsTab
-                draft={draft}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-            <TabsContent value="gates">
-              <GatesTab
-                draft={draft}
-                stateOptions={fromOptions}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-            <TabsContent value="acceptances">
-              <AcceptancesTab
-                draft={draft}
-                stateOptions={fromOptions}
-                readOnly={locked}
-                issues={issues}
-                onDraftChange={onDraftChange}
-              />
-            </TabsContent>
-          </Tabs>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-            <span className="text-caption text-muted-foreground">
-              {dirty ? t(($) => $.editor.dirty) : t(($) => $.editor.unchanged)}
-            </span>
-            <span className="text-caption text-muted-foreground">
-              {editor.mode === "inherited"
-                ? t(($) => $.inheritance.effectiveInherited, {
-                    source: sourceLabel,
-                    rev: editor.rev ?? 0,
-                  })
-                : ownIncomplete && editor.fallbackRecord
-                  ? t(($) => $.inheritance.effectiveInherited, {
-                      source: text(`scopeLabel.${editor.fallbackSource ?? "tenant"}`),
-                      rev: editor.fallbackRecord.rev,
-                    })
-                  : editor.mode === "own" && editor.rev !== null
-                    ? t(($) => $.inheritance.effectiveOwn, { rev: editor.rev })
-                  : editor.mode === "new"
-                    ? t(($) => $.inheritance.effectiveNone)
-                    : t(($) => $.inheritance.effectiveDraft)}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-    </>
-  );
-}
-
-function BasicsTab({
-  editor,
-  scopeLabel,
-  readOnly,
-  issues,
-  onDraftChange,
-}: {
-  editor: CollabEditorModel;
-  scopeLabel: string;
-  readOnly: boolean;
-  issues: CollabValidationIssue[];
-  onDraftChange: UpdateDraft;
-}) {
-  const { t } = useT("collab");
-  const draft = editor.draft;
-  const codeInvalid = issuesAtPath(issues, "type.code").length > 0;
-  const nameInvalid = issuesAtPath(issues, "type.name").length > 0;
-
-  return (
-    <div className="flex flex-col gap-4 py-3">
-      <div>
-        <h3 className="text-label font-medium">{t(($) => $.basics.title)}</h3>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <FieldBlock
-          id="collab-type-code"
-          label={t(($) => $.basics.code)}
-          hint={t(($) => $.basics.codeHint)}
-        >
-          <Input
-            id="collab-type-code"
-            value={draft.type.code}
-            placeholder={t(($) => $.basics.codePlaceholder)}
-            aria-invalid={codeInvalid || undefined}
-            disabled={readOnly}
-            onChange={(event) =>
-              onDraftChange((next) => {
-                next.type.code = event.target.value;
-              })
-            }
-          />
-        </FieldBlock>
-        <FieldBlock id="collab-type-name" label={t(($) => $.basics.name)}>
-          <Input
-            id="collab-type-name"
-            value={draft.type.name}
-            aria-invalid={nameInvalid || undefined}
-            disabled={readOnly}
-            onChange={(event) =>
-              onDraftChange((next) => {
-                next.type.name = event.target.value;
-              })
-            }
-          />
-        </FieldBlock>
-      </div>
-      <FieldBlock id="collab-type-description" label={t(($) => $.basics.description)}>
-        <Textarea
-          id="collab-type-description"
-          value={draft.type.description}
-          disabled={readOnly}
-          onChange={(event) =>
-            onDraftChange((next) => {
-              next.type.description = event.target.value;
-            })
-          }
-        />
-      </FieldBlock>
-      <div className="flex flex-wrap items-center gap-6">
-        <SwitchField
-          label={t(($) => $.basics.enabled)}
-          checked={draft.type.enabled}
-          disabled={readOnly}
-          onChange={(checked) =>
-            onDraftChange((next) => {
-              next.type.enabled = checked;
-            })
-          }
-        />
-        <div className="flex items-center gap-2 text-caption text-muted-foreground">
-          <span>{t(($) => $.basics.scope)}:</span>
-          <span className="font-medium text-foreground">{scopeLabel}</span>
-        </div>
-      </div>
-      <p className="text-caption text-muted-foreground">{t(($) => $.basics.enabledHint)}</p>
-      {editor.mode === "inherited" ? (
-        <p className="text-caption text-muted-foreground">{t(($) => $.basics.noEditInherited)}</p>
-      ) : null}
-    </div>
-  );
-}
-
-function StatesTab({
-  draft,
-  readOnly,
-  issues,
-  onDraftChange,
-}: {
-  draft: CollabTemplateConfig;
-  readOnly: boolean;
-  issues: CollabValidationIssue[];
-  onDraftChange: UpdateDraft;
-}) {
-  const { t } = useT("collab");
-  const text = useCollabText();
-  const categoryItems = STATE_CATEGORIES.map((category) => ({
-    value: category,
-    label: text(`statesTab.categoryOptions.${category}`),
-  }));
-
-  return (
-    <div className="flex flex-col gap-4 py-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h3 className="text-label font-medium">{t(($) => $.statesTab.title)}</h3>
-          <p className="text-caption text-muted-foreground">
-            {t(($) => $.statesTab.description)}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={readOnly}
-          onClick={() =>
-            onDraftChange((next) => {
-              next.states.push({
-                code: "",
-                name: "",
-                is_start: false,
-                is_terminal: false,
-                category: "normal",
-              });
-            })
-          }
-        >
-          <Plus className="size-4" />
-          {t(($) => $.statesTab.add)}
-        </Button>
-      </div>
-      {draft.states.length === 0 ? (
-        <p className="text-caption text-muted-foreground">{t(($) => $.statesTab.empty)}</p>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {draft.states.map((state, index) => {
-            const codePath = `states.${index}.code`;
-            const namePath = `states.${index}.name`;
-            return (
-              <div
-                key={index}
-                className="grid items-end gap-3 rounded-input border border-border p-3 sm:grid-cols-[1fr_1fr_auto_auto_10rem_auto]"
-              >
-                <FieldBlock label={t(($) => $.statesTab.code)}>
-                  <Input
-                    value={state.code}
-                    aria-label={t(($) => $.statesTab.code)}
-                    aria-invalid={issuesAtPath(issues, codePath).length > 0 || undefined}
-                    disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.states[index]!.code = event.target.value;
-                      })
-                    }
-                  />
-                </FieldBlock>
-                <FieldBlock label={t(($) => $.statesTab.name)}>
-                  <Input
-                    value={state.name}
-                    aria-label={t(($) => $.statesTab.name)}
-                    aria-invalid={issuesAtPath(issues, namePath).length > 0 || undefined}
-                    disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.states[index]!.name = event.target.value;
-                      })
-                    }
-                  />
-                </FieldBlock>
-                <SwitchField
-                  label={t(($) => $.statesTab.start)}
-                  checked={state.is_start}
-                  disabled={readOnly}
-                  onChange={(checked) =>
-                    onDraftChange((next) => {
-                      next.states[index]!.is_start = checked;
-                    })
-                  }
-                />
-                <SwitchField
-                  label={t(($) => $.statesTab.terminal)}
-                  checked={state.is_terminal}
-                  disabled={readOnly}
-                  onChange={(checked) =>
-                    onDraftChange((next) => {
-                      next.states[index]!.is_terminal = checked;
-                    })
-                  }
-                />
-                <FieldBlock label={t(($) => $.statesTab.category)}>
-                  <Select
-                    items={categoryItems}
-                    value={state.category}
-                    onValueChange={(value) =>
-                      onDraftChange((next) => {
-                        next.states[index]!.category = String(
-                          value ?? "normal",
-                        ) as typeof state.category;
-                      })
-                    }
-                    disabled={readOnly}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label={t(($) => $.statesTab.category)}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {categoryItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </FieldBlock>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t(($) => $.statesTab.remove)}
-                  disabled={readOnly}
-                  onClick={() =>
-                    onDraftChange((next) => {
-                      next.states.splice(index, 1);
-                    })
-                  }
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
+  return issues.map((issue) => text(`validation.${issue.code}`, issue.params ?? {}));
 }
 
 function fieldOptionList(draft: CollabTemplateConfig): Array<{ key: string; label: string }> {
@@ -667,24 +163,741 @@ function FieldChecklist({
   onChange: (next: string[]) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5" role="group" aria-label={label}>
       <span className="text-caption font-medium">{label}</span>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {options.map((option) => {
-          return (
-            <label key={option.key} className="flex items-center gap-2 text-caption">
-              <Checkbox
-                checked={selected.includes(option.key)}
-                disabled={readOnly}
-                onCheckedChange={(checked) =>
-                  onChange(toggleValue(selected, option.key, checked === true))
-                }
-              />
-              <span>{option.label}</span>
-            </label>
-          );
-        })}
+        {options.map((option) => (
+          <label key={option.key} className="flex items-center gap-2 text-caption">
+            <Checkbox
+              checked={selected.includes(option.key)}
+              disabled={readOnly}
+              onCheckedChange={(checked) =>
+                onChange(toggleValue(selected, option.key, checked === true))
+              }
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
       </div>
+    </div>
+  );
+}
+
+function defaultForType(field: Pick<TemplateField, "type" | "options">): unknown {
+  switch (field.type) {
+    case "number":
+      return 0;
+    case "boolean":
+      return false;
+    case "select":
+      return field.options[0] ?? "";
+    case "multiselect":
+      return [];
+    default:
+      return "";
+  }
+}
+
+function hasFieldDefault(field: TemplateField): boolean {
+  return field.default !== undefined && field.default !== null;
+}
+
+function TypedValueEditor({
+  fieldType,
+  options,
+  value,
+  readOnly,
+  label,
+  onChange,
+}: {
+  fieldType: FieldType;
+  options: string[];
+  value: unknown;
+  readOnly: boolean;
+  label: string;
+  onChange: (value: unknown) => void;
+}) {
+  const { t } = useT("collab");
+  const text = useCollabText();
+  const selectItems = [
+    { value: "", label: t(($) => $.common.selectPlaceholder) },
+    ...options.map((option) => ({ value: option, label: option })),
+  ];
+
+  if (fieldType === "boolean") {
+    return (
+      <SwitchField
+        label={label}
+        checked={value === true}
+        disabled={readOnly}
+        onChange={onChange}
+      />
+    );
+  }
+  if (fieldType === "select") {
+    const current = typeof value === "string" ? value : "";
+    const items = current && !options.includes(current)
+      ? [...selectItems, { value: current, label: current }]
+      : selectItems;
+    return (
+      <Select
+        items={items}
+        value={current}
+        onValueChange={(next) => onChange(String(next ?? ""))}
+        disabled={readOnly}
+      >
+        <SelectTrigger className="w-full" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {items.map((item) => (
+            <SelectItem key={item.value || "__empty"} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  }
+  if (fieldType === "multiselect") {
+    const selected = Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
+    return (
+      <div className="flex flex-wrap gap-x-4 gap-y-2" role="group" aria-label={label}>
+        {options.map((option) => (
+          <label key={option} className="flex items-center gap-2 text-caption">
+            <Checkbox
+              checked={selected.includes(option)}
+              disabled={readOnly}
+              onCheckedChange={(checked) =>
+                onChange(toggleValue(selected, option, checked === true))
+              }
+            />
+            <span>{option}</span>
+          </label>
+        ))}
+      </div>
+    );
+  }
+  if (fieldType === "number") {
+    const display =
+      typeof value === "number" && Number.isFinite(value)
+        ? String(value)
+        : typeof value === "string"
+          ? value
+          : "";
+    return (
+      <Input
+        type="number"
+        aria-label={label}
+        value={display}
+        disabled={readOnly}
+        onChange={(event) => {
+          const raw = event.target.value;
+          onChange(raw === "" ? "" : Number(raw));
+        }}
+      />
+    );
+  }
+  if (fieldType === "textarea") {
+    return (
+      <Textarea
+        aria-label={label}
+        value={typeof value === "string" ? value : ""}
+        disabled={readOnly}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
+  }
+  return (
+    <Input
+      aria-label={label}
+      value={typeof value === "string" ? value : ""}
+      placeholder={
+        fieldType === "date"
+          ? t(($) => $.fieldsTab.datePlaceholder)
+          : fieldType === "user"
+            ? text("fieldsTab.userPlaceholder")
+            : undefined
+      }
+      disabled={readOnly}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  );
+}
+
+export function TemplateEditor({
+  editor,
+  scope,
+  readOnly,
+  canUpdate,
+  canActivate,
+  canArchive,
+  permissionBlocked,
+  issues,
+  pending,
+  canSubmit,
+  onDraftChange,
+  onSave,
+  onActivate,
+  onArchive,
+  onOverride,
+  onNewVersion,
+}: TemplateEditorProps) {
+  const { t } = useT("collab");
+  const text = useCollabText();
+  const [activeTab, setActiveTab] = React.useState<CollabTabKey>("basics");
+
+  const draft = editor.draft;
+  const scopeLabel = text(`scopeLabel.${scope.kind}`);
+  const sourceLabel = editor.inheritedSource
+    ? text(`scopeLabel.${editor.inheritedSource}`)
+    : scopeLabel;
+  const recordState = editor.record?.state ?? null;
+  const isInherited = editor.mode === "inherited";
+  const isOwnRecord = editor.mode === "own";
+  const isDraftRecord = isOwnRecord && recordState === "draft";
+  const isActiveRecord = isOwnRecord && recordState === "active";
+  const isArchivedRecord = isOwnRecord && recordState === "archived";
+  const locked = readOnly || permissionBlocked || !canUpdate;
+
+  const title =
+    editor.mode === "new"
+      ? t(($) => $.editor.newTitle)
+      : editor.mode === "version"
+        ? t(($) => $.editor.versionTitle, {
+            type: draft.name || draft.type || t(($) => $.list.noCode),
+          })
+        : editor.mode === "override"
+          ? t(($) => $.editor.overrideTitle, { source: sourceLabel })
+          : isInherited
+            ? t(($) => $.editor.inheritedTitle, {
+                type: draft.name || draft.type || t(($) => $.list.noCode),
+              })
+            : isActiveRecord
+              ? t(($) => $.editor.activeTitle, {
+                  type: draft.name || draft.type || t(($) => $.list.noCode),
+                })
+              : isArchivedRecord
+                ? t(($) => $.editor.archivedTitle, {
+                    type: draft.name || draft.type || t(($) => $.list.noCode),
+                  })
+                : t(($) => $.editor.editTitle, {
+                    type: draft.name || draft.type || t(($) => $.list.noCode),
+                  });
+
+  const dirty = JSON.stringify(draft) !== editor.baseline;
+
+  const stateOptions = React.useMemo(() => {
+    const seen = new Set<string>();
+    const options: Array<{ value: string; label: string }> = [];
+    for (const state of draft.states) {
+      const code = state.code.trim();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      options.push({ value: code, label: state.name ? `${state.name} (${code})` : code });
+    }
+    return options;
+  }, [draft.states]);
+
+  const fromOptions = React.useMemo(
+    () => [{ value: "", label: t(($) => $.common.selectPlaceholder) }, ...stateOptions],
+    [stateOptions, t],
+  );
+
+  const tabLabel: Record<CollabTabKey, string> = {
+    basics: t(($) => $.tabs.basics),
+    states: t(($) => $.tabs.states),
+    transitions: t(($) => $.tabs.transitions),
+    fields: t(($) => $.tabs.fields),
+    gates: t(($) => $.tabs.gates),
+    acceptances: t(($) => $.tabs.acceptances),
+  };
+
+  const description = isInherited
+    ? t(($) => $.editor.readOnlyHint)
+    : isActiveRecord
+      ? t(($) => $.editor.activeReadOnlyHint)
+      : isArchivedRecord
+        ? t(($) => $.editor.archivedReadOnlyHint)
+        : editor.mode === "override"
+          ? t(($) => $.editor.draftOverridesInherited, {
+              source: sourceLabel,
+              scope: scopeLabel,
+            })
+          : editor.mode === "version"
+            ? t(($) => $.editor.versionHint, { type: draft.type })
+            : editor.mode === "new"
+              ? t(($) => $.editor.createNewHint)
+              : t(($) => $.editor.draftHint);
+
+  const showActivate =
+    isDraftRecord &&
+    !permissionBlocked &&
+    editor.allowedActions.includes("activate");
+  const showArchive =
+    canArchive &&
+    (isDraftRecord || isActiveRecord) &&
+    !permissionBlocked &&
+    editor.allowedActions.includes("archive");
+  const canNewVersion =
+    (isActiveRecord || isArchivedRecord) && !permissionBlocked && !!onNewVersion;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>{title}</CardTitle>
+              <Badge variant="neutral">{scopeLabel}</Badge>
+              {editor.version !== null ? (
+                <Badge variant="neutral">
+                  {t(($) => $.editor.versionBadge, { version: editor.version })}
+                </Badge>
+              ) : null}
+              {recordState ? (
+                <Badge
+                  variant={
+                    recordState === "active"
+                      ? "success"
+                      : recordState === "archived"
+                        ? "neutral"
+                        : "warning"
+                  }
+                >
+                  {text(`states.${recordState}`)}
+                </Badge>
+              ) : null}
+              {isInherited ? (
+                <Badge variant="info">
+                  {t(($) => $.inheritance.sourceBadgeInherited, { source: sourceLabel })}
+                </Badge>
+              ) : editor.mode === "override" ? (
+                <Badge variant="warning">{t(($) => $.inheritance.ownOverride)}</Badge>
+              ) : editor.mode === "new" || editor.mode === "version" ? (
+                <Badge variant="warning">{text("states.draft")}</Badge>
+              ) : isOwnRecord ? (
+                <Badge variant="success">{t(($) => $.inheritance.sourceBadgeOwn)}</Badge>
+              ) : null}
+              {isInherited || isActiveRecord || isArchivedRecord ? (
+                <Badge variant="neutral">{t(($) => $.editor.readOnly)}</Badge>
+              ) : null}
+            </div>
+            <CardDescription>{description}</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {isInherited && !permissionBlocked ? (
+              <Button size="sm" onClick={onOverride} disabled={pending}>
+                {t(($) => $.editor.startOverride)}
+              </Button>
+            ) : null}
+            {canNewVersion ? (
+              <Button size="sm" variant="outline" onClick={onNewVersion} disabled={pending}>
+                <Plus className="size-4" />
+                {t(($) => $.editor.newVersion)}
+              </Button>
+            ) : null}
+            {showArchive ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onArchive}
+                disabled={pending}
+              >
+                <Trash2 className="size-4" />
+                {isActiveRecord
+                  ? t(($) => $.editor.deactivate)
+                  : t(($) => $.editor.archive)}
+              </Button>
+            ) : null}
+            {showActivate ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={onActivate}
+                disabled={pending || !canActivate || dirty || issues.length > 0}
+              >
+                {pending
+                  ? t(($) => $.editor.activating)
+                  : t(($) => $.editor.activate)}
+              </Button>
+            ) : null}
+            {canUpdate ? (
+              <Button size="sm" onClick={onSave} disabled={!canSubmit || pending}>
+                <Save className="size-4" />
+                {pending ? t(($) => $.editor.saving) : t(($) => $.editor.save)}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {isInherited ? (
+          <Alert>
+            <AlertDescription>
+              {t(($) => $.inheritance.inheritedHint, { source: sourceLabel })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {isDraftRecord && !permissionBlocked && !canUpdate ? (
+          <Alert>
+            <AlertDescription>{t(($) => $.editor.noUpdatePermission)}</AlertDescription>
+          </Alert>
+        ) : null}
+        {isDraftRecord && dirty && showActivate ? (
+          <Alert>
+            <AlertDescription>{t(($) => $.editor.activateNeedsSave)}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        {issues.length > 0 ? (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>
+              {t(($) => $.editor.validationSummary, { count: issues.length })}
+            </AlertTitle>
+            <AlertDescription>
+              <ul className="mt-1 list-disc space-y-1 pl-4">
+                {issueText(text, issues).map((message, index) => (
+                  <li key={`${issues[index]?.path ?? index}-${index}`}>{message}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as CollabTabKey)}
+        >
+          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+            {COLLAB_TAB_KEYS.map((tab) => {
+              const count = issuesForTab(issues, tab).length;
+              return (
+                <TabsTrigger key={tab} value={tab} className="flex-none">
+                  {tabLabel[tab]}
+                  {count > 0 ? (
+                    <Badge variant="destructive" className="ml-1">
+                      {t(($) => $.editor.invalidTab, { count })}
+                    </Badge>
+                  ) : null}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+
+          <TabsContent value="basics">
+            <BasicsTab
+              editor={editor}
+              scopeLabel={scopeLabel}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+          <TabsContent value="states">
+            <StatesTab
+              draft={draft}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+          <TabsContent value="transitions">
+            <TransitionsTab
+              draft={draft}
+              stateOptions={fromOptions}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+          <TabsContent value="fields">
+            <FieldsTab
+              draft={draft}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+          <TabsContent value="gates">
+            <GatesTab
+              draft={draft}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+          <TabsContent value="acceptances">
+            <AcceptancesTab
+              draft={draft}
+              readOnly={locked}
+              issues={issues}
+              onDraftChange={onDraftChange}
+            />
+          </TabsContent>
+        </Tabs>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <span className="text-caption text-muted-foreground">
+            {dirty ? t(($) => $.editor.dirty) : t(($) => $.editor.unchanged)}
+          </span>
+          <span className="text-caption text-muted-foreground">
+            {isInherited && editor.record
+              ? t(($) => $.inheritance.effectiveInherited, {
+                  source: sourceLabel,
+                  rev: editor.record.rev,
+                })
+              : isActiveRecord && editor.version !== null
+                ? t(($) => $.inheritance.effectiveOwnVersion, {
+                    version: editor.version,
+                    rev: editor.rev ?? 0,
+                  })
+                : isArchivedRecord
+                  ? t(($) => $.inheritance.effectiveArchived)
+                  : isDraftRecord
+                    ? t(($) => $.inheritance.effectiveDraft)
+                    : editor.mode === "new" || editor.mode === "override" || editor.mode === "version"
+                      ? t(($) => $.inheritance.effectiveNone)
+                      : t(($) => $.inheritance.effectiveDraft)}
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function BasicsTab({
+  editor,
+  scopeLabel,
+  readOnly,
+  issues,
+  onDraftChange,
+}: {
+  editor: CollabEditorModel;
+  scopeLabel: string;
+  readOnly: boolean;
+  issues: CollabValidationIssue[];
+  onDraftChange: UpdateDraft;
+}) {
+  const { t } = useT("collab");
+  const draft = editor.draft;
+  const codeInvalid = issuesAtPath(issues, "type").length > 0;
+  const nameInvalid = issuesAtPath(issues, "name").length > 0;
+
+  return (
+    <div className="flex flex-col gap-4 py-3">
+      <div>
+        <h3 className="text-label font-medium">{t(($) => $.basics.title)}</h3>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FieldBlock
+          id="collab-type-code"
+          label={t(($) => $.basics.code)}
+          hint={t(($) => $.basics.codeHint)}
+        >
+          <Input
+            id="collab-type-code"
+            value={draft.type}
+            placeholder={t(($) => $.basics.codePlaceholder)}
+            aria-invalid={codeInvalid || undefined}
+            disabled={readOnly || editor.mode === "own"}
+            onChange={(event) =>
+              onDraftChange((next) => {
+                next.type = event.target.value;
+              })
+            }
+          />
+        </FieldBlock>
+        <FieldBlock id="collab-type-name" label={t(($) => $.basics.name)}>
+          <Input
+            id="collab-type-name"
+            value={draft.name}
+            aria-invalid={nameInvalid || undefined}
+            disabled={readOnly}
+            onChange={(event) =>
+              onDraftChange((next) => {
+                next.name = event.target.value;
+              })
+            }
+          />
+        </FieldBlock>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+        <span>{t(($) => $.basics.scope)}:</span>
+        <span className="font-medium text-foreground">{scopeLabel}</span>
+      </div>
+      <p className="text-caption text-muted-foreground">{t(($) => $.basics.nameHint)}</p>
+    </div>
+  );
+}
+
+function StatesTab({
+  draft,
+  readOnly,
+  issues,
+  onDraftChange,
+}: {
+  draft: CollabTemplateConfig;
+  readOnly: boolean;
+  issues: CollabValidationIssue[];
+  onDraftChange: UpdateDraft;
+}) {
+  const { t } = useT("collab");
+  const fieldOptions = fieldOptionList(draft);
+
+  return (
+    <div className="flex flex-col gap-4 py-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <h3 className="text-label font-medium">{t(($) => $.statesTab.title)}</h3>
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.statesTab.description)}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={readOnly}
+          onClick={() =>
+            onDraftChange((next) => {
+              next.states.push({
+                code: "",
+                name: "",
+                initial: false,
+                terminal: false,
+                baseline_confirmed: false,
+                editable_fields: [],
+                visible_fields: [],
+              });
+            })
+          }
+        >
+          <Plus className="size-4" />
+          {t(($) => $.statesTab.add)}
+        </Button>
+      </div>
+      {draft.states.length === 0 ? (
+        <p className="text-caption text-muted-foreground">{t(($) => $.statesTab.empty)}</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {draft.states.map((state, index) => {
+            const codePath = `states.${index}.code`;
+            const namePath = `states.${index}.name`;
+            const stateLabel = state.name || state.code || String(index + 1);
+            return (
+              <div
+                key={index}
+                className="flex flex-col gap-3 rounded-input border border-border p-3"
+              >
+                <div className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+                  <FieldBlock label={t(($) => $.statesTab.code)}>
+                    <Input
+                      value={state.code}
+                      aria-label={`${t(($) => $.statesTab.code)} ${stateLabel}`}
+                      aria-invalid={issuesAtPath(issues, codePath).length > 0 || undefined}
+                      disabled={readOnly}
+                      onChange={(event) =>
+                        onDraftChange((next) => {
+                          next.states[index]!.code = event.target.value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                  <FieldBlock label={t(($) => $.statesTab.name)}>
+                    <Input
+                      value={state.name}
+                      aria-label={`${t(($) => $.statesTab.name)} ${stateLabel}`}
+                      aria-invalid={issuesAtPath(issues, namePath).length > 0 || undefined}
+                      disabled={readOnly}
+                      onChange={(event) =>
+                        onDraftChange((next) => {
+                          next.states[index]!.name = event.target.value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`${t(($) => $.statesTab.remove)} ${stateLabel}`}
+                    disabled={readOnly}
+                    onClick={() =>
+                      onDraftChange((next) => {
+                        next.states.splice(index, 1);
+                      })
+                    }
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </div>
+                <div className="flex flex-wrap gap-x-6 gap-y-2">
+                  <SwitchField
+                    label={t(($) => $.statesTab.initial)}
+                    checked={state.initial}
+                    disabled={readOnly}
+                    onChange={(checked) =>
+                      onDraftChange((next) => {
+                        next.states.forEach((item, itemIndex) => {
+                          item.initial = checked && itemIndex === index;
+                        });
+                      })
+                    }
+                  />
+                  <SwitchField
+                    label={t(($) => $.statesTab.baselineConfirmed)}
+                    checked={state.baseline_confirmed}
+                    disabled={readOnly}
+                    onChange={(checked) =>
+                      onDraftChange((next) => {
+                        next.states.forEach((item, itemIndex) => {
+                          item.baseline_confirmed = checked && itemIndex === index;
+                        });
+                      })
+                    }
+                  />
+                  <SwitchField
+                    label={t(($) => $.statesTab.terminal)}
+                    checked={state.terminal}
+                    disabled={readOnly}
+                    onChange={(checked) =>
+                      onDraftChange((next) => {
+                        next.states[index]!.terminal = checked;
+                      })
+                    }
+                  />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <FieldChecklist
+                    label={t(($) => $.statesTab.editableFields)}
+                    options={fieldOptions}
+                    selected={state.editable_fields}
+                    readOnly={readOnly}
+                    onChange={(next) =>
+                      onDraftChange((draftUpdate) => {
+                        draftUpdate.states[index]!.editable_fields = next;
+                      })
+                    }
+                  />
+                  <FieldChecklist
+                    label={t(($) => $.statesTab.visibleFields)}
+                    options={fieldOptions}
+                    selected={state.visible_fields}
+                    readOnly={readOnly}
+                    onChange={(next) =>
+                      onDraftChange((draftUpdate) => {
+                        draftUpdate.states[index]!.visible_fields = next;
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -705,14 +918,31 @@ function TransitionsTab({
   const { t } = useT("collab");
   const text = useCollabText();
   const fieldOptions = fieldOptionList(draft);
-  const receiverItems = RECEIVER_SCOPES.map((scope) => ({
-    value: scope,
-    label: text(`transitionsTab.receiverOptions.${scope}`),
-  }));
   const fieldSelectItems = fieldOptions.map((field) => ({
     value: field.key,
     label: field.label,
   }));
+  const receiverKindItems = RECEIVER_KINDS.map((kind) => ({
+    value: kind,
+    label: text(`transitionsTab.receiverKindOptions.${kind}`),
+  }));
+
+  function fieldInfo(key: string): { type: FieldType; options: string[] } {
+    for (const field of draft.fields) {
+      if (field.key.trim() === key) return { type: field.type, options: field.options };
+    }
+    const builtinTypes: Record<string, FieldType> = {
+      title: "text",
+      goal: "textarea",
+      scope: "textarea",
+      acceptance_criteria: "textarea",
+      constraints: "textarea",
+      priority: "text",
+      owner: "user",
+      expected_at: "date",
+    };
+    return { type: builtinTypes[key] ?? "text", options: [] };
+  }
 
   return (
     <div className="flex flex-col gap-4 py-3">
@@ -732,14 +962,13 @@ function TransitionsTab({
               next.edges.push({
                 from: "",
                 to: "",
+                label: "",
                 required_fields: [],
-                default_values: {},
-                comment_required: false,
-                receiver_scope: "none",
-                receiver_roles: [],
-                handover_required: false,
+                defaults: {},
                 editable_fields: [],
-                visible_fields: [],
+                comment_required: false,
+                handover_required: false,
+                receiver_scope: undefined,
               });
             })
           }
@@ -755,9 +984,9 @@ function TransitionsTab({
       ) : (
         <div className="flex flex-col gap-4">
           {draft.edges.map((edge, index) => {
-            const defaultEntries = Object.entries(edge.default_values);
+            const defaultEntries = Object.entries(edge.defaults ?? {});
             const availableForDefault = fieldOptions.find(
-              (field) => !(field.key in edge.default_values),
+              (field) => !(field.key in (edge.defaults ?? {})),
             );
             const stateValueItems = (() => {
               const items = [...stateOptions];
@@ -768,13 +997,14 @@ function TransitionsTab({
               }
               return items;
             })();
+            const scopeValues = edge.receiver_scope ?? { kinds: [], roles: [], user_ids: [] };
             return (
               <div
                 key={index}
                 className="flex flex-col gap-4 rounded-input border border-border p-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="grid flex-1 gap-3 sm:grid-cols-2">
+                  <div className="grid flex-1 gap-3 sm:grid-cols-3">
                     <FieldBlock label={t(($) => $.transitionsTab.from)}>
                       <Select
                         items={stateValueItems}
@@ -797,7 +1027,7 @@ function TransitionsTab({
                         </SelectTrigger>
                         <SelectContent>
                           {stateValueItems.map((item) => (
-                            <SelectItem key={item.value} value={item.value}>
+                            <SelectItem key={`from-${item.value}`} value={item.value}>
                               {item.label}
                             </SelectItem>
                           ))}
@@ -833,11 +1063,26 @@ function TransitionsTab({
                         </SelectContent>
                       </Select>
                     </FieldBlock>
+                    <FieldBlock label={t(($) => $.transitionsTab.label)}>
+                      <Input
+                        value={edge.label}
+                        aria-label={t(($) => $.transitionsTab.label)}
+                        aria-invalid={
+                          issuesAtPath(issues, `edges.${index}.label`).length > 0 || undefined
+                        }
+                        disabled={readOnly}
+                        onChange={(event) =>
+                          onDraftChange((next) => {
+                            next.edges[index]!.label = event.target.value;
+                          })
+                        }
+                      />
+                    </FieldBlock>
                   </div>
                   <Button
                     size="icon"
                     variant="ghost"
-                    aria-label={t(($) => $.transitionsTab.remove)}
+                    aria-label={`${t(($) => $.transitionsTab.remove)} ${edge.from || index + 1} → ${edge.to || index + 1}`}
                     disabled={readOnly}
                     onClick={() =>
                       onDraftChange((next) => {
@@ -866,66 +1111,108 @@ function TransitionsTab({
                     disabled={readOnly}
                     onChange={(checked) =>
                       onDraftChange((next) => {
-                        next.edges[index]!.handover_required = checked;
+                        const target = next.edges[index]!;
+                        target.handover_required = checked;
+                        target.receiver_scope = checked
+                          ? target.receiver_scope ?? { kinds: [], roles: [], user_ids: [] }
+                          : undefined;
                       })
                     }
                   />
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <FieldBlock label={t(($) => $.transitionsTab.receiverScope)}>
-                    <Select
-                      items={receiverItems}
-                      value={edge.receiver_scope}
-                      onValueChange={(value) =>
-                        onDraftChange((next) => {
-                          next.edges[index]!.receiver_scope = String(
-                            value ?? "none",
-                          ) as typeof edge.receiver_scope;
-                        })
-                      }
-                      disabled={readOnly}
+                {edge.handover_required ? (
+                  <div className="flex flex-col gap-3 rounded-input border border-border p-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5" role="group" aria-label={t(($) => $.transitionsTab.receiverKinds)}>
+                        <span className="text-caption font-medium">
+                          {t(($) => $.transitionsTab.receiverKinds)}
+                        </span>
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          {receiverKindItems.map((item) => (
+                            <label key={item.value} className="flex items-center gap-2 text-caption">
+                              <Checkbox
+                                checked={scopeValues.kinds.includes(item.value)}
+                                disabled={readOnly}
+                                onCheckedChange={(checked) =>
+                                  onDraftChange((next) => {
+                                    const target = next.edges[index]!;
+                                    const scope = target.receiver_scope ?? {
+                                      kinds: [],
+                                      roles: [],
+                                      user_ids: [],
+                                    };
+                                    scope.kinds = toggleValue(
+                                      scope.kinds,
+                                      item.value,
+                                      checked === true,
+                                    );
+                                    target.receiver_scope = scope;
+                                  })
+                                }
+                              />
+                              <span>{item.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <FieldBlock
+                        label={t(($) => $.transitionsTab.receiverRoles)}
+                        hint={t(($) => $.transitionsTab.receiverRolesHint)}
+                      >
+                        <Input
+                          value={scopeValues.roles.join(", ")}
+                          placeholder={t(($) => $.transitionsTab.receiverRolesPlaceholder)}
+                          aria-label={t(($) => $.transitionsTab.receiverRoles)}
+                          aria-invalid={
+                            issuesAtPath(issues, `edges.${index}.receiver_scope`).length > 0 ||
+                            undefined
+                          }
+                          disabled={readOnly}
+                          onChange={(event) =>
+                            onDraftChange((next) => {
+                              const target = next.edges[index]!;
+                              const scope = target.receiver_scope ?? {
+                                kinds: [],
+                                roles: [],
+                                user_ids: [],
+                              };
+                              scope.roles = splitList(event.target.value);
+                              target.receiver_scope = scope;
+                            })
+                          }
+                        />
+                      </FieldBlock>
+                    </div>
+                    <FieldBlock
+                      label={t(($) => $.transitionsTab.receiverUserIds)}
+                      hint={t(($) => $.transitionsTab.receiverUserIdsHint)}
                     >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-label={t(($) => $.transitionsTab.receiverScope)}
+                      <Input
+                        value={scopeValues.user_ids.join(", ")}
+                        placeholder={t(($) => $.transitionsTab.receiverUserIdsPlaceholder)}
+                        aria-label={t(($) => $.transitionsTab.receiverUserIds)}
                         aria-invalid={
                           issuesAtPath(issues, `edges.${index}.receiver_scope`).length > 0 ||
                           undefined
                         }
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {receiverItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FieldBlock>
-                  <FieldBlock
-                    label={t(($) => $.transitionsTab.receiverRoles)}
-                    hint={t(($) => $.transitionsTab.receiverRolesHint)}
-                  >
-                    <Input
-                      value={edge.receiver_roles.join(", ")}
-                      placeholder={t(($) => $.transitionsTab.receiverRolesPlaceholder)}
-                      aria-label={t(($) => $.transitionsTab.receiverRoles)}
-                      aria-invalid={
-                        issuesAtPath(issues, `edges.${index}.receiver_roles`).length > 0 ||
-                        undefined
-                      }
-                      disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.edges[index]!.receiver_roles = splitList(event.target.value);
-                        })
-                      }
-                    />
-                  </FieldBlock>
-                </div>
+                        disabled={readOnly}
+                        onChange={(event) =>
+                          onDraftChange((next) => {
+                            const target = next.edges[index]!;
+                            const scope = target.receiver_scope ?? {
+                              kinds: [],
+                              roles: [],
+                              user_ids: [],
+                            };
+                            scope.user_ids = splitList(event.target.value);
+                            target.receiver_scope = scope;
+                          })
+                        }
+                      />
+                    </FieldBlock>
+                  </div>
+                ) : null}
 
                 <FieldChecklist
                   label={t(($) => $.transitionsTab.requiredFields)}
@@ -949,26 +1236,15 @@ function TransitionsTab({
                     })
                   }
                 />
-                <FieldChecklist
-                  label={t(($) => $.transitionsTab.visibleFields)}
-                  options={fieldOptions}
-                  selected={edge.visible_fields}
-                  readOnly={readOnly}
-                  onChange={(next) =>
-                    onDraftChange((draftUpdate) => {
-                      draftUpdate.edges[index]!.visible_fields = next;
-                    })
-                  }
-                />
 
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-col">
                       <span className="text-caption font-medium">
-                        {t(($) => $.transitionsTab.defaultValues)}
+                        {t(($) => $.transitionsTab.defaults)}
                       </span>
                       <span className="text-caption text-muted-foreground">
-                        {t(($) => $.transitionsTab.defaultValuesHint)}
+                        {t(($) => $.transitionsTab.defaultsHint)}
                       </span>
                     </div>
                     <Button
@@ -978,8 +1254,12 @@ function TransitionsTab({
                       onClick={() => {
                         if (!availableForDefault) return;
                         const key = availableForDefault.key;
+                        const info = fieldInfo(key);
                         onDraftChange((next) => {
-                          next.edges[index]!.default_values[key] = "";
+                          next.edges[index]!.defaults = {
+                            ...(next.edges[index]!.defaults ?? {}),
+                            [key]: defaultForType({ type: info.type, options: info.options }),
+                          };
                         });
                       }}
                     >
@@ -989,62 +1269,80 @@ function TransitionsTab({
                   </div>
                   {defaultEntries.length > 0 ? (
                     <div className="flex flex-col gap-2">
-                      {defaultEntries.map(([fieldKey, value]) => (
-                        <div key={fieldKey} className="flex flex-wrap items-center gap-2">
-                          <Select
-                            items={fieldSelectItems}
-                            value={fieldKey}
-                            onValueChange={(nextValue) =>
-                              onDraftChange((next) => {
-                                const newKey = String(nextValue ?? fieldKey);
-                                if (newKey === fieldKey) return;
-                                const edgeDraft = next.edges[index]!;
-                                edgeDraft.default_values[newKey] = edgeDraft.default_values[fieldKey] ?? "";
-                                delete edgeDraft.default_values[fieldKey];
-                              })
-                            }
-                            disabled={readOnly}
-                          >
-                            <SelectTrigger
-                              className="w-44"
-                              aria-label={t(($) => $.transitionsTab.field)}
+                      {defaultEntries.map(([fieldKey, value]) => {
+                        const info = fieldInfo(fieldKey);
+                        return (
+                          <div key={fieldKey} className="flex flex-wrap items-center gap-2">
+                            <Select
+                              items={fieldSelectItems}
+                              value={fieldKey}
+                              onValueChange={(nextValue) =>
+                                onDraftChange((next) => {
+                                  const newKey = String(nextValue ?? fieldKey);
+                                  if (newKey === fieldKey) return;
+                                  const edgeDraft = next.edges[index]!;
+                                  const nextDefaults = { ...(edgeDraft.defaults ?? {}) };
+                                  const nextInfo = fieldInfo(newKey);
+                                  nextDefaults[newKey] = defaultForType({
+                                    type: nextInfo.type,
+                                    options: nextInfo.options,
+                                  });
+                                  delete nextDefaults[fieldKey];
+                                  edgeDraft.defaults = nextDefaults;
+                                })
+                              }
+                              disabled={readOnly}
                             >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {fieldSelectItems.map((item) => (
-                                <SelectItem key={item.value} value={item.value}>
-                                  {item.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Input
-                            className="flex-1"
-                            value={value}
-                            aria-label={t(($) => $.transitionsTab.value)}
-                            disabled={readOnly}
-                            onChange={(event) =>
-                              onDraftChange((next) => {
-                                next.edges[index]!.default_values[fieldKey] = event.target.value;
-                              })
-                            }
-                          />
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={t(($) => $.transitionsTab.removeDefault)}
-                            disabled={readOnly}
-                            onClick={() =>
-                              onDraftChange((next) => {
-                                delete next.edges[index]!.default_values[fieldKey];
-                              })
-                            }
-                          >
-                            <X className="size-4" />
-                          </Button>
-                        </div>
-                      ))}
+                              <SelectTrigger
+                                className="w-44"
+                                aria-label={t(($) => $.transitionsTab.field)}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {fieldSelectItems.map((item) => (
+                                  <SelectItem key={item.value} value={item.value}>
+                                    {item.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <div className="min-w-40 flex-1">
+                              <TypedValueEditor
+                                fieldType={info.type}
+                                options={info.options}
+                                value={value}
+                                readOnly={readOnly}
+                                label={`${t(($) => $.transitionsTab.value)} ${fieldKey}`}
+                                onChange={(nextValue) =>
+                                  onDraftChange((next) => {
+                                    next.edges[index]!.defaults = {
+                                      ...(next.edges[index]!.defaults ?? {}),
+                                      [fieldKey]: nextValue,
+                                    };
+                                  })
+                                }
+                              />
+                            </div>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`${t(($) => $.transitionsTab.removeDefault)} ${fieldKey}`}
+                              disabled={readOnly}
+                              onClick={() =>
+                                onDraftChange((next) => {
+                                  const edgeDraft = next.edges[index]!;
+                                  const nextDefaults = { ...(edgeDraft.defaults ?? {}) };
+                                  delete nextDefaults[fieldKey];
+                                  edgeDraft.defaults = nextDefaults;
+                                })
+                              }
+                            >
+                              <X className="size-4" />
+                            </Button>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>
@@ -1096,7 +1394,6 @@ function FieldsTab({
                 type: "text",
                 required: false,
                 options: [],
-                default_value: "",
               });
             })
           }
@@ -1110,68 +1407,79 @@ function FieldsTab({
       ) : (
         <div className="flex flex-col gap-3">
           {draft.fields.map((field, index) => {
-            const hasOptions = field.type === "select" || field.type === "multi_select";
+            const hasOptions = field.type === "select" || field.type === "multiselect";
+            const defaultEnabled = hasFieldDefault(field);
             return (
               <div
                 key={index}
-                className="grid gap-3 rounded-input border border-border p-3 sm:grid-cols-2"
+                className="flex flex-col gap-3 rounded-input border border-border p-3"
               >
-                <FieldBlock label={t(($) => $.fieldsTab.key)}>
-                  <Input
-                    value={field.key}
-                    aria-label={t(($) => $.fieldsTab.key)}
-                    aria-invalid={
-                      issuesAtPath(issues, `fields.${index}.key`).length > 0 || undefined
-                    }
-                    disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.fields[index]!.key = event.target.value;
-                      })
-                    }
-                  />
-                </FieldBlock>
-                <FieldBlock label={t(($) => $.fieldsTab.label)}>
-                  <Input
-                    value={field.label}
-                    aria-label={t(($) => $.fieldsTab.label)}
-                    aria-invalid={
-                      issuesAtPath(issues, `fields.${index}.label`).length > 0 || undefined
-                    }
-                    disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.fields[index]!.label = event.target.value;
-                      })
-                    }
-                  />
-                </FieldBlock>
-                <FieldBlock label={t(($) => $.fieldsTab.type)}>
-                  <Select
-                    items={typeItems}
-                    value={field.type}
-                    onValueChange={(value) =>
-                      onDraftChange((next) => {
-                        next.fields[index]!.type = String(
-                          value ?? "text",
-                        ) as typeof field.type;
-                      })
-                    }
-                    disabled={readOnly}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <FieldBlock label={t(($) => $.fieldsTab.key)}>
+                    <Input
+                      value={field.key}
+                      aria-label={t(($) => $.fieldsTab.key)}
+                      aria-invalid={
+                        issuesAtPath(issues, `fields.${index}.key`).length > 0 || undefined
+                      }
+                      disabled={readOnly}
+                      onChange={(event) =>
+                        onDraftChange((next) => {
+                          next.fields[index]!.key = event.target.value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                  <FieldBlock
+                    label={t(($) => $.fieldsTab.label)}
+                    hint={t(($) => $.fieldsTab.labelHint)}
                   >
-                    <SelectTrigger className="w-full" aria-label={t(($) => $.fieldsTab.type)}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {typeItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </FieldBlock>
-                <div className="flex items-end pb-1">
+                    <Input
+                      value={field.label}
+                      aria-label={t(($) => $.fieldsTab.label)}
+                      aria-invalid={
+                        issuesAtPath(issues, `fields.${index}.label`).length > 0 || undefined
+                      }
+                      disabled={readOnly}
+                      onChange={(event) =>
+                        onDraftChange((next) => {
+                          next.fields[index]!.label = event.target.value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                  <FieldBlock label={t(($) => $.fieldsTab.type)}>
+                    <Select
+                      items={typeItems}
+                      value={field.type}
+                      onValueChange={(value) =>
+                        onDraftChange((next) => {
+                          const target = next.fields[index]!;
+                          const nextType = String(value ?? "text") as FieldType;
+                          if (target.type !== nextType) {
+                            target.type = nextType;
+                            target.options =
+                              nextType === "select" || nextType === "multiselect" ? [] : [];
+                            delete target.default;
+                          }
+                        })
+                      }
+                      disabled={readOnly}
+                    >
+                      <SelectTrigger className="w-full" aria-label={t(($) => $.fieldsTab.type)}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {typeItems.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FieldBlock>
+                </div>
+                <div className="flex flex-wrap gap-x-6 gap-y-2">
                   <SwitchField
                     label={t(($) => $.fieldsTab.required)}
                     checked={field.required}
@@ -1182,9 +1490,30 @@ function FieldsTab({
                       })
                     }
                   />
+                  <SwitchField
+                    label={t(($) => $.fieldsTab.defaultEnabled)}
+                    checked={defaultEnabled}
+                    disabled={readOnly}
+                    onChange={(checked) =>
+                      onDraftChange((next) => {
+                        const target = next.fields[index]!;
+                        if (checked) {
+                          target.default = defaultForType({
+                            type: target.type,
+                            options: target.options,
+                          });
+                        } else {
+                          delete target.default;
+                        }
+                      })
+                    }
+                  />
                 </div>
                 {hasOptions ? (
-                  <FieldBlock label={t(($) => $.fieldsTab.options)}>
+                  <FieldBlock
+                    label={t(($) => $.fieldsTab.options)}
+                    hint={t(($) => $.fieldsTab.optionsHint)}
+                  >
                     <Textarea
                       value={field.options.join("\n")}
                       placeholder={t(($) => $.fieldsTab.optionsPlaceholder)}
@@ -1201,28 +1530,31 @@ function FieldsTab({
                     />
                   </FieldBlock>
                 ) : null}
-                <FieldBlock label={t(($) => $.fieldsTab.defaultValue)}>
-                  <Input
-                    value={field.default_value}
-                    aria-label={t(($) => $.fieldsTab.defaultValue)}
-                    aria-invalid={
-                      issuesAtPath(issues, `fields.${index}.default_value`).length > 0 ||
-                      undefined
-                    }
-                    disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.fields[index]!.default_value = event.target.value;
-                      })
-                    }
-                  />
-                </FieldBlock>
-                <div className="sm:col-span-2">
+                {defaultEnabled ? (
+                  <FieldBlock
+                    label={t(($) => $.fieldsTab.defaultValue)}
+                    hint={t(($) => $.fieldsTab.defaultValueHint, { type: field.type })}
+                  >
+                    <TypedValueEditor
+                      fieldType={field.type}
+                      options={field.options}
+                      value={field.default}
+                      readOnly={readOnly}
+                      label={t(($) => $.fieldsTab.defaultValue)}
+                      onChange={(value) =>
+                        onDraftChange((next) => {
+                          next.fields[index]!.default = value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                ) : null}
+                <div>
                   <Button
                     size="sm"
                     variant="ghost"
                     disabled={readOnly}
-                    aria-label={t(($) => $.fieldsTab.remove)}
+                    aria-label={`${t(($) => $.fieldsTab.remove)} ${field.key || index + 1}`}
                     onClick={() =>
                       onDraftChange((next) => {
                         next.fields.splice(index, 1);
@@ -1244,22 +1576,24 @@ function FieldsTab({
 
 function GatesTab({
   draft,
-  stateOptions,
   readOnly,
   issues,
   onDraftChange,
 }: {
   draft: CollabTemplateConfig;
-  stateOptions: Array<{ value: string; label: string }>;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
-  const signItems = GATE_SIGN_MODES.map((mode) => ({
+  const countersignItems = GATE_COUNTERSIGN_MODES.map((mode) => ({
     value: mode,
-    label: text(`gatesTab.signModeOptions.${mode}`),
+    label: text(`gatesTab.countersignModeOptions.${mode}`),
+  }));
+  const returnItems = GATE_RETURN_TARGETS.map((target) => ({
+    value: target,
+    label: text(`gatesTab.returnToOptions.${target}`),
   }));
 
   return (
@@ -1276,19 +1610,16 @@ function GatesTab({
           onClick={() =>
             onDraftChange((next) => {
               next.gates.push({
-                key: "",
-                name: "",
                 stage: "",
+                name: "",
                 enabled: true,
-                check_roles: [],
-                sign_mode: "all",
-                evidence_required: true,
-                pass_condition: "",
-                return_condition: "",
-                handover_required: false,
+                roles: [],
+                countersign_mode: "all",
+                evidence_required: false,
                 allow_exempt: false,
-                separation_of_duties: false,
-                timeout_hours: null,
+                separation_of_duties: true,
+                handover_required: false,
+                return_to: "current",
               });
             })
           }
@@ -1301,251 +1632,188 @@ function GatesTab({
         <p className="text-caption text-muted-foreground">{t(($) => $.gatesTab.empty)}</p>
       ) : (
         <div className="flex flex-col gap-4">
-          {draft.gates.map((gate, index) => {
-            const gateStateItems = (() => {
-              const items = [...stateOptions];
-              if (gate.stage && !items.some((item) => item.value === gate.stage)) {
-                items.push({ value: gate.stage, label: gate.stage });
-              }
-              return items;
-            })();
-            return (
-              <div
-                key={index}
-                className="flex flex-col gap-3 rounded-input border border-border p-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="grid flex-1 gap-3 sm:grid-cols-2">
-                    <FieldBlock label={t(($) => $.gatesTab.key)}>
-                      <Input
-                        value={gate.key}
-                        aria-label={t(($) => $.gatesTab.key)}
-                        aria-invalid={
-                          issuesAtPath(issues, `gates.${index}.key`).length > 0 || undefined
-                        }
-                        disabled={readOnly}
-                        onChange={(event) =>
-                          onDraftChange((next) => {
-                            next.gates[index]!.key = event.target.value;
-                          })
-                        }
-                      />
-                    </FieldBlock>
-                    <FieldBlock label={t(($) => $.gatesTab.name)}>
-                      <Input
-                        value={gate.name}
-                        aria-label={t(($) => $.gatesTab.name)}
-                        aria-invalid={
-                          issuesAtPath(issues, `gates.${index}.name`).length > 0 || undefined
-                        }
-                        disabled={readOnly}
-                        onChange={(event) =>
-                          onDraftChange((next) => {
-                            next.gates[index]!.name = event.target.value;
-                          })
-                        }
-                      />
-                    </FieldBlock>
-                  </div>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label={t(($) => $.gatesTab.remove)}
-                    disabled={readOnly}
-                    onClick={() =>
-                      onDraftChange((next) => {
-                        next.gates.splice(index, 1);
-                      })
-                    }
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <FieldBlock label={t(($) => $.gatesTab.stage)}>
-                    <Select
-                      items={gateStateItems}
+          {draft.gates.map((gate, index) => (
+            <div
+              key={index}
+              className="flex flex-col gap-3 rounded-input border border-border p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="grid flex-1 gap-3 sm:grid-cols-2">
+                  <FieldBlock label={t(($) => $.gatesTab.stage)} hint={t(($) => $.gatesTab.stageHint)}>
+                    <Input
                       value={gate.stage}
-                      onValueChange={(value) =>
-                        onDraftChange((next) => {
-                          next.gates[index]!.stage = String(value ?? "");
-                        })
-                      }
-                      disabled={readOnly}
-                    >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-label={t(($) => $.gatesTab.stage)}
-                        aria-invalid={
-                          issuesAtPath(issues, `gates.${index}.stage`).length > 0 || undefined
-                        }
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {gateStateItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FieldBlock>
-                  <FieldBlock label={t(($) => $.gatesTab.signMode)}>
-                    <Select
-                      items={signItems}
-                      value={gate.sign_mode}
-                      onValueChange={(value) =>
-                        onDraftChange((next) => {
-                          next.gates[index]!.sign_mode = String(
-                            value ?? "all",
-                          ) as typeof gate.sign_mode;
-                        })
-                      }
-                      disabled={readOnly}
-                    >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-label={t(($) => $.gatesTab.signMode)}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {signItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FieldBlock>
-                  <FieldBlock label={t(($) => $.gatesTab.checkRoles)} hint={t(($) => $.gatesTab.checkRolesHint)}>
-                    <Input
-                      value={gate.check_roles.join(", ")}
-                      aria-label={t(($) => $.gatesTab.checkRoles)}
+                      aria-label={t(($) => $.gatesTab.stage)}
                       aria-invalid={
-                        issuesAtPath(issues, `gates.${index}.check_roles`).length > 0 ||
-                        undefined
+                        issuesAtPath(issues, `gates.${index}.stage`).length > 0 || undefined
                       }
                       disabled={readOnly}
                       onChange={(event) =>
                         onDraftChange((next) => {
-                          next.gates[index]!.check_roles = splitList(event.target.value);
+                          next.gates[index]!.stage = event.target.value;
+                        })
+                      }
+                    />
+                  </FieldBlock>
+                  <FieldBlock label={t(($) => $.gatesTab.name)} hint={t(($) => $.gatesTab.nameHint)}>
+                    <Input
+                      value={gate.name}
+                      aria-label={t(($) => $.gatesTab.name)}
+                      aria-invalid={
+                        issuesAtPath(issues, `gates.${index}.name`).length > 0 || undefined
+                      }
+                      disabled={readOnly}
+                      onChange={(event) =>
+                        onDraftChange((next) => {
+                          next.gates[index]!.name = event.target.value;
                         })
                       }
                     />
                   </FieldBlock>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <FieldBlock label={t(($) => $.gatesTab.passCondition)}>
-                    <Input
-                      value={gate.pass_condition}
-                      aria-label={t(($) => $.gatesTab.passCondition)}
-                      aria-invalid={
-                        issuesAtPath(issues, `gates.${index}.pass_condition`).length > 0 ||
-                        undefined
-                      }
-                      disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.gates[index]!.pass_condition = event.target.value;
-                        })
-                      }
-                    />
-                  </FieldBlock>
-                  <FieldBlock label={t(($) => $.gatesTab.returnCondition)}>
-                    <Input
-                      value={gate.return_condition}
-                      aria-label={t(($) => $.gatesTab.returnCondition)}
-                      aria-invalid={
-                        issuesAtPath(issues, `gates.${index}.return_condition`).length > 0 ||
-                        undefined
-                      }
-                      disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.gates[index]!.return_condition = event.target.value;
-                        })
-                      }
-                    />
-                  </FieldBlock>
-                </div>
-                <div className="flex flex-wrap gap-x-5 gap-y-2">
-                  <SwitchField
-                    label={t(($) => $.gatesTab.enabled)}
-                    checked={gate.enabled}
-                    disabled={readOnly}
-                    onChange={(checked) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.enabled = checked;
-                      })
-                    }
-                  />
-                  <SwitchField
-                    label={t(($) => $.gatesTab.evidenceRequired)}
-                    checked={gate.evidence_required}
-                    disabled={readOnly}
-                    onChange={(checked) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.evidence_required = checked;
-                      })
-                    }
-                  />
-                  <SwitchField
-                    label={t(($) => $.gatesTab.handoverRequired)}
-                    checked={gate.handover_required}
-                    disabled={readOnly}
-                    onChange={(checked) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.handover_required = checked;
-                      })
-                    }
-                  />
-                  <SwitchField
-                    label={t(($) => $.gatesTab.allowExempt)}
-                    checked={gate.allow_exempt}
-                    disabled={readOnly}
-                    onChange={(checked) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.allow_exempt = checked;
-                      })
-                    }
-                  />
-                  <SwitchField
-                    label={t(($) => $.gatesTab.separationOfDuties)}
-                    checked={gate.separation_of_duties}
-                    disabled={readOnly}
-                    onChange={(checked) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.separation_of_duties = checked;
-                      })
-                    }
-                  />
-                </div>
-                <FieldBlock label={t(($) => $.gatesTab.timeoutHours)}>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={`${t(($) => $.gatesTab.remove)} ${gate.stage || index + 1}`}
+                  disabled={readOnly}
+                  onClick={() =>
+                    onDraftChange((next) => {
+                      next.gates.splice(index, 1);
+                    })
+                  }
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <FieldBlock
+                  label={t(($) => $.gatesTab.roles)}
+                  hint={t(($) => $.gatesTab.rolesHint)}
+                >
                   <Input
-                    type="number"
-                    min={1}
-                    className="w-48"
-                    value={gate.timeout_hours ?? ""}
-                    aria-label={t(($) => $.gatesTab.timeoutHours)}
+                    value={gate.roles.join(", ")}
+                    aria-label={t(($) => $.gatesTab.roles)}
                     aria-invalid={
-                      issuesAtPath(issues, `gates.${index}.timeout_hours`).length > 0 ||
-                      undefined
+                      issuesAtPath(issues, `gates.${index}.roles`).length > 0 || undefined
                     }
                     disabled={readOnly}
                     onChange={(event) =>
                       onDraftChange((next) => {
-                        const raw = event.target.value;
-                        next.gates[index]!.timeout_hours =
-                          raw === "" ? null : Number(raw);
+                        next.gates[index]!.roles = splitList(event.target.value);
                       })
                     }
                   />
                 </FieldBlock>
+                <FieldBlock label={t(($) => $.gatesTab.countersignMode)}>
+                  <Select
+                    items={countersignItems}
+                    value={gate.countersign_mode}
+                    onValueChange={(value) =>
+                      onDraftChange((next) => {
+                        next.gates[index]!.countersign_mode = String(
+                          value ?? "all",
+                        ) as typeof gate.countersign_mode;
+                      })
+                    }
+                    disabled={readOnly}
+                  >
+                    <SelectTrigger
+                      className="w-full"
+                      aria-label={t(($) => $.gatesTab.countersignMode)}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {countersignItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FieldBlock>
+                <FieldBlock label={t(($) => $.gatesTab.returnTo)}>
+                  <Select
+                    items={returnItems}
+                    value={gate.return_to}
+                    onValueChange={(value) =>
+                      onDraftChange((next) => {
+                        next.gates[index]!.return_to = String(
+                          value ?? "current",
+                        ) as typeof gate.return_to;
+                      })
+                    }
+                    disabled={readOnly}
+                  >
+                    <SelectTrigger
+                      className="w-full"
+                      aria-label={t(($) => $.gatesTab.returnTo)}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {returnItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FieldBlock>
               </div>
-            );
-          })}
+              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                <SwitchField
+                  label={t(($) => $.gatesTab.enabled)}
+                  checked={gate.enabled}
+                  disabled={readOnly}
+                  onChange={(checked) =>
+                    onDraftChange((next) => {
+                      next.gates[index]!.enabled = checked;
+                    })
+                  }
+                />
+                <SwitchField
+                  label={t(($) => $.gatesTab.evidenceRequired)}
+                  checked={gate.evidence_required}
+                  disabled={readOnly}
+                  onChange={(checked) =>
+                    onDraftChange((next) => {
+                      next.gates[index]!.evidence_required = checked;
+                    })
+                  }
+                />
+                <SwitchField
+                  label={t(($) => $.gatesTab.handoverRequired)}
+                  checked={gate.handover_required}
+                  disabled={readOnly}
+                  onChange={(checked) =>
+                    onDraftChange((next) => {
+                      next.gates[index]!.handover_required = checked;
+                    })
+                  }
+                />
+                <SwitchField
+                  label={t(($) => $.gatesTab.allowExempt)}
+                  checked={gate.allow_exempt}
+                  disabled={readOnly}
+                  onChange={(checked) =>
+                    onDraftChange((next) => {
+                      next.gates[index]!.allow_exempt = checked;
+                    })
+                  }
+                />
+                <SwitchField
+                  label={t(($) => $.gatesTab.separationOfDuties)}
+                  checked={gate.separation_of_duties}
+                  disabled={readOnly}
+                  onChange={(checked) =>
+                    onDraftChange((next) => {
+                      next.gates[index]!.separation_of_duties = checked;
+                    })
+                  }
+                />
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -1554,13 +1822,11 @@ function GatesTab({
 
 function AcceptancesTab({
   draft,
-  stateOptions,
   readOnly,
   issues,
   onDraftChange,
 }: {
   draft: CollabTemplateConfig;
-  stateOptions: Array<{ value: string; label: string }>;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
@@ -1571,6 +1837,9 @@ function AcceptancesTab({
     value: kind,
     label: text(`acceptancesTab.kindOptions.${kind}`),
   }));
+  const gateStages = draft.gates
+    .map((gate) => gate.stage.trim())
+    .filter((stage, index, list) => stage.length > 0 && list.indexOf(stage) === index);
 
   return (
     <div className="flex flex-col gap-4 py-3">
@@ -1591,13 +1860,11 @@ function AcceptancesTab({
                 key: "",
                 name: "",
                 kind: "stage_acceptance",
-                enabled: true,
                 roles: [],
                 assignees: [],
                 criteria: "",
-                evidence_required: true,
-                comment_required: true,
-                return_path: "",
+                evidence_required: false,
+                return_to: "resubmit",
               });
             })
           }
@@ -1613,16 +1880,16 @@ function AcceptancesTab({
       ) : (
         <div className="flex flex-col gap-4">
           {draft.acceptances.map((acceptance, index) => {
-            const acceptanceStateItems = (() => {
-              const items = [...stateOptions];
-              if (
-                acceptance.return_path &&
-                !items.some((item) => item.value === acceptance.return_path)
-              ) {
-                items.push({ value: acceptance.return_path, label: acceptance.return_path });
-              }
-              return items;
-            })();
+            const returnItems = [
+              { value: "resubmit", label: t(($) => $.acceptancesTab.returnToResubmit) },
+              ...gateStages.map((stage) => ({ value: stage, label: stage })),
+            ];
+            if (
+              acceptance.return_to &&
+              !returnItems.some((item) => item.value === acceptance.return_to)
+            ) {
+              returnItems.push({ value: acceptance.return_to, label: acceptance.return_to });
+            }
             return (
               <div
                 key={index}
@@ -1646,7 +1913,10 @@ function AcceptancesTab({
                         }
                       />
                     </FieldBlock>
-                    <FieldBlock label={t(($) => $.acceptancesTab.name)}>
+                    <FieldBlock
+                      label={t(($) => $.acceptancesTab.name)}
+                      hint={t(($) => $.acceptancesTab.nameHint)}
+                    >
                       <Input
                         value={acceptance.name}
                         aria-label={t(($) => $.acceptancesTab.name)}
@@ -1694,7 +1964,7 @@ function AcceptancesTab({
                   <Button
                     size="icon"
                     variant="ghost"
-                    aria-label={t(($) => $.acceptancesTab.remove)}
+                    aria-label={`${t(($) => $.acceptancesTab.remove)} ${acceptance.key || index + 1}`}
                     disabled={readOnly}
                     onClick={() =>
                       onDraftChange((next) => {
@@ -1732,6 +2002,10 @@ function AcceptancesTab({
                     <Input
                       value={acceptance.assignees.join(", ")}
                       aria-label={t(($) => $.acceptancesTab.assignees)}
+                      aria-invalid={
+                        issuesAtPath(issues, `acceptances.${index}.assignees`).length > 0 ||
+                        undefined
+                      }
                       disabled={readOnly}
                       onChange={(event) =>
                         onDraftChange((next) => {
@@ -1759,31 +2033,31 @@ function AcceptancesTab({
                 </FieldBlock>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <FieldBlock
-                    label={t(($) => $.acceptancesTab.returnPath)}
-                    hint={t(($) => $.acceptancesTab.returnPathHint)}
+                    label={t(($) => $.acceptancesTab.returnTo)}
+                    hint={t(($) => $.acceptancesTab.returnToHint)}
                   >
                     <Select
-                      items={acceptanceStateItems}
-                      value={acceptance.return_path}
+                      items={returnItems}
+                      value={acceptance.return_to}
                       onValueChange={(value) =>
                         onDraftChange((next) => {
-                          next.acceptances[index]!.return_path = String(value ?? "");
+                          next.acceptances[index]!.return_to = String(value ?? "resubmit");
                         })
                       }
                       disabled={readOnly}
                     >
                       <SelectTrigger
                         className="w-full"
-                        aria-label={t(($) => $.acceptancesTab.returnPath)}
+                        aria-label={t(($) => $.acceptancesTab.returnTo)}
                         aria-invalid={
-                          issuesAtPath(issues, `acceptances.${index}.return_path`).length > 0 ||
+                          issuesAtPath(issues, `acceptances.${index}.return_to`).length > 0 ||
                           undefined
                         }
                       >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {acceptanceStateItems.map((item) => (
+                        {returnItems.map((item) => (
                           <SelectItem key={item.value} value={item.value}>
                             {item.label}
                           </SelectItem>
@@ -1792,16 +2066,6 @@ function AcceptancesTab({
                     </Select>
                   </FieldBlock>
                   <div className="flex flex-wrap gap-x-5 gap-y-2 pt-6">
-                    <SwitchField
-                      label={t(($) => $.acceptancesTab.enabled)}
-                      checked={acceptance.enabled}
-                      disabled={readOnly}
-                      onChange={(checked) =>
-                        onDraftChange((next) => {
-                          next.acceptances[index]!.enabled = checked;
-                        })
-                      }
-                    />
                     <SwitchField
                       label={t(($) => $.acceptancesTab.evidenceRequired)}
                       checked={acceptance.evidence_required}
@@ -1812,21 +2076,8 @@ function AcceptancesTab({
                         })
                       }
                     />
-                    <SwitchField
-                      label={t(($) => $.acceptancesTab.commentRequired)}
-                      checked={acceptance.comment_required}
-                      disabled={readOnly}
-                      onChange={(checked) =>
-                        onDraftChange((next) => {
-                          next.acceptances[index]!.comment_required = checked;
-                        })
-                      }
-                    />
                   </div>
                 </div>
-                <p className="text-caption text-muted-foreground">
-                  {t(($) => $.acceptancesTab.resultOptions)}
-                </p>
               </div>
             );
           })}

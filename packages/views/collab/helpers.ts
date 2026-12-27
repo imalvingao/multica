@@ -13,6 +13,7 @@ import {
   type CollabScopeKind,
   type CollabTemplateConfig,
   type CollabTemplateRecord,
+  type TemplateAction,
 } from "@multica/core/collab";
 import { useT } from "../i18n";
 
@@ -126,22 +127,29 @@ export function snapshotConfig(config: CollabTemplateConfig): string {
 }
 
 export interface CollabEditorModel {
-  mode: "new" | "own" | "inherited" | "override";
+  mode: "new" | "own" | "inherited" | "override" | "version";
   id: string | null;
   rev: number | null;
+  version: number | null;
   typeCode: string;
   draft: CollabTemplateConfig;
   baseline: string;
-  /** Source record for an own edit or inherited preview. */
+  /** Source record for an own edit, inherited preview, override, or new version. */
   record: CollabTemplateRecord | null;
   inheritedSource: CollabScopeKind | null;
-  /** Inherited template that stays effective while an own draft is incomplete. */
-  fallbackRecord: CollabTemplateRecord | null;
-  fallbackSource: CollabScopeKind | null;
+  /** Server-provided actions for the opened record; empty for new drafts. */
+  allowedActions: TemplateAction[];
 }
 
 function configForScope(record: CollabTemplateRecord, scope: CollabScope): CollabTemplateConfig {
   return { ...cloneTemplateConfig(templateConfigOf(record)), scope: { ...scope } };
+}
+
+function allowedActionsOf(record: CollabTemplateRecord): TemplateAction[] {
+  return record.allowed_actions.filter(
+    (action): action is TemplateAction =>
+      action === "update" || action === "activate" || action === "archive",
+  );
 }
 
 export function editorFromOwn(
@@ -153,13 +161,13 @@ export function editorFromOwn(
     mode: "own",
     id: record.id,
     rev: record.rev,
-    typeCode: record.type.code.trim(),
+    version: record.version,
+    typeCode: record.type.trim(),
     draft: config,
     baseline: snapshotConfig(config),
     record,
     inheritedSource: null,
-    fallbackRecord: null,
-    fallbackSource: null,
+    allowedActions: allowedActionsOf(record),
   };
 }
 
@@ -173,13 +181,13 @@ export function editorFromInherited(
     mode: "inherited",
     id: record.id,
     rev: record.rev,
-    typeCode: record.type.code.trim(),
+    version: record.version,
+    typeCode: record.type.trim(),
     draft: config,
     baseline: snapshotConfig(config),
     record,
     inheritedSource,
-    fallbackRecord: null,
-    fallbackSource: null,
+    allowedActions: [],
   };
 }
 
@@ -189,13 +197,13 @@ export function editorNew(scope: CollabScope): CollabEditorModel {
     mode: "new",
     id: null,
     rev: null,
+    version: null,
     typeCode: "",
     draft: config,
     baseline: snapshotConfig(config),
     record: null,
     inheritedSource: null,
-    fallbackRecord: null,
-    fallbackSource: null,
+    allowedActions: [],
   };
 }
 
@@ -210,13 +218,69 @@ export function editorFromOverride(
     mode: "override",
     id: null,
     rev: null,
+    version: null,
     record: inherited,
     baseline: snapshotConfig(preview.draft),
+    allowedActions: [],
+  };
+}
+
+/** Start a new draft version copied from an existing own template. */
+export function editorFromVersion(
+  source: CollabTemplateRecord,
+  scope: CollabScope,
+): CollabEditorModel {
+  const config = configForScope(source, scope);
+  return {
+    mode: "version",
+    id: null,
+    rev: null,
+    version: null,
+    typeCode: source.type.trim(),
+    draft: config,
+    baseline: snapshotConfig(config),
+    record: source,
+    inheritedSource: null,
+    allowedActions: [],
   };
 }
 
 export function isEditorDirty(editor: CollabEditorModel | null): boolean {
   return !!editor && snapshotConfig(editor.draft) !== editor.baseline;
+}
+
+/** Own draft records are editable; active and archived versions are immutable. */
+export function isEditorRecordEditable(editor: CollabEditorModel | null): boolean {
+  if (!editor) return false;
+  if (editor.mode === "inherited") return false;
+  if (editor.mode === "new" || editor.mode === "override" || editor.mode === "version") {
+    return true;
+  }
+  return editor.record?.state === "draft";
+}
+
+export function editorCanUpdate(editor: CollabEditorModel | null, permissionBlocked: boolean): boolean {
+  if (!editor || permissionBlocked || !isEditorRecordEditable(editor)) return false;
+  if (editor.mode === "own") return editor.allowedActions.includes("update");
+  return true;
+}
+
+export function editorCanActivate(
+  editor: CollabEditorModel | null,
+  permissionBlocked: boolean,
+): boolean {
+  if (!editor || permissionBlocked || editor.mode !== "own") return false;
+  return editor.record?.state === "draft" && editor.allowedActions.includes("activate");
+}
+
+export function editorCanArchive(
+  editor: CollabEditorModel | null,
+  permissionBlocked: boolean,
+): boolean {
+  if (!editor || permissionBlocked || editor.mode !== "own") return false;
+  const state = editor.record?.state;
+  if (state !== "draft" && state !== "active") return false;
+  return editor.allowedActions.includes("archive");
 }
 
 export function updateEditorDraft(
@@ -265,8 +329,8 @@ export function diffConfigPaths(
     paths.push(path || "(root)");
   };
   const pick = (config: CollabTemplateConfig) => ({
-    scope: config.scope,
     type: config.type,
+    name: config.name,
     fields: config.fields,
     states: config.states,
     edges: config.edges,

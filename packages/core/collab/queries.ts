@@ -1,6 +1,11 @@
 import { queryOptions } from "@tanstack/react-query";
 import { collabTemplateApi } from "./api";
-import type { CollabScope, CollabTemplateRecord } from "./schema";
+import type {
+  CollabScope,
+  CollabTemplateRecord,
+  TemplateLifecycle,
+  TemplateView,
+} from "./schema";
 import { scopeKey } from "./inheritance";
 
 /**
@@ -16,6 +21,13 @@ export interface CollabIdentity {
   permissionVersion?: string | number | null;
 }
 
+export interface CollabTemplateListQueryParams {
+  view?: TemplateView;
+  type?: string;
+  state?: TemplateLifecycle;
+  enabled?: boolean;
+}
+
 export const collabKeys = {
   all: () => ["collab"] as const,
   templatesBase: (identity: CollabIdentity, scope: CollabScope) =>
@@ -29,25 +41,56 @@ export const collabKeys = {
       "templates",
       scopeKey(scope),
     ] as const,
-  templates: (identity: CollabIdentity, scope: CollabScope, type?: string) =>
-    [...collabKeys.templatesBase(identity, scope), type ?? "all"] as const,
+  templates: (
+    identity: CollabIdentity,
+    scope: CollabScope,
+    params?: Pick<CollabTemplateListQueryParams, "view" | "type" | "state">,
+  ) =>
+    [
+      ...collabKeys.templatesBase(identity, scope),
+      params?.view ?? "effective",
+      params?.state ?? "all",
+      params?.type ?? "all",
+    ] as const,
   template: (identity: CollabIdentity, scope: CollabScope, id: string) =>
     [...collabKeys.templatesBase(identity, scope), "detail", id] as const,
 };
 
+const MAX_LIST_PAGES = 20;
+const LIST_PAGE_LIMIT = 500;
+
 export function collabTemplateListOptions(
   identity: CollabIdentity,
   scope: CollabScope,
-  params?: { type?: string; enabled?: boolean },
+  params?: CollabTemplateListQueryParams,
 ) {
+  const view = params?.view ?? "effective";
   return queryOptions<CollabTemplateRecord[]>({
-    queryKey: collabKeys.templates(identity, scope, params?.type),
+    queryKey: collabKeys.templates(identity, scope, {
+      view,
+      type: params?.type,
+      state: params?.state,
+    }),
     queryFn: async ({ signal }) => {
-      const list = await collabTemplateApi.listTemplates(
-        { scope, type: params?.type },
-        signal,
-      );
-      return list.items;
+      const items: CollabTemplateRecord[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+        const list = await collabTemplateApi.listTemplates(
+          {
+            scope,
+            view,
+            type: params?.type,
+            state: params?.state,
+            limit: LIST_PAGE_LIMIT,
+            cursor,
+          },
+          signal,
+        );
+        items.push(...list.items);
+        if (!list.next_cursor) break;
+        cursor = list.next_cursor;
+      }
+      return items;
     },
     enabled: params?.enabled ?? true,
   });
