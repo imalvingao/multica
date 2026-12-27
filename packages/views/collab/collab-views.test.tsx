@@ -583,6 +583,12 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
       from: undefined,
       to: undefined,
     });
+
+    // Local filtering mirrors the server's case-sensitive prefix match.
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "SYNC." } });
+    await waitFor(() =>
+      expect(screen.getByText("No audit records match these filters")).toBeInTheDocument(),
+    );
   });
 
   it("shows the server truncation notice when an audit export is truncated", async () => {

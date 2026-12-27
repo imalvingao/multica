@@ -97,7 +97,7 @@ function auditKey(record: CollabAuditRecord, index: number): string {
 }
 
 function filterAuditRecords(records: CollabAuditRecord[], filters: AuditFilters): CollabAuditRecord[] {
-  const action = filters.action.trim().toLowerCase();
+  const action = filters.action.trim();
   const actorId = filters.actorId.trim();
   const fromMs = auditBoundary(filters.from, false);
   const toMs = auditBoundary(filters.to, true);
@@ -106,7 +106,7 @@ function filterAuditRecords(records: CollabAuditRecord[], filters: AuditFilters)
   return records.filter((record) => {
     if (filters.category && record.category !== filters.category) return false;
     // The server `action_prefix` filter is case-sensitive prefix matching.
-    if (action && !record.action.toLowerCase().startsWith(action)) return false;
+    if (action && !record.action.startsWith(action)) return false;
     if (filters.actorType && record.actor_type !== filters.actorType) return false;
     if (actorId && record.actor_id !== actorId) return false;
     if (filters.result && record.result !== filters.result) return false;
