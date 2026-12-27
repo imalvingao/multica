@@ -17,6 +17,7 @@ type syncWorkItem struct {
 	tenantID      uuid.UUID
 	eventID       uuid.UUID
 	outboxAttempt int
+	outboxRev     int64
 	createdBy     uuid.UUID
 }
 
@@ -130,7 +131,7 @@ func (w *SyncWorker) claim(ctx context.Context, now time.Time) (syncWorkItem, bo
 	claimed := false
 	aerr := pgSyncWithTx(ctx, w.store.db, func(tx pgx.Tx) *Error {
 		row := tx.QueryRow(ctx, `
-			SELECT o.id::text, o.tenant_id::text, o.event_id::text, o.attempt, sr.created_by::text
+			SELECT o.id::text, o.tenant_id::text, o.event_id::text, o.attempt, o.rev, sr.created_by::text
 			FROM collab.outbox o
 			JOIN collab.sync_record sr ON sr.tenant_id = o.tenant_id AND sr.event_id = o.event_id
 			WHERE o.destination = $1
@@ -142,8 +143,9 @@ func (w *SyncWorker) claim(ctx context.Context, now time.Time) (syncWorkItem, bo
 		var (
 			outboxID, tenantID, eventID, createdBy string
 			attempt                                int
+			outboxRev                              int64
 		)
-		if err := row.Scan(&outboxID, &tenantID, &eventID, &attempt, &createdBy); err != nil {
+		if err := row.Scan(&outboxID, &tenantID, &eventID, &attempt, &outboxRev, &createdBy); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
@@ -166,11 +168,15 @@ func (w *SyncWorker) claim(ctx context.Context, now time.Time) (syncWorkItem, bo
 			return ErrInternal()
 		}
 		nextAttempt := attempt + 1
+		// outbox.rev is a monotonic fencing token that every retry and claim
+		// advances. attempt remains the retry-cycle budget counter and may reset
+		// on a manual retry without revoking the unique claim token.
+		nextRev := outboxRev + 1
 		if _, err := tx.Exec(ctx, `
 			UPDATE collab.outbox
-			SET status = 'leased', lease = $1, attempt = $2, updated_by = $3::uuid, updated_at = $4, rev = rev + 1
-			WHERE id = $5::uuid`,
-			now.Add(w.LeaseDuration), nextAttempt, uuidArg(creatorUUID), now, uuidArg(outboxUUID)); err != nil {
+			SET status = 'leased', lease = $1, attempt = $2, updated_by = $3::uuid, updated_at = $4, rev = $5
+			WHERE id = $6::uuid`,
+			now.Add(w.LeaseDuration), nextAttempt, uuidArg(creatorUUID), now, nextRev, uuidArg(outboxUUID)); err != nil {
 			return mapPeoplePGError(err, nil)
 		}
 		// Attempt counters account for a manual retry offset plus attempts
@@ -182,7 +188,7 @@ func (w *SyncWorker) claim(ctx context.Context, now time.Time) (syncWorkItem, bo
 			nextAttempt, now, uuidArg(creatorUUID), uuidArg(tenantUUID), uuidArg(eventUUID)); err != nil {
 			return mapPeoplePGError(err, nil)
 		}
-		work = syncWorkItem{outboxID: outboxUUID, tenantID: tenantUUID, eventID: eventUUID, outboxAttempt: nextAttempt, createdBy: creatorUUID}
+		work = syncWorkItem{outboxID: outboxUUID, tenantID: tenantUUID, eventID: eventUUID, outboxAttempt: nextAttempt, outboxRev: nextRev, createdBy: creatorUUID}
 		claimed = true
 		return nil
 	})
@@ -316,9 +322,9 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 		return syncProcessOutcome{}, err
 	}
-	// The outbox attempt is a fencing token. Lock the row and verify this
-	// worker still owns the current lease before reading or writing any
-	// projection or delivery state.
+	// The outbox row revision is the unique monotonic fencing token. Lock the
+	// row and verify this worker still owns the exact claim before reading or
+	// writing any projection or delivery state.
 	held, holdErr := w.claimHeldTx(ctx, tx, work)
 	if holdErr != nil {
 		return syncProcessOutcome{}, holdErr
@@ -353,6 +359,29 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 		}
 		return syncProcessOutcome{skipped: true}, nil
 	}
+	// The event is contiguous. A lower/equal source version or sequence is
+	// acknowledged without overwriting state, but its sequence still advances
+	// the contiguous cursor.
+	if state.exists && (parsed.SourceVersion <= state.appliedVersion || event.Seq <= state.appliedSeq) {
+		reason := fmt.Sprintf("stale event skipped: source_version %d (applied %d), seq %d (applied %d)",
+			parsed.SourceVersion, state.appliedVersion, event.Seq, state.appliedSeq)
+		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, true, now, reason); aerr != nil {
+			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
+		}
+		return syncProcessOutcome{skipped: true}, nil
+	}
+
+	// Validate every reference before any placeholder or projection write, so
+	// an out-of-order event for a new object cannot persist unverified
+	// requirement_ids, parent_id, or content while waiting for its predecessor.
+	baselineRefs, reject := w.validateReferencesTx(ctx, tx, event, parsed)
+	if reject != nil {
+		if aerr := w.handlePermanentFailureTx(ctx, tx, work, event, &parsed, reject, now); aerr != nil {
+			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
+		}
+		return syncProcessOutcome{reject: reject, auditFail: true, parsed: &parsed}, nil
+	}
+
 	if event.Seq > state.processedSeq+1 {
 		missingSeq := state.processedSeq + 1
 		var blockedOn *uuid.UUID
@@ -371,26 +400,6 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 		}
 		return syncProcessOutcome{pending: true}, nil
-	}
-
-	// The event is contiguous. A lower/equal source version or sequence is
-	// acknowledged without overwriting state, but its sequence still advances
-	// the contiguous cursor.
-	if state.exists && (parsed.SourceVersion <= state.appliedVersion || event.Seq <= state.appliedSeq) {
-		reason := fmt.Sprintf("stale event skipped: source_version %d (applied %d), seq %d (applied %d)",
-			parsed.SourceVersion, state.appliedVersion, event.Seq, state.appliedSeq)
-		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, true, now, reason); aerr != nil {
-			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
-		}
-		return syncProcessOutcome{skipped: true}, nil
-	}
-
-	baselineRefs, reject := w.validateReferencesTx(ctx, tx, event, parsed)
-	if reject != nil {
-		if aerr := w.handlePermanentFailureTx(ctx, tx, work, event, &parsed, reject, now); aerr != nil {
-			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
-		}
-		return syncProcessOutcome{reject: reject, auditFail: true, parsed: &parsed}, nil
 	}
 
 	// Parent release dependency: the parent projection must be applied.
@@ -464,15 +473,16 @@ func syncCursorSource(objectType string) string {
 func (w *SyncWorker) claimHeldTx(ctx context.Context, tx pgx.Tx, work syncWorkItem) (bool, error) {
 	var status string
 	var attempt int
-	err := tx.QueryRow(ctx, `SELECT status, attempt FROM collab.outbox WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`,
-		uuidArg(work.outboxID), uuidArg(work.tenantID)).Scan(&status, &attempt)
+	var rev int64
+	err := tx.QueryRow(ctx, `SELECT status, attempt, rev FROM collab.outbox WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`,
+		uuidArg(work.outboxID), uuidArg(work.tenantID)).Scan(&status, &attempt, &rev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return status == "leased" && attempt == work.outboxAttempt, nil
+	return status == "leased" && attempt == work.outboxAttempt && rev == work.outboxRev, nil
 }
 
 func (w *SyncWorker) validateReferencesTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, parsed parsedSyncObject) ([]syncBaselineRef, *syncReject) {

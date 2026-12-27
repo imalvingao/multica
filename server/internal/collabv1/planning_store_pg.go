@@ -22,7 +22,7 @@ type PGPlanningStore struct {
 }
 
 // NewPGPlanningStore creates a PostgreSQL-backed PlanningStore.
-func NewPGPlanningStore(db PeopleDB) *PGPlanningStore { return &PGPlanningStore{db: db} }
+func NewPGPlanningStore(db PeopleDB) *PGPlanningStore { return &PGPlanningStore{db: bindTxDB(db)} }
 
 const iterationSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, name, goal, start_at, end_at, state, source_version, sync_status, COALESCE(sync_event_id::text, ''), synced_at, archived_at`
 

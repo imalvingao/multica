@@ -309,7 +309,7 @@ func insertNoteWith(ctx context.Context, q PGExecutor, rec NoteRecord, actor str
 
 type PGNoteStore struct{ db PGExecutor }
 
-func NewPGNoteStore(db PGExecutor) *PGNoteStore { return &PGNoteStore{db: db} }
+func NewPGNoteStore(db PGExecutor) *PGNoteStore { return &PGNoteStore{db: bindTxDB(db)} }
 
 func (s *PGNoteStore) Create(ctx context.Context, rec NoteRecord, actor string, now time.Time) (NoteRecord, *Error) {
 	if s == nil || s.db == nil {
@@ -709,7 +709,9 @@ func scanAttachmentRow(row interface{ Scan(dest ...any) error }, withContent boo
 
 type PGAttachmentStore struct{ db PGExecutor }
 
-func NewPGAttachmentStore(db PGExecutor) *PGAttachmentStore { return &PGAttachmentStore{db: db} }
+func NewPGAttachmentStore(db PGExecutor) *PGAttachmentStore {
+	return &PGAttachmentStore{db: bindTxDB(db)}
+}
 
 func (s *PGAttachmentStore) Create(ctx context.Context, rec AttachmentRecord, actor string, now time.Time) (AttachmentRecord, *Error) {
 	if s == nil || s.db == nil {
@@ -972,7 +974,7 @@ func scanReviewRow(row interface{ Scan(dest ...any) error }) (ReviewRecord, *Err
 
 type PGReviewStore struct{ db PGExecutor }
 
-func NewPGReviewStore(db PGExecutor) *PGReviewStore { return &PGReviewStore{db: db} }
+func NewPGReviewStore(db PGExecutor) *PGReviewStore { return &PGReviewStore{db: bindTxDB(db)} }
 
 func (s *PGReviewStore) Create(ctx context.Context, rec ReviewRecord, actor string, now time.Time) (ReviewRecord, *Error) {
 	if s == nil || s.db == nil {

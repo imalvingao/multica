@@ -17,7 +17,7 @@ type PGRequirementReader struct {
 
 // NewPGRequirementReader creates a PostgreSQL-backed RequirementReader.
 func NewPGRequirementReader(db PeopleDB) *PGRequirementReader {
-	return &PGRequirementReader{db: db}
+	return &PGRequirementReader{db: bindTxDB(db)}
 }
 
 const requirementReaderSelect = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, state, archived_at`

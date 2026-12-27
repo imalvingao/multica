@@ -662,9 +662,13 @@ the shared `collab.projection` table (`source = execution.iteration` or
 `execution.release`, `last_seq` = contiguous processed sequence, `data` holding
 the applied confirmed `baseline_refs`), so acknowledging a stale event can
 advance transport ordering without overwriting the applied master. Manual
-retries compare and advance `sync_record.rev` with `If-Match`; the worker
-fences lease expiry against the outbox claim attempt before committing any
-result.
+retries compare and advance `sync_record.rev` with `If-Match`; every result
+commit is fenced against the monotonic outbox row `rev` claim token, which
+advances on each claim and manual retry and is never reset, while
+`outbox.attempt` remains the retry-cycle budget counter that may reset on a
+manual retry. All requirement, parent, and content references are validated
+before a first-consumption missing-sequence placeholder is written, so
+rejected events leave no unverified association or content row.
 
 #### `collab.sync_record`
 

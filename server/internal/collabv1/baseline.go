@@ -1381,12 +1381,13 @@ type PGBaselineStore struct {
 
 func NewPGBaselineStore(db PGExecutor) *PGBaselineStore { return NewPGBaselineStoreWithTx(db, nil) }
 func NewPGBaselineStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGBaselineStore {
+	db = bindTxDB(db)
 	if tx == nil {
 		if b, ok := db.(PGTxBeginner); ok {
 			tx = b
 		}
 	}
-	return &PGBaselineStore{db: db, tx: tx}
+	return &PGBaselineStore{db: db, tx: bindTxStarter(tx)}
 }
 
 // SetConfirmerResolver wires the trusted T-04a role resolution adapter used by

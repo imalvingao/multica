@@ -157,7 +157,7 @@ type PGPolicyStore struct {
 }
 
 // NewPGPolicyStore creates a PostgreSQL-backed policy store.
-func NewPGPolicyStore(db PeopleDB) *PGPolicyStore { return &PGPolicyStore{db: db} }
+func NewPGPolicyStore(db PeopleDB) *PGPolicyStore { return &PGPolicyStore{db: bindTxDB(db)} }
 
 func scanPolicy(row rowScanner) (Policy, error) {
 	var (

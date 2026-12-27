@@ -556,12 +556,13 @@ func NewPGRequirementStore(db PGExecutor) *PGRequirementStore {
 }
 
 func NewPGRequirementStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGRequirementStore {
+	db = bindTxDB(db)
 	if tx == nil {
 		if beginner, ok := db.(PGTxBeginner); ok {
 			tx = beginner
 		}
 	}
-	return &PGRequirementStore{db: db, tx: tx}
+	return &PGRequirementStore{db: db, tx: bindTxStarter(tx)}
 }
 
 func (s *PGRequirementStore) Create(ctx context.Context, rec RequirementRecord, actor string, now time.Time) (RequirementRecord, *Error) {

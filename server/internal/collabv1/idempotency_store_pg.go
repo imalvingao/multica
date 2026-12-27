@@ -20,7 +20,20 @@ type PGIdempotencyStore struct {
 
 // NewPGIdempotencyStore creates a PostgreSQL-backed IdempotencyStore.
 func NewPGIdempotencyStore(db PeopleDB) *PGIdempotencyStore {
-	return &PGIdempotencyStore{db: db}
+	return &PGIdempotencyStore{db: bindTxDB(db)}
+}
+
+// BeginTx starts the request transaction that keeps the idempotency
+// reservation/result and the handler's database writes atomic.
+func (s *PGIdempotencyStore) BeginTx(ctx context.Context) (pgx.Tx, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	beginner, ok := s.db.(planningTxBeginner)
+	if !ok {
+		return nil, nil
+	}
+	return beginner.Begin(ctx)
 }
 
 type pgIdempotencyResult struct {
@@ -118,13 +131,16 @@ func (s *PGIdempotencyStore) Begin(ctx context.Context, namespace, key, fingerpr
 }
 
 // Complete stores a successful handler response for cross-instance replay.
-func (s *PGIdempotencyStore) Complete(ctx context.Context, namespace, key, fingerprint string, status int, contentType string, body []byte) {
+// When ctx carries the request transaction, the stored result commits atomically
+// with the handler's business writes, so a crash cannot leave an empty
+// reservation beside committed state.
+func (s *PGIdempotencyStore) Complete(ctx context.Context, namespace, key, fingerprint string, status int, contentType string, body []byte) *Error {
 	if s == nil || s.db == nil || status < 200 || status >= 300 {
-		return
+		return nil
 	}
 	tenant, actor, trimmedKey, aerr := pgIdempotencyKeys(namespace, key)
 	if aerr != nil {
-		return
+		return aerr
 	}
 	payload, err := json.Marshal(pgIdempotencyResult{
 		Status:      status,
@@ -132,28 +148,38 @@ func (s *PGIdempotencyStore) Complete(ctx context.Context, namespace, key, finge
 		Body:        base64.StdEncoding.EncodeToString(body),
 	})
 	if err != nil {
-		return
+		return ErrInternal()
 	}
-	_, _ = s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE collab.request_key
 		SET result = $1::jsonb, rev = rev + 1, updated_by = $2::uuid, updated_at = now()
 		WHERE tenant_id = $3::uuid AND actor = $2::uuid AND key = $4 AND hash = $5`,
 		string(payload), uuidArg(actor), uuidArg(tenant), trimmedKey, fingerprint)
+	if err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrInternal()
+	}
+	return nil
 }
 
 // Abort releases an in-flight reservation so a failed request can be retried
 // with the same key. Completed results are never removed.
-func (s *PGIdempotencyStore) Abort(ctx context.Context, namespace, key, fingerprint string) {
+func (s *PGIdempotencyStore) Abort(ctx context.Context, namespace, key, fingerprint string) *Error {
 	if s == nil || s.db == nil {
-		return
+		return nil
 	}
 	tenant, actor, trimmedKey, aerr := pgIdempotencyKeys(namespace, key)
 	if aerr != nil {
-		return
+		return aerr
 	}
-	_, _ = s.db.Exec(ctx, `
+	if _, err := s.db.Exec(ctx, `
 		DELETE FROM collab.request_key
 		WHERE tenant_id = $1::uuid AND actor = $2::uuid AND key = $3
 		  AND hash = $4 AND result = '{}'::jsonb`,
-		uuidArg(tenant), uuidArg(actor), trimmedKey, fingerprint)
+		uuidArg(tenant), uuidArg(actor), trimmedKey, fingerprint); err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	return nil
 }

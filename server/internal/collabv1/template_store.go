@@ -315,7 +315,7 @@ type PGTemplateStore struct {
 	db PGExecutor
 }
 
-func NewPGTemplateStore(db PGExecutor) *PGTemplateStore { return &PGTemplateStore{db: db} }
+func NewPGTemplateStore(db PGExecutor) *PGTemplateStore { return &PGTemplateStore{db: bindTxDB(db)} }
 
 const templateColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
 	rev, created_by::text, updated_by::text, created_at, updated_at,

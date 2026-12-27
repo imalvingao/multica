@@ -18,7 +18,7 @@ type PGSyncStore struct {
 }
 
 // NewPGSyncStore creates a PostgreSQL-backed sync store.
-func NewPGSyncStore(db PeopleDB) *PGSyncStore { return &PGSyncStore{db: db} }
+func NewPGSyncStore(db PeopleDB) *PGSyncStore { return &PGSyncStore{db: bindTxDB(db)} }
 
 const syncRecordSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, created_at, updated_at,
 	event_id::text, object_type, object_id::text, event_type, source_version, status, attempt, attempt_offset,
@@ -177,6 +177,8 @@ func (s *PGSyncStore) RetrySyncEvent(ctx context.Context, input SyncRetryInput) 
 		}
 		newAttempt := rec.Attempt + 1
 		offset := newAttempt - 1
+		// Manual retry resets the retry-cycle attempt counter but increments the
+		// outbox rev fencing token; earlier claim tokens can never match again.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO collab.outbox (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, event_id, destination, attempt, next_at, lease, status)
 			VALUES (gen_random_uuid(), $1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, 1, $6::uuid, $6::uuid, $7, $7, $8::uuid, $9, 0, $7, NULL, 'pending')

@@ -432,6 +432,16 @@ Audit records:
   caller can correct the request and retry. Authorization failures, policy
   store failures, `If-Match` failures, and handler errors never enter the
   replay store.
+- For the PostgreSQL-backed store, the request-key reservation, stored result,
+  handler database writes, and applied audit commit in one request transaction
+  before the response is flushed. A failure before commit rolls back the
+  reservation and partial writes together, so a retry with the same key, body,
+  and original `If-Match` re-executes instead of returning `409 KEY_REUSED`.
+  After commit, another server instance replays the stored response without
+  re-running the handler, incrementing attempts again, or duplicating audit.
+  Inner store transactions run as savepoints: an inner failure rolls back its
+  partial writes while key release and denial audit remain committable in the
+  outer transaction. Non-2xx responses still release the key.
 - `If-Match` is required on resource writes. Missing, non-integer, or
   weak-prefixed (`W/`) values return `400 INVALID_FIELD`
   (`field=If-Match`) and release the key. A stale
@@ -1139,10 +1149,18 @@ nullable), and `updated_at`. Retrying is idempotent: the same event ID and
 new attempt are recorded without creating a duplicate object on the execution
 side. A successful retry advances the sync record `rev`; a request carrying an
 old `If-Match` value returns `409 REV_CONFLICT` without changing the record.
-Idempotency results are stored in the durable shared request-key store so a
-replay with the same key and body returns the original response across server
-instances, while a different body returns `409 KEY_REUSED`. A denied retry
-does not auto-retry and is audited.
+Idempotency results are stored atomically with the write's database mutations
+and applied audit in the durable shared request-key store, so a replay with
+the same key and body returns the original response across server instances
+after commit or re-executes once after rollback, while a different body returns
+`409 KEY_REUSED`. A denied retry does not auto-retry and is audited.
+
+Worker lease fencing uses the monotonic `collab.outbox.rev` claim token, which
+advances on every claim and manual retry and is never reset. `outbox.attempt`
+(and `sync_record.attempt` with `attempt_offset`) remains the retry-cycle
+budget and may reset to 0 on a manual retry; a stalled holder from an older
+cycle cannot commit success, rejection, transient failure, or a notice even
+when its old attempt value matches the new cycle.
 
 Execution-side projections are read-only over source master data. They are
 returned by `GET /execution/iterations` and `GET /execution/releases` as list
@@ -1202,6 +1220,13 @@ Versioning, ordering, and staleness:
   reference. Plans with no requirement references are not subject to this
   gate. Release content references without a trusted owning-domain resolver
   fail closed and are audited without writing projection content.
+- All requirement, parent-release, and release-content references are
+  validated before any missing-sequence or parent-dependency placeholder is
+  written. An out-of-order first event for a new object with a cross-tenant,
+  missing, unbaselined, or unverifiable reference is rejected immediately on
+  first consumption with `status=failed`, outbox `dead`, and a denial audit,
+  and leaves no projection row; invalid `requirement_ids`, `parent_id`, or
+  `content` associations are never persisted while waiting for a predecessor.
 
 Execution iteration projection:
 

@@ -31,7 +31,7 @@ type PGPeopleStore struct {
 }
 
 // NewPGPeopleStore creates a PostgreSQL-backed PeopleStore.
-func NewPGPeopleStore(db PeopleDB) *PGPeopleStore { return &PGPeopleStore{db: db} }
+func NewPGPeopleStore(db PeopleDB) *PGPeopleStore { return &PGPeopleStore{db: bindTxDB(db)} }
 
 const orgSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, name, state`
 const memberSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, updated_by::text, created_at, updated_at, org_id::text, user_id::text, role, rank, is_primary`

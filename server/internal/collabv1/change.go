@@ -326,12 +326,13 @@ type PGChangeStore struct {
 
 func NewPGChangeStore(db PGExecutor) *PGChangeStore { return NewPGChangeStoreWithTx(db, nil) }
 func NewPGChangeStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGChangeStore {
+	db = bindTxDB(db)
 	if tx == nil {
 		if b, ok := db.(PGTxBeginner); ok {
 			tx = b
 		}
 	}
-	return &PGChangeStore{db: db, tx: tx}
+	return &PGChangeStore{db: db, tx: bindTxStarter(tx)}
 }
 
 const changeColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
