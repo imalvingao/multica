@@ -57,7 +57,7 @@ func TestContractJSONExamples(t *testing.T) {
 		validateDocumentedJSON(t, fmt.Sprintf("example[%d]", i), value)
 	}
 	// Verify every sample category named in the contract is actually present.
-	var sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord bool
+	var sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord, sawSyncPermissions bool
 	for _, m := range matches {
 		s := m[1]
 		if strings.Contains(s, `"original_event_id"`) {
@@ -65,6 +65,9 @@ func TestContractJSONExamples(t *testing.T) {
 		}
 		if strings.Contains(s, `"event_type": "planning.`) && strings.Contains(s, `"action":`) {
 			sawSyncRecord = true
+		}
+		if strings.Contains(s, `"next_cursor"`) && strings.Contains(s, `"permissions"`) {
+			sawSyncPermissions = true
 		}
 		switch {
 		case strings.Contains(s, `"schema_version": "v0.1"`):
@@ -81,9 +84,9 @@ func TestContractJSONExamples(t *testing.T) {
 			sawRequest = true
 		}
 	}
-	if !sawEnvelope || !sawList || !sawError || !sawScope || !sawEvent || !sawRetry || !sawRequest || !sawSyncRecord {
-		t.Errorf("sample coverage: envelope=%v list=%v error=%v scope=%v event=%v retry=%v request=%v sync_record=%v",
-			sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord)
+	if !sawEnvelope || !sawList || !sawError || !sawScope || !sawEvent || !sawRetry || !sawRequest || !sawSyncRecord || !sawSyncPermissions {
+		t.Errorf("sample coverage: envelope=%v list=%v error=%v scope=%v event=%v retry=%v request=%v sync_record=%v sync_permissions=%v",
+			sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord, sawSyncPermissions)
 	}
 }
 
@@ -285,6 +288,26 @@ func validateDocEnvelope(m map[string]any) error {
 	if retryable, ok := m["retryable"]; ok {
 		if _, isBool := retryable.(bool); !isBool {
 			return fmt.Errorf("retryable must be a boolean")
+		}
+	}
+	if raw, ok := m["permissions"]; ok {
+		perms, isMap := raw.(map[string]any)
+		if !isMap {
+			return fmt.Errorf("permissions must be an object")
+		}
+		for _, key := range []string{"sync.read", "sync.retry"} {
+			value, present := perms[key]
+			if !present {
+				return fmt.Errorf("permissions missing %q", key)
+			}
+			if _, isBool := value.(bool); !isBool {
+				return fmt.Errorf("permissions[%q] must be a boolean", key)
+			}
+		}
+		for key := range perms {
+			if key != "sync.read" && key != "sync.retry" {
+				return fmt.Errorf("permissions has unexpected key %q", key)
+			}
 		}
 	}
 	return nil

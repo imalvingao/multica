@@ -1,10 +1,16 @@
-# Collaboration API Contract v0.1.1
+# Collaboration API Contract v0.1.2
 
 This document is the phase-1 interface contract for the collaboration domain:
 request and response envelopes, authentication and authorization, the
 permission key catalog, scope rules, error codes, pagination, domain enums,
 the endpoint catalog, and verification steps. It matches the implementation in
 `server/internal/collabv1`.
+
+v0.1.2 is a backward-compatible addendum to v0.1.1: `GET /sync` list responses
+include an authoritative `permissions` metadata object with the caller's
+effective `sync.read` and `sync.retry` decisions for the exact request scope.
+All v0.1.1 fields, endpoints, error codes, and semantics are unchanged; no new
+endpoint, table, or migration is required.
 
 ## 1. Conventions
 
@@ -1148,6 +1154,45 @@ Retry response (HTTP 202):
 `source_version`, `status` (`SyncStatus`), `attempt`, `last_error` (string
 nullable), and `updated_at`.
 
+`GET /sync` list responses also include a required `permissions` object with
+the authenticated caller's effective decisions for the exact request scope:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `permissions.sync.read` | bool | yes | Effective `sync.read` decision for the authenticated principal and exact request scope. |
+| `permissions.sync.retry` | bool | yes | Effective `sync.retry` decision for the same principal and scope; `false` when `sync.read` is not effective. |
+
+`permissions` is authoritative server metadata and clients must not derive
+permissions from role names or client-side role checks. The server evaluates it
+per request with the same decision kernel that enforces `sync.read` and
+`sync.retry`: tenant mode, platform-admin audit-only default, tenant boundary,
+directory access for the scope (tenant, workspace role, project access), agent
+delegation scope and lifecycle, catalog constraints, deny-wins policies,
+explicit grants, and default role grants (section 8.1). Scope admins receive
+their normal defaults; agents receive no defaults and require an explicit agent
+grant plus an effective-user decision; a matching deny overrides any allow and
+default. Both keys are always present as booleans (`false`, never omitted).
+Only these two booleans are returned; no policy rows, policy identifiers,
+subjects, roles, or unrelated permission keys are exposed.
+
+Evaluating the metadata is read-only: it writes no audit records and grants no
+access. The server still authorizes each `GET /sync` and
+`POST /sync/{event}/retry` independently; denials keep their existing status
+codes and audit behavior. When `sync.read` is not effective on the requested
+scope, `GET /sync` returns the existing error (`403 DENIED` for a readable
+scope without permission, or `404 NOT_FOUND` for a hidden, cross-tenant, or
+cross-scope target) and no `permissions` object; clients must treat both
+`sync.read` and `sync.retry` as false for that scope. A failed metadata
+evaluation (for example an unavailable policy store) fails closed with
+`500 INTERNAL` and no `permissions` object. `POST /sync/{event}/retry` keeps
+its existing response shape and never carries `permissions`.
+
+Decisions are not cached server-side and may change between requests after
+policy create/update/delete, membership, role, or agent delegation changes.
+Clients re-request `GET /sync` when the identity or requested scope changes and
+after a `403 DENIED` from `POST /sync/{event}/retry`, and must not reuse a
+cached decision across identities, tenants, workspaces, or projects.
+
 `action` is the normalized business action computed only from the immutable
 planning event snapshot of the same `event_id` (never from current master
 data, and without exposing the full event payload): `create` for raw
@@ -1198,7 +1243,11 @@ original meaning.
     }
   ],
   "next_cursor": "",
-  "trace_id": "7d1f1a7c2f4e4a9c"
+  "trace_id": "7d1f1a7c2f4e4a9c",
+  "permissions": {
+    "sync.read": true,
+    "sync.retry": false
+  }
 }
 ```
 
@@ -3057,6 +3106,21 @@ Envelope and baseline event sample:
   `acceptance.decide`. Both keys are human-only; the `user_final` mapping
   replaces the default key and a deny on `acceptance.user_confirm` wins.
 - List responses include `trace_id` alongside `items` and `next_cursor`.
+- `GET /sync` list responses include `permissions` (`sync.read`, `sync.retry`)
+  evaluated per request by `Authorizer.EffectiveSyncPermissions` with the same
+  decision order as `AuthorizeScope`: tenant mode, platform-admin audit-only
+  default, tenant boundary, directory access, catalog constraints, deny-wins
+  policies, agent delegation (explicit agent grant plus effective-user
+  decision), and default role grants. Evaluating the metadata writes no audit
+  records and grants no access; enforcement of `GET /sync` and
+  `POST /sync/{event}/retry` is unchanged. `sync.retry` is reported `false`
+  when `sync.read` is not effective, matching retry's visibility-before-action
+  order. Metadata evaluation failures fail closed with `500 INTERNAL` and no
+  `permissions` object. `GET /policies` exposes admin-only explicit policy
+  rows and `POST /resolve` resolves role assignees; neither provides a
+  non-audited effective caller permission read, so this backward-compatible
+  metadata field is the reusable authoritative source and requires no new
+  endpoint, table, or migration.
 - Errors use one envelope (`code`, `message`, optional `field`, `trace_id`,
   `retryable`) for all 19 catalog error codes; there is no separate data
   wrapper on errors.
@@ -3377,6 +3441,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_contract_te
 COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
   go test ./internal/collabv1/ -run 'TestPeopleIntegrationPG|TestPlanningIntegration' -count=1 -v
 COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
+  go test ./internal/collabv1/ -run 'TestSyncPermissionsIntegrationPG' -count=1 -v
+go test ./internal/collabv1/ -run 'TestEffectiveScopePermission|TestEffectiveSyncPermissions|TestSyncHTTPPermissions' -count=1 -v
+COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
   go test ./internal/collab/migrations -count=1 -v
 ```
 
@@ -3579,13 +3646,29 @@ tests for the people slice:
   writes), agent/human permission and `allowed_actions` consistency, and
   requirement transition action suppression, with memory HTTP and isolated
   PostgreSQL integration coverage.
+- `sync_permissions_test.go`: effective permission read coverage — parity of
+  `Authorizer.EffectiveScopePermission` with `AuthorizeScope` across humans,
+  agents, policy sets, scopes, and platform admins with zero audit side
+  effects; `EffectiveSyncPermissions` matrix for scope admins, members, guests,
+  project leads, restricted guests, cross-tenant/cross-scope targets, explicit
+  grants, deny-wins revocation and restore, agent delegation (explicit agent
+  grant plus effective-user decision, inactive agents), tenant mode, and
+  policy-store failure fail-closed; HTTP `GET /sync` metadata for authorized,
+  denied, cross-tenant, cross-scope, and agent identities, no metadata on
+  errors, decision changes after policy allow/deny/delete, retry alignment,
+  and existing sync GET/retry regression; PostgreSQL integration with
+  `PGPolicyStore` and `PGSyncStore` for persisted grants, deny/revoke/restore,
+  cross-scope hiding, guest denial, and agent metadata
+  (`TestEffectiveScopePermission*`, `TestEffectiveSyncPermissions*`,
+  `TestSyncHTTPPermissions*`, `TestSyncPermissionsIntegrationPG`).
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
   `event_id` retry equality, master/local split, staleness, and parent
-  reference shapes, and verifies that the endpoint table and permission table
-  match `EndpointCatalog` and `PermissionCatalog` (including the direct or
-  dynamic binding rule) (`TestContractJSONExamples`,
+  reference shapes, validates the `GET /sync` `permissions` object shape (both
+  boolean keys present, no extra keys), and verifies that the endpoint table
+  and permission table match `EndpointCatalog` and `PermissionCatalog`
+  (including the direct or dynamic binding rule) (`TestContractJSONExamples`,
   `TestContractPermissionTableMatchesCatalog`,
   `TestContractEndpointTableMatchesCatalog`).
 

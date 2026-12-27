@@ -45,6 +45,28 @@ func (rt *Router) RegisterSyncRoutes() {
 	rt.RegisterEndpoint(http.MethodGet, "/execution/releases", nil, nil, rt.handleListExecutionReleases)
 }
 
+// syncListResponse is the GET /sync list envelope extended with the caller's
+// effective sync permission decisions for the exact request scope. Both keys
+// are always present; only these two booleans are exposed.
+type syncListResponse struct {
+	Items       any             `json:"items"`
+	NextCursor  string          `json:"next_cursor"`
+	TraceID     string          `json:"trace_id"`
+	Permissions SyncPermissions `json:"permissions"`
+}
+
+func writeSyncList(w http.ResponseWriter, r *http.Request, items any, nextCursor string, permissions SyncPermissions) {
+	if items == nil {
+		items = []any{}
+	}
+	writeJSONBody(w, r, http.StatusOK, syncListResponse{
+		Items:       items,
+		NextCursor:  nextCursor,
+		TraceID:     TraceID(r),
+		Permissions: permissions,
+	})
+}
+
 func (rt *Router) handleListSync(w http.ResponseWriter, r *http.Request) {
 	id, aerr := peopleIdentity(r)
 	if aerr != nil {
@@ -66,12 +88,20 @@ func (rt *Router) handleListSync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, aerr)
 		return
 	}
+	// Effective permission metadata is evaluated through the same decision
+	// kernel as the guard, without writing audit records. Internal failures
+	// fail closed instead of returning a partial or misleading snapshot.
+	permissions, aerr := rt.authz.EffectiveSyncPermissions(r.Context(), id, scope)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
 	items, next, aerr := rt.sync.ListSyncRecords(r.Context(), id, scope, query, page)
 	if aerr != nil {
 		WriteError(w, r, aerr)
 		return
 	}
-	WriteList(w, r, items, listNextCursor(r, next))
+	writeSyncList(w, r, items, listNextCursor(r, next), permissions)
 }
 
 func (rt *Router) handleSyncRetry(w http.ResponseWriter, r *http.Request) {
