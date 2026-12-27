@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -272,11 +273,58 @@ func insertPlanningOutbox(ctx context.Context, q PeopleDB, record planningEventR
 	return nil
 }
 
+func insertSyncRecordTx(ctx context.Context, q PeopleDB, record planningEventRecord) *Error {
+	eventID := record.ID
+	objectType := record.ObjectType
+	if objectType == "" {
+		if idx := strings.Index(record.Stream, ":"); idx > 0 {
+			objectType = record.Stream[:idx]
+		}
+	}
+	objectID := record.ObjectID
+	if objectID == uuid.Nil {
+		if idx := strings.Index(record.Stream, ":"); idx > 0 {
+			if parsed, err := uuid.Parse(record.Stream[idx+1:]); err == nil {
+				objectID = parsed
+			}
+		}
+	}
+	_, err := q.Exec(ctx, `
+		INSERT INTO collab.sync_record (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev, created_by, updated_by, created_at, updated_at, event_id, object_type, object_id, event_type, source_version, status, attempt, attempt_offset, scheduled_at)
+		VALUES (gen_random_uuid(), $1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, 1, $6::uuid, $6::uuid, $7, $7, $8::uuid, $9, $10::uuid, $11, $12, 'pending', 0, 0, $7)
+		ON CONFLICT (tenant_id, event_id) DO NOTHING`,
+		uuidArg(record.TenantID), string(record.Scope.Kind), uuidPtrArg(record.Scope.WorkspaceID), uuidPtrArg(record.Scope.ProjectID), uuidArg(record.Scope.ScopeKey),
+		uuidArg(record.CreatedBy), record.At, uuidArg(eventID), objectType, uuidArg(objectID), record.Type, record.SourceVersion)
+	if err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	// Any earlier pending delivery for the same object may now be unblocked
+	// (for example a missing sequence just arrived), so pull its next attempt
+	// forward in the same transaction.
+	if objectID != uuid.Nil && objectType != "" {
+		_, err = q.Exec(ctx, `
+			UPDATE collab.outbox o
+			SET status = 'pending', next_at = LEAST(o.next_at, $5), lease = NULL, updated_at = $5, rev = o.rev + 1
+			FROM collab.sync_record sr
+			WHERE o.tenant_id = sr.tenant_id AND o.event_id = sr.event_id AND o.destination = $6
+			  AND sr.tenant_id = $1::uuid AND sr.object_type = $2 AND sr.object_id = $3::uuid
+			  AND sr.status = 'pending' AND sr.event_id <> $4::uuid AND o.status = 'pending'`,
+			uuidArg(record.TenantID), objectType, uuidArg(objectID), uuidArg(eventID), record.At, PlanningOutboxDestination)
+		if err != nil {
+			return mapPeoplePGError(err, nil)
+		}
+	}
+	return nil
+}
+
 func appendPlanningEventTx(ctx context.Context, q PeopleDB, record planningEventRecord) *Error {
 	if aerr := insertPlanningEvent(ctx, q, record); aerr != nil {
 		return aerr
 	}
-	return insertPlanningOutbox(ctx, q, record)
+	if aerr := insertPlanningOutbox(ctx, q, record); aerr != nil {
+		return aerr
+	}
+	return insertSyncRecordTx(ctx, q, record)
 }
 
 // pgPlanningTx exposes transaction-scoped reads to write validators.

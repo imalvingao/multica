@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 64 versions:
+- The v01 plan has 68 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -45,6 +45,11 @@ database.
   - `v01.0056` through `v01.0064` each create or drop one explicit planning
     index as a single `CREATE [UNIQUE] INDEX CONCURRENTLY` /
     `DROP INDEX CONCURRENTLY` statement in its own migration version.
+  - `v01.0065_sync_projection` creates the three sync/projection tables
+    (`sync_record`, `execution_iteration_projection`,
+    `execution_release_projection`) in one transactional migration.
+  - `v01.0066` through `v01.0068` each create or drop one explicit
+    sync/projection list index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -70,11 +75,12 @@ tables, and the people slice adds four people-organization tables:
 | People organization (increments `v01.0040`, slice 04) | `org`, `org_member`, `binding`, `nomination` |
 | Baseline/change (increments `v01.0050`, slice 03) | `baseline`, `change_req` |
 | Planning master (increments `v01.0055`, slice 05) | `iteration`, `iteration_requirement`, `release`, `release_content` |
+| Sync and execution projection (increment `v01.0065`, slice 06) | `sync_record`, `execution_iteration_projection`, `execution_release_projection` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
-including its own reverse-order `.down.sql`; the template, requirement, baseline/change, people-organization, and
-planning slices are the increments added so far.
+including its own reverse-order `.down.sql`; the template, requirement, baseline/change, people-organization,
+planning, and sync/projection slices are the increments added so far.
 
 ## Columns shared by every table
 
@@ -645,6 +651,119 @@ Constraints: `release_content_kind_check`, `release_content_unique`,
 Indexes (separate concurrent migrations): `release_content_scope_list_idx`;
 `release_content_release_idx`; `release_content_ref_idx`.
 
+### Sync and execution projection (`v01.0065_sync_projection`)
+
+These tables are Multica-local sync bookkeeping and read-only projections of
+execution master data; they hold no independent demand-side create entry.
+Foreign keys and cascades are omitted per repository rules; tenant, scope,
+reference and ordering checks are enforced by the transactional sync worker and
+API guards.
+
+#### `collab.sync_record`
+
+Per-event sync delivery record, idempotency key and audit state.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `event_id` | `UUID` | Required; unique per tenant (`sync_record_event_unique`), stable across retries. |
+| `object_type` | `TEXT` | Required, trimmed non-empty; `iteration` or `release`. |
+| `object_id` | `UUID` | Required stable object ID. |
+| `event_type` | `TEXT` | Required, trimmed non-empty. |
+| `source_version` | `BIGINT` | Required, default `1`, `>= 1`. |
+| `status` | `TEXT` | Default `pending`; `pending`, `success`, `failed`, or `skipped_stale`. |
+| `attempt` | `INTEGER` | Required, default `0`, `>= 0`; includes the manual retry offset. |
+| `attempt_offset` | `INTEGER` | Required, default `0`, `>= 0`; baseline attempt count preserved across manual retries. |
+| `last_error` | `TEXT` | Nullable, at most 2000 characters. |
+| `blocked_on` | `UUID` | Nullable event ID the record is waiting for. |
+| `retry_reason` | `TEXT` | Nullable, 1-500 characters when present. |
+| `retried_by`, `retried_at` | `UUID`, `TIMESTAMPTZ` | Nullable manual retry actor and time. |
+| `scheduled_at` | `TIMESTAMPTZ` | Required, default `now()`. |
+| `last_attempt_at`, `synced_at` | `TIMESTAMPTZ` | Nullable attempt and success times. |
+
+Constraints: `sync_record_event_unique`, `sync_record_scope_check`,
+`sync_record_rev_check`, `sync_record_status_check`,
+`sync_record_attempt_non_negative_check`,
+`sync_record_source_version_check`, `sync_record_non_empty_check`.
+
+Indexes (separate concurrent migrations): `sync_record_scope_list_idx`.
+
+#### `collab.execution_iteration_projection`
+
+Read-only multica-local projection of a demand iteration master.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | `UUID` | Equals the demand-side iteration stable ID. |
+| `name` | `TEXT` | Required, trimmed non-empty, at most 200 characters. |
+| `goal` | `TEXT` | Required, default `''`, at most 2000 characters. |
+| `requirement_ids` | `JSONB` | Required, default `[]`; JSON array of requirement IDs. |
+| `start_at`, `end_at` | `TIMESTAMPTZ` | Required; `end_at > start_at`. |
+| `state` | `TEXT` | Default `plan`; `plan`, `in_progress`, `completed`, or `cancelled`. |
+| `source_version` | `BIGINT` | Required, default `1`, `>= 1`. |
+| `source_updated_at` | `TIMESTAMPTZ` | Required, default `now()`. |
+| `archived_at` | `TIMESTAMPTZ` | Nullable soft archive time. |
+| `sync_status` | `TEXT` | Default `pending`; `pending`, `success`, `failed`, or `skipped_stale`. |
+| `applied_source_version`, `applied_seq`, `observed_source_version` | `BIGINT` | Required, defaults `0`; `>= 0` ordering guards. |
+| `stale_reason` | `TEXT` | Nullable; `missing_event` or `missing_parent`. |
+| `pending_event_id` | `UUID` | Nullable event ID for the pending applied version. |
+| `local` | `JSONB` | Required, default `{}`; JSON object holding execution-local fields that are never written back to the demand master. |
+
+Constraints: `execution_iteration_projection_scope_check`,
+`execution_iteration_projection_rev_check`,
+`execution_iteration_projection_state_check`,
+`execution_iteration_projection_window_check`,
+`execution_iteration_projection_name_non_empty_check`,
+`execution_iteration_projection_goal_length_check`,
+`execution_iteration_projection_requirements_array_check`,
+`execution_iteration_projection_source_version_check`,
+`execution_iteration_projection_sync_status_check`,
+`execution_iteration_projection_applied_check`,
+`execution_iteration_projection_stale_reason_check`,
+`execution_iteration_projection_local_object_check`.
+
+Indexes (separate concurrent migrations):
+`execution_iteration_projection_scope_list_idx`.
+
+#### `collab.execution_release_projection`
+
+Read-only multica-local projection of a demand release master.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | `UUID` | Equals the demand-side release stable ID. |
+| `number`, `name` | `TEXT` | Required; trimmed non-empty number up to 64 characters, name up to 200 characters. |
+| `kind` | `TEXT` | Required; `major`, `patch`, or `temp`. Non-major kinds require `parent_id`. |
+| `parent_id` | `UUID` | Nullable parent release ID; not self. |
+| `main_branch`, `target_branch` | `TEXT` | Required, trimmed non-empty, at most 255 characters. |
+| `must_merge` | `BOOLEAN` | Required, default `false`. |
+| `content` | `JSONB` | Required, default `[]`; JSON array of pinned content references. |
+| `state` | `TEXT` | Default `plan`; `plan`, `in_development`, `pending_publish`, `published`, `closed`, or `cancelled`. |
+| `published_at`, `closed_at`, `archived_at` | `TIMESTAMPTZ` | Nullable lifecycle timestamps. |
+| `source_version` | `BIGINT` | Required, default `1`, `>= 1`. |
+| `source_updated_at` | `TIMESTAMPTZ` | Required, default `now()`. |
+| `sync_status` | `TEXT` | Default `pending`; `pending`, `success`, `failed`, or `skipped_stale`. |
+| `applied_source_version`, `applied_seq`, `observed_source_version` | `BIGINT` | Required, defaults `0`; `>= 0` ordering guards. |
+| `stale_reason` | `TEXT` | Nullable; `missing_event` or `missing_parent`. |
+| `pending_event_id` | `UUID` | Nullable event ID for the pending applied version. |
+| `local` | `JSONB` | Required, default `{}`; JSON object holding execution-local fields that are never written back to the demand master. |
+
+Constraints: `execution_release_projection_kind_check`,
+`execution_release_projection_parent_required_check`,
+`execution_release_projection_parent_not_self_check`,
+`execution_release_projection_state_check`,
+`execution_release_projection_number_non_empty_check`,
+`execution_release_projection_name_length_check`,
+`execution_release_projection_branch_non_empty_check`,
+`execution_release_projection_content_array_check`,
+`execution_release_projection_source_version_check`,
+`execution_release_projection_sync_status_check`,
+`execution_release_projection_applied_check`,
+`execution_release_projection_stale_reason_check`,
+`execution_release_projection_local_object_check`.
+
+Indexes (separate concurrent migrations):
+`execution_release_projection_scope_list_idx`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -716,19 +835,20 @@ stale causes to the same unavailable state, and
 Every explicit index in v01 is created and dropped concurrently:
 
 - `v01.0002` through `v01.0024`, `v01.0026`, `v01.0031` through `v01.0039`,
-  `v01.0041` through `v01.0049`, `v01.0051` through `v01.0054`, and
-  `v01.0056` through `v01.0064` (55 versions in total) each contain exactly
-  one
+  `v01.0041` through `v01.0049`, `v01.0051` through `v01.0054`,
+  `v01.0056` through `v01.0064`, and `v01.0066` through `v01.0068`
+  (58 versions in total) each contain exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`. Duplicate unique index versions `0042` and `0049` from the
   planning slice were removed because the table constraints
   `iteration_requirement_unique` and `release_content_unique` already enforce
   the same uniqueness; final planning numbers are `0056`–`0064`.
-- The eight transactional table migrations (`v01.0001_shared_foundation`,
+- The nine transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
-  `v01.0040_people_org`, `v01.0050_baseline_change_core`, and
-  `v01.0055_planning_master`) contain no explicit index DDL.
+  `v01.0040_people_org`, `v01.0050_baseline_change_core`,
+  `v01.0055_planning_master`, and `v01.0065_sync_projection`) contain no
+  explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -937,9 +1057,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 24 business tables plus `schema_version`, their
-   columns and constraints, 55 valid explicit/table indexes (none invalid), two
-   functions, four triggers, and 64 ledger rows in order; a repeated `up`
+1. `up` creates the expected 27 business tables plus `schema_version`, their
+   columns and constraints, 58 valid explicit/table indexes (none invalid), two
+   functions, four triggers, and 68 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, and the `v01.0055_planning_master` downgrade preflight and
@@ -955,7 +1075,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 55 indexes, the 24 business tables, and all
+5. `down` removes the 58 indexes, the 27 business tables, and all
    functions/triggers, leaves the ledger empty (schema retained), is repeatable,
    and can be followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -984,24 +1104,25 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=64 rolled_back=0
+# expected: collab migration up complete: applied=68 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: attachment, baseline, binding, change_req, event, import_map,
-#           inbox_event, iteration, iteration_requirement, nomination, note,
-#           notice, org, org_member, outbox, policy, projection, relation,
-#           release, release_content, request_key, requirement, review,
-#           schema_version, template
+# expected: attachment, baseline, binding, change_req, event,
+#           execution_iteration_projection, execution_release_projection,
+#           import_map, inbox_event, iteration, iteration_requirement,
+#           nomination, note, notice, org, org_member, outbox, policy,
+#           projection, relation, release, release_content, request_key,
+#           requirement, review, schema_version, sync_record, template
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 64|v01.0001_shared_foundation|v01.0064_release_content_ref_idx
+# expected: 68|v01.0001_shared_foundation|v01.0068_execution_release_projection_scope_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=64
+# expected: collab migration down complete: applied=0 rolled_back=68
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

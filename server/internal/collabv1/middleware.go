@@ -41,6 +41,10 @@ type Deps struct {
 	// Planning is the iteration/release master store used by the slice-05
 	// routes. Nil defaults to an in-memory store.
 	Planning PlanningStore
+	// Sync is the sync record and execution projection store. Nil defaults to
+	// the planning store's sync provider when available, otherwise an empty
+	// in-memory store.
+	Sync SyncStore
 	// PolicyAdmin is the explicit policy administration store. Nil defaults to
 	// the in-memory policy store backing Policies when it supports admin CRUD,
 	// otherwise an empty in-memory store.
@@ -77,6 +81,7 @@ type Router struct {
 	people   *PeopleService
 	planning *PlanningService
 	policy   *PolicyService
+	sync     *SyncService
 }
 
 // Mount attaches /api/collab/v1 to r. The caller must already have run the
@@ -130,6 +135,16 @@ func Mount(r chi.Router, deps Deps) *Router {
 		planning: NewPlanningService(authz, deps.Planning, deps.Requirements, deps.ReleaseContent, deps.Now),
 		policy:   NewPolicyService(authz, deps.PolicyAdmin, deps.Now),
 	}
+	if deps.Sync == nil {
+		if provider, ok := deps.Planning.(interface{ SyncStore() SyncStore }); ok {
+			deps.Sync = provider.SyncStore()
+		}
+	}
+	if deps.Sync == nil {
+		deps.Sync = NewMemorySyncStore()
+	}
+	rt.deps = deps
+	rt.sync = NewSyncService(authz, deps.Sync, rt.planning, deps.Now)
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)
 		rt.r = sub

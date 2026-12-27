@@ -165,6 +165,7 @@ type MemoryPlanningStore struct {
 	events     []StoredPlanningEvent
 	outbox     []StoredOutboxRow
 	seq        map[string]int64
+	sync       *MemorySyncStore
 }
 
 // NewMemoryPlanningStore creates an empty in-memory planning store.
@@ -173,8 +174,12 @@ func NewMemoryPlanningStore() *MemoryPlanningStore {
 		iterations: map[uuid.UUID]Iteration{},
 		releases:   map[uuid.UUID]Release{},
 		seq:        map[string]int64{},
+		sync:       NewMemorySyncStore(),
 	}
 }
+
+// SyncStore returns the in-memory sync store fed by planning event publication.
+func (s *MemoryPlanningStore) SyncStore() SyncStore { return s.sync }
 
 // Events returns a copy of captured planning events.
 func (s *MemoryPlanningStore) Events() []StoredPlanningEvent {
@@ -225,6 +230,10 @@ func (s *MemoryPlanningStore) appendEventLocked(record planningEventRecord) {
 		Attempt:     0,
 		NextAt:      record.At,
 	})
+	if s.sync == nil {
+		s.sync = NewMemorySyncStore()
+	}
+	s.sync.recordPublishedLocked(record)
 }
 
 // memoryPlanningTx reads through the memory store while its mutex is held by

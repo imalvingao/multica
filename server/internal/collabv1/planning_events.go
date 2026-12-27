@@ -12,6 +12,8 @@ const (
 	PlanningSourceDemand          = "demand"
 	PlanningEventIterationChanged = "planning.iteration.changed"
 	PlanningEventReleaseChanged   = "planning.release.changed"
+	// PlanningEventSchemaVersion is the planning event payload schema version.
+	PlanningEventSchemaVersion = "v0.1"
 	// PlanningOutboxDestination is the outbox delivery destination consumed by
 	// the execution-side projection worker.
 	PlanningOutboxDestination = "execution"
@@ -83,6 +85,10 @@ func iterationMasterForEvent(iter Iteration) map[string]any {
 	for _, id := range iter.RequirementIDs {
 		reqIDs = append(reqIDs, id.String())
 	}
+	var archivedAt any
+	if iter.ArchivedAt != nil {
+		archivedAt = iter.ArchivedAt.UTC().Format(RFC3339)
+	}
 	return map[string]any{
 		"id":              iter.ID.String(),
 		"scope":           eventScope(iter.RecordMeta),
@@ -96,6 +102,7 @@ func iterationMasterForEvent(iter Iteration) map[string]any {
 		"source":          PlanningSourceDemand,
 		"created_by":      iter.CreatedBy.String(),
 		"updated_at":      iter.UpdatedAt.UTC().Format(RFC3339),
+		"archived_at":     archivedAt,
 	}
 }
 
@@ -106,7 +113,6 @@ func iterationEventRefs(iter Iteration) map[string]any {
 func iterationEventPayload(action string, iter Iteration) map[string]any {
 	return map[string]any{
 		"action": action,
-		"master": iterationMasterForEvent(iter),
 		"parent_refs": map[string]any{
 			"release":    nil,
 			"baselines":  []string{},
@@ -114,6 +120,8 @@ func iterationEventPayload(action string, iter Iteration) map[string]any {
 			"iterations": []string{},
 			"stories":    []string{},
 		},
+		"master":         iterationMasterForEvent(iter),
+		"schema_version": PlanningEventSchemaVersion,
 	}
 }
 
@@ -130,12 +138,15 @@ func releaseMasterForEvent(rel Release) map[string]any {
 	if rel.ParentID != nil {
 		parent = rel.ParentID.String()
 	}
-	var publishedAt, closedAt any
+	var publishedAt, closedAt, archivedAt any
 	if rel.PublishedAt != nil {
 		publishedAt = rel.PublishedAt.UTC().Format(RFC3339)
 	}
 	if rel.ClosedAt != nil {
 		closedAt = rel.ClosedAt.UTC().Format(RFC3339)
+	}
+	if rel.ArchivedAt != nil {
+		archivedAt = rel.ArchivedAt.UTC().Format(RFC3339)
 	}
 	return map[string]any{
 		"id":             rel.ID.String(),
@@ -155,6 +166,7 @@ func releaseMasterForEvent(rel Release) map[string]any {
 		"source":         PlanningSourceDemand,
 		"created_by":     rel.CreatedBy.String(),
 		"updated_at":     rel.UpdatedAt.UTC().Format(RFC3339),
+		"archived_at":    archivedAt,
 	}
 }
 
@@ -200,26 +212,30 @@ func releaseParentRefs(rel Release) map[string]any {
 
 func releaseEventPayload(action string, rel Release) map[string]any {
 	return map[string]any{
-		"action":      action,
-		"master":      releaseMasterForEvent(rel),
-		"parent_refs": releaseParentRefs(rel),
+		"action":         action,
+		"master":         releaseMasterForEvent(rel),
+		"parent_refs":    releaseParentRefs(rel),
+		"schema_version": PlanningEventSchemaVersion,
 	}
 }
 
 type planningEventRecord struct {
-	ID        uuid.UUID
-	TenantID  uuid.UUID
-	Scope     shared.Scope
-	Stream    string
-	Source    string
-	Seq       int64
-	Type      string
-	Actor     []byte
-	Refs      []byte
-	Payload   []byte
-	At        time.Time
-	CreatedBy uuid.UUID
-	TraceID   string
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	Scope         shared.Scope
+	Stream        string
+	Source        string
+	Seq           int64
+	Type          string
+	ObjectType    string
+	ObjectID      uuid.UUID
+	SourceVersion int64
+	Actor         []byte
+	Refs          []byte
+	Payload       []byte
+	At            time.Time
+	CreatedBy     uuid.UUID
+	TraceID       string
 }
 
 func marshalJSONBytes(value any) ([]byte, *Error) {
@@ -244,19 +260,22 @@ func newIterationEventRecord(iter Iteration, spec PlanningEventSpec, seq int64) 
 		return planningEventRecord{}, aerr
 	}
 	return planningEventRecord{
-		ID:        uuid.New(),
-		TenantID:  iter.TenantID,
-		Scope:     shared.Scope{Kind: shared.ScopeKind(iter.ScopeKind), TenantID: iter.TenantID, WorkspaceID: iter.WorkspaceID, ProjectID: iter.ProjectID, ScopeKey: iter.ScopeKey},
-		Stream:    "iteration:" + iter.ID.String(),
-		Source:    PlanningSourceDemand,
-		Seq:       seq,
-		Type:      PlanningEventIterationChanged,
-		Actor:     actor,
-		Refs:      refs,
-		Payload:   payload,
-		At:        iter.UpdatedAt,
-		CreatedBy: spec.Actor.ID,
-		TraceID:   spec.TraceID,
+		ID:            uuid.New(),
+		TenantID:      iter.TenantID,
+		Scope:         shared.Scope{Kind: shared.ScopeKind(iter.ScopeKind), TenantID: iter.TenantID, WorkspaceID: iter.WorkspaceID, ProjectID: iter.ProjectID, ScopeKey: iter.ScopeKey},
+		Stream:        "iteration:" + iter.ID.String(),
+		Source:        PlanningSourceDemand,
+		Seq:           seq,
+		Type:          PlanningEventIterationChanged,
+		ObjectType:    "iteration",
+		ObjectID:      iter.ID,
+		SourceVersion: iter.SourceVersion,
+		Actor:         actor,
+		Refs:          refs,
+		Payload:       payload,
+		At:            iter.UpdatedAt,
+		CreatedBy:     spec.Actor.ID,
+		TraceID:       spec.TraceID,
 	}, nil
 }
 
@@ -274,19 +293,22 @@ func newReleaseEventRecord(rel Release, spec PlanningEventSpec, seq int64) (plan
 		return planningEventRecord{}, aerr
 	}
 	return planningEventRecord{
-		ID:        uuid.New(),
-		TenantID:  rel.TenantID,
-		Scope:     shared.Scope{Kind: shared.ScopeKind(rel.ScopeKind), TenantID: rel.TenantID, WorkspaceID: rel.WorkspaceID, ProjectID: rel.ProjectID, ScopeKey: rel.ScopeKey},
-		Stream:    "release:" + rel.ID.String(),
-		Source:    PlanningSourceDemand,
-		Seq:       seq,
-		Type:      PlanningEventReleaseChanged,
-		Actor:     actor,
-		Refs:      refs,
-		Payload:   payload,
-		At:        rel.UpdatedAt,
-		CreatedBy: spec.Actor.ID,
-		TraceID:   spec.TraceID,
+		ID:            uuid.New(),
+		TenantID:      rel.TenantID,
+		Scope:         shared.Scope{Kind: shared.ScopeKind(rel.ScopeKind), TenantID: rel.TenantID, WorkspaceID: rel.WorkspaceID, ProjectID: rel.ProjectID, ScopeKey: rel.ScopeKey},
+		Stream:        "release:" + rel.ID.String(),
+		Source:        PlanningSourceDemand,
+		Seq:           seq,
+		Type:          PlanningEventReleaseChanged,
+		ObjectType:    "release",
+		ObjectID:      rel.ID,
+		SourceVersion: rel.SourceVersion,
+		Actor:         actor,
+		Refs:          refs,
+		Payload:       payload,
+		At:            rel.UpdatedAt,
+		CreatedBy:     spec.Actor.ID,
+		TraceID:       spec.TraceID,
 	}, nil
 }
 

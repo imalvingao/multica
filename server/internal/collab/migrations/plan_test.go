@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 64 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 64 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + baseline/change tables and indexes + planning tables and indexes)", len(plan))
+	if len(plan) != 68 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 68 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + baseline/change tables and indexes + planning tables and indexes + sync projection tables and indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,7 +40,7 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 55 {
+	if len(cleanups) != 58 {
 		t.Errorf("registered concurrent index cleanups = %d, want 55", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
@@ -409,7 +409,7 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 
 func isTableMigrationVersion(version string) bool {
 	switch version {
-	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_baseline_change_core", "v01.0055_planning_master":
+	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_baseline_change_core", "v01.0055_planning_master", "v01.0065_sync_projection":
 		return true
 	}
 	return false
@@ -441,5 +441,8 @@ func expectedV01IndexNames() []string {
 		"release_scope_list_idx", "release_number_uniq", "release_parent_idx",
 		"release_content_scope_list_idx", "release_content_release_idx",
 		"release_content_ref_idx",
+		"sync_record_scope_list_idx",
+		"execution_iteration_projection_scope_list_idx",
+		"execution_release_projection_scope_list_idx",
 	}
 }

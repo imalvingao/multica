@@ -32,14 +32,17 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	if requirements == nil {
 		requirements = collabv1.NewPGRequirementReader(h.DB)
 	}
+	auditSink := collabv1.NewDBAuditSink(h.DB)
+	syncStore := collabv1.NewPGSyncStore(h.DB)
 	h.CollabV1 = collabv1.Mount(r, collabv1.Deps{
 		Directory:      collabv1.NewPGDirectory(h.DB),
 		Policies:       policyStore,
 		PolicyAdmin:    policyStore,
 		Idempotency:    collabv1.NewMemoryIdempotencyStore(),
-		Audit:          collabv1.NewDBAuditSink(h.DB),
+		Audit:          auditSink,
 		People:         collabv1.NewPGPeopleStore(h.DB),
 		Planning:       collabv1.NewPGPlanningStore(h.DB),
+		Sync:           syncStore,
 		GateConfig:     h.CollabV1GateConfig,
 		Requirements:   requirements,
 		ReleaseContent: h.CollabV1ReleaseContent,
@@ -69,4 +72,6 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()
 	h.CollabV1.RegisterPlanningRoutes()
+	h.CollabV1.RegisterSyncRoutes()
+	h.CollabV1SyncWorker = collabv1.NewSyncWorker(syncStore, auditSink, nil)
 }
