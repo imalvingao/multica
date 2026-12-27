@@ -66,6 +66,9 @@ describe("collab error mapping", () => {
     expect(
       isCollabNotFound(new ApiError("x", 404, "Not Found", { code: "NOT_FOUND" })),
     ).toBe(true);
+    expect(isCollabNotFound(new ApiError("404 page not found", 404, "Not Found", "404 page not found"))).toBe(
+      true,
+    );
     expect(
       isCollabDenied(new ApiError("x", 403, "Forbidden", { code: "DENIED" })),
     ).toBe(true);

@@ -99,6 +99,7 @@ export interface ListRequirementsParams {
   type?: string;
   cursor?: string | null;
   limit?: number;
+  handoverPending?: boolean;
 }
 
 export interface WriteOptions {
@@ -115,7 +116,7 @@ export interface RequestOptions {
 }
 
 /** Default review result choices offered by the workbench. */
-export const REVIEW_RESULTS = ["pass", "return", "reject"] as const;
+export const REVIEW_RESULTS = ["passed", "returned", "rejected"] as const;
 export type ReviewResult = (typeof REVIEW_RESULTS)[number];
 
 /** Note kinds used by the clarification and comment surface. */

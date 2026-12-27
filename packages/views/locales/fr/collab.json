@@ -54,7 +54,8 @@
     "participating": "Participant",
     "created": "Créées par moi",
     "pending": "En attente",
-    "stale": "Inactives"
+    "stale": "Inactives",
+    "handover": "Gestion des passations"
   },
   "state": {
     "draft": "Brouillon",
@@ -135,7 +136,7 @@
     "transitionAction": "Transiter",
     "readOnly": "Lecture seule",
     "readOnlyTitle": "Lecture seule",
-    "readOnlyDesc": "Vous n'avez pas accès en écriture à cette exigence. Les commentaires, pièces jointes et l'historique sont réservés aux utilisateurs autorisés.",
+    "readOnlyDesc": "Vous n'avez pas accès en écriture à cette exigence, mais vous pouvez toujours consulter ses commentaires, avis, pièces jointes et historique des modifications.",
     "lockedTitle": "Transmission verrouillée",
     "lockedDesc": "La transmission est verrouillée pour cette exigence, elle ne peut donc pas transiter.",
     "inFlightTitle": "Opération en cours",
@@ -198,9 +199,9 @@
     "submit": "Enregistrer la revue",
     "submitting": "Enregistrement...",
     "result": {
-      "pass": "Validé",
-      "return": "À corriger",
-      "reject": "Rejeté"
+      "passed": "Validé",
+      "returned": "À corriger",
+      "rejected": "Rejeté"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "Historique des modifications",
     "description": "Journal des transitions, modifications et éléments probants de cette exigence.",
-    "empty": "Aucun historique enregistré."
+    "empty": "Aucun historique enregistré.",
+    "unavailable": "L’historique des modifications n’est pas encore disponible."
   },
   "fields": {
     "title": "Titre",

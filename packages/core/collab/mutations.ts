@@ -57,12 +57,13 @@ export function useCreateNote() {
   return useMutation({
     mutationFn: (vars: {
       requirementId: string;
+      requirementRev: number;
       input: CreateNoteInput;
       idempotencyKey?: string;
       tenantId?: string | null;
       signal?: AbortSignal;
     }) =>
-      collabApi.createNote(vars.requirementId, vars.input, {
+      collabApi.createNote(vars.requirementId, vars.requirementRev, vars.input, {
         idempotencyKey: vars.idempotencyKey,
         tenantId: vars.tenantId,
         signal: vars.signal,
@@ -77,14 +78,19 @@ export function useUploadAttachment() {
     mutationFn: (vars: {
       file: Blob & { name?: string };
       scope: CollabScope;
-      requirementId?: string;
+      requirementId: string;
+      noteId?: string;
       idempotencyKey?: string;
       tenantId?: string | null;
       signal?: AbortSignal;
     }) =>
       collabApi.uploadAttachment(
         vars.file,
-        { scope: vars.scope, requirement_id: vars.requirementId },
+        {
+          scope: vars.scope,
+          requirement_id: vars.requirementId,
+          note_id: vars.noteId,
+        },
         {
           idempotencyKey: vars.idempotencyKey,
           tenantId: vars.tenantId,
@@ -100,16 +106,22 @@ export function useCreateReview() {
   return useMutation({
     mutationFn: (vars: {
       requirementId: string;
+      requirementRev: number;
       input: CreateReviewInput;
       idempotencyKey?: string;
       tenantId?: string | null;
       signal?: AbortSignal;
     }) =>
-      collabApi.createReview(vars.requirementId, vars.input, {
-        idempotencyKey: vars.idempotencyKey,
-        tenantId: vars.tenantId,
-        signal: vars.signal,
-      }),
+      collabApi.createReview(
+        vars.requirementId,
+        vars.requirementRev,
+        vars.input,
+        {
+          idempotencyKey: vars.idempotencyKey,
+          tenantId: vars.tenantId,
+          signal: vars.signal,
+        },
+      ),
     onSettled: () => invalidate(),
   });
 }

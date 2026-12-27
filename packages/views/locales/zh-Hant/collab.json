@@ -54,7 +54,8 @@
     "participating": "我參與的",
     "created": "我建立的",
     "pending": "待我處理",
-    "stale": "逾期未變"
+    "stale": "逾期未變",
+    "handover": "交接管理"
   },
   "state": {
     "draft": "草稿",
@@ -135,7 +136,7 @@
     "transitionAction": "流轉",
     "readOnly": "唯讀",
     "readOnlyTitle": "僅可查看",
-    "readOnlyDesc": "你對此需求沒有寫入權限，評論、附件與變更歷史僅對授權使用者開放。",
+    "readOnlyDesc": "你對此需求沒有寫入權限，但仍可查看評論、評審記錄、附件與變更歷史。",
     "lockedTitle": "交接已鎖定",
     "lockedDesc": "需求處於交接鎖定狀態，無法執行流轉。",
     "inFlightTitle": "存在進行中的操作",
@@ -198,9 +199,9 @@
     "submit": "儲存評審",
     "submitting": "儲存中...",
     "result": {
-      "pass": "通過",
-      "return": "退回修改",
-      "reject": "不通過"
+      "passed": "通過",
+      "returned": "退回修改",
+      "rejected": "不通過"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "變更歷史",
     "description": "需求流轉、編輯與評審的稽核記錄。",
-    "empty": "暫無變更記錄。"
+    "empty": "暫無變更記錄。",
+    "unavailable": "變更歷史暫不可用。"
   },
   "fields": {
     "title": "標題",

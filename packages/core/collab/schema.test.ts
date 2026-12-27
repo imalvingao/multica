@@ -68,6 +68,19 @@ describe("lenient requirement parsing", () => {
     expect(parsed.values).toEqual({});
   });
 
+  it("tracks whether list items carry per-item allowed_actions", () => {
+    const list = RequirementListSchema.parse({
+      items: [{ id: "r1", title: "From list" }],
+    });
+    expect(list.items[0]!.allowed_actions_known).toBe(false);
+    expect(list.items[0]!.allowed_actions).toEqual([]);
+    const detail = RequirementEnvelopeSchema.parse({
+      data: { id: "r1" },
+      allowed_actions: ["update"],
+    });
+    expect(detail.data.allowed_actions_known).toBe(true);
+  });
+
   it("merges envelope allowed_actions onto the requirement for row actions", () => {
     const parsed = RequirementEnvelopeSchema.parse({
       data: { id: "r1", allowed_actions: ["update"] },
@@ -96,17 +109,24 @@ describe("note, review, attachment and event parsing", () => {
       author_id: null,
       author_name: "Bob",
     });
+    expect(
+      NoteSchema.parse({
+        id: "n3",
+        body: "With attachment",
+        file_refs: ["a1", 2],
+      }),
+    ).toMatchObject({ file_ref: "a1", file_refs: ["a1"] });
   });
 
   it("normalizes review reviewer shapes", () => {
     const parsed = ReviewSchema.parse({
       id: "v1",
-      result: "pass",
+      result: "passed",
       opinion: "Looks good",
       reviewer: { id: "u2", name: "Bob" },
     });
     expect(parsed).toMatchObject({
-      result: "pass",
+      result: "passed",
       reviewer_id: "u2",
       reviewer_name: "Bob",
     });
@@ -206,6 +226,42 @@ describe("template parsing", () => {
     expect(parsed.edges[1]!.requires_comment).toBeUndefined();
     expect(allowedTransitionTargets(parsed, "a")).toEqual(["b", "c"]);
   });
+
+  it("maps server handover flags and hides baseline-confirmed targets", () => {
+    const parsed = TemplateSchema.parse({
+      id: "t1",
+      states: [
+        { code: "draft", name: "Draft", initial: true },
+        { code: "review", name: "Review", terminal: false },
+        { code: "baselined", name: "Baselined", baseline_confirmed: true },
+      ],
+      edges: [
+        {
+          from: "draft",
+          to: "review",
+          required_fields: [],
+          defaults: {},
+          editable_fields: [],
+          comment_required: true,
+          handover_required: true,
+        },
+        {
+          from: "draft",
+          to: "baselined",
+          required_fields: [],
+          defaults: {},
+          editable_fields: [],
+        },
+      ],
+    });
+    expect(parsed.edges[0]).toMatchObject({
+      requires_comment: true,
+      requires_receivers: true,
+      handover_required: true,
+    });
+    expect(parsed.states[2]).toMatchObject({ baseline_confirmed: true });
+    expect(allowedTransitionTargets(parsed, "draft")).toEqual(["review"]);
+  });
 });
 
 describe("request body builders and scope helpers", () => {
@@ -262,9 +318,26 @@ describe("request body builders and scope helpers", () => {
       priority: "high",
       values: { a: "x", c: 0, e: false },
       roles: [
-        { role: "owner", user: "u1" },
+        { role: "owner", users: ["u1"] },
         { role: "reviewer", users: ["u2"] },
       ],
+    });
+    expect(
+      buildRequirementCreateBody({
+        scope: { kind: "tenant", tenant_id: TENANT },
+        type: "feature",
+        title: "Minimal",
+        owner: " ",
+        priority: "",
+        values: {},
+        roles: [],
+      }),
+    ).toEqual({
+      scope: { kind: "tenant", tenant_id: TENANT },
+      type: "feature",
+      title: "Minimal",
+      values: {},
+      roles: [],
     });
   });
 

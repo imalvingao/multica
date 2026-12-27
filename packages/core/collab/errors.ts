@@ -86,7 +86,11 @@ export function isCollabErrorCode(error: unknown, ...codes: string[]): boolean {
 }
 
 export function isCollabNotFound(error: unknown): boolean {
-  return isCollabErrorCode(error, "NOT_FOUND");
+  if (isCollabErrorCode(error, "NOT_FOUND")) return true;
+  // A route that is not mounted yet (for example the event timeline before
+  // its serving slice lands) answers with a plain HTTP 404 rather than the
+  // JSON error envelope, so treat a bare 404 as not found too.
+  return error instanceof ApiError && error.status === 404;
 }
 
 export function isCollabDenied(error: unknown): boolean {

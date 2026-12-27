@@ -54,7 +54,8 @@
     "participating": "Participando",
     "created": "Creados por mí",
     "pending": "Pendientes",
-    "stale": "Sin cambios"
+    "stale": "Sin cambios",
+    "handover": "Gestión de traspasos"
   },
   "state": {
     "draft": "Borrador",
@@ -135,7 +136,7 @@
     "transitionAction": "Transicionar",
     "readOnly": "Solo lectura",
     "readOnlyTitle": "Solo lectura",
-    "readOnlyDesc": "No tienes permiso de escritura sobre este requisito. Los comentarios, adjuntos y el historial de cambios solo están disponibles para usuarios autorizados.",
+    "readOnlyDesc": "No tienes permiso de escritura sobre este requisito, pero puedes seguir consultando sus comentarios, revisiones, adjuntos e historial de cambios.",
     "lockedTitle": "Traspaso bloqueado",
     "lockedDesc": "El traspaso está bloqueado para este requisito, por lo que no puede transicionar.",
     "inFlightTitle": "Operación en curso",
@@ -198,9 +199,9 @@
     "submit": "Guardar revisión",
     "submitting": "Guardando...",
     "result": {
-      "pass": "Aprobado",
-      "return": "Devolver para cambios",
-      "reject": "Rechazado"
+      "passed": "Aprobado",
+      "returned": "Devolver para cambios",
+      "rejected": "Rechazado"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "Historial de cambios",
     "description": "Registro de auditoría de transiciones, ediciones y evidencias de este requisito.",
-    "empty": "Aún no hay historial."
+    "empty": "Aún no hay historial.",
+    "unavailable": "El historial de cambios aún no está disponible."
   },
   "fields": {
     "title": "Título",

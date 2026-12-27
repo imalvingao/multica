@@ -8,6 +8,7 @@ import { CollabRequirementsPage } from "./requirements-list-page";
 import {
   TEST_IDS,
   TEST_SCOPE,
+  TEST_TEMPLATE,
   findCalls,
   installCollabServer,
   makeRequirement,
@@ -143,6 +144,87 @@ describe("CollabRequirementsPage", () => {
       expect(last.url.searchParams.get("state")).toBeNull();
       expect(last.url.searchParams.get("type")).toBeNull();
     });
+
+    await user.click(screen.getByRole("tab", { name: "Handover management" }));
+    await waitFor(() => {
+      const last = findCalls(server.calls, "GET", "/api/collab/v1/requirements").at(-1)!;
+      expect(last.url.searchParams.get("view")).toBe("all");
+      expect(last.url.searchParams.get("handover_pending")).toBe("true");
+      expect(last.url.searchParams.get("cursor")).toBeNull();
+    });
+    await user.click(screen.getByRole("tab", { name: "All" }));
+    await waitFor(() => {
+      const last = findCalls(server.calls, "GET", "/api/collab/v1/requirements").at(-1)!;
+      expect(last.url.searchParams.get("handover_pending")).toBeNull();
+    });
+  });
+
+  it("loads per-item actions from the detail endpoint when list rows omit allowed_actions", async () => {
+    const user = userEvent.setup();
+    const rawItem = makeRequirement({ title: "List without actions" });
+    delete (rawItem as Record<string, unknown>).allowed_actions;
+    server = installCollabServer((request) => {
+      if (
+        request.method === "GET" &&
+        request.url.pathname === "/api/collab/v1/requirements"
+      ) {
+        return {
+          body: {
+            items: [rawItem],
+            next_cursor: null,
+            trace_id: "t-detail-actions",
+          },
+        };
+      }
+      if (
+        request.method === "GET" &&
+        request.url.pathname === `/api/collab/v1/requirements/${TEST_IDS.requirement}`
+      ) {
+        return {
+          body: {
+            data: makeRequirement({
+              title: "List without actions",
+              allowed_actions: ["update", "transition"],
+            }),
+            allowed_actions: ["update", "transition"],
+            trace_id: "t-detail",
+          },
+        };
+      }
+      if (
+        request.method === "GET" &&
+        request.url.pathname === `/api/collab/v1/templates/${TEST_IDS.template}`
+      ) {
+        return {
+          body: { data: TEST_TEMPLATE, allowed_actions: [], trace_id: "t-tpl" },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("List without actions")).closest("tr")!;
+    const button = within(row).getByRole("button", { name: "Transition" });
+    await user.click(button);
+
+    await waitFor(() => {
+      expect(
+        findCalls(
+          server.calls,
+          "GET",
+          `/api/collab/v1/requirements/${TEST_IDS.requirement}`,
+        ),
+      ).toHaveLength(1);
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Target state")).toBeVisible();
+    const templateCalls = findCalls(
+      server.calls,
+      "GET",
+      `/api/collab/v1/templates/${TEST_IDS.template}`,
+    );
+    expect(templateCalls).toHaveLength(1);
+    expect(templateCalls[0]!.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
   });
 
   it("pages forward and back with cursor tokens", async () => {

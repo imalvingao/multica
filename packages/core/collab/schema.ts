@@ -172,28 +172,44 @@ export const AttachmentSchema = z.preprocess(
     .loose(),
 );
 
-export const RequirementSchema = z
-  .object({
-    id: str(""),
-    scope: SafeScopeSchema,
-    rev: num(0),
-    state: str(""),
-    type: str(""),
-    title: str(""),
-    owner: nullableStr,
-    priority: nullableStr,
-    values: recordOfUnknown,
-    roles: listOf(RoleAssignmentSchema),
-    template_id: nullableStr,
-    created_by: nullableStr,
-    created_at: nullableStr,
-    updated_at: nullableStr,
-    handover_locked: bool(false),
-    in_flight: bool(false),
-    attachments: listOf(AttachmentSchema),
-    allowed_actions: stringList,
-  })
-  .loose();
+export const RequirementSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    return {
+      ...obj,
+      archived: obj.archived === true,
+      allowed_actions_known: Array.isArray(obj.allowed_actions),
+    };
+  },
+  z
+    .object({
+      id: str(""),
+      scope: SafeScopeSchema,
+      rev: num(0),
+      state: str(""),
+      type: str(""),
+      title: str(""),
+      owner: nullableStr,
+      priority: nullableStr,
+      values: recordOfUnknown,
+      roles: listOf(RoleAssignmentSchema),
+      template_id: nullableStr,
+      template_version: num(0),
+      template_rev: num(0),
+      created_by: nullableStr,
+      updated_by: nullableStr,
+      created_at: nullableStr,
+      updated_at: nullableStr,
+      handover_locked: bool(false),
+      in_flight: bool(false),
+      archived: bool(false),
+      attachments: listOf(AttachmentSchema),
+      allowed_actions: stringList,
+      allowed_actions_known: bool(false),
+    })
+    .loose(),
+);
 
 export type CollabRoleAssignment = z.infer<typeof RoleAssignmentSchema>;
 export type CollabAttachment = z.infer<typeof AttachmentSchema>;
@@ -245,9 +261,16 @@ export const NoteSchema = z.preprocess(
     const obj = asRecord(raw);
     if (!obj) return raw;
     const author = asRecord(obj.author) ?? asRecord(obj.actor);
+    const rawRefs = Array.isArray(obj.file_refs)
+      ? obj.file_refs.filter((item): item is string => typeof item === "string")
+      : [];
     return {
       ...obj,
       kind: obj.kind ?? "comment",
+      file_refs: rawRefs,
+      file_ref:
+        obj.file_ref ??
+        (rawRefs.length > 0 ? rawRefs[0] : null),
       author_id: obj.author_id ?? author?.id ?? obj.created_by ?? null,
       author_name:
         obj.author_name ??
@@ -262,6 +285,7 @@ export const NoteSchema = z.preprocess(
       kind: str("comment"),
       body: str(""),
       file_ref: nullableStr,
+      file_refs: stringList,
       author_id: nullableStr,
       author_name: nullableStr,
       created_by: nullableStr,
@@ -360,6 +384,7 @@ export const ReviewSchema = z.preprocess(
       opinion: str(""),
       reviewer_id: nullableStr,
       reviewer_name: nullableStr,
+      reviewer_type: nullableStr,
       created_by: nullableStr,
       created_at: nullableStr,
       rev: num(0),
@@ -473,6 +498,9 @@ export const TemplateStateSchema = z.preprocess(
       code,
       label: obj.label ?? obj.title ?? obj.name ?? code,
       initial: obj.initial === true || obj.is_initial === true || obj.start === true,
+      terminal: obj.terminal === true,
+      baseline_confirmed:
+        obj.baseline_confirmed === true || obj.baselineConfirmed === true,
     };
   },
   z
@@ -480,6 +508,8 @@ export const TemplateStateSchema = z.preprocess(
       code: str(""),
       label: str(""),
       initial: bool(false),
+      terminal: bool(false),
+      baseline_confirmed: bool(false),
     })
     .loose(),
 );
@@ -522,13 +552,19 @@ export const TemplateEdgeSchema = z.preprocess(
         ? obj.requires_receivers
         : typeof obj.receivers_required === "boolean"
           ? obj.receivers_required
-          : undefined;
+          : typeof obj.handover_required === "boolean"
+            ? obj.handover_required
+            : undefined;
     return {
       ...obj,
       from,
       to,
       requires_comment: commentFlag,
       requires_receivers: receiverFlag,
+      handover_required:
+        typeof obj.handover_required === "boolean"
+          ? obj.handover_required
+          : receiverFlag,
       required_fields: requiredFields,
     };
   },
@@ -539,6 +575,7 @@ export const TemplateEdgeSchema = z.preprocess(
       label: nullableStr,
       requires_comment: optBool,
       requires_receivers: optBool,
+      handover_required: optBool,
       required_fields: stringList,
     })
     .loose(),
@@ -728,13 +765,18 @@ export function emptyRequirement(scope: CollabScope = EMPTY_SCOPE): CollabRequir
     values: {},
     roles: [],
     template_id: null,
+    template_version: 0,
+    template_rev: 0,
     created_by: null,
+    updated_by: null,
     created_at: null,
     updated_at: null,
     handover_locked: false,
     in_flight: false,
+    archived: false,
     attachments: [],
     allowed_actions: [],
+    allowed_actions_known: false,
   };
 }
 
@@ -758,6 +800,7 @@ export function emptyNoteEnvelope(scope?: CollabScope): NoteEnvelope {
       kind: "comment",
       body: "",
       file_ref: null,
+      file_refs: [],
       author_id: null,
       author_name: null,
       created_by: null,
@@ -808,6 +851,7 @@ export function emptyReviewEnvelope(scope?: CollabScope): ReviewEnvelope {
       opinion: "",
       reviewer_id: null,
       reviewer_name: null,
+      reviewer_type: null,
       created_by: null,
       created_at: null,
       rev: 0,
@@ -909,6 +953,10 @@ export function allowedTransitionTargets(
   for (const edge of template.edges) {
     if (edge.from !== state) continue;
     if (!edge.to || edge.to === state) continue;
+    const target = template.states.find((item) => item.code === edge.to);
+    // Baseline-confirmed targets require the baseline confirmation flow and are
+    // rejected by the transition endpoint until that slice is delivered.
+    if (target?.baseline_confirmed) continue;
     seen.add(edge.to);
   }
   return [...seen];
@@ -940,30 +988,30 @@ export function buildRequirementCreateBody(input: CreateRequirementInput): Recor
   const roles = input.roles
     .filter((role): role is RoleAssignmentInput => !!role && typeof role.role === "string")
     .map((role) => {
-      const entry: Record<string, unknown> = { role: role.role.trim() };
-      if (role.user && role.user.trim()) entry.user = role.user.trim();
-      if (role.users && role.users.length > 0) {
-        const users = role.users.map((u) => u.trim()).filter(Boolean);
-        if (users.length > 0) entry.users = users;
+      const users: string[] = [];
+      if (role.user && role.user.trim()) users.push(role.user.trim());
+      for (const user of role.users ?? []) {
+        if (typeof user === "string" && user.trim()) users.push(user.trim());
       }
-      return entry;
+      return { role: role.role.trim(), users };
     })
-    .filter((entry) => typeof entry.role === "string" && entry.role.length > 0);
+    .filter((entry) => entry.role.length > 0 && entry.users.length > 0);
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input.values ?? {})) {
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.trim() === "") continue;
     values[key] = typeof value === "string" ? value.trim() : value;
   }
-  return {
+  const body: Record<string, unknown> = {
     scope: normalizeScope(input.scope),
     type: input.type.trim(),
     title: input.title.trim(),
-    owner: input.owner.trim(),
-    priority: input.priority.trim(),
     values,
     roles,
   };
+  if (input.owner.trim()) body.owner = input.owner.trim();
+  if (input.priority.trim()) body.priority = input.priority.trim();
+  return body;
 }
 
 /** Build the wire body for POST /requirements/{id}/transition. */

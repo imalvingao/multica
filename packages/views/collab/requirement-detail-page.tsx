@@ -64,7 +64,9 @@ import {
   useCollabBaseContext,
   useCollabLabel,
   useCollabLinks,
+  useCollabScopeContext,
   useCollabValidationText,
+  useDefaultCollabScope,
   valueText,
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
@@ -76,9 +78,9 @@ export interface CollabRequirementDetailPageProps {
 }
 
 const REVIEW_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
-  pass: "success",
-  return: "warning",
-  reject: "destructive",
+  passed: "success",
+  returned: "warning",
+  rejected: "destructive",
 };
 
 function requirementAllowedActions(
@@ -101,9 +103,21 @@ export function CollabRequirementDetailPage({
   const attachmentErrorText = useCollabAttachmentErrorText();
   const links = useCollabLinks();
   const baseCtx = useCollabBaseContext();
+  const fallbackScope = useDefaultCollabScope();
+  const scopeCtx = useCollabScopeContext(initialScope ?? fallbackScope ?? null);
+  const requestCtx = React.useMemo(
+    () => ({
+      ...scopeCtx,
+      tenantId: scopeCtx.tenantId ?? baseCtx.tenantId ?? null,
+      userId: scopeCtx.userId ?? baseCtx.userId ?? null,
+      permissionVersion:
+        scopeCtx.permissionVersion ?? baseCtx.permissionVersion ?? 0,
+    }),
+    [scopeCtx, baseCtx],
+  );
 
   const reqQuery = useQuery({
-    ...collabRequirementDetailOptions(requirementId, baseCtx),
+    ...collabRequirementDetailOptions(requirementId, requestCtx),
     enabled: !!requirementId,
   });
 
@@ -142,7 +156,8 @@ export function CollabRequirementDetailPage({
     hasAction(allowedActions, "update") ||
     hasAction(allowedActions, "transition");
   const canTransition = hasAction(allowedActions, "transition");
-  const tenantId = requirement?.scope.tenant_id || null;
+  const tenantId =
+    requirement?.scope.tenant_id || initialScope?.tenant_id || null;
 
   const attachmentScope: CollabScope =
     requirement?.scope && requirement.scope.tenant_id
@@ -150,33 +165,33 @@ export function CollabRequirementDetailPage({
       : (initialScope ?? { kind: "tenant", tenant_id: "" });
 
   const templateQuery = useQuery({
-    ...collabTemplateOptions(requirement?.template_id ?? "", baseCtx),
+    ...collabTemplateOptions(requirement?.template_id ?? "", requestCtx),
     enabled: !!requirement?.template_id,
   });
 
   const notesQuery = useQuery({
-    ...collabNotesOptions(requirementId, baseCtx),
-    enabled: !!requirementId && authorized,
+    ...collabNotesOptions(requirementId, requestCtx),
+    enabled: !!requirement?.id,
   });
   const reviewsQuery = useQuery({
-    ...collabReviewsOptions(requirementId, baseCtx),
-    enabled: !!requirementId && authorized,
+    ...collabReviewsOptions(requirementId, requestCtx),
+    enabled: !!requirement?.id,
   });
   const attachmentsQuery = useQuery({
     ...collabAttachmentsOptions({
       scope: attachmentScope,
       requirementId,
-      ctx: baseCtx,
+      ctx: requestCtx,
     }),
-    enabled: !!requirementId && authorized && !!attachmentScope.tenant_id,
+    enabled: !!requirement?.id && !!attachmentScope.tenant_id,
   });
   const eventsQuery = useQuery({
     ...collabEventsOptions({
       requirementId,
-      ctx: baseCtx,
-      enabled: authorized,
+      ctx: requestCtx,
+      enabled: !!requirement?.id,
     }),
-    enabled: !!requirementId && authorized,
+    enabled: !!requirement?.id,
   });
 
   function fieldLabel(key: string): string {
@@ -195,8 +210,10 @@ export function CollabRequirementDetailPage({
     }
     setNoteMissing(false);
     try {
+      if (!requirement) return;
       await createNote.mutateAsync({
         requirementId,
+        requirementRev: requirement.rev,
         input: { kind: noteKind, body: noteBody.trim() },
         tenantId,
       });
@@ -219,8 +236,10 @@ export function CollabRequirementDetailPage({
     setReviewIssues(issues);
     if (Object.keys(issues).length > 0) return;
     try {
+      if (!requirement) return;
       await createReview.mutateAsync({
         requirementId,
+        requirementRev: requirement.rev,
         input: { result: reviewResult, opinion: reviewOpinion.trim() },
         tenantId,
       });
@@ -539,8 +558,7 @@ export function CollabRequirementDetailPage({
         )}
       </CollabSection>
 
-      {authorized ? (
-        <>
+      <>
           <CollabSection title={t(($) => $.notes.sectionTitle)}>
             {notesQuery.isLoading ? (
               <CollabLoadingBlock />
@@ -863,10 +881,16 @@ export function CollabRequirementDetailPage({
             {eventsQuery.isLoading ? (
               <CollabLoadingBlock />
             ) : eventsQuery.isError ? (
-              <CollabErrorNotice
-                error={eventsQuery.error}
-                onRetry={() => void eventsQuery.refetch()}
-              />
+              isCollabNotFound(eventsQuery.error) ? (
+                <p className="text-body text-muted-foreground">
+                  {t(($) => $.history.unavailable)}
+                </p>
+              ) : (
+                <CollabErrorNotice
+                  error={eventsQuery.error}
+                  onRetry={() => void eventsQuery.refetch()}
+                />
+              )
             ) : events.length === 0 ? (
               <p className="text-body text-muted-foreground">
                 {t(($) => $.history.empty)}
@@ -905,8 +929,7 @@ export function CollabRequirementDetailPage({
               </ul>
             )}
           </CollabSection>
-        </>
-      ) : null}
+      </>
 
       <CollabTransitionDialog
         open={transitionOpen}

@@ -54,7 +54,8 @@
     "participating": "参加中",
     "created": "自分が作成",
     "pending": "対応待ち",
-    "stale": "停滞"
+    "stale": "停滞",
+    "handover": "引き継ぎ管理"
   },
   "state": {
     "draft": "下書き",
@@ -135,7 +136,7 @@
     "transitionAction": "遷移",
     "readOnly": "閲覧のみ",
     "readOnlyTitle": "閲覧のみ",
-    "readOnlyDesc": "この要件への書き込み権限がありません。コメント、添付ファイル、変更履歴は権限のあるユーザーのみ利用できます。",
+    "readOnlyDesc": "この要件への書き込み権限はありませんが、コメント、レビュー記録、添付ファイル、変更履歴は引き続き閲覧できます。",
     "lockedTitle": "引き継ぎロック中",
     "lockedDesc": "引き継ぎがロックされているため遷移できません。",
     "inFlightTitle": "処理が進行中です",
@@ -198,9 +199,9 @@
     "submit": "レビューを保存",
     "submitting": "保存中...",
     "result": {
-      "pass": "承認",
-      "return": "差し戻し",
-      "reject": "却下"
+      "passed": "承認",
+      "returned": "差し戻し",
+      "rejected": "却下"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "変更履歴",
     "description": "要件の遷移、編集、根拠の監査記録です。",
-    "empty": "履歴はまだありません。"
+    "empty": "履歴はまだありません。",
+    "unavailable": "変更履歴はまだ利用できません。"
   },
   "fields": {
     "title": "タイトル",

@@ -237,12 +237,11 @@ export function CollabRequirementCreateBody({
     for (const role of template?.roles ?? []) {
       const raw = (roleValues[role.role] ?? "").trim();
       if (!raw) continue;
-      const parts = raw
+      const users = raw
         .split(",")
         .map((part) => part.trim())
         .filter(Boolean);
-      if (parts.length > 1) out.push({ role: role.role, users: parts });
-      else out.push({ role: role.role, user: raw });
+      if (users.length > 0) out.push({ role: role.role, users });
     }
     return out;
   }
@@ -500,9 +499,6 @@ export function CollabRequirementCreateBody({
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="collab-create-priority">
                         {t(($) => $.create.priorityField)}
-                        <span aria-hidden="true" className="text-destructive">
-                          *
-                        </span>
                       </Label>
                       <Input
                         id="collab-create-priority"
@@ -519,9 +515,6 @@ export function CollabRequirementCreateBody({
                     <div className="flex flex-col gap-1.5 md:col-span-2">
                       <Label htmlFor="collab-create-owner">
                         {t(($) => $.create.ownerField)}
-                        <span aria-hidden="true" className="text-destructive">
-                          *
-                        </span>
                       </Label>
                       <Input
                         id="collab-create-owner"

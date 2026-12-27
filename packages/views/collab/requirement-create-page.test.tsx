@@ -91,14 +91,16 @@ describe("CollabRequirementCreatePage", () => {
 
     const alerts = await screen.findAllByRole("alert");
     const messages = alerts.map((node) => node.textContent);
-    // Template, type and priority are empty? Type was prefilled; template is chosen.
     expect(messages).toContain("This field is required.");
-    expect(messages.length).toBeGreaterThanOrEqual(5);
+    expect(messages.length).toBeGreaterThanOrEqual(3);
     expect(screen.getByLabelText(/Title/)).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByLabelText(/Owner ID/)).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByLabelText(/Priority/)).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText(/Background/)).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByLabelText(/^Owner\*?$/, { selector: "input" })).toBeVisible();
+    expect(screen.getByLabelText(/^Owner\*?$/, { selector: "input" })).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText(/Owner ID/)).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByLabelText(/Priority/)).not.toHaveAttribute("aria-invalid");
     expect(findCalls(server.calls, "POST", "/api/collab/v1/requirements")).toHaveLength(0);
   });
 
@@ -144,7 +146,7 @@ describe("CollabRequirementCreatePage", () => {
                 level: "p0",
                 budget: 5,
               },
-              roles: [{ role: "owner", user: TEST_IDS.owner }],
+              roles: [{ role: "owner", users: [TEST_IDS.owner] }],
               allowed_actions: ["update", "transition"],
             }),
             allowed_actions: ["update", "transition"],
@@ -185,7 +187,7 @@ describe("CollabRequirementCreatePage", () => {
       owner: TEST_IDS.owner,
       priority: "high",
       values: { background: "Context", level: "p0", budget: 5 },
-      roles: [{ role: "owner", user: TEST_IDS.owner }],
+      roles: [{ role: "owner", users: [TEST_IDS.owner] }],
     });
   });
 

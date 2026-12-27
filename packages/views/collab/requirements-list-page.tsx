@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@multica/ui/components/ui/table";
+import { collabApi } from "@multica/core/collab/api";
 import {
   collabRequirementListOptions,
   collabTemplateOptions,
@@ -28,7 +29,6 @@ import type {
   RequirementEnvelope,
 } from "@multica/core/collab/schema";
 import {
-  COLLAB_VIEWS,
   DEFAULT_REQUIREMENT_STATES,
   type CollabScope,
   type CollabView,
@@ -45,17 +45,20 @@ import {
   CollabLoadingBlock,
   CollabPageHeader,
   CollabShell,
+  InlineSpinner,
   NativeSelect,
   RequirementStateBadge,
   ScopeFields,
   formatDateTime,
-  useCollabBaseContext,
   useCollabLabel,
   useCollabLinks,
   useCollabScopeContext,
   useDefaultCollabScope,
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
+
+const LIST_TABS = ["all", "participating", "created", "pending", "stale", "handover"] as const;
+type ListTab = (typeof LIST_TABS)[number];
 
 export interface CollabRequirementsPageProps {
   initialScope?: CollabScope;
@@ -109,14 +112,16 @@ function CollabRequirementsListBody({
   const links = useCollabLinks();
   const [scope, setScope] = React.useState<CollabScope>(initialScope);
   const [view, setView] = React.useState<CollabView>(initialView ?? "all");
+  const [handoverPending, setHandoverPending] = React.useState(false);
   const [stateFilter, setStateFilter] = React.useState("");
   const [typeFilter, setTypeFilter] = React.useState("");
   const [cursorStack, setCursorStack] = React.useState<Array<string | null>>([null]);
   const [transitionTarget, setTransitionTarget] =
     React.useState<CollabRequirement | null>(null);
+  const [rowLoadingId, setRowLoadingId] = React.useState<string | null>(null);
+  const [rowError, setRowError] = React.useState<unknown>(null);
 
   const ctx = useCollabScopeContext(scope);
-  const baseCtx = useCollabBaseContext();
   const scopeValid = isScopeValid(scope);
   const cursor = cursorStack[cursorStack.length - 1] ?? null;
 
@@ -127,6 +132,7 @@ function CollabRequirementsListBody({
       view,
       state: stateFilter || undefined,
       type: typeFilter || undefined,
+      handoverPending,
       cursor,
       limit: 50,
     }),
@@ -134,14 +140,13 @@ function CollabRequirementsListBody({
   });
 
   const items = query.data?.items ?? [];
-  const selectedItem = transitionTarget
-    ? items.find((item) => item.id === transitionTarget.id) ?? transitionTarget
-    : null;
+  const selectedItem = transitionTarget;
+  const activeTab: ListTab = handoverPending ? "handover" : view;
 
   const templateQuery = useQuery({
     ...collabTemplateOptions(
       transitionTarget?.template_id ?? "",
-      baseCtx,
+      ctx,
     ),
     enabled: !!transitionTarget?.template_id,
   });
@@ -161,12 +166,44 @@ function CollabRequirementsListBody({
     resetPaging();
   }
 
+  function selectTab(next: ListTab) {
+    if (next === "handover") {
+      setHandoverPending(true);
+      setView("all");
+    } else {
+      setHandoverPending(false);
+      setView(next);
+    }
+    resetPaging();
+  }
+
+  async function openRowTransition(item: CollabRequirement) {
+    if (rowLoadingId) return;
+    setRowError(null);
+    if (item.allowed_actions_known) {
+      setTransitionTarget(item);
+      return;
+    }
+    setRowLoadingId(item.id);
+    try {
+      const envelope = await collabApi.getRequirement(item.id, {
+        tenantId: scope.tenant_id || null,
+      });
+      setTransitionTarget(envelope.data);
+    } catch (err) {
+      setRowError(err);
+    } finally {
+      setRowLoadingId(null);
+    }
+  }
+
   function handleTransitioned(_envelope: RequirementEnvelope) {
     setTransitionTarget(null);
     void query.refetch();
   }
 
   const filtersActive = stateFilter !== "" || typeFilter !== "";
+  const isAllView = activeTab === "all";
   const nextCursor = query.data?.next_cursor ?? null;
 
   return (
@@ -188,18 +225,15 @@ function CollabRequirementsListBody({
       <Card>
         <CardContent className="flex flex-col gap-4 pt-4">
           <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t(($) => $.list.viewsLabel)}>
-            {COLLAB_VIEWS.map((candidate) => (
+            {LIST_TABS.map((candidate) => (
               <Button
                 key={candidate}
                 type="button"
                 role="tab"
                 size="sm"
-                variant={view === candidate ? "brand" : "ghost"}
-                aria-selected={view === candidate}
-                onClick={() => {
-                  setView(candidate);
-                  resetPaging();
-                }}
+                variant={activeTab === candidate ? "brand" : "ghost"}
+                aria-selected={activeTab === candidate}
+                onClick={() => selectTab(candidate)}
               >
                 {label(`views.${candidate}`)}
               </Button>
@@ -271,7 +305,7 @@ function CollabRequirementsListBody({
               </Button>
             }
           />
-        ) : view !== "all" ? (
+        ) : !isAllView ? (
           <CollabEmpty
             title={t(($) => $.list.emptyViewTitle)}
             description={t(($) => $.list.emptyViewDesc)}
@@ -294,7 +328,8 @@ function CollabRequirementsListBody({
         )
       ) : (
         <Card>
-          <CardContent className="pt-4">
+          <CardContent className="flex flex-col gap-3 pt-4">
+            {rowError ? <CollabErrorNotice error={rowError} /> : null}
             <Table>
               <TableHeader>
                 <TableRow>
@@ -309,7 +344,13 @@ function CollabRequirementsListBody({
               </TableHeader>
               <TableBody>
                 {items.map((item) => {
-                  const canTransitionItem = hasAction(item, "transition");
+                  const actionsKnown = item.allowed_actions_known;
+                  const actionHidden =
+                    actionsKnown && !hasAction(item, "transition");
+                  const readOnly =
+                    actionsKnown
+                      ? !hasAction(item, "transition")
+                      : item.archived || item.handover_locked;
                   return (
                     <TableRow key={item.id}>
                       <TableCell className="max-w-xs">
@@ -330,13 +371,17 @@ function CollabRequirementsListBody({
                       </TableCell>
                       <TableCell>{formatDateTime(item.updated_at)}</TableCell>
                       <TableCell>
-                        {canTransitionItem ? (
+                        {!actionHidden && !readOnly ? (
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
-                            onClick={() => setTransitionTarget(item)}
+                            disabled={rowLoadingId === item.id}
+                            onClick={() => void openRowTransition(item)}
                           >
+                            {rowLoadingId === item.id ? (
+                              <InlineSpinner />
+                            ) : null}
                             {t(($) => $.list.transitionAction)}
                           </Button>
                         ) : (

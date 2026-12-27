@@ -113,7 +113,8 @@ function readHeaders(tenantId: string | null | undefined): Record<string, string
 
 export interface UploadAttachmentInput {
   scope: CollabScope;
-  requirement_id?: string;
+  requirement_id: string;
+  note_id?: string;
 }
 
 /**
@@ -131,6 +132,7 @@ export const collabApi = {
       view: params.view ?? "all",
       state: params.state,
       type: params.type,
+      handover_pending: params.handoverPending === true ? "true" : undefined,
       cursor: params.cursor ?? undefined,
       limit: params.limit,
     });
@@ -234,6 +236,7 @@ export const collabApi = {
 
   async createNote(
     requirementId: string,
+    requirementRev: number,
     input: CreateNoteInput,
     options?: WriteOptions,
   ): Promise<NoteEnvelope> {
@@ -250,6 +253,7 @@ export const collabApi = {
         signal: options?.signal,
         headers: writeHeaders(options?.tenantId, {
           idempotencyKey: options?.idempotencyKey,
+          ifMatch: requirementRev,
         }),
       },
     );
@@ -284,23 +288,30 @@ export const collabApi = {
   },
 
   /**
-   * Upload a file (multipart/form-data). The contract fixes the size/SVG rules
-   * and the 50 MB cap; the form fields (`scope`, `requirement_id`, `file`) are
-   * the client interpretation pending server alignment.
+   * Upload a file as multipart/form-data. The scope travels as flat form
+   * fields (`scope_kind`, `tenant_id`, `workspace_id`, `project_id`) alongside
+   * the required `requirement_id` and the single `file` part.
    */
   async uploadAttachment(
     file: Blob & { name?: string },
     input: UploadAttachmentInput,
     options?: WriteOptions,
   ): Promise<AttachmentEnvelope> {
+    const scope = normalizeScope(input.scope);
     const form = new FormData();
-    form.append("scope", JSON.stringify(normalizeScope(input.scope)));
-    if (input.requirement_id) form.append("requirement_id", input.requirement_id);
+    form.append("scope_kind", scope.kind);
+    if (scope.tenant_id) form.append("tenant_id", scope.tenant_id);
+    if (scope.workspace_id) form.append("workspace_id", scope.workspace_id);
+    if (scope.project_id) form.append("project_id", scope.project_id);
+    form.append("requirement_id", input.requirement_id.trim());
+    if (input.note_id && input.note_id.trim()) {
+      form.append("note_id", input.note_id.trim());
+    }
     form.append("file", file, file.name ?? "file");
     const raw = await api.requestForm(`${COLLAB_API_BASE}/attachments`, form, {
       signal: options?.signal,
       headers: writeHeaders(
-        options?.tenantId ?? normalizeScope(input.scope).tenant_id,
+        options?.tenantId ?? scope.tenant_id,
         { idempotencyKey: options?.idempotencyKey },
       ),
     });
@@ -363,6 +374,7 @@ export const collabApi = {
 
   async createReview(
     requirementId: string,
+    requirementRev: number,
     input: CreateReviewInput,
     options?: WriteOptions,
   ): Promise<ReviewEnvelope> {
@@ -374,6 +386,7 @@ export const collabApi = {
         signal: options?.signal,
         headers: writeHeaders(options?.tenantId, {
           idempotencyKey: options?.idempotencyKey,
+          ifMatch: requirementRev,
         }),
       },
     );

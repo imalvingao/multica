@@ -30,6 +30,7 @@ export interface RequirementListFilters {
   view?: CollabView;
   state?: string;
   type?: string;
+  handoverPending?: boolean;
   cursor?: string | null;
   limit?: number;
 }
@@ -50,6 +51,7 @@ export const collabKeys = {
         view: filters?.view ?? "all",
         state: filters?.state ?? "",
         type: filters?.type ?? "",
+        handoverPending: filters?.handoverPending === true,
         cursor: filters?.cursor ?? null,
         limit: filters?.limit ?? null,
       },
@@ -96,6 +98,7 @@ export function collabRequirementListOptions(params: {
   view?: CollabView;
   state?: string;
   type?: string;
+  handoverPending?: boolean;
   cursor?: string | null;
   limit?: number;
 }) {
@@ -103,6 +106,7 @@ export function collabRequirementListOptions(params: {
     view: params.view,
     state: params.state,
     type: params.type,
+    handoverPending: params.handoverPending,
     cursor: params.cursor,
     limit: params.limit,
   };
@@ -115,6 +119,7 @@ export function collabRequirementListOptions(params: {
           view: params.view,
           state: params.state,
           type: params.type,
+          handoverPending: params.handoverPending,
           cursor: params.cursor,
           limit: params.limit,
         },

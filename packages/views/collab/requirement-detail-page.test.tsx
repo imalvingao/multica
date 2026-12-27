@@ -176,7 +176,7 @@ const baseReviews = [
   {
     id: "99999999-9999-4999-8999-999999999902",
     requirement_id: TEST_IDS.requirement,
-    result: "pass",
+    result: "passed",
     opinion: "Baseline looks good",
     reviewer_name: "Bob",
     created_at: "2026-01-02T05:00:00Z",
@@ -264,13 +264,14 @@ describe("CollabRequirementDetailPage", () => {
       body: "Clarified the scope",
     });
     expect(notePost.headers["Idempotency-Key"]).toBeTruthy();
+    expect(notePost.headers["If-Match"]).toBe("3");
     expect(notePost.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
     expect(await screen.findByText("Clarified the scope")).toBeVisible();
 
     // Record a review opinion.
     await user.selectOptions(
       screen.getByLabelText("Result", { selector: "select" }),
-      "pass",
+      "passed",
     );
     await user.type(screen.getByLabelText("Opinion"), "Ready for baseline");
     await user.click(screen.getByRole("button", { name: "Save review" }));
@@ -279,10 +280,11 @@ describe("CollabRequirementDetailPage", () => {
     });
     const reviewPost = findCalls(server.calls, "POST", REVIEWS_PATH)[0]!;
     expect(reviewPost.body).toEqual({
-      result: "pass",
+      result: "passed",
       opinion: "Ready for baseline",
     });
     expect(reviewPost.headers["Idempotency-Key"]).toBeTruthy();
+    expect(reviewPost.headers["If-Match"]).toBe("3");
     expect(await screen.findByText("Ready for baseline")).toBeVisible();
 
     // Upload a valid attachment through the multipart boundary.
@@ -297,11 +299,11 @@ describe("CollabRequirementDetailPage", () => {
     const uploadPost = findCalls(server.calls, "POST", ATTACHMENTS_PATH)[0]!;
     expect(uploadPost.rawBody).toBeInstanceOf(FormData);
     const form = uploadPost.rawBody as FormData;
-    expect(JSON.parse(String(form.get("scope")))).toMatchObject({
-      kind: "workspace",
-      tenant_id: TEST_IDS.tenant,
-      workspace_id: TEST_IDS.workspace,
-    });
+    expect(form.get("scope")).toBeNull();
+    expect(form.get("scope_kind")).toBe("workspace");
+    expect(form.get("tenant_id")).toBe(TEST_IDS.tenant);
+    expect(form.get("workspace_id")).toBe(TEST_IDS.workspace);
+    expect(form.get("project_id")).toBeNull();
     expect(form.get("requirement_id")).toBe(TEST_IDS.requirement);
     expect((form.get("file") as File).name).toBe("notes.txt");
     expect(uploadPost.headers["Idempotency-Key"]).toBeTruthy();
@@ -338,7 +340,7 @@ describe("CollabRequirementDetailPage", () => {
     expect(findCalls(server.calls, "POST", ATTACHMENTS_PATH)).toHaveLength(0);
   });
 
-  it("hides write entries, comments and history when the item has no allowed actions", async () => {
+  it("hides write entries while keeping read-only content visible without allowed actions", async () => {
     server = installDetailServer({
       requirement: { allowed_actions: [] },
       allowedActions: [],
@@ -353,22 +355,46 @@ describe("CollabRequirementDetailPage", () => {
     expect(screen.getByText("Read only")).toBeVisible();
     expect(screen.getByText("View only")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Transition" })).toBeNull();
-    expect(screen.queryByText("Clarifications & comments")).toBeNull();
-    expect(screen.queryByText("Review records")).toBeNull();
-    expect(screen.queryByText("Attachments")).toBeNull();
-    expect(screen.queryByText("Change history")).toBeNull();
-    expect(screen.queryByText("Need more detail")).toBeNull();
+    expect(await screen.findByText("Need more detail")).toBeVisible();
+    expect(await screen.findByText("Baseline looks good")).toBeVisible();
+    expect(await screen.findByText("spec.pdf")).toBeVisible();
+    expect(await screen.findByText("Moved to clarifying")).toBeVisible();
     expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(screen.queryByLabelText("Opinion")).toBeNull();
     expect(screen.queryByLabelText("Upload attachment")).toBeNull();
     expect(screen.queryByText("Operation in progress")).toBeNull();
 
     await waitFor(() => {
-      expect(findCalls(server.calls, "GET", NOTES_PATH)).toHaveLength(0);
-      expect(findCalls(server.calls, "GET", REVIEWS_PATH)).toHaveLength(0);
-      expect(findCalls(server.calls, "GET", ATTACHMENTS_PATH)).toHaveLength(0);
-      expect(findCalls(server.calls, "GET", EVENTS_PATH)).toHaveLength(0);
+      expect(findCalls(server.calls, "GET", NOTES_PATH)).toHaveLength(1);
+      expect(findCalls(server.calls, "GET", REVIEWS_PATH)).toHaveLength(1);
+      expect(findCalls(server.calls, "GET", ATTACHMENTS_PATH)).toHaveLength(1);
+      expect(findCalls(server.calls, "GET", EVENTS_PATH)).toHaveLength(1);
     });
     expect(findCalls(server.calls, "GET", TEMPLATE_PATH)).toHaveLength(1);
+  });
+
+  it("shows change history unavailable when the events endpoint is not mounted", async () => {
+    server = installDetailServer({
+      notes: baseNotes,
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === EVENTS_PATH) {
+          return {
+            status: 404,
+            body: "404 page not found\n",
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(
+      await screen.findByText("Change history is not available yet."),
+    ).toBeVisible();
+    expect(screen.queryByText("Something went wrong")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("shows lock and in-flight notices on the detail page", async () => {

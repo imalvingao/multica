@@ -76,11 +76,11 @@ function makeTemplate(patch: Partial<RequirementTemplate> = {}): RequirementTemp
       },
     ],
     states: [
-      { code: "draft", label: "Draft", initial: false },
-      { code: "clarifying", label: "Clarifying", initial: true },
-      { code: "reviewing", label: "Reviewing", initial: false },
-      { code: "handing_over", label: "Handing over", initial: false },
-      { code: "closed", label: "Closed", initial: false },
+      { code: "draft", label: "Draft", initial: false, terminal: false, baseline_confirmed: false },
+      { code: "clarifying", label: "Clarifying", initial: true, terminal: false, baseline_confirmed: false },
+      { code: "reviewing", label: "Reviewing", initial: false, terminal: false, baseline_confirmed: false },
+      { code: "handing_over", label: "Handing over", initial: false, terminal: false, baseline_confirmed: false },
+      { code: "closed", label: "Closed", initial: false, terminal: true, baseline_confirmed: false },
     ],
     edges: [
       { from: "draft", to: "clarifying", label: null, required_fields: [] },
@@ -130,13 +130,18 @@ function makeRequirement(patch: Partial<CollabRequirement> = {}): CollabRequirem
     values: { background: "Needed", level: "p0" },
     roles: [{ role: "owner", user: USER, users: [], name: null, kind: null }],
     template_id: "tpl-1",
+    template_version: 1,
+    template_rev: 1,
     created_by: USER,
+    updated_by: USER,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
     handover_locked: false,
     in_flight: false,
+    archived: false,
     attachments: [],
     allowed_actions: ["update", "transition"],
+    allowed_actions_known: true,
     ...patch,
   };
 }
@@ -234,7 +239,7 @@ describe("validateCreateRequirement", () => {
     expect(validateCreateRequirement(makeCreateInput(), makeTemplate())).toEqual({});
   });
 
-  it("flags missing scope, template, type, title, owner, priority and template fields", () => {
+  it("flags missing scope, template, type, title and required template fields", () => {
     const issues = validateCreateRequirement(
       {
         scope: { kind: "workspace", tenant_id: "", workspace_id: WORKSPACE },
@@ -251,11 +256,17 @@ describe("validateCreateRequirement", () => {
       "scope.tenant_id": "required",
       type: "required",
       title: "required",
-      owner: "required",
-      priority: "required",
       "fields.background": "required",
       "roles.owner": "required",
     });
+    expect(issues.owner).toBeUndefined();
+    expect(issues.priority).toBeUndefined();
+  });
+
+  it("accepts omitted owner and priority", () => {
+    expect(
+      validateCreateRequirement(makeCreateInput({ owner: "", priority: "" }), makeTemplate()),
+    ).toEqual({});
   });
 
   it("reports template missing before checking template fields", () => {
@@ -331,7 +342,11 @@ describe("transition matrix helpers", () => {
     expect(templateInitialState(template)).toBe("clarifying");
     expect(
       templateInitialState(
-        makeTemplate({ states: [{ code: "draft", label: "Draft", initial: false }] }),
+        makeTemplate({
+          states: [
+            { code: "draft", label: "Draft", initial: false, terminal: false, baseline_confirmed: false },
+          ],
+        }),
       ),
     ).toBe("draft");
     expect(templateInitialState(null)).toBe("");

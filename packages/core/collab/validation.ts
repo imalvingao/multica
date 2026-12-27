@@ -182,14 +182,8 @@ export function validateCreateRequirement(
     issues.title = "required";
   }
 
-  if (isBlank(input.owner)) {
-    issues.owner = "required";
-  } else if (!isUuid(input.owner.trim())) {
+  if (!isBlank(input.owner) && !isUuid(input.owner.trim())) {
     issues.owner = "invalid";
-  }
-
-  if (isBlank(input.priority)) {
-    issues.priority = "required";
   }
 
   if (template) {
@@ -273,6 +267,7 @@ function edgeRequiresComment(edge: TemplateEdge | null): boolean {
 function edgeRequiresReceivers(edge: TemplateEdge | null, target: string): boolean {
   if (!edge) return false;
   if (typeof edge.requires_receivers === "boolean") return edge.requires_receivers;
+  if (typeof edge.handover_required === "boolean") return edge.handover_required;
   return HANDOVER_STATES.includes(target);
 }
 

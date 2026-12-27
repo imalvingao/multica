@@ -54,7 +54,8 @@
     "participating": "Participating",
     "created": "Created by me",
     "pending": "Pending",
-    "stale": "Stale"
+    "stale": "Stale",
+    "handover": "Handover management"
   },
   "state": {
     "draft": "Draft",
@@ -135,7 +136,7 @@
     "transitionAction": "Transition",
     "readOnly": "Read only",
     "readOnlyTitle": "View only",
-    "readOnlyDesc": "You do not have write access to this requirement. Comments, attachments and change history are available to authorized users only.",
+    "readOnlyDesc": "You do not have write access to this requirement. You can still view its comments, reviews, attachments and change history.",
     "lockedTitle": "Handover locked",
     "lockedDesc": "Handover is locked for this requirement, so it cannot transition.",
     "inFlightTitle": "Operation in progress",
@@ -198,9 +199,9 @@
     "submit": "Save review",
     "submitting": "Saving...",
     "result": {
-      "pass": "Pass",
-      "return": "Return for changes",
-      "reject": "Reject"
+      "passed": "Pass",
+      "returned": "Return for changes",
+      "rejected": "Reject"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "Change history",
     "description": "Audit trail of transitions, edits and evidence for this requirement.",
-    "empty": "No history recorded yet."
+    "empty": "No history recorded yet.",
+    "unavailable": "Change history is not available yet."
   },
   "fields": {
     "title": "Title",

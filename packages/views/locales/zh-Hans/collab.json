@@ -54,7 +54,8 @@
     "participating": "我参与的",
     "created": "我创建的",
     "pending": "待我处理",
-    "stale": "超期未变"
+    "stale": "超期未变",
+    "handover": "交接管理"
   },
   "state": {
     "draft": "草稿",
@@ -135,7 +136,7 @@
     "transitionAction": "流转",
     "readOnly": "只读",
     "readOnlyTitle": "仅可查看",
-    "readOnlyDesc": "你对该需求没有写权限，评论、附件与变更历史仅对授权用户开放。",
+    "readOnlyDesc": "你对该需求没有写权限，但仍可查看评论、评审记录、附件与变更历史。",
     "lockedTitle": "交接已锁定",
     "lockedDesc": "需求处于交接锁定状态，无法执行流转。",
     "inFlightTitle": "存在在途操作",
@@ -198,9 +199,9 @@
     "submit": "保存评审",
     "submitting": "保存中...",
     "result": {
-      "pass": "通过",
-      "return": "退回修改",
-      "reject": "不通过"
+      "passed": "通过",
+      "returned": "退回修改",
+      "rejected": "不通过"
     }
   },
   "attachments": {
@@ -216,7 +217,8 @@
   "history": {
     "sectionTitle": "变更历史",
     "description": "需求流转、编辑与评审的审计记录。",
-    "empty": "暂无变更记录。"
+    "empty": "暂无变更记录。",
+    "unavailable": "变更历史暂不可用。"
   },
   "fields": {
     "title": "标题",

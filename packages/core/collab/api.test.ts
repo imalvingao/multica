@@ -78,6 +78,7 @@ describe("collabApi requests", () => {
       view: "pending",
       state: "reviewing",
       type: "feature",
+      handoverPending: true,
       cursor: "c1",
       limit: 20,
     });
@@ -94,6 +95,7 @@ describe("collabApi requests", () => {
     expect(url.searchParams.get("view")).toBe("pending");
     expect(url.searchParams.get("state")).toBe("reviewing");
     expect(url.searchParams.get("type")).toBe("feature");
+    expect(url.searchParams.get("handover_pending")).toBe("true");
     expect(url.searchParams.get("cursor")).toBe("c1");
     expect(url.searchParams.get("limit")).toBe("20");
     expect(request.headers["X-Tenant-ID"]).toBe(TENANT);
@@ -139,7 +141,7 @@ describe("collabApi requests", () => {
       owner: USER,
       priority: "high",
       values: { background: "why" },
-      roles: [{ role: "owner", user: USER }],
+      roles: [{ role: "owner", users: [USER] }],
     });
   });
 
@@ -201,12 +203,14 @@ describe("collabApi requests", () => {
       });
     const note = await collabApi.createNote(
       "r1",
+      3,
       { kind: "clarification", body: " Question ", file_ref: "file-1" },
       { idempotencyKey: "n-key" },
     );
     expect(note.data).toMatchObject({ id: "n1", kind: "clarification" });
     expect(new URL(calls[0]!.url).pathname).toBe("/api/collab/v1/requirements/r1/notes");
     expect(calls[0]!.headers["Idempotency-Key"]).toBe("n-key");
+    expect(calls[0]!.headers["If-Match"]).toBe("3");
     expect(JSON.parse(String(calls[0]!.body))).toEqual({
       kind: "clarification",
       body: " Question ",
@@ -215,19 +219,21 @@ describe("collabApi requests", () => {
 
     nextResponse = () =>
       fakeResponse(200, {
-        data: { id: "v1", result: "pass", opinion: "Good" },
+        data: { id: "v1", result: "passed", opinion: "Good" },
         allowed_actions: [],
         trace_id: "t6",
       });
     const review = await collabApi.createReview(
       "r1",
-      { result: "pass", opinion: "Good" },
+      4,
+      { result: "passed", opinion: "Good" },
       { tenantId: TENANT },
     );
-    expect(review.data).toMatchObject({ id: "v1", result: "pass" });
+    expect(review.data).toMatchObject({ id: "v1", result: "passed" });
     expect(new URL(calls[1]!.url).pathname).toBe("/api/collab/v1/requirements/r1/reviews");
     expect(calls[1]!.headers["X-Tenant-ID"]).toBe(TENANT);
-    expect(JSON.parse(String(calls[1]!.body))).toEqual({ result: "pass", opinion: "Good" });
+    expect(calls[1]!.headers["If-Match"]).toBe("4");
+    expect(JSON.parse(String(calls[1]!.body))).toEqual({ result: "passed", opinion: "Good" });
   });
 
   it("lists notes, reviews, attachments, templates and events", async () => {
@@ -288,7 +294,11 @@ describe("collabApi requests", () => {
     expect(request.body).toBeInstanceOf(FormData);
     const form = request.body as FormData;
     expect(form.get("requirement_id")).toBe("r1");
-    expect(JSON.parse(String(form.get("scope")))).toEqual(scope);
+    expect(form.get("scope_kind")).toBe("workspace");
+    expect(form.get("tenant_id")).toBe(TENANT);
+    expect(form.get("workspace_id")).toBe(WORKSPACE);
+    expect(form.get("project_id")).toBeNull();
+    expect(form.get("scope")).toBeNull();
     expect(form.get("file")).toBeInstanceOf(File);
   });
 
