@@ -185,7 +185,7 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     expect(mock.retryHistory).toHaveLength(0);
   });
 
-  it("keeps writes disabled for legacy list responses without permissions metadata", async () => {
+  it("treats legacy list responses without permissions metadata as a read denial", async () => {
     const mock = new CollabContractMock();
     const baseFetch = createCollabMockFetch(mock);
     const calls: CapturedCall[] = [];
@@ -214,10 +214,73 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     setApiInstance(new ApiClient("https://api.example.test"));
     renderRoute();
 
-    const row = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
-    expect(within(row).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(await screen.findByText("Sync records are not available")).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
     expect(mock.retryHistory).toHaveLength(0);
+  });
+
+  it("hides route records when sync.read is revoked, ignores cached filter rows and restores access", async () => {
+    const user = userEvent.setup();
+    const mock = new CollabContractMock();
+    const baseFetch = createCollabMockFetch(mock);
+    const calls: CapturedCall[] = [];
+    vi.stubGlobal(
+      "fetch",
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl, "https://api.example.test");
+        calls.push({
+          method: (init?.method ?? "GET").toUpperCase(),
+          path: `${url.pathname}${url.search}`,
+        });
+        return baseFetch(input, init);
+      }) as typeof fetch,
+    );
+    setApiInstance(new ApiClient("https://api.example.test"));
+    renderRoute();
+
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    // Cache the Failed filter while read access is granted.
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "All" }));
+    const row = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+
+    mock.principal.canReadSync = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("You do not have permission for this operation."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByText("You do not have permission for this operation."),
+      ).toBeInTheDocument();
+    });
+
+    mock.principal.canReadSync = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(
+      calls.filter((call) => call.method === "POST").length,
+    ).toBe(0);
   });
 
   it("handles 403 refresh, revoked permissions, restored permissions and context switching through the route", async () => {

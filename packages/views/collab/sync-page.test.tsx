@@ -659,7 +659,7 @@ describe("T-06-C05@06b-M: authoritative permissions, denial handling and tenant/
     expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
   });
 
-  it("defaults writes to disabled for legacy list responses without permissions metadata", async () => {
+  it("treats legacy list responses without permissions metadata as a read denial", async () => {
     const mock = new CollabContractMock();
     const calls = installMock(mock, async (base, input, init) => {
       const response = await base(input, init);
@@ -675,12 +675,153 @@ describe("T-06-C05@06b-M: authoritative permissions, denial handling and tenant/
     });
     renderPage();
 
-    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
-    expect(within(failedRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(await screen.findByText("Sync records are not available")).toBeInTheDocument();
     expect(
-      within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }),
-    ).toBeDisabled();
+      screen.getByText("Viewing sync records requires the sync.read permission in this scope."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it("treats malformed permissions metadata as a read denial", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock, async (base, input, init) => {
+      const response = await base(input, init);
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && String(input).includes("/api/collab/v1/sync")) {
+        const body = (await response.json()) as Record<string, unknown>;
+        body.permissions = { "sync.read": "true", "sync.retry": 1 };
+        return new Response(JSON.stringify(body), {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return response;
+    });
+    renderPage();
+
+    expect(await screen.findByText("Sync records are not available")).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it("hides items when permissions.sync.read is false and shows them after restored metadata", async () => {
+    const mock = new CollabContractMock();
+    let allowRead = false;
+    const calls = installMock(mock, async (base, input, init) => {
+      const response = await base(input, init);
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && String(input).includes("/api/collab/v1/sync")) {
+        const body = (await response.json()) as Record<string, unknown>;
+        expect(Array.isArray(body.items) && body.items.length > 0).toBe(true);
+        body.permissions = allowRead
+          ? { "sync.read": true, "sync.retry": true }
+          : { "sync.read": false, "sync.retry": true };
+        return new Response(JSON.stringify(body), {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return response;
+    });
+    renderPage();
+
+    expect(await screen.findByText("Sync records are not available")).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Retrying sync events requires the sync.retry permission, so retry is disabled.",
+      ),
+    ).not.toBeInTheDocument();
+
+    allowRead = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const restoredRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(restoredRow).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+    expect(calls.filter((call) => call.method === "GET").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("hides records and clears detail and retry snapshots when sync.read is revoked with 403", async () => {
+    const user = userEvent.setup();
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderPage();
+
+    // Populate a filtered cache entry and an active detail/retry snapshot while
+    // read access is still granted.
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "All" }));
+    const allRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(allRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+    fireEvent.click(within(allRow).getByRole("button", { name: "Retry" }));
+    await screen.findByTestId("sync-retry-dialog");
+
+    mock.principal.canReadSync = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh", hidden: true }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("You do not have permission for this operation."),
+      ).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
+
+    // Switching to the previously cached Failed filter must not show the old
+    // rows; the new permission version starts empty and fetches again.
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByText("You do not have permission for this operation."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+
+    // Restoring read access shows records from the fresh response without
+    // resurrecting the cleared detail or retry snapshots.
+    mock.principal.canReadSync = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+  });
+
+  it("hides records and clears detail when sync.read revocation returns 404", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+
+    mock.principal.tenantIds = [];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(
+      await screen.findByText("The record was not found or is outside your scope."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+
+    mock.principal.tenantIds = [MOCK_TENANT_A];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
   });
 
   it("maps a real read denial to the forbidden error without rendering records", async () => {

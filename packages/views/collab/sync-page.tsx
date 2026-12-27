@@ -176,20 +176,63 @@ export function CollabSyncPage({
 
   // Effective permissions come only from the authoritative `permissions`
   // metadata on GET /sync (contract v0.1.2 §6.4). Missing/error responses
-  // default both decisions to false; errors never leave writes enabled.
+  // default both decisions to false; read denials hide all records and never
+  // leave writes enabled.
   const permissions: SyncPermissions = listQuery.isError
     ? EMPTY_SYNC_PERMISSIONS
     : latestSyncPermissions(listQuery.data?.pages);
+  const canRead = permissions["sync.read"] === true;
+  const canRetry = canRead && permissions["sync.retry"] === true;
+  // An error response or a successful response that denies read access is an
+  // authoritative read denial. A transient refetch (for example after a POST
+  // 403 bumps the permission version) is not a denial by itself.
+  const readDenied = !canRead && (listQuery.isError || listQuery.isSuccess);
 
-  const records = flattenSyncPages(listQuery.data?.pages);
-  const selectedRecord = selectedEventId
-    ? records.find((record) => record.event_id === selectedEventId) ??
-      (selectedSnapshot?.event_id === selectedEventId ? selectedSnapshot : null)
-    : null;
+  const records = canRead ? flattenSyncPages(listQuery.data?.pages) : [];
+  const selectedRecord =
+    !readDenied && selectedEventId
+      ? records.find((record) => record.event_id === selectedEventId) ??
+        (selectedSnapshot?.event_id === selectedEventId ? selectedSnapshot : null)
+      : null;
   // The retry dialog keeps the record snapshot captured when the user opened
-  // it, so a filtered list refresh cannot unmount the result panel.
-  const retryRecord = retryTarget;
-  const canRetry = permissions["sync.read"] && permissions["sync.retry"];
+  // it, so a filtered list refresh cannot unmount the result panel. A read
+  // denial drops that snapshot so the dialog cannot reappear if access returns.
+  const retryRecord = readDenied ? null : retryTarget;
+
+  // Losing read access clears the detail and retry snapshots, including any
+  // retained result from an earlier permission version.
+  const [prevReadDenied, setPrevReadDenied] = React.useState(readDenied);
+  if (prevReadDenied !== readDenied) {
+    setPrevReadDenied(readDenied);
+    if (readDenied) {
+      setSelectedEventId(null);
+      setSelectedSnapshot(null);
+      setRetryTarget(null);
+      setRetryResults({});
+    }
+  }
+
+  // A readable GET /sync response marks the current permission version as
+  // having served data. If that same version later reports a read denial,
+  // drop the other cached filter queries under this context so switching
+  // filters cannot resurface rows from before the revocation.
+  const readableVersionRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (listQuery.isSuccess && canRead) {
+      readableVersionRef.current = permissionVersion;
+    }
+  }, [listQuery.isSuccess, canRead, permissionVersion]);
+
+  const activeListKey = JSON.stringify(collabSyncKeys.list(cacheCtx, filters));
+  React.useEffect(() => {
+    if (!readDenied) return;
+    if (readableVersionRef.current !== permissionVersion) return;
+    readableVersionRef.current = null;
+    queryClient.removeQueries({
+      queryKey: collabSyncKeys.all(cacheCtx),
+      predicate: (query) => JSON.stringify(query.queryKey) !== activeListKey,
+    });
+  }, [readDenied, readableVersionRef, permissionVersion, cacheCtx, activeListKey, queryClient]);
 
   function resetSelectionOnFilterChange() {
     setSelectedEventId(null);
@@ -313,7 +356,7 @@ export function CollabSyncPage({
           </SelectContent>
         </Select>
 
-        {!canRetry ? (
+        {canRead && !canRetry ? (
           <span className="text-caption text-muted-foreground">
             {t(($) => $.retry.noPermission)}
           </span>
@@ -322,8 +365,15 @@ export function CollabSyncPage({
 
       {listQuery.isLoading ? (
         <LoadingBlock />
-      ) : listQuery.isError && records.length === 0 ? (
-        <ErrorNotice error={listQuery.error} onRetry={() => void listQuery.refetch()} />
+      ) : !canRead ? (
+        listQuery.isError ? (
+          <ErrorNotice error={listQuery.error} onRetry={() => void listQuery.refetch()} />
+        ) : (
+          <EmptyBlock
+            title={t(($) => $.forbidden.title)}
+            description={t(($) => $.forbidden.description)}
+          />
+        )
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
           <div className="flex min-w-0 flex-col gap-3">

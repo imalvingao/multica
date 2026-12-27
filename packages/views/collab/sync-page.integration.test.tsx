@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiClient } from "@multica/core/api/client";
 import { setApiInstance } from "@multica/core/api";
@@ -367,6 +368,16 @@ function retryDenyRolePolicy(): Json {
   return {
     scope: { ...fixture.scopes.project_a },
     action: "sync.retry",
+    subject_kind: "role",
+    subject_id: "member",
+    effect: "deny",
+  };
+}
+
+function readDenyRolePolicy(): Json {
+  return {
+    scope: { ...fixture.scopes.project_a },
+    action: "sync.read",
     subject_kind: "role",
     subject_id: "member",
     effect: "deny",
@@ -1649,6 +1660,118 @@ describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J: authoritative permissions, denial 
       restored_permissions: { "sync.read": true, "sync.retry": true },
       restored_retry_attempt: 2,
       restored_record_rev: 2,
+    });
+  });
+
+  it("hides records after a real sync.read denial, never reuses cached filter rows and restores from fresh responses", async () => {
+    const user = userEvent.setup();
+    await ctrl("POST", "/__j/fault", { enabled: true });
+    const iter = await createIteration();
+    expect((await workerRun()).processed).toBe(1);
+    await createPolicy(retryAllowPolicyForMember(), createIdempotencyKey());
+
+    const calls = installRecordingFetch();
+    renderPage(fixture.member_a);
+
+    const failedRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    expect(within(failedRow).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+
+    // Cache the Failed filter while read access is granted so a later denial
+    // proves cached rows cannot resurface after the permission version moves.
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "All" }));
+    const activeRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+
+    fireEvent.click(within(activeRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+    fireEvent.click(within(activeRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Member retry while read revoked" },
+    });
+
+    const denyRetry = await createPolicy(retryDenyRolePolicy(), createIdempotencyKey());
+    const denyRead = await createPolicy(readDenyRolePolicy(), createIdempotencyKey());
+    const getsBeforeDenial = calls.filter(
+      (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+    ).length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh", hidden: true }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByText("You do not have permission for this operation."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${iter.sync_event_id}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(
+      calls.filter(
+        (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+      ).length,
+    ).toBeGreaterThan(getsBeforeDenial);
+    const readDeniedAudit = await fetchAudit({
+      tenant_id: fixture.tenant_a,
+      action: "sync.read",
+      result: "denied",
+    });
+    expect(readDeniedAudit.length).toBeGreaterThanOrEqual(1);
+
+    // Switching to the previously cached Failed filter while read-denied must
+    // fetch under the new permission version instead of displaying old rows.
+    const getsBeforeSwitch = calls.filter(
+      (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+    ).length;
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    expect(screen.queryByTestId(`sync-row-${iter.sync_event_id}`)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        calls.filter(
+          (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+        ).length,
+      ).toBeGreaterThan(getsBeforeSwitch);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByText("You do not have permission for this operation."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId(`sync-row-${iter.sync_event_id}`)).not.toBeInTheDocument();
+
+    // Deleting only the read deny restores browsing from the real response
+    // while sync.retry stays denied (read=true, retry=false).
+    await deletePolicy(denyRead.id, denyRead.rev, createIdempotencyKey());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const restoredRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
+    expect(within(restoredRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(
+      screen.getAllByText(/requires the sync\.retry permission/).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+
+    await deletePolicy(denyRetry.id, denyRetry.rev, createIdempotencyKey());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(
+        within(rowFor(iter.sync_event_id)).getByRole("button", { name: "Retry" }),
+      ).not.toBeDisabled();
+    });
+
+    evidence("T-06-C05", {
+      event_id: iter.sync_event_id,
+      read_revoked_get_status: 403,
+      read_revoked_hid_records: true,
+      detail_and_retry_cleared: true,
+      cached_filter_not_reused: true,
+      read_restored_rows_visible: true,
+      retry_false_read_true_browsable: true,
+      retry_restored_enabled: true,
+      read_denied_audit_count: readDeniedAudit.length,
     });
   });
 
