@@ -2,7 +2,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, setApiInstance } from "../api";
 import {
+  COLLAB_AUDIT_ACTIONS,
+  COLLAB_AUDIT_ACTION_PREFIXES,
   COLLAB_ENTITY_TYPES,
+  COLLAB_EVENT_TYPES,
+  COLLAB_FAILURE_EVENT_TYPES,
   EMPTY_CONTEXT_PACK,
   EMPTY_EVENT_LIST,
   CONTRACT_ACCEPTANCE_ID,
@@ -12,7 +16,6 @@ import {
   CONTRACT_BASELINE_ID,
   CONTRACT_CONTEXT_SAMPLE,
   CONTRACT_CONTEXT_WIRE,
-  CONTRACT_EPIC_ID,
   CONTRACT_EVENT_LIST_WIRE,
   CONTRACT_EVENT_SAMPLES,
   CONTRACT_FAILURE_EVENT_SAMPLES,
@@ -37,6 +40,7 @@ import {
   collabEventsQueryFromServerFilters,
   collabKeys,
   asOfIso,
+  auditActionMatches,
   contextPrincipalFields,
   contextSectionFor,
   entityFilterValue,
@@ -46,14 +50,17 @@ import {
   eventSourceKey,
   eventTypeKey,
   extractEventChanges,
+  extractEventCorrection,
   extractEventEvidence,
   extractEventRefs,
   failureKind,
+  failureKindFromType,
   filterCollabEvents,
   formatValue,
   hasActiveHistoryFilters,
   activeHistoryFilterCount,
   isFailureEvent,
+  isUuid,
   normalizeContextRefs,
   normalizeContextRelations,
   parseStreamId,
@@ -155,8 +162,8 @@ describe("collab schema (lenient parsing)", () => {
     });
     const pack = CollabContextPackSchema.parse(CONTRACT_CONTEXT_SAMPLE);
     expect(pack.valid_at).toBe("2027-01-08T09:00:00Z");
-    expect(pack.task_id).toBe(CONTRACT_TASK_ID);
-    expect(pack.principal.id).toBe(CONTRACT_AGENT_ID);
+    expect(pack.task_id).toBeNull();
+    expect(pack.principal.actor_id).toBe(CONTRACT_AGENT_ID);
     expect(EMPTY_CONTEXT_PACK.refs).toEqual({});
   });
 });
@@ -181,14 +188,37 @@ describe("event helpers and failure classification (T-13-C01/C06)", () => {
 
   it("maps known event types, sources, actors and categories", () => {
     expect(eventTypeKey("demand.baseline.confirmed")).toBe("demandBaselineConfirmed");
+    expect(eventTypeKey("demand.requirement.updated")).toBe("demandRequirementUpdated");
+    expect(eventTypeKey("delivery.solution.activated")).toBe("deliverySolutionActivated");
+    expect(eventTypeKey("blocking.role_unmapped")).toBe("blockingRoleUnmapped");
+    expect(eventTypeKey("event.corrected")).toBe("eventCorrected");
     expect(eventTypeKey("sync.failed")).toBe("syncFailed");
     expect(eventTypeKey("future.event")).toBeNull();
+    expect(eventCategory("demand.requirement.updated")).toBe("requirement");
     expect(eventCategory("demand.baseline.confirmed")).toBe("baseline");
+    expect(eventCategory("delivery.solution.changed")).toBe("solution");
     expect(eventCategory("handover.accepted")).toBe("handover");
+    expect(eventCategory("gate.voted")).toBe("gate");
+    expect(eventCategory("delivery.gate.changed")).toBe("gate");
     expect(eventCategory("planning.iteration.changed")).toBe("planning");
     expect(eventCategory("delivery.merge.changed")).toBe("delivery");
     expect(eventCategory("sync.failed")).toBe("failure");
+    expect(eventCategory("event.corrected")).toBe("correction");
     expect(eventCategory("future.event")).toBe("other");
+    for (const type of COLLAB_EVENT_TYPES) {
+      expect(eventTypeKey(type)).not.toBeNull();
+    }
+    for (const type of COLLAB_FAILURE_EVENT_TYPES) {
+      expect(failureKindFromType(type)).not.toBeNull();
+    }
+    expect(COLLAB_AUDIT_ACTIONS).toEqual(
+      expect.arrayContaining(["requirement.transition", "template.update", "policy.manage", "sync.retry"]),
+    );
+    expect(COLLAB_AUDIT_ACTION_PREFIXES).toEqual(["status.", "config.", "permission.", "sync."]);
+    expect(auditActionMatches("sync.retry", { action: "sync.retry" })).toBe(true);
+    expect(auditActionMatches("sync.retry", { action: "sync" })).toBe(false);
+    expect(auditActionMatches("sync.retry", { actionPrefix: "sync." })).toBe(true);
+    expect(auditActionMatches("requirement.transition", { actionPrefix: "sync." })).toBe(false);
     expect(eventSourceKey("demand")).toBe("demand");
     expect(eventSourceKey("execution")).toBe("execution");
     expect(eventSourceKey("other")).toBeNull();
@@ -217,9 +247,54 @@ describe("event helpers and failure classification (T-13-C01/C06)", () => {
     expect(failureKind({ ...base, payload: { blocked: true } })).toBe("blocked");
     expect(failureKind({ ...base, payload: { error: "boom" } })).toBe("failed");
     expect(failureKind({ ...base, type: "sync.failed" })).toBe("sync_failed");
+    expect(failureKind({ ...base, type: "blocking.role_unmapped" })).toBe("role_unmapped");
+    expect(failureKind({ ...base, type: "agent.blocked" })).toBe("agent_blocked");
+    expect(failureKind({ ...base, type: "agent.failed" })).toBe("agent_failed");
     expect(failureKind({ ...base, payload: { reason_code: "ROLE_UNMAPPED" } })).toBe(
       "role_unmapped",
     );
+  });
+
+  it("extracts correction metadata, including the missing-reason fallback", () => {
+    const corrected = {
+      ...baseEvent(),
+      type: "event.corrected",
+      refs: { corrects_event_id: CONTRACT_EVENT_SAMPLES[0]!.event_id },
+      payload: {
+        corrects_event_id: CONTRACT_EVENT_SAMPLES[0]!.event_id,
+        reason: "Fix source version",
+      },
+    };
+    expect(extractEventCorrection(corrected)).toEqual({
+      correctsEventId: CONTRACT_EVENT_SAMPLES[0]!.event_id,
+      reason: "Fix source version",
+      reasonMissing: false,
+    });
+    expect(extractEventChanges(corrected)).toEqual(
+      expect.arrayContaining([
+        { field: "corrects_event_id", before: "", after: CONTRACT_EVENT_SAMPLES[0]!.event_id },
+        { field: "reason", before: "", after: "Fix source version" },
+      ]),
+    );
+
+    const missingReason = {
+      ...corrected,
+      payload: { corrects_event_id: CONTRACT_EVENT_SAMPLES[0]!.event_id },
+    };
+    expect(extractEventCorrection(missingReason)).toEqual({
+      correctsEventId: CONTRACT_EVENT_SAMPLES[0]!.event_id,
+      reason: "",
+      reasonMissing: true,
+    });
+    const refsOnly = {
+      ...missingReason,
+      refs: { corrects_event_id: CONTRACT_EVENT_SAMPLES[0]!.event_id },
+      payload: {},
+    };
+    expect(extractEventCorrection(refsOnly)?.correctsEventId).toBe(
+      CONTRACT_EVENT_SAMPLES[0]!.event_id,
+    );
+    expect(extractEventCorrection(CONTRACT_EVENT_SAMPLES[0]!)).toBeNull();
   });
 
   it("extracts before/after changes for each event family", () => {
@@ -288,6 +363,24 @@ describe("event helpers and failure classification (T-13-C01/C06)", () => {
         { field: "blocked_reason", before: "", after: "ROLE_UNMAPPED" },
       ]),
     );
+    const canonicalFailure = extractEventChanges({
+      ...baseEvent(),
+      type: "agent.failed",
+      payload: {
+        failure_kind: "agent_failed",
+        reason: "agent run exited with code 1",
+        error_code: "AGENT_ERROR",
+        retryable: false,
+      },
+    });
+    expect(canonicalFailure).toEqual(
+      expect.arrayContaining([
+        { field: "failure_kind", before: "", after: "agent_failed" },
+        { field: "reason", before: "", after: "agent run exited with code 1" },
+        { field: "error_code", before: "", after: "AGENT_ERROR" },
+        { field: "retryable", before: "", after: "false" },
+      ]),
+    );
   });
 
   it("extracts references and evidence from fixtures", () => {
@@ -340,6 +433,8 @@ describe("event helpers and failure classification (T-13-C01/C06)", () => {
     expect(eventKey(CONTRACT_EVENT_SAMPLES[0]!)).toBe("66666666-6666-4666-8666-666666666666");
     const noId = { ...baseEvent(), event_id: "" };
     expect(eventKey(noId)).toContain("story:");
+    expect(eventKey(noId)).toContain("execution:");
+    expect(eventKey({ ...noId, source: "demand" })).not.toBe(eventKey(noId));
     expect(sortEventsDescending(CONTRACT_EVENT_SAMPLES).map((event) => event.type)).toEqual([
       "delivery.merge.changed",
       "delivery.acceptance.changed",
@@ -348,6 +443,42 @@ describe("event helpers and failure classification (T-13-C01/C06)", () => {
       "planning.iteration.changed",
       "handover.accepted",
       "demand.baseline.confirmed",
+    ]);
+
+    // Ordering is (occurred_at, event_id), never `seq`; demand and execution
+    // may each carry seq=1 for the same stream.
+    const sameTimeDemand = {
+      ...baseEvent(),
+      event_id: "aaaaaaaa-0000-4000-8000-000000000001",
+      source: "demand",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 1,
+      occurred_at: "2027-01-10T00:00:00Z",
+    };
+    const sameTimeExecution = {
+      ...baseEvent(),
+      event_id: "aaaaaaaa-0000-4000-8000-000000000002",
+      source: "execution",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 1,
+      occurred_at: "2027-01-10T00:00:00Z",
+    };
+    const laterLowSeq = {
+      ...baseEvent(),
+      event_id: "aaaaaaaa-0000-4000-8000-000000000003",
+      source: "demand",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 1,
+      occurred_at: "2027-01-10T00:00:00.500Z",
+    };
+    expect(
+      sortEventsDescending([sameTimeDemand, sameTimeExecution, laterLowSeq]).map(
+        (event) => event.event_id,
+      ),
+    ).toEqual([
+      "aaaaaaaa-0000-4000-8000-000000000003",
+      "aaaaaaaa-0000-4000-8000-000000000002",
+      "aaaaaaaa-0000-4000-8000-000000000001",
     ]);
   });
 });
@@ -385,7 +516,10 @@ describe("history filters (T-13-C02)", () => {
       `requirement:${CONTRACT_REQUIREMENT_ID}`,
     );
     expect(entityFilterValue({ entityType: "requirement", entityId: " " })).toBeUndefined();
+    expect(entityFilterValue({ entityType: "requirement", entityId: "partial-id" })).toBeUndefined();
     expect(entityFilterValue({ entityType: "", entityId: CONTRACT_REQUIREMENT_ID })).toBeUndefined();
+    expect(isUuid(CONTRACT_REQUIREMENT_ID)).toBe(true);
+    expect(isUuid("not-a-uuid")).toBe(false);
     expect(hasActiveHistoryFilters(EMPTY_HISTORY_FILTERS)).toBe(false);
     expect(activeHistoryFilterCount(EMPTY_HISTORY_FILTERS)).toBe(0);
     expect(
@@ -410,6 +544,10 @@ describe("history filters (T-13-C02)", () => {
     expect(requirementOnly.map((event) => event.type)).toEqual([
       "demand.baseline.confirmed",
       "handover.accepted",
+      "delivery.progress.changed",
+      "delivery.acceptance.changed",
+      "delivery.progress.changed",
+      "delivery.progress.changed",
     ]);
 
     expect(
@@ -436,6 +574,22 @@ describe("history filters (T-13-C02)", () => {
         (event) => event.actor.type,
       ),
     ).toEqual(["agent", "agent", "agent"]);
+    // Entity matches also come from refs (server `eventMatchesEntity`), even
+    // when the event stream belongs to another entity type.
+    const refHit = {
+      ...baseEvent(),
+      event_id: "ref-hit",
+      stream_id: `handover:${CONTRACT_HANDOVER_ID}`,
+      refs: { requirement_id: CONTRACT_REQUIREMENT_ID },
+      occurred_at: "2027-02-01T00:00:00Z",
+    };
+    expect(
+      filterCollabEvents([refHit], {
+        ...EMPTY_HISTORY_FILTERS,
+        entityType: "requirement",
+        entityId: CONTRACT_REQUIREMENT_ID,
+      }),
+    ).toEqual([refHit]);
     expect(
       filterCollabEvents(all, { ...EMPTY_HISTORY_FILTERS, failuresOnly: true }).map((event) =>
         failureKind(event),
@@ -470,12 +624,14 @@ describe("context pack helpers (T-13-C03)", () => {
 
   it("normalizes contract refs, relations and principal fields", () => {
     const refs = normalizeContextRefs(CONTRACT_CONTEXT_SAMPLE.refs);
+    expect(refs).toHaveLength(6);
     expect(refs.find((row) => row.section === "requirement")).toMatchObject({
-      kind: "requirement",
+      kind: "requirement_background",
       label: "Add audit export",
       id: CONTRACT_REQUIREMENT_ID,
     });
     expect(refs.find((row) => row.section === "solution")).toMatchObject({
+      kind: "solution_version",
       id: CONTRACT_FILE_ID,
       label: "Export pipeline",
     });
@@ -492,20 +648,32 @@ describe("context pack helpers (T-13-C03)", () => {
     const relations = normalizeContextRelations(CONTRACT_CONTEXT_SAMPLE.relations);
     expect(relations).toHaveLength(2);
     expect(relations[0]).toMatchObject({
-      type: "story_in_epic",
-      source: CONTRACT_STORY_ID,
-      target: CONTRACT_EPIC_ID,
+      type: "implemented_by",
+      source: CONTRACT_REQUIREMENT_ID,
+      sourceKind: "requirement",
+      target: CONTRACT_FILE_ID,
+      targetKind: "solution",
       validFrom: "2027-01-01T00:00:00Z",
       validTo: "",
     });
+    expect(relations[1]).toMatchObject({
+      type: "verified_by",
+      source: CONTRACT_REQUIREMENT_ID,
+      target: CONTRACT_ACCEPTANCE_ID,
+    });
     expect(relations[0]?.fields).toEqual(
-      expect.arrayContaining([{ key: "source_version", value: "1" }]),
+      expect.arrayContaining([
+        { key: "rev", value: "1" },
+        { key: "created_by", value: CONTRACT_USER_ID },
+      ]),
     );
+    expect(relations[0]?.fields.some((field) => field.key === "src_id")).toBe(false);
 
     const principal = contextPrincipalFields(CONTRACT_CONTEXT_SAMPLE.principal);
     expect(principal).toEqual(
       expect.arrayContaining([
-        { key: "type", value: "agent" },
+        { key: "actor_type", value: "agent" },
+        { key: "actor_id", value: CONTRACT_AGENT_ID },
         { key: "task_id", value: CONTRACT_TASK_ID },
       ]),
     );
@@ -554,30 +722,41 @@ describe("context pack helpers (T-13-C03)", () => {
 });
 
 describe("collab API contract (v0.1)", () => {
-  it("builds scope and filter query params for /events without undocumented filters", () => {
+  it("builds scope and documented server filter query params for /events", () => {
     const params = buildEventsParams({
       tenantId: CONTRACT_TENANT_ID,
       workspaceId: CONTRACT_WORKSPACE_ID,
       projectId: CONTRACT_PROJECT_ID,
       entity: `requirement:${CONTRACT_REQUIREMENT_ID}`,
+      type: "delivery.progress.changed",
+      source: "execution",
+      actorType: "agent",
+      actorId: CONTRACT_AGENT_ID,
+      taskId: CONTRACT_TASK_ID,
+      failureKind: "sync_failed",
       since: "2027-01-01T00:00:00.000Z",
+      until: "2027-01-31T23:59:59.999Z",
       cursor: "cursor-1",
       limit: 50,
       format: "json",
-      // Extra UI-only filters must not leak into the contract query.
-      ...({ actorType: "agent", source: "execution" } as object),
     });
     expect(params.get("scope_kind")).toBe("project");
     expect(params.get("tenant_id")).toBe(CONTRACT_TENANT_ID);
     expect(params.get("workspace_id")).toBe(CONTRACT_WORKSPACE_ID);
     expect(params.get("project_id")).toBe(CONTRACT_PROJECT_ID);
     expect(params.get("entity")).toBe(`requirement:${CONTRACT_REQUIREMENT_ID}`);
+    expect(params.get("type")).toBe("delivery.progress.changed");
+    expect(params.get("source")).toBe("execution");
+    expect(params.get("actor_type")).toBe("agent");
+    expect(params.get("actor_id")).toBe(CONTRACT_AGENT_ID);
+    expect(params.get("task_id")).toBe(CONTRACT_TASK_ID);
+    expect(params.get("failure_kind")).toBe("sync_failed");
     expect(params.get("since")).toBe("2027-01-01T00:00:00.000Z");
+    expect(params.get("until")).toBe("2027-01-31T23:59:59.999Z");
     expect(params.get("cursor")).toBe("cursor-1");
     expect(params.get("limit")).toBe("50");
     expect(params.get("format")).toBe("json");
     expect(params.get("actorType")).toBeNull();
-    expect(params.get("actor_type")).toBeNull();
 
     expect(buildEventsParams({ workspaceId: CONTRACT_WORKSPACE_ID }).get("scope_kind")).toBe(
       "workspace",
@@ -594,11 +773,13 @@ describe("collab API contract (v0.1)", () => {
       workspaceId: CONTRACT_WORKSPACE_ID,
       category: "collab",
       action: "sync.retry",
+      actionPrefix: "sync.",
       actorType: "agent",
       actorId: CONTRACT_AGENT_ID,
       targetType: "sync",
       targetId: CONTRACT_ITERATION_ID,
-      result: "failed",
+      result: "failure",
+      reasonCode: "SYNC_UNAVAILABLE",
       from: "2027-01-01T00:00:00.000Z",
       to: "2027-01-31T23:59:59.999Z",
       cursor: "c2",
@@ -609,11 +790,13 @@ describe("collab API contract (v0.1)", () => {
       workspace_id: CONTRACT_WORKSPACE_ID,
       category: "collab",
       action: "sync.retry",
+      action_prefix: "sync.",
       actor_type: "agent",
       actor_id: CONTRACT_AGENT_ID,
       target_type: "sync",
       target_id: CONTRACT_ITERATION_ID,
-      result: "failed",
+      result: "failure",
+      reason_code: "SYNC_UNAVAILABLE",
       from: "2027-01-01T00:00:00.000Z",
       to: "2027-01-31T23:59:59.999Z",
       cursor: "c2",
@@ -689,33 +872,51 @@ describe("collab API contract (v0.1)", () => {
     expect(malformed).toEqual(EMPTY_EVENT_LIST);
   });
 
-  it("requests CSV exports from the documented endpoints and returns blobs", async () => {
+  it("requests CSV exports and exposes X-Export-Truncated and trace metadata", async () => {
     const blob = new Blob(["event_id,type\n"], { type: "text/csv" });
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(blob, { status: 200, headers: { "content-type": "text/csv" } }))
-      .mockResolvedValueOnce(new Response(blob, { status: 200, headers: { "content-type": "text/csv" } }));
+      .mockResolvedValueOnce(
+        new Response(blob, {
+          status: 200,
+          headers: {
+            "content-type": "text/csv",
+            "X-Export-Truncated": "true",
+            "X-Trace-ID": "trace-export-1",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(blob, {
+          status: 200,
+          headers: { "content-type": "text/csv", "X-Trace-ID": "trace-export-2" },
+        }),
+      );
     vi.stubGlobal("fetch", fetchMock);
     setApiInstance(new ApiClient("https://api.example.test"));
 
-    const eventsBlob = await collabApi.exportEventsCsv({
+    const eventsResult = await collabApi.exportEventsCsv({
       ...API_SCOPE,
       entity: `release:${"11111111-1111-4111-8111-111111111111"}`,
       since: "2027-01-01T00:00:00.000Z",
     });
-    expect(await eventsBlob.text()).toContain("event_id,type");
+    expect(await eventsResult.blob.text()).toContain("event_id,type");
+    expect(eventsResult.truncated).toBe(true);
+    expect(eventsResult.traceId).toBe("trace-export-1");
     const eventsUrl = new URL((fetchMock.mock.calls[0] as unknown as [string])[0]);
     expect(eventsUrl.pathname).toBe("/api/collab/v1/events");
     expect(eventsUrl.searchParams.get("format")).toBe("csv");
     expect(eventsUrl.searchParams.get("scope_kind")).toBe("project");
     expect(eventsUrl.searchParams.get("entity")).toContain("release:");
 
-    const auditBlob = await collabApi.exportAuditCsv({
+    const auditResult = await collabApi.exportAuditCsv({
       ...API_SCOPE,
       category: "collab",
       result: "denied",
     });
-    expect(await auditBlob.text()).toContain("event_id,type");
+    expect(await auditResult.blob.text()).toContain("event_id,type");
+    expect(auditResult.truncated).toBe(false);
+    expect(auditResult.traceId).toBe("trace-export-2");
     const auditUrl = new URL((fetchMock.mock.calls[1] as unknown as [string])[0]);
     expect(auditUrl.pathname).toBe("/api/collab/v1/audit/export");
     expect(auditUrl.searchParams.get("category")).toBe("collab");
@@ -735,8 +936,9 @@ describe("collab API contract (v0.1)", () => {
     const audit = await collabApi.listAudit({
       ...API_SCOPE,
       category: "collab",
+      actionPrefix: "sync.",
       actorType: "agent",
-      result: "failed",
+      result: "failure",
       from: "2027-01-01T00:00:00.000Z",
       to: "2027-01-31T23:59:59.999Z",
     });
@@ -744,8 +946,9 @@ describe("collab API contract (v0.1)", () => {
     const auditUrl = new URL((fetchMock.mock.calls[0] as unknown as [string])[0]);
     expect(auditUrl.pathname).toBe("/api/collab/v1/audit");
     expect(auditUrl.searchParams.get("scope_kind")).toBe("project");
+    expect(auditUrl.searchParams.get("action_prefix")).toBe("sync.");
     expect(auditUrl.searchParams.get("actor_type")).toBe("agent");
-    expect(auditUrl.searchParams.get("result")).toBe("failed");
+    expect(auditUrl.searchParams.get("result")).toBe("failure");
 
     const wrappedContext = await collabApi.getContext({
       ...API_SCOPE,
@@ -753,14 +956,15 @@ describe("collab API contract (v0.1)", () => {
       asOf: "2027-01-08T23:59:59.999Z",
     });
     expect(wrappedContext.valid_at).toBe("2027-01-08T09:00:00Z");
-    expect(wrappedContext.task_id).toBe(CONTRACT_TASK_ID);
+    expect(wrappedContext.task_id).toBeNull();
+    expect(wrappedContext.principal.actor_id).toBe(CONTRACT_AGENT_ID);
     const contextUrl = new URL((fetchMock.mock.calls[1] as unknown as [string])[0]);
     expect(contextUrl.pathname).toBe("/api/collab/v1/context");
     expect(contextUrl.searchParams.get("task_id")).toBe(CONTRACT_TASK_ID);
     expect(contextUrl.searchParams.get("as_of")).toBe("2027-01-08T23:59:59.999Z");
 
     const bareContext = await collabApi.getContext({ ...API_SCOPE, taskId: CONTRACT_TASK_ID });
-    expect(bareContext.principal.id).toBe(CONTRACT_AGENT_ID);
+    expect(bareContext.principal.actor_id).toBe(CONTRACT_AGENT_ID);
 
     const malformed = await collabApi.getContext(SCOPE);
     expect(malformed).toEqual(EMPTY_CONTEXT_PACK);
@@ -776,18 +980,31 @@ describe("collab query keys and options", () => {
       CONTRACT_WORKSPACE_ID,
       CONTRACT_TENANT_ID,
       CONTRACT_PROJECT_ID,
-      { entity: "requirement:r1", since: "2027-01-01", limit: undefined },
+      {
+        entity: "requirement:r1",
+        type: undefined,
+        source: undefined,
+        actorType: undefined,
+        actorId: undefined,
+        taskId: undefined,
+        failureKind: undefined,
+        since: "2027-01-01",
+        until: undefined,
+        limit: undefined,
+      },
     ]);
     expect(collabKeys.events(SCOPE)[3]).toBe(CONTRACT_WORKSPACE_ID);
     expect(collabKeys.events({ wsId: "ws-other" })).toContain("__none__");
     expect(collabKeys.audit(SCOPE, { action: " sync.retry ", limit: 20 })).toContainEqual({
       category: undefined,
       action: "sync.retry",
+      actionPrefix: undefined,
       actorType: undefined,
       actorId: undefined,
       targetType: undefined,
       targetId: undefined,
       result: undefined,
+      reasonCode: undefined,
       from: undefined,
       to: undefined,
       limit: 20,
@@ -819,24 +1036,36 @@ describe("collab query keys and options", () => {
     expect(
       collabEventsQueryFromServerFilters(SCOPE, {
         entity: " requirement:r1 ",
+        type: " delivery.progress.changed ",
+        source: " execution ",
+        actorType: " agent ",
+        actorId: ` ${CONTRACT_AGENT_ID} `,
         since: "2027-01-01T00:00:00.000Z",
+        until: "2027-01-31T23:59:59.999Z",
         limit: 50,
       }),
     ).toEqual({
       ...API_SCOPE,
       entity: "requirement:r1",
+      type: "delivery.progress.changed",
+      source: "execution",
+      actorType: "agent",
+      actorId: CONTRACT_AGENT_ID,
+      taskId: undefined,
+      failureKind: undefined,
       since: "2027-01-01T00:00:00.000Z",
+      until: "2027-01-31T23:59:59.999Z",
       limit: 50,
     });
     expect(
       collabAuditQueryFromInput(SCOPE, {
-        action: " audit.export ",
+        actionPrefix: " audit.export ",
         actorId: CONTRACT_AGENT_ID,
         from: "2027-01-01T00:00:00.000Z",
       }),
     ).toMatchObject({
       ...API_SCOPE,
-      action: "audit.export",
+      actionPrefix: "audit.export",
       actorId: CONTRACT_AGENT_ID,
       from: "2027-01-01T00:00:00.000Z",
     });

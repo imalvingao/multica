@@ -37,35 +37,69 @@ export function parseStreamId(streamId: string): ParsedStreamId {
 
 export function eventKey(event: CollabEvent): string {
   if (event.event_id) return event.event_id;
-  return `${event.stream_id}:${event.seq}:${event.occurred_at}:${event.type}`;
+  // Sequence numbers are allocated per (tenant, source, stream), so the
+  // fallback key must include `source` to avoid collisions after per-source
+  // numbering was introduced.
+  return `${event.source}:${event.stream_id}:${event.seq}:${event.occurred_at}:${event.type}`;
 }
 
 // Event-type classification. Keys are resolved through the `collab` i18n
 // namespace's `eventType.*` map; unknown server types keep rendering raw.
 const EVENT_TYPE_KEYS: Record<string, string> = {
+  "demand.requirement.updated": "demandRequirementUpdated",
+  "demand.requirement.transitioned": "demandRequirementTransitioned",
   "demand.baseline.confirmed": "demandBaselineConfirmed",
+  "delivery.solution.changed": "deliverySolutionChanged",
+  "delivery.solution.activated": "deliverySolutionActivated",
   "handover.accepted": "handoverAccepted",
+  "handover.decided": "handoverDecided",
+  "gate.voted": "gateVoted",
+  "delivery.gate.changed": "deliveryGateChanged",
   "planning.iteration.changed": "planningIterationChanged",
   "planning.release.changed": "planningReleaseChanged",
   "delivery.progress.changed": "deliveryProgressChanged",
   "delivery.acceptance.changed": "deliveryAcceptanceChanged",
   "delivery.merge.changed": "deliveryMergeChanged",
   "sync.failed": "syncFailed",
+  "blocking.role_unmapped": "blockingRoleUnmapped",
   "agent.blocked": "agentBlocked",
   "agent.failed": "agentFailed",
+  "event.corrected": "eventCorrected",
 };
+
+/** Failure event types accepted by the server `failure_kind` filter. */
+export const COLLAB_FAILURE_EVENT_TYPES = [
+  "sync.failed",
+  "blocking.role_unmapped",
+  "agent.blocked",
+  "agent.failed",
+] as const;
 
 export function eventTypeKey(type: string): string | null {
   return EVENT_TYPE_KEYS[type] ?? null;
 }
 
-export type CollabEventCategory = "baseline" | "handover" | "planning" | "delivery" | "failure" | "other";
+export type CollabEventCategory =
+  | "requirement"
+  | "baseline"
+  | "solution"
+  | "handover"
+  | "gate"
+  | "planning"
+  | "delivery"
+  | "failure"
+  | "correction"
+  | "other";
 
 export function eventCategory(type: string): CollabEventCategory {
+  if (type.startsWith("demand.requirement")) return "requirement";
   if (type.startsWith("demand.baseline")) return "baseline";
+  if (type.startsWith("delivery.solution")) return "solution";
   if (type.startsWith("handover.")) return "handover";
+  if (type.startsWith("gate.") || type.startsWith("delivery.gate.")) return "gate";
   if (type.startsWith("planning.")) return "planning";
   if (type.startsWith("delivery.")) return "delivery";
+  if (type === "event.corrected") return "correction";
   if (failureKindFromType(type)) return "failure";
   return "other";
 }
@@ -114,9 +148,13 @@ function readString(obj: Record<string, unknown>, keys: string[]): string | null
   return null;
 }
 
-function failureKindFromType(type: string): FailureKind | null {
-  const lower = (type ?? "").toLowerCase();
+export function failureKindFromType(type: string): FailureKind | null {
+  const lower = (type ?? "").trim().toLowerCase();
   if (!lower) return null;
+  if (lower === "sync.failed") return "sync_failed";
+  if (lower === "blocking.role_unmapped") return "role_unmapped";
+  if (lower === "agent.blocked") return "agent_blocked";
+  if (lower === "agent.failed") return "agent_failed";
   if (lower.includes("unmapped") || lower.includes("role_unmapped")) return "role_unmapped";
   if (lower.includes("sync") && (lower.includes("fail") || lower.includes("error"))) return "sync_failed";
   if (lower.includes("agent") && lower.includes("block")) return "agent_blocked";
@@ -226,6 +264,31 @@ export interface EventEvidenceItem {
 export interface EventRefRow {
   key: string;
   values: string[];
+}
+
+export interface EventCorrectionInfo {
+  /** Event ID being corrected (`refs.corrects_event_id` / `payload.corrects_event_id`). */
+  correctsEventId: string;
+  /** `payload.reason`; empty when the producer omitted a reason. */
+  reason: string;
+  reasonMissing: boolean;
+}
+
+/**
+ * Extract correction metadata for `event.corrected` events. The event itself
+ * stays immutable; this view only surfaces the new event's link back to the
+ * corrected record and its reason (or the missing-reason fallback).
+ */
+export function extractEventCorrection(event: CollabEvent): EventCorrectionInfo | null {
+  if (event.type !== "event.corrected") return null;
+  const payload = isRecord(event.payload) ? event.payload : {};
+  const refs = isRecord(event.refs) ? event.refs : {};
+  const correctsEventId =
+    readString(payload, ["corrects_event_id", "correctsEventId"]) ??
+    readString(refs, ["corrects_event_id", "correctsEventId"]) ??
+    "";
+  const reason = readString(payload, ["reason"]) ?? "";
+  return { correctsEventId, reason, reasonMissing: reason.length === 0 };
 }
 
 /** Render any payload value into one readable cell value. */
@@ -359,11 +422,17 @@ export function extractEventChanges(event: CollabEvent): EventChangeRow[] {
         ["sync_status", null, payload.sync_status],
       ]);
     }
-    case "sync.failed": {
+    case "sync.failed":
+    case "blocking.role_unmapped":
+    case "agent.blocked":
+    case "agent.failed": {
       return rowsFromPairs([
-        ["target", null, payload.target],
+        ["failure_kind", null, payload.failure_kind],
+        ["reason", null, payload.reason ?? payload.failure_reason],
+        ["error_code", null, payload.error_code ?? payload.reason_code],
+        ["retryable", null, payload.retryable],
         ["sync_status", null, payload.sync_status],
-        ["failure_reason", null, payload.failure_reason],
+        ["target", null, payload.target],
       ]);
     }
     case "delivery.acceptance.changed": {
@@ -384,6 +453,21 @@ export function extractEventChanges(event: CollabEvent): EventChangeRow[] {
         ["commit", null, payload.commit],
         ["source_version", null, payload.source_version],
       ]);
+    }
+    case "event.corrected": {
+      const refs = isRecord(event.refs) ? event.refs : {};
+      const correctsEventId = payload.corrects_event_id ?? refs.corrects_event_id;
+      const rows = rowsFromPairs([
+        ["corrects_event_id", null, correctsEventId],
+        ["reason", null, payload.reason],
+      ]);
+      // Preserve any other fields carried by the correcting snapshot.
+      const skip = new Set(["corrects_event_id", "reason", "before", "after", "previous"]);
+      for (const [key, value] of Object.entries(payload)) {
+        if (skip.has(key) || value === null || value === undefined || value === "") continue;
+        rows.push({ field: key, before: "", after: formatValue(value) });
+      }
+      return rows;
     }
     default: {
       const state = payload.state ?? payload.status ?? payload.result;
@@ -500,6 +584,13 @@ export const EMPTY_HISTORY_FILTERS: CollabHistoryFilters = {
   failuresOnly: false,
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Whether a string is a canonical UUID accepted by the collab v1 filters. */
+export function isUuid(value: string | null | undefined): boolean {
+  return UUID_RE.test((value ?? "").trim());
+}
+
 function dateBoundaryIso(value: string, endOfDay = false): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
@@ -524,7 +615,9 @@ export function untilIso(filters: Pick<CollabHistoryFilters, "until">): string |
 export function entityFilterValue(filters: Pick<CollabHistoryFilters, "entityType" | "entityId">): string | undefined {
   const type = filters.entityType.trim();
   const id = filters.entityId.trim();
-  if (!type || !id) return undefined;
+  // The server requires both parts and a UUID. Partial typing stays a
+  // client-side filter instead of causing an INVALID_FIELD round trip.
+  if (!type || !isUuid(id)) return undefined;
   return `${type}:${id}`;
 }
 
@@ -568,8 +661,13 @@ export function filterCollabEvents(events: CollabEvent[], filters: CollabHistory
   return events.filter((event) => {
     if (entityType || entityId) {
       const stream = parseStreamId(event.stream_id);
-      if (entityType && stream.entityType !== entityType) return false;
-      if (entityId && stream.entityId !== entityId) return false;
+      const streamMatches =
+        (!entityType || stream.entityType === entityType) &&
+        (!entityId || stream.entityId === entityId);
+      // Server `entity` matches the entity stream OR any refs value containing
+      // the UUID. Keep the client filter consistent so reference-only hits
+      // returned by the server are not filtered out locally.
+      if (!streamMatches && !(entityId && refsContainId(event.refs, entityId))) return false;
     }
     if (filters.source && event.source !== filters.source) return false;
     if (filters.actorType && event.actor?.type !== filters.actorType) return false;
@@ -584,6 +682,17 @@ export function filterCollabEvents(events: CollabEvent[], filters: CollabHistory
     }
     return true;
   });
+}
+
+function refsContainId(refs: unknown, id: string): boolean {
+  if (!isRecord(refs)) return false;
+  for (const value of Object.values(refs)) {
+    if (typeof value === "string" && value === id) return true;
+    if (Array.isArray(value) && value.some((item) => typeof item === "string" && item === id)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function uniqueEventTypes(events: CollabEvent[], extraType?: string): string[] {
@@ -607,12 +716,56 @@ export function uniqueActors(events: CollabEvent[]): Array<{ type: string; id: s
   return actors;
 }
 
+function occurredAtNanos(value: string): bigint | null {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$/.exec(
+      (value ?? "").trim(),
+    );
+  if (!match) return null;
+  const [, year = "", month = "", day = "", hour = "", minute = "", second = "", fraction = "", zone = "Z"] = match;
+  let epochSeconds = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  ) / 1000;
+  if (!Number.isFinite(epochSeconds)) return null;
+  if (zone !== "Z") {
+    const sign = zone[0] === "-" ? -1 : 1;
+    const digits = zone.slice(1).replace(":", "");
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMinutes = Number(digits.slice(2, 4));
+    epochSeconds -= sign * (offsetHours * 3600 + offsetMinutes * 60);
+  }
+  return BigInt(epochSeconds) * 1_000_000_000n + BigInt(fraction.padEnd(9, "0"));
+}
+
+function compareOccurredAt(a: string, b: string): number {
+  const na = occurredAtNanos(a);
+  const nb = occurredAtNanos(b);
+  if (na !== null && nb !== null) {
+    if (na === nb) return 0;
+    return na > nb ? 1 : -1;
+  }
+  const da = Date.parse(a);
+  const db = Date.parse(b);
+  if (Number.isFinite(da) && Number.isFinite(db) && da !== db) return da - db;
+  return 0;
+}
+
+/**
+ * Timeline order is `(occurred_at, event_id)`; the UI shows newest first.
+ * `seq` is only meaningful per `(source, stream)` and must never order events.
+ */
 export function sortEventsDescending(events: CollabEvent[]): CollabEvent[] {
   return [...events].sort((a, b) => {
-    const ta = Date.parse(a.occurred_at);
-    const tb = Date.parse(b.occurred_at);
-    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
-    return (b.seq ?? 0) - (a.seq ?? 0);
+    const byTime = compareOccurredAt(b.occurred_at, a.occurred_at);
+    if (byTime !== 0) return byTime;
+    const ak = a.event_id || eventKey(a);
+    const bk = b.event_id || eventKey(b);
+    return ak === bk ? 0 : ak < bk ? 1 : -1;
   });
 }
 

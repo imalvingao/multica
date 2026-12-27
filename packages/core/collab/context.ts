@@ -33,7 +33,9 @@ export interface ContextRefRow {
 export interface ContextRelationRow {
   type: string;
   source: string;
+  sourceKind: string;
   target: string;
+  targetKind: string;
   validFrom: string;
   validTo: string;
   fields: ContextField[];
@@ -159,9 +161,12 @@ function relationRow(raw: unknown, fallbackType = ""): ContextRelationRow | null
   if (isRecord(raw)) {
     const type =
       asText(raw.type) || asText(raw.kind) || asText(raw.relation) || asText(raw.predicate) || fallbackType || "relation";
+    const sourceKind = asText(raw.src_kind) || asText(raw.source_kind) || asText(raw.source_kind_name) || "";
+    const targetKind = asText(raw.dst_kind) || asText(raw.target_kind) || asText(raw.target_kind_name) || "";
     const source =
       asText(raw.source) ||
       asText(raw.source_id) ||
+      asText(raw.src_id) ||
       asText(raw.from) ||
       asText(raw.from_id) ||
       asText(raw.subject_id) ||
@@ -170,6 +175,7 @@ function relationRow(raw: unknown, fallbackType = ""): ContextRelationRow | null
     const target =
       asText(raw.target) ||
       asText(raw.target_id) ||
+      asText(raw.dst_id) ||
       asText(raw.to) ||
       asText(raw.to_id) ||
       asText(raw.object_id) ||
@@ -185,12 +191,20 @@ function relationRow(raw: unknown, fallbackType = ""): ContextRelationRow | null
       "predicate",
       "source",
       "source_id",
+      "source_kind",
+      "source_kind_name",
+      "src_kind",
+      "src_id",
       "from",
       "from_id",
       "subject_id",
       "subject",
       "target",
       "target_id",
+      "target_kind",
+      "target_kind_name",
+      "dst_kind",
+      "dst_id",
       "to",
       "to_id",
       "object_id",
@@ -205,7 +219,9 @@ function relationRow(raw: unknown, fallbackType = ""): ContextRelationRow | null
     return {
       type,
       source,
+      sourceKind,
       target,
+      targetKind,
       validFrom,
       validTo,
       fields: fieldsOf(raw, skip),
@@ -217,7 +233,9 @@ function relationRow(raw: unknown, fallbackType = ""): ContextRelationRow | null
   return {
     type: fallbackType || "relation",
     source: "",
+    sourceKind: "",
     target: text,
+    targetKind: "",
     validFrom: "",
     validTo: "",
     fields: [],

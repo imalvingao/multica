@@ -396,7 +396,7 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     reason_code: null,
     metadata: { phase: "applied", from_state: "plan", to_state: "in_progress" },
     request_id: "req-state-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
   {
@@ -416,7 +416,7 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     reason_code: null,
     metadata: { phase: "applied", changed_fields: ["states", "stage_gates"] },
     request_id: "req-config-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
   {
@@ -436,7 +436,7 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     reason_code: null,
     metadata: { phase: "applied", effect: "deny", permission_key: "release.merge" },
     request_id: "req-perm-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
   {
@@ -452,11 +452,11 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     actor_id: CONTRACT_AGENT_ID,
     target_type: "sync",
     target_id: CONTRACT_ITERATION_ID,
-    result: "failed",
+    result: "failure",
     reason_code: "SYNC_UNAVAILABLE",
     metadata: { phase: "applied", event_id: "66666666-6666-4666-8666-666666666681" },
     request_id: "req-sync-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
   {
@@ -476,7 +476,7 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     reason_code: "DENIED",
     metadata: { required_permission: "audit.export", route: "GET /audit/export" },
     request_id: "req-deny-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
   {
@@ -496,90 +496,101 @@ export const CONTRACT_AUDIT_SAMPLES: CollabAuditRecord[] = [
     reason_code: "NOT_FOUND",
     metadata: { cross_tenant: true, unverified_selection: false },
     request_id: "req-cross-1",
-    trace_id: "7d1f1a7c2f4e4a9c",
+    trace_id: null,
     ip: null,
   },
 ];
 
-/** Permission-prefiltered task context pack sample. */
+/** Permission-prefiltered task context pack sample (server trace shape). */
 export const CONTRACT_CONTEXT_SAMPLE: CollabContextPack = {
   principal: {
-    type: "agent",
-    id: CONTRACT_AGENT_ID,
+    actor_type: "agent",
+    actor_id: CONTRACT_AGENT_ID,
+    user_id: CONTRACT_USER_ID,
+    effective_user_id: CONTRACT_USER_ID,
+    agent_id: CONTRACT_AGENT_ID,
     task_id: CONTRACT_TASK_ID,
     tenant_id: CONTRACT_TENANT_ID,
-    workspace_id: CONTRACT_WORKSPACE_ID,
-    project_id: CONTRACT_PROJECT_ID,
   },
-  refs: {
-    requirement: {
+  refs: [
+    {
+      kind: "requirement_background",
       id: CONTRACT_REQUIREMENT_ID,
+      scope: CONTRACT_SCOPE,
       title: "Add audit export",
-      baseline_id: CONTRACT_BASELINE_ID,
-      baseline_no: 3,
-      target: "handing_over",
+      version: "3",
+      event_id: "66666666-6666-4666-8666-666666666666",
     },
-    solutions: [
-      {
-        id: CONTRACT_FILE_ID,
-        kind: "product",
-        version: 2,
-        title: "Export pipeline",
-        active: true,
-      },
-    ],
-    acceptance_criteria: [
-      {
-        kind: "stage_acceptance",
-        id: CONTRACT_ACCEPTANCE_ID,
-        title: "Stage output passes review",
-        assignee: CONTRACT_USER_ID,
-      },
-    ],
-    decisions: [
-      {
-        id: CONTRACT_CHANGE_ID,
-        title: "Change request approved",
-        decided_at: "2027-01-03T10:00:00Z",
-      },
-    ],
-    handovers: [
-      {
-        id: CONTRACT_HANDOVER_ID,
-        status: "accepted",
-        to_state: "in_development",
-      },
-    ],
-    evidence: [
-      {
-        id: CONTRACT_FILE_ID,
-        type: "file",
-        note: "Signed baseline record",
-      },
-    ],
-  },
+    {
+      kind: "solution_version",
+      id: CONTRACT_FILE_ID,
+      scope: CONTRACT_SCOPE,
+      title: "Export pipeline",
+      version: "2",
+      event_id: "66666666-6666-4666-8666-666666666671",
+    },
+    {
+      kind: "acceptance_criteria",
+      id: CONTRACT_ACCEPTANCE_ID,
+      scope: CONTRACT_SCOPE,
+      title: "Stage output passes review",
+      event_id: "66666666-6666-4666-8666-666666666674",
+    },
+    {
+      kind: "decision",
+      id: CONTRACT_CHANGE_ID,
+      scope: CONTRACT_SCOPE,
+      title: "Change request approved",
+      event_id: "66666666-6666-4666-8666-666666666674",
+    },
+    {
+      kind: "handover",
+      id: CONTRACT_HANDOVER_ID,
+      scope: CONTRACT_SCOPE,
+      title: "Handover accepted",
+      version: "1",
+      event_id: "66666666-6666-4666-8666-666666666671",
+    },
+    {
+      kind: "evidence",
+      id: CONTRACT_FILE_ID,
+      scope: CONTRACT_SCOPE,
+      title: "Signed baseline record",
+      event_id: "66666666-6666-4666-8666-666666666666",
+    },
+  ],
   relations: [
     {
-      id: "rel-1",
-      type: "story_in_epic",
-      source: CONTRACT_STORY_ID,
-      target: CONTRACT_EPIC_ID,
+      id: "aaaaaaaa-0000-4000-8000-000000000001",
+      tenant_id: CONTRACT_TENANT_ID,
+      scope: CONTRACT_SCOPE,
+      src_kind: "requirement",
+      src_id: CONTRACT_REQUIREMENT_ID,
+      dst_kind: "solution",
+      dst_id: CONTRACT_FILE_ID,
+      kind: "implemented_by",
       valid_from: "2027-01-01T00:00:00Z",
       valid_to: null,
-      source_version: 1,
+      rev: 1,
+      created_by: CONTRACT_USER_ID,
     },
     {
-      id: "rel-2",
-      type: "epic_in_requirement",
-      source: CONTRACT_EPIC_ID,
-      target: CONTRACT_REQUIREMENT_ID,
+      id: "aaaaaaaa-0000-4000-8000-000000000002",
+      tenant_id: CONTRACT_TENANT_ID,
+      scope: CONTRACT_SCOPE,
+      src_kind: "requirement",
+      src_id: CONTRACT_REQUIREMENT_ID,
+      dst_kind: "acceptance",
+      dst_id: CONTRACT_ACCEPTANCE_ID,
+      kind: "verified_by",
       valid_from: "2027-01-01T00:00:00Z",
       valid_to: null,
-      source_version: 1,
+      rev: 1,
+      created_by: CONTRACT_USER_ID,
     },
   ],
   valid_at: "2027-01-08T09:00:00Z",
-  task_id: CONTRACT_TASK_ID,
+  task_id: null,
 };
 
 /** Raw pre-parse wire samples matching the contract envelopes. */

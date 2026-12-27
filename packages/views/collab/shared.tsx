@@ -286,12 +286,18 @@ export function JsonBlock({ value }: { value: unknown }) {
 
 export function categoryBadgeVariant(type: string): NonNullable<BadgeProps["variant"]> {
   switch (eventCategory(type)) {
+    case "requirement":
     case "baseline":
       return "category";
+    case "solution":
+      return "info";
     case "handover":
+    case "gate":
       return "info";
     case "planning":
       return "neutral";
+    case "correction":
+      return "warning";
     case "delivery":
       return "success";
     case "failure":

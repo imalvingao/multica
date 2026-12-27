@@ -54,7 +54,9 @@
     "failureBannerAction": "Ver somente falhas",
     "failureBannerClear": "Ver todos os eventos",
     "readOnly": "Linha do tempo somente leitura",
-    "immutableNote": "Eventos são imutáveis: correções são adicionadas como novos eventos."
+    "immutableNote": "Eventos são imutáveis: correções são adicionadas como novos eventos.",
+    "exportTruncatedTitle": "Exportação truncada",
+    "exportTruncated": "A exportação atingiu o limite de 2.000 linhas. Restrinja os filtros para exportar os registros restantes."
   },
   "detail": {
     "title": "Detalhes do evento",
@@ -81,7 +83,12 @@
     "noChanges": "Este evento não tem alterações de campos.",
     "rawPayload": "Carga útil bruta",
     "immutable": "Registro de evento somente leitura — não pode ser editado ou excluído.",
-    "correctionHint": "Para corrigir este registro, adicione um novo evento."
+    "correctionHint": "Para corrigir este registro, adicione um novo evento.",
+    "correction": "Correção",
+    "correctionReason": "Motivo da correção",
+    "correctionReasonMissing": "Nenhum motivo informado",
+    "correctsEvent": "Evento corrigido",
+    "sequencePerSource": "Numeração por origem ({{source}})"
   },
   "entity": {
     "requirement": "Requisito",
@@ -118,7 +125,16 @@
     "syncFailed": "Falha na sincronização",
     "agentBlocked": "Agent bloqueado",
     "agentFailed": "Falha do Agent",
-    "unknown": "Evento"
+    "unknown": "Evento",
+    "demandRequirementUpdated": "Requisito atualizado",
+    "demandRequirementTransitioned": "Transição de requisito",
+    "deliverySolutionChanged": "Solução alterada",
+    "deliverySolutionActivated": "Solução ativada",
+    "handoverDecided": "Transferência decidida",
+    "gateVoted": "Voto no gate de estágio",
+    "deliveryGateChanged": "Gate de estágio alterado",
+    "blockingRoleUnmapped": "Papel não mapeado (bloqueado)",
+    "eventCorrected": "Evento corrigido"
   },
   "category": {
     "baseline": "Linha de base",
@@ -126,7 +142,11 @@
     "planning": "Planejamento",
     "delivery": "Entrega",
     "failure": "Falha",
-    "other": "Outro"
+    "other": "Outro",
+    "requirement": "Requisito",
+    "solution": "Solução",
+    "gate": "Gate de estágio",
+    "correction": "Correção"
   },
   "failureKind": {
     "sync_failed": "Falha na sincronização",
@@ -189,7 +209,12 @@
     "snapshot_target": "Alvo",
     "snapshot_acceptance_criteria": "Critérios de aceitação",
     "snapshot_priority": "Prioridade",
-    "snapshot_scope_boundary": "Escopo"
+    "snapshot_scope_boundary": "Escopo",
+    "reason": "Motivo",
+    "corrects_event_id": "Evento corrigido",
+    "failure_kind": "Tipo de falha",
+    "error_code": "Código de erro",
+    "retryable": "Pode tentar novamente"
   },
   "audit": {
     "readOnly": "Trilha de auditoria somente leitura",
@@ -241,8 +266,11 @@
     "result": {
       "success": "Sucesso",
       "denied": "Negado",
-      "failed": "Falhou"
-    }
+      "failed": "Falhou",
+      "failure": "Falha"
+    },
+    "exportTruncatedTitle": "Exportação truncada",
+    "exportTruncated": "A exportação de auditoria atingiu o limite de 2.000 linhas. Restrinja os filtros para exportar os registros restantes."
   },
   "context": {
     "preFilterNotice": "Somente o conteúdo que o chamador está autorizado a ler é retornado; referências não autorizadas são filtradas pelo servidor.",

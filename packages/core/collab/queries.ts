@@ -13,18 +13,27 @@ export interface CollabScope extends CollabListScope {
 
 export interface CollabEventsInput {
   entity?: string;
+  type?: string;
+  source?: string;
+  actorType?: string;
+  actorId?: string;
+  taskId?: string;
+  failureKind?: string;
   since?: string;
+  until?: string;
   limit?: number;
 }
 
 export interface CollabAuditInput {
   category?: string;
   action?: string;
+  actionPrefix?: string;
   actorType?: string;
   actorId?: string;
   targetType?: string;
   targetId?: string;
   result?: string;
+  reasonCode?: string;
   from?: string;
   to?: string;
   limit?: number;
@@ -38,7 +47,14 @@ export interface CollabContextInput {
 function normalizeEventsInput(input: CollabEventsInput = {}): CollabEventsInput {
   return {
     entity: input.entity?.trim() || undefined,
+    type: input.type?.trim() || undefined,
+    source: input.source?.trim() || undefined,
+    actorType: input.actorType?.trim() || undefined,
+    actorId: input.actorId?.trim() || undefined,
+    taskId: input.taskId?.trim() || undefined,
+    failureKind: input.failureKind?.trim() || undefined,
     since: input.since?.trim() || undefined,
+    until: input.until?.trim() || undefined,
     limit: input.limit,
   };
 }
@@ -47,11 +63,13 @@ function normalizeAuditInput(input: CollabAuditInput = {}): CollabAuditInput {
   return {
     category: input.category?.trim() || undefined,
     action: input.action?.trim() || undefined,
+    actionPrefix: input.actionPrefix?.trim() || undefined,
     actorType: input.actorType?.trim() || undefined,
     actorId: input.actorId?.trim() || undefined,
     targetType: input.targetType?.trim() || undefined,
     targetId: input.targetId?.trim() || undefined,
     result: input.result?.trim() || undefined,
+    reasonCode: input.reasonCode?.trim() || undefined,
     from: input.from?.trim() || undefined,
     to: input.to?.trim() || undefined,
     limit: input.limit,

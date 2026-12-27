@@ -54,7 +54,9 @@
     "failureBannerAction": "失敗のみ表示",
     "failureBannerClear": "すべて表示",
     "readOnly": "読み取り専用タイムライン",
-    "immutableNote": "イベントは不変です。訂正は新しいイベントを追加して行います。"
+    "immutableNote": "イベントは不変です。訂正は新しいイベントを追加して行います。",
+    "exportTruncatedTitle": "エクスポートが切り捨てられました",
+    "exportTruncated": "エクスポートが 2,000 行の上限に達しました。フィルターを絞って残りのレコードをエクスポートしてください。"
   },
   "detail": {
     "title": "イベント詳細",
@@ -81,7 +83,12 @@
     "noChanges": "このイベントに項目の変更はありません。",
     "rawPayload": "生のペイロード",
     "immutable": "読み取り専用のイベント記録です。編集・削除はできません。",
-    "correctionHint": "訂正するには新しいイベントを追加してください。"
+    "correctionHint": "訂正するには新しいイベントを追加してください。",
+    "correction": "訂正",
+    "correctionReason": "訂正理由",
+    "correctionReasonMissing": "理由未入力",
+    "correctsEvent": "訂正対象イベント",
+    "sequencePerSource": "ソース別連番（{{source}}）"
   },
   "entity": {
     "requirement": "要件",
@@ -118,7 +125,16 @@
     "syncFailed": "同期失敗",
     "agentBlocked": "Agent ブロック",
     "agentFailed": "Agent 失敗",
-    "unknown": "イベント"
+    "unknown": "イベント",
+    "demandRequirementUpdated": "要件が更新されました",
+    "demandRequirementTransitioned": "要件の状態が遷移しました",
+    "deliverySolutionChanged": "ソリューションが変更されました",
+    "deliverySolutionActivated": "ソリューションが有効化されました",
+    "handoverDecided": "ハンドオーバーが決定されました",
+    "gateVoted": "ステージゲートで投票されました",
+    "deliveryGateChanged": "ステージゲートが変更されました",
+    "blockingRoleUnmapped": "ロールが未割り当て（ブロック）",
+    "eventCorrected": "イベントが訂正されました"
   },
   "category": {
     "baseline": "ベースライン",
@@ -126,7 +142,11 @@
     "planning": "計画",
     "delivery": "デリバリー",
     "failure": "失敗",
-    "other": "その他"
+    "other": "その他",
+    "requirement": "要件",
+    "solution": "ソリューション",
+    "gate": "ステージゲート",
+    "correction": "訂正"
   },
   "failureKind": {
     "sync_failed": "同期失敗",
@@ -189,7 +209,12 @@
     "snapshot_target": "対象",
     "snapshot_acceptance_criteria": "受入基準",
     "snapshot_priority": "優先度",
-    "snapshot_scope_boundary": "スコープ境界"
+    "snapshot_scope_boundary": "スコープ境界",
+    "reason": "理由",
+    "corrects_event_id": "訂正対象イベント",
+    "failure_kind": "失敗種別",
+    "error_code": "エラーコード",
+    "retryable": "再試行可能"
   },
   "audit": {
     "readOnly": "読み取り専用の監査証跡",
@@ -241,8 +266,11 @@
     "result": {
       "success": "成功",
       "denied": "拒否",
-      "failed": "失敗"
-    }
+      "failed": "失敗",
+      "failure": "失敗"
+    },
+    "exportTruncatedTitle": "エクスポートが切り捨てられました",
+    "exportTruncated": "監査エクスポートが 2,000 行の上限に達しました。フィルターを絞って残りのレコードをエクスポートしてください。"
   },
   "context": {
     "preFilterNotice": "呼び出し元が閲覧を許可された内容のみ返します。権限のない参照はサーバーで除外されます。",

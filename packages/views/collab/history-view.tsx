@@ -24,19 +24,23 @@ import {
 import {
   COLLAB_ENTITY_TYPES,
   COLLAB_EVENT_SOURCES,
+  COLLAB_EVENT_TYPES,
+  COLLAB_FAILURE_EVENT_TYPES,
   EMPTY_HISTORY_FILTERS,
   activeHistoryFilterCount,
   entityFilterValue,
   eventKey,
   filterCollabEvents,
   hasActiveHistoryFilters,
+  isUuid,
   sinceIso,
   sortEventsDescending,
   uniqueEventTypes,
+  untilIso,
   type CollabEvent,
   type CollabHistoryFilters,
 } from "@multica/core/collab";
-import { collabApi } from "@multica/core/collab/api";
+import { collabApi, type CollabExportResult } from "@multica/core/collab/api";
 import {
   collabEventsInfiniteOptions,
   collabEventsQueryFromServerFilters,
@@ -59,7 +63,6 @@ import {
 
 const PAGE_SIZE = 50;
 const ALL = "all";
-const EXTRA_EVENT_TYPES = ["sync.failed", "agent.blocked", "agent.failed"];
 
 function resolveInitialFilters(
   searchParams: URLSearchParams | null,
@@ -145,20 +148,32 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [exportError, setExportError] = React.useState<unknown>(null);
+  const [exportResult, setExportResult] = React.useState<CollabExportResult | null>(null);
 
   const scope = React.useMemo<CollabScope>(
     () => ({ wsId: workspaceId, tenantId, projectId }),
     [workspaceId, tenantId, projectId],
   );
 
-  const serverInput = React.useMemo(
-    () => ({
+  const serverInput = React.useMemo(() => {
+    const eventType = filters.eventType.trim();
+    // The server filters `type` server-side. `failures only` maps to the four
+    // documented failure event types (`trace/coverage.go`) so pagination and
+    // CSV export stay consistent with the visible filter.
+    const type =
+      eventType ||
+      (filters.failuresOnly ? [...COLLAB_FAILURE_EVENT_TYPES].join(",") : undefined);
+    return {
       entity: entityFilterValue(filters),
+      type,
+      source: filters.source || undefined,
+      actorType: filters.actorType || undefined,
+      actorId: isUuid(filters.actorId) ? filters.actorId.trim() : undefined,
       since: sinceIso(filters),
+      until: untilIso(filters),
       limit: PAGE_SIZE,
-    }),
-    [filters],
-  );
+    };
+  }, [filters]);
 
   const query = useInfiniteQuery(collabEventsInfiniteOptions(scope, serverInput));
 
@@ -202,8 +217,8 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
 
   const eventTypeOptions = React.useMemo(() => {
     const types = new Set<string>([
+      ...COLLAB_EVENT_TYPES,
       ...uniqueEventTypes(loadedEvents, filters.eventType),
-      ...EXTRA_EVENT_TYPES,
       ...(filters.eventType ? [filters.eventType] : []),
     ]);
     return [
@@ -249,11 +264,13 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
   async function handleExport() {
     setExporting(true);
     setExportError(null);
+    setExportResult(null);
     try {
-      const blob = await collabApi.exportEventsCsv(
+      const result = await collabApi.exportEventsCsv(
         collabEventsQueryFromServerFilters(scope, serverInput),
       );
-      saveBlob(blob, `collab-events-${exportDateStamp()}.csv`);
+      saveBlob(result.blob, `collab-events-${exportDateStamp()}.csv`);
+      setExportResult(result);
     } catch (error) {
       setExportError(error);
     } finally {
@@ -426,6 +443,21 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
               {exportDetails?.traceId ? (
                 <span className="ml-2 text-caption text-muted-foreground">
                   {t(($) => $.errors.traceId)}: {exportDetails.traceId}
+                </span>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {exportResult?.truncated ? (
+          <Alert data-testid="collab-export-truncated">
+            <TriangleAlert />
+            <AlertTitle>{t(($) => $.history.exportTruncatedTitle)}</AlertTitle>
+            <AlertDescription>
+              <span>{t(($) => $.history.exportTruncated)}</span>
+              {exportResult.traceId ? (
+                <span className="ml-2 text-caption text-muted-foreground">
+                  {t(($) => $.errors.traceId)}: {exportResult.traceId}
                 </span>
               ) : null}
             </AlertDescription>

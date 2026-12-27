@@ -70,16 +70,41 @@ export type CollabEventActor = z.infer<typeof CollabEventActorSchema>;
 export const COLLAB_EVENT_SOURCES = ["demand", "execution"] as const;
 export type CollabEventSource = (typeof COLLAB_EVENT_SOURCES)[number];
 
+/**
+ * Process-event types consumed by the shared timeline. The list mirrors the
+ * server-side coverage manifest (`trace/coverage.go`) plus `event.corrected`
+ * and the four observable failure events from `docs/collab-trace-v1.md`.
+ * Unknown server types still render raw; this list drives filter options.
+ */
 export const COLLAB_EVENT_TYPES = [
+  "demand.requirement.updated",
+  "demand.requirement.transitioned",
   "demand.baseline.confirmed",
+  "delivery.solution.changed",
+  "delivery.solution.activated",
   "handover.accepted",
+  "handover.decided",
+  "gate.voted",
+  "delivery.gate.changed",
+  "delivery.acceptance.changed",
   "planning.iteration.changed",
   "planning.release.changed",
   "delivery.progress.changed",
-  "delivery.acceptance.changed",
   "delivery.merge.changed",
+  "sync.failed",
+  "blocking.role_unmapped",
+  "agent.blocked",
+  "agent.failed",
+  "event.corrected",
 ] as const;
 export type CollabEventType = (typeof COLLAB_EVENT_TYPES)[number];
+
+/**
+ * Audit outcome values used by the server audit query (`success`, `denied`,
+ * `failure`). Kept here so views and tests share the contract vocabulary.
+ */
+export const COLLAB_AUDIT_RESULTS = ["success", "denied", "failure"] as const;
+export const COLLAB_AUDIT_CATEGORIES = ["collab", "collab_security"] as const;
 
 const objectWithDefault = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}), schema);

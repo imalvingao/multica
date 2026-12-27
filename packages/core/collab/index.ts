@@ -1,4 +1,5 @@
 export * from "./schema";
+export * from "./audit";
 export * from "./events";
 export * from "./context";
 export * from "./api";

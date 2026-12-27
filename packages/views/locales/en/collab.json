@@ -54,7 +54,9 @@
     "failureBannerAction": "Show failures only",
     "failureBannerClear": "Show all events",
     "readOnly": "Read-only timeline",
-    "immutableNote": "Events are immutable: corrections are appended as new events."
+    "immutableNote": "Events are immutable: corrections are appended as new events.",
+    "exportTruncatedTitle": "Export truncated",
+    "exportTruncated": "The export reached the 2,000-row limit. Narrow the filters to export the remaining records."
   },
   "detail": {
     "title": "Event details",
@@ -81,7 +83,12 @@
     "noChanges": "No field changes in this event.",
     "rawPayload": "Raw payload",
     "immutable": "Read-only event record — it cannot be edited or deleted.",
-    "correctionHint": "To correct this record, append a new event."
+    "correctionHint": "To correct this record, append a new event.",
+    "correction": "Correction",
+    "correctionReason": "Correction reason",
+    "correctionReasonMissing": "No reason provided",
+    "correctsEvent": "Corrected event",
+    "sequencePerSource": "Per-source sequence ({{source}})"
   },
   "entity": {
     "requirement": "Requirement",
@@ -118,7 +125,16 @@
     "syncFailed": "Sync failed",
     "agentBlocked": "Agent blocked",
     "agentFailed": "Agent failed",
-    "unknown": "Event"
+    "unknown": "Event",
+    "demandRequirementUpdated": "Requirement updated",
+    "demandRequirementTransitioned": "Requirement transitioned",
+    "deliverySolutionChanged": "Solution changed",
+    "deliverySolutionActivated": "Solution activated",
+    "handoverDecided": "Handover decided",
+    "gateVoted": "Stage gate voted",
+    "deliveryGateChanged": "Stage gate changed",
+    "blockingRoleUnmapped": "Role unmapped (blocked)",
+    "eventCorrected": "Event corrected"
   },
   "category": {
     "baseline": "Baseline",
@@ -126,7 +142,11 @@
     "planning": "Planning",
     "delivery": "Delivery",
     "failure": "Failure",
-    "other": "Other"
+    "other": "Other",
+    "requirement": "Requirement",
+    "solution": "Solution",
+    "gate": "Stage gate",
+    "correction": "Correction"
   },
   "failureKind": {
     "sync_failed": "Sync failed",
@@ -189,7 +209,12 @@
     "snapshot_target": "Target",
     "snapshot_acceptance_criteria": "Acceptance criteria",
     "snapshot_priority": "Priority",
-    "snapshot_scope_boundary": "Scope boundary"
+    "snapshot_scope_boundary": "Scope boundary",
+    "reason": "Reason",
+    "corrects_event_id": "Corrected event",
+    "failure_kind": "Failure kind",
+    "error_code": "Error code",
+    "retryable": "Retryable"
   },
   "audit": {
     "readOnly": "Read-only audit trail",
@@ -241,8 +266,11 @@
     "result": {
       "success": "Success",
       "denied": "Denied",
-      "failed": "Failed"
-    }
+      "failed": "Failed",
+      "failure": "Failure"
+    },
+    "exportTruncatedTitle": "Export truncated",
+    "exportTruncated": "The audit export reached the 2,000-row limit. Narrow the filters to export the remaining records."
   },
   "context": {
     "preFilterNotice": "Only content the caller is authorized to read is returned; unauthorized references are filtered by the server.",

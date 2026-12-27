@@ -54,7 +54,9 @@
     "failureBannerAction": "僅看失敗",
     "failureBannerClear": "檢視全部事件",
     "readOnly": "唯讀時間線",
-    "immutableNote": "事件不可變：更正以附加新事件的方式記錄。"
+    "immutableNote": "事件不可變：更正以附加新事件的方式記錄。",
+    "exportTruncatedTitle": "匯出已截斷",
+    "exportTruncated": "匯出達到 2,000 行上限，請縮小篩選範圍後匯出其餘記錄。"
   },
   "detail": {
     "title": "事件詳情",
@@ -81,7 +83,12 @@
     "noChanges": "此事件沒有欄位變更。",
     "rawPayload": "原始酬載",
     "immutable": "唯讀事件紀錄——不可編輯或刪除。",
-    "correctionHint": "如需更正，請附加一筆新事件。"
+    "correctionHint": "如需更正，請附加一筆新事件。",
+    "correction": "更正資訊",
+    "correctionReason": "更正原因",
+    "correctionReasonMissing": "未填寫原因",
+    "correctsEvent": "被更正事件",
+    "sequencePerSource": "按來源編號（{{source}}）"
   },
   "entity": {
     "requirement": "需求",
@@ -118,7 +125,16 @@
     "syncFailed": "同步失敗",
     "agentBlocked": "Agent 已阻斷",
     "agentFailed": "Agent 失敗",
-    "unknown": "事件"
+    "unknown": "事件",
+    "demandRequirementUpdated": "需求已更新",
+    "demandRequirementTransitioned": "需求狀態已流轉",
+    "deliverySolutionChanged": "方案已變更",
+    "deliverySolutionActivated": "方案已啟用",
+    "handoverDecided": "交接已決定",
+    "gateVoted": "階段閘門已投票",
+    "deliveryGateChanged": "階段閘門已變更",
+    "blockingRoleUnmapped": "角色未指派（阻斷）",
+    "eventCorrected": "事件已更正"
   },
   "category": {
     "baseline": "基線",
@@ -126,7 +142,11 @@
     "planning": "規劃",
     "delivery": "交付",
     "failure": "失敗",
-    "other": "其他"
+    "other": "其他",
+    "requirement": "需求",
+    "solution": "方案",
+    "gate": "階段閘門",
+    "correction": "更正"
   },
   "failureKind": {
     "sync_failed": "同步失敗",
@@ -189,7 +209,12 @@
     "snapshot_target": "目標",
     "snapshot_acceptance_criteria": "驗收標準",
     "snapshot_priority": "優先順序",
-    "snapshot_scope_boundary": "範圍邊界"
+    "snapshot_scope_boundary": "範圍邊界",
+    "reason": "原因",
+    "corrects_event_id": "被更正事件",
+    "failure_kind": "失敗類型",
+    "error_code": "錯誤碼",
+    "retryable": "可重試"
   },
   "audit": {
     "readOnly": "唯讀稽核軌跡",
@@ -241,8 +266,11 @@
     "result": {
       "success": "成功",
       "denied": "拒絕",
-      "failed": "失敗"
-    }
+      "failed": "失敗",
+      "failure": "失敗"
+    },
+    "exportTruncatedTitle": "匯出已截斷",
+    "exportTruncated": "稽核匯出達到 2,000 行上限，請縮小篩選範圍後匯出其餘記錄。"
   },
   "context": {
     "preFilterNotice": "僅傳回呼叫者獲授權讀取的內容；越權參照會由伺服器過濾。",

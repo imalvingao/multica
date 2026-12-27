@@ -7,6 +7,7 @@ import {
   Download,
   FilterX,
   RefreshCw,
+  TriangleAlert,
 } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
@@ -29,10 +30,13 @@ import {
   TableRow,
 } from "@multica/ui/components/ui/table";
 import {
+  COLLAB_AUDIT_CATEGORIES,
+  COLLAB_AUDIT_RESULTS,
   formatTimestamp,
+  isUuid,
   type CollabAuditRecord,
 } from "@multica/core/collab";
-import { collabApi } from "@multica/core/collab/api";
+import { collabApi, type CollabExportResult } from "@multica/core/collab/api";
 import {
   collabAuditInfiniteOptions,
   collabAuditQueryFromInput,
@@ -101,7 +105,8 @@ function filterAuditRecords(records: CollabAuditRecord[], filters: AuditFilters)
   const toValue = toMs ? Date.parse(toMs) : null;
   return records.filter((record) => {
     if (filters.category && record.category !== filters.category) return false;
-    if (action && !record.action.toLowerCase().includes(action)) return false;
+    // The server `action_prefix` filter is case-sensitive prefix matching.
+    if (action && !record.action.toLowerCase().startsWith(action)) return false;
     if (filters.actorType && record.actor_type !== filters.actorType) return false;
     if (actorId && record.actor_id !== actorId) return false;
     if (filters.result && record.result !== filters.result) return false;
@@ -164,6 +169,7 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [exportError, setExportError] = React.useState<unknown>(null);
+  const [exportResult, setExportResult] = React.useState<CollabExportResult | null>(null);
 
   const scope = React.useMemo<CollabScope>(
     () => ({ wsId: workspaceId, tenantId, projectId }),
@@ -173,9 +179,11 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
   const queryInput = React.useMemo<CollabAuditInput>(
     () => ({
       category: filters.category || undefined,
-      action: filters.action.trim() || undefined,
+      // The text input is a search-like field; the server supports prefix
+      // matching through `action_prefix` while `action` is exact.
+      actionPrefix: filters.action.trim() || undefined,
       actorType: filters.actorType || undefined,
-      actorId: filters.actorId.trim() || undefined,
+      actorId: isUuid(filters.actorId) ? filters.actorId.trim() : undefined,
       result: filters.result || undefined,
       from: auditBoundary(filters.from, false),
       to: auditBoundary(filters.to, true),
@@ -232,9 +240,11 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
   async function handleExport() {
     setExporting(true);
     setExportError(null);
+    setExportResult(null);
     try {
-      const blob = await collabApi.exportAuditCsv(collabAuditQueryFromInput(scope, queryInput));
-      saveBlob(blob, `collab-audit-${exportDateStamp()}.csv`);
+      const result = await collabApi.exportAuditCsv(collabAuditQueryFromInput(scope, queryInput));
+      saveBlob(result.blob, `collab-audit-${exportDateStamp()}.csv`);
+      setExportResult(result);
     } catch (error) {
       setExportError(error);
     } finally {
@@ -252,8 +262,10 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
 
   const categoryOptions = [
     { value: ALL, label: t(($) => $.filters.all) },
-    { value: "collab", label: labels.auditCategory("collab") },
-    { value: "collab_security", label: labels.auditCategory("collab_security") },
+    ...COLLAB_AUDIT_CATEGORIES.map((value) => ({
+      value,
+      label: labels.auditCategory(value),
+    })),
   ];
   const actorTypeOptions = [
     { value: ALL, label: t(($) => $.filters.all) },
@@ -263,9 +275,10 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
   ];
   const resultOptions = [
     { value: ALL, label: t(($) => $.filters.all) },
-    { value: "success", label: labels.auditResult("success") },
-    { value: "denied", label: labels.auditResult("denied") },
-    { value: "failed", label: labels.auditResult("failed") },
+    ...COLLAB_AUDIT_RESULTS.map((value) => ({
+      value,
+      label: labels.auditResult(value),
+    })),
   ];
 
   return (
@@ -395,6 +408,21 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
               {exportDetails?.traceId ? (
                 <span className="ml-2 text-caption text-muted-foreground">
                   {t(($) => $.errors.traceId)}: {exportDetails.traceId}
+                </span>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {exportResult?.truncated ? (
+          <Alert data-testid="collab-export-truncated">
+            <TriangleAlert />
+            <AlertTitle>{t(($) => $.audit.exportTruncatedTitle)}</AlertTitle>
+            <AlertDescription>
+              <span>{t(($) => $.audit.exportTruncated)}</span>
+              {exportResult.traceId ? (
+                <span className="ml-2 text-caption text-muted-foreground">
+                  {t(($) => $.errors.traceId)}: {exportResult.traceId}
                 </span>
               ) : null}
             </AlertDescription>
@@ -538,7 +566,7 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
                       {t(($) => $.audit.table.trace)}
                     </dt>
                     <dd className="font-mono text-caption break-all">
-                      {selectedRecord.trace_id || "—"}
+                      {selectedRecord.trace_id || selectedRecord.request_id || "—"}
                     </dd>
                   </div>
                   <div>

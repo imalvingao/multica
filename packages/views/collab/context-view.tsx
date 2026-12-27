@@ -52,6 +52,13 @@ function resolveInitialContext(
   return { taskId, asOfDate };
 }
 
+function relationEndpoint(kind: string, id: string): string {
+  if (!kind && !id) return "—";
+  if (!kind) return id;
+  if (!id) return kind;
+  return `${kind}:${id}`;
+}
+
 export interface CollabContextViewProps {
   workspaceId: string;
   projectId?: string;
@@ -329,10 +336,10 @@ export function CollabContextView({
                       <TableRow key={`${row.type}-${row.source}-${row.target}-${index}`}>
                         <TableCell className="font-medium">{row.type}</TableCell>
                         <TableCell className="font-mono text-caption break-all">
-                          {row.source || "—"}
+                          {relationEndpoint(row.sourceKind, row.source)}
                         </TableCell>
                         <TableCell className="font-mono text-caption break-all">
-                          {row.target || "—"}
+                          {relationEndpoint(row.targetKind, row.target)}
                         </TableCell>
                         <TableCell className="text-caption">
                           {row.validFrom ? formatTimestamp(row.validFrom) : "—"}

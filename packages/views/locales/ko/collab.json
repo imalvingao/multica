@@ -54,7 +54,9 @@
     "failureBannerAction": "실패만 보기",
     "failureBannerClear": "모든 이벤트 보기",
     "readOnly": "읽기 전용 타임라인",
-    "immutableNote": "이벤트는 불변입니다. 정정은 새 이벤트를 추가하여 기록합니다."
+    "immutableNote": "이벤트는 불변입니다. 정정은 새 이벤트를 추가하여 기록합니다.",
+    "exportTruncatedTitle": "내보내기 잘림",
+    "exportTruncated": "내보내기가 2,000행 제한에 도달했습니다. 필터를 좁혀 나머지 레코드를 내보내세요."
   },
   "detail": {
     "title": "이벤트 상세",
@@ -81,7 +83,12 @@
     "noChanges": "이 이벤트에는 필드 변경이 없습니다.",
     "rawPayload": "원시 페이로드",
     "immutable": "읽기 전용 이벤트 기록입니다. 편집하거나 삭제할 수 없습니다.",
-    "correctionHint": "정정하려면 새 이벤트를 추가하세요."
+    "correctionHint": "정정하려면 새 이벤트를 추가하세요.",
+    "correction": "정정",
+    "correctionReason": "정정 사유",
+    "correctionReasonMissing": "사유 미입력",
+    "correctsEvent": "정정 대상 이벤트",
+    "sequencePerSource": "소스별 일련번호({{source}})"
   },
   "entity": {
     "requirement": "요구사항",
@@ -118,7 +125,16 @@
     "syncFailed": "동기화 실패",
     "agentBlocked": "Agent 차단",
     "agentFailed": "Agent 실패",
-    "unknown": "이벤트"
+    "unknown": "이벤트",
+    "demandRequirementUpdated": "요구사항 업데이트됨",
+    "demandRequirementTransitioned": "요구사항 상태 변경됨",
+    "deliverySolutionChanged": "솔루션 변경됨",
+    "deliverySolutionActivated": "솔루션 활성화됨",
+    "handoverDecided": "인수인계 결정됨",
+    "gateVoted": "단계 게이트 투표됨",
+    "deliveryGateChanged": "단계 게이트 변경됨",
+    "blockingRoleUnmapped": "역할 미매핑(차단됨)",
+    "eventCorrected": "이벤트 정정됨"
   },
   "category": {
     "baseline": "베이스라인",
@@ -126,7 +142,11 @@
     "planning": "계획",
     "delivery": "납품",
     "failure": "실패",
-    "other": "기타"
+    "other": "기타",
+    "requirement": "요구사항",
+    "solution": "솔루션",
+    "gate": "단계 게이트",
+    "correction": "정정"
   },
   "failureKind": {
     "sync_failed": "동기화 실패",
@@ -189,7 +209,12 @@
     "snapshot_target": "대상",
     "snapshot_acceptance_criteria": "승인 기준",
     "snapshot_priority": "우선순위",
-    "snapshot_scope_boundary": "범위 경계"
+    "snapshot_scope_boundary": "범위 경계",
+    "reason": "사유",
+    "corrects_event_id": "정정 대상 이벤트",
+    "failure_kind": "실패 유형",
+    "error_code": "오류 코드",
+    "retryable": "재시도 가능"
   },
   "audit": {
     "readOnly": "읽기 전용 감사 추적",
@@ -241,8 +266,11 @@
     "result": {
       "success": "성공",
       "denied": "거부",
-      "failed": "실패"
-    }
+      "failed": "실패",
+      "failure": "실패"
+    },
+    "exportTruncatedTitle": "내보내기 잘림",
+    "exportTruncated": "감사 내보내기가 2,000행 제한에 도달했습니다. 필터를 좁혀 나머지 레코드를 내보내세요."
   },
   "context": {
     "preFilterNotice": "호출자가 읽을 권한이 있는 내용만 반환하며, 권한 없는 참조는 서버에서 필터링됩니다.",

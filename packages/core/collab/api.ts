@@ -25,28 +25,55 @@ export interface CollabRequestOptions {
   signal?: AbortSignal;
 }
 
-/** Event timeline query. Only contract-documented server filters are sent. */
+/**
+ * Event timeline query. Mirrors the server implementation in
+ * `docs/collab-trace-v1.md` Endpoints (§`GET /events`).
+ */
 export interface CollabEventQuery extends CollabListScope {
   entity?: string;
+  entityType?: string;
+  entityId?: string;
+  type?: string;
+  source?: string;
+  actorType?: string;
+  actorId?: string;
+  taskId?: string;
+  failureKind?: string;
   since?: string;
+  until?: string;
   cursor?: string;
   limit?: number;
   format?: "json" | "csv";
 }
 
-/** Audit log query. Filter names mirror the existing audit event endpoints. */
+/**
+ * Audit log query. Filter names mirror the server
+ * `docs/collab-trace-v1.md` §`GET /audit` implementation; `action` is exact
+ * and `actionPrefix` is a prefix match rule.
+ */
 export interface CollabAuditQuery extends CollabListScope {
   category?: string;
   action?: string;
+  actionPrefix?: string;
   actorType?: string;
   actorId?: string;
   targetType?: string;
   targetId?: string;
   result?: string;
+  reasonCode?: string;
   from?: string;
   to?: string;
   cursor?: string;
   limit?: number;
+}
+
+/** CSV export response metadata from the HTTP layer. */
+export interface CollabExportResult {
+  blob: Blob;
+  /** True when the server set `X-Export-Truncated: true` (2,000-row cap). */
+  truncated: boolean;
+  /** Response trace id from `X-Trace-ID`, when the server sent one. */
+  traceId: string | null;
 }
 
 export interface CollabContextQuery extends CollabListScope {
@@ -90,7 +117,16 @@ export function buildEventsParams(query: CollabEventQuery = {}): URLSearchParams
   const params = new URLSearchParams();
   appendScope(params, query);
   appendOptional(params, "entity", query.entity);
+  appendOptional(params, "entity_type", query.entityType);
+  appendOptional(params, "entity_id", query.entityId);
+  appendOptional(params, "type", query.type);
+  appendOptional(params, "source", query.source);
+  appendOptional(params, "actor_type", query.actorType);
+  appendOptional(params, "actor_id", query.actorId);
+  appendOptional(params, "task_id", query.taskId);
+  appendOptional(params, "failure_kind", query.failureKind);
   appendOptional(params, "since", query.since);
+  appendOptional(params, "until", query.until);
   if (query.format) params.set("format", query.format);
   appendOptional(params, "cursor", query.cursor);
   appendOptional(params, "limit", query.limit);
@@ -102,11 +138,13 @@ export function buildAuditParams(query: CollabAuditQuery = {}): URLSearchParams 
   appendScope(params, query);
   appendOptional(params, "category", query.category);
   appendOptional(params, "action", query.action);
+  appendOptional(params, "action_prefix", query.actionPrefix);
   appendOptional(params, "actor_type", query.actorType);
   appendOptional(params, "actor_id", query.actorId);
   appendOptional(params, "target_type", query.targetType);
   appendOptional(params, "target_id", query.targetId);
   appendOptional(params, "result", query.result);
+  appendOptional(params, "reason_code", query.reasonCode);
   appendOptional(params, "from", query.from);
   appendOptional(params, "to", query.to);
   appendOptional(params, "cursor", query.cursor);
@@ -163,9 +201,20 @@ export const collabApi = {
   },
 
   /** Authorized CSV export of the process timeline (`format=csv`, `event.read`). */
-  exportEventsCsv(query: CollabEventQuery = {}, options?: CollabRequestOptions): Promise<Blob> {
+  async exportEventsCsv(
+    query: CollabEventQuery = {},
+    options?: CollabRequestOptions,
+  ): Promise<CollabExportResult> {
     const path = withQuery(`${COLLAB_API_BASE}/events`, buildEventsParams({ ...query, format: "csv" }));
-    return api.fetchBlob(path, options?.signal ? { signal: options.signal } : undefined);
+    const { blob, headers } = await api.fetchBlobWithHeaders(
+      path,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+    return {
+      blob,
+      truncated: headers.get("x-export-truncated")?.trim().toLowerCase() === "true",
+      traceId: headers.get("x-trace-id"),
+    };
   },
 
   async listAudit(query: CollabAuditQuery = {}, options?: CollabRequestOptions): Promise<CollabAuditList> {
@@ -177,9 +226,20 @@ export const collabApi = {
   },
 
   /** Authorized audit CSV export (`GET /audit/export`, `audit.export`). */
-  exportAuditCsv(query: CollabAuditQuery = {}, options?: CollabRequestOptions): Promise<Blob> {
+  async exportAuditCsv(
+    query: CollabAuditQuery = {},
+    options?: CollabRequestOptions,
+  ): Promise<CollabExportResult> {
     const path = withQuery(`${COLLAB_API_BASE}/audit/export`, buildAuditParams(query));
-    return api.fetchBlob(path, options?.signal ? { signal: options.signal } : undefined);
+    const { blob, headers } = await api.fetchBlobWithHeaders(
+      path,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+    return {
+      blob,
+      truncated: headers.get("x-export-truncated")?.trim().toLowerCase() === "true",
+      traceId: headers.get("x-trace-id"),
+    };
   },
 
   async getContext(query: CollabContextQuery = {}, options?: CollabRequestOptions): Promise<CollabContextPack> {

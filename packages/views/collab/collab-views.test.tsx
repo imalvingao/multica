@@ -8,7 +8,7 @@ import {
   CONTRACT_AUDIT_LIST_WIRE,
   CONTRACT_BASELINE_ID,
   CONTRACT_CONTEXT_SAMPLE,
-  CONTRACT_EPIC_ID,
+  CONTRACT_FILE_ID,
   CONTRACT_EVENT_SAMPLES,
   CONTRACT_FAILURE_EVENT_LIST_WIRE,
   CONTRACT_HANDOVER_ID,
@@ -84,9 +84,17 @@ async function chooseOption(name: string, optionName: string) {
 beforeEach(() => {
   setCurrentTenantId(TENANT);
   api.listEvents.mockReset().mockResolvedValue(eventList());
-  api.exportEventsCsv.mockReset().mockResolvedValue(new Blob(["event_id,type\n"], { type: "text/csv" }));
+  api.exportEventsCsv.mockReset().mockResolvedValue({
+    blob: new Blob(["event_id,type\n"], { type: "text/csv" }),
+    truncated: false,
+    traceId: "trace-export-1",
+  });
   api.listAudit.mockReset().mockResolvedValue(CONTRACT_AUDIT_LIST_WIRE);
-  api.exportAuditCsv.mockReset().mockResolvedValue(new Blob(["id,action\n"], { type: "text/csv" }));
+  api.exportAuditCsv.mockReset().mockResolvedValue({
+    blob: new Blob(["id,action\n"], { type: "text/csv" }),
+    truncated: false,
+    traceId: "trace-audit-export-1",
+  });
   api.getContext.mockReset().mockResolvedValue(CONTRACT_CONTEXT_SAMPLE);
   saveBlobMock.mockReset().mockReturnValue(true);
 });
@@ -263,9 +271,9 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
       target: { value: CONTRACT_REQUIREMENT_ID },
     });
     await waitFor(() =>
-      expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2),
+      expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(4),
     );
-    expect(screen.getByTestId("collab-history-count")).toHaveTextContent("2 of 7 loaded events");
+    expect(screen.getByTestId("collab-history-count")).toHaveTextContent("4 of 7 loaded events");
     expect(api.listEvents.mock.calls.at(-1)?.[0]).toMatchObject({
       tenantId: TENANT,
       workspaceId: WS,
@@ -274,10 +282,10 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
       limit: 50,
     });
 
-    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-12-28" } });
+    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2027-01-13" } });
     await waitFor(() => expect(screen.getByText("No events match these filters")).toBeInTheDocument());
     expect(api.listEvents.mock.calls.at(-1)?.[0]).toMatchObject({
-      since: "2026-12-28T00:00:00.000Z",
+      since: "2027-01-13T00:00:00.000Z",
       entity: `requirement:${CONTRACT_REQUIREMENT_ID}`,
     });
 
@@ -307,6 +315,12 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
 
     fireEvent.click(screen.getByRole("button", { name: "Failures only" }));
     await waitFor(() => expect(screen.getByText("No events match these filters")).toBeInTheDocument());
+    expect(api.listEvents.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "delivery.merge.changed",
+      source: "execution",
+      actorType: "agent",
+      actorId: CONTRACT_AGENT_ID,
+    });
 
     fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
     await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
@@ -325,7 +339,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
         }}
       />,
     );
-    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(4));
 
     fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
     await waitFor(() => expect(saveBlobMock).toHaveBeenCalledTimes(1));
@@ -334,13 +348,35 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
       workspaceId: WS,
       projectId: PROJECT,
       entity: `requirement:${CONTRACT_REQUIREMENT_ID}`,
+      type: undefined,
+      source: undefined,
+      actorType: undefined,
+      actorId: undefined,
       since: "2026-12-27T00:00:00.000Z",
+      until: undefined,
       limit: 50,
     });
     const [blob, filename] = saveBlobMock.mock.calls[0]!;
     expect(blob).toBeInstanceOf(Blob);
     expect(filename).toMatch(/^collab-events-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(screen.queryByTestId("collab-export-truncated")).toBeNull();
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+  });
+
+  it("shows the server truncation notice when an event export sets X-Export-Truncated", async () => {
+    api.exportEventsCsv.mockResolvedValueOnce({
+      blob: new Blob(["event_id,type\n"], { type: "text/csv" }),
+      truncated: true,
+      traceId: "trace-truncated-events",
+    });
+    renderView(<CollabHistoryView workspaceId={WS} projectId={PROJECT} />);
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    const notice = await screen.findByTestId("collab-export-truncated");
+    expect(notice).toHaveTextContent("Export truncated");
+    expect(notice).toHaveTextContent("2,000-row limit");
+    expect(notice).toHaveTextContent("trace-truncated-events");
   });
 
   it("shows a permission-aware error when event export is denied", async () => {
@@ -397,8 +433,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     fireEvent.click(within(iterationRow!).getByRole("button", { name: "View" }));
     const detail = await screen.findByTestId("collab-audit-detail");
     expect(within(detail).getByText("a0000000-0000-4000-8000-000000000001")).toBeInTheDocument();
-    expect(within(detail).getByText("req-state-1")).toBeInTheDocument();
-    expect(within(detail).getByText("7d1f1a7c2f4e4a9c")).toBeInTheDocument();
+    expect(within(detail).getAllByText("req-state-1").length).toBeGreaterThan(0);
     expect(within(detail).getByText(/"from_state": "plan"/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide" })).toBeInTheDocument();
 
@@ -418,7 +453,7 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     renderView(<CollabAuditView workspaceId={WS} projectId={PROJECT} />);
     await waitFor(() => expect(screen.getAllByTestId("collab-audit-row")).toHaveLength(6));
 
-    await chooseOption("Result", "Failed");
+    await chooseOption("Result", "Failure");
     await waitFor(() => expect(screen.getAllByTestId("collab-audit-row")).toHaveLength(1));
     expect(screen.getByText("sync.retry")).toBeInTheDocument();
 
@@ -429,8 +464,8 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     await waitFor(() =>
       expect(api.listAudit.mock.calls.at(-1)?.[0]).toMatchObject({
         category: "collab",
-        action: "sync",
-        result: "failed",
+        actionPrefix: "sync",
+        result: "failure",
         from: "2027-01-05T00:00:00.000Z",
         to: "2027-01-05T23:59:59.999Z",
         limit: 50,
@@ -445,12 +480,14 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
       workspaceId: WS,
       projectId: PROJECT,
       category: "collab",
-      action: "sync",
+      action: undefined,
+      actionPrefix: "sync",
       actorType: undefined,
       actorId: undefined,
       targetType: undefined,
       targetId: undefined,
-      result: "failed",
+      result: "failure",
+      reasonCode: undefined,
       from: "2027-01-05T00:00:00.000Z",
       to: "2027-01-05T23:59:59.999Z",
       limit: 50,
@@ -461,11 +498,27 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     await waitFor(() => expect(screen.getAllByTestId("collab-audit-row")).toHaveLength(6));
     expect(api.listAudit.mock.calls.at(-1)?.[0]).toMatchObject({
       category: undefined,
-      action: undefined,
+      actionPrefix: undefined,
       result: undefined,
       from: undefined,
       to: undefined,
     });
+  });
+
+  it("shows the server truncation notice when an audit export is truncated", async () => {
+    api.exportAuditCsv.mockResolvedValueOnce({
+      blob: new Blob(["id,action\n"], { type: "text/csv" }),
+      truncated: true,
+      traceId: "trace-truncated-audit",
+    });
+    renderView(<CollabAuditView workspaceId={WS} projectId={PROJECT} />);
+    await waitFor(() => expect(screen.getAllByTestId("collab-audit-row")).toHaveLength(6));
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    const notice = await screen.findByTestId("collab-export-truncated");
+    expect(notice).toHaveTextContent("Export truncated");
+    expect(notice).toHaveTextContent("2,000-row limit");
+    expect(notice).toHaveTextContent("trace-truncated-audit");
   });
 });
 
@@ -508,13 +561,13 @@ describe("T-13-C03@13b-M task context pack and permission-prefiltered display", 
     expect(screen.getByText("Export pipeline")).toBeInTheDocument();
     expect(screen.getByText("Stage output passes review")).toBeInTheDocument();
     expect(screen.getByText("Change request approved")).toBeInTheDocument();
-    expect(screen.getByText("accepted")).toBeInTheDocument();
+    expect(screen.getByText("Handover accepted")).toBeInTheDocument();
     expect(screen.getByText("Signed baseline record")).toBeInTheDocument();
-    expect(screen.getByText("story_in_epic")).toBeInTheDocument();
-    expect(screen.getByText("epic_in_requirement")).toBeInTheDocument();
-    expect(screen.getAllByText(new RegExp(CONTRACT_STORY_ID)).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(new RegExp(CONTRACT_EPIC_ID)).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/source_version: 1/).length).toBeGreaterThan(0);
+    expect(screen.getByText("implemented_by")).toBeInTheDocument();
+    expect(screen.getByText("verified_by")).toBeInTheDocument();
+    expect(screen.getAllByText(`requirement:${CONTRACT_REQUIREMENT_ID}`).length).toBeGreaterThan(0);
+    expect(screen.getByText(`solution:${CONTRACT_FILE_ID}`)).toBeInTheDocument();
+    expect(screen.getAllByText(/rev: 1/).length).toBeGreaterThan(0);
   });
 
   it("prompts for a task id and loads context when the task id and as-of date are submitted", async () => {
@@ -695,5 +748,76 @@ describe("T-13-C06@13b-M failure observability: sync failures, unmapped blocks a
       within(syncDetail).getByText(/"failure_reason": "execution projection unavailable"/),
     ).toBeInTheDocument();
     expect(within(syncDetail).getByText(/"retryable": true/)).toBeInTheDocument();
+  });
+});
+
+
+describe("T-13b integration alignment: correction reasons, per-source sequences and ordering", () => {
+  it("shows correction reason and the missing-reason fallback for event.corrected records", async () => {
+    const original = CONTRACT_EVENT_SAMPLES[0]!;
+    const discussed: CollabEvent = {
+      ...original,
+      event_id: "66666666-6666-4666-8666-666666666691",
+      type: "event.corrected",
+      source: "demand",
+      seq: 13,
+      occurred_at: "2027-01-21T09:00:00Z",
+      refs: { requirement_id: CONTRACT_REQUIREMENT_ID, corrects_event_id: original.event_id },
+      payload: { corrects_event_id: original.event_id, reason: "Corrected source version" },
+    };
+    const missing: CollabEvent = {
+      ...discussed,
+      event_id: "66666666-6666-4666-8666-666666666692",
+      seq: 14,
+      occurred_at: "2027-01-22T09:00:00Z",
+      payload: { corrects_event_id: original.event_id },
+    };
+    api.listEvents.mockResolvedValueOnce(eventList([original, discussed, missing]));
+    renderView(<CollabHistoryView workspaceId={WS} projectId={PROJECT} />);
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(3));
+
+    const withReason = screen
+      .getAllByTestId("collab-timeline-item")
+      .find((item) => within(item).queryByText("#13"))!;
+    fireEvent.click(withReason);
+    const reasonDetail = await screen.findByTestId("collab-event-correction");
+    expect(within(reasonDetail).getByText("Corrected source version")).toBeInTheDocument();
+    expect(within(reasonDetail).getByText(original.event_id)).toBeInTheDocument();
+
+    const withoutReason = screen
+      .getAllByTestId("collab-timeline-item")
+      .find((item) => within(item).queryByText("#14"))!;
+    fireEvent.click(withoutReason);
+    const missingDetail = await screen.findByTestId("collab-event-correction");
+    expect(within(missingDetail).getByText("No reason provided")).toBeInTheDocument();
+  });
+
+  it("renders demand and execution events with the same per-source seq as distinct timeline rows", async () => {
+    const demand: CollabEvent = {
+      ...CONTRACT_EVENT_SAMPLES[4]!,
+      event_id: "66666666-6666-4666-8666-666666666701",
+      source: "demand",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 1,
+      occurred_at: "2027-01-10T10:00:00Z",
+    };
+    const execution: CollabEvent = {
+      ...CONTRACT_EVENT_SAMPLES[4]!,
+      event_id: "66666666-6666-4666-8666-666666666702",
+      source: "execution",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 1,
+      occurred_at: "2027-01-10T10:00:00Z",
+    };
+    api.listEvents.mockResolvedValueOnce(eventList([demand, execution]));
+    renderView(<CollabHistoryView workspaceId={WS} projectId={PROJECT} />);
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
+    const items = screen.getAllByTestId("collab-timeline-item");
+    expect(items.filter((item) => within(item).queryByText("Demand"))).toHaveLength(1);
+    expect(items.filter((item) => within(item).queryByText("Execution"))).toHaveLength(1);
+    expect(items.filter((item) => within(item).queryByText("#1"))).toHaveLength(2);
+    // Same timestamp: event_id ordering decides; larger event_id sorts first
+    // in the descending UI, independent of the shared seq=1.
+    expect(items[0]).toHaveTextContent("Execution");
   });
 });

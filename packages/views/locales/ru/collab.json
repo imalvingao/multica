@@ -54,7 +54,9 @@
     "failureBannerAction": "Только сбои",
     "failureBannerClear": "Показать все события",
     "readOnly": "Хронология только для чтения",
-    "immutableNote": "События неизменяемы: исправления добавляются новыми событиями."
+    "immutableNote": "События неизменяемы: исправления добавляются новыми событиями.",
+    "exportTruncatedTitle": "Экспорт усечён",
+    "exportTruncated": "Экспорт достиг лимита 2 000 строк. Сузьте фильтры, чтобы экспортировать остальные записи."
   },
   "detail": {
     "title": "Детали события",
@@ -81,7 +83,12 @@
     "noChanges": "В этом событии нет изменений полей.",
     "rawPayload": "Исходные данные",
     "immutable": "Запись события только для чтения — её нельзя изменить или удалить.",
-    "correctionHint": "Для исправления добавьте новое событие."
+    "correctionHint": "Для исправления добавьте новое событие.",
+    "correction": "Исправление",
+    "correctionReason": "Причина исправления",
+    "correctionReasonMissing": "Причина не указана",
+    "correctsEvent": "Исправленное событие",
+    "sequencePerSource": "Нумерация по источнику ({{source}})"
   },
   "entity": {
     "requirement": "Требование",
@@ -118,7 +125,16 @@
     "syncFailed": "Ошибка синхронизации",
     "agentBlocked": "Agent заблокирован",
     "agentFailed": "Ошибка Agent",
-    "unknown": "Событие"
+    "unknown": "Событие",
+    "demandRequirementUpdated": "Требование обновлено",
+    "demandRequirementTransitioned": "Статус требования изменён",
+    "deliverySolutionChanged": "Решение изменено",
+    "deliverySolutionActivated": "Решение активировано",
+    "handoverDecided": "Передача решена",
+    "gateVoted": "Голосование на этапном шлюзе",
+    "deliveryGateChanged": "Этапный шлюз изменён",
+    "blockingRoleUnmapped": "Роль не назначена (заблокировано)",
+    "eventCorrected": "Событие исправлено"
   },
   "category": {
     "baseline": "Базовая версия",
@@ -126,7 +142,11 @@
     "planning": "Планирование",
     "delivery": "Поставка",
     "failure": "Сбой",
-    "other": "Прочее"
+    "other": "Прочее",
+    "requirement": "Требование",
+    "solution": "Решение",
+    "gate": "Этапный шлюз",
+    "correction": "Исправление"
   },
   "failureKind": {
     "sync_failed": "Ошибка синхронизации",
@@ -189,7 +209,12 @@
     "snapshot_target": "Цель",
     "snapshot_acceptance_criteria": "Критерии приёмки",
     "snapshot_priority": "Приоритет",
-    "snapshot_scope_boundary": "Граница области"
+    "snapshot_scope_boundary": "Граница области",
+    "reason": "Причина",
+    "corrects_event_id": "Исправленное событие",
+    "failure_kind": "Тип сбоя",
+    "error_code": "Код ошибки",
+    "retryable": "Можно повторить"
   },
   "audit": {
     "readOnly": "Журнал аудита только для чтения",
@@ -241,8 +266,11 @@
     "result": {
       "success": "Успешно",
       "denied": "Отказ",
-      "failed": "Сбой"
-    }
+      "failed": "Сбой",
+      "failure": "Ошибка"
+    },
+    "exportTruncatedTitle": "Экспорт усечён",
+    "exportTruncated": "Экспорт аудита достиг лимита 2 000 строк. Сузьте фильтры, чтобы экспортировать остальные записи."
   },
   "context": {
     "preFilterNotice": "Возвращается только контент, который вызывающий имеет право читать; неавторизованные ссылки отфильтровываются сервером.",

@@ -13,7 +13,9 @@ import {
 } from "@multica/ui/components/ui/table";
 import { cn } from "@multica/ui/lib/utils";
 import {
+  eventKey,
   extractEventChanges,
+  extractEventCorrection,
   extractEventEvidence,
   extractEventRefs,
   failureKind,
@@ -57,7 +59,7 @@ export function EventTimelineList({
       className="flex flex-col gap-2"
     >
       {events.map((event) => {
-        const key = event.event_id || `${event.stream_id}:${event.seq}:${event.occurred_at}:${event.type}`;
+        const key = eventKey(event);
         const selected = key === selectedKey;
         const stream = parseStreamId(event.stream_id);
         const failure = failureKind(event);
@@ -136,6 +138,7 @@ export function EventDetailPanel({ event }: { event: CollabEvent | null }) {
   const stream = parseStreamId(event.stream_id);
   const failure = failureKind(event);
   const changes = extractEventChanges(event);
+  const correction = extractEventCorrection(event);
   const refs = extractEventRefs(event);
   const evidence = extractEventEvidence(event);
   const actorType = event.actor?.type ?? "system";
@@ -161,6 +164,33 @@ export function EventDetailPanel({ event }: { event: CollabEvent | null }) {
       <p className="text-caption text-muted-foreground">
         {t(($) => $.detail.immutable)} {t(($) => $.detail.correctionHint)}
       </p>
+
+      {correction ? (
+        <section
+          className="flex flex-col gap-2 rounded-md border border-warning/50 bg-warning/5 p-3"
+          data-testid="collab-event-correction"
+        >
+          <h3 className="font-heading text-label font-medium">
+            {t(($) => $.detail.correction)}
+          </h3>
+          <dl className="divide-y">
+            <MetaRow label={t(($) => $.detail.correctionReason)}>
+              {correction.reason ? (
+                <span>{correction.reason}</span>
+              ) : (
+                <span className="italic text-muted-foreground">
+                  {t(($) => $.detail.correctionReasonMissing)}
+                </span>
+              )}
+            </MetaRow>
+            <MetaRow label={t(($) => $.detail.correctsEvent)}>
+              <span className="font-mono text-caption break-all">
+                {correction.correctsEventId || "—"}
+              </span>
+            </MetaRow>
+          </dl>
+        </section>
+      ) : null}
 
       <dl className="divide-y">
         <MetaRow label={t(($) => $.detail.eventId)}>
@@ -197,7 +227,10 @@ export function EventDetailPanel({ event }: { event: CollabEvent | null }) {
           <span className="font-mono text-caption break-all">{event.stream_id || "—"}</span>
         </MetaRow>
         <MetaRow label={t(($) => $.detail.sequence)}>
-          <span className="tabular-nums">{event.seq}</span>
+          <span className="tabular-nums">#{event.seq}</span>
+          <span className="ml-2 text-caption text-muted-foreground">
+            {t(($) => $.detail.sequencePerSource, { source: labels.source(event.source) })}
+          </span>
         </MetaRow>
         <MetaRow label={t(($) => $.detail.schemaVersion)}>
           <span className="font-mono text-caption">{event.schema_version || "—"}</span>

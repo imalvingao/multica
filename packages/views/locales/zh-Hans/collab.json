@@ -54,7 +54,9 @@
     "failureBannerAction": "仅看失败",
     "failureBannerClear": "查看全部事件",
     "readOnly": "只读时间线",
-    "immutableNote": "事件不可变：更正以追加新事件的方式记录。"
+    "immutableNote": "事件不可变：更正以追加新事件的方式记录。",
+    "exportTruncatedTitle": "导出已截断",
+    "exportTruncated": "导出达到 2,000 行上限，请缩小筛选范围后导出其余记录。"
   },
   "detail": {
     "title": "事件详情",
@@ -81,7 +83,12 @@
     "noChanges": "该事件没有字段变更。",
     "rawPayload": "原始载荷",
     "immutable": "只读事件记录——不可编辑或删除。",
-    "correctionHint": "如需更正，请追加一条新事件。"
+    "correctionHint": "如需更正，请追加一条新事件。",
+    "correction": "更正信息",
+    "correctionReason": "更正原因",
+    "correctionReasonMissing": "未填写原因",
+    "correctsEvent": "被更正事件",
+    "sequencePerSource": "按来源编号（{{source}}）"
   },
   "entity": {
     "requirement": "需求",
@@ -118,7 +125,16 @@
     "syncFailed": "同步失败",
     "agentBlocked": "Agent 已阻塞",
     "agentFailed": "Agent 失败",
-    "unknown": "事件"
+    "unknown": "事件",
+    "demandRequirementUpdated": "需求已更新",
+    "demandRequirementTransitioned": "需求状态已流转",
+    "deliverySolutionChanged": "方案已变更",
+    "deliverySolutionActivated": "方案已激活",
+    "handoverDecided": "交接已决定",
+    "gateVoted": "阶段门禁已投票",
+    "deliveryGateChanged": "阶段门禁已变更",
+    "blockingRoleUnmapped": "角色未分配（阻断）",
+    "eventCorrected": "事件已更正"
   },
   "category": {
     "baseline": "基线",
@@ -126,7 +142,11 @@
     "planning": "计划",
     "delivery": "交付",
     "failure": "失败",
-    "other": "其他"
+    "other": "其他",
+    "requirement": "需求",
+    "solution": "方案",
+    "gate": "阶段门禁",
+    "correction": "更正"
   },
   "failureKind": {
     "sync_failed": "同步失败",
@@ -189,7 +209,12 @@
     "snapshot_target": "目标",
     "snapshot_acceptance_criteria": "验收标准",
     "snapshot_priority": "优先级",
-    "snapshot_scope_boundary": "范围边界"
+    "snapshot_scope_boundary": "范围边界",
+    "reason": "原因",
+    "corrects_event_id": "被更正事件",
+    "failure_kind": "失败类型",
+    "error_code": "错误码",
+    "retryable": "可重试"
   },
   "audit": {
     "readOnly": "只读审计留痕",
@@ -241,8 +266,11 @@
     "result": {
       "success": "成功",
       "denied": "拒绝",
-      "failed": "失败"
-    }
+      "failed": "失败",
+      "failure": "失败"
+    },
+    "exportTruncatedTitle": "导出已截断",
+    "exportTruncated": "审计导出达到 2,000 行上限，请缩小筛选范围后导出其余记录。"
   },
   "context": {
     "preFilterNotice": "仅返回调用者有权读取的内容；越权引用会由服务端过滤。",
