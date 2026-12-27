@@ -3250,6 +3250,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Use(apiRateLimiter.Middleware)
 		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 		h.RegisterTenantSaaSRoutes(r)
+		h.RegisterCollabV1Routes(r)
 	})
 
 	return r, h
