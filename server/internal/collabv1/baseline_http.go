@@ -10,6 +10,8 @@ import (
 type BaselineDeps struct {
 	Requirements RequirementStore
 	Baselines    BaselineStore
+	Reviews      ReviewStore
+	Templates    TemplateStore
 }
 
 type BaselineService struct {
@@ -168,7 +170,7 @@ func (s *BaselineService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawAccepts, hasRawAccepts := baselineAcceptanceValue(req.Snapshot)
+	_, hasRawAccepts := baselineAcceptanceValue(req.Snapshot)
 	snap, verr := validateBaselineSnapshot(req.Snapshot)
 	if verr != nil {
 		WriteError(w, r, verr)
@@ -216,16 +218,24 @@ func (s *BaselineService) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = requirement.Title
 	}
+	merged["title"] = title
+	canonicalDraft, cerr := validateBaselineSnapshot(merged)
+	if cerr != nil {
+		WriteError(w, r, cerr)
+		return
+	}
+	title, _ = canonicalDraft["title"].(string)
+	target, _ = canonicalDraft["target"].(string)
 	acceptRaw := req.AcceptanceRefs
 	if hasRawAccepts {
-		acceptRaw = rawAccepts
+		acceptRaw = req.Snapshot["acceptance_refs"]
 	}
 	accepts, aerr := acceptanceRefsValue(acceptRaw)
 	if aerr != nil {
 		WriteError(w, r, aerr)
 		return
 	}
-	rec := BaselineRecord{Scope: requirement.Scope, RequirementID: requirement.ID, Title: title, Snapshot: merged, Target: target,
+	rec := BaselineRecord{Scope: requirement.Scope, RequirementID: requirement.ID, Title: title, Snapshot: canonicalDraft, Target: target,
 		Proof: proof, AcceptanceRefs: accepts}
 	created, cerr := s.Baselines.Create(r.Context(), rec, ident.ActorID(), s.now())
 	if cerr != nil {
@@ -329,6 +339,9 @@ func RegisterBaselineRoutes(rt *Router, deps BaselineDeps) *BaselineService {
 	}
 	if deps.Requirements == nil || deps.Baselines == nil {
 		panic("collabv1: baseline stores are required")
+	}
+	if mem, ok := deps.Baselines.(*MemoryBaselineStore); ok {
+		mem.SetGovernance(deps.Reviews, deps.Templates)
 	}
 	svc := NewBaselineService(deps)
 	if a := rt.Authorizer(); a != nil {

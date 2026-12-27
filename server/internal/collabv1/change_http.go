@@ -167,7 +167,7 @@ func (s *ChangeService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, requirementArchivedError())
 		return
 	}
-	if requirement.CurrentBaseline != "" && requirement.CurrentBaseline != source.ID {
+	if requirement.CurrentBaseline != source.ID {
 		WriteError(w, r, ErrInvalidEdge("change requests must start from the current confirmed baseline"))
 		return
 	}
@@ -176,7 +176,7 @@ func (s *ChangeService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidField("reason", "reason is required"))
 		return
 	}
-	delta, derr := validateBaselineSnapshot(req.Delta)
+	delta, derr := validateBaselineDelta(req.Delta)
 	if derr != nil {
 		WriteError(w, r, derr)
 		return
@@ -198,10 +198,11 @@ func (s *ChangeService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), r, ident, "change.create", created, map[string]any{"from_baseline_id": source.ID})
-	WriteData(w, r, http.StatusCreated, created.View(), []string{"view", "update", "archive"})
+	WriteData(w, r, http.StatusCreated, created.View(), s.allowedActions(r.Context(), ident, created))
 }
 
 func (s *ChangeService) handleGet(w http.ResponseWriter, r *http.Request) {
+	ident, _ := IdentityFromContext(r.Context())
 	meta, ok := ResourceFromContext(r.Context())
 	if !ok || meta == nil {
 		WriteError(w, r, ErrNotFound())
@@ -212,18 +213,56 @@ func (s *ChangeService) handleGet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
-	WriteData(w, r, http.StatusOK, c.View(), changeActions(c))
+	WriteData(w, r, http.StatusOK, c.View(), s.allowedActions(r.Context(), ident, c))
 }
 
-func changeActions(c ChangeRecord) []string {
-	actions := []string{"view"}
+// allowedActions reports only the actions this caller may actually perform on
+// the change request under the same authorization and HumanOnly rules used by
+// the write handlers.
+func (s *ChangeService) allowedActions(ctx context.Context, ident Identity, c ChangeRecord) []string {
+	actions := []string{}
+	if s == nil || s.authz == nil || !s.authz.tenantModeEnabled() || ident.PlatformAdmin {
+		return actions
+	}
+	scope := c.Scope
+	if scope.TenantID == "" || scope.Validate() != nil || (ident.TenantID != "" && scope.TenantID != ident.TenantID) {
+		return actions
+	}
+	access, err := s.authz.Directory.LoadAccess(ctx, ident, scope)
+	if err != nil {
+		return actions
+	}
+	if err := s.authz.checkAccess(ident, scope, access, true); err != nil {
+		return actions
+	}
+	readable, aerr := s.authz.allowed(ctx, ident, access, scope, PermChangeRead)
+	if aerr != nil || !readable {
+		return actions
+	}
+	actions = append(actions, "view")
 	if c.Archived() {
 		return actions
 	}
-	if c.State == "draft" || c.State == "assessing" || c.State == "pending_confirm" {
-		actions = append(actions, "update", "archive")
+	can := func(perm Permission) bool {
+		spec, ok := LookupPermission(perm)
+		if !ok {
+			return false
+		}
+		if spec.HumanOnly && !ident.IsHuman() {
+			return false
+		}
+		allowed, err := s.authz.allowed(ctx, ident, access, scope, perm)
+		return err == nil && allowed
 	}
-	if c.State == "pending_confirm" {
+	if c.State == "draft" || c.State == "assessing" || c.State == "pending_confirm" {
+		if can(PermChangeUpdate) {
+			actions = append(actions, "update")
+		}
+		if can(PermChangeArchive) {
+			actions = append(actions, "archive")
+		}
+	}
+	if c.State == "pending_confirm" && can(PermChangeDecide) {
 		actions = append(actions, "decide")
 	}
 	return actions
@@ -267,7 +306,7 @@ func (s *ChangeService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Delta != nil {
-		delta, derr := validateBaselineSnapshot(*req.Delta)
+		delta, derr := validateBaselineDelta(*req.Delta)
 		if derr != nil {
 			WriteError(w, r, derr)
 			return
@@ -300,7 +339,7 @@ func (s *ChangeService) handlePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), r, ident, "change.update", updated, map[string]any{"state_from": cur.State, "state_to": updated.State})
-	WriteData(w, r, http.StatusOK, updated.View(), changeActions(updated))
+	WriteData(w, r, http.StatusOK, updated.View(), s.allowedActions(r.Context(), ident, updated))
 }
 
 func (s *ChangeService) handleArchive(w http.ResponseWriter, r *http.Request) {
@@ -321,7 +360,7 @@ func (s *ChangeService) handleArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), r, ident, "change.archive", archived, map[string]any{"soft_delete": true})
-	WriteData(w, r, http.StatusOK, archived.View(), changeActions(archived))
+	WriteData(w, r, http.StatusOK, archived.View(), s.allowedActions(r.Context(), ident, archived))
 }
 
 func (s *ChangeService) handleDecide(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +405,7 @@ func (s *ChangeService) handleDecide(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r.Context(), r, ident, "change.decide", rejected, map[string]any{"result": "rejected", "baseline_pointer_changed": false})
-		WriteData(w, r, http.StatusOK, changeDecideResponse{ChangeView: rejected.View()}, changeActions(rejected))
+		WriteData(w, r, http.StatusOK, changeDecideResponse{ChangeView: rejected.View()}, s.allowedActions(r.Context(), ident, rejected))
 		return
 	}
 	if s.Baselines == nil {
@@ -386,16 +425,13 @@ func (s *ChangeService) handleDecide(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, aerr)
 		return
 	}
-	if mem, ok := s.Changes.(*MemoryChangeStore); ok {
-		mem.applyApproved(cur.ID, approved.Baseline.ID, *req.Proof, ident.ActorID(), now)
-	}
 	updated, gerr := s.Changes.GetByID(r.Context(), cur.ID)
 	if gerr != nil {
 		WriteError(w, r, gerr)
 		return
 	}
 	s.audit(r.Context(), r, ident, "change.decide", updated, map[string]any{"result": "confirmed", "baseline_id": approved.Baseline.ID, "event_id": approved.EventID, "no": approved.Baseline.No, "baseline_pointer_changed": true})
-	WriteData(w, r, http.StatusOK, changeDecideResponse{ChangeView: updated.View(), BaselineID: approved.Baseline.ID, EventID: approved.EventID, No: approved.Baseline.No}, changeActions(updated))
+	WriteData(w, r, http.StatusOK, changeDecideResponse{ChangeView: updated.View(), BaselineID: approved.Baseline.ID, EventID: approved.EventID, No: approved.Baseline.No}, s.allowedActions(r.Context(), ident, updated))
 }
 
 func RegisterChangeRoutes(rt *Router, deps ChangeDeps) *ChangeService {
@@ -404,6 +440,11 @@ func RegisterChangeRoutes(rt *Router, deps ChangeDeps) *ChangeService {
 	}
 	if deps.Requirements == nil || deps.Baselines == nil || deps.Changes == nil {
 		panic("collabv1: change stores are required")
+	}
+	if memBase, ok := deps.Baselines.(*MemoryBaselineStore); ok {
+		if memChanges, ok := deps.Changes.(*MemoryChangeStore); ok {
+			memBase.SetChangeStore(memChanges)
+		}
 	}
 	svc := NewChangeService(deps)
 	if a := rt.Authorizer(); a != nil {

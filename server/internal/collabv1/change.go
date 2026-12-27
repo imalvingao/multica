@@ -136,20 +136,33 @@ func validateImpact(raw map[string]any) (map[string]any, *Error) {
 	}
 	out := map[string]any{}
 	for k, v := range raw {
-		if v == nil {
-			continue
-		}
+		path := "impact." + k
 		lower := strings.ToLower(strings.TrimSpace(k))
 		for _, bad := range forbiddenDomainTokens {
 			if strings.Contains(lower, bad) {
-				return nil, ErrInvalidField("impact."+k, "field is outside the requirement domain")
+				return nil, ErrInvalidField(path, "field is outside the requirement domain")
 			}
 		}
 		canon, ok := impactAllowedKeys[lower]
 		if !ok {
-			return nil, ErrInvalidField("impact."+k, "unknown impact assessment field")
+			return nil, ErrInvalidField(path, "unknown impact assessment field")
 		}
-		out[canon] = v
+		if v == nil {
+			return nil, ErrInvalidField(path, "field must not be null")
+		}
+		if canon == "affected_duration" {
+			duration, derr := baselineStringValue(path, v)
+			if derr != nil {
+				return nil, derr
+			}
+			out[canon] = duration
+			continue
+		}
+		items, ierr := baselineStringList(path, v, true)
+		if ierr != nil {
+			return nil, ierr
+		}
+		out[canon] = items
 	}
 	return out, nil
 }

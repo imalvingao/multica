@@ -505,7 +505,7 @@ Shared value shapes:
 | Slice | Request fields | Result |
 | --- | --- | --- |
 | 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `templates/{id}/activate`; `templates/{id}/archive`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template versions move `draft` → `active` or `archived`, and `active` → `archived` (stopping effective resolution and falling back to the highest remaining same-scope active version or the nearest wider scope); only active versions resolve. `GET /templates` defaults to `view=effective` (project → workspace → tenant inheritance, nearest scope with the highest active version per type) and accepts `view=versions` or `state=draft\|active\|archived` for one exact scope. Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
-| 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
+| 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact, kind)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id` after passing review/template/confirmer gates. Change approval atomically supersedes the source baseline, creates the replacement baseline, moves the pointer, and emits `demand.baseline.confirmed`; stale or concurrent approval returns `409 REV_CONFLICT` with no writes. Rejection keeps the current baseline pointer. Responses include `allowed_actions` computed for the actual caller and human-only rules. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `requirements/{id}/nominations/{role}(users)`; `resolve(scope, req, stage, role, executors)` | Nomination read/replace returns `{role, users, rev}`. Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
 | 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
@@ -1744,7 +1744,9 @@ write response; `POST /requirements` returns `201 Created`):
 `allowed_actions` is the intersection of caller permissions and state: `update`
 when the caller may update, `transition` when the caller may transition and a
 non-terminal state has an outgoing edge whose target is permitted (a
-`baseline_confirmed` target requires a confirmed current baseline), and
+`baseline_confirmed` target requires a confirmed current baseline, and an
+outgoing edge from a `baseline_confirmed` state is also suppressed when the
+requirement's current confirmed baseline is missing), and
 `archive` when the caller may archive; archived
 or handover-locked requirements return `[]`. Fields not listed in the pinned
 state's `visible_fields` (when set) are hidden: `owner` and `priority` become
@@ -1921,6 +1923,121 @@ requirement. Review response object (`201 Created` on create):
   "trace_id": "trace-review-example"
 }
 ```
+
+### 6.8 Baseline and change requests
+
+Baseline creation (`POST /baselines`, body scope, `baseline.create`) accepts
+`requirement_id`, optional `snapshot`, optional `target`/`title`/`proof`, and
+optional top-level `acceptance_refs`. A baseline starts as a draft and is
+immutable after confirmation. Draft creation validates field names, types,
+substructure, and requirement-domain boundaries while still allowing an
+incomplete draft; missing requirement defaults (`title`, `priority`, roles,
+and mapped requirement values) are filled in, and `target` defaults from the
+snapshot or requirement values. A draft without a resolvable `title` or
+`target` is rejected with `400 INVALID_FIELD`.
+
+A confirmed baseline freezes a complete snapshot with these canonical fields.
+Accepted aliases normalize to the canonical names (`value` → `goal`,
+`handover_target` → `target`, `scope` → `scope_boundary`, `acceptance` →
+`acceptance_criteria`, `key_constraints` → `constraints`, `related_roles`/
+`people` → `roles`, `dependencies`/`risks`/`dependencies_and_risks` →
+`dependency_risks`, `expected_time`/`expected` → `expected_at`):
+
+| Snapshot field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `title` | string | yes | Non-empty. |
+| `goal` | string | yes | Non-empty business goal; the handover target cannot substitute for it. |
+| `target` | string | yes | Non-empty handover target state. |
+| `scope_boundary` | string | yes | Non-empty. |
+| `acceptance_criteria` | string or string[] | yes | Non-empty string or non-empty array of non-empty strings. |
+| `priority` | string | yes | Non-empty. |
+| `constraints` | string[] | yes | Non-empty array of non-empty strings. |
+| `roles` | array | yes | Non-empty array of non-empty role strings or `{role, users}` objects; `role` is required, optional `users` is a non-empty array of canonical UUIDs, and no other keys are allowed. |
+| `dependency_risks` | string[] | yes | Non-empty array of non-empty strings. |
+| `expected_at` | string | yes | Non-empty string. |
+| `acceptance_refs` | `{kind, criteria, assignee}[]` | no | May be empty. Each item is a strict object with no extra fields: `kind` is `stage_acceptance`, `final_acceptance`, or `user_final`; `criteria` is a non-empty string; `assignee` is a canonical UUID. It is stored on the baseline and event separately rather than inside the snapshot map. |
+
+Initial confirmation (`POST /baselines/{id}/confirm`, resource write with
+`If-Match`, `baseline.confirm`, human only) validates the request `proof` and
+applies all gates before writing anything:
+
+- The baseline is a `draft` at the current `rev`, its scope matches the
+  requirement scope, and the requirement is neither archived nor
+  handover-locked.
+- The requirement has no active baseline pointer. If a pointer already exists,
+  confirmation fails with `422 INVALID_EDGE`; follow-up changes must go through
+  a change request instead.
+- The requirement's pinned template resolves. The current requirement state is
+  defined by that template, is not terminal or a closed state (`closed`,
+  `rejected`, `cancelled`, `canceled`, `archived`), and has a legal edge from
+  the current state to a target state with `baseline_confirmed=true`;
+  otherwise confirmation fails with `422 INVALID_EDGE`.
+- The latest review for the requirement (ordered by `created_at`, then `id`)
+  exists, has result `passed`, and has non-empty `opinion` and `reviewer_id`;
+  otherwise confirmation fails with `422 EVIDENCE_REQUIRED`.
+- Confirmer eligibility is derived from the pinned template: when an enabled
+  stage gate named `baseline_review` is configured, the actor must be the
+  requirement owner or a user assigned to a requirement role listed in that
+  gate's `roles` (an empty gate role list fails with `422 ROLE_UNMAPPED`);
+  when no such gate is configured, only the requirement owner may confirm (an
+  unset owner fails with `422 ROLE_UNMAPPED`, another actor with
+  `422 ROLE_FORBIDDEN`).
+- The merged draft snapshot must contain every required table field above
+  (`400 INVALID_FIELD` named as `snapshot.<field>` otherwise).
+
+Any gate or validation failure returns the listed error and writes no
+baseline change, requirement pointer/rev change, event, or outbox row.
+Confirmation sets `no` to the next requirement sequence number, marks the
+baseline confirmed, moves the requirement pointer and rev, and emits
+`demand.baseline.confirmed` with the event/outbox row in the same transaction.
+
+Change requests (`POST /changes`, body scope, `change.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Must cover the source baseline scope. |
+| `requirement_id` | uuid | no | When present, must equal the source baseline's requirement. |
+| `from_id` | uuid | yes | Must identify a confirmed baseline that is strictly equal to the requirement's current baseline pointer; otherwise `422 INVALID_EDGE` (stale/superseded source baselines are rejected). |
+| `reason` | string | yes | Non-empty. |
+| `delta` | object | no | Partial canonical baseline fields (including optional `acceptance_refs`). Omitted fields keep the source value; there is no null clear. When `acceptance_refs` is present it must be a valid array (possibly empty) and replaces the source baseline's pinned references. |
+| `impact` | object | no | Known impact keys: `affected_acceptance_criteria`, `affected_epics`, `affected_stories`, `affected_iterations`, and `affected_versions` are arrays of non-empty strings (may be empty); `affected_duration` is a non-empty string. |
+| `kind` | string | no | `standard` (default), `temporary_insertion`, or `production_hotfix`; legacy aliases normalize to these values. |
+
+`delta` and `impact` validate field types and substructure eagerly on create
+and update. Unknown keys, explicit null values, wrong scalar/array shapes,
+invalid nested objects, or requirement-domain escapes fail with
+`400 INVALID_FIELD` and a field path such as `delta.acceptance_criteria[0]`,
+`delta.acceptance_refs[0].assignee`, or `impact.affected_epics[0]`; no change
+or baseline rows are written. Change states move `draft` → `assessing` →
+`pending_confirm`; `PATCH /changes/{id}` may also update fields in place while
+the request is unconfirmed, and `DELETE /changes/{id}` archives an unconfirmed
+request. Decided requests (`confirmed`, `rejected`, `merged`) are immutable.
+
+`POST /changes/{id}/decide` (`If-Match`, `change.decide`, human only) accepts
+`result` of approve/reject with a valid `proof`. Rejection keeps the
+requirement's current baseline pointer. Approval locks the requirement, source
+baseline, and change request in that order, verifies tenant/scope/ownership,
+that the source baseline is still confirmed and equals the requirement's
+current pointer, that the request is `pending_confirm` and unarchived at the
+expected rev, and that the merged replacement snapshot is complete. It then
+atomically marks the source baseline `superseded`, inserts the new confirmed
+baseline with the next `no`, updates the requirement pointer and rev, marks
+the change `confirmed` with `to_id` set to the new baseline, and appends the
+event and outbox row. A stale source baseline, change state, or rev conflict
+(including serial or concurrent competing approvals) returns
+`409 REV_CONFLICT` for the losing request without changing baseline state,
+pointer, rev, change state, events, or outbox.
+
+`allowed_actions` on baseline and change responses is evaluated against the
+actual caller, tenant membership, scope access, effective permissions, and
+`HumanOnly` rules rather than state alone. For change requests, readable
+callers get `view`; unarchived `draft`/`assessing`/`pending_confirm` requests
+add `update` or `archive` only when the caller holds the corresponding
+permission; `pending_confirm` adds `decide` only for an allowed human caller
+(agents never receive `decide`, and direct requests still fail with
+`403 HUMAN_REQUIRED`); archived requests expose only `view`. Baseline drafts
+expose `confirm` only to an allowed human caller. Read-only or guest callers
+receive only actions their direct requests would permit.
 
 ## 7. Acceptance decision mapping
 
@@ -2303,10 +2420,12 @@ Event envelope v0.1:
 | `requirement_id` | uuid | yes | Requirement stable ID. |
 | `no` | int | yes | ≥ 1; baseline sequence number within the requirement. |
 | `source_version` | int | yes | ≥ 1; master version after confirmation. |
-| `snapshot` | object | yes | Frozen baseline snapshot (requirement target, scope boundary, acceptance criteria, priority, constraints, roles, and dependencies/risks); server-echoed. |
+| `snapshot` | object | yes | Frozen baseline snapshot carrying the canonical fixed fields `title`, `goal`, `target`, `scope_boundary`, `acceptance_criteria`, `priority`, `constraints`, `roles`, `dependency_risks`, and `expected_at`; server-echoed. |
 | `target` | string | yes | Handover target state recorded on the baseline. |
 | `acceptance_refs` | `{kind: AcceptanceKind, criteria: string, assignee: uuid}[]` | yes | Pinned acceptance references; may be empty. Each item's fields are required. |
 | `proof` | `Proof` | yes | Confirmation evidence. |
+| `change_id` | uuid | no | Present when the baseline was created by approving a change request; omitted for initial confirmation. Also included in `refs.change_id` when present. |
+| `change_kind` | string | no | Present with `change_id`; one of `standard`, `temporary_insertion`, or `production_hotfix`. |
 
 `handover.accepted` payload:
 
@@ -2369,7 +2488,8 @@ Envelope and baseline event sample:
   "trace_id": "7d1f1a7c2f4e4a9c",
   "refs": {
     "requirement_id": "11111111-1111-4111-8111-111111111111",
-    "baseline_id": "22222222-2222-4222-8222-222222222222"
+    "baseline_id": "22222222-2222-4222-8222-222222222222",
+    "change_id": "33333333-3333-4333-8333-333333333333"
   },
   "payload": {
     "baseline_id": "22222222-2222-4222-8222-222222222222",
@@ -2378,9 +2498,15 @@ Envelope and baseline event sample:
     "source_version": 3,
     "snapshot": {
       "title": "Add audit export",
+      "goal": "Let auditors export the event timeline",
       "target": "handing_over",
-      "acceptance_criteria": "Audit export completes within the agreed SLA",
-      "priority": "high"
+      "scope_boundary": "Demand-side audit export only; execution delivery excluded",
+      "acceptance_criteria": ["Audit export completes within the agreed SLA"],
+      "priority": "high",
+      "constraints": ["No schema rewrite"],
+      "roles": ["reviewer"],
+      "dependency_risks": ["Event retention policy"],
+      "expected_at": "2027-01-15"
     },
     "target": "handing_over",
     "acceptance_refs": [
@@ -2394,7 +2520,9 @@ Envelope and baseline event sample:
       "type": "file",
       "ref": "77777777-7777-4777-8777-777777777777",
       "note": "Signed baseline record"
-    }
+    },
+    "change_id": "33333333-3333-4333-8333-333333333333",
+    "change_kind": "standard"
   }
 }
 ```
@@ -3051,6 +3179,16 @@ tests for the people slice:
   pagination, HTTP authorization/audit/idempotency/If-Match flows, and
   destructive-migration/DB-constraint checks against an isolated
   `collab_*_test` database.
+- `baseline_change_test.go`, `baseline_change_remediation_test.go`,
+  `baseline_change_integration_test.go`: baseline draft/confirm lifecycle,
+  complete snapshot validation and field/substructure errors, initial
+  confirmation gates (passed review, template state/edge, confirmer roles,
+  competing initial drafts, closed requirements), change state machine,
+  stale source-baseline rejection, serial and concurrent stale change
+  decisions (`409 REV_CONFLICT` with no extra pointer/rev/baseline/event/outbox
+  writes), agent/human permission and `allowed_actions` consistency, and
+  requirement transition action suppression, with memory HTTP and isolated
+  PostgreSQL integration coverage.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -3067,10 +3205,11 @@ Out of scope for this contract harness: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
 policy/idempotency persistence, handover execution beyond the lock state and
 basic `handover_pending` list filter, and the remaining domain slice handlers
-(baselines, changes, handovers, gates, acceptances, sync worker). The template
-configuration, requirement workflow/notes/attachments/reviews, and people
-organization/resolution slices are implemented and verified by their own unit,
-HTTP, PostgreSQL integration, and migration tests in `internal/collabv1` and
-`internal/collab/migrations`; the other slices are verified when implemented.
+(handovers, gates, acceptances, sync worker). The template configuration,
+requirement workflow/notes/attachments/reviews, baseline/change lifecycle, and
+people organization/resolution slices are implemented and verified by their
+own unit, HTTP, PostgreSQL integration, and migration tests in
+`internal/collabv1` and `internal/collab/migrations`; the other slices are
+verified when implemented.
 The mock stores and synthetic examples in this package are the contract test
 harness, not a substitute for those later integration tests.

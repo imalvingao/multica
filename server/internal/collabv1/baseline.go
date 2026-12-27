@@ -404,41 +404,255 @@ func insertEventPG(ctx context.Context, q PGExecutor, ev EventRecord, now time.T
 
 // ---- baseline snapshot validation ----
 
+// baselineAllowedKeys maps accepted snapshot/delta keys to the canonical
+// frozen-baseline field names.
 var baselineAllowedKeys = map[string]string{
-	"title": "title", "goal": "goal", "value": "goal", "scope_boundary": "scope_boundary", "scope": "scope_boundary",
-	"acceptance_criteria": "acceptance_criteria", "acceptance": "acceptance_criteria", "priority": "priority",
-	"constraints": "constraints", "key_constraints": "constraints", "roles": "roles", "related_roles": "roles", "people": "roles",
-	"dependencies": "dependencies", "risks": "risks", "dependency_risks": "dependencies", "dependencies_and_risks": "dependencies_and_risks",
-	"expected_at": "expected_at", "expected_time": "expected_at", "expected": "expected_at", "handover_target": "handover_target", "target": "target",
-	"acceptance_refs": "acceptance_refs",
+	"title":                  "title",
+	"goal":                   "goal",
+	"value":                  "goal",
+	"target":                 "target",
+	"handover_target":        "target",
+	"scope_boundary":         "scope_boundary",
+	"scope":                  "scope_boundary",
+	"acceptance_criteria":    "acceptance_criteria",
+	"acceptance":             "acceptance_criteria",
+	"priority":               "priority",
+	"constraints":            "constraints",
+	"key_constraints":        "constraints",
+	"roles":                  "roles",
+	"related_roles":          "roles",
+	"people":                 "roles",
+	"dependency_risks":       "dependency_risks",
+	"dependencies":           "dependency_risks",
+	"risks":                  "dependency_risks",
+	"dependencies_and_risks": "dependency_risks",
+	"expected_at":            "expected_at",
+	"expected_time":          "expected_at",
+	"expected":               "expected_at",
+	"acceptance_refs":        "acceptance_refs",
+}
+
+// baselineRequiredFields is the fixed content set frozen by baseline
+// confirmation (REQ P2-REQ-05). acceptance_refs is optional and may be empty.
+var baselineRequiredFields = []string{
+	"title", "goal", "target", "scope_boundary", "acceptance_criteria",
+	"priority", "constraints", "roles", "dependency_risks", "expected_at",
 }
 
 var forbiddenDomainTokens = []string{"architect", "solution", "technical_proposal", "tech_design", "design_doc", "task_breakdown", "wbs", "sprint_task", "development", "test_entry", "testing", "test_plan", "test_case", "implementation", "code_entry", "repo", "branch", "commit", "dispatch"}
 
-func validateBaselineSnapshot(raw map[string]any) (map[string]any, *Error) {
+func baselineFieldPath(prefix, key string) string {
+	if prefix == "" {
+		prefix = "snapshot"
+	}
+	return prefix + "." + key
+}
+
+func jsonRoundTrip(v any, dst any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dst)
+}
+
+func baselineStringValue(path string, v any) (string, *Error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", ErrInvalidField(path, "field must be a string")
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ErrInvalidField(path, "field must not be empty")
+	}
+	return s, nil
+}
+
+func baselineStringList(path string, v any, allowEmpty bool) ([]string, *Error) {
+	var raw []any
+	if err := jsonRoundTrip(v, &raw); err != nil {
+		return nil, ErrInvalidField(path, "field must be an array of non-empty strings")
+	}
+	if len(raw) == 0 && !allowEmpty {
+		return nil, ErrInvalidField(path, "field must contain at least one item")
+	}
+	out := make([]string, 0, len(raw))
+	for i, item := range raw {
+		s, ok := item.(string)
+		if !ok {
+			return nil, ErrInvalidField(fmt.Sprintf("%s[%d]", path, i), "item must be a string")
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, ErrInvalidField(fmt.Sprintf("%s[%d]", path, i), "item must not be empty")
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func baselineAcceptanceCriteriaValue(path string, v any) (any, *Error) {
+	if s, ok := v.(string); ok {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, ErrInvalidField(path, "field must not be empty")
+		}
+		return s, nil
+	}
+	items, err := baselineStringList(path, v, false)
+	if err != nil {
+		return nil, ErrInvalidField(path, "field must be a non-empty string or a non-empty array of non-empty strings")
+	}
+	return items, nil
+}
+
+func baselineRolesValue(path string, v any) ([]any, *Error) {
+	var raw []any
+	if err := jsonRoundTrip(v, &raw); err != nil {
+		return nil, ErrInvalidField(path, "roles must be an array of role strings or {role, users} objects")
+	}
+	if len(raw) == 0 {
+		return nil, ErrInvalidField(path, "roles must contain at least one item")
+	}
+	out := make([]any, 0, len(raw))
+	for i, item := range raw {
+		itemPath := fmt.Sprintf("%s[%d]", path, i)
+		switch typed := item.(type) {
+		case string:
+			role := strings.TrimSpace(typed)
+			if role == "" {
+				return nil, ErrInvalidField(itemPath, "role must not be empty")
+			}
+			out = append(out, role)
+		case map[string]any:
+			roleRaw, ok := typed["role"]
+			if !ok {
+				return nil, ErrInvalidField(itemPath+".role", "role is required")
+			}
+			role, err := baselineStringValue(itemPath+".role", roleRaw)
+			if err != nil {
+				return nil, err
+			}
+			entry := map[string]any{"role": role}
+			if usersRaw, hasUsers := typed["users"]; hasUsers {
+				users, uerr := baselineStringList(itemPath+".users", usersRaw, false)
+				if uerr != nil {
+					return nil, uerr
+				}
+				for j, user := range users {
+					if !ValidUUID(user) || strings.ToLower(user) != user {
+						return nil, ErrInvalidField(fmt.Sprintf("%s.users[%d]", itemPath, j), "user id must be a canonical UUID")
+					}
+				}
+				entry["users"] = users
+			}
+			for k := range typed {
+				if k != "role" && k != "users" {
+					return nil, ErrInvalidField(itemPath+"."+k, "unknown role detail field")
+				}
+			}
+			out = append(out, entry)
+		default:
+			return nil, ErrInvalidField(itemPath, "role item must be a string or {role, users} object")
+		}
+	}
+	return out, nil
+}
+
+// canonicalizeBaselineFields validates field names, domain boundaries, scalar
+// types and structures. It does not require all fixed fields to be present;
+// draft creation validates shape while confirmation validates completeness.
+// When includeAcceptanceRefs is true, acceptance_refs is retained in the
+// returned map (used by change deltas); otherwise it is validated and omitted.
+func canonicalizeBaselineFields(raw map[string]any, prefix string, includeAcceptanceRefs bool) (map[string]any, *Error) {
 	if raw == nil {
 		raw = map[string]any{}
 	}
 	out := map[string]any{}
 	for k, v := range raw {
-		if v == nil {
-			continue
-		}
+		path := baselineFieldPath(prefix, k)
 		lower := strings.ToLower(strings.TrimSpace(k))
 		for _, bad := range forbiddenDomainTokens {
 			if strings.Contains(lower, bad) {
-				return nil, ErrInvalidField("snapshot."+k, "field is outside the requirement domain")
+				return nil, ErrInvalidField(path, "field is outside the requirement domain")
 			}
 		}
 		canon, ok := baselineAllowedKeys[lower]
 		if !ok {
-			return nil, ErrInvalidField("snapshot."+k, "unknown baseline snapshot field")
+			return nil, ErrInvalidField(path, "unknown baseline snapshot field")
 		}
-		if canon == "acceptance_refs" {
-			// Normalized separately by the handler.
-			continue
+		if v == nil {
+			return nil, ErrInvalidField(path, "field must not be null")
 		}
-		out[canon] = v
+		switch canon {
+		case "title", "goal", "target", "scope_boundary", "priority", "expected_at":
+			sv, err := baselineStringValue(path, v)
+			if err != nil {
+				return nil, err
+			}
+			out[canon] = sv
+		case "acceptance_criteria":
+			av, err := baselineAcceptanceCriteriaValue(path, v)
+			if err != nil {
+				return nil, err
+			}
+			out[canon] = av
+		case "constraints":
+			lv, err := baselineStringList(path, v, false)
+			if err != nil {
+				return nil, err
+			}
+			out[canon] = lv
+		case "roles":
+			rv, err := baselineRolesValue(path, v)
+			if err != nil {
+				return nil, err
+			}
+			out[canon] = rv
+		case "dependency_risks":
+			lv, err := baselineStringList(path, v, false)
+			if err != nil {
+				return nil, err
+			}
+			out[canon] = lv
+		case "acceptance_refs":
+			refs, err := acceptanceRefsValueAt(v, path)
+			if err != nil {
+				return nil, err
+			}
+			if includeAcceptanceRefs {
+				out[canon] = refs
+			}
+		}
+	}
+	return out, nil
+}
+
+// validateBaselineSnapshot validates a draft snapshot's names, types and
+// structure. Completeness is enforced when the snapshot is frozen by Confirm
+// or by a change decision (validateFinalBaselineSnapshot).
+func validateBaselineSnapshot(raw map[string]any) (map[string]any, *Error) {
+	return canonicalizeBaselineFields(raw, "snapshot", false)
+}
+
+// validateBaselineDelta validates a partial change delta; acceptance_refs may
+// be present to replace the source baseline's pinned acceptance references.
+func validateBaselineDelta(raw map[string]any) (map[string]any, *Error) {
+	return canonicalizeBaselineFields(raw, "delta", true)
+}
+
+// validateFinalBaselineSnapshot validates a complete merged snapshot before it
+// is frozen on a confirmed baseline.
+func validateFinalBaselineSnapshot(raw map[string]any) (map[string]any, *Error) {
+	out, err := canonicalizeBaselineFields(raw, "snapshot", false)
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range baselineRequiredFields {
+		v, ok := out[field]
+		if !ok || v == nil {
+			return nil, ErrInvalidField("snapshot."+field, field+" is required")
+		}
 	}
 	return out, nil
 }
@@ -446,8 +660,7 @@ func validateBaselineSnapshot(raw map[string]any) (map[string]any, *Error) {
 func mergeSnapshot(base, delta map[string]any) map[string]any {
 	out := cloneValues(base)
 	for k, v := range delta {
-		if v == nil {
-			delete(out, k)
+		if k == "acceptance_refs" || v == nil {
 			continue
 		}
 		out[k] = v
@@ -455,31 +668,80 @@ func mergeSnapshot(base, delta map[string]any) map[string]any {
 	return out
 }
 
+// mergeDeltaSnapshot validates the source snapshot and delta, merges them and
+// returns the frozen replacement snapshot plus optional replacement acceptance
+// references when the delta carries acceptance_refs.
+func mergeDeltaSnapshot(base map[string]any, delta map[string]any) (map[string]any, []AcceptanceRef, bool, *Error) {
+	canonDelta, derr := validateBaselineDelta(delta)
+	if derr != nil {
+		return nil, nil, false, derr
+	}
+	merged := mergeSnapshot(base, canonDelta)
+	final, ferr := validateFinalBaselineSnapshot(merged)
+	if ferr != nil {
+		return nil, nil, false, ferr
+	}
+	var refs []AcceptanceRef
+	hasRefs := false
+	if rawRefs, ok := canonDelta["acceptance_refs"]; ok {
+		parsed, rerr := acceptanceRefsValue(rawRefs)
+		if rerr != nil {
+			return nil, nil, false, rerr
+		}
+		refs = parsed
+		hasRefs = true
+	}
+	return final, refs, hasRefs, nil
+}
+
 func acceptanceRefsValue(v any) ([]AcceptanceRef, *Error) {
+	return acceptanceRefsValueAt(v, "snapshot.acceptance_refs")
+}
+
+func acceptanceRefsValueAt(v any, path string) ([]AcceptanceRef, *Error) {
 	if v == nil {
 		return []AcceptanceRef{}, nil
 	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil, ErrInvalidField("snapshot.acceptance_refs", "invalid acceptance_refs")
+	var raw []any
+	if err := jsonRoundTrip(v, &raw); err != nil {
+		return nil, ErrInvalidField(path, "acceptance_refs must be an array of {kind, criteria, assignee}")
 	}
-	var refs []AcceptanceRef
-	if err := json.Unmarshal(data, &refs); err != nil {
-		return nil, ErrInvalidField("snapshot.acceptance_refs", "acceptance_refs must be an array of {kind, criteria, assignee}")
-	}
-	for i, r := range refs {
-		if r.Kind != "stage_acceptance" && r.Kind != "final_acceptance" && r.Kind != "user_final" {
-			return nil, ErrInvalidField(fmt.Sprintf("snapshot.acceptance_refs[%d].kind", i), "invalid acceptance kind")
+	refs := make([]AcceptanceRef, 0, len(raw))
+	for i, item := range raw {
+		itemPath := fmt.Sprintf("%s[%d]", path, i)
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, ErrInvalidField(itemPath, "item must be an object with kind, criteria, and assignee")
 		}
-		if strings.TrimSpace(r.Criteria) == "" {
-			return nil, ErrInvalidField(fmt.Sprintf("snapshot.acceptance_refs[%d].criteria", i), "criteria is required")
+		for k := range obj {
+			if k != "kind" && k != "criteria" && k != "assignee" {
+				return nil, ErrInvalidField(itemPath+"."+k, "unknown acceptance reference field")
+			}
 		}
-		if !ValidUUID(r.Assignee) {
-			return nil, ErrInvalidField(fmt.Sprintf("snapshot.acceptance_refs[%d].assignee", i), "assignee must be a UUID")
+		for _, required := range []string{"kind", "criteria", "assignee"} {
+			if val, exists := obj[required]; !exists || val == nil {
+				return nil, ErrInvalidField(itemPath+"."+required, required+" is required")
+			}
 		}
-	}
-	if refs == nil {
-		refs = []AcceptanceRef{}
+		kind, kerr := baselineStringValue(itemPath+".kind", obj["kind"])
+		if kerr != nil {
+			return nil, kerr
+		}
+		if kind != "stage_acceptance" && kind != "final_acceptance" && kind != "user_final" {
+			return nil, ErrInvalidField(itemPath+".kind", "invalid acceptance kind")
+		}
+		criteria, cerr := baselineStringValue(itemPath+".criteria", obj["criteria"])
+		if cerr != nil {
+			return nil, cerr
+		}
+		assignee, aerr := baselineStringValue(itemPath+".assignee", obj["assignee"])
+		if aerr != nil {
+			return nil, aerr
+		}
+		if !ValidUUID(assignee) {
+			return nil, ErrInvalidField(itemPath+".assignee", "assignee must be a UUID")
+		}
+		refs = append(refs, AcceptanceRef{Kind: kind, Criteria: criteria, Assignee: assignee})
 	}
 	return refs, nil
 }
@@ -487,10 +749,13 @@ func acceptanceRefsValue(v any) ([]AcceptanceRef, *Error) {
 // ---- memory baseline store ----
 
 type MemoryBaselineStore struct {
-	mu       sync.Mutex
-	records  map[string]BaselineRecord
-	reqStore *MemoryRequirementStore
-	events   *MemoryEventStore
+	mu        sync.Mutex
+	records   map[string]BaselineRecord
+	reqStore  *MemoryRequirementStore
+	events    *MemoryEventStore
+	reviews   ReviewStore
+	templates TemplateStore
+	changes   *MemoryChangeStore
 }
 
 func NewMemoryBaselineStore(reqStore *MemoryRequirementStore, events *MemoryEventStore) *MemoryBaselineStore {
@@ -500,11 +765,49 @@ func NewMemoryBaselineStore(reqStore *MemoryRequirementStore, events *MemoryEven
 	return &MemoryBaselineStore{records: map[string]BaselineRecord{}, reqStore: reqStore, events: events}
 }
 
+// SetGovernance wires review and template stores used to enforce the initial
+// baseline confirmation gates in the memory-backed store.
+func (s *MemoryBaselineStore) SetGovernance(reviews ReviewStore, templates TemplateStore) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviews = reviews
+	s.templates = templates
+}
+
+// SetChangeStore wires the change store whose pending request is atomically
+// confirmed when SupersedeForChange succeeds.
+func (s *MemoryBaselineStore) SetChangeStore(changes *MemoryChangeStore) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = changes
+}
+
 func (s *MemoryBaselineStore) Events() *MemoryEventStore { return s.events }
 
 func (s *MemoryBaselineStore) Create(_ context.Context, rec BaselineRecord, actor string, now time.Time) (BaselineRecord, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	snapshot, err := validateBaselineSnapshot(rec.Snapshot)
+	if err != nil {
+		return BaselineRecord{}, err
+	}
+	rec.Snapshot = snapshot
+	if strings.TrimSpace(rec.Title) == "" {
+		if title, ok := snapshot["title"].(string); ok {
+			rec.Title = title
+		}
+	}
+	if strings.TrimSpace(rec.Target) == "" {
+		if target, ok := snapshot["target"].(string); ok {
+			rec.Target = target
+		}
+	}
 	if rec.ID == "" {
 		rec.ID = uuid.NewString()
 	}
@@ -604,9 +907,139 @@ func (s *MemoryBaselineStore) setRequirementPointer(ctx context.Context, require
 	return cloneRequirementRecord(req), nil
 }
 
+func baselineScopeMatches(a, b Scope) bool {
+	return a.TenantID == b.TenantID && a.Kind == b.Kind && a.WorkspaceID == b.WorkspaceID && a.ProjectID == b.ProjectID
+}
+
+func loadPinnedTemplateForBaseline(ctx context.Context, templates TemplateStore, req RequirementRecord) (TemplateConfig, *Error) {
+	if templates == nil {
+		return TemplateConfig{}, ErrInternal()
+	}
+	tpl, err := templates.GetByID(ctx, req.TemplateID)
+	if err != nil {
+		if err.Code == CodeNotFound {
+			return TemplateConfig{}, ErrInternal()
+		}
+		return TemplateConfig{}, err
+	}
+	cfg := tpl.TemplateConfig()
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func validateBaselineTemplateState(req RequirementRecord, cfg TemplateConfig) *Error {
+	st := findStateDef(cfg, req.State)
+	if st == nil {
+		return ErrInvalidEdge(fmt.Sprintf("requirement state %q is not defined by its pinned template", req.State))
+	}
+	if st.Terminal || isClosedRequirementState(req.State) {
+		return ErrInvalidEdge("requirement is closed; reopen it before confirming a baseline")
+	}
+	for _, edge := range cfg.Edges {
+		if edge.From != req.State {
+			continue
+		}
+		target := findStateDef(cfg, edge.To)
+		if target != nil && target.BaselineConfirmed {
+			return nil
+		}
+	}
+	return ErrInvalidEdge(fmt.Sprintf("pinned template has no transition from state %q to a baseline-confirmed state", req.State))
+}
+
+func validateBaselineReviewGate(ctx context.Context, reviews ReviewStore, req RequirementRecord) *Error {
+	if reviews == nil {
+		return ErrInternal()
+	}
+	records, err := reviews.ListByRequirement(ctx, req.Scope.TenantID, req.ID)
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return ErrEvidenceRequired("baseline confirmation requires a passed review")
+	}
+	latest := records[len(records)-1]
+	if latest.Result != ReviewResultPassed {
+		return ErrEvidenceRequired("latest review is not passed; baseline confirmation requires a passed review")
+	}
+	if strings.TrimSpace(latest.Opinion) == "" || strings.TrimSpace(latest.ReviewerID) == "" {
+		return ErrEvidenceRequired("latest passed review is incomplete; opinion and reviewer are required")
+	}
+	return nil
+}
+
+func validateBaselineConfirmer(req RequirementRecord, cfg TemplateConfig, actorID string) *Error {
+	var gate *GateDef
+	for i := range cfg.Gates {
+		g := cfg.Gates[i]
+		if strings.EqualFold(strings.TrimSpace(g.Stage), "baseline_review") && (g.Enabled == nil || *g.Enabled) {
+			gate = &g
+			break
+		}
+	}
+	actor := strings.ToLower(strings.TrimSpace(actorID))
+	owner := strings.ToLower(strings.TrimSpace(req.Owner))
+	if gate != nil {
+		roles := map[string]bool{}
+		for _, raw := range gate.Roles {
+			role := strings.ToLower(strings.TrimSpace(raw))
+			if role != "" {
+				roles[role] = true
+			}
+		}
+		if len(roles) == 0 {
+			return ErrRoleUnmapped("baseline_review gate has no roles configured")
+		}
+		if owner != "" && actor == owner {
+			return nil
+		}
+		for _, rr := range req.Roles {
+			if !roles[strings.ToLower(strings.TrimSpace(rr.Role))] {
+				continue
+			}
+			for _, user := range rr.Users {
+				if strings.ToLower(strings.TrimSpace(user)) == actor {
+					return nil
+				}
+			}
+		}
+		return ErrRoleForbidden("actor is not an eligible baseline confirmer under the pinned template")
+	}
+	if owner == "" {
+		return ErrRoleUnmapped("requirement owner is not set and no baseline_review gate is configured")
+	}
+	if actor != owner {
+		return ErrRoleForbidden("only the requirement owner may confirm a baseline when no baseline_review gate is configured")
+	}
+	return nil
+}
+
+func validateInitialBaselineConfirm(ctx context.Context, reviews ReviewStore, templates TemplateStore, req RequirementRecord, actorID string) (TemplateConfig, *Error) {
+	if req.CurrentBaseline != "" {
+		return TemplateConfig{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
+	}
+	cfg, err := loadPinnedTemplateForBaseline(ctx, templates, req)
+	if err != nil {
+		return TemplateConfig{}, err
+	}
+	if err := validateBaselineTemplateState(req, cfg); err != nil {
+		return TemplateConfig{}, err
+	}
+	if err := validateBaselineReviewGate(ctx, reviews, req); err != nil {
+		return TemplateConfig{}, err
+	}
+	if err := validateBaselineConfirmer(req, cfg, actorID); err != nil {
+		return TemplateConfig{}, err
+	}
+	return cfg, nil
+}
+
 func (s *MemoryBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) (BaseConfirmResult, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reqStore == nil || s.events == nil || s.reviews == nil || s.templates == nil {
+		return BaseConfirmResult{}, ErrInternal()
+	}
 	b, ok := s.records[in.BaselineID]
 	if !ok {
 		return BaseConfirmResult{}, ErrNotFound()
@@ -617,6 +1050,48 @@ func (s *MemoryBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) 
 	if b.Rev != in.ExpectedRev {
 		return BaseConfirmResult{}, ErrRevConflict("")
 	}
+	req, err := s.reqStore.GetByID(ctx, b.RequirementID)
+	if err != nil {
+		return BaseConfirmResult{}, err
+	}
+	if req.Archived() {
+		return BaseConfirmResult{}, requirementArchivedError()
+	}
+	if req.HandoverLockID != "" {
+		return BaseConfirmResult{}, requirementLockedError()
+	}
+	if !baselineScopeMatches(b.Scope, req.Scope) {
+		return BaseConfirmResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	snapshot := b.Snapshot
+	if len(in.SnapshotOverride) > 0 {
+		snapshot = in.SnapshotOverride
+	}
+	finalSnap, serr := validateFinalBaselineSnapshot(snapshot)
+	if serr != nil {
+		return BaseConfirmResult{}, serr
+	}
+	if _, gerr := validateInitialBaselineConfirm(ctx, s.reviews, s.templates, req, in.ActorID); gerr != nil {
+		return BaseConfirmResult{}, gerr
+	}
+	s.reqStore.mu.Lock()
+	defer s.reqStore.mu.Unlock()
+	req, ok = s.reqStore.records[b.RequirementID]
+	if !ok {
+		return BaseConfirmResult{}, ErrNotFound()
+	}
+	if req.Archived() {
+		return BaseConfirmResult{}, requirementArchivedError()
+	}
+	if req.HandoverLockID != "" {
+		return BaseConfirmResult{}, requirementLockedError()
+	}
+	if !baselineScopeMatches(b.Scope, req.Scope) {
+		return BaseConfirmResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	if req.CurrentBaseline != "" {
+		return BaseConfirmResult{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
+	}
 	var maxNo int64
 	for _, r := range s.records {
 		if r.RequirementID == b.RequirementID && r.No > maxNo {
@@ -624,40 +1099,91 @@ func (s *MemoryBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) 
 		}
 	}
 	now := in.Now.UTC()
-	s.supersedeLocked(b.RequirementID, now, in.ActorID)
-	b.No = maxNo + 1
-	b.State = "confirmed"
-	b.Proof = in.Proof
-	if len(in.SnapshotOverride) > 0 {
-		b.Snapshot = cloneValues(in.SnapshotOverride)
-	}
-	b.ConfirmedBy = in.ActorID
+	updated := b.clone()
+	updated.No = maxNo + 1
+	updated.State = "confirmed"
+	updated.Proof = in.Proof
+	updated.Snapshot = finalSnap
+	updated.Title = finalSnap["title"].(string)
+	updated.Target = finalSnap["target"].(string)
+	updated.ConfirmedBy = in.ActorID
 	t := now
-	b.ConfirmedAt = &t
-	b.UpdatedBy = in.ActorID
-	b.UpdatedAt = now
-	b.Rev++
-	req, perr := s.setRequirementPointer(ctx, b.RequirementID, b.ID, in.ActorID, now)
-	if perr != nil {
-		return BaseConfirmResult{}, perr
+	updated.ConfirmedAt = &t
+	updated.UpdatedBy = in.ActorID
+	updated.UpdatedAt = now
+	updated.Rev++
+	reqRev := req.Rev + 1
+	ev := buildBaselineConfirmedEvent(updated.Scope, updated.RequirementID, updated, reqRev, "", "", in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, "")
+	stored, eerr := s.events.appendEvent(ev)
+	if eerr != nil {
+		return BaseConfirmResult{}, eerr
 	}
-	s.records[b.ID] = b.clone()
-	ev, err := s.events.appendEvent(buildBaselineConfirmedEvent(b.Scope, b.RequirementID, b, req.Rev, "", "", in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, ""))
-	if err != nil {
-		return BaseConfirmResult{}, err
-	}
-	return BaseConfirmResult{Baseline: b.clone(), EventID: ev.ID, Seq: ev.Seq}, nil
+	s.records[updated.ID] = updated.clone()
+	req.CurrentBaseline = updated.ID
+	req.Rev = reqRev
+	req.UpdatedBy = in.ActorID
+	req.UpdatedAt = now
+	s.reqStore.records[req.ID] = cloneRequirementRecord(req)
+	return BaseConfirmResult{Baseline: updated.clone(), EventID: stored.ID, Seq: stored.Seq}, nil
 }
 
 func (s *MemoryBaselineStore) SupersedeForChange(ctx context.Context, in ChangeApproveInput) (ChangeApproveResult, *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, ok := s.records[in.SourceBaselineID]
+	if s.reqStore == nil || s.events == nil || s.changes == nil {
+		return ChangeApproveResult{}, ErrInternal()
+	}
+	src0, ok := s.records[in.SourceBaselineID]
 	if !ok {
 		return ChangeApproveResult{}, ErrNotFound()
 	}
-	if src.RequirementID != in.RequirementID {
+	if src0.RequirementID != in.RequirementID {
 		return ChangeApproveResult{}, ErrScopeMismatch("baseline does not belong to requirement")
+	}
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	change, ok := s.changes.records[in.ChangeID]
+	if !ok {
+		return ChangeApproveResult{}, ErrNotFound()
+	}
+	if !baselineScopeMatches(change.Scope, src0.Scope) || change.RequirementID != src0.RequirementID || change.FromID != src0.ID ||
+		in.RequirementID != change.RequirementID || in.SourceBaselineID != change.FromID {
+		return ChangeApproveResult{}, ErrScopeMismatch("change request does not belong to the source baseline")
+	}
+	if change.Archived() {
+		return ChangeApproveResult{}, ErrInvalidEdge("archived change requests cannot be decided")
+	}
+	if change.State != "pending_confirm" {
+		return ChangeApproveResult{}, ErrRevConflict("change request is stale; refresh and retry")
+	}
+	if change.Rev != in.ChangeRev || (in.ExpectedRev != 0 && in.ExpectedRev != change.Rev) {
+		return ChangeApproveResult{}, ErrRevConflict("")
+	}
+	s.reqStore.mu.Lock()
+	defer s.reqStore.mu.Unlock()
+	req, ok := s.reqStore.records[in.RequirementID]
+	if !ok {
+		return ChangeApproveResult{}, ErrNotFound()
+	}
+	if req.Archived() {
+		return ChangeApproveResult{}, requirementArchivedError()
+	}
+	if req.HandoverLockID != "" {
+		return ChangeApproveResult{}, requirementLockedError()
+	}
+	if !baselineScopeMatches(src0.Scope, req.Scope) {
+		return ChangeApproveResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	if src0.State != "confirmed" || req.CurrentBaseline != src0.ID {
+		return ChangeApproveResult{}, ErrRevConflict("source baseline is no longer current; create a new change request from the current baseline")
+	}
+	snapshot, refs, hasRefs, merr := mergeDeltaSnapshot(src0.Snapshot, change.Delta)
+	if merr != nil {
+		return ChangeApproveResult{}, merr
+	}
+	acceptanceRefs := append([]AcceptanceRef{}, src0.AcceptanceRefs...)
+	if hasRefs {
+		acceptanceRefs = refs
 	}
 	var maxNo int64
 	for _, r := range s.records {
@@ -666,23 +1192,41 @@ func (s *MemoryBaselineStore) SupersedeForChange(ctx context.Context, in ChangeA
 		}
 	}
 	now := in.Now.UTC()
-	s.supersedeLocked(in.RequirementID, now, in.ActorID)
-	snapshot := mergeSnapshot(src.Snapshot, in.Delta)
 	id := uuid.NewString()
-	b := BaselineRecord{ID: id, Scope: src.Scope, RequirementID: in.RequirementID, No: maxNo + 1, State: "confirmed",
-		Title: src.Title, Snapshot: snapshot, Target: src.Target, Proof: in.Proof, AcceptanceRefs: append([]AcceptanceRef{}, src.AcceptanceRefs...),
-		SourceChangeID: in.ChangeID, SourceBaselineID: src.ID, ConfirmedBy: in.ActorID, ConfirmedAt: &now,
+	updated := BaselineRecord{ID: id, Scope: src0.Scope, RequirementID: in.RequirementID, No: maxNo + 1, State: "confirmed",
+		Title: snapshot["title"].(string), Snapshot: snapshot, Target: snapshot["target"].(string), Proof: in.Proof, AcceptanceRefs: acceptanceRefs,
+		SourceChangeID: change.ID, SourceBaselineID: src0.ID, ConfirmedBy: in.ActorID, ConfirmedAt: &now,
 		Rev: 1, CreatedBy: in.ActorID, UpdatedBy: in.ActorID, CreatedAt: now, UpdatedAt: now}
-	req, perr := s.setRequirementPointer(ctx, in.RequirementID, id, in.ActorID, now)
-	if perr != nil {
-		return ChangeApproveResult{}, perr
+	reqRev := req.Rev + 1
+	ev := buildBaselineConfirmedEvent(updated.Scope, in.RequirementID, updated, reqRev, change.ID, change.Kind, in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, "")
+	stored, eerr := s.events.appendEvent(ev)
+	if eerr != nil {
+		return ChangeApproveResult{}, eerr
 	}
-	s.records[id] = b.clone()
-	ev, err := s.events.appendEvent(buildBaselineConfirmedEvent(b.Scope, in.RequirementID, b, req.Rev, in.ChangeID, in.Kind, in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, ""))
-	if err != nil {
-		return ChangeApproveResult{}, err
-	}
-	return ChangeApproveResult{Baseline: b.clone(), ChangeID: in.ChangeID, EventID: ev.ID, Seq: ev.Seq}, nil
+	old := src0.clone()
+	old.State = "superseded"
+	old.Rev++
+	old.UpdatedBy = in.ActorID
+	old.UpdatedAt = now
+	s.records[old.ID] = old
+	s.records[id] = updated.clone()
+	decided := change.clone()
+	decided.State = "confirmed"
+	decided.ToID = id
+	decided.DecidedBy = in.ActorID
+	t := now
+	decided.DecidedAt = &t
+	decided.DecisionProof = in.Proof
+	decided.Rev++
+	decided.UpdatedBy = in.ActorID
+	decided.UpdatedAt = now
+	s.changes.records[decided.ID] = decided.clone()
+	req.CurrentBaseline = id
+	req.Rev = reqRev
+	req.UpdatedBy = in.ActorID
+	req.UpdatedAt = now
+	s.reqStore.records[req.ID] = cloneRequirementRecord(req)
+	return ChangeApproveResult{Baseline: updated.clone(), ChangeID: decided.ID, EventID: stored.ID, Seq: stored.Seq}, nil
 }
 
 // ---- PostgreSQL baseline store ----
@@ -748,6 +1292,21 @@ func scanBaselineRow(row interface{ Scan(dest ...any) error }) (BaselineRecord, 
 func (s *PGBaselineStore) Create(ctx context.Context, rec BaselineRecord, actor string, now time.Time) (BaselineRecord, *Error) {
 	if s == nil || s.db == nil {
 		return BaselineRecord{}, ErrInternal()
+	}
+	validatedSnapshot, verr := validateBaselineSnapshot(rec.Snapshot)
+	if verr != nil {
+		return BaselineRecord{}, verr
+	}
+	rec.Snapshot = validatedSnapshot
+	if strings.TrimSpace(rec.Title) == "" {
+		if title, ok := validatedSnapshot["title"].(string); ok {
+			rec.Title = title
+		}
+	}
+	if strings.TrimSpace(rec.Target) == "" {
+		if target, ok := validatedSnapshot["target"].(string); ok {
+			rec.Target = target
+		}
 	}
 	snapshot, _ := json.Marshal(cloneValues(rec.Snapshot))
 	proof, _ := json.Marshal(rec.Proof)
@@ -844,31 +1403,49 @@ func (s *PGBaselineStore) CurrentConfirmed(ctx context.Context, requirementID st
 }
 
 func lockRequirementForBaseline(ctx context.Context, tx pgx.Tx, tenantID, requirementID string) (RequirementRecord, *Error) {
-	var archivedAt pgtype.Timestamptz
-	var lockID string
-	err := tx.QueryRow(ctx, `SELECT COALESCE(handover_lock_id::text, ''), archived_at FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, requirementID).Scan(&lockID, &archivedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RequirementRecord{}, ErrNotFound()
-	}
+	row := tx.QueryRow(ctx, `SELECT `+requirementColumns+` FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, requirementID)
+	rec, err := scanRequirement(row)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return RequirementRecord{}, ErrNotFound()
+		}
 		return RequirementRecord{}, ErrInternal()
 	}
-	if archivedAt.Valid {
+	if rec.Archived() {
 		return RequirementRecord{}, requirementArchivedError()
 	}
-	if lockID != "" {
+	if rec.HandoverLockID != "" {
 		return RequirementRecord{}, requirementLockedError()
 	}
-	return RequirementRecord{ID: requirementID}, nil
+	return rec, nil
 }
 
 func (s *PGBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) (BaseConfirmResult, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return BaseConfirmResult{}, ErrInternal()
 	}
-	b, err := s.GetByID(ctx, in.BaselineID)
+	b0, err := s.GetByID(ctx, in.BaselineID)
 	if err != nil {
 		return BaseConfirmResult{}, err
+	}
+	tx, txErr := s.tx.Begin(ctx)
+	if txErr != nil {
+		return BaseConfirmResult{}, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	req, reqErr := lockRequirementForBaseline(ctx, tx, b0.Scope.TenantID, b0.RequirementID)
+	if reqErr != nil {
+		return BaseConfirmResult{}, reqErr
+	}
+	if !baselineScopeMatches(b0.Scope, req.Scope) {
+		return BaseConfirmResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	b, bErr := scanBaselineRow(tx.QueryRow(ctx, `SELECT `+baselineColumns+` FROM collab.baseline WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, req.Scope.TenantID, in.BaselineID))
+	if bErr != nil {
+		return BaseConfirmResult{}, bErr
+	}
+	if b.RequirementID != req.ID || !baselineScopeMatches(b.Scope, req.Scope) {
+		return BaseConfirmResult{}, ErrScopeMismatch("baseline does not belong to requirement")
 	}
 	if b.State != "draft" {
 		return BaseConfirmResult{}, ErrInvalidEdge("only draft baselines can be confirmed")
@@ -876,57 +1453,62 @@ func (s *PGBaselineStore) Confirm(ctx context.Context, in BaseConfirmInput) (Bas
 	if b.Rev != in.ExpectedRev {
 		return BaseConfirmResult{}, ErrRevConflict("")
 	}
-	tx, txErr := s.tx.Begin(ctx)
-	if txErr != nil {
-		return BaseConfirmResult{}, ErrInternal()
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockRequirementForBaseline(ctx, tx, b.Scope.TenantID, b.RequirementID); err != nil {
-		return BaseConfirmResult{}, err
-	}
-	var lockRev int64
-	var state string
-	var dbNow time.Time
-	if err := tx.QueryRow(ctx, `SELECT rev, state, updated_at FROM collab.baseline WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, b.Scope.TenantID, b.ID).Scan(&lockRev, &state, &dbNow); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return BaseConfirmResult{}, ErrNotFound()
-		}
-		return BaseConfirmResult{}, ErrInternal()
-	}
-	if lockRev != in.ExpectedRev || state != "draft" {
-		return BaseConfirmResult{}, ErrRevConflict("")
-	}
-	var maxNo int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(no), 0) FROM collab.baseline WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, b.Scope.TenantID, b.RequirementID).Scan(&maxNo); err != nil {
-		return BaseConfirmResult{}, ErrInternal()
-	}
-	now := in.Now.UTC()
-	if _, err := tx.Exec(ctx, `UPDATE collab.baseline SET state = 'superseded', rev = rev + 1, updated_by = $1::uuid, updated_at = $2::timestamptz
-		WHERE tenant_id = $3::uuid AND requirement_id = $4::uuid AND state = 'confirmed'`, nullableScopeUUID(in.ActorID), now, b.Scope.TenantID, b.RequirementID); err != nil {
-		return BaseConfirmResult{}, ErrInternal()
-	}
-	proof, _ := json.Marshal(in.Proof)
 	snapshot := b.Snapshot
 	if len(in.SnapshotOverride) > 0 {
 		snapshot = in.SnapshotOverride
 	}
-	snapshotJSON, _ := json.Marshal(cloneValues(snapshot))
+	finalSnap, serr := validateFinalBaselineSnapshot(snapshot)
+	if serr != nil {
+		return BaseConfirmResult{}, serr
+	}
+	if req.CurrentBaseline != "" {
+		return BaseConfirmResult{}, ErrInvalidEdge("requirement already has an active baseline; create a change request instead")
+	}
+	tpl, tplErr := NewPGTemplateStore(tx).GetByID(ctx, req.TemplateID)
+	if tplErr != nil {
+		if tplErr.Code == CodeNotFound {
+			return BaseConfirmResult{}, ErrInternal()
+		}
+		return BaseConfirmResult{}, tplErr
+	}
+	cfg := tpl.TemplateConfig()
+	cfg.Normalize()
+	if terr := validateBaselineTemplateState(req, cfg); terr != nil {
+		return BaseConfirmResult{}, terr
+	}
+	if rerr := validateBaselineReviewGate(ctx, NewPGReviewStore(tx), req); rerr != nil {
+		return BaseConfirmResult{}, rerr
+	}
+	if cerr := validateBaselineConfirmer(req, cfg, in.ActorID); cerr != nil {
+		return BaseConfirmResult{}, cerr
+	}
+	var maxNo int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(no), 0) FROM collab.baseline WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, req.Scope.TenantID, req.ID).Scan(&maxNo); err != nil {
+		return BaseConfirmResult{}, ErrInternal()
+	}
+	now := in.Now.UTC()
+	proof, _ := json.Marshal(in.Proof)
+	snapshotJSON, _ := json.Marshal(cloneValues(finalSnap))
 	refs, _ := json.Marshal(b.AcceptanceRefs)
 	if len(refs) == 0 || string(refs) == "null" {
 		refs = []byte("[]")
 	}
 	no := maxNo + 1
-	row := tx.QueryRow(ctx, `UPDATE collab.baseline SET no = $1, state = 'confirmed', proof = $2::jsonb, snapshot = $3::jsonb,
-		confirmed_by = $4::uuid, confirmed_at = $5::timestamptz, rev = rev + 1, updated_by = $4::uuid, updated_at = $5::timestamptz
-		WHERE tenant_id = $6::uuid AND id = $7::uuid RETURNING `+baselineColumns,
-		no, proof, snapshotJSON, nullableScopeUUID(in.ActorID), now, b.Scope.TenantID, b.ID)
+	row := tx.QueryRow(ctx, `UPDATE collab.baseline SET no = $1, state = 'confirmed', title = $2::text, target = $3::text, proof = $4::jsonb, snapshot = $5::jsonb,
+		confirmed_by = $6::uuid, confirmed_at = $7::timestamptz, rev = rev + 1, updated_by = $6::uuid, updated_at = $7::timestamptz
+		WHERE tenant_id = $8::uuid AND id = $9::uuid RETURNING `+baselineColumns,
+		no, finalSnap["title"].(string), finalSnap["target"].(string), proof, snapshotJSON, nullableScopeUUID(in.ActorID), now, req.Scope.TenantID, b.ID)
 	confirmed, scanErr := scanBaselineRow(row)
 	if scanErr != nil {
 		return BaseConfirmResult{}, scanErr
 	}
 	var reqRev int64
 	if err := tx.QueryRow(ctx, `UPDATE collab.requirement SET current_baseline = $1::uuid, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
-		WHERE tenant_id = $4::uuid AND id = $5::uuid RETURNING rev`, b.ID, nullableScopeUUID(in.ActorID), now, b.Scope.TenantID, b.RequirementID).Scan(&reqRev); err != nil {
+		WHERE tenant_id = $4::uuid AND id = $5::uuid AND archived_at IS NULL AND handover_lock_id IS NULL AND current_baseline IS NULL RETURNING rev`,
+		confirmed.ID, nullableScopeUUID(in.ActorID), now, req.Scope.TenantID, req.ID).Scan(&reqRev); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BaseConfirmResult{}, ErrRevConflict("requirement state changed; retry")
+		}
 		return BaseConfirmResult{}, ErrInternal()
 	}
 	confirmed.AcceptanceRefs = b.AcceptanceRefs
@@ -945,34 +1527,74 @@ func (s *PGBaselineStore) SupersedeForChange(ctx context.Context, in ChangeAppro
 	if s == nil || s.db == nil || s.tx == nil {
 		return ChangeApproveResult{}, ErrInternal()
 	}
-	src, err := s.GetByID(ctx, in.SourceBaselineID)
+	src0, err := s.GetByID(ctx, in.SourceBaselineID)
 	if err != nil {
 		return ChangeApproveResult{}, err
 	}
-	if src.RequirementID != in.RequirementID {
+	if src0.RequirementID != in.RequirementID {
 		return ChangeApproveResult{}, ErrScopeMismatch("baseline does not belong to requirement")
 	}
+	tenantID := src0.Scope.TenantID
 	tx, txErr := s.tx.Begin(ctx)
 	if txErr != nil {
 		return ChangeApproveResult{}, ErrInternal()
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := lockRequirementForBaseline(ctx, tx, src.Scope.TenantID, in.RequirementID); err != nil {
-		return ChangeApproveResult{}, err
+	// Fixed lock order: requirement -> source baseline -> change request.
+	req, reqErr := lockRequirementForBaseline(ctx, tx, tenantID, src0.RequirementID)
+	if reqErr != nil {
+		return ChangeApproveResult{}, reqErr
+	}
+	if !baselineScopeMatches(src0.Scope, req.Scope) {
+		return ChangeApproveResult{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+	}
+	src, srcErr := scanBaselineRow(tx.QueryRow(ctx, `SELECT `+baselineColumns+` FROM collab.baseline WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, req.Scope.TenantID, in.SourceBaselineID))
+	if srcErr != nil {
+		return ChangeApproveResult{}, srcErr
+	}
+	if src.RequirementID != req.ID || !baselineScopeMatches(src.Scope, req.Scope) {
+		return ChangeApproveResult{}, ErrScopeMismatch("baseline does not belong to requirement")
+	}
+	if src.State != "confirmed" || req.CurrentBaseline != src.ID {
+		return ChangeApproveResult{}, ErrRevConflict("source baseline is no longer current; create a new change request from the current baseline")
+	}
+	change, changeErr := scanChangeRow(tx.QueryRow(ctx, `SELECT `+changeColumns+` FROM collab.change_req WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, in.ChangeID))
+	if changeErr != nil {
+		return ChangeApproveResult{}, changeErr
+	}
+	if !baselineScopeMatches(change.Scope, req.Scope) || change.RequirementID != req.ID || change.FromID != src.ID ||
+		in.RequirementID != change.RequirementID || in.SourceBaselineID != change.FromID {
+		return ChangeApproveResult{}, ErrScopeMismatch("change request does not belong to the source baseline")
+	}
+	if change.Archived() {
+		return ChangeApproveResult{}, ErrInvalidEdge("archived change requests cannot be decided")
+	}
+	if change.State != "pending_confirm" {
+		return ChangeApproveResult{}, ErrRevConflict("change request is stale; refresh and retry")
+	}
+	if change.Rev != in.ChangeRev || (in.ExpectedRev != 0 && in.ExpectedRev != change.Rev) {
+		return ChangeApproveResult{}, ErrRevConflict("")
+	}
+	snapshot, deltaRefs, hasDeltaRefs, merr := mergeDeltaSnapshot(src.Snapshot, change.Delta)
+	if merr != nil {
+		return ChangeApproveResult{}, merr
+	}
+	acceptanceRefs := append([]AcceptanceRef{}, src.AcceptanceRefs...)
+	if hasDeltaRefs {
+		acceptanceRefs = deltaRefs
 	}
 	var maxNo int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(no), 0) FROM collab.baseline WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, src.Scope.TenantID, in.RequirementID).Scan(&maxNo); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(no), 0) FROM collab.baseline WHERE tenant_id = $1::uuid AND requirement_id = $2::uuid`, req.Scope.TenantID, req.ID).Scan(&maxNo); err != nil {
 		return ChangeApproveResult{}, ErrInternal()
 	}
 	now := in.Now.UTC()
 	if _, err := tx.Exec(ctx, `UPDATE collab.baseline SET state = 'superseded', rev = rev + 1, updated_by = $1::uuid, updated_at = $2::timestamptz
-		WHERE tenant_id = $3::uuid AND requirement_id = $4::uuid AND state = 'confirmed'`, nullableScopeUUID(in.ActorID), now, src.Scope.TenantID, in.RequirementID); err != nil {
+		WHERE tenant_id = $3::uuid AND id = $4::uuid AND state = 'confirmed'`, nullableScopeUUID(in.ActorID), now, req.Scope.TenantID, src.ID); err != nil {
 		return ChangeApproveResult{}, ErrInternal()
 	}
-	snapshot := mergeSnapshot(src.Snapshot, in.Delta)
 	snapshotJSON, _ := json.Marshal(snapshot)
 	proof, _ := json.Marshal(in.Proof)
-	refs, _ := json.Marshal(src.AcceptanceRefs)
+	refs, _ := json.Marshal(acceptanceRefs)
 	if len(refs) == 0 || string(refs) == "null" {
 		refs = []byte("[]")
 	}
@@ -986,29 +1608,37 @@ func (s *PGBaselineStore) SupersedeForChange(ctx context.Context, in ChangeAppro
 		$8::uuid, $9, 'confirmed', $10::text, $11::jsonb, $12::text, $13::jsonb, $14::jsonb,
 		$15::uuid, $16::uuid, $6::uuid, $7::timestamptz)
 	RETURNING `+baselineColumns,
-		src.Scope.TenantID, string(src.Scope.Kind), nullableScopeUUID(src.Scope.WorkspaceID), nullableScopeUUID(src.Scope.ProjectID), src.Scope.ScopeKey(),
-		nullableScopeUUID(in.ActorID), now, in.RequirementID, maxNo+1, src.Title, snapshotJSON, src.Target, proof, refs,
-		in.ChangeID, src.ID)
+		req.Scope.TenantID, string(req.Scope.Kind), nullableScopeUUID(req.Scope.WorkspaceID), nullableScopeUUID(req.Scope.ProjectID), req.Scope.ScopeKey(),
+		nullableScopeUUID(in.ActorID), now, req.ID, maxNo+1, snapshot["title"].(string), snapshotJSON, snapshot["target"].(string), proof, refs,
+		change.ID, src.ID)
 	created, scanErr := scanBaselineRow(row)
 	if scanErr != nil {
 		return ChangeApproveResult{}, scanErr
 	}
 	var reqRev int64
 	if err := tx.QueryRow(ctx, `UPDATE collab.requirement SET current_baseline = $1::uuid, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
-		WHERE tenant_id = $4::uuid AND id = $5::uuid RETURNING rev`, created.ID, nullableScopeUUID(in.ActorID), now, src.Scope.TenantID, in.RequirementID).Scan(&reqRev); err != nil {
+		WHERE tenant_id = $4::uuid AND id = $5::uuid AND current_baseline = $6::uuid AND archived_at IS NULL AND handover_lock_id IS NULL RETURNING rev`,
+		created.ID, nullableScopeUUID(in.ActorID), now, req.Scope.TenantID, req.ID, src.ID).Scan(&reqRev); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ChangeApproveResult{}, ErrRevConflict("source baseline is no longer current; create a new change request from the current baseline")
+		}
 		return ChangeApproveResult{}, ErrInternal()
 	}
-	created.AcceptanceRefs = src.AcceptanceRefs
 	proofJSON, _ := json.Marshal(in.Proof)
 	var changeRev int64
 	if err := tx.QueryRow(ctx, `UPDATE collab.change_req SET state = 'confirmed', to_id = $1::uuid,
 		decided_by = $2::uuid, decided_at = $3::timestamptz, decision_proof = $4::jsonb,
 		rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
 		WHERE tenant_id = $5::uuid AND id = $6::uuid AND rev = $7 AND archived_at IS NULL AND state = 'pending_confirm'
-		RETURNING rev`, created.ID, nullableScopeUUID(in.ActorID), now, proofJSON, src.Scope.TenantID, in.ChangeID, in.ChangeRev).Scan(&changeRev); err != nil {
-		return ChangeApproveResult{}, ErrRevConflict("")
+		AND from_id = $8::uuid AND requirement_id = $9::uuid
+		RETURNING rev`, created.ID, nullableScopeUUID(in.ActorID), now, proofJSON, req.Scope.TenantID, change.ID, change.Rev, src.ID, req.ID).Scan(&changeRev); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ChangeApproveResult{}, ErrRevConflict("change request is stale; refresh and retry")
+		}
+		return ChangeApproveResult{}, ErrInternal()
 	}
-	ev := buildBaselineConfirmedEvent(created.Scope, in.RequirementID, created, reqRev, in.ChangeID, in.Kind, in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, "")
+	created.AcceptanceRefs = acceptanceRefs
+	ev := buildBaselineConfirmedEvent(created.Scope, req.ID, created, reqRev, change.ID, change.Kind, in.ActorType, in.ActorID, in.TaskID, in.TraceID, now, "")
 	stored, evErr := insertEventPG(ctx, tx, ev, now)
 	if evErr != nil {
 		return ChangeApproveResult{}, evErr
@@ -1016,5 +1646,5 @@ func (s *PGBaselineStore) SupersedeForChange(ctx context.Context, in ChangeAppro
 	if err := tx.Commit(ctx); err != nil {
 		return ChangeApproveResult{}, ErrInternal()
 	}
-	return ChangeApproveResult{Baseline: created, ChangeID: in.ChangeID, EventID: stored.ID, Seq: stored.Seq}, nil
+	return ChangeApproveResult{Baseline: created, ChangeID: change.ID, EventID: stored.ID, Seq: stored.Seq}, nil
 }

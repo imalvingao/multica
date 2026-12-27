@@ -39,17 +39,24 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
 	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
+	templateStore := collabv1.NewPGTemplateStore(h.DB)
+	reviewStore := collabv1.NewPGReviewStore(h.DB)
 	baselineStore := collabv1.NewPGBaselineStoreWithTx(h.DB, h.TxStarter)
 	changeStore := collabv1.NewPGChangeStoreWithTx(h.DB, h.TxStarter)
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
 		Requirements: reqStore,
-		Templates:    collabv1.NewPGTemplateStore(h.DB),
+		Templates:    templateStore,
 		Notes:        collabv1.NewPGNoteStore(h.DB),
 		Attachments:  collabv1.NewPGAttachmentStore(h.DB),
-		Reviews:      collabv1.NewPGReviewStore(h.DB),
+		Reviews:      reviewStore,
 		Baselines:    baselineStore,
 	})
-	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{Requirements: reqStore, Baselines: baselineStore})
+	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{
+		Requirements: reqStore,
+		Baselines:    baselineStore,
+		Reviews:      reviewStore,
+		Templates:    templateStore,
+	})
 	collabv1.RegisterChangeRoutes(h.CollabV1, collabv1.ChangeDeps{Requirements: reqStore, Baselines: baselineStore, Changes: changeStore})
 	h.CollabV1.RegisterPeopleRoutes()
 }

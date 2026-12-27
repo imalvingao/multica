@@ -507,6 +507,12 @@ func (s *RequirementService) allowedActions(ctx context.Context, ident Identity,
 		actions = append(actions, "update")
 	}
 	if can(PermRequirementTransition) && cfg != nil && st != nil && !st.Terminal {
+		leavingBaselineOK := true
+		if s.Baselines != nil && st.BaselineConfirmed {
+			if _, berr := s.Baselines.CurrentConfirmed(ctx, rec.ID); berr != nil {
+				leavingBaselineOK = false
+			}
+		}
 		for _, edge := range cfg.Edges {
 			if edge.From != rec.State {
 				continue
@@ -522,6 +528,8 @@ func (s *RequirementService) allowedActions(ctx context.Context, ident Identity,
 				if _, berr := s.Baselines.CurrentConfirmed(ctx, rec.ID); berr != nil {
 					continue
 				}
+			} else if !leavingBaselineOK {
+				continue
 			}
 			actions = append(actions, "transition")
 			break

@@ -3,6 +3,7 @@ package collabv1
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,11 +24,12 @@ func newBaselineHarness(t *testing.T) *baselineHarness {
 	h.baseStore = NewMemoryBaselineStore(h.reqStore, h.events)
 	h.changeStore = NewMemoryChangeStore()
 	h.reqSvc.Baselines = h.baseStore
-	h.baseSvc = RegisterBaselineRoutes(h.rt, BaselineDeps{Requirements: h.reqStore, Baselines: h.baseStore})
+	h.baseSvc = RegisterBaselineRoutes(h.rt, BaselineDeps{Requirements: h.reqStore, Baselines: h.baseStore, Reviews: h.revStore, Templates: h.store})
 	h.changeSvc = RegisterChangeRoutes(h.rt, ChangeDeps{Requirements: h.reqStore, Baselines: h.baseStore, Changes: h.changeStore})
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
-	tick := 100
-	now := func() time.Time { tick++; return base.Add(time.Duration(tick) * time.Second) }
+	var tick atomic.Int64
+	tick.Store(100)
+	now := func() time.Time { return base.Add(time.Duration(tick.Add(1)) * time.Second) }
 	h.baseSvc.Now = now
 	h.changeSvc.Now = now
 	return h
@@ -77,6 +79,14 @@ func (h *baselineHarness) setupRequirement(t *testing.T, cfg TemplateConfig) map
 	})
 }
 
+func (h *baselineHarness) passReview(t *testing.T, reqID, user string) {
+	t.Helper()
+	req := requirementData(t, h.getRequirement(t, user, reqID))
+	rec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/reviews", user,
+		jsonBody(map[string]any{"result": "passed", "opinion": "Baseline scope and acceptance reviewed"}), fmt.Sprint(int64(req["rev"].(float64))))
+	decodeSuccess(t, rec, http.StatusCreated)
+}
+
 func (h *baselineHarness) createAndConfirmBaseline(t *testing.T, reqID string) map[string]any {
 	t.Helper()
 	draft := requirementData(t, h.postJSON(t, "/baselines", h.memberA, map[string]any{
@@ -89,6 +99,7 @@ func (h *baselineHarness) createAndConfirmBaseline(t *testing.T, reqID string) m
 		"acceptance_refs": []any{map[string]any{"kind": "final_acceptance", "criteria": "Export reviewed", "assignee": h.memberA}},
 	}, ""))
 	id := draft["id"].(string)
+	h.passReview(t, reqID, h.memberA)
 	rec := h.do(http.MethodPost, APIPrefix+"/baselines/"+id+"/confirm", h.memberA,
 		jsonBody(map[string]any{"proof": map[string]any{"type": "file", "ref": "baseline-proof-1", "note": "Signed"}}),
 		writeHeaders(h.nextKey("confirm"), "1"))
@@ -124,7 +135,11 @@ func TestBaselineChangeLifecycleMemory(t *testing.T) {
 
 	draft := requirementData(t, h.postJSON(t, "/baselines", h.memberA, map[string]any{
 		"scope": h.proj1Scope(), "requirement_id": reqID, "target": "baseline_confirmed",
-		"snapshot": map[string]any{"scope_boundary": "Audit export only", "acceptance_criteria": []any{"CSV verified"}},
+		"snapshot": map[string]any{
+			"scope_boundary": "Audit export only", "acceptance_criteria": []any{"CSV verified"},
+			"constraints": []any{"No schema rewrite"}, "related_roles": []any{"reviewer"},
+			"dependency_risks": []any{"Event retention"},
+		},
 	}, ""))
 	id := draft["id"].(string)
 	if draft["state"] != "draft" {
@@ -134,6 +149,16 @@ func TestBaselineChangeLifecycleMemory(t *testing.T) {
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA,
 		jsonBody(map[string]any{"to": "baseline_confirmed"}), fmt.Sprint(int64(req["rev"].(float64))))
 	assertError(t, rec, http.StatusConflict, CodeBaselineRequired)
+
+	// Initial confirmation requires a passed review record and emits nothing on failure.
+	rec = h.do(http.MethodPost, APIPrefix+"/baselines/"+id+"/confirm", h.memberA,
+		jsonBody(map[string]any{"proof": map[string]any{"type": "file", "ref": "proof-1"}}),
+		writeHeaders(h.nextKey("confirm-no-review"), "1"))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeEvidenceRequired)
+	if len(h.events.Events()) != 0 || requirementData(t, h.getRequirement(t, h.memberA, reqID))["current_baseline"] != nil {
+		t.Fatalf("failed confirmation emitted events or moved pointer")
+	}
+	h.passReview(t, reqID, h.memberA)
 
 	// Confirm baseline.
 	rec = h.do(http.MethodPost, APIPrefix+"/baselines/"+id+"/confirm", h.memberA,
