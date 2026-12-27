@@ -54,6 +54,38 @@ into a new schema before downgrading).
 - The upstream `audit_event` table remains append-only (database trigger).
   `PGAuditQuery` queries it without modifying its schema.
 
+### Transactional subscriber fan-out
+
+The trace service supports committing an event together with durable
+downstream fan-out rows:
+
+- `EventTxSubscriber` implements
+  `HandleEventTx(ctx, tx pgx.Tx, event EventEnvelope) error`. The subscriber
+  runs on the same transaction that appended the event, so a subscriber error
+  or transaction failure rolls back the event and all subscriber writes.
+- `EventCommitHook` implements `EventCommitted(ctx, event EventEnvelope)`. It is
+  an optional best-effort callback invoked after commit for immediate delivery;
+  callers must not rely on it for durability.
+- `Service.Tx` supplies the transaction beginner used by `AppendEvent`. When
+  `Subscriber` implements `EventTxSubscriber`, `Events` implements an internal
+  transactional appender (`AppendTx`), and `Tx` is configured, `AppendEvent`
+  begins a transaction, appends the event, runs the subscriber, commits, and
+  then invokes `DeliverCommitted`. Any failure or commit error returns the zero
+  envelope after rollback.
+- `Service.AppendEventTx(ctx, tx, input)` appends and invokes the transactional
+  subscriber inside a caller-owned transaction without committing. The caller
+  commits or rolls back the transaction and calls `Service.DeliverCommitted`
+  after a successful commit. A subscriber error is returned wrapped and the
+  caller should roll back.
+- When the configured subscriber is not transactional or `Service.Tx` is nil,
+  `AppendEvent` falls back to `Events.Append` followed by the non-transactional
+  `EventSubscriber.HandleEvent` call; in that fallback the persisted event is
+  returned alongside any subscriber error.
+- The production route wiring sets `Service.Tx` to the server transaction
+  starter and uses the in-app notice service as the subscriber, so process
+  event persistence and notice outbox fan-out are atomic. The notice worker
+  drains committed outbox rows and recovers rows left pending by a crash.
+
 ## Endpoints
 
 ### `GET /events`
@@ -203,14 +235,23 @@ process event:
 | `agent_failed` | `agent.failed` |
 
 The stored payload includes `failure_kind`, `reason`, `error_code`, `retryable`,
-and `task_id` when supplied. After persistence, the service invokes an optional
-`Notifier` with the stored event so a notification/alert adapter can deliver it.
-When no `Notifier` is configured, an optional `Subscriber` receives the stored
-failure event instead; configured subscribers also receive every event appended
-through `AppendEvent`. A notifier or subscriber failure is returned alongside
-the stored event; the event remains persisted and queryable via
-`QueryFailures` or `GET /events?failure_kind=...`. The in-app notice slice
-(`internal/collab/notice`, see `collab-notice-v1.md`) consumes these ports.
+and `task_id` when supplied. Failure delivery follows the configured ports:
+
+- When `Notifier` is set, `ReportFailure` persists the event without invoking
+  the subscriber and then calls `Notifier.NotifyFailure` with the stored event
+  so a notification/alert adapter can deliver it. A notifier failure is
+  returned alongside the persisted event; the event remains persisted and
+  queryable via `QueryFailures` or `GET /events?failure_kind=...`.
+- When `Notifier` is nil and `Subscriber` is set, `ReportFailure` routes the
+  failure event through `appendEvent` with subscriber notification enabled. If
+  the subscriber supports transactional handling and `Service.Tx` is configured,
+  the failure event and subscriber fan-out commit atomically and a subscriber
+  error rolls the transaction back. In the non-transactional fallback the
+  persisted event is returned alongside any subscriber error.
+- Configured subscribers also receive every event appended through
+  `AppendEvent`. The in-app notice slice (`internal/collab/notice`, see
+  `collab-notice-v1.md`) consumes these ports; production wiring uses the
+  transactional subscriber route without a separate notifier.
 
 ## FDM read sample
 
@@ -275,6 +316,7 @@ shared or production database.
   database audit sink delegates to the existing upstream audit recorder, whose
   IP handling is unchanged.
 - Failure notifications are delivered through the injected `Notifier` (or
-  `Subscriber` when no notifier is set); this slice does not add a standalone
-  worker or external channel integration. The in-app notice slice provides
-  outbox-backed delivery and its own worker tick entry point.
+  transactional/non-transactional `Subscriber` when no notifier is set); this
+  slice does not add a standalone worker or external channel integration. The
+  in-app notice slice provides outbox-backed delivery and the runtime worker
+  that drains it.

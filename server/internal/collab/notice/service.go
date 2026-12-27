@@ -7,14 +7,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/collab/trace"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
 
 const (
-	defaultLeaseDuration = 30 * time.Second
-	defaultMaxAttempts   = 6
-	maxBackoff           = 16 * time.Second
+	defaultLeaseDuration      = 30 * time.Second
+	defaultMaxAttempts        = 6
+	maxBackoff                = 16 * time.Second
+	defaultWorkerPollInterval = time.Second
+	defaultWorkerBatchSize    = 100
 )
 
 // Service coordinates event classification, deduplicated notice creation and
@@ -32,6 +35,11 @@ type Service struct {
 	// failure moves the row to dead. Defaults to 6 (attempts 1-5 back off
 	// 1/2/4/8/16s, attempt 6 marks dead).
 	MaxAttempts int
+	// PollInterval controls the runtime worker tick when Run is active.
+	// Defaults to 1 second.
+	PollInterval time.Duration
+	// BatchSize bounds each claim cycle in the runtime worker. Defaults to 100.
+	BatchSize int
 }
 
 // NewService builds a notice service.
@@ -66,25 +74,79 @@ func (s *Service) maxAttempts() int {
 	return defaultMaxAttempts
 }
 
-// HandleEvent subscribes to persisted process events and enqueues one outbox
-// row per recipient for key notice types. It returns an error only when
-// enqueueing fails; delivery failures are audited and retried through the
-// outbox so a subscriber problem never rejects the persisted event.
+// HandleEvent subscribes to persisted process events in non-transactional
+// mode: it consumes the event, enqueues one outbox row per recipient and then
+// attempts best-effort immediate delivery. AppendEvent uses HandleEventTx when
+// transactional storage is wired so enqueueing commits with the event.
 func (s *Service) HandleEvent(ctx context.Context, ev trace.EventEnvelope) error {
 	if s == nil || s.Store == nil {
 		return fmt.Errorf("notice store is required")
+	}
+	if err := s.handleEventWithStore(ctx, s.Store, ev); err != nil {
+		return err
+	}
+	if err := s.processPendingForEvent(ctx, ev); err != nil {
+		typ, _ := Classify(ev)
+		s.auditEventFailure(ev, typ, "claim_error")
+	}
+	return nil
+}
+
+// HandleEventTx implements trace.EventTxSubscriber. It records the notice
+// consumer marker and enqueues every recipient outbox row inside the source
+// transaction, so a failure or crash rolls back the whole fan-out.
+func (s *Service) HandleEventTx(ctx context.Context, tx pgx.Tx, ev trace.EventEnvelope) error {
+	if s == nil || s.Store == nil {
+		return fmt.Errorf("notice store is required")
+	}
+	if tx == nil {
+		return fmt.Errorf("notice transaction is required")
+	}
+	txStore, ok := s.Store.(interface {
+		WithQuerier(trace.DBQuerier) Store
+	})
+	if !ok {
+		return fmt.Errorf("notice store does not support transactions")
+	}
+	return s.handleEventWithStore(ctx, txStore.WithQuerier(tx), ev)
+}
+
+// EventCommitted implements trace.EventCommitHook. Immediate delivery is
+// best-effort after commit; durable pending rows are drained by the runtime
+// worker if this process stops.
+func (s *Service) EventCommitted(ctx context.Context, ev trace.EventEnvelope) {
+	if s == nil || s.Store == nil {
+		return
+	}
+	if err := s.processPendingForEvent(ctx, ev); err != nil {
+		typ, _ := Classify(ev)
+		s.auditEventFailure(ev, typ, "claim_error")
+	}
+}
+
+func (s *Service) handleEventWithStore(ctx context.Context, store Store, ev trace.EventEnvelope) error {
+	if store == nil {
+		return fmt.Errorf("notice store is required")
+	}
+	now := s.now()
+	consumed, err := store.MarkEventConsumed(ctx, ev.TenantID, ev.EventID, ev.Scope, ev.Actor.ActorUUID(), now)
+	if err != nil {
+		return fmt.Errorf("mark notice event consumed: %w", err)
+	}
+	if !consumed {
+		return nil
 	}
 	typ, ok := Classify(ev)
 	if !ok {
 		return nil
 	}
-	recipients := ExtractRecipients(ev)
-	if len(recipients) == 0 {
+	resolution := ResolveRecipients(ev, typ)
+	if len(resolution.Recipients) == 0 {
+		s.auditEventFailure(ev, typ, resolution.Reason)
 		return nil
 	}
-	now := s.now()
 	createdBy := ev.Actor.ActorUUID()
-	for _, recipient := range recipients {
+	for _, recipient := range resolution.Recipients {
 		row := OutboxRecord{
 			ID:          uuid.NewString(),
 			TenantID:    ev.TenantID,
@@ -100,12 +162,9 @@ func (s *Service) HandleEvent(ctx context.Context, ev trace.EventEnvelope) error
 			NextAt:      now,
 			Status:      OutboxPending,
 		}
-		if _, _, err := s.Store.EnqueueOutbox(ctx, row); err != nil {
+		if _, _, err := store.EnqueueOutbox(ctx, row); err != nil {
 			return fmt.Errorf("enqueue notice for event %s: %w", ev.EventID, err)
 		}
-	}
-	if err := s.processPendingForEvent(ctx, ev); err != nil {
-		s.auditEventFailure(ev, typ, "claim_error")
 	}
 	return nil
 }
@@ -203,6 +262,47 @@ func (s *Service) ProcessDue(ctx context.Context, limit int) (int, error) {
 	return processed, firstErr
 }
 
+// Run is the runtime outbox worker. It drains due notice rows in bounded
+// claims, looping immediately while a full batch was processed so a backlog
+// larger than one claim batch is not stranded. It returns when ctx is
+// cancelled and performs no work when the store is nil.
+func (s *Service) Run(ctx context.Context) {
+	if s == nil || s.Store == nil || ctx == nil {
+		return
+	}
+	interval := s.PollInterval
+	if interval <= 0 {
+		interval = defaultWorkerPollInterval
+	}
+	batch := s.BatchSize
+	if batch <= 0 {
+		batch = defaultWorkerBatchSize
+	}
+	s.drainDue(ctx, batch)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.drainDue(ctx, batch)
+		}
+	}
+}
+
+func (s *Service) drainDue(ctx context.Context, batch int) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		processed, err := s.ProcessDue(ctx, batch)
+		if err != nil || processed < batch {
+			return
+		}
+	}
+}
+
 func (s *Service) deliverRow(ctx context.Context, row OutboxRecord, now time.Time, known *trace.EventEnvelope) error {
 	recipient, ok := parseDestination(row.Destination)
 	if !ok {
@@ -255,7 +355,7 @@ func (s *Service) deliverRow(ctx context.Context, row OutboxRecord, now time.Tim
 	if !canonicalUUID(updatedBy) {
 		updatedBy = systemActorUUID
 	}
-	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, OutboxSent, now, nil, now, updatedBy); err != nil {
+	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, row.Rev, OutboxSent, now, nil, now, updatedBy); err != nil {
 		return fmt.Errorf("complete sent outbox row %s: %w", row.ID, err)
 	}
 	s.auditOutbox(row, ev, typ, "success", "", nil)
@@ -267,7 +367,7 @@ func (s *Service) finishPermanent(ctx context.Context, row OutboxRecord, ev trac
 	if !canonicalUUID(actor) {
 		actor = systemActorUUID
 	}
-	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, OutboxFailed, now, nil, now, actor); err != nil {
+	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, row.Rev, OutboxFailed, now, nil, now, actor); err != nil {
 		return fmt.Errorf("complete failed outbox row %s: %w", row.ID, err)
 	}
 	s.auditOutbox(row, ev, typ, "failure", reason, nil)
@@ -280,7 +380,7 @@ func (s *Service) finishRetryable(ctx context.Context, row OutboxRecord, ev trac
 		actor = systemActorUUID
 	}
 	if row.Attempt >= s.maxAttempts() {
-		if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, OutboxDead, now, nil, now, actor); err != nil {
+		if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, row.Rev, OutboxDead, now, nil, now, actor); err != nil {
 			return fmt.Errorf("dead-letter outbox row %s: %w", row.ID, err)
 		}
 		s.auditOutbox(row, ev, typ, "failure", "max_attempts_exhausted", nil)
@@ -288,7 +388,7 @@ func (s *Service) finishRetryable(ctx context.Context, row OutboxRecord, ev trac
 	}
 	delay := backoffFor(row.Attempt)
 	nextAt := now.Add(delay)
-	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, OutboxPending, nextAt, nil, now, actor); err != nil {
+	if err := s.Store.CompleteOutbox(ctx, row.TenantID, row.ID, row.Attempt, row.Rev, OutboxPending, nextAt, nil, now, actor); err != nil {
 		return fmt.Errorf("reschedule outbox row %s: %w", row.ID, err)
 	}
 	s.auditOutbox(row, ev, typ, "failure", "delivery_error", map[string]any{
@@ -311,44 +411,79 @@ func backoffFor(attempt int) time.Duration {
 	return delay
 }
 
-// RetryOutbox manually resets a non-sent outbox row (dead, failed, pending) to
-// pending with attempt zero while keeping its original ID, event ID and
-// destination. The caller then processes it with ProcessDue or the worker.
-func (s *Service) RetryOutbox(ctx context.Context, tenantID, outboxID, actorID string) (OutboxRecord, bool, error) {
+// RetryOutbox manually resets a failed or dead notice outbox row to pending
+// with attempt zero while keeping its original ID, event ID and destination.
+// Only rows with the notice: destination and no active lease are eligible;
+// other consumers, sent/pending/leased rows and other tenants are unchanged.
+// The caller must present an authorized identity holding scope-admin
+// permission (policy.manage) on the row's scope.
+func (s *Service) RetryOutbox(ctx context.Context, actor collabv1.Identity, tenantID, outboxID, reason string) (OutboxRecord, bool, error) {
 	if s == nil || s.Store == nil {
 		return OutboxRecord{}, false, fmt.Errorf("notice store is required")
 	}
 	if !canonicalUUID(tenantID) || !canonicalUUID(outboxID) {
 		return OutboxRecord{}, false, fmt.Errorf("tenant_id and outbox id must be canonical UUIDs")
 	}
+	if s.Authorizer == nil {
+		return OutboxRecord{}, false, fmt.Errorf("notice authorizer is required")
+	}
+	if actor.TenantID == "" || actor.TenantID != tenantID {
+		return OutboxRecord{}, false, collabv1.ErrNotFound()
+	}
+	rec, found, err := s.Store.GetOutbox(ctx, tenantID, outboxID)
+	if err != nil {
+		return OutboxRecord{}, false, fmt.Errorf("load outbox row: %w", err)
+	}
+	if !found {
+		return OutboxRecord{}, false, nil
+	}
+	if !strings.HasPrefix(rec.Destination, NoticeDestinationPrefix) ||
+		(rec.Status != OutboxFailed && rec.Status != OutboxDead) || rec.Lease != nil {
+		return rec, false, nil
+	}
+	if actor.TenantID != rec.TenantID {
+		return OutboxRecord{}, false, collabv1.ErrNotFound()
+	}
+	if _, authErr := s.Authorizer.AuthorizeScope(ctx, actor, collabv1.PermPolicyManage, rec.Scope); authErr != nil {
+		return OutboxRecord{}, false, authErr
+	}
+	actorID := actor.ActorID()
 	if !canonicalUUID(actorID) {
 		actorID = systemActorUUID
 	}
 	now := s.now()
-	rec, changed, err := s.Store.RetryOutbox(ctx, tenantID, outboxID, now, actorID)
+	updated, changed, err := s.Store.RetryOutbox(ctx, tenantID, outboxID, now, actorID)
 	if err != nil {
 		return OutboxRecord{}, false, fmt.Errorf("retry outbox row: %w", err)
 	}
 	if !changed {
-		return rec, false, nil
+		return updated, false, nil
 	}
 	if s.Audit != nil {
+		actorType := actor.ActorType
+		if actorType == "" {
+			actorType = "user"
+		}
+		metadata := map[string]any{"attempt": 0}
+		if strings.TrimSpace(reason) != "" {
+			metadata["reason_present"] = true
+		}
 		s.Audit.Record(ctx, collabv1.AuditRecord{
 			OccurredAt:  now,
-			TenantID:    rec.Scope.TenantID,
-			WorkspaceID: rec.Scope.WorkspaceID,
-			ProjectID:   rec.Scope.ProjectID,
+			TenantID:    updated.Scope.TenantID,
+			WorkspaceID: updated.Scope.WorkspaceID,
+			ProjectID:   updated.Scope.ProjectID,
 			Category:    collabv1.AuditCategoryCollab,
 			Action:      "notice.outbox.retry",
-			ActorType:   "user",
+			ActorType:   actorType,
 			ActorID:     actorID,
 			TargetType:  "notice_outbox",
-			TargetID:    rec.ID,
+			TargetID:    updated.ID,
 			Result:      "success",
-			Metadata:    map[string]any{"attempt": 0},
+			Metadata:    metadata,
 		})
 	}
-	return rec, true, nil
+	return updated, true, nil
 }
 
 func parseDestination(destination string) (string, bool) {
@@ -606,12 +741,38 @@ func (s *Service) List(ctx context.Context, id collabv1.Identity, scope collabv1
 		afterID = records[len(records)-1].ID
 	}
 	if opts.ID != "" && len(got) == 0 {
-		metadata := map[string]any{}
-		reason := "not_found_or_denied"
 		if deniedFound {
-			reason = "permission_denied"
+			s.auditReadDenial(ctx, id, deniedScope, scope, opts.ID, "permission_denied", requestID, map[string]any{})
+		} else {
+			// A state/type filter mismatch on the caller's own notice is not a
+			// denial. Only audit a true missing, non-owned or permission-denied
+			// direct lookup.
+			owned, found, getErr := s.Store.GetNotice(ctx, tenantID, userID, opts.ID)
+			if getErr != nil {
+				return ListResult{}, collabv1.ErrInternal()
+			}
+			if !found {
+				s.auditReadDenial(ctx, id, collabv1.Scope{}, scope, opts.ID, "not_found_or_denied", requestID, map[string]any{})
+			} else {
+				if s.Events != nil {
+					ev, evFound, evErr := s.Events.GetEvent(ctx, tenantID, owned.EventID)
+					if evErr != nil {
+						return ListResult{}, collabv1.ErrInternal()
+					}
+					if evFound {
+						if typ, classified := Classify(ev); classified {
+							allowed, authErr := s.authorizeNoticeRead(ctx, id, ev, typ)
+							if authErr != nil {
+								return ListResult{}, authErr
+							}
+							if !allowed {
+								s.auditReadDenial(ctx, id, owned.Scope, scope, opts.ID, "permission_denied", requestID, map[string]any{})
+							}
+						}
+					}
+				}
+			}
 		}
-		s.auditReadDenial(ctx, id, deniedScope, scope, opts.ID, reason, requestID, metadata)
 	}
 	result := ListResult{Items: make([]NoticeView, 0, len(got))}
 	if len(got) > limit {
@@ -867,4 +1028,6 @@ func (s *Service) MarkRead(ctx context.Context, id collabv1.Identity, noticeID s
 }
 
 var _ trace.EventSubscriber = (*Service)(nil)
+var _ trace.EventTxSubscriber = (*Service)(nil)
+var _ trace.EventCommitHook = (*Service)(nil)
 var _ trace.FailureNotifier = (*Service)(nil)

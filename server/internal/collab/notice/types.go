@@ -256,10 +256,66 @@ func failureNoticeType(eventType string) (NoticeType, bool) {
 	}
 }
 
+// categoryNoticeType maps an explicit state-category/notification hint field
+// to a notice type supported by the event family.
+func categoryNoticeType(ev trace.EventEnvelope, allowed ...NoticeType) (NoticeType, bool) {
+	raw := payloadString(ev, "to_state_category", "state_category", "notice_type", "notice_hint")
+	if raw == "" {
+		return "", false
+	}
+	var hint NoticeType
+	switch normalizeState(raw) {
+	case "review_pending", "review", "reviewing", "in_review", "to_review", "pending_review":
+		hint = TypeReviewPending
+	case "baseline_pending", "baseline", "to_baseline_confirm", "baseline_review", "pending_baseline":
+		hint = TypeBaselinePending
+	case "handover_pending", "handover", "handing_over", "pending_handover":
+		hint = TypeHandoverPending
+	case "gate_pending", "gate", "check_pending", "pending_gate":
+		hint = TypeGatePending
+	case "acceptance_pending", "acceptance", "accepting", "pending_acceptance":
+		hint = TypeAcceptancePending
+	case "returned", "return", "rejected", "reject", "revoked", "revoke", "rework", "send_back", "reopened":
+		hint = TypeReturned
+	case "status_changed", "changed", "updated", "status":
+		hint = TypeStatusChanged
+	default:
+		return "", false
+	}
+	for _, typ := range allowed {
+		if typ == hint {
+			return hint, true
+		}
+	}
+	return "", false
+}
+
+func hasExplicitReturn(ev trace.EventEnvelope, result string) bool {
+	return isReturnMarker(result) || payloadBool(ev, "returned", "is_returned")
+}
+
+func hasExplicitPending(ev trace.EventEnvelope, result string) bool {
+	if payloadBool(ev, "pending", "is_pending") {
+		return true
+	}
+	switch normalizeState(result) {
+	case "pending", "waiting", "requested", "created":
+		return true
+	default:
+		return false
+	}
+}
+
 func classifyRequirementTransition(ev trace.EventEnvelope) NoticeType {
 	action := payloadString(ev, "action", "result", "decision")
-	if isReturnMarker(action) || payloadBool(ev, "returned", "is_returned") {
+	if hasExplicitReturn(ev, action) {
 		return TypeReturned
+	}
+	if hint, ok := categoryNoticeType(ev, TypeReviewPending, TypeBaselinePending, TypeHandoverPending, TypeAcceptancePending, TypeReturned, TypeStatusChanged); ok {
+		return hint
+	}
+	if payloadBool(ev, "pending", "is_pending") {
+		return TypeStatusChanged
 	}
 	to := normalizeState(payloadString(ev, "to_state", "to", "state", "new_state", "target_state"))
 	switch {
@@ -279,10 +335,16 @@ func classifyRequirementTransition(ev trace.EventEnvelope) NoticeType {
 }
 
 func classifyHandoverDecision(ev trace.EventEnvelope) NoticeType {
-	action := payloadString(ev, "action", "result", "decision", "status")
-	switch {
-	case isReturnMarker(action):
+	action := normalizeState(payloadString(ev, "action", "result", "decision", "status"))
+	if hasExplicitReturn(ev, action) {
 		return TypeReturned
+	}
+	if hint, ok := categoryNoticeType(ev, TypeHandoverPending, TypeReturned, TypeStatusChanged); ok {
+		return hint
+	}
+	switch {
+	case payloadBool(ev, "pending", "is_pending"):
+		return TypeHandoverPending
 	case action == "remind" || action == "reminded" || action == "pending" || action == "requested" || action == "request":
 		return TypeHandoverPending
 	default:
@@ -291,27 +353,31 @@ func classifyHandoverDecision(ev trace.EventEnvelope) NoticeType {
 }
 
 func classifyGate(ev trace.EventEnvelope) NoticeType {
-	result := payloadString(ev, "result", "action", "decision", "vote", "status", "state")
-	switch {
-	case isReturnMarker(result):
+	result := normalizeState(payloadString(ev, "result", "action", "decision", "vote", "status", "state"))
+	if hasExplicitReturn(ev, result) {
 		return TypeReturned
-	case result == "pending" || result == "waiting" || result == "requested" || result == "":
-		return TypeGatePending
-	default:
-		return TypeStatusChanged
 	}
+	if hint, ok := categoryNoticeType(ev, TypeGatePending, TypeReturned, TypeStatusChanged); ok {
+		return hint
+	}
+	if hasExplicitPending(ev, result) {
+		return TypeGatePending
+	}
+	return TypeStatusChanged
 }
 
 func classifyAcceptance(ev trace.EventEnvelope) NoticeType {
-	result := payloadString(ev, "result", "action", "decision", "status", "state")
-	switch {
-	case isReturnMarker(result):
+	result := normalizeState(payloadString(ev, "result", "action", "decision", "status", "state"))
+	if hasExplicitReturn(ev, result) {
 		return TypeReturned
-	case result == "pending" || result == "waiting" || result == "created" || result == "requested" || result == "":
-		return TypeAcceptancePending
-	default:
-		return TypeStatusChanged
 	}
+	if hint, ok := categoryNoticeType(ev, TypeAcceptancePending, TypeReturned, TypeStatusChanged); ok {
+		return hint
+	}
+	if hasExplicitPending(ev, result) {
+		return TypeAcceptancePending
+	}
+	return TypeStatusChanged
 }
 
 func isReturnMarker(value string) bool {
@@ -357,9 +423,31 @@ func payloadBool(ev trace.EventEnvelope, keys ...string) bool {
 	return false
 }
 
-// recipientKeys are event payload/refs fields that may carry explicit recipient
-// user IDs. Explicit recipient lists take precedence; the event actor is used
-// as a fallback only when no explicit recipient is present.
+// Recipient resolution sources and diagnostic reasons. Missing-recipient
+// reasons are recorded as desensitized audit reason codes.
+const (
+	RecipientSourceExplicit      = "explicit"
+	RecipientSourceActorFallback = "actor_fallback"
+
+	RecipientReasonAgentOnly = "agent_only_recipients"
+	RecipientReasonInvalid   = "invalid_recipients"
+	RecipientReasonEmpty     = "empty_recipients"
+	RecipientReasonMissing   = "missing_recipient"
+)
+
+// RecipientResolution is the deterministic outcome of resolving people who
+// should receive an in-app notice for an event.
+type RecipientResolution struct {
+	Recipients []string
+	Source     string
+	Explicit   bool
+	Reason     string
+}
+
+// recipientKeys are event payload/refs fields that carry explicit recipient
+// user IDs. Explicit recipient fields are authoritative: when any recipient
+// field is present, a human actor is never substituted for unresolved
+// recipients.
 var recipientKeys = []string{
 	"recipient_ids", "recipient_id", "recipients",
 	"receivers", "remaining_receivers",
@@ -377,23 +465,35 @@ var recipientKeys = []string{
 	"user_ids", "user_id", "users",
 	"manager_user_id", "manager_id",
 	"role_assignee_id", "role_owner_id",
-	"created_by", "decided_by",
 }
 
-// ExtractRecipients returns the sorted, deduplicated recipient user IDs for an
-// event. Receivers marked as agents are skipped because in-app inboxes belong
-// to people. When no explicit recipient is present, a human actor is the
-// fallback recipient.
-func ExtractRecipients(ev trace.EventEnvelope) []string {
+// ResolveRecipients resolves recipient user IDs for an event and notice type.
+// Explicit recipient fields always win. If explicit fields exist but resolve
+// to no human user (for example agent-only or malformed values), delivery is
+// skipped with a diagnostic reason. The event actor is used only when the
+// event carries no explicit recipient field at all and the notice type is the
+// informational status_changed category.
+func ResolveRecipients(ev trace.EventEnvelope, typ NoticeType) RecipientResolution {
 	seen := map[string]bool{}
+	explicit := false
+	sawAgent := false
+	sawInvalid := false
+	sawValue := false
 	add := func(raw string) {
-		id := strings.ToLower(strings.TrimSpace(raw))
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		sawValue = true
+		id := strings.ToLower(trimmed)
 		if collabv1.ValidUUID(id) {
 			seen[id] = true
+			return
 		}
+		sawInvalid = true
 	}
 	collect := func(value any) {
-		collectRecipientValue(value, add)
+		collectRecipientValue(value, add, &sawAgent, &sawInvalid, &sawValue)
 	}
 	for _, source := range []map[string]any{ev.Payload, ev.Refs} {
 		if source == nil {
@@ -401,21 +501,55 @@ func ExtractRecipients(ev trace.EventEnvelope) []string {
 		}
 		for _, key := range recipientKeys {
 			if value, ok := source[key]; ok {
+				explicit = true
 				collect(value)
 			}
 		}
 		// Baseline snapshots pin acceptance assignees inside acceptance_refs.
-		collectAcceptanceRefs(source["acceptance_refs"], collect)
-	}
-	if len(seen) == 0 && ev.Actor.Type == "user" && ev.Actor.ID != nil {
-		add(*ev.Actor.ID)
+		if value, ok := source["acceptance_refs"]; ok {
+			explicit = true
+			collectAcceptanceRefs(value, collect)
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for id := range seen {
 		out = append(out, id)
 	}
 	sort.Strings(out)
-	return out
+	if len(out) > 0 {
+		return RecipientResolution{Recipients: out, Source: RecipientSourceExplicit, Explicit: explicit}
+	}
+	if explicit {
+		reason := RecipientReasonInvalid
+		switch {
+		case sawAgent:
+			reason = RecipientReasonAgentOnly
+		case sawInvalid || sawValue:
+			reason = RecipientReasonInvalid
+		default:
+			reason = RecipientReasonEmpty
+		}
+		return RecipientResolution{Explicit: true, Reason: reason}
+	}
+	if typ == TypeStatusChanged && ev.Actor.Type == "user" && ev.Actor.ID != nil {
+		actorID := strings.ToLower(strings.TrimSpace(*ev.Actor.ID))
+		if collabv1.ValidUUID(actorID) {
+			return RecipientResolution{
+				Recipients: []string{actorID},
+				Source:     RecipientSourceActorFallback,
+			}
+		}
+	}
+	return RecipientResolution{Reason: RecipientReasonMissing}
+}
+
+// ExtractRecipients returns resolved recipients for an informational
+// status_changed event, including the human-actor fallback when no explicit
+// recipient field exists. Delivery code must call ResolveRecipients with the
+// classified notice type so pending/returned types never fall back to the
+// initiator.
+func ExtractRecipients(ev trace.EventEnvelope) []string {
+	return ResolveRecipients(ev, TypeStatusChanged).Recipients
 }
 
 func collectAcceptanceRefs(value any, collect func(any)) {
@@ -443,36 +577,60 @@ func collectAcceptanceRefs(value any, collect func(any)) {
 	}
 }
 
-func collectRecipientValue(value any, add func(string)) {
+func collectRecipientValue(value any, add func(string), sawAgent, sawInvalid, sawValue *bool) {
 	switch v := value.(type) {
+	case nil:
+		return
 	case string:
+		if strings.TrimSpace(v) != "" {
+			*sawValue = true
+		}
 		add(v)
 	case []string:
 		for _, item := range v {
-			add(item)
+			collectRecipientValue(item, add, sawAgent, sawInvalid, sawValue)
 		}
 	case []any:
 		for _, item := range v {
-			collectRecipientValue(item, add)
+			collectRecipientValue(item, add, sawAgent, sawInvalid, sawValue)
 		}
 	case map[string]string:
 		if isAgentReceiver(v["kind"]) || isAgentReceiver(v["type"]) {
+			*sawAgent = true
+			*sawValue = true
 			return
 		}
+		matched := false
 		for _, key := range []string{"id", "user_id", "user", "assignee"} {
 			if raw, ok := v[key]; ok {
-				add(raw)
+				matched = true
+				collectRecipientValue(raw, add, sawAgent, sawInvalid, sawValue)
 			}
+		}
+		if !matched && len(v) > 0 {
+			*sawInvalid = true
+			*sawValue = true
 		}
 	case map[string]any:
 		if isAgentReceiver(stringField(v["kind"])) || isAgentReceiver(stringField(v["type"])) {
+			*sawAgent = true
+			*sawValue = true
 			return
 		}
+		matched := false
 		for _, key := range []string{"id", "user_id", "user", "assignee"} {
 			if raw, ok := v[key]; ok {
-				collectRecipientValue(raw, add)
+				matched = true
+				collectRecipientValue(raw, add, sawAgent, sawInvalid, sawValue)
 			}
 		}
+		if !matched && len(v) > 0 {
+			*sawInvalid = true
+			*sawValue = true
+		}
+	case float64, int, int64, bool:
+		*sawInvalid = true
+		*sawValue = true
 	}
 }
 

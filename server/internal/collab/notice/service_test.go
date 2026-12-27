@@ -683,7 +683,7 @@ func TestDeliveryBackoffDeadLetterAndManualRetry(t *testing.T) {
 	reader.failures = 0
 	reader.mu.Unlock()
 	oldRev := row.Rev
-	retried, changed, err := svc.RetryOutbox(h.ctx, h.tenantA, row.ID, h.memberA)
+	retried, changed, err := svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, row.ID, "manual retry")
 	if err != nil || !changed {
 		t.Fatalf("RetryOutbox() = %+v, %v, %v", retried, changed, err)
 	}
@@ -706,7 +706,7 @@ func TestDeliveryBackoffDeadLetterAndManualRetry(t *testing.T) {
 	if res, listErr := h.list(h.memberA, h.scopeTenantA(), ListOptions{}, 10); listErr != nil || len(res.Items) != 1 {
 		t.Fatalf("notices after manual retry = %+v, %v; want 1", res, listErr)
 	}
-	if _, changed, err := svc.RetryOutbox(h.ctx, h.tenantA, row.ID, h.memberA); err != nil || changed {
+	if _, changed, err := svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, row.ID, "manual retry"); err != nil || changed {
 		t.Fatalf("RetryOutbox(sent) changed = %v, err = %v; want unchanged", changed, err)
 	}
 }
@@ -807,11 +807,315 @@ func TestMemoryStoreClaimLeaseExpiryAndEnqueueDedupe(t *testing.T) {
 	if err != nil || len(reclaimed) != 1 || reclaimed[0].Attempt != 2 {
 		t.Fatalf("ClaimOutbox(expired lease) = %+v, %v", reclaimed, err)
 	}
-	// Stale attempt cannot complete the row.
-	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, first.ID, 1, OutboxSent, h.now, nil, h.now, h.memberA); err == nil {
+	// Stale attempt or claim rev cannot complete the row.
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, first.ID, 1, claimed[0].Rev, OutboxSent, h.now, nil, h.now, h.memberA); err == nil {
 		t.Error("CompleteOutbox with stale attempt must fail")
 	}
-	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, first.ID, 2, OutboxSent, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err != nil {
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, first.ID, 2, claimed[0].Rev, OutboxSent, h.now, nil, h.now, h.memberA); err == nil {
+		t.Error("CompleteOutbox with stale claim rev must fail")
+	}
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, first.ID, 2, reclaimed[0].Rev, OutboxSent, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err != nil {
 		t.Fatalf("CompleteOutbox() error = %v", err)
 	}
+}
+
+func TestHandleEventRecipientIsolationAndDiagnostics(t *testing.T) {
+	h := newNoticeFixture(t)
+
+	// Actor A, designated recipient B and unrelated creator C: only B receives.
+	ev := h.appendEvent("handover.created", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+		"handover_id":   testUUID(251),
+		"created_by":    h.adminA,
+		"recipient_ids": []any{h.memberB},
+	}, map[string]any{})
+	if err := h.svc.HandleEvent(h.ctx, ev); err != nil {
+		t.Fatalf("HandleEvent() error = %v", err)
+	}
+	for _, user := range []string{h.memberB} {
+		res, listErr := h.list(user, h.scopeTenantA(), ListOptions{}, 10)
+		if listErr != nil || len(res.Items) != 1 || res.Items[0].UserID != user {
+			t.Fatalf("designated recipient %s notices = %+v, %v", user, res, listErr)
+		}
+	}
+	for _, user := range []string{h.memberA, h.adminA} {
+		res, listErr := h.list(user, h.scopeTenantA(), ListOptions{}, 10)
+		if listErr != nil || len(res.Items) != 0 {
+			t.Fatalf("actor/creator %s must not receive notice: %+v, %v", user, res, listErr)
+		}
+	}
+
+	// System failure with a designated recipient reaches only that person.
+	traceSvc := &trace.Service{Events: h.events, Subscriber: h.svc}
+	traceSvc.Now = func() time.Time { return h.now }
+	failEv, err := traceSvc.ReportFailure(h.ctx, trace.FailureReport{
+		Kind:       trace.FailureSyncFailed,
+		Source:     trace.SourceExecution,
+		Scope:      h.scopeProjA(),
+		Actor:      trace.SystemActor(),
+		EntityType: "requirement",
+		EntityID:   testUUID(100),
+		Reason:     "sync failed",
+		OccurredAt: h.now,
+		Refs:       map[string]any{"recipient_ids": []any{h.memberB}, "sync_id": testUUID(205)},
+	})
+	if err != nil {
+		t.Fatalf("ReportFailure() error = %v", err)
+	}
+	resB, listErr := h.list(h.memberB, h.scopeTenantA(), ListOptions{Types: []string{string(TypeSyncFailed)}}, 10)
+	if listErr != nil || len(resB.Items) != 1 || resB.Items[0].EventID != failEv.EventID {
+		t.Fatalf("designated system failure notice = %+v, %v", resB, listErr)
+	}
+
+	// Agent-only explicit recipients skip delivery and record a diagnostic audit.
+	h.audit.Reset()
+	agentOnly := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+		"recipient_ids": []any{map[string]any{"kind": "agent", "id": testUUID(401)}},
+	}, map[string]any{})
+	if err := h.svc.HandleEvent(h.ctx, agentOnly); err != nil {
+		t.Fatalf("HandleEvent(agent only) error = %v", err)
+	}
+	if err := h.svc.HandleEvent(h.ctx, agentOnly); err != nil {
+		t.Fatalf("HandleEvent(agent only replay) error = %v", err)
+	}
+	rows, _ := h.store.ListOutboxForEvent(h.ctx, h.tenantA, agentOnly.EventID)
+	if len(rows) != 0 {
+		t.Fatalf("agent-only outbox rows = %+v, want none", rows)
+	}
+	if got := len(findAudit(h.audit.Records(), "notice.deliver", "failure", RecipientReasonAgentOnly)); got != 1 {
+		t.Fatalf("agent_only_recipients audits = %d, want 1 after replay", got)
+	}
+
+	// Missing explicit recipients on pending/returned skip delivery without
+	// falling back to the initiator.
+	h.audit.Reset()
+	pending := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+		"requirement_id": testUUID(100),
+	}, map[string]any{})
+	if err := h.svc.HandleEvent(h.ctx, pending); err != nil {
+		t.Fatalf("HandleEvent(pending missing) error = %v", err)
+	}
+	if got := len(findAudit(h.audit.Records(), "notice.deliver", "failure", RecipientReasonMissing)); got != 1 {
+		t.Fatalf("missing_recipient audits = %d, want 1", got)
+	}
+
+	// Informational status_changed without explicit recipients falls back to
+	// the human actor.
+	status := h.appendEvent("demand.baseline.confirmed", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+		"requirement_id": testUUID(100),
+	}, map[string]any{})
+	if err := h.svc.HandleEvent(h.ctx, status); err != nil {
+		t.Fatalf("HandleEvent(status_changed) error = %v", err)
+	}
+	rows, _ = h.store.ListOutboxForEvent(h.ctx, h.tenantA, status.EventID)
+	if len(rows) != 1 || rows[0].Destination != NoticeDestinationPrefix+h.memberA {
+		t.Fatalf("status_changed fallback rows = %+v, want actor fallback", rows)
+	}
+}
+
+func TestListDetailFilterMismatchDoesNotAuditDenial(t *testing.T) {
+	h := newNoticeFixture(t)
+	ev := h.appendEvent("review.requested", h.scopeProjA(), trace.UserActor(h.memberA), map[string]any{
+		"requirement_id": testUUID(100),
+	}, map[string]any{"recipient_id": h.memberA})
+	if err := h.svc.HandleEvent(h.ctx, ev); err != nil {
+		t.Fatalf("HandleEvent() error = %v", err)
+	}
+	res, listErr := h.list(h.memberA, h.scopeTenantA(), ListOptions{}, 10)
+	if listErr != nil || len(res.Items) != 1 {
+		t.Fatalf("initial list = %+v, %v", res, listErr)
+	}
+	id := res.Items[0].ID
+
+	h.audit.Reset()
+	if got, err := h.list(h.memberA, h.scopeTenantA(), ListOptions{ID: id, State: NoticeStateRead}, 10); err != nil || len(got.Items) != 0 {
+		t.Fatalf("state mismatch detail = %+v, %v; want empty", got, err)
+	}
+	if got, err := h.list(h.memberA, h.scopeTenantA(), ListOptions{ID: id, Types: []string{string(TypeStatusChanged)}}, 10); err != nil || len(got.Items) != 0 {
+		t.Fatalf("type mismatch detail = %+v, %v; want empty", got, err)
+	}
+	if denials := findAudit(h.audit.Records(), "notice.read", "denied", ""); len(denials) != 0 {
+		t.Fatalf("filter mismatch emitted denial audits: %+v", denials)
+	}
+
+	// Another user's id is still audited as not found/denied, without leaking id.
+	h.audit.Reset()
+	if got, err := h.list(h.memberB, h.scopeTenantA(), ListOptions{ID: id}, 10); err != nil || len(got.Items) != 0 {
+		t.Fatalf("other user detail = %+v, %v; want empty", got, err)
+	}
+	denials := findAudit(h.audit.Records(), "notice.read", "denied", "not_found_or_denied")
+	if len(denials) != 1 || denials[0].TargetID != "" {
+		t.Fatalf("other user denial audits = %+v, want one desensitized denial", denials)
+	}
+}
+
+func TestRetryOutboxIsolationAuthorizationAndFencing(t *testing.T) {
+	h := newNoticeFixture(t)
+	scope := h.scopeProjA()
+	ev := h.appendEvent("handover.created", scope, trace.UserActor(h.memberA), map[string]any{
+		"handover_id": testUUID(260),
+	}, map[string]any{"recipient_id": h.memberA})
+
+	makeRow := func(destination, status string) OutboxRecord {
+		t.Helper()
+		rec, _, err := h.store.EnqueueOutbox(h.ctx, OutboxRecord{
+			TenantID: h.tenantA, Scope: scope, CreatedBy: h.memberA, UpdatedBy: h.memberA,
+			CreatedAt: h.now, UpdatedAt: h.now, EventID: ev.EventID,
+			Destination: destination, NextAt: h.now, Status: status,
+		})
+		if err != nil {
+			t.Fatalf("EnqueueOutbox(%s) error = %v", destination, err)
+		}
+		return rec
+	}
+
+	// Non-notice destination is untouched even when failed.
+	other := makeRow("webhook:consumer", OutboxFailed)
+	if rec, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, other.ID, "retry"); err != nil || changed {
+		t.Fatalf("non-notice retry = %+v, %v, %v; want unchanged", rec, changed, err)
+	}
+	if rec, _, _ := h.store.GetOutbox(h.ctx, h.tenantA, other.ID); rec.Status != OutboxFailed || rec.Attempt != 0 {
+		t.Fatalf("non-notice row mutated: %+v", rec)
+	}
+
+	// Leased row is untouched.
+	leased := makeRow(NoticeDestinationPrefix+h.memberB, OutboxPending)
+	claimed, err := h.store.ClaimOutbox(h.ctx, OutboxClaimFilter{TenantID: h.tenantA, EventID: ev.EventID, Limit: 10}, h.now, h.now.Add(time.Minute))
+	if err != nil || len(claimed) != 1 { // only the notice row is claimable; webhook row is ignored
+		t.Fatalf("ClaimOutbox() = %+v, %v", claimed, err)
+	}
+	if rec, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, leased.ID, "retry"); err != nil || changed {
+		t.Fatalf("leased retry = %+v, %v, %v; want unchanged", rec, changed, err)
+	}
+	leasedRow, _, _ := h.store.GetOutbox(h.ctx, h.tenantA, leased.ID)
+	if leasedRow.Status != OutboxLeased || leasedRow.Attempt != 1 || leasedRow.Lease == nil || leasedRow.Rev != claimed[0].Rev {
+		t.Fatalf("leased row mutated: %+v", leasedRow)
+	}
+
+	// Failed notice row requires scope-admin authorization.
+	failed := makeRow(NoticeDestinationPrefix+h.adminA, OutboxFailed)
+	if _, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.memberB), h.tenantA, failed.ID, "retry"); err == nil || changed {
+		t.Fatalf("member retry = changed %v err %v; want denied", changed, err)
+	}
+	if rec, _, _ := h.store.GetOutbox(h.ctx, h.tenantA, failed.ID); rec.Status != OutboxFailed || rec.Attempt != 0 {
+		t.Fatalf("denied retry mutated row: %+v", rec)
+	}
+	h.audit.Reset()
+	retried, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, failed.ID, "manual retry")
+	if err != nil || !changed {
+		t.Fatalf("admin retry = %+v, %v, %v", retried, changed, err)
+	}
+	if retried.ID != failed.ID || retried.EventID != failed.EventID || retried.Destination != failed.Destination ||
+		retried.Status != OutboxPending || retried.Attempt != 0 || retried.Lease != nil {
+		t.Fatalf("retried row identity/status = %+v", retried)
+	}
+	if got := len(findAudit(h.audit.Records(), "notice.outbox.retry", "success", "")); got != 1 {
+		t.Fatalf("retry success audits = %d, want 1", got)
+	}
+	// Pending row is no longer eligible.
+	if _, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, failed.ID, "retry again"); err != nil || changed {
+		t.Fatalf("pending retry changed=%v err=%v; want unchanged", changed, err)
+	}
+
+	// Cross-tenant caller cannot retry tenant A's row, including when passing
+	// tenant A's id with an ineligible pending row.
+	deadOther := makeRow(NoticeDestinationPrefix+h.noAccessA, OutboxDead)
+	pendingOther := makeRow(NoticeDestinationPrefix+h.outsiderB, OutboxPending)
+	otherTenant := collabv1.Identity{TenantID: h.tenantB, UserID: h.outsiderB, EffectiveUserID: h.outsiderB, ActorType: "user", Source: "jwt"}
+	if rec, changed, err := h.svc.RetryOutbox(h.ctx, otherTenant, h.tenantA, deadOther.ID, "retry"); err == nil || changed {
+		t.Fatalf("cross-tenant retry = %+v, %v, %v; want rejected", rec, changed, err)
+	}
+	if rec, changed, err := h.svc.RetryOutbox(h.ctx, otherTenant, h.tenantA, pendingOther.ID, "retry pending"); err == nil || changed || rec.ID != "" {
+		t.Fatalf("cross-tenant pending retry = %+v, %v, %v; want rejected without row data", rec, changed, err)
+	}
+	if rec, _, _ := h.store.GetOutbox(h.ctx, h.tenantA, deadOther.ID); rec.Status != OutboxDead || rec.Attempt != 0 {
+		t.Fatalf("cross-tenant retry mutated row: %+v", rec)
+	}
+
+	// Old lease holder cannot complete after manual reset and re-claim because
+	// claim rev is non-reusable even when attempt numbers repeat.
+	evFence := h.appendEvent("handover.created", scope, trace.UserActor(h.memberA), map[string]any{
+		"handover_id": testUUID(261),
+	}, map[string]any{"recipient_id": h.memberB})
+	rowFence, _, err := h.store.EnqueueOutbox(h.ctx, OutboxRecord{
+		TenantID: h.tenantA, Scope: scope, CreatedBy: h.memberA, UpdatedBy: h.memberA,
+		CreatedAt: h.now, UpdatedAt: h.now, EventID: evFence.EventID,
+		Destination: NoticeDestinationPrefix + h.memberB, NextAt: h.now, Status: OutboxPending,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutbox(fence) error = %v", err)
+	}
+	claimA, err := h.store.ClaimOutbox(h.ctx, OutboxClaimFilter{TenantID: h.tenantA, EventID: evFence.EventID, Limit: 1}, h.now, h.now.Add(time.Minute))
+	if err != nil || len(claimA) != 1 || claimA[0].Attempt != 1 {
+		t.Fatalf("claim A = %+v, %v", claimA, err)
+	}
+	claimB, err := h.store.ClaimOutbox(h.ctx, OutboxClaimFilter{TenantID: h.tenantA, EventID: evFence.EventID, Limit: 1}, h.now.Add(2*time.Minute), h.now.Add(3*time.Minute))
+	if err != nil || len(claimB) != 1 || claimB[0].Attempt != 2 {
+		t.Fatalf("claim B = %+v, %v", claimB, err)
+	}
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, rowFence.ID, 2, claimB[0].Rev, OutboxDead, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err != nil {
+		t.Fatalf("complete B dead error = %v", err)
+	}
+	if _, changed, err := h.svc.RetryOutbox(h.ctx, h.identity(h.adminA), h.tenantA, rowFence.ID, "reset"); err != nil || !changed {
+		t.Fatalf("reset fence retry = %v, %v", changed, err)
+	}
+	claimC, err := h.store.ClaimOutbox(h.ctx, OutboxClaimFilter{TenantID: h.tenantA, EventID: evFence.EventID, Limit: 1}, h.now.Add(2*time.Minute), h.now.Add(3*time.Minute))
+	if err != nil || len(claimC) != 1 || claimC[0].Attempt != 1 || claimC[0].Rev <= claimA[0].Rev {
+		t.Fatalf("claim C = %+v, %v", claimC, err)
+	}
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, rowFence.ID, claimA[0].Attempt, claimA[0].Rev, OutboxSent, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err == nil {
+		t.Fatal("stale lease holder A must not complete after reset and re-claim")
+	}
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, rowFence.ID, claimB[0].Attempt, claimB[0].Rev, OutboxSent, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err == nil {
+		t.Fatal("stale lease holder B must not complete after reset and re-claim")
+	}
+	if err := h.store.CompleteOutbox(h.ctx, h.tenantA, rowFence.ID, claimC[0].Attempt, claimC[0].Rev, OutboxSent, h.now.Add(2*time.Minute), nil, h.now.Add(2*time.Minute), h.memberA); err != nil {
+		t.Fatalf("current lease holder C complete error = %v", err)
+	}
+}
+
+func TestRunDrainsBacklogAndStopsOnCancel(t *testing.T) {
+	h := newNoticeFixture(t)
+	scope := h.scopeProjA()
+	for i := 0; i < 105; i++ {
+		ev := h.appendEvent("handover.created", scope, trace.UserActor(h.memberA), map[string]any{
+			"handover_id": testFormattedUUID(500+i, i),
+		}, map[string]any{"recipient_id": h.memberA})
+		if _, _, err := h.store.EnqueueOutbox(h.ctx, OutboxRecord{
+			TenantID: h.tenantA, Scope: scope, CreatedBy: h.memberA, UpdatedBy: h.memberA,
+			CreatedAt: h.now, UpdatedAt: h.now, EventID: ev.EventID,
+			Destination: NoticeDestinationPrefix + h.memberA, NextAt: h.now, Status: OutboxPending,
+		}); err != nil {
+			t.Fatalf("EnqueueOutbox(%d) error = %v", i, err)
+		}
+	}
+	h.svc.PollInterval = time.Millisecond
+	h.svc.BatchSize = 17
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		h.svc.Run(ctx)
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		records, _, err := h.store.ListNotices(h.ctx, NoticeFilter{TenantID: h.tenantA, UserID: h.memberA}, time.Time{}, "", 200)
+		if err == nil && len(records) == 105 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("worker did not drain 105 rows, got %d", len(records))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not stop after context cancellation")
+	}
+}
+
+func testFormattedUUID(base, _ int) string {
+	return testUUID(base)
 }

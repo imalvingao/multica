@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
 
@@ -122,6 +123,27 @@ type EventSubscriber interface {
 	HandleEvent(ctx context.Context, event EventEnvelope) error
 }
 
+// EventTxSubscriber consumes an event inside the same database transaction as
+// the event append. Implementations fan out durable delivery rows before the
+// transaction commits, so a source write, the immutable event and its outbox
+// rows commit or roll back together.
+type EventTxSubscriber interface {
+	HandleEventTx(ctx context.Context, tx pgx.Tx, event EventEnvelope) error
+}
+
+// EventCommitHook is an optional best-effort hook invoked after the event and
+// its delivery rows have committed. It must not be required for correctness:
+// the durable outbox remains the delivery guarantee if the process stops.
+type EventCommitHook interface {
+	EventCommitted(ctx context.Context, event EventEnvelope)
+}
+
+// txEventAppender is implemented by event stores that can append inside a
+// caller-owned transaction.
+type txEventAppender interface {
+	AppendTx(ctx context.Context, tx pgx.Tx, input EventInput) (EventEnvelope, error)
+}
+
 // Service coordinates event, audit, relation, context, FDM and failure ports.
 type Service struct {
 	Events        EventStore
@@ -134,9 +156,15 @@ type Service struct {
 	// Subscriber receives every event persisted through AppendEvent. Failure
 	// events reported through ReportFailure are delivered to Notifier when it
 	// is set, or to Subscriber when Notifier is nil, so a wired notice service
-	// is invoked once per failure event.
+	// is invoked once per failure event. When Subscriber implements
+	// EventTxSubscriber and Tx is configured, the event and subscriber rows
+	// commit atomically in one transaction.
 	Subscriber EventSubscriber
-	Now        func() time.Time
+	// Tx supplies transactions for event append plus transactional subscriber
+	// fan-out. When nil, AppendEvent falls back to an event-store-owned
+	// transaction followed by a non-transactional subscriber call.
+	Tx  TxBeginner
+	Now func() time.Time
 }
 
 // NewService builds a trace service.
@@ -158,9 +186,62 @@ func (s *Service) now() time.Time {
 }
 
 // AppendEvent appends one immutable process event and notifies the configured
-// subscriber after persistence.
+// subscriber. When the event store supports caller-owned transactions and the
+// subscriber implements EventTxSubscriber, the event append and subscriber
+// fan-out share one transaction and commit atomically. Immediate post-commit
+// delivery is best-effort through EventCommitHook.
 func (s *Service) AppendEvent(ctx context.Context, input EventInput) (EventEnvelope, error) {
 	return s.appendEvent(ctx, input, true)
+}
+
+// AppendEventTx appends one immutable process event and invokes the
+// transactional subscriber inside the caller's transaction. The caller must
+// commit or roll back tx. After commit the caller should call DeliverCommitted
+// to trigger best-effort immediate delivery; durable outbox rows already exist
+// and are recovered by the runtime worker if the process stops.
+func (s *Service) AppendEventTx(ctx context.Context, tx pgx.Tx, input EventInput) (EventEnvelope, error) {
+	if s == nil || s.Events == nil {
+		return EventEnvelope{}, fmt.Errorf("event store is required")
+	}
+	if tx == nil {
+		return EventEnvelope{}, fmt.Errorf("event transaction is required")
+	}
+	appender, ok := s.Events.(txEventAppender)
+	if !ok {
+		return EventEnvelope{}, fmt.Errorf("event store does not support transactional append")
+	}
+	var txSub EventTxSubscriber
+	if s.Subscriber != nil {
+		txSub, ok = s.Subscriber.(EventTxSubscriber)
+		if !ok {
+			return EventEnvelope{}, fmt.Errorf("subscriber does not support transactional handling")
+		}
+	}
+	if input.TraceID == "" {
+		input.TraceID = uuid.NewString()
+	}
+	ev, err := appender.AppendTx(ctx, tx, input)
+	if err != nil {
+		return ev, err
+	}
+	if txSub != nil {
+		if subErr := txSub.HandleEventTx(ctx, tx, ev); subErr != nil {
+			return EventEnvelope{}, fmt.Errorf("notify subscriber %s: %w", ev.EventID, subErr)
+		}
+	}
+	return ev, nil
+}
+
+// DeliverCommitted runs the subscriber's optional post-commit hook. It is
+// best-effort: durable delivery rows have already committed, so errors here are
+// handled by the subscriber's outbox worker instead of failing the caller.
+func (s *Service) DeliverCommitted(ctx context.Context, ev EventEnvelope) {
+	if s == nil || s.Subscriber == nil {
+		return
+	}
+	if hook, ok := s.Subscriber.(EventCommitHook); ok {
+		hook.EventCommitted(ctx, ev)
+	}
 }
 
 func (s *Service) appendEvent(ctx context.Context, input EventInput, notifySubscriber bool) (EventEnvelope, error) {
@@ -169,6 +250,13 @@ func (s *Service) appendEvent(ctx context.Context, input EventInput, notifySubsc
 	}
 	if input.TraceID == "" {
 		input.TraceID = uuid.NewString()
+	}
+	if notifySubscriber && s.Subscriber != nil && s.Tx != nil {
+		if _, txCapable := s.Subscriber.(EventTxSubscriber); txCapable {
+			if _, storeTxCapable := s.Events.(txEventAppender); storeTxCapable {
+				return s.appendEventTransactional(ctx, input)
+			}
+		}
 	}
 	ev, err := s.Events.Append(ctx, input)
 	if err != nil {
@@ -179,6 +267,23 @@ func (s *Service) appendEvent(ctx context.Context, input EventInput, notifySubsc
 			return ev, fmt.Errorf("notify subscriber %s: %w", ev.EventID, subErr)
 		}
 	}
+	return ev, nil
+}
+
+func (s *Service) appendEventTransactional(ctx context.Context, input EventInput) (EventEnvelope, error) {
+	tx, err := s.Tx.Begin(ctx)
+	if err != nil {
+		return EventEnvelope{}, fmt.Errorf("begin event transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	ev, err := s.AppendEventTx(ctx, tx, input)
+	if err != nil {
+		return EventEnvelope{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return EventEnvelope{}, fmt.Errorf("commit event transaction: %w", err)
+	}
+	s.DeliverCommitted(ctx, ev)
 	return ev, nil
 }
 
@@ -695,11 +800,11 @@ func (s *Service) ReportFailure(ctx context.Context, report FailureReport) (Even
 		AfterRefs:    report.AfterRefs,
 		EvidenceRefs: report.EvidenceRefs,
 	}
-	ev, err := s.appendEvent(ctx, input, false)
-	if err != nil {
-		return EventEnvelope{}, err
-	}
 	if s.Notifier != nil {
+		ev, err := s.appendEvent(ctx, input, false)
+		if err != nil {
+			return EventEnvelope{}, err
+		}
 		note := FailureNotification{
 			EventID:    ev.EventID,
 			TenantID:   ev.TenantID,
@@ -715,12 +820,12 @@ func (s *Service) ReportFailure(ctx context.Context, report FailureReport) (Even
 		if notifyErr := s.Notifier.NotifyFailure(ctx, note); notifyErr != nil {
 			return ev, fmt.Errorf("notify failure %s: %w", ev.EventID, notifyErr)
 		}
-	} else if s.Subscriber != nil {
-		if subErr := s.Subscriber.HandleEvent(ctx, ev); subErr != nil {
-			return ev, fmt.Errorf("notify subscriber %s: %w", ev.EventID, subErr)
-		}
+		return ev, nil
 	}
-	return ev, nil
+	if s.Subscriber != nil {
+		return s.appendEvent(ctx, input, true)
+	}
+	return s.appendEvent(ctx, input, false)
 }
 
 // QueryFailures lists observable failure events authorized for the caller.

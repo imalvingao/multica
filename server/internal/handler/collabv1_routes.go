@@ -39,10 +39,14 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		nil,
 	)
 	traceSvc.Now = time.Now
+	traceSvc.Tx = h.TxStarter
 	noticeSvc := notice.NewService(notice.NewPGStore(h.DB), eventStore, h.CollabV1.Authorizer(), auditSink)
 	noticeSvc.Now = time.Now
+	// Subscriber handles both regular and failure events inside the event
+	// transaction, writing the consumer marker and all recipient outbox rows
+	// atomically with the immutable event.
 	traceSvc.Subscriber = noticeSvc
-	traceSvc.Notifier = noticeSvc
+	h.CollabNoticeWorker = noticeSvc
 	trace.RegisterHandlers(h.CollabV1, traceSvc)
 	notice.RegisterHandlers(h.CollabV1, noticeSvc)
 }

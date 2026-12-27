@@ -16,6 +16,9 @@ import (
 // enforce uniqueness on (tenant, event, user) for notices and on (tenant,
 // event, destination) for outbox rows so duplicate events never duplicate
 // notices or deliveries.
+// NoticeConsumer identifies the notice fan-out consumer in collab.inbox_event.
+const NoticeConsumer = "notice"
+
 type Store interface {
 	CreateNotice(ctx context.Context, rec NoticeRecord) (NoticeRecord, bool, error)
 	GetNotice(ctx context.Context, tenantID, userID, noticeID string) (NoticeRecord, bool, error)
@@ -24,12 +27,18 @@ type Store interface {
 	UpdateNoticeRead(ctx context.Context, tenantID, userID, noticeID string, expectedRev int64, at time.Time, updatedBy string) (NoticeRecord, bool, error)
 	ListNotices(ctx context.Context, filter NoticeFilter, afterTime time.Time, afterID string, limit int) ([]NoticeRecord, bool, error)
 
+	// MarkEventConsumed inserts the notice consumer marker for an event. It
+	// returns false when the event was already consumed for this consumer.
+	MarkEventConsumed(ctx context.Context, tenantID, eventID string, scope collabv1.Scope, createdBy string, at time.Time) (bool, error)
 	EnqueueOutbox(ctx context.Context, rec OutboxRecord) (OutboxRecord, bool, error)
 	ClaimOutbox(ctx context.Context, filter OutboxClaimFilter, now, leaseUntil time.Time) ([]OutboxRecord, error)
-	CompleteOutbox(ctx context.Context, tenantID, outboxID string, attempt int, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error
+	// CompleteOutbox finishes a leased claim. The update is fenced by lease
+	// state, attempt and the non-reusable claim rev returned by ClaimOutbox.
+	CompleteOutbox(ctx context.Context, tenantID, outboxID string, attempt int, claimRev int64, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error
 	GetOutbox(ctx context.Context, tenantID, outboxID string) (OutboxRecord, bool, error)
-	// RetryOutbox resets a non-sent row to pending with attempt zero while
-	// preserving its original row ID and event ID. Sent rows are unchanged.
+	// RetryOutbox resets a failed or dead notice outbox row to pending with
+	// attempt zero while preserving its original row ID and event ID. Only
+	// rows with the notice: destination and no active lease are eligible.
 	RetryOutbox(ctx context.Context, tenantID, outboxID string, now time.Time, updatedBy string) (OutboxRecord, bool, error)
 	ListOutboxForEvent(ctx context.Context, tenantID, eventID string) ([]OutboxRecord, error)
 }
@@ -42,6 +51,7 @@ type MemoryStore struct {
 	outbox   []OutboxRecord
 	noticeID map[string]int // tenant\x00event\x00user -> index
 	outboxID map[string]int // tenant\x00event\x00destination -> index
+	consumed map[string]bool
 }
 
 // NewMemoryStore returns an empty in-memory store.
@@ -49,6 +59,7 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		noticeID: map[string]int{},
 		outboxID: map[string]int{},
+		consumed: map[string]bool{},
 	}
 }
 
@@ -233,6 +244,26 @@ func noticeBeforeCursor(rec NoticeRecord, afterTime time.Time, afterID string) b
 	return false
 }
 
+func (s *MemoryStore) MarkEventConsumed(_ context.Context, tenantID, eventID string, _ collabv1.Scope, _ string, _ time.Time) (bool, error) {
+	if s == nil {
+		return false, fmt.Errorf("notice store is required")
+	}
+	if tenantID == "" || eventID == "" {
+		return false, fmt.Errorf("consumed event requires tenant and event")
+	}
+	key := tenantID + "\x00" + NoticeConsumer + "\x00" + eventID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.consumed == nil {
+		s.consumed = map[string]bool{}
+	}
+	if s.consumed[key] {
+		return false, nil
+	}
+	s.consumed[key] = true
+	return true, nil
+}
+
 func (s *MemoryStore) EnqueueOutbox(_ context.Context, rec OutboxRecord) (OutboxRecord, bool, error) {
 	if s == nil {
 		return OutboxRecord{}, false, fmt.Errorf("notice store is required")
@@ -311,13 +342,14 @@ func (s *MemoryStore) ClaimOutbox(_ context.Context, filter OutboxClaimFilter, n
 		rec.Status = OutboxLeased
 		rec.Lease = &lease
 		rec.Attempt++
+		rec.Rev++
 		rec.UpdatedAt = now
 		out = append(out, cloneOutbox(*rec))
 	}
 	return out, nil
 }
 
-func (s *MemoryStore) CompleteOutbox(_ context.Context, tenantID, outboxID string, attempt int, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error {
+func (s *MemoryStore) CompleteOutbox(_ context.Context, tenantID, outboxID string, attempt int, claimRev int64, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error {
 	if s == nil {
 		return fmt.Errorf("notice store is required")
 	}
@@ -329,8 +361,14 @@ func (s *MemoryStore) CompleteOutbox(_ context.Context, tenantID, outboxID strin
 		if rec.TenantID != tenantID || rec.ID != outboxID {
 			continue
 		}
-		if rec.Attempt != attempt {
-			return fmt.Errorf("outbox row %s attempt changed from %d to %d", outboxID, attempt, rec.Attempt)
+		if !strings.HasPrefix(rec.Destination, NoticeDestinationPrefix) {
+			return fmt.Errorf("outbox row %s is not a notice destination", outboxID)
+		}
+		if rec.Status != OutboxLeased || rec.Lease == nil {
+			return fmt.Errorf("outbox row %s is not leased", outboxID)
+		}
+		if rec.Attempt != attempt || rec.Rev != claimRev {
+			return fmt.Errorf("outbox row %s claim version changed (attempt %d/%d, rev %d/%d)", outboxID, attempt, rec.Attempt, claimRev, rec.Rev)
 		}
 		rec.Status = status
 		rec.NextAt = nextAt.UTC()
@@ -374,7 +412,10 @@ func (s *MemoryStore) RetryOutbox(_ context.Context, tenantID, outboxID string, 
 		if rec.TenantID != tenantID || rec.ID != outboxID {
 			continue
 		}
-		if rec.Status == OutboxSent {
+		if !strings.HasPrefix(rec.Destination, NoticeDestinationPrefix) {
+			return cloneOutbox(*rec), false, nil
+		}
+		if (rec.Status != OutboxFailed && rec.Status != OutboxDead) || rec.Lease != nil {
 			return cloneOutbox(*rec), false, nil
 		}
 		rec.Status = OutboxPending

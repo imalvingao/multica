@@ -293,6 +293,9 @@ type Handler struct {
 	// authenticated REST group. Implementation slices register contract
 	// endpoints onto it.
 	CollabV1 *collabv1.Router
+	// CollabNoticeWorker drains the notice outbox when the collaboration
+	// domain is mounted. main.go runs it under the server worker context.
+	CollabNoticeWorker interface{ Run(context.Context) }
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

@@ -137,8 +137,8 @@ func newPGNoticeFixture(t *testing.T) *pgNoticeFixture {
 	svc.Now = func() time.Time { return f.now }
 	traceSvc := trace.NewService(pgEvents, trace.NewPGRelationStore(pool), trace.NewPGAuditQuery(pool), sink, f.authorizer)
 	traceSvc.Now = func() time.Time { return f.now }
+	traceSvc.Tx = pool
 	traceSvc.Subscriber = svc
-	traceSvc.Notifier = svc
 	f.svc = svc
 	return &pgNoticeFixture{
 		noticeFixture: f,
@@ -416,7 +416,7 @@ func TestPGNoticeOutboxClaimLeaseRetryDeadAndPermission(t *testing.T) {
 	if len(claimedRows) != 1 {
 		t.Fatalf("concurrent claim returned %d rows, want 1 (SKIP LOCKED)", len(claimedRows))
 	}
-	if claimedRows[0].Attempt != 1 || claimedRows[0].Status != OutboxLeased || claimedRows[0].Lease == nil {
+	if claimedRows[0].Attempt != 1 || claimedRows[0].Status != OutboxLeased || claimedRows[0].Lease == nil || claimedRows[0].Rev <= row1.Rev {
 		t.Fatalf("claimed row = %+v, want leased attempt 1", claimedRows[0])
 	}
 	// Active lease hides the row from another claim.
@@ -429,10 +429,13 @@ func TestPGNoticeOutboxClaimLeaseRetryDeadAndPermission(t *testing.T) {
 	if err != nil || len(reclaimed) != 1 || reclaimed[0].Attempt != 2 {
 		t.Fatalf("claim after lease expiry = %+v, %v", reclaimed, err)
 	}
-	if err := p.pgStore.CompleteOutbox(ctx, f.tenantA, row1.ID, 1, OutboxSent, expiredAt, nil, expiredAt, f.memberA); err == nil {
+	if err := p.pgStore.CompleteOutbox(ctx, f.tenantA, row1.ID, 1, claimedRows[0].Rev, OutboxSent, expiredAt, nil, expiredAt, f.memberA); err == nil {
 		t.Fatal("stale attempt 1 completion must fail")
 	}
-	if err := p.pgStore.CompleteOutbox(ctx, f.tenantA, row1.ID, 2, OutboxSent, expiredAt, nil, expiredAt, f.memberA); err != nil {
+	if err := p.pgStore.CompleteOutbox(ctx, f.tenantA, row1.ID, 2, claimedRows[0].Rev, OutboxSent, expiredAt, nil, expiredAt, f.memberA); err == nil {
+		t.Fatal("stale claim rev completion must fail")
+	}
+	if err := p.pgStore.CompleteOutbox(ctx, f.tenantA, row1.ID, 2, reclaimed[0].Rev, OutboxSent, expiredAt, nil, expiredAt, f.memberA); err != nil {
 		t.Fatalf("complete reclaimed row error = %v", err)
 	}
 
@@ -496,7 +499,7 @@ func TestPGNoticeOutboxClaimLeaseRetryDeadAndPermission(t *testing.T) {
 	reader.failures = 0
 	reader.mu.Unlock()
 	revBeforeRetry := dbRow.Rev
-	retried, changed, err := svc.RetryOutbox(ctx, f.tenantA, row2.ID, f.memberA)
+	retried, changed, err := svc.RetryOutbox(ctx, f.identity(f.adminA), f.tenantA, row2.ID, "manual retry")
 	if err != nil || !changed {
 		t.Fatalf("RetryOutbox(row2) = %+v, %v, %v", retried, changed, err)
 	}
@@ -554,7 +557,7 @@ func TestPGNoticeOutboxClaimLeaseRetryDeadAndPermission(t *testing.T) {
 		t.Fatalf("ProcessDue after permission failure = %d, %v; want 0 auto retry", processed, procErr)
 	}
 	// Manual retry is allowed but permission is still denied, so it fails again.
-	if _, changed, err := svc.RetryOutbox(ctx, f.tenantA, row3.ID, f.memberA); err != nil || !changed {
+	if _, changed, err := svc.RetryOutbox(ctx, f.identity(f.adminA), f.tenantA, row3.ID, "manual retry"); err != nil || !changed {
 		t.Fatalf("manual retry permission row = changed %v err %v", changed, err)
 	}
 	if processed, procErr := svc.ProcessDue(ctx, 10); procErr != nil || processed != 1 {

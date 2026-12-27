@@ -27,6 +27,51 @@ func NewPGStore(db trace.DBQuerier) *PGStore {
 	return &PGStore{DB: db}
 }
 
+// WithQuerier returns a store bound to a transaction querier so notice
+// consumption and outbox rows can commit atomically with the source event.
+func (s *PGStore) WithQuerier(db trace.DBQuerier) Store {
+	return &PGStore{DB: db}
+}
+
+// MarkEventConsumed records the notice consumer marker in collab.inbox_event.
+func (s *PGStore) MarkEventConsumed(ctx context.Context, tenantID, eventID string, scope collabv1.Scope, createdBy string, at time.Time) (bool, error) {
+	if s == nil || s.DB == nil {
+		return false, fmt.Errorf("notice store database is required")
+	}
+	if !canonicalUUID(tenantID) || !canonicalUUID(eventID) {
+		return false, fmt.Errorf("consumed event requires canonical tenant and event UUIDs")
+	}
+	if err := scope.Validate(); err != nil {
+		return false, fmt.Errorf("invalid consumed event scope: %s", err.Message)
+	}
+	if scope.TenantID != tenantID {
+		return false, fmt.Errorf("consumed event scope tenant mismatch")
+	}
+	if !canonicalUUID(createdBy) {
+		createdBy = systemActorUUID
+	}
+	at = at.UTC()
+	ws, proj := nullableScopeIDs(scope)
+	var id string
+	err := s.DB.QueryRow(ctx, `
+		INSERT INTO collab.inbox_event (
+			id, tenant_id, scope_kind, workspace_id, project_id, scope_key,
+			rev, created_by, updated_by, created_at, updated_at, consumer, event_id
+		) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid,
+			1, $7::uuid, $7::uuid, $8, $8, $9, $10::uuid)
+		ON CONFLICT (tenant_id, consumer, event_id) DO NOTHING
+		RETURNING id::text
+	`, uuid.NewString(), tenantID, string(scope.Kind), ws, proj, scopeKey(scope),
+		createdBy, at, NoticeConsumer, eventID).Scan(&id)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return false, fmt.Errorf("mark notice event consumed: %w", err)
+}
+
 func scopeKey(scope collabv1.Scope) string {
 	switch scope.Kind {
 	case collabv1.ScopeKindWorkspace:
@@ -470,6 +515,7 @@ func (s *PGStore) ClaimOutbox(ctx context.Context, filter OutboxClaimFilter, now
 		   SET status = 'leased',
 		       lease = $2,
 		       attempt = o.attempt + 1,
+		       rev = o.rev + 1,
 		       updated_at = $1
 		  FROM claimed AS c
 		 WHERE o.id = c.id
@@ -519,7 +565,7 @@ func prefixedOutboxColumns(alias string) string {
 	}, ", ")
 }
 
-func (s *PGStore) CompleteOutbox(ctx context.Context, tenantID, outboxID string, attempt int, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error {
+func (s *PGStore) CompleteOutbox(ctx context.Context, tenantID, outboxID string, attempt int, claimRev int64, status string, nextAt time.Time, lease *time.Time, now time.Time, updatedBy string) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("notice store database is required")
 	}
@@ -538,15 +584,16 @@ func (s *PGStore) CompleteOutbox(ctx context.Context, tenantID, outboxID string,
 	}
 	tag, err := s.DB.Exec(ctx, `
 		UPDATE collab.outbox
-		   SET status = $4, next_at = $5, lease = $6, updated_at = $7,
-		       updated_by = $8::uuid, rev = rev + 1
-		 WHERE tenant_id = $1::uuid AND id = $2::uuid AND attempt = $3
-	`, tenantID, outboxID, attempt, status, nextAt, leaseVal, now, updatedBy)
+		   SET status = $5, next_at = $6, lease = $7, updated_at = $8,
+		       updated_by = $9::uuid, rev = rev + 1
+		 WHERE tenant_id = $1::uuid AND id = $2::uuid AND attempt = $3 AND rev = $4
+		   AND status = 'leased' AND lease IS NOT NULL AND destination LIKE 'notice:%'
+	`, tenantID, outboxID, attempt, claimRev, status, nextAt, leaseVal, now, updatedBy)
 	if err != nil {
 		return fmt.Errorf("complete outbox row: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("outbox row %s attempt %d no longer matches", outboxID, attempt)
+		return fmt.Errorf("outbox row %s claim attempt %d rev %d no longer matches", outboxID, attempt, claimRev)
 	}
 	return nil
 }
@@ -589,7 +636,9 @@ func (s *PGStore) RetryOutbox(ctx context.Context, tenantID, outboxID string, no
 		UPDATE collab.outbox
 		   SET status = 'pending', attempt = 0, lease = NULL, next_at = $3,
 		       updated_at = $3, updated_by = $4::uuid, rev = rev + 1
-		 WHERE tenant_id = $1::uuid AND id = $2::uuid AND status <> 'sent'
+		 WHERE tenant_id = $1::uuid AND id = $2::uuid
+		   AND destination LIKE 'notice:%'
+		   AND status IN ('failed', 'dead') AND lease IS NULL
 		RETURNING `+outboxColumns,
 		tenantID, outboxID, now, updatedBy), &rec)
 	if err == nil {

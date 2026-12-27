@@ -87,7 +87,7 @@ func TestClassifyPayloadDrivenTransitions(t *testing.T) {
 		{name: "gate changed pending", evType: "delivery.gate.changed", payload: map[string]any{"status": "pending"}, want: TypeGatePending},
 		{name: "gate changed passed", evType: "gate.voted", payload: map[string]any{"result": "passed"}, want: TypeStatusChanged},
 		{name: "gate changed returned", evType: "delivery.gate.changed", payload: map[string]any{"status": "returned"}, want: TypeReturned},
-		{name: "acceptance pending empty", evType: "delivery.acceptance.changed", payload: map[string]any{}, want: TypeAcceptancePending},
+		{name: "acceptance pending empty", evType: "delivery.acceptance.changed", payload: map[string]any{}, want: TypeStatusChanged},
 		{name: "acceptance returned", evType: "delivery.acceptance.changed", payload: map[string]any{"decision": "returned"}, want: TypeReturned},
 		{name: "acceptance passed", evType: "delivery.acceptance.changed", payload: map[string]any{"status": "passed"}, want: TypeStatusChanged},
 		{name: "failure_kind payload", evType: "custom.failure", payload: map[string]any{"failure_kind": trace.FailureSyncFailed}, want: TypeSyncFailed},
@@ -135,14 +135,25 @@ func TestExtractRecipients(t *testing.T) {
 	if got := ExtractRecipients(system); len(got) != 0 {
 		t.Fatalf("system recipients = %v, want empty", got)
 	}
-	// Agent-only receivers are skipped.
+	// Agent-only receivers are skipped and never fall back to the human actor.
 	agentOnly := baseEvent("review.requested")
 	agentOnly.Actor = trace.UserActor(testUUID(31))
 	agentOnly.Payload = map[string]any{"assignee": map[string]any{"kind": "agent", "id": testUUID(40)}}
 	agentOnly.Refs = map[string]any{}
 	agentOnly.Payload["recipient_ids"] = []any{map[string]any{"kind": "agent", "id": testUUID(41)}}
-	if got := ExtractRecipients(agentOnly); !reflect.DeepEqual(got, []string{testUUID(31)}) {
-		t.Fatalf("agent-only recipients = %v, want actor fallback only", got)
+	if got := ExtractRecipients(agentOnly); len(got) != 0 {
+		t.Fatalf("agent-only recipients = %v, want none", got)
+	}
+	// Creator metadata is not a recipient when explicit recipients exist.
+	creator := baseEvent("handover.created")
+	creator.Actor = trace.UserActor(testUUID(31))
+	creator.Payload = map[string]any{
+		"handover_id":   testUUID(200),
+		"created_by":    testUUID(36),
+		"recipient_ids": []any{testUUID(32)},
+	}
+	if got := ExtractRecipients(creator); !reflect.DeepEqual(got, []string{testUUID(32)}) {
+		t.Fatalf("creator recipients = %v, want only designated recipient", got)
 	}
 }
 
@@ -233,4 +244,125 @@ func TestRequiredPermissionMapping(t *testing.T) {
 	if got := RequiredPermission(unknownStream, TypeStatusChanged); got != collabv1.PermEventRead {
 		t.Errorf("unknown stream permission = %s, want event.read", got)
 	}
+}
+
+func TestClassifyExplicitCategoryAndNoEmptyPending(t *testing.T) {
+	cases := []struct {
+		name    string
+		evType  string
+		payload map[string]any
+		want    NoticeType
+	}{
+		{name: "requirement category overrides state code", evType: "demand.requirement.transitioned", payload: map[string]any{"to_state": "in_progress", "to_state_category": "acceptance_pending"}, want: TypeAcceptancePending},
+		{name: "requirement state_category hint", evType: "demand.requirement.transitioned", payload: map[string]any{"state_category": "baseline_pending", "to_state": "unknown"}, want: TypeBaselinePending},
+		{name: "requirement notice_type hint", evType: "demand.requirement.transitioned", payload: map[string]any{"notice_type": "returned", "to_state": "reviewing"}, want: TypeReturned},
+		{name: "requirement missing state is not pending", evType: "demand.requirement.transitioned", payload: map[string]any{}, want: TypeStatusChanged},
+		{name: "requirement pending flag is not pending without category", evType: "demand.requirement.transitioned", payload: map[string]any{"pending": true}, want: TypeStatusChanged},
+		{name: "requirement pending flag overrides state code fallback", evType: "demand.requirement.transitioned", payload: map[string]any{"pending": true, "to_state": "reviewing"}, want: TypeStatusChanged},
+		{name: "gate empty result is status changed", evType: "delivery.gate.changed", payload: map[string]any{}, want: TypeStatusChanged},
+		{name: "gate voted empty result is status changed", evType: "gate.voted", payload: map[string]any{}, want: TypeStatusChanged},
+		{name: "gate explicit waiting", evType: "delivery.gate.changed", payload: map[string]any{"status": "waiting"}, want: TypeGatePending},
+		{name: "gate pending marker", evType: "gate.voted", payload: map[string]any{"pending": true}, want: TypeGatePending},
+		{name: "gate category returned", evType: "delivery.gate.changed", payload: map[string]any{"state_category": "returned"}, want: TypeReturned},
+		{name: "acceptance empty result is status changed", evType: "delivery.acceptance.changed", payload: map[string]any{}, want: TypeStatusChanged},
+		{name: "acceptance explicit created", evType: "delivery.acceptance.changed", payload: map[string]any{"status": "created"}, want: TypeAcceptancePending},
+		{name: "acceptance pending marker", evType: "acceptance.decided", payload: map[string]any{"is_pending": true}, want: TypeAcceptancePending},
+		{name: "handover decided empty is status changed", evType: "handover.decided", payload: map[string]any{}, want: TypeStatusChanged},
+		{name: "handover category handover pending", evType: "handover.decided", payload: map[string]any{"state_category": "handover_pending"}, want: TypeHandoverPending},
+		{name: "handover cross-family hint ignored", evType: "handover.decided", payload: map[string]any{"state_category": "review_pending"}, want: TypeStatusChanged},
+		{name: "gate cross-family hint ignored", evType: "delivery.gate.changed", payload: map[string]any{"notice_hint": "baseline_pending"}, want: TypeStatusChanged},
+		{name: "acceptance cross-family hint ignored", evType: "acceptance.decided", payload: map[string]any{"notice_type": "review_pending"}, want: TypeStatusChanged},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := baseEvent(tc.evType)
+			ev.Payload = tc.payload
+			got, ok := Classify(ev)
+			if !ok || got != tc.want {
+				t.Fatalf("Classify() = (%q, %v), want (%q, true)", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveRecipientsExplicitAndFallbackRules(t *testing.T) {
+	actor := testUUID(31)
+	designated := testUUID(32)
+	creator := testUUID(36)
+
+	t.Run("explicit recipient only, actor and creator ignored", func(t *testing.T) {
+		ev := baseEvent("handover.created")
+		ev.Actor = trace.UserActor(actor)
+		ev.Payload = map[string]any{"created_by": creator, "recipient_ids": []any{designated}}
+		res := ResolveRecipients(ev, TypeHandoverPending)
+		if !reflect.DeepEqual(res.Recipients, []string{designated}) || res.Source != RecipientSourceExplicit || !res.Explicit {
+			t.Fatalf("resolution = %+v, want only designated recipient", res)
+		}
+	})
+
+	t.Run("agent-only explicit recipient does not fallback", func(t *testing.T) {
+		ev := baseEvent("review.requested")
+		ev.Actor = trace.UserActor(actor)
+		ev.Payload = map[string]any{"recipient_ids": []any{map[string]any{"kind": "agent", "id": testUUID(40)}}}
+		res := ResolveRecipients(ev, TypeReviewPending)
+		if len(res.Recipients) != 0 || !res.Explicit || res.Reason != RecipientReasonAgentOnly {
+			t.Fatalf("resolution = %+v, want agent_only_recipients", res)
+		}
+	})
+
+	t.Run("invalid explicit recipient does not fallback", func(t *testing.T) {
+		ev := baseEvent("review.requested")
+		ev.Actor = trace.UserActor(actor)
+		ev.Refs = map[string]any{"recipient_ids": []any{"not-a-uuid"}}
+		res := ResolveRecipients(ev, TypeReviewPending)
+		if len(res.Recipients) != 0 || res.Reason != RecipientReasonInvalid {
+			t.Fatalf("resolution = %+v, want invalid_recipients", res)
+		}
+	})
+
+	t.Run("empty explicit recipient does not fallback", func(t *testing.T) {
+		ev := baseEvent("review.requested")
+		ev.Actor = trace.UserActor(actor)
+		ev.Payload = map[string]any{"recipient_ids": []any{}}
+		res := ResolveRecipients(ev, TypeReviewPending)
+		if len(res.Recipients) != 0 || res.Reason != RecipientReasonEmpty {
+			t.Fatalf("resolution = %+v, want empty_recipients", res)
+		}
+	})
+
+	t.Run("pending without explicit recipients has no actor fallback", func(t *testing.T) {
+		ev := baseEvent("review.requested")
+		ev.Actor = trace.UserActor(actor)
+		res := ResolveRecipients(ev, TypeReviewPending)
+		if len(res.Recipients) != 0 || res.Reason != RecipientReasonMissing {
+			t.Fatalf("resolution = %+v, want missing_recipient", res)
+		}
+	})
+
+	t.Run("returned without explicit recipients has no actor fallback", func(t *testing.T) {
+		ev := baseEvent("review.returned")
+		ev.Actor = trace.UserActor(actor)
+		res := ResolveRecipients(ev, TypeReturned)
+		if len(res.Recipients) != 0 || res.Reason != RecipientReasonMissing {
+			t.Fatalf("resolution = %+v, want missing_recipient", res)
+		}
+	})
+
+	t.Run("status_changed falls back to human actor without explicit fields", func(t *testing.T) {
+		ev := baseEvent("demand.requirement.transitioned")
+		ev.Actor = trace.UserActor(actor)
+		res := ResolveRecipients(ev, TypeStatusChanged)
+		if !reflect.DeepEqual(res.Recipients, []string{actor}) || res.Source != RecipientSourceActorFallback {
+			t.Fatalf("resolution = %+v, want actor fallback", res)
+		}
+	})
+
+	t.Run("system actor never falls back", func(t *testing.T) {
+		ev := baseEvent(trace.EventTypeSyncFailed)
+		ev.Actor = trace.SystemActor()
+		res := ResolveRecipients(ev, TypeStatusChanged)
+		if len(res.Recipients) != 0 || res.Reason != RecipientReasonMissing {
+			t.Fatalf("resolution = %+v, want missing_recipient", res)
+		}
+	})
 }
