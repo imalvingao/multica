@@ -586,6 +586,7 @@ describe("CollabRequirementDetailPage", () => {
   it("shows the in-flight handover notice and locked entries on the detail page", async () => {
     server = installDetailServer({
       requirement: { handover_locked: true, in_flight: true },
+      allowedActions: [],
       handovers: [
         {
           id: "77777777-7777-4777-8777-777777777771",
@@ -638,17 +639,22 @@ describe("CollabRequirementDetailPage", () => {
       '[data-slot="subject-handover-panel"]',
     ) as HTMLElement;
     expect(within(panel).getByRole("button", { name: "Change state" })).toBeDisabled();
-    expect(within(panel).getByRole("button", { name: "Edit baseline" })).toBeDisabled();
-    expect(within(panel).getByRole("button", { name: "Delete receivers" })).toBeDisabled();
+    expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
     expect(
       within(panel).getByText("Change state is locked while a handover is in flight."),
     ).toBeInTheDocument();
     expect(
-      within(panel).getByText("Baseline editing is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Baseline editing is locked while a handover is in flight."),
+    ).toBeNull();
     expect(
-      within(panel).getByText("Deleting receivers is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Deleting receivers is locked while a handover is in flight."),
+    ).toBeNull();
+    // The real server returns an empty allowed_actions list while locked; this is a
+    // lock, not a missing-permission state.
+    expect(
+      panel.querySelector('[data-slot="handover-no-permission-hint"]'),
+    ).toBeNull();
     // The legacy detail-page duplicate notifications stay removed.
     expect(screen.queryByText("Handover locked")).toBeNull();
     expect(screen.queryByText("Operation in progress")).toBeNull();
@@ -731,17 +737,20 @@ describe("CollabRequirementDetailPage", () => {
     ) as HTMLElement;
     expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
     expect(within(panel).getByRole("button", { name: "Change state" })).toBeDisabled();
-    expect(within(panel).getByRole("button", { name: "Edit baseline" })).toBeDisabled();
-    expect(within(panel).getByRole("button", { name: "Delete receivers" })).toBeDisabled();
+    expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
     expect(
       within(panel).getByText("Change state is locked while a handover is in flight."),
     ).toBeInTheDocument();
     expect(
-      within(panel).getByText("Baseline editing is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Baseline editing is locked while a handover is in flight."),
+    ).toBeNull();
     expect(
-      within(panel).getByText("Deleting receivers is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Deleting receivers is locked while a handover is in flight."),
+    ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-no-permission-hint"]'),
+    ).toBeNull();
 
     const openLink = within(noticeBox).getByRole("link", {
       name: "Open handover",
@@ -783,6 +792,28 @@ describe("CollabRequirementDetailPage", () => {
     const panel = document.querySelector(
       '[data-slot="subject-handover-panel"]',
     ) as HTMLElement;
+    expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
+    // Host handlers for baseline editing and receiver deletion are not wired in T-02b.
+    expect(within(panel).getByRole("button", { name: "Change state" })).toBeEnabled();
+    expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
+  });
+
+  it("does not report missing permission for an archived requirement with empty allowed actions", async () => {
+    server = installDetailServer({
+      requirement: { archived: true },
+      allowedActions: [],
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(await screen.findByText("View only")).toBeVisible();
+    const panel = document.querySelector(
+      '[data-slot="subject-handover-panel"]',
+    ) as HTMLElement;
+    expect(
+      panel.querySelector('[data-slot="handover-no-permission-hint"]'),
+    ).toBeNull();
     expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
   });
 

@@ -532,6 +532,46 @@ describe("subject handover panel (T-10b contract simulation)", () => {
     expect(openLinks.some((link) => link.getAttribute("href") === `/acme/handovers/${record.id}`)).toBe(true);
   });
 
+  it("omits baseline and receiver entries when the host does not provide handlers", async () => {
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="draft" />,
+    );
+
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change state" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete receivers" })).toBeNull();
+  });
+
+  it("does not show the no-permission hint when a lock or archive blocks initiation", async () => {
+    const locked = renderWithProviders(
+      <SubjectHandoverPanel
+        subject={subjectB}
+        currentState="draft"
+        canInitiate={false}
+        handoverLocked
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      screen.queryByText("You don't have permission to start a handover."),
+    ).toBeNull();
+    locked.unmount();
+
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={subjectB}
+        currentState="draft"
+        canInitiate={false}
+        archived
+      />,
+    );
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      screen.queryByText("You don't have permission to start a handover."),
+    ).toBeNull();
+  });
+
   it("limits receiver candidates to the configured scope and surfaces server-side scope rejection", async () => {
     const user = userEvent.setup();
     setupMock({

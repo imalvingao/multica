@@ -442,6 +442,8 @@ export function CollabRequirementDetailPage({
         subjectType={requirement.type || null}
         currentState={requirement.state}
         canInitiate={canWrite}
+        archived={requirement.archived}
+        handoverLocked={requirement.handover_locked || requirement.in_flight}
         onChangeState={() => setTransitionOpen(true)}
         onHandoverCreated={() => {
           void reqQuery.refetch();

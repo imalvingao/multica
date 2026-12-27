@@ -579,6 +579,9 @@ describeLive("live UI + API integration against running collaboration API", () =
         subject={{ kind: "requirement", id: req.id }}
         subjectType={type}
         currentState="approved"
+        onChangeState={() => {}}
+        onEditBaseline={() => {}}
+        onDeleteReceivers={() => {}}
       />,
     );
     expect(await screen.findByText("Handover required")).toBeInTheDocument();
@@ -995,6 +998,11 @@ describeLive("live UI + API integration against running collaboration API", () =
 
     expect(await screen.findByText(req.title)).toBeVisible();
     expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    const initialPanel = document.querySelector(
+      '[data-slot="subject-handover-panel"]',
+    ) as HTMLElement;
+    expect(within(initialPanel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(initialPanel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
     const start = screen.getByRole("button", { name: "Start handover" });
     await waitFor(() => expect(start).toBeEnabled());
     await user.click(start);
@@ -1063,20 +1071,23 @@ describeLive("live UI + API integration against running collaboration API", () =
       '[data-slot="subject-handover-panel"]',
     ) as HTMLElement;
     expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
-    for (const name of ["Change state", "Edit baseline", "Delete receivers"]) {
-      const button = within(panel).getByRole("button", { name });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("data-locked", "true");
-    }
+    const changeState = within(panel).getByRole("button", { name: "Change state" });
+    expect(changeState).toBeDisabled();
+    expect(changeState).toHaveAttribute("data-locked", "true");
+    expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
     expect(
       within(panel).getByText("Change state is locked while a handover is in flight."),
     ).toBeInTheDocument();
     expect(
-      within(panel).getByText("Baseline editing is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Baseline editing is locked while a handover is in flight."),
+    ).toBeNull();
     expect(
-      within(panel).getByText("Deleting receivers is locked while a handover is in flight."),
-    ).toBeInTheDocument();
+      within(panel).queryByText("Deleting receivers is locked while a handover is in flight."),
+    ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-no-permission-hint"]'),
+    ).toBeNull();
 
     const openLink = within(notice).getByRole("link", { name: "Open handover" });
     expect(openLink).toHaveAttribute("href", `/acme/handovers/${handoverId}`);
