@@ -38,14 +38,17 @@
       "refreshing": "Обновление..."
     },
     "kind": {
-      "pending_review": "Ожидает проверки",
-      "pending_baseline": "Ожидает подтверждения базовой линии",
-      "pending_handover": "Ожидает передачи",
-      "pending_gate": "Ожидает контроля",
-      "pending_acceptance": "Ожидает приёмки",
+      "review_pending": "Ожидает проверки",
+      "baseline_pending": "Ожидает подтверждения базовой линии",
+      "handover_pending": "Ожидает передачи",
+      "gate_pending": "Ожидает контроля",
+      "acceptance_pending": "Ожидает приёмки",
       "returned": "Возвращено",
+      "status_changed": "Статус изменён",
       "sync_failed": "Сбой синхронизации",
+      "agent_blocked": "Агент заблокирован",
       "agent_failed": "Сбой агента",
+      "role_unmapped": "Роль не сопоставлена",
       "unknown": "Другое"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "Получатель",
       "businessObject": "Связанный объект",
       "eventId": "ID события",
-      "dedupeKey": "Ключ дедупликации",
+      "eventType": "Тип события",
+      "source": "Источник",
+      "occurredAt": "Произошло",
       "receivedAt": "Получено",
       "readAt": "Прочитано",
       "notRead": "Не прочитано",

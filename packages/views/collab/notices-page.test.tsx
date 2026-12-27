@@ -112,66 +112,70 @@ afterEach(() => {
 });
 
 describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () => {
-  it("lists all eight notice kinds for the caller only and shows unread totals", async () => {
+  it("lists every contract notice kind for the caller only and shows unread totals", async () => {
     const mock = new CollabNoticesContractMock();
     renderPage({}, { mock });
 
-    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`)).toBeInTheDocument();
     const rows = screen.getAllByTestId(/^notice-row-/);
-    expect(rows).toHaveLength(8);
+    expect(rows).toHaveLength(11);
     expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.other_recipient}`)).not.toBeInTheDocument();
     expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.tenant_b}`)).not.toBeInTheDocument();
 
-    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 unread");
     expect(screen.getByTestId("notices-todo")).toHaveTextContent("To-do entry");
 
     for (const kind of [
-      "pending_review",
-      "pending_baseline",
-      "pending_handover",
-      "pending_gate",
-      "pending_acceptance",
+      "review_pending",
+      "baseline_pending",
+      "handover_pending",
+      "gate_pending",
+      "acceptance_pending",
       "returned",
+      "status_changed",
       "sync_failed",
+      "agent_blocked",
       "agent_failed",
+      "role_unmapped",
     ] as const) {
       const tile = screen.getByTestId(`todo-entry-${kind}`);
       expect(tile).toBeInTheDocument();
       expect(tile).toHaveTextContent(
-        kind === "pending_acceptance" ? "0" : "1",
+        kind === "acceptance_pending" ? "0" : "1",
       );
     }
 
-    const readRow = rowFor(MOCK_NOTICE_IDS.pending_acceptance);
+    const readRow = rowFor(MOCK_NOTICE_IDS.acceptance_pending);
     expect(within(readRow).getByTestId("notice-state-read")).toHaveTextContent("Read");
-    const unreadRow = rowFor(MOCK_NOTICE_IDS.pending_review);
+    const unreadRow = rowFor(MOCK_NOTICE_IDS.review_pending);
     expect(within(unreadRow).getByTestId("notice-state-unread")).toHaveTextContent("Unread");
     expect(within(unreadRow).getByText("Pending review")).toBeInTheDocument();
+    expect(within(unreadRow).getByText("requirement · 44444444-444…")).toBeInTheDocument();
   });
 
   it("filters by read state and kind, and the to-do entry jumps to unread notices of that kind", async () => {
     const mock = new CollabNoticesContractMock();
     renderPage({}, { mock });
-    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
 
     fireEvent.click(screen.getByTestId("notice-filter-unread"));
     await waitFor(() => {
-      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(7);
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(10);
     });
-    expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_acceptance}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.acceptance_pending}`)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("notice-filter-read"));
     await waitFor(() => {
       expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(1);
     });
-    expect(rowFor(MOCK_NOTICE_IDS.pending_acceptance)).toBeInTheDocument();
+    expect(rowFor(MOCK_NOTICE_IDS.acceptance_pending)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("todo-entry-pending_review"));
+    fireEvent.click(screen.getByTestId("todo-entry-review_pending"));
     await waitFor(() => {
       expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(1);
     });
-    expect(rowFor(MOCK_NOTICE_IDS.pending_review)).toBeInTheDocument();
-    expect(screen.getByTestId("todo-entry-pending_review")).toHaveAttribute("aria-pressed", "true");
+    expect(rowFor(MOCK_NOTICE_IDS.review_pending)).toBeInTheDocument();
+    expect(screen.getByTestId("todo-entry-review_pending")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("notice-filter-unread")).toHaveAttribute("aria-pressed", "true");
 
     // Selecting a kind from the type filter keeps the explicit filters.
@@ -186,7 +190,7 @@ describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () =
 
     fireEvent.click(screen.getByTestId("todo-entry-all"));
     await waitFor(() => {
-      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(11);
     });
   });
 
@@ -194,17 +198,17 @@ describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () =
     const mock = new CollabNoticesContractMock();
     const { calls } = renderPage({ pageSize: 2 }, { mock });
 
-    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(2);
-    expect(rowFor(MOCK_NOTICE_IDS.pending_baseline)).toBeInTheDocument();
+    expect(rowFor(MOCK_NOTICE_IDS.baseline_pending)).toBeInTheDocument();
 
     const loadMore = screen.getByTestId("notices-load-more");
     fireEvent.click(loadMore);
     await waitFor(() => {
       expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(4);
     });
-    expect(rowFor(MOCK_NOTICE_IDS.pending_handover)).toBeInTheDocument();
-    expect(rowFor(MOCK_NOTICE_IDS.pending_gate)).toBeInTheDocument();
+    expect(rowFor(MOCK_NOTICE_IDS.handover_pending)).toBeInTheDocument();
+    expect(rowFor(MOCK_NOTICE_IDS.gate_pending)).toBeInTheDocument();
 
     expect(calls.some((call) => call.path.includes("limit=2") && call.path.includes("cursor="))).toBe(true);
   });
@@ -212,19 +216,19 @@ describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () =
   it("keeps repeated event deliveries idempotent in the inbox", async () => {
     const mock = new CollabNoticesContractMock();
     renderPage({}, { mock });
-    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
-    expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
+    expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(11);
 
     const duplicate = mock.deliver({ ...noticeMockFixture()[0]! });
     expect(duplicate.outcome).toBe("duplicate");
-    expect(mock.notices).toHaveLength(10);
+    expect(mock.notices).toHaveLength(13);
     expect(mock.audit.some((entry) => entry.reason_code === "DUPLICATE_EVENT")).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(11);
     });
-    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 unread");
   });
 
   it("localizes the inbox in Chinese", async () => {
@@ -233,12 +237,12 @@ describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () =
 
     expect(await screen.findByRole("heading", { name: "站内信与通知" })).toBeInTheDocument();
     expect(await screen.findByTestId("notices-todo")).toHaveTextContent("待办入口");
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     expect(within(row).getByText("待评审")).toBeInTheDocument();
     expect(within(row).getByText("未读")).toBeInTheDocument();
-    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 条未读");
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 条未读");
 
-    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.review_pending}`));
     const detail = await screen.findByTestId("notice-detail");
     expect(within(detail).getByTestId("notice-jump")).toHaveTextContent("跳转处理");
   });
@@ -262,7 +266,7 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     ).calls;
     expect(calls).toBeDefined();
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     expect(within(row).getByTestId("notice-state-unread")).toBeInTheDocument();
 
     let releaseGate: () => void = () => {};
@@ -273,12 +277,12 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
       release: () => releaseGate(),
     };
 
-    const markButton = within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`);
+    const markButton = within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.review_pending}`);
     fireEvent.click(markButton);
 
     await waitFor(() => {
-      const pending = within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId(
-        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      const pending = within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.review_pending}`,
       );
       expect(pending).toBeDisabled();
       expect(pending).toHaveTextContent("Marking...");
@@ -288,27 +292,27 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     gate = null;
 
     await waitFor(() => {
-      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+      expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-read")).toBeInTheDocument();
     });
     await waitFor(() => {
-      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("6 unread");
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("9 unread");
     });
     expect(
-      within(rowFor(MOCK_NOTICE_IDS.pending_review)).queryByTestId(
-        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      within(rowFor(MOCK_NOTICE_IDS.review_pending)).queryByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.review_pending}`,
       ),
     ).not.toBeInTheDocument();
 
     const readCalls = calls.filter((call) => call.method === "POST");
     expect(readCalls).toHaveLength(1);
     expect(readCalls[0]?.path).toBe(
-      `/api/collab/v1/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+      `/api/collab/v1/notices/${MOCK_NOTICE_IDS.review_pending}/read`,
     );
     expect(readCalls[0]?.idempotencyKey).toBeTruthy();
     expect(readCalls[0]?.ifMatch).toBe("1");
     expect(readCalls[0]?.body).toBeUndefined();
 
-    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review);
+    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending);
     expect(record?.state).toBe("read");
     expect(record?.rev).toBe(2);
     expect(record?.read_at).toBeTruthy();
@@ -346,8 +350,8 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
       },
     ).calls;
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
-    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.review_pending}`));
     const detail = await screen.findByTestId("notice-detail");
     fireEvent.click(within(detail).getByTestId("notice-mark-read"));
 
@@ -356,11 +360,11 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
         "The sync service is unavailable. Try again shortly.",
       );
     });
-    expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-unread")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-unread")).toBeInTheDocument();
 
     fireEvent.click(within(detail).getByTestId("notice-mark-read"));
     await waitFor(() => {
-      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+      expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-read")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("notices-mark-error")).not.toBeInTheDocument();
 
@@ -377,13 +381,13 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     const mock = new CollabNoticesContractMock();
     renderPage({ onPermissionRefresh }, { mock });
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     await waitFor(() => {
-      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 unread");
     });
 
     mock.principal.canReadNotices = false;
-    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`));
+    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.review_pending}`));
 
     await waitFor(() => {
       expect(screen.getByTestId("notices-permission-note")).toHaveTextContent(
@@ -392,8 +396,8 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     });
     expect(onPermissionRefresh).toHaveBeenCalledTimes(1);
     expect(
-      within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId(
-        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.review_pending}`,
       ),
     ).toBeDisabled();
     expect(
@@ -401,7 +405,7 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
         (entry) =>
           entry.action === "notice.read" &&
           entry.result === "denied" &&
-          entry.target_id === MOCK_NOTICE_IDS.pending_review,
+          entry.target_id === MOCK_NOTICE_IDS.review_pending,
       ),
     ).toBe(true);
   });
@@ -410,29 +414,29 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     const mock = new CollabNoticesContractMock();
     renderPage({ permissions: { readNotices: true, markRead: false } }, { mock });
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     expect(screen.getByTestId("notices-permission-note")).toHaveTextContent(
       "Marking notices as read requires the notice.read permission, so this action is disabled.",
     );
-    expect(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`)).toBeDisabled();
+    expect(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.review_pending}`)).toBeDisabled();
   });
 
   it("surfaces REV_CONFLICT, refreshes to the server state and lets the user reload", async () => {
     const mock = new CollabNoticesContractMock();
     const { calls } = renderPage({}, { mock });
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     await waitFor(() => {
-      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 unread");
     });
 
     // Another client marks the notice read, advancing its rev behind our back.
-    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)!;
+    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending)!;
     record.state = "read";
     record.rev = 2;
     record.read_at = "2026-12-27T12:00:00Z";
 
-    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`));
+    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.review_pending}`));
 
     await waitFor(() => {
       expect(screen.getByTestId("notices-mark-error")).toHaveTextContent(
@@ -442,15 +446,15 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
     expect(screen.getByTestId("notices-reload")).toBeInTheDocument();
     // Settle invalidation brings the list in line with the server's newer rev.
     await waitFor(() => {
-      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+      expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-read")).toBeInTheDocument();
     });
     expect(
-      within(rowFor(MOCK_NOTICE_IDS.pending_review)).queryByTestId(
-        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      within(rowFor(MOCK_NOTICE_IDS.review_pending)).queryByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.review_pending}`,
       ),
     ).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("6 unread");
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("9 unread");
     });
 
     const listGetsBefore = calls.filter(
@@ -465,7 +469,7 @@ describe("T-14-C01@14b-M: mark notice as read", () => {
         calls.filter((call) => call.method === "GET" && call.path.includes("/notices")).length,
       ).toBeGreaterThan(listGetsBefore);
     });
-    expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-read")).toBeInTheDocument();
   });
 });
 
@@ -473,17 +477,20 @@ describe("T-14-C01@14b-M: notice detail and jump", () => {
   it("resolves an in-app jump target for every notice kind", async () => {
     const mock = new CollabNoticesContractMock();
     renderPage({}, { mock });
-    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
 
     const expected: Array<[string, string]> = [
-      [MOCK_NOTICE_IDS.pending_review, "/acme/collab/reviews/44444444-4444-4444-8444-444444444401"],
-      [MOCK_NOTICE_IDS.pending_baseline, "/acme/collab/requirements/44444444-4444-4444-8444-444444444402"],
-      [MOCK_NOTICE_IDS.pending_handover, "/acme/collab/handovers/44444444-4444-4444-8444-444444444403"],
-      [MOCK_NOTICE_IDS.pending_gate, "/acme/collab/reviews/44444444-4444-4444-8444-444444444404"],
-      [MOCK_NOTICE_IDS.pending_acceptance, "/acme/collab/acceptances/44444444-4444-4444-8444-444444444405"],
+      [MOCK_NOTICE_IDS.review_pending, "/acme/collab/requirements/44444444-4444-4444-8444-444444444401"],
+      [MOCK_NOTICE_IDS.baseline_pending, "/acme/collab/requirements/44444444-4444-4444-8444-444444444402"],
+      [MOCK_NOTICE_IDS.handover_pending, "/acme/collab/handovers/44444444-4444-4444-8444-444444444403"],
+      [MOCK_NOTICE_IDS.gate_pending, "/acme/collab/reviews/44444444-4444-4444-8444-444444444404"],
+      [MOCK_NOTICE_IDS.acceptance_pending, "/acme/collab/acceptances/44444444-4444-4444-8444-444444444405"],
       [MOCK_NOTICE_IDS.returned, "/acme/collab/requirements/44444444-4444-4444-8444-444444444406"],
-      [MOCK_NOTICE_IDS.sync_failed, "/acme/collab/sync"],
-      [MOCK_NOTICE_IDS.agent_failed, "/acme/collab/execution"],
+      [MOCK_NOTICE_IDS.status_changed, "/acme/collab/requirements/44444444-4444-4444-8444-444444444407"],
+      [MOCK_NOTICE_IDS.sync_failed, "/acme/collab/sync?event=88888888-8888-4888-8888-888888888808"],
+      [MOCK_NOTICE_IDS.agent_blocked, "/acme/collab/history?event=88888888-8888-4888-8888-888888888809"],
+      [MOCK_NOTICE_IDS.agent_failed, "/acme/collab/history?event=88888888-8888-4888-8888-888888888810"],
+      [MOCK_NOTICE_IDS.role_unmapped, "/acme/collab/history?event=88888888-8888-4888-8888-888888888811"],
     ];
 
     for (const [id, href] of expected) {
@@ -499,27 +506,28 @@ describe("T-14-C01@14b-M: notice detail and jump", () => {
     const mock = new CollabNoticesContractMock();
     const { adapter } = renderPage({}, { mock });
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
     expect(within(row).getByTestId("notice-state-unread")).toBeInTheDocument();
-    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.review_pending}`));
 
     const detail = await screen.findByTestId("notice-detail");
-    expect(within(detail).getByText("Requirement REQ-101 is waiting for review.")).toBeInTheDocument();
-    expect(within(detail).getByText("review · 44444444-4444-4444-8444-444444444401")).toBeInTheDocument();
-    expect(within(detail).getByText("Review requested for REQ-101")).toBeInTheDocument();
+    expect(within(detail).getByTestId("notice-kind-review_pending")).toHaveTextContent("Pending review");
+    expect(within(detail).getByText("requirement · 44444444-4444-4444-8444-444444444401")).toBeInTheDocument();
+    expect(within(detail).getByText("review.requested")).toBeInTheDocument();
+    expect(within(detail).getByText("review")).toBeInTheDocument();
 
     const jump = within(detail).getByTestId("notice-jump");
-    expect(jump).toHaveAttribute("href", "/acme/collab/reviews/44444444-4444-4444-8444-444444444401");
+    expect(jump).toHaveAttribute("href", "/acme/collab/requirements/44444444-4444-4444-8444-444444444401");
     fireEvent.click(jump);
 
     expect(adapter.push).toHaveBeenCalledWith(
-      "/acme/collab/reviews/44444444-4444-4444-8444-444444444401",
+      "/acme/collab/requirements/44444444-4444-4444-8444-444444444401",
     );
     await waitFor(() => {
-      expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)?.state).toBe("read");
+      expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending)?.state).toBe("read");
     });
     await waitFor(() => {
-      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+      expect(within(rowFor(MOCK_NOTICE_IDS.review_pending)).getByTestId("notice-state-read")).toBeInTheDocument();
     });
   });
 
@@ -535,8 +543,8 @@ describe("T-14-C01@14b-M: notice detail and jump", () => {
     const mock = new CollabNoticesContractMock({ records });
     const { adapter } = renderPage({}, { mock });
 
-    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
-    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`);
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.review_pending}`));
 
     const detail = await screen.findByTestId("notice-detail");
     expect(within(detail).queryByTestId("notice-jump")).not.toBeInTheDocument();
@@ -565,8 +573,8 @@ describe("T-14-C01@14b-M: unread badge, empty and error states", () => {
     );
 
     const badge = await screen.findByTestId("collab-notice-badge");
-    expect(badge).toHaveTextContent("7");
-    expect(badge).toHaveAttribute("aria-label", "In-app notices, 7 unread");
+    expect(badge).toHaveTextContent("10");
+    expect(badge).toHaveAttribute("aria-label", "In-app notices, 10 unread");
     expect(badge).toHaveAttribute("href", "/acme/collab/notices");
     fireEvent.click(badge);
     expect(adapter.push).toHaveBeenCalledWith("/acme/collab/notices");
@@ -651,7 +659,7 @@ describe("T-14-C01@14b-M: unread badge, empty and error states", () => {
 
     expect(await screen.findByTestId("notices-load-error")).toHaveTextContent("The operation failed. Try again.");
     fireEvent.click(within(screen.getByTestId("notices-load-error")).getByRole("button", { name: "Retry" }));
-    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`)).toBeInTheDocument();
     expect(calls.filter((call) => call.path.includes("/notices")).length).toBeGreaterThanOrEqual(3);
   });
 });

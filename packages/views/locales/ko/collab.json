@@ -38,14 +38,17 @@
       "refreshing": "새로고침 중..."
     },
     "kind": {
-      "pending_review": "검토 대기",
-      "pending_baseline": "기준선 확인 대기",
-      "pending_handover": "인계 대기",
-      "pending_gate": "점검 대기",
-      "pending_acceptance": "수락 대기",
+      "review_pending": "검토 대기",
+      "baseline_pending": "기준선 확인 대기",
+      "handover_pending": "인계 대기",
+      "gate_pending": "점검 대기",
+      "acceptance_pending": "수락 대기",
       "returned": "반려됨",
+      "status_changed": "상태 변경",
       "sync_failed": "동기화 실패",
+      "agent_blocked": "에이전트 차단",
       "agent_failed": "에이전트 실패",
+      "role_unmapped": "역할 미매핑",
       "unknown": "기타"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "수신자",
       "businessObject": "관련 객체",
       "eventId": "이벤트 ID",
-      "dedupeKey": "중복 제거 키",
+      "eventType": "이벤트 유형",
+      "source": "출처",
+      "occurredAt": "발생 시간",
       "receivedAt": "수신 시간",
       "readAt": "읽은 시간",
       "notRead": "읽지 않음",

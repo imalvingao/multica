@@ -23,7 +23,7 @@ export interface ListNoticesParams {
   scope: NoticeScope;
   /** Notice state filter: `unread` or `read`. Omit for all notices. */
   state?: "unread" | "read" | "";
-  /** Notice kind filter, e.g. `pending_review`. */
+  /** Notice kind filter, e.g. `review_pending` (server rejects unknown types). */
   type?: string;
   cursor?: string;
   /** Contract list page size: default 50, max 500. */

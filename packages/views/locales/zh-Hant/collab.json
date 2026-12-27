@@ -38,14 +38,17 @@
       "refreshing": "重新整理中..."
     },
     "kind": {
-      "pending_review": "待評審",
-      "pending_baseline": "待基線確認",
-      "pending_handover": "待交接",
-      "pending_gate": "待檢查",
-      "pending_acceptance": "待驗收",
+      "review_pending": "待評審",
+      "baseline_pending": "待基線確認",
+      "handover_pending": "待交接",
+      "gate_pending": "待檢查",
+      "acceptance_pending": "待驗收",
       "returned": "退回",
+      "status_changed": "狀態變更",
       "sync_failed": "同步失敗",
+      "agent_blocked": "Agent 阻塞",
       "agent_failed": "Agent 失敗",
+      "role_unmapped": "角色未對應",
       "unknown": "其他"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "收件人",
       "businessObject": "關聯對象",
       "eventId": "事件編號",
-      "dedupeKey": "去重鍵",
+      "eventType": "事件類型",
+      "source": "訊息來源",
+      "occurredAt": "發生時間",
       "receivedAt": "接收時間",
       "readAt": "已讀時間",
       "notRead": "未讀",

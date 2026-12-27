@@ -38,14 +38,17 @@
       "refreshing": "刷新中..."
     },
     "kind": {
-      "pending_review": "待评审",
-      "pending_baseline": "待基线确认",
-      "pending_handover": "待交接",
-      "pending_gate": "待检查",
-      "pending_acceptance": "待验收",
+      "review_pending": "待评审",
+      "baseline_pending": "待基线确认",
+      "handover_pending": "待交接",
+      "gate_pending": "待检查",
+      "acceptance_pending": "待验收",
       "returned": "退回",
+      "status_changed": "状态变更",
       "sync_failed": "同步失败",
+      "agent_blocked": "Agent 阻塞",
       "agent_failed": "Agent 失败",
+      "role_unmapped": "角色未映射",
       "unknown": "其他"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "收件人",
       "businessObject": "关联对象",
       "eventId": "事件编号",
-      "dedupeKey": "去重键",
+      "eventType": "事件类型",
+      "source": "消息来源",
+      "occurredAt": "发生时间",
       "receivedAt": "接收时间",
       "readAt": "已读时间",
       "notRead": "未读",

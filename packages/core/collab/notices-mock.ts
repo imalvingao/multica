@@ -30,16 +30,19 @@ export const MOCK_NOTICE_PRINCIPAL_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 export const MOCK_NOTICE_OTHER_USER_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
 export const MOCK_NOTICE_IDS = {
-  pending_review: "77000000-0000-4000-8000-000000000001",
-  pending_baseline: "77000000-0000-4000-8000-000000000002",
-  pending_handover: "77000000-0000-4000-8000-000000000003",
-  pending_gate: "77000000-0000-4000-8000-000000000004",
-  pending_acceptance: "77000000-0000-4000-8000-000000000005",
+  review_pending: "77000000-0000-4000-8000-000000000001",
+  baseline_pending: "77000000-0000-4000-8000-000000000002",
+  handover_pending: "77000000-0000-4000-8000-000000000003",
+  gate_pending: "77000000-0000-4000-8000-000000000004",
+  acceptance_pending: "77000000-0000-4000-8000-000000000005",
   returned: "77000000-0000-4000-8000-000000000006",
-  sync_failed: "77000000-0000-4000-8000-000000000007",
-  agent_failed: "77000000-0000-4000-8000-000000000008",
-  other_recipient: "77000000-0000-4000-8000-000000000009",
-  tenant_b: "77000000-0000-4000-8000-000000000010",
+  status_changed: "77000000-0000-4000-8000-000000000007",
+  sync_failed: "77000000-0000-4000-8000-000000000008",
+  agent_blocked: "77000000-0000-4000-8000-000000000009",
+  agent_failed: "77000000-0000-4000-8000-000000000010",
+  role_unmapped: "77000000-0000-4000-8000-000000000011",
+  other_recipient: "77000000-0000-4000-8000-000000000012",
+  tenant_b: "77000000-0000-4000-8000-000000000013",
 } as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -49,15 +52,18 @@ export interface MockNoticeRecord {
   rev: number;
   kind: string;
   state: "unread" | "read";
-  title: string;
-  body: string;
+  title?: string;
+  body?: string;
   link: string | null;
   target_kind: string;
   target_id: string;
   recipient_id: string;
   event_id: string | null;
-  dedupe_key: string | null;
+  event_type: string;
+  occurred_at?: string | null;
+  source?: string | null;
   created_at: string;
+  updated_at?: string | null;
   read_at: string | null;
   tenant_id: string;
   workspace_id: string;
@@ -139,9 +145,11 @@ export function defaultNoticeMockWorkspaces(): MockNoticeWorkspaceSeed[] {
 }
 
 /**
- * Fixture covering all eight REQ-MUL-002 §6.2 notice kinds, plus one notice
- * addressed to another recipient and one in another tenant. Seven of the eight
- * principal notices are unread (pending_acceptance is already read).
+ * Fixture covering every contract notice type (P2-NOT-01: review, baseline,
+ * handover, gate, acceptance, returned, sync failure, agent blocked/failed,
+ * plus status changed and unmapped role), one notice addressed to another
+ * recipient and one in another tenant. All principal notices except
+ * acceptance_pending are unread (ten unread).
  */
 export function noticeMockFixture(): MockNoticeRecord[] {
   const base = {
@@ -150,7 +158,9 @@ export function noticeMockFixture(): MockNoticeRecord[] {
     project_id: MOCK_NOTICE_PROJECT_A,
     recipient_id: MOCK_NOTICE_PRINCIPAL_ID,
     event_id: null as string | null,
-    dedupe_key: null as string | null,
+    event_type: "demand.requirement.transitioned",
+    occurred_at: null as string | null,
+    source: "requirements",
     read_at: null as string | null,
     rev: 1,
     state: "unread" as const,
@@ -158,138 +168,164 @@ export function noticeMockFixture(): MockNoticeRecord[] {
   return [
     {
       ...base,
-      id: MOCK_NOTICE_IDS.pending_review,
-      kind: "pending_review",
-      title: "Review requested for REQ-101",
-      body: "Requirement REQ-101 is waiting for review.",
-      link: null,
-      target_kind: "review",
+      id: MOCK_NOTICE_IDS.review_pending,
+      kind: "review_pending",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444401",
+      target_kind: "requirement",
       target_id: "44444444-4444-4444-8444-444444444401",
       event_id: "88888888-8888-4888-8888-888888888801",
-      dedupe_key: "review:req-101:round-1",
+      event_type: "review.requested",
+      source: "review",
       created_at: "2026-12-27T11:00:00Z",
     },
     {
       ...base,
-      id: MOCK_NOTICE_IDS.pending_baseline,
-      kind: "pending_baseline",
-      title: "Baseline confirmation required for REQ-102",
-      body: "Confirm the baseline of requirement REQ-102.",
-      link: null,
+      id: MOCK_NOTICE_IDS.baseline_pending,
+      kind: "baseline_pending",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444402",
       target_kind: "requirement",
       target_id: "44444444-4444-4444-8444-444444444402",
       event_id: "88888888-8888-4888-8888-888888888802",
-      dedupe_key: "baseline:req-102",
+      event_type: "baseline.requested",
+      source: "baseline",
       created_at: "2026-12-27T10:50:00Z",
     },
     {
       ...base,
-      id: MOCK_NOTICE_IDS.pending_handover,
-      kind: "pending_handover",
-      title: "Handover awaiting your acceptance",
-      body: "A handover package is awaiting acceptance.",
-      link: null,
+      id: MOCK_NOTICE_IDS.handover_pending,
+      kind: "handover_pending",
+      link: "/collab/handovers/44444444-4444-4444-8444-444444444403",
       target_kind: "handover",
       target_id: "44444444-4444-4444-8444-444444444403",
       event_id: "88888888-8888-4888-8888-888888888803",
-      dedupe_key: "handover:ho-103",
+      event_type: "handover.created",
+      source: "handover",
       created_at: "2026-12-27T10:40:00Z",
     },
     {
       ...base,
-      id: MOCK_NOTICE_IDS.pending_gate,
-      kind: "pending_gate",
-      title: "Stage gate check pending",
-      body: "A required stage gate check needs attention.",
-      link: null,
+      id: MOCK_NOTICE_IDS.gate_pending,
+      kind: "gate_pending",
+      link: "/collab/reviews/44444444-4444-4444-8444-444444444404",
       target_kind: "gate",
       target_id: "44444444-4444-4444-8444-444444444404",
       event_id: "88888888-8888-4888-8888-888888888804",
-      dedupe_key: "gate:stage-104",
+      event_type: "gate.created",
+      source: "gate",
       created_at: "2026-12-27T10:30:00Z",
     },
     {
       ...base,
-      id: MOCK_NOTICE_IDS.pending_acceptance,
-      kind: "pending_acceptance",
+      id: MOCK_NOTICE_IDS.acceptance_pending,
+      kind: "acceptance_pending",
       state: "read",
       read_at: "2026-12-27T09:30:00Z",
-      title: "Acceptance pending for REQ-105",
-      body: "Acceptance stage is waiting for a decision.",
-      link: null,
+      link: "/collab/acceptances/44444444-4444-4444-8444-444444444405",
       target_kind: "acceptance",
       target_id: "44444444-4444-4444-8444-444444444405",
       event_id: "88888888-8888-4888-8888-888888888805",
-      dedupe_key: "acceptance:req-105",
+      event_type: "acceptance.requested",
+      source: "acceptance",
       created_at: "2026-12-27T10:20:00Z",
     },
     {
       ...base,
       id: MOCK_NOTICE_IDS.returned,
       kind: "returned",
-      title: "REQ-106 was returned",
-      body: "The reviewer returned REQ-106 for revision.",
-      link: null,
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444406",
       target_kind: "requirement",
       target_id: "44444444-4444-4444-8444-444444444406",
       event_id: "88888888-8888-4888-8888-888888888806",
-      dedupe_key: "returned:req-106",
+      event_type: "review.returned",
+      source: "review",
       created_at: "2026-12-27T10:10:00Z",
+    },
+    {
+      ...base,
+      id: MOCK_NOTICE_IDS.status_changed,
+      kind: "status_changed",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444407",
+      target_kind: "requirement",
+      target_id: "44444444-4444-4444-8444-444444444407",
+      event_id: "88888888-8888-4888-8888-888888888807",
+      event_type: "demand.baseline.confirmed",
+      source: "baseline",
+      created_at: "2026-12-27T10:05:00Z",
     },
     {
       ...base,
       id: MOCK_NOTICE_IDS.sync_failed,
       kind: "sync_failed",
-      title: "Iteration sync failed",
-      body: "Delivery to the execution side failed and can be retried.",
-      link: "/collab/sync",
-      target_kind: "sync",
-      target_id: "",
-      event_id: "88888888-8888-4888-8888-888888888807",
-      dedupe_key: "sync:iter-107",
+      link: "/collab/sync?event=88888888-8888-4888-8888-888888888808",
+      target_kind: "iteration",
+      target_id: "44444444-4444-4444-8444-444444444408",
+      event_id: "88888888-8888-4888-8888-888888888808",
+      event_type: "sync.failed",
+      source: "sync",
       created_at: "2026-12-27T10:00:00Z",
+    },
+    {
+      ...base,
+      id: MOCK_NOTICE_IDS.agent_blocked,
+      kind: "agent_blocked",
+      link: "/collab/history?event=88888888-8888-4888-8888-888888888809",
+      target_kind: "task",
+      target_id: "44444444-4444-4444-8444-444444444409",
+      event_id: "88888888-8888-4888-8888-888888888809",
+      event_type: "agent.blocked",
+      source: "execution",
+      created_at: "2026-12-27T09:58:00Z",
     },
     {
       ...base,
       id: MOCK_NOTICE_IDS.agent_failed,
       kind: "agent_failed",
-      title: "Agent blocked on execution task",
-      body: "The agent reported a blocking failure and needs attention.",
-      link: null,
-      target_kind: "execution",
-      target_id: "",
-      event_id: "88888888-8888-4888-8888-888888888808",
-      dedupe_key: "agent-failed:task-108",
-      created_at: "2026-12-27T09:50:00Z",
+      link: "/collab/history?event=88888888-8888-4888-8888-888888888810",
+      target_kind: "task",
+      target_id: "44444444-4444-4444-8444-444444444410",
+      event_id: "88888888-8888-4888-8888-888888888810",
+      event_type: "agent.failed",
+      source: "execution",
+      created_at: "2026-12-27T09:55:00Z",
+    },
+    {
+      ...base,
+      id: MOCK_NOTICE_IDS.role_unmapped,
+      kind: "role_unmapped",
+      link: "/collab/history?event=88888888-8888-4888-8888-888888888811",
+      target_kind: "task",
+      target_id: "44444444-4444-4444-8444-444444444411",
+      event_id: "88888888-8888-4888-8888-888888888811",
+      event_type: "blocking.role_unmapped",
+      source: "role",
+      created_at: "2026-12-27T09:52:00Z",
     },
     {
       ...base,
       id: MOCK_NOTICE_IDS.other_recipient,
-      kind: "pending_review",
+      kind: "review_pending",
       recipient_id: MOCK_NOTICE_OTHER_USER_ID,
-      title: "Review requested for REQ-201",
-      body: "This notice belongs to another recipient and must not be listed.",
-      link: null,
-      target_kind: "review",
-      target_id: "44444444-4444-4444-8444-444444444409",
-      event_id: "88888888-8888-4888-8888-888888888809",
-      dedupe_key: "review:req-201:round-1",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444412",
+      target_kind: "requirement",
+      target_id: "44444444-4444-4444-8444-444444444412",
+      event_id: "88888888-8888-4888-8888-888888888812",
+      event_type: "review.requested",
+      source: "review",
       created_at: "2026-12-27T09:40:00Z",
     },
     {
       ...base,
       id: MOCK_NOTICE_IDS.tenant_b,
-      kind: "pending_review",
+      kind: "review_pending",
       tenant_id: MOCK_NOTICE_TENANT_B,
       workspace_id: MOCK_NOTICE_WORKSPACE_B,
       project_id: MOCK_NOTICE_PROJECT_B,
-      title: "Review requested for REQ-301",
-      body: "This notice belongs to another tenant and must not be listed.",
-      link: null,
-      target_kind: "review",
-      target_id: "44444444-4444-4444-8444-444444444410",
-      event_id: "88888888-8888-4888-8888-888888888810",
-      dedupe_key: "review:req-301:round-1",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444413",
+      target_kind: "requirement",
+      target_id: "44444444-4444-4444-8444-444444444413",
+      event_id: "88888888-8888-4888-8888-888888888813",
+      event_type: "review.requested",
+      source: "review",
       created_at: "2026-12-27T09:30:00Z",
     },
   ];
@@ -333,26 +369,31 @@ export function parseIfMatchRev(raw: string | undefined): number | null {
   return Number(unquoted);
 }
 
-/** Wire shape mirrors the likely server payload: type, state, object kind/id and link. */
+/** Wire shape mirrors the T-14a `NoticeView` payload from docs/collab-notice-v1.md. */
 function wireNotice(record: MockNoticeRecord): Record<string, unknown> {
+  const type = normalizeNoticeKind(record.kind);
+  const scope: Record<string, unknown> = {
+    kind: record.project_id ? "project" : "workspace",
+    tenant_id: record.tenant_id,
+    workspace_id: record.workspace_id,
+  };
+  if (record.project_id) scope.project_id = record.project_id;
   return {
     id: record.id,
     rev: record.rev,
-    recipient_id: record.recipient_id,
-    type: record.kind,
-    state: record.state,
-    title: record.title,
-    body: record.body,
-    object_type: record.target_kind,
-    object_id: record.target_id,
-    link: record.link,
+    scope,
     event_id: record.event_id,
-    dedupe_key: record.dedupe_key,
-    created_at: record.created_at,
+    event_type: record.event_type,
+    user_id: record.recipient_id,
+    type,
+    state: record.state,
     read_at: record.read_at,
-    tenant_id: record.tenant_id,
-    workspace_id: record.workspace_id,
-    project_id: record.project_id,
+    business_object: { kind: record.target_kind, id: record.target_id },
+    jump_link: record.link ?? "",
+    source: record.source ?? "",
+    occurred_at: record.occurred_at ?? record.created_at,
+    created_at: record.created_at,
+    updated_at: record.updated_at ?? record.read_at ?? record.created_at,
   };
 }
 
@@ -362,15 +403,18 @@ function recordToNotice(record: MockNoticeRecord): Notice {
     rev: record.rev,
     kind: normalizeNoticeKind(record.kind),
     state: record.state,
-    title: record.title,
-    body: record.body,
+    title: record.title ?? "",
+    body: record.body ?? "",
     link: record.link,
     target_kind: record.target_kind,
     target_id: record.target_id,
     recipient_id: record.recipient_id,
     event_id: record.event_id,
-    dedupe_key: record.dedupe_key,
+    event_type: record.event_type,
+    occurred_at: record.occurred_at ?? record.created_at,
+    source: record.source ?? null,
     created_at: record.created_at,
+    updated_at: record.updated_at ?? record.read_at ?? record.created_at,
     read_at: record.read_at,
     tenant_id: record.tenant_id,
     workspace_id: record.workspace_id,
@@ -582,14 +626,14 @@ export class CollabNoticesContractMock {
     if (state && state !== "unread" && state !== "read") {
       return this.invalid("state", "state must be unread or read");
     }
-    const typeRaw = search.get("type") || "";
-    let type = "";
-    if (typeRaw) {
-      const normalized = normalizeNoticeKind(typeRaw);
-      if (!isCollabNoticeKind(normalized)) {
-        return this.invalid("type", "type must be a known notice kind");
+    const types: string[] = [];
+    for (const part of (search.get("type") || "").split(",")) {
+      const candidate = part.trim().toLowerCase();
+      if (!candidate) continue;
+      if (!isCollabNoticeKind(candidate)) {
+        return this.invalid("type", "unknown notice type");
       }
-      type = normalized;
+      if (!types.includes(candidate)) types.push(candidate);
     }
 
     const limitRaw = search.get("limit");
@@ -608,7 +652,7 @@ export class CollabNoticesContractMock {
       workspace_id: scope.workspace_id ?? "",
       project_id: scope.project_id ?? "",
       state,
-      type,
+      types,
     });
     let offset = 0;
     const cursorRaw = search.get("cursor");
@@ -626,7 +670,7 @@ export class CollabNoticesContractMock {
       .filter((notice) => !scope.workspace_id || notice.workspace_id === scope.workspace_id)
       .filter((notice) => !scope.project_id || notice.project_id === scope.project_id)
       .filter((notice) => !state || notice.state === state)
-      .filter((notice) => !type || normalizeNoticeKind(notice.kind) === type)
+      .filter((notice) => types.length === 0 || types.includes(normalizeNoticeKind(notice.kind)))
       .sort((a, b) => {
         const byCreated = (b.created_at ?? "").localeCompare(a.created_at ?? "");
         if (byCreated !== 0) return byCreated;
@@ -721,15 +765,16 @@ export class CollabNoticesContractMock {
     if (record.state !== "read") {
       record.state = "read";
       record.read_at = this.now();
+      record.updated_at = record.read_at;
       record.rev += 1;
+      this.auditEntry({
+        actor: this.principal.id,
+        action,
+        result: "applied",
+        target_id: noticeId,
+        tenant_id: record.tenant_id,
+      });
     }
-    this.auditEntry({
-      actor: this.principal.id,
-      action,
-      result: "applied",
-      target_id: noticeId,
-      tenant_id: record.tenant_id,
-    });
 
     const traceId = this.traceId();
     const responseBody: NoticeReadEnvelope = {
@@ -759,8 +804,9 @@ export class CollabNoticesContractMock {
     const existing = this.notices.find(
       (item) =>
         item.tenant_id === record.tenant_id &&
-        ((record.dedupe_key && item.dedupe_key === record.dedupe_key) ||
-          (record.event_id && item.event_id === record.event_id)),
+        Boolean(record.event_id) &&
+        item.event_id === record.event_id &&
+        item.recipient_id === record.recipient_id,
     );
     if (existing) {
       this.auditEntry({

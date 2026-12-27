@@ -38,14 +38,17 @@
       "refreshing": "Refreshing..."
     },
     "kind": {
-      "pending_review": "Pending review",
-      "pending_baseline": "Pending baseline confirmation",
-      "pending_handover": "Pending handover",
-      "pending_gate": "Pending gate check",
-      "pending_acceptance": "Pending acceptance",
+      "review_pending": "Pending review",
+      "baseline_pending": "Pending baseline confirmation",
+      "handover_pending": "Pending handover",
+      "gate_pending": "Pending gate check",
+      "acceptance_pending": "Pending acceptance",
       "returned": "Returned",
+      "status_changed": "Status changed",
       "sync_failed": "Sync failed",
+      "agent_blocked": "Agent blocked",
       "agent_failed": "Agent failed",
+      "role_unmapped": "Role unmapped",
       "unknown": "Other"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "Recipient",
       "businessObject": "Related object",
       "eventId": "Event ID",
-      "dedupeKey": "Dedupe key",
+      "eventType": "Event type",
+      "source": "Source",
+      "occurredAt": "Occurred at",
       "receivedAt": "Received at",
       "readAt": "Read at",
       "notRead": "Not read",

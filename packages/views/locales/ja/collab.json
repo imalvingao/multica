@@ -38,14 +38,17 @@
       "refreshing": "更新中..."
     },
     "kind": {
-      "pending_review": "レビュー待ち",
-      "pending_baseline": "ベースライン確認待ち",
-      "pending_handover": "引き継ぎ待ち",
-      "pending_gate": "ゲートチェック待ち",
-      "pending_acceptance": "受け入れ待ち",
+      "review_pending": "レビュー待ち",
+      "baseline_pending": "ベースライン確認待ち",
+      "handover_pending": "引き継ぎ待ち",
+      "gate_pending": "ゲートチェック待ち",
+      "acceptance_pending": "受け入れ待ち",
       "returned": "差し戻し",
+      "status_changed": "ステータス変更",
       "sync_failed": "同期失敗",
+      "agent_blocked": "エージェント停止",
       "agent_failed": "エージェント失敗",
+      "role_unmapped": "ロール未割り当て",
       "unknown": "その他"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "受信者",
       "businessObject": "関連オブジェクト",
       "eventId": "イベント ID",
-      "dedupeKey": "重複排除キー",
+      "eventType": "イベント種別",
+      "source": "通知元",
+      "occurredAt": "発生日時",
       "receivedAt": "受信日時",
       "readAt": "既読日時",
       "notRead": "未読",

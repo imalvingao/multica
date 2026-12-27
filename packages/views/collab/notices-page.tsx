@@ -59,6 +59,7 @@ import {
   NoticeStateBadge,
   PageHeader,
   formatDateTime,
+  noticeObjectSummary,
   shortId,
   useNoticeErrorText,
   useNoticeLabel,
@@ -489,6 +490,10 @@ export function CollabNoticesPage({
                     {notices.map((notice) => {
                       const pending = pendingNoticeId === notice.id;
                       const selected = notice.id === selectedId;
+                      const kindLabel = label(`notices.kind.${notice.kind}`, notice.kind);
+                      const objectSummary = noticeObjectSummary(notice);
+                      const rowTitle = notice.title || objectSummary || kindLabel;
+                      const rowSummary = notice.body || "";
                       return (
                         <TableRow
                           key={notice.id}
@@ -503,11 +508,11 @@ export function CollabNoticesPage({
                                 className="text-left font-medium hover:underline"
                                 onClick={() => setSelectedId(notice.id)}
                               >
-                                {notice.title || shortId(notice.id)}
+                                {rowTitle}
                               </button>
-                              {notice.body ? (
+                              {rowSummary ? (
                                 <span className="line-clamp-2 text-caption text-muted-foreground">
-                                  {notice.body}
+                                  {rowSummary}
                                 </span>
                               ) : null}
                             </div>
@@ -609,6 +614,7 @@ function NoticeDetail({
   onJump: (notice: Notice) => void;
 }) {
   const { t } = useT("collab");
+  const label = useNoticeLabel();
 
   if (!notice) {
     return (
@@ -626,6 +632,7 @@ function NoticeDetail({
   }
 
   const href = resolveNoticeLink(notice, { workspaceSlug });
+  const kindLabel = label(`notices.kind.${notice.kind}`, notice.kind);
   const businessObject = notice.target_id
     ? `${notice.target_kind || "—"} · ${notice.target_id}`
     : notice.target_kind || "—";
@@ -637,7 +644,7 @@ function NoticeDetail({
           <NoticeKindBadge kind={notice.kind} />
           <NoticeStateBadge state={notice.state} />
         </div>
-        <CardTitle className="break-words">{notice.title || shortId(notice.id)}</CardTitle>
+        <CardTitle className="break-words">{notice.title || kindLabel}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {notice.body ? (
@@ -660,10 +667,12 @@ function NoticeDetail({
           <dd className="break-all font-mono" title={notice.event_id ?? undefined}>
             {shortId(notice.event_id, 12)}
           </dd>
-          <dt className="text-muted-foreground">{t(($) => $.notices.detail.dedupeKey)}</dt>
-          <dd className="break-all font-mono" title={notice.dedupe_key ?? undefined}>
-            {shortId(notice.dedupe_key, 16)}
-          </dd>
+          <dt className="text-muted-foreground">{t(($) => $.notices.detail.eventType)}</dt>
+          <dd className="break-all font-mono">{notice.event_type || "—"}</dd>
+          <dt className="text-muted-foreground">{t(($) => $.notices.detail.source)}</dt>
+          <dd className="break-all">{notice.source || "—"}</dd>
+          <dt className="text-muted-foreground">{t(($) => $.notices.detail.occurredAt)}</dt>
+          <dd>{formatDateTime(notice.occurred_at || notice.created_at)}</dd>
           <dt className="text-muted-foreground">{t(($) => $.notices.detail.receivedAt)}</dt>
           <dd>{formatDateTime(notice.created_at)}</dd>
           <dt className="text-muted-foreground">{t(($) => $.notices.detail.readAt)}</dt>

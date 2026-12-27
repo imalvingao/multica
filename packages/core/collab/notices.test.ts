@@ -105,7 +105,7 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     });
     expect(notice.id).toBe("11111111-1111-4111-8111-111111111111");
     expect(notice.rev).toBe(3);
-    expect(notice.kind).toBe("pending_review");
+    expect(notice.kind).toBe("review_pending");
     expect(notice.state).toBe("unread");
     expect(notice.title).toBe("Review requested");
     expect(notice.body).toBe("Requirement REQ-101 is waiting for review.");
@@ -125,6 +125,45 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     expect(noticeKindLabelKey(unknown.kind)).toBeNull();
   });
 
+  it("parses the T-14a NoticeView wire shape: jump_link, business_object and scope", () => {
+    const notice = NoticeSchema.parse({
+      id: "11111111-1111-4111-8111-111111111112",
+      rev: 2,
+      scope: {
+        kind: "workspace",
+        tenant_id: MOCK_NOTICE_TENANT_A,
+        workspace_id: MOCK_NOTICE_WORKSPACE_A,
+      },
+      event_id: "88888888-8888-4888-8888-888888888899",
+      event_type: "gate.created",
+      user_id: MOCK_NOTICE_PRINCIPAL_ID,
+      type: "gate_pending",
+      state: "unread",
+      read_at: null,
+      business_object: {
+        kind: "gate",
+        id: "44444444-4444-4444-8444-444444444499",
+      },
+      jump_link: "/collab/reviews/44444444-4444-4444-8444-444444444499",
+      source: "gate",
+      occurred_at: "2026-12-27T10:30:00Z",
+      created_at: "2026-12-27T10:30:01Z",
+      updated_at: "2026-12-27T10:30:01Z",
+    });
+    expect(notice.kind).toBe("gate_pending");
+    expect(notice.link).toBe("/collab/reviews/44444444-4444-4444-8444-444444444499");
+    expect(notice.target_kind).toBe("gate");
+    expect(notice.target_id).toBe("44444444-4444-4444-8444-444444444499");
+    expect(notice.recipient_id).toBe(MOCK_NOTICE_PRINCIPAL_ID);
+    expect(notice.event_type).toBe("gate.created");
+    expect(notice.source).toBe("gate");
+    expect(notice.occurred_at).toBe("2026-12-27T10:30:00Z");
+    expect(notice.tenant_id).toBe(MOCK_NOTICE_TENANT_A);
+    expect(notice.workspace_id).toBe(MOCK_NOTICE_WORKSPACE_A);
+    expect(notice.title).toBe("");
+    expect(notice.body).toBe("");
+  });
+
   it("derives read state from read_at when the server omits state", () => {
     const fromReadAt = NoticeSchema.parse({ id: "n-1", type: "returned", read_at: "2026-12-27T09:00:00Z" });
     expect(fromReadAt.state).toBe("read");
@@ -133,22 +172,27 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
   });
 
   it("normalizes kind synonyms and groups them by pending/failure/actionable", () => {
-    expect(normalizeNoticeKind("pending_baseline_confirmation")).toBe("pending_baseline");
-    expect(normalizeNoticeKind("gate_pending")).toBe("pending_gate");
-    expect(normalizeNoticeKind("agent.blocked")).toBe("agent_failed");
-    expect(normalizeNoticeKind("待交接")).toBe("pending_handover");
+    expect(normalizeNoticeKind("pending_baseline_confirmation")).toBe("baseline_pending");
+    expect(normalizeNoticeKind("gate_pending")).toBe("gate_pending");
+    expect(normalizeNoticeKind("agent.blocked")).toBe("agent_blocked");
+    expect(normalizeNoticeKind("待交接")).toBe("handover_pending");
     expect(normalizeNoticeKind("同步失败")).toBe("sync_failed");
-    expect(isPendingNoticeKind("pending_gate")).toBe(true);
+    expect(normalizeNoticeKind("role_unmapped")).toBe("role_unmapped");
+    expect(normalizeNoticeKind("status_changed")).toBe("status_changed");
+    expect(isPendingNoticeKind("gate_pending")).toBe(true);
     expect(isPendingNoticeKind("returned")).toBe(false);
     expect(isFailureNoticeKind("sync_failed")).toBe(true);
+    expect(isFailureNoticeKind("agent_blocked")).toBe(true);
     expect(isFailureNoticeKind("agent_failed")).toBe(true);
+    expect(isFailureNoticeKind("role_unmapped")).toBe(true);
     expect(isActionableNoticeKind("returned")).toBe(true);
+    expect(isActionableNoticeKind("status_changed")).toBe(true);
     expect(isActionableNoticeKind("future_kind")).toBe(false);
   });
 
   it("resolves safe in-app jump links and rejects unsafe or missing targets", () => {
     const base = {
-      kind: "pending_review",
+      kind: "review_pending",
       link: null,
       target_kind: "review",
       target_id: "44444444-4444-4444-8444-444444444401",
@@ -182,19 +226,38 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
       "/collab/reviews/44444444-4444-4444-8444-444444444401",
     );
     expect(
-      resolveNoticeLink({ kind: "pending_handover", link: "//evil.example", target_kind: "handover", target_id: "" }),
+      resolveNoticeLink({ kind: "handover_pending", link: "//evil.example", target_kind: "handover", target_id: "" }),
     ).toBe("/collab/handovers");
     expect(
       resolveNoticeLink({ kind: "sync_failed", link: null, target_kind: "", target_id: "" }),
     ).toBe("/collab/sync");
     expect(
       resolveNoticeLink({ kind: "agent_failed", link: null, target_kind: "", target_id: "" }),
-    ).toBe("/collab/execution");
+    ).toBe("/collab/history");
+    expect(
+      resolveNoticeLink({
+        kind: "review_pending",
+        link: "/collab/requirements/req-1",
+        target_kind: "requirement",
+        target_id: "req-1",
+      }, { workspaceSlug: "acme" }),
+    ).toBe("/acme/collab/requirements/req-1");
+    expect(
+      resolveNoticeLink({
+        kind: "sync_failed",
+        link: "/collab/sync?event=evt-1",
+        target_kind: "",
+        target_id: "",
+      }, { workspaceSlug: "acme" }),
+    ).toBe("/acme/collab/sync?event=evt-1");
+    expect(
+      resolveNoticeLink({ kind: "future_kind", link: null, target_kind: "event", target_id: "evt-2" }, { workspaceSlug: "acme" }),
+    ).toBe("/acme/collab/history?event=evt-2");
     expect(
       resolveNoticeLink({ kind: "future_kind", link: null, target_kind: "", target_id: "" }),
     ).toBeNull();
     expect(
-      resolveNoticeLink({ kind: "pending_review", link: null, target_kind: "unknown_object", target_id: "x" }),
+      resolveNoticeLink({ kind: "review_pending", link: null, target_kind: "unknown_object", target_id: "x" }),
     ).toBeNull();
   });
 
@@ -216,7 +279,7 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     const path = buildNoticeListPath({
       scope: PROJECT_A_SCOPE,
       state: "unread",
-      type: "pending_review",
+      type: "review_pending",
       cursor: "abc",
       limit: 25,
     });
@@ -227,7 +290,7 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     expect(params.get("workspace_id")).toBe(MOCK_NOTICE_WORKSPACE_A);
     expect(params.get("project_id")).toBe(MOCK_NOTICE_PROJECT_A);
     expect(params.get("state")).toBe("unread");
-    expect(params.get("type")).toBe("pending_review");
+    expect(params.get("type")).toBe("review_pending");
     expect(params.get("cursor")).toBe("abc");
     expect(params.get("limit")).toBe("25");
 
@@ -267,28 +330,31 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
     installMock(mock);
 
     const list = await collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE });
-    expect(list.items).toHaveLength(8);
+    expect(list.items).toHaveLength(11);
     expect(list.next_cursor).toBe("");
     expect(list.items.map((item) => item.id)).not.toContain(MOCK_NOTICE_IDS.other_recipient);
     expect(list.items.map((item) => item.id)).not.toContain(MOCK_NOTICE_IDS.tenant_b);
     expect(new Set(list.items.map((item) => item.kind))).toEqual(
       new Set([
-        "pending_review",
-        "pending_baseline",
-        "pending_handover",
-        "pending_gate",
-        "pending_acceptance",
+        "review_pending",
+        "baseline_pending",
+        "handover_pending",
+        "gate_pending",
+        "acceptance_pending",
         "returned",
+        "status_changed",
         "sync_failed",
+        "agent_blocked",
         "agent_failed",
+        "role_unmapped",
       ]),
     );
     expect(list.items.every((item) => item.recipient_id === MOCK_NOTICE_PRINCIPAL_ID)).toBe(true);
 
     const tenantList = await collabNoticesApi.listNotices({ scope: TENANT_A_SCOPE });
-    expect(tenantList.items).toHaveLength(8);
+    expect(tenantList.items).toHaveLength(11);
     const projectList = await collabNoticesApi.listNotices({ scope: PROJECT_A_SCOPE });
-    expect(projectList.items).toHaveLength(8);
+    expect(projectList.items).toHaveLength(11);
   });
 
   it("filters by read state and notice type and paginates with filter-bound cursors", async () => {
@@ -296,15 +362,15 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
     installMock(mock);
 
     const unread = await collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, state: "unread" });
-    expect(unread.items).toHaveLength(7);
+    expect(unread.items).toHaveLength(10);
     expect(unread.items.every((item) => item.state === "unread")).toBe(true);
     const read = await collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, state: "read" });
-    expect(read.items.map((item) => item.id)).toEqual([MOCK_NOTICE_IDS.pending_acceptance]);
+    expect(read.items.map((item) => item.id)).toEqual([MOCK_NOTICE_IDS.acceptance_pending]);
     const review = await collabNoticesApi.listNotices({
       scope: WORKSPACE_A_SCOPE,
-      type: "pending_review",
+      type: "review_pending",
     });
-    expect(review.items.map((item) => item.id)).toEqual([MOCK_NOTICE_IDS.pending_review]);
+    expect(review.items.map((item) => item.id)).toEqual([MOCK_NOTICE_IDS.review_pending]);
 
     const page1 = await collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, limit: 3 });
     expect(page1.items).toHaveLength(3);
@@ -320,10 +386,16 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
       limit: 3,
       cursor: page2.next_cursor,
     });
-    expect(page3.items).toHaveLength(2);
-    expect(page3.next_cursor).toBe("");
-    const allIds = [...page1.items, ...page2.items, ...page3.items].map((item) => item.id);
-    expect(new Set(allIds).size).toBe(8);
+    expect(page3.items).toHaveLength(3);
+    const page4 = await collabNoticesApi.listNotices({
+      scope: WORKSPACE_A_SCOPE,
+      limit: 3,
+      cursor: page3.next_cursor,
+    });
+    expect(page4.items).toHaveLength(2);
+    expect(page4.next_cursor).toBe("");
+    const allIds = [...page1.items, ...page2.items, ...page3.items, ...page4.items].map((item) => item.id);
+    expect(new Set(allIds).size).toBe(11);
 
     const mismatchError = await expectApiError(
       collabNoticesApi.listNotices({
@@ -343,6 +415,11 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
       collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, state: "bogus" as "unread" }),
     );
     expect(errorBody(invalidState).field).toBe("state");
+    const legacyType = await expectApiError(
+      collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, type: "pending_review" }),
+    );
+    expect(legacyType.status).toBe(400);
+    expect(errorBody(legacyType)).toMatchObject({ code: "INVALID_FIELD", field: "type" });
   });
 
   it("denies without notice.read and hides other tenants", async () => {
@@ -376,15 +453,18 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
     installMock(mock);
 
     const summary = await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE, { limit: 2 });
-    expect(summary.total).toBe(7);
+    expect(summary.total).toBe(10);
     expect(summary.byKind).toEqual({
-      pending_review: 1,
-      pending_baseline: 1,
-      pending_handover: 1,
-      pending_gate: 1,
+      review_pending: 1,
+      baseline_pending: 1,
+      handover_pending: 1,
+      gate_pending: 1,
       returned: 1,
+      status_changed: 1,
       sync_failed: 1,
+      agent_blocked: 1,
       agent_failed: 1,
+      role_unmapped: 1,
     });
   });
 });
@@ -394,24 +474,24 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     const mock = new CollabNoticesContractMock();
     installMock(mock);
 
-    const result = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+    const result = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
       rev: 1,
       idempotencyKey: "key-read-1",
     });
-    expect(result.data?.id).toBe(MOCK_NOTICE_IDS.pending_review);
+    expect(result.data?.id).toBe(MOCK_NOTICE_IDS.review_pending);
     expect(result.data?.state).toBe("read");
     expect(result.data?.rev).toBe(2);
     expect(result.data?.read_at).not.toBeNull();
 
-    const stored = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review);
+    const stored = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending);
     expect(stored?.state).toBe("read");
     expect(stored?.rev).toBe(2);
 
     const unread = await collabNoticesApi.listNotices({ scope: WORKSPACE_A_SCOPE, state: "unread" });
-    expect(unread.items).toHaveLength(6);
+    expect(unread.items).toHaveLength(9);
     const summary = await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE);
-    expect(summary.total).toBe(6);
-    expect(summary.byKind.pending_review).toBeUndefined();
+    expect(summary.total).toBe(9);
+    expect(summary.byKind.review_pending).toBeUndefined();
     expect(mock.audit.some((entry) => entry.result === "applied" && entry.action === "notice.read")).toBe(true);
   });
 
@@ -419,7 +499,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     const mock = new CollabNoticesContractMock();
     installMock(mock);
 
-    const first = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+    const first = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
       rev: 1,
       idempotencyKey: "key-read-replay",
     });
@@ -427,7 +507,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     // Replay after rev advanced: same key, same request replays the stored
     // result without re-checking If-Match.
-    const replay = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+    const replay = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
       rev: 1,
       idempotencyKey: "key-read-replay",
     });
@@ -438,14 +518,14 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     const direct = mock.handle({
       method: "POST",
-      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.review_pending}/read`,
       headers: { "Idempotency-Key": "key-read-replay", "If-Match": "99" },
     });
     expect(direct.status).toBe(200);
     expect(direct.headers["Idempotent-Replayed"]).toBe("true");
 
     const reused = await expectApiError(
-      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_handover, {
+      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.handover_pending, {
         rev: 1,
         idempotencyKey: "key-read-replay",
       }),
@@ -459,7 +539,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     installMock(mock);
 
     const missingKey = await expectApiError(
-      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
         rev: 1,
         idempotencyKey: "",
       }),
@@ -469,7 +549,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     const weak = mock.handle({
       method: "POST",
-      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.review_pending}/read`,
       headers: { "Idempotency-Key": "key-weak", "If-Match": "W/1" },
     });
     expect(weak.status).toBe(400);
@@ -477,7 +557,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     const missingPrecondition = mock.handle({
       method: "POST",
-      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.review_pending}/read`,
       headers: { "Idempotency-Key": "key-no-ifmatch" },
     });
     expect(missingPrecondition.status).toBe(400);
@@ -486,11 +566,11 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     // Failed If-Match released key-weak, so the corrected retry with the same key succeeds.
     const retry = mock.handle({
       method: "POST",
-      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+      path: `${COLLAB_NOTICES_API_PREFIX}/notices/${MOCK_NOTICE_IDS.review_pending}/read`,
       headers: { "Idempotency-Key": "key-weak", "If-Match": "1" },
     });
     expect(retry.status).toBe(200);
-    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)?.state).toBe("read");
+    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending)?.state).toBe("read");
   });
 
   it("returns REV_CONFLICT for a stale rev and allows retry with the fresh rev", async () => {
@@ -498,21 +578,21 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     installMock(mock);
 
     const conflict = await expectApiError(
-      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_handover, {
+      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.handover_pending, {
         rev: 99,
         idempotencyKey: "key-conflict",
       }),
     );
     expect(conflict.status).toBe(409);
     expect(errorBody(conflict).code).toBe("REV_CONFLICT");
-    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_handover)?.state).toBe("unread");
+    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.handover_pending)?.state).toBe("unread");
 
     // The failed precondition released the key, so the same key retries cleanly.
-    const retry = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_handover, {
+    const retry = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.handover_pending, {
       rev: 1,
       idempotencyKey: "key-conflict",
     });
-    expect(retry.data?.id).toBe(MOCK_NOTICE_IDS.pending_handover);
+    expect(retry.data?.id).toBe(MOCK_NOTICE_IDS.handover_pending);
     expect(retry.data?.state).toBe("read");
   });
 
@@ -539,21 +619,21 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     mock.principal.canReadNotices = false;
     const denied = await expectApiError(
-      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
         rev: 1,
         idempotencyKey: "key-denied",
       }),
     );
     expect(denied.status).toBe(403);
     expect(errorBody(denied).code).toBe("DENIED");
-    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)?.state).toBe("unread");
+    expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.review_pending)?.state).toBe("unread");
   });
 
   it("checks authorization before replaying a stored idempotent response", async () => {
     const mock = new CollabNoticesContractMock();
     installMock(mock);
 
-    const first = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+    const first = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
       rev: 1,
       idempotencyKey: "key-auth-before-replay",
     });
@@ -561,7 +641,7 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
 
     mock.principal.canReadNotices = false;
     const denied = await expectApiError(
-      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_review, {
+      collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.review_pending, {
         rev: 1,
         idempotencyKey: "key-auth-before-replay",
       }),
@@ -574,9 +654,9 @@ describe("T-14-C01@14b-M contract simulation: POST /notices/{id}/read", () => {
     const mock = new CollabNoticesContractMock();
     installMock(mock);
 
-    const before = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_acceptance);
+    const before = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.acceptance_pending);
     expect(before?.state).toBe("read");
-    const result = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.pending_acceptance, {
+    const result = await collabNoticesApi.markNoticeRead(MOCK_NOTICE_IDS.acceptance_pending, {
       rev: before?.rev ?? 1,
       idempotencyKey: "key-already-read",
     });
@@ -589,21 +669,20 @@ describe("T-14-C01@14b-M contract simulation: duplicate events stay idempotent",
   it("does not create a second notice or bump unread counts for a repeated event", async () => {
     const mock = new CollabNoticesContractMock();
     installMock(mock);
-    expect(mock.notices).toHaveLength(10);
+    expect(mock.notices).toHaveLength(13);
 
     const duplicateEvent: MockNoticeRecord = {
       id: "77000000-0000-4000-8000-000000000099",
       rev: 1,
-      kind: "pending_review",
+      kind: "review_pending",
       state: "unread",
-      title: "Review requested for REQ-101 (redelivery)",
-      body: "same event",
-      link: null,
-      target_kind: "review",
+      link: "/collab/requirements/44444444-4444-4444-8444-444444444401",
+      target_kind: "requirement",
       target_id: "44444444-4444-4444-8444-444444444401",
       recipient_id: MOCK_NOTICE_PRINCIPAL_ID,
       event_id: "88888888-8888-4888-8888-888888888801",
-      dedupe_key: "review:req-101:round-1",
+      event_type: "review.requested",
+      source: "review",
       created_at: "2026-12-27T12:30:00Z",
       read_at: null,
       tenant_id: MOCK_NOTICE_TENANT_A,
@@ -612,20 +691,18 @@ describe("T-14-C01@14b-M contract simulation: duplicate events stay idempotent",
     };
     const duplicate = mock.deliver(duplicateEvent);
     expect(duplicate.outcome).toBe("duplicate");
-    expect(mock.notices).toHaveLength(10);
-    expect(await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).toMatchObject({ total: 7 });
+    expect(mock.notices).toHaveLength(13);
+    expect(await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).toMatchObject({ total: 10 });
 
     const fresh: MockNoticeRecord = {
       ...duplicateEvent,
       id: "77000000-0000-4000-8000-000000000100",
       event_id: "88888888-8888-4888-8888-888888888899",
-      dedupe_key: "review:req-109:round-1",
-      title: "Review requested for REQ-109",
     };
     const created = mock.deliver(fresh);
     expect(created.outcome).toBe("created");
-    expect(mock.notices).toHaveLength(11);
-    expect(await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).toMatchObject({ total: 8 });
+    expect(mock.notices).toHaveLength(14);
+    expect(await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).toMatchObject({ total: 11 });
   });
 });
 
@@ -638,7 +715,7 @@ describe("T-14-C01@14b-M query cache keys and page flattening", () => {
       projectId: MOCK_NOTICE_PROJECT_A,
       permissionVersion: 1,
     };
-    const filters = { state: "unread" as const, type: "pending_review", limit: 20 };
+    const filters = { state: "unread" as const, type: "review_pending", limit: 20 };
     const key = collabNoticesKeys.list(baseCtx, filters);
     expect(collabNoticesKeys.list({ ...baseCtx, userId: "user-2" }, filters)).not.toEqual(key);
     expect(collabNoticesKeys.list({ ...baseCtx, tenantId: MOCK_NOTICE_TENANT_B }, filters)).not.toEqual(key);
@@ -662,8 +739,11 @@ describe("T-14-C01@14b-M query cache keys and page flattening", () => {
       target_id: "",
       recipient_id: MOCK_NOTICE_PRINCIPAL_ID,
       event_id: null,
-      dedupe_key: null,
+      event_type: "review.requested",
+      occurred_at: null,
+      source: null,
       created_at: null,
+      updated_at: null,
       read_at: null,
       tenant_id: null,
       workspace_id: null,

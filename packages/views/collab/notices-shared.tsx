@@ -13,6 +13,7 @@ import {
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { ApiError, errorCode } from "@multica/core/api/errors";
 import { collabNoticeErrorKey } from "@multica/core/collab/notices-errors";
+import type { Notice } from "@multica/core/collab/notices-schema";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../i18n";
 
@@ -63,14 +64,17 @@ export function useNoticeLabel() {
 }
 
 const KIND_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
-  pending_review: "info",
-  pending_baseline: "warning",
-  pending_handover: "warning",
-  pending_gate: "info",
-  pending_acceptance: "warning",
+  review_pending: "info",
+  baseline_pending: "warning",
+  handover_pending: "warning",
+  gate_pending: "info",
+  acceptance_pending: "warning",
   returned: "warning",
+  status_changed: "neutral",
   sync_failed: "destructive",
+  agent_blocked: "destructive",
   agent_failed: "destructive",
+  role_unmapped: "warning",
 };
 
 export function NoticeKindBadge({ kind }: { kind: string }) {
@@ -93,6 +97,17 @@ export function NoticeStateBadge({ state }: { state: "unread" | "read" }) {
       {label(`notices.state.${state}`, state)}
     </Badge>
   );
+}
+
+/** Short business object reference for list rows. */
+export function noticeObjectSummary(
+  notice: Pick<Notice, "target_kind" | "target_id">,
+  length = 12,
+): string {
+  const kind = notice.target_kind.trim();
+  const id = notice.target_id.trim();
+  if (kind && id) return `${kind} · ${shortId(id, length)}`;
+  return kind || (id ? shortId(id, length) : "");
 }
 
 export function formatDateTime(value: string | null | undefined): string {

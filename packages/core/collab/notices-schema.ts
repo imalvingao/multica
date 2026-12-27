@@ -2,25 +2,29 @@ import { z } from "zod";
 
 /**
  * Collaboration API contract v0.1 (docs/collab-v1-contract.md §6.1, §9)
- * in-app notices for slice T-14b.
+ * in-app notices for slice T-14b, aligned with the T-14a NoticeView payload
+ * (docs/collab-notice-v1.md): `type`, `state`, `rev`, `business_object`,
+ * `jump_link`, `scope`, `event_id`, `event_type`, `source`, `occurred_at`,
+ * `read_at` and the 11 canonical notice types. Notice copy is not stored by
+ * the server; the client localizes it from `type`, `business_object` and
+ * `jump_link`.
  *
- * The contract fixes the endpoints and permission (`notice.read`: list own
- * notices, mark own notice read) but not the full notice payload shape, which
- * is owned by T-14a. These schemas are intentionally lenient and accept the
- * likely server field names (type/state/object_type/object_id/link/read_at)
- * as well as already-canonical values, so the inbox keeps rendering when the
- * server adds fields or evolves enum names.
+ * The schemas stay lenient about field aliases and unknown enum values so the
+ * inbox keeps rendering when the server adds fields or evolves type names.
  */
 
 export const COLLAB_NOTICE_KINDS = [
-  "pending_review",
-  "pending_baseline",
-  "pending_handover",
-  "pending_gate",
-  "pending_acceptance",
+  "review_pending",
+  "baseline_pending",
+  "handover_pending",
+  "gate_pending",
+  "acceptance_pending",
   "returned",
+  "status_changed",
   "sync_failed",
+  "agent_blocked",
   "agent_failed",
+  "role_unmapped",
 ] as const;
 export type CollabNoticeKind = (typeof COLLAB_NOTICE_KINDS)[number];
 
@@ -28,48 +32,57 @@ export const COLLAB_NOTICE_STATES = ["unread", "read"] as const;
 export type CollabNoticeState = (typeof COLLAB_NOTICE_STATES)[number];
 
 const KIND_ALIASES: Record<string, CollabNoticeKind> = {
-  pending_review: "pending_review",
-  review_pending: "pending_review",
-  review: "pending_review",
-  "待评审": "pending_review",
-  pending_baseline: "pending_baseline",
-  pending_baseline_confirmation: "pending_baseline",
-  baseline_pending: "pending_baseline",
-  baseline_confirm: "pending_baseline",
-  "待基线确认": "pending_baseline",
-  "待基线": "pending_baseline",
-  pending_handover: "pending_handover",
-  handover_pending: "pending_handover",
-  handover: "pending_handover",
-  "待交接": "pending_handover",
-  pending_gate: "pending_gate",
-  gate_pending: "pending_gate",
-  pending_check: "pending_gate",
-  check_pending: "pending_gate",
-  check: "pending_gate",
-  gate: "pending_gate",
-  "待检查": "pending_gate",
-  pending_acceptance: "pending_acceptance",
-  acceptance_pending: "pending_acceptance",
-  acceptance: "pending_acceptance",
-  "待验收": "pending_acceptance",
+  review_pending: "review_pending",
+  pending_review: "review_pending",
+  review: "review_pending",
+  "待评审": "review_pending",
+  baseline_pending: "baseline_pending",
+  pending_baseline: "baseline_pending",
+  pending_baseline_confirmation: "baseline_pending",
+  baseline_confirm: "baseline_pending",
+  "待基线确认": "baseline_pending",
+  "待基线": "baseline_pending",
+  handover_pending: "handover_pending",
+  pending_handover: "handover_pending",
+  handover: "handover_pending",
+  "待交接": "handover_pending",
+  gate_pending: "gate_pending",
+  pending_gate: "gate_pending",
+  pending_check: "gate_pending",
+  check_pending: "gate_pending",
+  check: "gate_pending",
+  gate: "gate_pending",
+  "待检查": "gate_pending",
+  acceptance_pending: "acceptance_pending",
+  pending_acceptance: "acceptance_pending",
+  acceptance: "acceptance_pending",
+  "待验收": "acceptance_pending",
   returned: "returned",
   return: "returned",
   rejected: "returned",
   "退回": "returned",
+  status_changed: "status_changed",
+  changed: "status_changed",
+  "状态变更": "status_changed",
   sync_failed: "sync_failed",
   sync_failure: "sync_failed",
   sync_error: "sync_failed",
   "同步失败": "sync_failed",
+  agent_blocked: "agent_blocked",
+  agent_block: "agent_blocked",
+  "agent阻塞": "agent_blocked",
+  "agent 阻塞": "agent_blocked",
   agent_failed: "agent_failed",
   agent_failure: "agent_failed",
-  agent_blocked: "agent_failed",
   agent_error: "agent_failed",
   agent_fail: "agent_failed",
   "agent_阻塞失败": "agent_failed",
   "agent_失败": "agent_failed",
   "agent 阻塞失败": "agent_failed",
   "agent 失败": "agent_failed",
+  role_unmapped: "role_unmapped",
+  role_unassignable: "role_unmapped",
+  "角色未映射": "role_unmapped",
 };
 
 /** Canonicalize a server notice kind; unknown values survive as raw strings. */
@@ -87,26 +100,31 @@ export function isCollabNoticeKind(value: string): value is CollabNoticeKind {
   return (COLLAB_NOTICE_KINDS as readonly string[]).includes(value);
 }
 
-/** 待处理 group: the five pending-* kinds that wait on a human decision. */
+/** Pending group: the five pending categories that wait on a human decision. */
 export function isPendingNoticeKind(kind: string): boolean {
   return (
-    kind === "pending_review" ||
-    kind === "pending_baseline" ||
-    kind === "pending_handover" ||
-    kind === "pending_gate" ||
-    kind === "pending_acceptance"
+    kind === "review_pending" ||
+    kind === "baseline_pending" ||
+    kind === "handover_pending" ||
+    kind === "gate_pending" ||
+    kind === "acceptance_pending"
   );
 }
 
 export function isFailureNoticeKind(kind: string): boolean {
-  return kind === "sync_failed" || kind === "agent_failed";
+  return (
+    kind === "sync_failed" ||
+    kind === "agent_blocked" ||
+    kind === "agent_failed" ||
+    kind === "role_unmapped"
+  );
 }
 
 /**
- * Every REQ-MUL-002 §6.2 notice kind (待评审/待基线确认/待交接/待检查/待验收/
- * 退回/同步失败/Agent 失败) asks the recipient to act, so all eight belong to
- * the 待办 entry. Unknown future kinds stay listable but are not counted as
- * actionable todos.
+ * Every T-14a canonical notice type (the five pending categories, returned,
+ * status changed, sync failed, agent blocked, agent failed and role unmapped)
+ * asks the recipient to act, so all belong to the 待办 entry. Unknown future
+ * types stay listable but are not counted as actionable todos.
  */
 export function isActionableNoticeKind(kind: string): boolean {
   return isCollabNoticeKind(kind);
@@ -193,6 +211,8 @@ function normalizeNoticeInput(value: unknown): unknown {
     target?.objectId,
   );
   const link = firstString(
+    raw.jump_link,
+    raw.jumpLink,
     raw.link,
     raw.url,
     raw.href,
@@ -229,8 +249,11 @@ function normalizeNoticeInput(value: unknown): unknown {
       raw.assignee_id,
     ),
     event_id: firstNullableString(raw.event_id, raw.eventId),
-    dedupe_key: firstNullableString(raw.dedupe_key, raw.dedupeKey),
+    event_type: firstNullableString(raw.event_type, raw.eventType),
+    occurred_at: firstNullableString(raw.occurred_at, raw.occurredAt),
+    source: firstNullableString(raw.source),
     created_at: firstNullableString(raw.created_at, raw.createdAt, raw.occurred_at, raw.occurredAt, raw.sent_at),
+    updated_at: firstNullableString(raw.updated_at, raw.updatedAt),
     read_at: readAt,
     tenant_id: firstNullableString(raw.tenant_id, raw.tenantId, scope?.tenant_id, scope?.tenantId),
     workspace_id: firstNullableString(raw.workspace_id, raw.workspaceId, scope?.workspace_id, scope?.workspaceId),
@@ -253,8 +276,11 @@ export const NoticeSchema = z.preprocess(
       target_id: z.string(),
       recipient_id: z.string().nullable(),
       event_id: z.string().nullable(),
-      dedupe_key: z.string().nullable(),
+      event_type: z.string().nullable(),
+      occurred_at: z.string().nullable(),
+      source: z.string().nullable(),
       created_at: z.string().nullable(),
+      updated_at: z.string().nullable(),
       read_at: z.string().nullable(),
       tenant_id: z.string().nullable(),
       workspace_id: z.string().nullable(),
@@ -351,14 +377,17 @@ const TARGET_SECTION: Record<string, string> = {
 
 /** Section fallback when a notice has no concrete business object id. */
 const KIND_SECTION: Record<string, string> = {
-  pending_review: "reviews",
-  pending_baseline: "requirements",
-  pending_handover: "handovers",
-  pending_gate: "reviews",
-  pending_acceptance: "acceptances",
+  review_pending: "reviews",
+  baseline_pending: "requirements",
+  handover_pending: "handovers",
+  gate_pending: "reviews",
+  acceptance_pending: "acceptances",
   returned: "requirements",
+  status_changed: "requirements",
   sync_failed: "sync",
-  agent_failed: "execution",
+  agent_blocked: "history",
+  agent_failed: "history",
+  role_unmapped: "history",
 };
 
 /**
@@ -415,6 +444,12 @@ export function resolveNoticeLink(
       );
     }
     return withWorkspacePrefix(`/collab/${section}`, options.workspaceSlug);
+  }
+  if (targetKind === "event" && targetId) {
+    return withWorkspacePrefix(
+      `/collab/history?event=${encodeURIComponent(targetId)}`,
+      options.workspaceSlug,
+    );
   }
   if (targetId) return null;
 

@@ -38,14 +38,17 @@
       "refreshing": "Actualizando..."
     },
     "kind": {
-      "pending_review": "Pendiente de revisión",
-      "pending_baseline": "Pendiente de confirmar línea base",
-      "pending_handover": "Pendiente de traspaso",
-      "pending_gate": "Pendiente de control",
-      "pending_acceptance": "Pendiente de aceptación",
+      "review_pending": "Pendiente de revisión",
+      "baseline_pending": "Pendiente de confirmar línea base",
+      "handover_pending": "Pendiente de traspaso",
+      "gate_pending": "Pendiente de control",
+      "acceptance_pending": "Pendiente de aceptación",
       "returned": "Devuelto",
+      "status_changed": "Estado cambiado",
       "sync_failed": "Error de sincronización",
+      "agent_blocked": "Agente bloqueado",
       "agent_failed": "Error del agente",
+      "role_unmapped": "Rol sin asignar",
       "unknown": "Otro"
     },
     "state": {
@@ -75,7 +78,9 @@
       "recipient": "Destinatario",
       "businessObject": "Objeto relacionado",
       "eventId": "ID del evento",
-      "dedupeKey": "Clave de deduplicación",
+      "eventType": "Tipo de evento",
+      "source": "Origen",
+      "occurredAt": "Ocurrido el",
       "receivedAt": "Recibido el",
       "readAt": "Leído el",
       "notRead": "No leído",
