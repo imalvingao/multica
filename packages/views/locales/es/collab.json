@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "La solicitud fue rechazada por el contrato. Comprueba la entrada e inténtalo de nuevo.",
+    "UNAUTHENTICATED": "Tu sesión ha caducado. Inicia sesión de nuevo.",
+    "DENIED": "No tienes permiso para esta operación.",
+    "NOT_FOUND": "No se encontró el registro o está fuera de tu ámbito.",
+    "REV_CONFLICT": "El registro cambió. Recarga e inténtalo de nuevo.",
+    "KEY_REUSED": "Esta clave de solicitud ya se usó con otro contenido. Recarga e inténtalo de nuevo.",
+    "SCOPE_MISMATCH": "El ámbito no cubre el registro de destino.",
+    "RATE_LIMIT": "Demasiadas solicitudes. Inténtalo de nuevo en breve.",
+    "SYNC_UNAVAILABLE": "El servicio de sincronización no está disponible. Inténtalo de nuevo en breve.",
+    "network": "Error de red. Comprueba tu conexión e inténtalo de nuevo.",
+    "generic": "La operación falló. Inténtalo de nuevo."
+  },
+  "common": {
+    "error": "Error",
+    "retry": "Reintentar",
+    "loading": "Cargando..."
+  },
+  "notices": {
+    "page": {
+      "title": "Avisos en la aplicación",
+      "subtitle": "Revisa los avisos de revisión, confirmación de línea base, traspaso, control, aceptación, devolución, error de sincronización y error del agente enviados a ti, y salta al objeto relacionado."
+    },
+    "todo": {
+      "title": "Acceso a tareas",
+      "description": "Avisos no leídos agrupados por tipo. Selecciona un tipo para filtrar la bandeja.",
+      "all": "Todos los avisos",
+      "empty": "No hay avisos sin leer."
+    },
+    "filters": {
+      "state": "Estado de lectura",
+      "all": "Todos",
+      "unread": "No leídos",
+      "read": "Leídos",
+      "type": "Tipo de aviso",
+      "refresh": "Actualizar",
+      "refreshing": "Actualizando..."
+    },
+    "kind": {
+      "pending_review": "Pendiente de revisión",
+      "pending_baseline": "Pendiente de confirmar línea base",
+      "pending_handover": "Pendiente de traspaso",
+      "pending_gate": "Pendiente de control",
+      "pending_acceptance": "Pendiente de aceptación",
+      "returned": "Devuelto",
+      "sync_failed": "Error de sincronización",
+      "agent_failed": "Error del agente",
+      "unknown": "Otro"
+    },
+    "state": {
+      "unread": "No leído",
+      "read": "Leído"
+    },
+    "columns": {
+      "notice": "Aviso",
+      "kind": "Tipo",
+      "state": "Estado",
+      "createdAt": "Recibido",
+      "actions": "Acciones"
+    },
+    "actions": {
+      "detail": "Detalles",
+      "markRead": "Marcar como leído",
+      "markingRead": "Marcando...",
+      "jump": "Abrir objeto",
+      "loadMore": "Cargar más",
+      "loadingMore": "Cargando...",
+      "reload": "Recargar"
+    },
+    "detail": {
+      "title": "Detalles del aviso",
+      "selectPrompt": "Selecciona un aviso para ver su contenido completo y saltar al objeto relacionado.",
+      "body": "Mensaje",
+      "recipient": "Destinatario",
+      "businessObject": "Objeto relacionado",
+      "eventId": "ID del evento",
+      "dedupeKey": "Clave de deduplicación",
+      "receivedAt": "Recibido el",
+      "readAt": "Leído el",
+      "notRead": "No leído",
+      "noLink": "No hay ninguna página relacionada disponible para este aviso.",
+      "noPermission": "Marcar avisos como leídos requiere el permiso notice.read, por lo que esta acción está deshabilitada.",
+      "denied": "La marca de leído fue denegada y auditada. La acción permanece deshabilitada hasta que se actualicen los permisos."
+    },
+    "badge": {
+      "label": "Avisos en la aplicación, {{count}} sin leer"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} sin leer"
+    },
+    "empty": {
+      "title": "Sin avisos",
+      "description": "Ningún aviso coincide con el filtro actual."
+    },
+    "forbidden": {
+      "title": "Los avisos no están disponibles",
+      "description": "Ver avisos en la aplicación requiere el permiso notice.read en este ámbito."
+    },
+    "loadMoreError": "No se pudieron cargar más avisos.",
+    "markError": "No se pudo marcar el aviso como leído.",
+    "conflict": "Este aviso cambió en el servidor. Recarga la lista e inténtalo de nuevo."
+  }
+}

@@ -1,0 +1,657 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiClient } from "@multica/core/api/client";
+import { setApiInstance } from "@multica/core/api";
+import {
+  CollabNoticesContractMock,
+  createNoticesMockFetch,
+  MOCK_NOTICE_IDS,
+  MOCK_NOTICE_PRINCIPAL_ID,
+  MOCK_NOTICE_TENANT_A,
+  MOCK_NOTICE_WORKSPACE_A,
+  noticeMockFixture,
+} from "@multica/core/collab/notices-mock";
+import { renderWithI18n } from "../test/i18n";
+import {
+  CollabNoticeBadge,
+  CollabNoticesPage,
+  type CollabNoticesPageProps,
+} from "./notices-index";
+import { NavigationProvider } from "../navigation";
+import type { NavigationAdapter } from "../navigation/types";
+
+interface CapturedCall {
+  method: string;
+  path: string;
+  idempotencyKey?: string;
+  ifMatch?: string;
+  body?: string;
+}
+
+type FetchWrapper = (
+  base: typeof fetch,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
+const DEFAULT_PROPS: CollabNoticesPageProps = {
+  workspaceId: MOCK_NOTICE_WORKSPACE_A,
+  tenantId: MOCK_NOTICE_TENANT_A,
+  workspaceSlug: "acme",
+  userId: MOCK_NOTICE_PRINCIPAL_ID,
+};
+
+function makeAdapter(overrides: Partial<NavigationAdapter> = {}): NavigationAdapter {
+  return {
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    pathname: "/acme/collab/notices",
+    searchParams: new URLSearchParams(),
+    hash: "",
+    getShareableUrl: (path) => path,
+    ...overrides,
+  };
+}
+
+function installMock(mock: CollabNoticesContractMock, wrap?: FetchWrapper) {
+  const baseFetch = createNoticesMockFetch(mock);
+  const calls: CapturedCall[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl, "https://api.example.test");
+    const headers = new Headers(init?.headers);
+    calls.push({
+      method: (init?.method ?? "GET").toUpperCase(),
+      path: `${url.pathname}${url.search}`,
+      idempotencyKey: headers.get("Idempotency-Key") ?? undefined,
+      ifMatch: headers.get("If-Match") ?? undefined,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
+    return wrap ? wrap(baseFetch, input, init) : baseFetch(input, init);
+  }) as typeof fetch;
+  vi.stubGlobal("fetch", fetchImpl);
+  setApiInstance(new ApiClient("https://api.example.test"));
+  return calls;
+}
+
+function renderPage(
+  props: Partial<CollabNoticesPageProps> = {},
+  options: { mock?: CollabNoticesContractMock; wrap?: FetchWrapper; locale?: "en" | "zh-Hans" } = {},
+) {
+  const mock = options.mock ?? new CollabNoticesContractMock();
+  const calls = installMock(mock, options.wrap);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const adapter = makeAdapter();
+  const utils = renderWithI18n(
+    <NavigationProvider value={adapter}>
+      <QueryClientProvider client={queryClient}>
+        <CollabNoticesPage {...DEFAULT_PROPS} {...props} />
+      </QueryClientProvider>
+    </NavigationProvider>,
+    options.locale ? { locale: options.locale } : {},
+  );
+  return { queryClient, adapter, mock, calls, ...utils };
+}
+
+function rowFor(noticeId: string): HTMLElement {
+  return screen.getByTestId(`notice-row-${noticeId}`);
+}
+
+beforeEach(() => {
+  setApiInstance(new ApiClient("https://api.example.test"));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () => {
+  it("lists all eight notice kinds for the caller only and shows unread totals", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({}, { mock });
+
+    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`)).toBeInTheDocument();
+    const rows = screen.getAllByTestId(/^notice-row-/);
+    expect(rows).toHaveLength(8);
+    expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.other_recipient}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.tenant_b}`)).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+    expect(screen.getByTestId("notices-todo")).toHaveTextContent("To-do entry");
+
+    for (const kind of [
+      "pending_review",
+      "pending_baseline",
+      "pending_handover",
+      "pending_gate",
+      "pending_acceptance",
+      "returned",
+      "sync_failed",
+      "agent_failed",
+    ] as const) {
+      const tile = screen.getByTestId(`todo-entry-${kind}`);
+      expect(tile).toBeInTheDocument();
+      expect(tile).toHaveTextContent(
+        kind === "pending_acceptance" ? "0" : "1",
+      );
+    }
+
+    const readRow = rowFor(MOCK_NOTICE_IDS.pending_acceptance);
+    expect(within(readRow).getByTestId("notice-state-read")).toHaveTextContent("Read");
+    const unreadRow = rowFor(MOCK_NOTICE_IDS.pending_review);
+    expect(within(unreadRow).getByTestId("notice-state-unread")).toHaveTextContent("Unread");
+    expect(within(unreadRow).getByText("Pending review")).toBeInTheDocument();
+  });
+
+  it("filters by read state and kind, and the to-do entry jumps to unread notices of that kind", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({}, { mock });
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+
+    fireEvent.click(screen.getByTestId("notice-filter-unread"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(7);
+    });
+    expect(screen.queryByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_acceptance}`)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("notice-filter-read"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(1);
+    });
+    expect(rowFor(MOCK_NOTICE_IDS.pending_acceptance)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("todo-entry-pending_review"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(1);
+    });
+    expect(rowFor(MOCK_NOTICE_IDS.pending_review)).toBeInTheDocument();
+    expect(screen.getByTestId("todo-entry-pending_review")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("notice-filter-unread")).toHaveAttribute("aria-pressed", "true");
+
+    // Selecting a kind from the type filter keeps the explicit filters.
+    fireEvent.click(screen.getByTestId("notice-filter-all"));
+    fireEvent.change(screen.getByTestId("notice-type-filter"), {
+      target: { value: "sync_failed" },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(1);
+    });
+    expect(rowFor(MOCK_NOTICE_IDS.sync_failed)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("todo-entry-all"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+    });
+  });
+
+  it("paginates with next_cursor and loads the next page", async () => {
+    const mock = new CollabNoticesContractMock();
+    const { calls } = renderPage({ pageSize: 2 }, { mock });
+
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(2);
+    expect(rowFor(MOCK_NOTICE_IDS.pending_baseline)).toBeInTheDocument();
+
+    const loadMore = screen.getByTestId("notices-load-more");
+    fireEvent.click(loadMore);
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(4);
+    });
+    expect(rowFor(MOCK_NOTICE_IDS.pending_handover)).toBeInTheDocument();
+    expect(rowFor(MOCK_NOTICE_IDS.pending_gate)).toBeInTheDocument();
+
+    expect(calls.some((call) => call.path.includes("limit=2") && call.path.includes("cursor="))).toBe(true);
+  });
+
+  it("keeps repeated event deliveries idempotent in the inbox", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({}, { mock });
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+
+    const duplicate = mock.deliver({ ...noticeMockFixture()[0]! });
+    expect(duplicate.outcome).toBe("duplicate");
+    expect(mock.notices).toHaveLength(10);
+    expect(mock.audit.some((entry) => entry.reason_code === "DUPLICATE_EVENT")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(8);
+    });
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+  });
+
+  it("localizes the inbox in Chinese", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({}, { mock, locale: "zh-Hans" });
+
+    expect(await screen.findByRole("heading", { name: "站内信与通知" })).toBeInTheDocument();
+    expect(await screen.findByTestId("notices-todo")).toHaveTextContent("待办入口");
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(within(row).getByText("待评审")).toBeInTheDocument();
+    expect(within(row).getByText("未读")).toBeInTheDocument();
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 条未读");
+
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    const detail = await screen.findByTestId("notice-detail");
+    expect(within(detail).getByTestId("notice-jump")).toHaveTextContent("跳转处理");
+  });
+});
+
+describe("T-14-C01@14b-M: mark notice as read", () => {
+  it("sends Idempotency-Key and If-Match, locks the button while pending and refreshes list state", async () => {
+    const mock = new CollabNoticesContractMock();
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    const calls = renderPage(
+      {},
+      {
+        mock,
+        wrap: async (base, input, init) => {
+          if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+            await gate.promise;
+          }
+          return base(input, init);
+        },
+      },
+    ).calls;
+    expect(calls).toBeDefined();
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(within(row).getByTestId("notice-state-unread")).toBeInTheDocument();
+
+    let releaseGate: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      }),
+      release: () => releaseGate(),
+    };
+
+    const markButton = within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`);
+    fireEvent.click(markButton);
+
+    await waitFor(() => {
+      const pending = within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      );
+      expect(pending).toBeDisabled();
+      expect(pending).toHaveTextContent("Marking...");
+    });
+
+    gate.release();
+    gate = null;
+
+    await waitFor(() => {
+      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("6 unread");
+    });
+    expect(
+      within(rowFor(MOCK_NOTICE_IDS.pending_review)).queryByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      ),
+    ).not.toBeInTheDocument();
+
+    const readCalls = calls.filter((call) => call.method === "POST");
+    expect(readCalls).toHaveLength(1);
+    expect(readCalls[0]?.path).toBe(
+      `/api/collab/v1/notices/${MOCK_NOTICE_IDS.pending_review}/read`,
+    );
+    expect(readCalls[0]?.idempotencyKey).toBeTruthy();
+    expect(readCalls[0]?.ifMatch).toBe("1");
+    expect(readCalls[0]?.body).toBeUndefined();
+
+    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review);
+    expect(record?.state).toBe("read");
+    expect(record?.rev).toBe(2);
+    expect(record?.read_at).toBeTruthy();
+    expect(mock.audit.some((entry) => entry.action === "notice.read" && entry.result === "applied")).toBe(true);
+  });
+
+  it("reuses the same Idempotency-Key when retrying after a retryable failure", async () => {
+    const mock = new CollabNoticesContractMock();
+    let failFirst = true;
+    const calls = renderPage(
+      {},
+      {
+        mock,
+        wrap: async (base, input, init) => {
+          const url = new URL(
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+            "https://api.example.test",
+          );
+          if ((init?.method ?? "GET").toUpperCase() === "POST" && url.pathname.endsWith("/read")) {
+            if (failFirst) {
+              failFirst = false;
+              return new Response(
+                JSON.stringify({
+                  code: "SYNC_UNAVAILABLE",
+                  message: "upstream unavailable",
+                  trace_id: "trace-503",
+                  retryable: true,
+                }),
+                { status: 503, headers: { "Content-Type": "application/json" } },
+              );
+            }
+          }
+          return base(input, init);
+        },
+      },
+    ).calls;
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+    const detail = await screen.findByTestId("notice-detail");
+    fireEvent.click(within(detail).getByTestId("notice-mark-read"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-mark-error")).toHaveTextContent(
+        "The sync service is unavailable. Try again shortly.",
+      );
+    });
+    expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-unread")).toBeInTheDocument();
+
+    fireEvent.click(within(detail).getByTestId("notice-mark-read"));
+    await waitFor(() => {
+      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("notices-mark-error")).not.toBeInTheDocument();
+
+    const postCalls = calls.filter((call) => call.method === "POST");
+    expect(postCalls).toHaveLength(2);
+    expect(postCalls[0]?.idempotencyKey).toBeTruthy();
+    expect(postCalls[1]?.idempotencyKey).toBe(postCalls[0]?.idempotencyKey);
+    expect(postCalls[1]?.ifMatch).toBe("1");
+    expect(mock.audit.filter((entry) => entry.action === "notice.read" && entry.result === "applied")).toHaveLength(1);
+  });
+
+  it("disables mark-read and asks the host to refresh permissions after a 403 denial", async () => {
+    const onPermissionRefresh = vi.fn();
+    const mock = new CollabNoticesContractMock();
+    renderPage({ onPermissionRefresh }, { mock });
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+    });
+
+    mock.principal.canReadNotices = false;
+    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-permission-note")).toHaveTextContent(
+        "Marking as read was denied and audited. The action stays disabled until permissions refresh.",
+      );
+    });
+    expect(onPermissionRefresh).toHaveBeenCalledTimes(1);
+    expect(
+      within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      ),
+    ).toBeDisabled();
+    expect(
+      mock.audit.some(
+        (entry) =>
+          entry.action === "notice.read" &&
+          entry.result === "denied" &&
+          entry.target_id === MOCK_NOTICE_IDS.pending_review,
+      ),
+    ).toBe(true);
+  });
+
+  it("shows the denial state and disables actions when markRead permission is absent", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({ permissions: { readNotices: true, markRead: false } }, { mock });
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(screen.getByTestId("notices-permission-note")).toHaveTextContent(
+      "Marking notices as read requires the notice.read permission, so this action is disabled.",
+    );
+    expect(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`)).toBeDisabled();
+  });
+
+  it("surfaces REV_CONFLICT, refreshes to the server state and lets the user reload", async () => {
+    const mock = new CollabNoticesContractMock();
+    const { calls } = renderPage({}, { mock });
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("7 unread");
+    });
+
+    // Another client marks the notice read, advancing its rev behind our back.
+    const record = mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)!;
+    record.state = "read";
+    record.rev = 2;
+    record.read_at = "2026-12-27T12:00:00Z";
+
+    fireEvent.click(within(row).getByTestId(`notice-mark-${MOCK_NOTICE_IDS.pending_review}`));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-mark-error")).toHaveTextContent(
+        "This notice changed on the server. Reload the list and try again.",
+      );
+    });
+    expect(screen.getByTestId("notices-reload")).toBeInTheDocument();
+    // Settle invalidation brings the list in line with the server's newer rev.
+    await waitFor(() => {
+      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+    });
+    expect(
+      within(rowFor(MOCK_NOTICE_IDS.pending_review)).queryByTestId(
+        `notice-mark-${MOCK_NOTICE_IDS.pending_review}`,
+      ),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("6 unread");
+    });
+
+    const listGetsBefore = calls.filter(
+      (call) => call.method === "GET" && call.path.includes("/notices"),
+    ).length;
+    fireEvent.click(screen.getByTestId("notices-reload"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("notices-mark-error")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        calls.filter((call) => call.method === "GET" && call.path.includes("/notices")).length,
+      ).toBeGreaterThan(listGetsBefore);
+    });
+    expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+  });
+});
+
+describe("T-14-C01@14b-M: notice detail and jump", () => {
+  it("resolves an in-app jump target for every notice kind", async () => {
+    const mock = new CollabNoticesContractMock();
+    renderPage({}, { mock });
+    await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+
+    const expected: Array<[string, string]> = [
+      [MOCK_NOTICE_IDS.pending_review, "/acme/collab/reviews/44444444-4444-4444-8444-444444444401"],
+      [MOCK_NOTICE_IDS.pending_baseline, "/acme/collab/requirements/44444444-4444-4444-8444-444444444402"],
+      [MOCK_NOTICE_IDS.pending_handover, "/acme/collab/handovers/44444444-4444-4444-8444-444444444403"],
+      [MOCK_NOTICE_IDS.pending_gate, "/acme/collab/reviews/44444444-4444-4444-8444-444444444404"],
+      [MOCK_NOTICE_IDS.pending_acceptance, "/acme/collab/acceptances/44444444-4444-4444-8444-444444444405"],
+      [MOCK_NOTICE_IDS.returned, "/acme/collab/requirements/44444444-4444-4444-8444-444444444406"],
+      [MOCK_NOTICE_IDS.sync_failed, "/acme/collab/sync"],
+      [MOCK_NOTICE_IDS.agent_failed, "/acme/collab/execution"],
+    ];
+
+    for (const [id, href] of expected) {
+      fireEvent.click(screen.getByTestId(`notice-select-${id}`));
+      const detail = await screen.findByTestId("notice-detail");
+      await waitFor(() => {
+        expect(within(detail).getByTestId("notice-jump")).toHaveAttribute("href", href);
+      });
+    }
+  });
+
+  it("marks an unread notice read when jumping and navigates to the related object", async () => {
+    const mock = new CollabNoticesContractMock();
+    const { adapter } = renderPage({}, { mock });
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    expect(within(row).getByTestId("notice-state-unread")).toBeInTheDocument();
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+
+    const detail = await screen.findByTestId("notice-detail");
+    expect(within(detail).getByText("Requirement REQ-101 is waiting for review.")).toBeInTheDocument();
+    expect(within(detail).getByText("review · 44444444-4444-4444-8444-444444444401")).toBeInTheDocument();
+    expect(within(detail).getByText("Review requested for REQ-101")).toBeInTheDocument();
+
+    const jump = within(detail).getByTestId("notice-jump");
+    expect(jump).toHaveAttribute("href", "/acme/collab/reviews/44444444-4444-4444-8444-444444444401");
+    fireEvent.click(jump);
+
+    expect(adapter.push).toHaveBeenCalledWith(
+      "/acme/collab/reviews/44444444-4444-4444-8444-444444444401",
+    );
+    await waitFor(() => {
+      expect(mock.notices.find((item) => item.id === MOCK_NOTICE_IDS.pending_review)?.state).toBe("read");
+    });
+    await waitFor(() => {
+      expect(within(rowFor(MOCK_NOTICE_IDS.pending_review)).getByTestId("notice-state-read")).toBeInTheDocument();
+    });
+  });
+
+  it("does not render a jump for an unsafe or unresolved notice link", async () => {
+    const records = noticeMockFixture().map((record) => ({ ...record }));
+    records[0] = {
+      ...records[0]!,
+      link: "javascript:alert(1)",
+      kind: "future_kind",
+      target_kind: "",
+      target_id: "",
+    };
+    const mock = new CollabNoticesContractMock({ records });
+    const { adapter } = renderPage({}, { mock });
+
+    const row = await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`);
+    fireEvent.click(within(row).getByTestId(`notice-select-${MOCK_NOTICE_IDS.pending_review}`));
+
+    const detail = await screen.findByTestId("notice-detail");
+    expect(within(detail).queryByTestId("notice-jump")).not.toBeInTheDocument();
+    expect(within(detail).getByTestId("notice-no-link")).toBeInTheDocument();
+    expect(adapter.push).not.toHaveBeenCalled();
+  });
+});
+
+describe("T-14-C01@14b-M: unread badge, empty and error states", () => {
+  it("renders the unread count badge linking to the notice inbox", async () => {
+    const mock = new CollabNoticesContractMock();
+    const calls = installMock(mock);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const adapter = makeAdapter();
+    renderWithI18n(
+      <NavigationProvider value={adapter}>
+        <QueryClientProvider client={queryClient}>
+          <CollabNoticeBadge
+            workspaceId={MOCK_NOTICE_WORKSPACE_A}
+            tenantId={MOCK_NOTICE_TENANT_A}
+            workspaceSlug="acme"
+            userId={MOCK_NOTICE_PRINCIPAL_ID}
+          />
+        </QueryClientProvider>
+      </NavigationProvider>,
+    );
+
+    const badge = await screen.findByTestId("collab-notice-badge");
+    expect(badge).toHaveTextContent("7");
+    expect(badge).toHaveAttribute("aria-label", "In-app notices, 7 unread");
+    expect(badge).toHaveAttribute("href", "/acme/collab/notices");
+    fireEvent.click(badge);
+    expect(adapter.push).toHaveBeenCalledWith("/acme/collab/notices");
+    expect(calls.some((call) => call.path.includes("state=unread"))).toBe(true);
+  });
+
+  it("hides the badge when there are no unread notices", async () => {
+    const mock = new CollabNoticesContractMock({ records: [] });
+    const calls = installMock(mock);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithI18n(
+      <NavigationProvider value={makeAdapter()}>
+        <QueryClientProvider client={queryClient}>
+          <CollabNoticeBadge
+            workspaceId={MOCK_NOTICE_WORKSPACE_A}
+            tenantId={MOCK_NOTICE_TENANT_A}
+            workspaceSlug="acme"
+            userId={MOCK_NOTICE_PRINCIPAL_ID}
+          />
+        </QueryClientProvider>
+      </NavigationProvider>,
+    );
+
+    await waitFor(() => {
+      expect(calls.length).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("collab-notice-badge")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows the forbidden state and skips requests without notice.read", async () => {
+    const mock = new CollabNoticesContractMock();
+    const { calls } = renderPage({ permissions: { readNotices: false } }, { mock });
+
+    expect(await screen.findByText("Notices are not available")).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("shows the empty state when no notices match", async () => {
+    const mock = new CollabNoticesContractMock({ records: [] });
+    renderPage({}, { mock });
+
+    expect(await screen.findByTestId("notices-empty")).toHaveTextContent("No notices");
+    expect(screen.getByTestId("notices-todo-empty")).toHaveTextContent("No unread notices.");
+    expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("0 unread");
+  });
+
+  it("recovers from a transient list error with retry", async () => {
+    const mock = new CollabNoticesContractMock();
+    let failed = false;
+    const calls = renderPage(
+      { pageSize: 2 },
+      {
+        mock,
+        wrap: async (base, input, init) => {
+          const url = new URL(
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+            "https://api.example.test",
+          );
+          if (
+            !failed &&
+            (init?.method ?? "GET").toUpperCase() === "GET" &&
+            url.pathname.endsWith("/notices") &&
+            url.searchParams.get("limit") === "2"
+          ) {
+            failed = true;
+            return new Response(
+              JSON.stringify({
+                code: "INTERNAL",
+                message: "temporary failure",
+                trace_id: "trace-500",
+                retryable: true,
+              }),
+              { status: 500, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return base(input, init);
+        },
+      },
+    ).calls;
+
+    expect(await screen.findByTestId("notices-load-error")).toHaveTextContent("The operation failed. Try again.");
+    fireEvent.click(within(screen.getByTestId("notices-load-error")).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.pending_review}`)).toBeInTheDocument();
+    expect(calls.filter((call) => call.path.includes("/notices")).length).toBeGreaterThanOrEqual(3);
+  });
+});

@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "リクエストが契約チェックで拒否されました。入力を確認して再試行してください。",
+    "UNAUTHENTICATED": "セッションの有効期限が切れました。再度サインインしてください。",
+    "DENIED": "この操作を行う権限がありません。",
+    "NOT_FOUND": "レコードが見つからないか、範囲外です。",
+    "REV_CONFLICT": "レコードが変更されました。再読み込みして再試行してください。",
+    "KEY_REUSED": "このリクエストキーは別の内容で使用済みです。再読み込みして再試行してください。",
+    "SCOPE_MISMATCH": "現在のスコープは対象レコードを含みません。",
+    "RATE_LIMIT": "リクエストが多すぎます。しばらくしてから再試行してください。",
+    "SYNC_UNAVAILABLE": "同期サービスを利用できません。しばらくしてから再試行してください。",
+    "network": "ネットワークエラーです。接続を確認して再試行してください。",
+    "generic": "操作に失敗しました。再試行してください。"
+  },
+  "common": {
+    "error": "エラー",
+    "retry": "再試行",
+    "loading": "読み込み中..."
+  },
+  "notices": {
+    "page": {
+      "title": "アプリ内通知",
+      "subtitle": "レビュー、ベースライン確認、引き継ぎ、ゲートチェック、受け入れ、差し戻し、同期失敗、エージェント失敗の通知を確認し、関連オブジェクトへ移動できます。"
+    },
+    "todo": {
+      "title": "タスク入口",
+      "description": "種類別の未読通知です。種類を選ぶと受信箱を絞り込めます。",
+      "all": "すべての通知",
+      "empty": "未読の通知はありません。"
+    },
+    "filters": {
+      "state": "既読状態",
+      "all": "すべて",
+      "unread": "未読",
+      "read": "既読",
+      "type": "通知の種類",
+      "refresh": "更新",
+      "refreshing": "更新中..."
+    },
+    "kind": {
+      "pending_review": "レビュー待ち",
+      "pending_baseline": "ベースライン確認待ち",
+      "pending_handover": "引き継ぎ待ち",
+      "pending_gate": "ゲートチェック待ち",
+      "pending_acceptance": "受け入れ待ち",
+      "returned": "差し戻し",
+      "sync_failed": "同期失敗",
+      "agent_failed": "エージェント失敗",
+      "unknown": "その他"
+    },
+    "state": {
+      "unread": "未読",
+      "read": "既読"
+    },
+    "columns": {
+      "notice": "通知",
+      "kind": "種類",
+      "state": "状態",
+      "createdAt": "受信日時",
+      "actions": "操作"
+    },
+    "actions": {
+      "detail": "詳細",
+      "markRead": "既読にする",
+      "markingRead": "更新中...",
+      "jump": "関連ページを開く",
+      "loadMore": "さらに読み込む",
+      "loadingMore": "読み込み中...",
+      "reload": "再読み込み"
+    },
+    "detail": {
+      "title": "通知の詳細",
+      "selectPrompt": "通知を選択すると全文を確認し、関連オブジェクトへ移動できます。",
+      "body": "メッセージ",
+      "recipient": "受信者",
+      "businessObject": "関連オブジェクト",
+      "eventId": "イベント ID",
+      "dedupeKey": "重複排除キー",
+      "receivedAt": "受信日時",
+      "readAt": "既読日時",
+      "notRead": "未読",
+      "noLink": "この通知には移動先ページがありません。",
+      "noPermission": "既読にするには notice.read 権限が必要なため、この操作は無効です。",
+      "denied": "既読化は拒否され監査に記録されました。権限が更新されるまでこの操作は無効です。"
+    },
+    "badge": {
+      "label": "アプリ内通知、未読 {{count}} 件"
+    },
+    "summary": {
+      "unreadTotal": "未読 {{count}} 件"
+    },
+    "empty": {
+      "title": "通知はありません",
+      "description": "現在の条件に一致する通知はありません。"
+    },
+    "forbidden": {
+      "title": "通知を表示できません",
+      "description": "アプリ内通知の閲覧にはこのスコープの notice.read 権限が必要です。"
+    },
+    "loadMoreError": "通知の追加読み込みに失敗しました。",
+    "markError": "既読にできませんでした。",
+    "conflict": "この通知はサーバー側で変更されました。再読み込みして再試行してください。"
+  }
+}

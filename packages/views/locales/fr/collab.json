@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "La requête a été rejetée par le contrat. Vérifiez la saisie et réessayez.",
+    "UNAUTHENTICATED": "Votre session a expiré. Reconnectez-vous.",
+    "DENIED": "Vous n'avez pas la permission d'effectuer cette opération.",
+    "NOT_FOUND": "L'enregistrement est introuvable ou hors de votre périmètre.",
+    "REV_CONFLICT": "L'enregistrement a changé. Rechargez et réessayez.",
+    "KEY_REUSED": "Cette clé de requête a déjà été utilisée avec un autre contenu. Rechargez et réessayez.",
+    "SCOPE_MISMATCH": "Le périmètre ne couvre pas l'enregistrement cible.",
+    "RATE_LIMIT": "Trop de requêtes. Réessayez dans un instant.",
+    "SYNC_UNAVAILABLE": "Le service de synchronisation est indisponible. Réessayez dans un instant.",
+    "network": "Erreur réseau. Vérifiez votre connexion et réessayez.",
+    "generic": "L'opération a échoué. Réessayez."
+  },
+  "common": {
+    "error": "Erreur",
+    "retry": "Réessayer",
+    "loading": "Chargement..."
+  },
+  "notices": {
+    "page": {
+      "title": "Notifications internes",
+      "subtitle": "Consultez les avis de revue, de confirmation de référence, de passation, de contrôle, d'acceptation, de retour, d'échec de synchronisation et d'échec d'agent qui vous sont adressés, et accédez à l'objet concerné."
+    },
+    "todo": {
+      "title": "Accès aux tâches",
+      "description": "Avis non lus regroupés par type. Sélectionnez un type pour filtrer la boîte de réception.",
+      "all": "Tous les avis",
+      "empty": "Aucun avis non lu."
+    },
+    "filters": {
+      "state": "État de lecture",
+      "all": "Tous",
+      "unread": "Non lus",
+      "read": "Lus",
+      "type": "Type d'avis",
+      "refresh": "Actualiser",
+      "refreshing": "Actualisation..."
+    },
+    "kind": {
+      "pending_review": "En attente de revue",
+      "pending_baseline": "En attente de confirmation de référence",
+      "pending_handover": "En attente de passation",
+      "pending_gate": "En attente de contrôle",
+      "pending_acceptance": "En attente d'acceptation",
+      "returned": "Retourné",
+      "sync_failed": "Échec de synchronisation",
+      "agent_failed": "Échec de l'agent",
+      "unknown": "Autre"
+    },
+    "state": {
+      "unread": "Non lu",
+      "read": "Lu"
+    },
+    "columns": {
+      "notice": "Avis",
+      "kind": "Type",
+      "state": "État",
+      "createdAt": "Reçu le",
+      "actions": "Actions"
+    },
+    "actions": {
+      "detail": "Détails",
+      "markRead": "Marquer comme lu",
+      "markingRead": "Marquage...",
+      "jump": "Ouvrir l'objet",
+      "loadMore": "Charger plus",
+      "loadingMore": "Chargement...",
+      "reload": "Recharger"
+    },
+    "detail": {
+      "title": "Détails de l'avis",
+      "selectPrompt": "Sélectionnez un avis pour voir son contenu complet et accéder à l'objet concerné.",
+      "body": "Message",
+      "recipient": "Destinataire",
+      "businessObject": "Objet concerné",
+      "eventId": "ID d'événement",
+      "dedupeKey": "Clé de déduplication",
+      "receivedAt": "Reçu le",
+      "readAt": "Lu le",
+      "notRead": "Non lu",
+      "noLink": "Aucune page associée n'est disponible pour cet avis.",
+      "noPermission": "Marquer les avis comme lus nécessite la permission notice.read, cette action est donc désactivée.",
+      "denied": "Le marquage comme lu a été refusé et audité. L'action reste désactivée jusqu'à l'actualisation des permissions."
+    },
+    "badge": {
+      "label": "Notifications internes, {{count}} non lues"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} non lues"
+    },
+    "empty": {
+      "title": "Aucun avis",
+      "description": "Aucun avis ne correspond au filtre actuel."
+    },
+    "forbidden": {
+      "title": "Les avis ne sont pas disponibles",
+      "description": "La consultation des notifications internes nécessite la permission notice.read dans ce périmètre."
+    },
+    "loadMoreError": "Impossible de charger plus d'avis.",
+    "markError": "Impossible de marquer l'avis comme lu.",
+    "conflict": "Cet avis a changé sur le serveur. Rechargez la liste et réessayez."
+  }
+}

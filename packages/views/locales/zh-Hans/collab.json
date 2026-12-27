@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "请求未通过契约校验，请检查输入后重试。",
+    "UNAUTHENTICATED": "登录状态已失效，请重新登录。",
+    "DENIED": "你没有执行此操作的权限。",
+    "NOT_FOUND": "未找到该记录，或它不在你的范围内。",
+    "REV_CONFLICT": "记录已变更，请重新加载后重试。",
+    "KEY_REUSED": "该请求键已用于其他内容，请重新加载后重试。",
+    "SCOPE_MISMATCH": "当前范围不包含目标记录。",
+    "RATE_LIMIT": "请求过于频繁，请稍后重试。",
+    "SYNC_UNAVAILABLE": "同步服务暂不可用，请稍后重试。",
+    "network": "网络异常，请检查网络连接后重试。",
+    "generic": "操作失败，请重试。"
+  },
+  "common": {
+    "error": "错误",
+    "retry": "重试",
+    "loading": "加载中..."
+  },
+  "notices": {
+    "page": {
+      "title": "站内信与通知",
+      "subtitle": "查看发送给你的评审、基线确认、交接、检查、验收、退回、同步失败和 Agent 失败消息，并跳转到对应对象。"
+    },
+    "todo": {
+      "title": "待办入口",
+      "description": "按类型汇总未读消息，选择类型可筛选取件箱。",
+      "all": "全部消息",
+      "empty": "暂无未读消息。"
+    },
+    "filters": {
+      "state": "阅读状态",
+      "all": "全部",
+      "unread": "未读",
+      "read": "已读",
+      "type": "消息类型",
+      "refresh": "刷新",
+      "refreshing": "刷新中..."
+    },
+    "kind": {
+      "pending_review": "待评审",
+      "pending_baseline": "待基线确认",
+      "pending_handover": "待交接",
+      "pending_gate": "待检查",
+      "pending_acceptance": "待验收",
+      "returned": "退回",
+      "sync_failed": "同步失败",
+      "agent_failed": "Agent 失败",
+      "unknown": "其他"
+    },
+    "state": {
+      "unread": "未读",
+      "read": "已读"
+    },
+    "columns": {
+      "notice": "消息",
+      "kind": "类型",
+      "state": "状态",
+      "createdAt": "接收时间",
+      "actions": "操作"
+    },
+    "actions": {
+      "detail": "详情",
+      "markRead": "标记已读",
+      "markingRead": "标记中...",
+      "jump": "跳转处理",
+      "loadMore": "加载更多",
+      "loadingMore": "加载中...",
+      "reload": "重新加载"
+    },
+    "detail": {
+      "title": "消息详情",
+      "selectPrompt": "选择一条消息查看完整内容并跳转到对应对象。",
+      "body": "消息内容",
+      "recipient": "收件人",
+      "businessObject": "关联对象",
+      "eventId": "事件编号",
+      "dedupeKey": "去重键",
+      "receivedAt": "接收时间",
+      "readAt": "已读时间",
+      "notRead": "未读",
+      "noLink": "该消息暂无可跳转的页面。",
+      "noPermission": "标记已读需要 notice.read 权限，当前操作已禁用。",
+      "denied": "标记已读被拒绝并已记录审计，权限刷新前该操作保持禁用。"
+    },
+    "badge": {
+      "label": "站内信与通知，{{count}} 条未读"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} 条未读"
+    },
+    "empty": {
+      "title": "暂无消息",
+      "description": "当前筛选条件下没有消息。"
+    },
+    "forbidden": {
+      "title": "无法查看站内信",
+      "description": "查看站内信需要当前范围内的 notice.read 权限。"
+    },
+    "loadMoreError": "加载更多消息失败。",
+    "markError": "标记已读失败。",
+    "conflict": "该消息已在服务端变更，请重新加载后重试。"
+  }
+}

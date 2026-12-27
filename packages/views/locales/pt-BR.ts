@@ -26,6 +26,7 @@ import ptBRUi from "./pt-BR/ui.json";
 import ptBRSquads from "./pt-BR/squads.json";
 import ptBRBilling from "./pt-BR/billing.json";
 import ptBRTenant from "./pt-BR/tenant.json";
+import ptBRCollab from "./pt-BR/collab.json";
 
 const resources: LocaleResources = {
   docs: ptBRDocs,
@@ -55,6 +56,7 @@ const resources: LocaleResources = {
   squads: ptBRSquads,
   billing: ptBRBilling,
   tenant: ptBRTenant,
+  collab: ptBRCollab,
 };
 
 export default resources;

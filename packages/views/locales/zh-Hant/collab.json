@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "請求未通過契約校驗，請檢查輸入後重試。",
+    "UNAUTHENTICATED": "登入狀態已失效，請重新登入。",
+    "DENIED": "你沒有執行此操作的權限。",
+    "NOT_FOUND": "找不到該記錄，或它不在你的範圍內。",
+    "REV_CONFLICT": "記錄已變更，請重新載入後重試。",
+    "KEY_REUSED": "該請求鍵已用於其他內容，請重新載入後重試。",
+    "SCOPE_MISMATCH": "目前範圍不包含目標記錄。",
+    "RATE_LIMIT": "請求過於頻繁，請稍後重試。",
+    "SYNC_UNAVAILABLE": "同步服務暫時無法使用，請稍後重試。",
+    "network": "網路異常，請檢查網路連線後重試。",
+    "generic": "操作失敗，請重試。"
+  },
+  "common": {
+    "error": "錯誤",
+    "retry": "重試",
+    "loading": "載入中..."
+  },
+  "notices": {
+    "page": {
+      "title": "站內信與通知",
+      "subtitle": "查看發送給你的評審、基線確認、交接、檢查、驗收、退回、同步失敗和 Agent 失敗訊息，並跳轉至對應對象。"
+    },
+    "todo": {
+      "title": "待辦入口",
+      "description": "依類型彙總未讀訊息，選擇類型可篩選收件匣。",
+      "all": "全部訊息",
+      "empty": "目前沒有未讀訊息。"
+    },
+    "filters": {
+      "state": "閱讀狀態",
+      "all": "全部",
+      "unread": "未讀",
+      "read": "已讀",
+      "type": "訊息類型",
+      "refresh": "重新整理",
+      "refreshing": "重新整理中..."
+    },
+    "kind": {
+      "pending_review": "待評審",
+      "pending_baseline": "待基線確認",
+      "pending_handover": "待交接",
+      "pending_gate": "待檢查",
+      "pending_acceptance": "待驗收",
+      "returned": "退回",
+      "sync_failed": "同步失敗",
+      "agent_failed": "Agent 失敗",
+      "unknown": "其他"
+    },
+    "state": {
+      "unread": "未讀",
+      "read": "已讀"
+    },
+    "columns": {
+      "notice": "訊息",
+      "kind": "類型",
+      "state": "狀態",
+      "createdAt": "接收時間",
+      "actions": "操作"
+    },
+    "actions": {
+      "detail": "詳情",
+      "markRead": "標記已讀",
+      "markingRead": "標記中...",
+      "jump": "跳轉處理",
+      "loadMore": "載入更多",
+      "loadingMore": "載入中...",
+      "reload": "重新載入"
+    },
+    "detail": {
+      "title": "訊息詳情",
+      "selectPrompt": "選擇一則訊息查看完整內容並跳轉至對應對象。",
+      "body": "訊息內容",
+      "recipient": "收件人",
+      "businessObject": "關聯對象",
+      "eventId": "事件編號",
+      "dedupeKey": "去重鍵",
+      "receivedAt": "接收時間",
+      "readAt": "已讀時間",
+      "notRead": "未讀",
+      "noLink": "此訊息暫無可跳轉的頁面。",
+      "noPermission": "標記已讀需要 notice.read 權限，目前操作已停用。",
+      "denied": "標記已讀遭到拒絕並已記錄稽核，權限重新整理前此操作維持停用。"
+    },
+    "badge": {
+      "label": "站內信與通知，{{count}} 則未讀"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} 則未讀"
+    },
+    "empty": {
+      "title": "目前沒有訊息",
+      "description": "目前篩選條件下沒有訊息。"
+    },
+    "forbidden": {
+      "title": "無法查看站內信",
+      "description": "查看站內信需要目前範圍內的 notice.read 權限。"
+    },
+    "loadMoreError": "載入更多訊息失敗。",
+    "markError": "標記已讀失敗。",
+    "conflict": "此訊息已在伺服器端變更，請重新載入後重試。"
+  }
+}

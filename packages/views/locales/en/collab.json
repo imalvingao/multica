@@ -1,0 +1,104 @@
+{
+  "errors": {
+    "INVALID_FIELD": "The request was rejected by the contract. Check the input and try again.",
+    "UNAUTHENTICATED": "Your session has expired. Sign in again.",
+    "DENIED": "You do not have permission for this operation.",
+    "NOT_FOUND": "The record was not found or is outside your scope.",
+    "REV_CONFLICT": "The record changed. Reload and try again.",
+    "KEY_REUSED": "This request key was already used with different content. Reload and try again.",
+    "SCOPE_MISMATCH": "The scope does not cover the target record.",
+    "RATE_LIMIT": "Too many requests. Try again shortly.",
+    "SYNC_UNAVAILABLE": "The sync service is unavailable. Try again shortly.",
+    "network": "Network error. Check your connection and try again.",
+    "generic": "The operation failed. Try again."
+  },
+  "common": {
+    "error": "Error",
+    "retry": "Retry",
+    "loading": "Loading..."
+  },
+  "notices": {
+    "page": {
+      "title": "In-app notices",
+      "subtitle": "Review, baseline confirmation, handover, gate check, acceptance, return, sync failure and agent failure notices sent to you, with a jump to the related object."
+    },
+    "todo": {
+      "title": "To-do entry",
+      "description": "Unread notices grouped by kind. Select a kind to filter the inbox.",
+      "all": "All notices",
+      "empty": "No unread notices."
+    },
+    "filters": {
+      "state": "Read state",
+      "all": "All",
+      "unread": "Unread",
+      "read": "Read",
+      "type": "Notice type",
+      "refresh": "Refresh",
+      "refreshing": "Refreshing..."
+    },
+    "kind": {
+      "pending_review": "Pending review",
+      "pending_baseline": "Pending baseline confirmation",
+      "pending_handover": "Pending handover",
+      "pending_gate": "Pending gate check",
+      "pending_acceptance": "Pending acceptance",
+      "returned": "Returned",
+      "sync_failed": "Sync failed",
+      "agent_failed": "Agent failed",
+      "unknown": "Other"
+    },
+    "state": {
+      "unread": "Unread",
+      "read": "Read"
+    },
+    "columns": {
+      "notice": "Notice",
+      "kind": "Type",
+      "state": "State",
+      "createdAt": "Received",
+      "actions": "Actions"
+    },
+    "actions": {
+      "detail": "Details",
+      "markRead": "Mark as read",
+      "markingRead": "Marking...",
+      "jump": "Open object",
+      "loadMore": "Load more",
+      "loadingMore": "Loading...",
+      "reload": "Reload"
+    },
+    "detail": {
+      "title": "Notice details",
+      "selectPrompt": "Select a notice to see its full content and jump to the related object.",
+      "body": "Message",
+      "recipient": "Recipient",
+      "businessObject": "Related object",
+      "eventId": "Event ID",
+      "dedupeKey": "Dedupe key",
+      "receivedAt": "Received at",
+      "readAt": "Read at",
+      "notRead": "Not read",
+      "noLink": "No related page is available for this notice.",
+      "noPermission": "Marking notices as read requires the notice.read permission, so this action is disabled.",
+      "denied": "Marking as read was denied and audited. The action stays disabled until permissions refresh."
+    },
+    "badge": {
+      "label": "In-app notices, {{count}} unread"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} unread"
+    },
+    "empty": {
+      "title": "No notices",
+      "description": "No notices match the current filter."
+    },
+    "forbidden": {
+      "title": "Notices are not available",
+      "description": "Viewing in-app notices requires the notice.read permission in this scope."
+    },
+    "loadMoreError": "Could not load more notices.",
+    "markError": "Could not mark the notice as read.",
+    "conflict": "This notice changed on the server. Reload the list and try again."
+  }
+}
