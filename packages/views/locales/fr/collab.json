@@ -1,0 +1,115 @@
+{
+  "title": "Enregistrements de synchronisation",
+  "subtitle": "Données maîtresses des itérations et versions synchronisées depuis la gestion des exigences. Multica affiche des projections en lecture seule et permet de relancer les livraisons échouées.",
+  "readOnly": {
+    "badge": "Source : gestion des exigences · lecture seule",
+    "noCreate": "Multica ne propose pas d'entrée de création pour les itérations ou les versions. Les objets sont créés uniquement dans la gestion des exigences et arrivent ici par synchronisation.",
+    "masterNote": "Les champs maîtres proviennent de la gestion des exigences et ne sont pas modifiables dans Multica."
+  },
+  "filters": {
+    "status": "Statut de synchronisation",
+    "objectType": "Type d'objet",
+    "all": "Tous",
+    "refresh": "Actualiser",
+    "refreshing": "Actualisation..."
+  },
+  "status": {
+    "pending": "En attente",
+    "success": "Synchronisé",
+    "failed": "Échec",
+    "skipped_stale": "Ignoré (obsolète)"
+  },
+  "objectType": {
+    "iteration": "Itération",
+    "release": "Version",
+    "unknown": "Inconnu"
+  },
+  "eventType": {
+    "create": "Création",
+    "change": "Modification",
+    "complete": "Achèvement",
+    "cancel": "Annulation",
+    "archive": "Archivage",
+    "unknown": "Inconnu"
+  },
+  "columns": {
+    "object": "Objet",
+    "eventType": "Type d'événement",
+    "sourceVersion": "Version source",
+    "status": "Statut",
+    "attempts": "Tentatives",
+    "lastError": "Dernière erreur",
+    "updatedAt": "Mis à jour",
+    "actions": "Actions"
+  },
+  "actions": {
+    "detail": "Détails",
+    "retry": "Réessayer",
+    "resend": "Renvoyer",
+    "close": "Fermer",
+    "loadMore": "Charger plus",
+    "loadingMore": "Chargement..."
+  },
+  "detail": {
+    "title": "Détail de l'enregistrement",
+    "selectPrompt": "Sélectionnez un enregistrement pour consulter l'erreur, les tentatives et le résultat de la relance.",
+    "eventId": "ID d'événement",
+    "objectId": "ID stable de l'objet",
+    "sourceVersion": "Version source",
+    "attempts": "Tentatives",
+    "lastError": "Dernière erreur",
+    "updatedAt": "Mis à jour",
+    "noError": "Aucune erreur",
+    "retryAccepted": "Relance acceptée",
+    "retryAcceptedDesc": "L'événement {{eventId}} a été remis en file pour la tentative {{attempt}} à {{scheduledAt}}."
+  },
+  "retry": {
+    "title": "Relancer l'événement de synchronisation",
+    "resendTitle": "Renvoyer l'événement de synchronisation",
+    "description": "L'ID d'événement d'origine est renvoyé tel quel ; aucun objet en double n'est créé.",
+    "reasonLabel": "Motif",
+    "reasonPlaceholder": "Indiquez pourquoi cet événement est renvoyé",
+    "reasonRequired": "Saisissez un motif de 1 à 500 caractères.",
+    "reasonTooLong": "Le motif ne doit pas dépasser 500 caractères.",
+    "confirm": "Réessayer",
+    "resendConfirm": "Renvoyer",
+    "cancel": "Annuler",
+    "submitting": "Relance...",
+    "done": "Terminé",
+    "noPermission": "La relance des événements de synchronisation exige la permission sync.retry ; l'action est donc désactivée.",
+    "denied": "La relance a été refusée et auditée. L'action reste désactivée jusqu'au rafraîchissement des permissions.",
+    "resultTitle": "Relance acceptée",
+    "resultSummary": "L'événement {{eventId}} a été remis en file pour la tentative {{attempt}}.",
+    "resultEventId": "ID d'événement",
+    "resultAttempt": "Tentative",
+    "resultScheduledAt": "Planifié à",
+    "resultReason": "Motif"
+  },
+  "errors": {
+    "INVALID_FIELD": "La requête a été rejetée par le contrat. Vérifiez la saisie et réessayez.",
+    "UNAUTHENTICATED": "Votre session a expiré. Reconnectez-vous.",
+    "DENIED": "Vous n'avez pas la permission pour cette opération.",
+    "NOT_FOUND": "L'enregistrement est introuvable ou hors de votre périmètre.",
+    "REV_CONFLICT": "L'enregistrement a changé. Rechargez et réessayez.",
+    "KEY_REUSED": "Cette clé de requête a déjà été utilisée avec un contenu différent. Rechargez et réessayez.",
+    "SCOPE_MISMATCH": "Le périmètre ne couvre pas l'enregistrement cible.",
+    "RATE_LIMIT": "Trop de requêtes. Réessayez plus tard.",
+    "SYNC_UNAVAILABLE": "Le service de synchronisation est indisponible. Réessayez plus tard.",
+    "network": "Erreur réseau. Vérifiez votre connexion et réessayez.",
+    "generic": "L'opération a échoué. Réessayez."
+  },
+  "common": {
+    "error": "Erreur",
+    "retry": "Réessayer",
+    "loading": "Chargement..."
+  },
+  "empty": {
+    "title": "Aucun enregistrement de synchronisation",
+    "description": "Aucun enregistrement pour ce périmètre et ce filtre."
+  },
+  "forbidden": {
+    "title": "Enregistrements de synchronisation indisponibles",
+    "description": "La consultation des enregistrements exige la permission sync.read dans ce périmètre."
+  },
+  "loadMoreError": "Impossible de charger davantage d'enregistrements."
+}

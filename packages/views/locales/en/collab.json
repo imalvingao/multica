@@ -1,0 +1,115 @@
+{
+  "title": "Sync records",
+  "subtitle": "Iteration and release master data synced from demand management. Multica shows read-only projections and lets you retry failed deliveries.",
+  "readOnly": {
+    "badge": "Source: demand management · read-only",
+    "noCreate": "Multica does not provide create entries for iterations or releases. Objects are created only in demand management and arrive here through sync.",
+    "masterNote": "Master fields come from demand management and cannot be edited in Multica."
+  },
+  "filters": {
+    "status": "Sync status",
+    "objectType": "Object type",
+    "all": "All",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing..."
+  },
+  "status": {
+    "pending": "Pending",
+    "success": "Synced",
+    "failed": "Failed",
+    "skipped_stale": "Skipped (stale)"
+  },
+  "objectType": {
+    "iteration": "Iteration",
+    "release": "Release",
+    "unknown": "Unknown"
+  },
+  "eventType": {
+    "create": "Create",
+    "change": "Change",
+    "complete": "Complete",
+    "cancel": "Cancel",
+    "archive": "Archive",
+    "unknown": "Unknown"
+  },
+  "columns": {
+    "object": "Object",
+    "eventType": "Event type",
+    "sourceVersion": "Source version",
+    "status": "Status",
+    "attempts": "Attempts",
+    "lastError": "Last error",
+    "updatedAt": "Updated",
+    "actions": "Actions"
+  },
+  "actions": {
+    "detail": "Details",
+    "retry": "Retry",
+    "resend": "Resend",
+    "close": "Close",
+    "loadMore": "Load more",
+    "loadingMore": "Loading..."
+  },
+  "detail": {
+    "title": "Sync record detail",
+    "selectPrompt": "Select a sync record to inspect its error, attempts and retry result.",
+    "eventId": "Event ID",
+    "objectId": "Object stable ID",
+    "sourceVersion": "Source version",
+    "attempts": "Attempts",
+    "lastError": "Last error",
+    "updatedAt": "Updated",
+    "noError": "No error",
+    "retryAccepted": "Retry accepted",
+    "retryAcceptedDesc": "Event {{eventId}} was re-queued as attempt {{attempt}} at {{scheduledAt}}."
+  },
+  "retry": {
+    "title": "Retry sync event",
+    "resendTitle": "Resend sync event",
+    "description": "The original event ID is sent again unchanged; no duplicate object is created.",
+    "reasonLabel": "Reason",
+    "reasonPlaceholder": "Describe why this event is being re-sent",
+    "reasonRequired": "Enter a reason between 1 and 500 characters.",
+    "reasonTooLong": "The reason must be 500 characters or fewer.",
+    "confirm": "Retry",
+    "resendConfirm": "Resend",
+    "cancel": "Cancel",
+    "submitting": "Retrying...",
+    "done": "Done",
+    "noPermission": "Retrying sync events requires the sync.retry permission, so retry is disabled.",
+    "denied": "The retry was denied and audited. The action stays disabled until permissions refresh.",
+    "resultTitle": "Retry accepted",
+    "resultSummary": "Event {{eventId}} was re-queued as attempt {{attempt}}.",
+    "resultEventId": "Event ID",
+    "resultAttempt": "Attempt",
+    "resultScheduledAt": "Scheduled at",
+    "resultReason": "Reason"
+  },
+  "errors": {
+    "INVALID_FIELD": "The request was rejected by the contract. Check the input and try again.",
+    "UNAUTHENTICATED": "Your session has expired. Sign in again.",
+    "DENIED": "You do not have permission for this operation.",
+    "NOT_FOUND": "The record was not found or is outside your scope.",
+    "REV_CONFLICT": "The record changed. Reload and try again.",
+    "KEY_REUSED": "This request key was already used with different content. Reload and try again.",
+    "SCOPE_MISMATCH": "The scope does not cover the target record.",
+    "RATE_LIMIT": "Too many requests. Try again shortly.",
+    "SYNC_UNAVAILABLE": "The sync service is unavailable. Try again shortly.",
+    "network": "Network error. Check your connection and try again.",
+    "generic": "The operation failed. Try again."
+  },
+  "common": {
+    "error": "Error",
+    "retry": "Retry",
+    "loading": "Loading..."
+  },
+  "empty": {
+    "title": "No sync records",
+    "description": "There are no sync records for this scope and filter."
+  },
+  "forbidden": {
+    "title": "Sync records are not available",
+    "description": "Viewing sync records requires the sync.read permission in this scope."
+  },
+  "loadMoreError": "Could not load more records."
+}

@@ -1,0 +1,115 @@
+{
+  "title": "Registros de sincronização",
+  "subtitle": "Dados mestres de iterações e versões sincronizados da gestão de requisitos. O Multica mostra projeções somente leitura e permite tentar novamente entregas com falha.",
+  "readOnly": {
+    "badge": "Origem: gestão de requisitos · somente leitura",
+    "noCreate": "O Multica não oferece entradas de criação para iterações ou versões. Os objetos são criados apenas na gestão de requisitos e chegam aqui pela sincronização.",
+    "masterNote": "Os campos mestres vêm da gestão de requisitos e não podem ser editados no Multica."
+  },
+  "filters": {
+    "status": "Status de sincronização",
+    "objectType": "Tipo de objeto",
+    "all": "Todos",
+    "refresh": "Atualizar",
+    "refreshing": "Atualizando..."
+  },
+  "status": {
+    "pending": "Pendente",
+    "success": "Sincronizado",
+    "failed": "Falhou",
+    "skipped_stale": "Ignorado (obsoleto)"
+  },
+  "objectType": {
+    "iteration": "Iteração",
+    "release": "Versão",
+    "unknown": "Desconhecido"
+  },
+  "eventType": {
+    "create": "Criar",
+    "change": "Alterar",
+    "complete": "Concluir",
+    "cancel": "Cancelar",
+    "archive": "Arquivar",
+    "unknown": "Desconhecido"
+  },
+  "columns": {
+    "object": "Objeto",
+    "eventType": "Tipo de evento",
+    "sourceVersion": "Versão de origem",
+    "status": "Status",
+    "attempts": "Tentativas",
+    "lastError": "Último erro",
+    "updatedAt": "Atualizado",
+    "actions": "Ações"
+  },
+  "actions": {
+    "detail": "Detalhes",
+    "retry": "Tentar novamente",
+    "resend": "Reenviar",
+    "close": "Fechar",
+    "loadMore": "Carregar mais",
+    "loadingMore": "Carregando..."
+  },
+  "detail": {
+    "title": "Detalhe do registro de sincronização",
+    "selectPrompt": "Selecione um registro para ver o erro, as tentativas e o resultado da nova tentativa.",
+    "eventId": "ID do evento",
+    "objectId": "ID estável do objeto",
+    "sourceVersion": "Versão de origem",
+    "attempts": "Tentativas",
+    "lastError": "Último erro",
+    "updatedAt": "Atualizado",
+    "noError": "Sem erros",
+    "retryAccepted": "Nova tentativa aceita",
+    "retryAcceptedDesc": "O evento {{eventId}} foi recolocado na fila como tentativa {{attempt}} em {{scheduledAt}}."
+  },
+  "retry": {
+    "title": "Tentar novamente evento de sincronização",
+    "resendTitle": "Reenviar evento de sincronização",
+    "description": "O ID original do evento é reenviado sem alterações; nenhum objeto duplicado é criado.",
+    "reasonLabel": "Motivo",
+    "reasonPlaceholder": "Descreva por que este evento está sendo reenviado",
+    "reasonRequired": "Informe um motivo de 1 a 500 caracteres.",
+    "reasonTooLong": "O motivo deve ter no máximo 500 caracteres.",
+    "confirm": "Tentar novamente",
+    "resendConfirm": "Reenviar",
+    "cancel": "Cancelar",
+    "submitting": "Tentando novamente...",
+    "done": "Concluir",
+    "noPermission": "Tentar novamente eventos de sincronização requer a permissão sync.retry, por isso a ação está desabilitada.",
+    "denied": "A nova tentativa foi negada e auditada. A ação permanece desabilitada até as permissões serem atualizadas.",
+    "resultTitle": "Nova tentativa aceita",
+    "resultSummary": "O evento {{eventId}} foi recolocado na fila como tentativa {{attempt}}.",
+    "resultEventId": "ID do evento",
+    "resultAttempt": "Tentativa",
+    "resultScheduledAt": "Agendado para",
+    "resultReason": "Motivo"
+  },
+  "errors": {
+    "INVALID_FIELD": "A solicitação foi rejeitada pelo contrato. Verifique a entrada e tente novamente.",
+    "UNAUTHENTICATED": "Sua sessão expirou. Entre novamente.",
+    "DENIED": "Você não tem permissão para esta operação.",
+    "NOT_FOUND": "O registro não foi encontrado ou está fora do seu escopo.",
+    "REV_CONFLICT": "O registro mudou. Recarregue e tente novamente.",
+    "KEY_REUSED": "Esta chave de solicitação já foi usada com conteúdo diferente. Recarregue e tente novamente.",
+    "SCOPE_MISMATCH": "O escopo não cobre o registro de destino.",
+    "RATE_LIMIT": "Muitas solicitações. Tente novamente em breve.",
+    "SYNC_UNAVAILABLE": "O serviço de sincronização está indisponível. Tente novamente em breve.",
+    "network": "Erro de rede. Verifique sua conexão e tente novamente.",
+    "generic": "A operação falhou. Tente novamente."
+  },
+  "common": {
+    "error": "Erro",
+    "retry": "Tentar novamente",
+    "loading": "Carregando..."
+  },
+  "empty": {
+    "title": "Sem registros de sincronização",
+    "description": "Não há registros para este escopo e filtro."
+  },
+  "forbidden": {
+    "title": "Registros de sincronização indisponíveis",
+    "description": "Ver registros de sincronização requer a permissão sync.read neste escopo."
+  },
+  "loadMoreError": "Não foi possível carregar mais registros."
+}

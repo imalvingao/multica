@@ -1,0 +1,115 @@
+{
+  "title": "동기화 기록",
+  "subtitle": "요구 관리 측에서 동기화된 반복과 릴리스 마스터 데이터입니다. Multica는 읽기 전용 프로젝션을 표시하고 실패한 전송을 재시도할 수 있습니다.",
+  "readOnly": {
+    "badge": "출처: 요구 관리 측 · 읽기 전용",
+    "noCreate": "Multica에는 반복이나 릴리스 생성 진입점이 없습니다. 객체는 요구 관리 측에서만 생성되며 동기화를 통해 여기로 들어옵니다.",
+    "masterNote": "마스터 필드는 요구 관리 측에서 오며 Multica에서는 편집할 수 없습니다."
+  },
+  "filters": {
+    "status": "동기화 상태",
+    "objectType": "객체 유형",
+    "all": "전체",
+    "refresh": "새로고침",
+    "refreshing": "새로고침 중..."
+  },
+  "status": {
+    "pending": "대기",
+    "success": "동기화됨",
+    "failed": "실패",
+    "skipped_stale": "건너뜀(오래됨)"
+  },
+  "objectType": {
+    "iteration": "반복",
+    "release": "릴리스",
+    "unknown": "알 수 없음"
+  },
+  "eventType": {
+    "create": "생성",
+    "change": "변경",
+    "complete": "완료",
+    "cancel": "취소",
+    "archive": "보관",
+    "unknown": "알 수 없음"
+  },
+  "columns": {
+    "object": "객체",
+    "eventType": "이벤트 유형",
+    "sourceVersion": "소스 버전",
+    "status": "상태",
+    "attempts": "시도 횟수",
+    "lastError": "마지막 오류",
+    "updatedAt": "업데이트",
+    "actions": "작업"
+  },
+  "actions": {
+    "detail": "세부 정보",
+    "retry": "재시도",
+    "resend": "재전송",
+    "close": "닫기",
+    "loadMore": "더 불러오기",
+    "loadingMore": "불러오는 중..."
+  },
+  "detail": {
+    "title": "동기화 기록 세부 정보",
+    "selectPrompt": "동기화 기록을 선택하면 오류, 시도 횟수, 재시도 결과를 확인할 수 있습니다.",
+    "eventId": "이벤트 ID",
+    "objectId": "객체 안정 ID",
+    "sourceVersion": "소스 버전",
+    "attempts": "시도 횟수",
+    "lastError": "마지막 오류",
+    "updatedAt": "업데이트",
+    "noError": "오류 없음",
+    "retryAccepted": "재시도 요청 접수됨",
+    "retryAcceptedDesc": "이벤트 {{eventId}}이(가) {{scheduledAt}}에 {{attempt}}번째 시도로 다시 대기열에 들어갔습니다."
+  },
+  "retry": {
+    "title": "동기화 이벤트 재시도",
+    "resendTitle": "동기화 이벤트 재전송",
+    "description": "원래 이벤트 ID를 변경하지 않고 다시 전송합니다. 객체가 중복 생성되지 않습니다.",
+    "reasonLabel": "사유",
+    "reasonPlaceholder": "재시도 또는 재전송 사유를 입력하세요",
+    "reasonRequired": "1–500자의 사유를 입력하세요.",
+    "reasonTooLong": "사유는 500자 이하여야 합니다.",
+    "confirm": "재시도",
+    "resendConfirm": "재전송",
+    "cancel": "취소",
+    "submitting": "재시도 중...",
+    "done": "완료",
+    "noPermission": "동기화 이벤트 재시도에는 sync.retry 권한이 필요하여 비활성화되었습니다.",
+    "denied": "재시도가 거부되어 감사에 기록되었습니다. 권한이 새로고침될 때까지 작업이 비활성화됩니다.",
+    "resultTitle": "재시도 요청 접수됨",
+    "resultSummary": "이벤트 {{eventId}}이(가) {{attempt}}번째 시도로 다시 대기열에 들어갔습니다.",
+    "resultEventId": "이벤트 ID",
+    "resultAttempt": "시도 횟수",
+    "resultScheduledAt": "예약 시각",
+    "resultReason": "사유"
+  },
+  "errors": {
+    "INVALID_FIELD": "요청이 계약 검증에서 거부되었습니다. 입력을 확인하고 다시 시도하세요.",
+    "UNAUTHENTICATED": "세션이 만료되었습니다. 다시 로그인하세요.",
+    "DENIED": "이 작업을 수행할 권한이 없습니다.",
+    "NOT_FOUND": "기록을 찾을 수 없거나 범위 밖입니다.",
+    "REV_CONFLICT": "기록이 변경되었습니다. 다시 불러온 후 시도하세요.",
+    "KEY_REUSED": "이 요청 키는 다른 내용으로 이미 사용되었습니다. 다시 불러온 후 시도하세요.",
+    "SCOPE_MISMATCH": "범위가 대상 기록을 포함하지 않습니다.",
+    "RATE_LIMIT": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+    "SYNC_UNAVAILABLE": "동기화 서비스를 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
+    "network": "네트워크 오류입니다. 연결을 확인하고 다시 시도하세요.",
+    "generic": "작업이 실패했습니다. 다시 시도하세요."
+  },
+  "common": {
+    "error": "오류",
+    "retry": "재시도",
+    "loading": "불러오는 중..."
+  },
+  "empty": {
+    "title": "동기화 기록 없음",
+    "description": "이 범위와 필터에 해당하는 동기화 기록이 없습니다."
+  },
+  "forbidden": {
+    "title": "동기화 기록을 볼 수 없음",
+    "description": "동기화 기록을 보려면 이 범위에서 sync.read 권한이 필요합니다."
+  },
+  "loadMoreError": "기록을 더 불러오지 못했습니다."
+}

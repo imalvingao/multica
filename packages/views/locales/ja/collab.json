@@ -1,0 +1,115 @@
+{
+  "title": "同期レコード",
+  "subtitle": "需要管理側から同期されたイテレーションとリリースのマスターデータです。Multica は読み取り専用の投影を表示し、失敗した配信を再試行できます。",
+  "readOnly": {
+    "badge": "出典：需要管理側 · 読み取り専用",
+    "noCreate": "Multica にはイテレーションやリリースの作成入口はありません。オブジェクトは需要管理側でのみ作成され、同期を通じてここに表示されます。",
+    "masterNote": "マスター項目は需要管理側に由来するため、Multica では編集できません。"
+  },
+  "filters": {
+    "status": "同期ステータス",
+    "objectType": "オブジェクト種別",
+    "all": "すべて",
+    "refresh": "更新",
+    "refreshing": "更新中..."
+  },
+  "status": {
+    "pending": "保留中",
+    "success": "同期済み",
+    "failed": "失敗",
+    "skipped_stale": "スキップ（古い）"
+  },
+  "objectType": {
+    "iteration": "イテレーション",
+    "release": "リリース",
+    "unknown": "不明"
+  },
+  "eventType": {
+    "create": "作成",
+    "change": "変更",
+    "complete": "完了",
+    "cancel": "取消",
+    "archive": "アーカイブ",
+    "unknown": "不明"
+  },
+  "columns": {
+    "object": "オブジェクト",
+    "eventType": "イベント種別",
+    "sourceVersion": "ソースバージョン",
+    "status": "ステータス",
+    "attempts": "試行回数",
+    "lastError": "直近のエラー",
+    "updatedAt": "更新日時",
+    "actions": "操作"
+  },
+  "actions": {
+    "detail": "詳細",
+    "retry": "再試行",
+    "resend": "再送信",
+    "close": "閉じる",
+    "loadMore": "さらに読み込む",
+    "loadingMore": "読み込み中..."
+  },
+  "detail": {
+    "title": "同期レコードの詳細",
+    "selectPrompt": "同期レコードを選択すると、エラー内容・試行回数・再試行結果を確認できます。",
+    "eventId": "イベント ID",
+    "objectId": "オブジェクトの固定 ID",
+    "sourceVersion": "ソースバージョン",
+    "attempts": "試行回数",
+    "lastError": "直近のエラー",
+    "updatedAt": "更新日時",
+    "noError": "エラーなし",
+    "retryAccepted": "再試行を受け付けました",
+    "retryAcceptedDesc": "イベント {{eventId}} は {{attempt}} 回目の試行として {{scheduledAt}} に再キューされました。"
+  },
+  "retry": {
+    "title": "同期イベントを再試行",
+    "resendTitle": "同期イベントを再送信",
+    "description": "元のイベント ID を変更せずに再送します。オブジェクトが重複して作成されることはありません。",
+    "reasonLabel": "理由",
+    "reasonPlaceholder": "再試行または再送信の理由を入力してください",
+    "reasonRequired": "1〜500 文字で理由を入力してください。",
+    "reasonTooLong": "理由は 500 文字以内で入力してください。",
+    "confirm": "再試行",
+    "resendConfirm": "再送信",
+    "cancel": "キャンセル",
+    "submitting": "再試行中...",
+    "done": "完了",
+    "noPermission": "同期イベントの再試行には sync.retry 権限が必要なため、無効になっています。",
+    "denied": "再試行は拒否され、監査に記録されました。権限が更新されるまで無効のままです。",
+    "resultTitle": "再試行を受け付けました",
+    "resultSummary": "イベント {{eventId}} は {{attempt}} 回目の試行として再キューされました。",
+    "resultEventId": "イベント ID",
+    "resultAttempt": "試行回数",
+    "resultScheduledAt": "予定日時",
+    "resultReason": "理由"
+  },
+  "errors": {
+    "INVALID_FIELD": "リクエストが契約検証で拒否されました。入力を確認して再試行してください。",
+    "UNAUTHENTICATED": "セッションの有効期限が切れました。再度サインインしてください。",
+    "DENIED": "この操作を行う権限がありません。",
+    "NOT_FOUND": "レコードが見つからないか、スコープ外です。",
+    "REV_CONFLICT": "レコードが変更されました。再読み込みして再試行してください。",
+    "KEY_REUSED": "このリクエストキーは別の内容で使用済みです。再読み込みして再試行してください。",
+    "SCOPE_MISMATCH": "スコープが対象レコードを包含していません。",
+    "RATE_LIMIT": "リクエストが多すぎます。しばらくしてから再試行してください。",
+    "SYNC_UNAVAILABLE": "同期サービスが利用できません。しばらくしてから再試行してください。",
+    "network": "ネットワークエラーです。接続を確認して再試行してください。",
+    "generic": "操作に失敗しました。再試行してください。"
+  },
+  "common": {
+    "error": "エラー",
+    "retry": "再試行",
+    "loading": "読み込み中..."
+  },
+  "empty": {
+    "title": "同期レコードがありません",
+    "description": "このスコープとフィルターには同期レコードがありません。"
+  },
+  "forbidden": {
+    "title": "同期レコードを表示できません",
+    "description": "同期レコードを表示するには、このスコープの sync.read 権限が必要です。"
+  },
+  "loadMoreError": "追加のレコードを読み込めませんでした。"
+}

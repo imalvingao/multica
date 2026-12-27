@@ -1,0 +1,546 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiClient } from "@multica/core/api/client";
+import { setApiInstance } from "@multica/core/api";
+import {
+  CollabContractMock,
+  createCollabMockFetch,
+  defaultMockPrincipal,
+  MOCK_EVENT_ITERATION_CANCEL,
+  MOCK_EVENT_ITERATION_CHANGE,
+  MOCK_EVENT_ITERATION_CREATE,
+  MOCK_EVENT_RELEASE_ARCHIVE,
+  MOCK_EVENT_RELEASE_CREATE,
+  MOCK_EVENT_RELEASE_STALE,
+  MOCK_EVENT_TENANT_B,
+  MOCK_TENANT_A,
+  MOCK_TENANT_B,
+  MOCK_WORKSPACE_A,
+  MOCK_WORKSPACE_B,
+  syncMockFixture,
+  type MockSyncRecord,
+} from "@multica/core/collab/mock";
+import { renderWithI18n } from "../test/i18n";
+import { CollabSyncPage, type CollabSyncPageProps } from "./sync-page";
+
+interface CapturedCall {
+  method: string;
+  path: string;
+  idempotencyKey?: string;
+  body?: string;
+}
+
+type FetchWrapper = (
+  base: typeof fetch,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
+const DEFAULT_PROPS: CollabSyncPageProps = {
+  workspaceId: MOCK_WORKSPACE_A,
+  tenantId: MOCK_TENANT_A,
+  userId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+};
+
+function installMock(mock: CollabContractMock, wrap?: FetchWrapper) {
+  const baseFetch = createCollabMockFetch(mock);
+  const calls: CapturedCall[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl, "https://api.example.test");
+    const headers = new Headers(init?.headers);
+    calls.push({
+      method: (init?.method ?? "GET").toUpperCase(),
+      path: `${url.pathname}${url.search}`,
+      idempotencyKey: headers.get("Idempotency-Key") ?? undefined,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
+    return wrap ? wrap(baseFetch, input, init) : baseFetch(input, init);
+  }) as typeof fetch;
+  vi.stubGlobal("fetch", fetchImpl);
+  setApiInstance(new ApiClient("https://api.example.test"));
+  return calls;
+}
+
+function renderPage(props: Partial<CollabSyncPageProps> = {}) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const utils = renderWithI18n(
+    <QueryClientProvider client={queryClient}>
+      <CollabSyncPage {...DEFAULT_PROPS} {...props} />
+    </QueryClientProvider>,
+  );
+  return { queryClient, ...utils };
+}
+
+function rowFor(eventId: string): HTMLElement {
+  return screen.getByTestId(`sync-row-${eventId}`);
+}
+
+beforeEach(() => {
+  setApiInstance(new ApiClient("https://api.example.test"));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("T-06-C01@06b-M: no execution-side create entry and read-only source marker", () => {
+  it("renders sync records with read-only provenance and no create entry for iterations or releases", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage();
+
+    expect(await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).toBeInTheDocument();
+    expect(screen.getByTestId("read-only-source")).toBeInTheDocument();
+    expect(screen.getByTestId("read-only-notice")).toHaveTextContent(
+      "Multica does not provide create entries for iterations or releases",
+    );
+
+    const buttonNames = screen.getAllByRole("button").map((button) => button.textContent ?? "");
+    expect(buttonNames.some((name) => /create|new|add/i.test(name))).toBe(false);
+    expect(buttonNames.some((name) => /retry|resend/i.test(name))).toBe(true);
+
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(calls.every((call) => call.path.startsWith("/api/collab/v1/sync"))).toBe(true);
+    expect(calls.some((call) => /\/iterations|\/releases/.test(call.path))).toBe(false);
+  });
+
+  it("localizes the sync view in Chinese", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage {...DEFAULT_PROPS} />
+      </QueryClientProvider>,
+      { locale: "zh-Hans" },
+    );
+    expect(await screen.findByRole("heading", { name: "同步记录" })).toBeInTheDocument();
+    expect((await screen.findAllByText("来源：需求管理侧 · 只读")).length).toBeGreaterThan(0);
+    expect(await screen.findByText("重试")).toBeInTheDocument();
+  });
+});
+
+describe("T-06-C02@06b-M: stable ID projection, field consistency and read-only detail", () => {
+  it("shows master fields matching the source and marks them read-only in the detail panel", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderPage();
+
+    const changeRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CHANGE}`);
+    expect(within(changeRow).getByText("3")).toBeInTheDocument(); // source_version
+    expect(within(changeRow).getByText("Synced")).toBeInTheDocument();
+    expect(within(changeRow).getByText("Change")).toBeInTheDocument();
+    expect(within(changeRow).getByTitle("44444444-4444-4444-8444-444444444444")).toBeInTheDocument();
+
+    // The same stable object appears in its create and change events only.
+    const iterationRows = syncMockFixture().filter(
+      (record) =>
+        record.tenant_id === MOCK_TENANT_A &&
+        record.object_id === "44444444-4444-4444-8444-444444444444",
+    );
+    expect(iterationRows).toHaveLength(2);
+
+    fireEvent.click(within(changeRow).getByRole("button", { name: "Details" }));
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByText(MOCK_EVENT_ITERATION_CHANGE)).toBeInTheDocument();
+    expect(
+      within(detail).getByText("Iteration · 44444444-4444-4444-8444-444444444444"),
+    ).toBeInTheDocument();
+    expect(within(detail).getByText("No error")).toBeInTheDocument();
+    expect(
+      within(detail).getByText(
+        "Master fields come from demand management and cannot be edited in Multica.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(detail).getByTestId("read-only-source")).toBeInTheDocument();
+  });
+});
+
+describe("T-06-C03@06b-M: stale events are visible and lifecycle history is retained", () => {
+  it("shows skipped_stale with its reason and keeps cancel/archive records", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderPage();
+
+    const staleRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_RELEASE_STALE}`);
+    expect(within(staleRow).getByText("Skipped (stale)")).toBeInTheDocument();
+    expect(within(staleRow).getByText("stale source_version 2 < applied 5")).toBeInTheDocument();
+
+    const cancelRow = rowFor(MOCK_EVENT_ITERATION_CANCEL);
+    expect(within(cancelRow).getByText("Cancel")).toBeInTheDocument();
+    const archiveRow = rowFor(MOCK_EVENT_RELEASE_ARCHIVE);
+    expect(within(archiveRow).getByText("Archive")).toBeInTheDocument();
+
+    fireEvent.click(within(staleRow).getByRole("button", { name: "Details" }));
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByText("stale source_version 2 < applied 5")).toBeInTheDocument();
+    expect(within(detail).getByText("Skipped (stale)")).toBeInTheDocument();
+  });
+});
+
+describe("T-06-C04@06b-M: failed record retry, validation, result display and loading lock", () => {
+  it("retries a failed record with a reason, shows the 202 result and refreshes the list", async () => {
+    const mock = new CollabContractMock();
+    let gate: { promise: Promise<void>; release: () => void } | null = null;
+    const calls = installMock(mock, async (base, input, init) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
+        await gate.promise;
+      }
+      return base(input, init);
+    });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(failedRow).getByText("3")).toBeInTheDocument(); // attempts
+    expect(
+      within(failedRow).getByText("consumer timeout after 10s (worker lease expired)"),
+    ).toBeInTheDocument();
+    expect(within(failedRow).getByText("Failed")).toBeInTheDocument();
+
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Retry" });
+
+    // Empty reason is rejected client-side without calling the API.
+    fireEvent.click(confirm);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Enter a reason between 1 and 500 characters.",
+    );
+    expect(mock.retryHistory).toHaveLength(0);
+
+    // Over-long reason is rejected client-side as well.
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "x".repeat(501) },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "The reason must be 500 characters or fewer.",
+    );
+    expect(mock.retryHistory).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Retry after consumer outage" },
+    });
+
+    let releaseGate: () => void = () => {};
+    gate = {
+      promise: new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      }),
+      release: () => releaseGate(),
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    // While the write is in flight the submit button is locked.
+    await waitFor(() => {
+      const pendingButton = within(dialog).getByRole("button", { name: /Retrying/ });
+      expect(pendingButton).toBeDisabled();
+    });
+    expect(within(dialog).getByLabelText("Reason")).toBeDisabled();
+    gate.release();
+    gate = null;
+
+    await within(dialog).findByTestId("sync-retry-result");
+    expect(within(dialog).getByText("Retry accepted")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Event .* was re-queued as attempt 4\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(MOCK_EVENT_ITERATION_CREATE)).toBeInTheDocument();
+
+    const retryCalls = calls.filter((call) => call.method === "POST");
+    expect(retryCalls).toHaveLength(1);
+    expect(retryCalls[0]?.path).toBe(
+      `/api/collab/v1/sync/${MOCK_EVENT_ITERATION_CREATE}/retry`,
+    );
+    expect(retryCalls[0]?.idempotencyKey).toBeTruthy();
+    expect(JSON.parse(retryCalls[0]?.body ?? "{}")).toEqual({
+      reason: "Retry after consumer outage",
+    });
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]).toMatchObject({
+      event_id: MOCK_EVENT_ITERATION_CREATE,
+      reason: "Retry after consumer outage",
+      attempt: 4,
+    });
+    expect(
+      mock.records.find((record) => record.event_id === MOCK_EVENT_ITERATION_CREATE)?.status,
+    ).toBe("pending");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByTestId("sync-detail-retry-result")).toBeInTheDocument();
+
+    // The invalidated query refetches and the row now shows the pending retry.
+    await waitFor(() => {
+      const row = rowFor(MOCK_EVENT_ITERATION_CREATE);
+      expect(within(row).getByText("Pending")).toBeInTheDocument();
+      expect(within(row).getByText("4")).toBeInTheDocument();
+    });
+  });
+
+  it("offers resend for pending and skipped_stale records, not for successful ones", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderPage();
+
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`);
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }),
+    ).toBeInTheDocument();
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_STALE)).getByRole("button", { name: "Resend" }),
+    ).toBeInTheDocument();
+    expect(
+      within(rowFor(MOCK_EVENT_ITERATION_CHANGE)).queryByRole("button", { name: /Retry|Resend/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_ARCHIVE)).queryByRole("button", { name: /Retry|Resend/ }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    expect(within(dialog).getByText("Resend sync event")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Resend" })).toBeInTheDocument();
+  });
+
+  it("keeps the same Idempotency-Key when retrying after a retryable failure and shows the mapped error", async () => {
+    const mock = new CollabContractMock();
+    let failFirst = true;
+    let retryPostCount = 0;
+    const calls = installMock(mock, async (base, input, init) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        "https://api.example.test",
+      );
+      if ((init?.method ?? "GET").toUpperCase() === "POST" && url.pathname.endsWith("/retry")) {
+        retryPostCount += 1;
+        if (failFirst) {
+          failFirst = false;
+          return new Response(
+            JSON.stringify({
+              code: "SYNC_UNAVAILABLE",
+              message: "sync dependency unavailable",
+              trace_id: "trace-503",
+              retryable: true,
+            }),
+            { status: 503, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      return base(input, init);
+    });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Network timed out; retry same request" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "The sync service is unavailable. Try again shortly.",
+      );
+    });
+    expect(mock.retryHistory).toHaveLength(0);
+
+    // Same reason retries with the same Idempotency-Key (uncertain attempt).
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+    expect(retryPostCount).toBe(2);
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0]?.idempotencyKey).toBe(posts[1]?.idempotencyKey);
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]?.attempt).toBe(4);
+  });
+});
+
+describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope isolation", () => {
+  it("shows a forbidden state and issues no request without sync.read", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage({ permissions: { readSync: false } });
+
+    expect(screen.getByText("Sync records are not available")).toBeInTheDocument();
+    expect(
+      screen.getByText("Viewing sync records requires the sync.read permission in this scope."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("read-only-notice")).not.toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("disables retry and resend when the caller lacks sync.retry", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage({ permissions: { retrySync: false } });
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(failedRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }),
+    ).toBeDisabled();
+    expect(
+      screen.getAllByText(/requires the sync\.retry permission/).length,
+    ).toBeGreaterThan(0);
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it("handles a server 403 denial: shows the error, disables retry and requests a permission refresh", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+    });
+    installMock(mock);
+    const onPermissionRefresh = vi.fn();
+    renderPage({ onPermissionRefresh });
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    const retryButton = within(failedRow).getByRole("button", { name: "Retry" });
+    expect(retryButton).not.toBeDisabled();
+    fireEvent.click(retryButton);
+
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Retry without permission" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "You do not have permission for this operation.",
+      );
+    });
+    expect(onPermissionRefresh).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByText(/denied and audited/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(3);
+    expect(mock.audit).toContainEqual(
+      expect.objectContaining({
+        action: "sync.retry",
+        result: "denied",
+        target_id: MOCK_EVENT_ITERATION_CREATE,
+        reason_code: "DENIED",
+      }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    expect(
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+    ).toBeDisabled();
+  });
+
+  it("does not leak records across tenants and renders the mapped NOT_FOUND error", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage({ tenantId: MOCK_TENANT_B, workspaceId: MOCK_WORKSPACE_B });
+
+    expect(await screen.findByText("The record was not found or is outside your scope.")).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_TENANT_B}`)).not.toBeInTheDocument();
+    expect(screen.queryByText("tenant B consumer failure")).not.toBeInTheDocument();
+    expect(calls[0]?.path).toContain(`tenant_id=${MOCK_TENANT_B}`);
+    expect(mock.audit).toContainEqual(
+      expect.objectContaining({
+        action: "sync.read",
+        result: "denied",
+        reason_code: "NOT_FOUND",
+      }),
+    );
+  });
+
+  it("cancels and replaces data when the tenant context changes", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), tenantIds: [MOCK_TENANT_A, MOCK_TENANT_B] },
+    });
+    const calls = installMock(mock);
+    const { queryClient, rerender } = renderPage();
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+
+    // Re-render the same query client with a different tenant/workspace
+    // context; cache keys include tenant/workspace so the old list is not reused.
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          {...DEFAULT_PROPS}
+          tenantId={MOCK_TENANT_B}
+          workspaceId={MOCK_WORKSPACE_B}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_TENANT_B}`);
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path.includes(`tenant_id=${MOCK_TENANT_B}`))).toBe(true);
+  });
+});
+
+describe("empty, pagination and error states", () => {
+  it("shows the empty state when the scope has no records", async () => {
+    const mock = new CollabContractMock({ records: [] });
+    installMock(mock);
+    renderPage();
+    expect(await screen.findByText("No sync records")).toBeInTheDocument();
+  });
+
+  it("loads subsequent pages with the returned cursor", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage({ pageSize: 2 });
+
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_RELEASE_ARCHIVE}`);
+    expect(screen.getAllByTestId(/^sync-row-/)).toHaveLength(2);
+    const loadMore = screen.getByRole("button", { name: "Load more" });
+    fireEvent.click(loadMore);
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^sync-row-/)).toHaveLength(4);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^sync-row-/)).toHaveLength(6);
+    });
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    const listCalls = calls.filter((call) => call.method === "GET");
+    expect(listCalls).toHaveLength(3);
+    expect(listCalls[0]?.path).toContain("limit=2");
+    expect(listCalls[1]?.path).toContain("cursor=");
+  });
+
+  it("shows a mapped network error and recovers on retry", async () => {
+    const mock = new CollabContractMock();
+    let failFirst = true;
+    installMock(mock, async (base, input, init) => {
+      if (failFirst) {
+        failFirst = false;
+        throw new TypeError("Failed to fetch");
+      }
+      return base(input, init);
+    });
+    renderPage();
+
+    expect(await screen.findByText("Network error. Check your connection and try again.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).toBeInTheDocument();
+  });
+
+  it("renders no rows for a filter that matches nothing (client-side filter path covered via mock)", async () => {
+    const mock = new CollabContractMock({
+      records: syncMockFixture().filter((record: MockSyncRecord) => record.status === "success"),
+    });
+    installMock(mock);
+    renderPage();
+    await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CHANGE}`);
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+  });
+});

@@ -1,0 +1,115 @@
+{
+  "title": "同步記錄",
+  "subtitle": "來自需求管理側的迭代與版本主資料同步狀態。Multica 僅顯示唯讀投影，並可在此重試失敗的投遞。",
+  "readOnly": {
+    "badge": "來源：需求管理側 · 唯讀",
+    "noCreate": "Multica 不提供迭代或版本的新建入口。物件只能由需求管理側建立，並透過同步進入這裡。",
+    "masterNote": "主資料欄位來自需求管理側，在 Multica 中不可編輯。"
+  },
+  "filters": {
+    "status": "同步狀態",
+    "objectType": "物件類型",
+    "all": "全部",
+    "refresh": "重新整理",
+    "refreshing": "重新整理中..."
+  },
+  "status": {
+    "pending": "待處理",
+    "success": "已同步",
+    "failed": "失敗",
+    "skipped_stale": "已忽略（過期）"
+  },
+  "objectType": {
+    "iteration": "迭代",
+    "release": "版本",
+    "unknown": "未知"
+  },
+  "eventType": {
+    "create": "建立",
+    "change": "變更",
+    "complete": "完成",
+    "cancel": "取消",
+    "archive": "封存",
+    "unknown": "未知"
+  },
+  "columns": {
+    "object": "物件",
+    "eventType": "事件類型",
+    "sourceVersion": "來源版本",
+    "status": "狀態",
+    "attempts": "嘗試次數",
+    "lastError": "最後錯誤",
+    "updatedAt": "更新時間",
+    "actions": "動作"
+  },
+  "actions": {
+    "detail": "詳情",
+    "retry": "重試",
+    "resend": "補發",
+    "close": "關閉",
+    "loadMore": "載入更多",
+    "loadingMore": "載入中..."
+  },
+  "detail": {
+    "title": "同步記錄詳情",
+    "selectPrompt": "選擇一筆同步記錄查看錯誤原因、嘗試次數與重試結果。",
+    "eventId": "事件 ID",
+    "objectId": "物件穩定 ID",
+    "sourceVersion": "來源版本",
+    "attempts": "嘗試次數",
+    "lastError": "最後錯誤",
+    "updatedAt": "更新時間",
+    "noError": "無錯誤",
+    "retryAccepted": "重試已受理",
+    "retryAcceptedDesc": "事件 {{eventId}} 已重新排隊，將於 {{scheduledAt}} 進行第 {{attempt}} 次嘗試。"
+  },
+  "retry": {
+    "title": "重試同步事件",
+    "resendTitle": "補發同步事件",
+    "description": "將使用原事件 ID 原樣重發，不會重複建立物件。",
+    "reasonLabel": "原因",
+    "reasonPlaceholder": "請說明重試或補發的原因",
+    "reasonRequired": "請輸入 1–500 個字元的原因。",
+    "reasonTooLong": "原因不能超過 500 個字元。",
+    "confirm": "重試",
+    "resendConfirm": "補發",
+    "cancel": "取消",
+    "submitting": "重試中...",
+    "done": "完成",
+    "noPermission": "重試同步事件需要 sync.retry 權限，已停用重試操作。",
+    "denied": "重試遭到拒絕並已記入稽核。權限重新整理前該操作維持停用。",
+    "resultTitle": "重試已受理",
+    "resultSummary": "事件 {{eventId}} 已重新排隊，為第 {{attempt}} 次嘗試。",
+    "resultEventId": "事件 ID",
+    "resultAttempt": "嘗試次數",
+    "resultScheduledAt": "排程時間",
+    "resultReason": "原因"
+  },
+  "errors": {
+    "INVALID_FIELD": "請求未通過契約驗證，請檢查輸入後重試。",
+    "UNAUTHENTICATED": "工作階段已過期，請重新登入。",
+    "DENIED": "你沒有執行該操作的權限。",
+    "NOT_FOUND": "記錄不存在，或不在你的作用域內。",
+    "REV_CONFLICT": "記錄已發生變化，請重新載入後再試。",
+    "KEY_REUSED": "該請求鍵已用於不同內容，請重新載入後再試。",
+    "SCOPE_MISMATCH": "作用域未涵蓋目標記錄。",
+    "RATE_LIMIT": "請求過於頻繁，請稍後再試。",
+    "SYNC_UNAVAILABLE": "同步服務暫時無法使用，請稍後再試。",
+    "network": "網路錯誤，請檢查連線後重試。",
+    "generic": "操作失敗，請重試。"
+  },
+  "common": {
+    "error": "錯誤",
+    "retry": "重試",
+    "loading": "載入中..."
+  },
+  "empty": {
+    "title": "暫無同步記錄",
+    "description": "目前作用域與篩選條件下沒有同步記錄。"
+  },
+  "forbidden": {
+    "title": "無法查看同步記錄",
+    "description": "查看同步記錄需要目前作用域的 sync.read 權限。"
+  },
+  "loadMoreError": "載入更多記錄失敗。"
+}
