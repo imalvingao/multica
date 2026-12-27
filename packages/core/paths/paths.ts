@@ -118,6 +118,26 @@ function workspaceScoped(slug: string) {
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,
     attachmentPreview: (id: string) => `${ws}/attachments/${encode(id)}/preview`,
+    // Demand collaboration: reviews, baselines, change requests and history.
+    collab: () => `${ws}/collab`,
+    collabRequirement: (id: string) => `${ws}/collab/requirements/${encode(id)}`,
+    collabReviews: (requirementId?: string) =>
+      `${ws}/collab/reviews${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabBaselines: (requirementId?: string) =>
+      `${ws}/collab/baselines${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabBaseline: (id: string) => `${ws}/collab/baselines/${encode(id)}`,
+    collabBaselineCompare: (fromId?: string, toId?: string) => {
+      const query = new URLSearchParams();
+      if (fromId) query.set("from", fromId);
+      if (toId) query.set("to", toId);
+      const suffix = query.toString();
+      return `${ws}/collab/baselines/compare${suffix ? `?${suffix}` : ""}`;
+    },
+    collabChanges: (requirementId?: string) =>
+      `${ws}/collab/changes${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabChange: (id: string) => `${ws}/collab/changes/${encode(id)}`,
+    collabHistory: (requirementId?: string) =>
+      `${ws}/collab/history${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
   };
 }
 

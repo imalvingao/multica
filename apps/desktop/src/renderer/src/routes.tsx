@@ -14,6 +14,12 @@ import { IssuesPage } from "@multica/views/issues/components";
 // render, and React holds the content for 300ms after a Suspense fallback
 // shows, which delayed opening an issue on launch by ~140ms (MUL-11039).
 import { IssueDetailPage } from "./pages/issue-detail-page";
+import {
+  CollabBaselineRoute,
+  CollabChangeRoute,
+  CollabCompareRoute,
+  CollabRequirementRoute,
+} from "./pages/collab-pages";
 
 const DocsHomePage = lazy(() => import("@multica/views/docs").then((m) => ({ default: m.DocsHomePage })));
 const DocRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocRoute })));
@@ -30,6 +36,11 @@ const RuntimeDetailPage = lazy(() => import("./pages/runtime-detail-page").then(
 const RuntimeSettingsPage = lazy(() => import("./pages/runtime-detail-page").then((m) => ({ default: m.RuntimeSettingsPage })));
 const AttachmentPreviewRoute = lazy(() => import("./pages/attachment-preview-page").then((m) => ({ default: m.AttachmentPreviewRoute })));
 const ProjectsPage = lazy(() => import("@multica/views/projects/components").then((m) => ({ default: m.ProjectsPage })));
+const CollabHomePage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabHomePage })));
+const CollabReviewsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.ReviewsPage })));
+const CollabBaselinesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.BaselinesPage })));
+const CollabChangesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.ChangesPage })));
+const CollabHistoryPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.HistoryPage })));
 const DashboardPage = lazy(() => import("@multica/views/dashboard").then((m) => ({ default: m.DashboardPage })));
 const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components").then((m) => ({ default: m.AutopilotsPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
@@ -119,6 +130,15 @@ export const appRoutes: RouteObject[] = [
           },
           { path: "compose/:draftId", element: <CreateIssueTab /> },
           { path: "issues/:id", element: <IssueDetailPage /> },
+          { path: "collab", element: <CollabHomePage /> },
+          { path: "collab/requirements/:id", element: <CollabRequirementRoute /> },
+          { path: "collab/reviews", element: <CollabReviewsPage /> },
+          { path: "collab/baselines", element: <CollabBaselinesPage /> },
+          { path: "collab/baselines/compare", element: <CollabCompareRoute /> },
+          { path: "collab/baselines/:id", element: <CollabBaselineRoute /> },
+          { path: "collab/changes", element: <CollabChangesPage /> },
+          { path: "collab/changes/:id", element: <CollabChangeRoute /> },
+          { path: "collab/history", element: <CollabHistoryPage /> },
           {
             // The issue, opened on the newest version of one deliverable.
             path: "issues/:id/deliverables/:name",

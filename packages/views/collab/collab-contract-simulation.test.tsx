@@ -1,0 +1,378 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceKeys } from "@multica/core/workspace/queries";
+import type { Workspace } from "@multica/core/types";
+import {
+  CollabClientProvider,
+  BaselineComparePage,
+  ChangeDetailPage,
+  RequirementWorkbenchPage,
+} from "./index";
+import { createSimulatedCollabClient, type SimulatorOptions } from "@multica/core/collab";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
+import { renderWithI18n } from "../test/i18n";
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() },
+}));
+
+const WORKSPACE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const TENANT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+function workspace(): Workspace {
+  return {
+    id: WORKSPACE_ID,
+    name: "Acme",
+    slug: "acme",
+    description: null,
+    context: null,
+    settings: {},
+    repos: [],
+    issue_prefix: "ACME",
+    avatar_url: null,
+    tenant_id: TENANT_ID,
+    created_at: "2026-12-27T00:00:00Z",
+    updated_at: "2026-12-27T00:00:00Z",
+  };
+}
+
+function createHarness(options: SimulatorOptions = {}) {
+  const { simulator, client } = createSimulatedCollabClient({
+    workspaceId: WORKSPACE_ID,
+    tenantId: TENANT_ID,
+    ...options,
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  queryClient.setQueryData(workspaceKeys.list(), [workspace()]);
+  const push = vi.fn();
+  const replace = vi.fn();
+  const navigation: NavigationAdapter = {
+    push,
+    replace,
+    back: vi.fn(),
+    pathname: "/acme/collab",
+    hash: "",
+    searchParams: new URLSearchParams(),
+    openInNewTab: vi.fn(),
+    getShareableUrl: (path: string) => path,
+  };
+
+  function renderUi(ui: React.ReactElement) {
+    return renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <NavigationProvider value={navigation}>
+          <WorkspaceSlugProvider slug="acme">
+            <CollabClientProvider client={client}>{ui}</CollabClientProvider>
+          </WorkspaceSlugProvider>
+        </NavigationProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  return { simulator, client, queryClient, push, replace, renderUi };
+}
+
+async function fillBaselineFields(dialog: HTMLElement) {
+  const scope = within(dialog);
+  fireEvent.change(scope.getByLabelText("Objective"), { target: { value: "Provide audited export" } });
+  fireEvent.change(scope.getByLabelText("Scope boundary"), { target: { value: "Audit log export only" } });
+  fireEvent.change(scope.getByLabelText("Acceptance criteria"), {
+    target: { value: "Export completes within 5 minutes\nAll rows are authorized" },
+  });
+  fireEvent.change(scope.getByLabelText("Priority"), { target: { value: "high" } });
+  fireEvent.change(scope.getByLabelText("Constraints"), { target: { value: "No external credentials" } });
+  fireEvent.change(scope.getByLabelText("Related roles"), { target: { value: "owner: user-1" } });
+  fireEvent.change(scope.getByLabelText("Dependencies and risks"), { target: { value: "Audit storage retention" } });
+  fireEvent.change(scope.getByLabelText("Expected time"), { target: { value: "2027-01-15" } });
+  fireEvent.change(scope.getByLabelText("Target project ID"), { target: { value: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" } });
+  fireEvent.change(scope.getByLabelText("Target scope"), { target: { value: "workspace" } });
+}
+
+describe("collab contract simulation through the UI", () => {
+  it("blocks R&D entries without a baseline, keeps demand fields free of architecture fields, and records a review", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    expect(await screen.findByRole("heading", { name: "Add audit export" })).toBeInTheDocument();
+    const gate = screen.getByTestId("baseline-gate");
+    expect(gate).toHaveAttribute("data-gate", "blocked");
+    const entries = Array.from(gate.querySelectorAll<HTMLElement>("[data-entry]"));
+    expect(entries.map((entry) => entry.getAttribute("data-entry"))).toEqual([
+      "create_story",
+      "create_issue",
+      "dispatch",
+      "sync",
+    ]);
+    for (const entry of entries) {
+      expect(entry).toBeDisabled();
+      expect(entry).toHaveAttribute("aria-disabled", "true");
+      expect(entry).toHaveAttribute("title", "Confirm a baseline to enable this entry");
+    }
+    expect(within(gate).getAllByText("Confirm a baseline to enable this entry")).toHaveLength(4);
+    expect(screen.getByTestId("current-baseline")).toHaveTextContent("No confirmed baseline yet");
+
+    // P2-DOM-01: the demand domain exposes no architecture, task split, dev or test entries/fields.
+    expect(screen.queryByText(/architecture/i)).toBeNull();
+    expect(screen.queryByText(/technical solution/i)).toBeNull();
+    expect(screen.queryByText(/task split/i)).toBeNull();
+    expect(screen.queryByText(/development/i)).toBeNull();
+    expect(screen.queryByText(/testing/i)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "New review" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Opinion"), "Clarify acceptance criteria");
+    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+
+    await waitFor(() => expect(simulator.reviews).toHaveLength(1));
+    expect(simulator.reviews[0]).toMatchObject({
+      result: "passed",
+      opinion: "Clarify acceptance criteria",
+    });
+    expect(simulator.events.map((event) => event.type)).toEqual(["demand.review.submitted"]);
+    expect(await screen.findByText("Clarify acceptance criteria")).toBeInTheDocument();
+    expect(
+      await screen.findByText("The review passed. The baseline can now be confirmed."),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a draft baseline blocked with no sync event, then opens the gate after human confirmation", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    await user.click(await screen.findByRole("button", { name: "Create baseline" }));
+    const createDialog = await screen.findByRole("dialog");
+    await fillBaselineFields(createDialog);
+    await user.click(within(createDialog).getByRole("button", { name: "Create baseline" }));
+
+    await waitFor(() => expect(simulator.baselines).toHaveLength(1));
+    expect(simulator.baselines[0]).toMatchObject({
+      no: 1,
+      status: "draft",
+      target: "handing_over",
+    });
+    expect(simulator.baselines[0]?.snapshot.handover_target).toEqual({
+      project_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      scope: "workspace",
+    });
+    expect(simulator.events).toHaveLength(0);
+    expect(simulator.syncEvents()).toHaveLength(0);
+    expect(screen.getByTestId("baseline-gate")).toHaveAttribute("data-gate", "blocked");
+
+    const confirmButton = await screen.findByRole("button", { name: "Confirm baseline" });
+    await user.click(confirmButton);
+    const confirmDialog = await screen.findByRole("dialog");
+    expect(
+      within(confirmDialog).getByText("Confirm baseline v1"),
+    ).toBeInTheDocument();
+    await user.type(within(confirmDialog).getByLabelText("Reference"), "file-ref-1");
+    await user.click(within(confirmDialog).getByRole("button", { name: "Confirm baseline" }));
+
+    await waitFor(() => expect(simulator.baselines[0]?.status).toBe("confirmed"));
+    expect(simulator.events.map((event) => event.type)).toEqual(["demand.baseline.confirmed"]);
+    expect(simulator.syncEvents()).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getByTestId("baseline-gate")).toHaveAttribute("data-gate", "open"),
+    );
+    expect(screen.getByTestId("baseline-reference")).toHaveTextContent("Reference baseline v1");
+    expect(screen.getByTestId("current-baseline")).toHaveTextContent("Baseline v1 is current");
+    expect(screen.queryByRole("button", { name: "Confirm baseline" })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    expect(await screen.findByText("Baseline confirmed")).toBeInTheDocument();
+    expect(screen.getByText("Sync event")).toBeInTheDocument();
+    const eventRow = document.querySelector('[data-event-type="demand.baseline.confirmed"]');
+    expect(eventRow).not.toBeNull();
+  });
+
+  it("disables baseline confirmation for non-human roles", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness({
+      actor: { type: "agent", id: "agent-1", name: "Agent", permissions: null },
+    });
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    simulator.seedBaseline({ requirementId: requirement.id, status: "draft" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    const button = await screen.findByRole("button", { name: "Confirm baseline" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "Your current role cannot confirm this baseline.");
+    expect(screen.getByText("Your current role cannot confirm this baseline.")).toBeInTheDocument();
+  });
+
+  it("reopens a closed requirement through the UI with the reopen permission and writes a trace event", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Closed demand", state: "closed" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Closed demand" });
+    expect(
+      screen.getByText(
+        "Reopening a closed or suspended requirement requires the reopen permission and is recorded with a trace.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Reopen" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "Reopening a closed or suspended requirement requires the reopen permission and is recorded with a trace.",
+      ),
+    ).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Comment"), "Legal approved");
+    await user.click(within(dialog).getByRole("button", { name: "Apply transition" }));
+
+    await waitFor(() => expect(simulator.requirements.get(requirement.id)?.state).toBe("reviewing"));
+    const event = simulator.events.at(-1);
+    expect(event).toMatchObject({
+      type: "demand.requirement.transitioned",
+      payload: { from_state: "closed", to_state: "reviewing", reopen: true, reason: "Legal approved" },
+    });
+    expect(event?.trace_id).toBeTruthy();
+  });
+
+  it("creates a change from the UI without touching the baseline, approves it into v2, and compares old and new versions", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi, push } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      snapshot: { objective: "Provide audited export for compliance" },
+    });
+
+    const first = renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Changes" }));
+    await user.click(await screen.findByRole("button", { name: "New change request" }));
+    const createDialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(createDialog).getByLabelText("Objective")).toHaveValue("Provide audited export for compliance"));
+    fireEvent.change(within(createDialog).getByLabelText("Objective"), {
+      target: { value: "New audited objective" },
+    });
+    fireEvent.change(within(createDialog).getByLabelText("Reason for change"), {
+      target: { value: "Tighten objective" },
+    });
+    fireEvent.change(within(createDialog).getByLabelText("Change summary"), {
+      target: { value: "Update objective" },
+    });
+    await user.click(within(createDialog).getByRole("button", { name: "New change request" }));
+
+    await waitFor(() => expect(simulator.changes).toHaveLength(1));
+    const change = simulator.changes[0]!;
+    expect(change).toMatchObject({
+      from_id: baseline.id,
+      status: "pending",
+      reason: "Tighten objective",
+    });
+    expect(change.delta.fields.map((field) => field.field)).toEqual(["objective"]);
+    expect(simulator.baselines).toHaveLength(1);
+    expect(simulator.baselines[0]).toMatchObject({ id: baseline.id, no: 1, status: "confirmed" });
+    expect(simulator.events.map((event) => event.type)).toEqual(["demand.change.created"]);
+    expect(simulator.syncEvents()).toHaveLength(0);
+    expect(push).toHaveBeenCalledWith(`/acme/collab/changes/${change.id}`);
+    expect(await screen.findByText("Tighten objective")).toBeInTheDocument();
+    first.unmount();
+
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+    await user.click(await screen.findByRole("button", { name: "Decide" }));
+    const decideDialog = await screen.findByRole("dialog");
+    await user.type(within(decideDialog).getByLabelText("Reference"), "approval-ref-1");
+    await user.click(within(decideDialog).getByRole("button", { name: "Decide" }));
+
+    await waitFor(() => expect(simulator.baselines).toHaveLength(2));
+    const generated = simulator.baselines.find((item) => item.no === 2)!;
+    expect(generated).toMatchObject({
+      status: "confirmed",
+      target: "handing_over",
+      supersedes_baseline_id: baseline.id,
+      source_change_id: change.id,
+    });
+    expect(generated.snapshot.objective).toBe("New audited objective");
+    expect(simulator.baselines.find((item) => item.id === baseline.id)?.status).toBe("superseded");
+    expect(simulator.changes[0]).toMatchObject({
+      status: "confirmed",
+      to_baseline_id: generated.id,
+      to_baseline_no: 2,
+    });
+    expect(simulator.events.map((event) => event.type)).toEqual([
+      "demand.change.created",
+      "demand.baseline.confirmed",
+      "demand.change.confirmed",
+    ]);
+    expect(simulator.syncEvents()).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getByTestId("generated-baseline")).toHaveTextContent("v2"),
+    );
+  });
+
+  it("compares superseded v1 and generated v2 field by field", async () => {
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const v1 = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      no: 1,
+      snapshot: { objective: "Original objective", priority: "high" },
+    });
+    const v2 = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      no: 2,
+      snapshot: { objective: "Changed objective", priority: "high" },
+    });
+
+    renderUi(<BaselineComparePage fromId={v1.id} toId={v2.id} />);
+
+    expect(await screen.findByTestId("compare-count")).toHaveTextContent("1 fields changed");
+    const changedRow = document.querySelector('tr[data-field="objective"]');
+    expect(changedRow).not.toBeNull();
+    expect(changedRow).toHaveAttribute("data-changed", "true");
+    expect(within(changedRow as HTMLElement).getByText("Original objective")).toBeInTheDocument();
+    expect(within(changedRow as HTMLElement).getByText("Changed objective")).toBeInTheDocument();
+    const unchangedRow = document.querySelector('tr[data-field="priority"]');
+    expect(unchangedRow).toHaveAttribute("data-changed", "false");
+    expect(within(unchangedRow as HTMLElement).getByText("Unchanged")).toBeInTheDocument();
+  });
+
+  it("rejects a change from the UI without changing the baseline or producing a sync event", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+    });
+    const change = simulator.seedChange({ fromBaselineId: baseline.id, status: "pending" });
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+
+    await user.click(await screen.findByRole("button", { name: "Decide" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("combobox", { name: "Decision" }));
+    await user.click(await screen.findByRole("option", { name: "Reject" }));
+    await user.type(within(dialog).getByLabelText("Reference"), "rejection-ref-1");
+    await user.click(within(dialog).getByRole("button", { name: "Decide" }));
+
+    await waitFor(() => expect(simulator.changes[0]?.status).toBe("rejected"));
+    expect(simulator.changes[0]?.to_baseline_id).toBeNull();
+    expect(simulator.baselines).toHaveLength(1);
+    expect(simulator.baselines[0]).toMatchObject({ id: baseline.id, status: "confirmed", no: 1 });
+    expect(simulator.events.map((event) => event.type)).toEqual(["demand.change.rejected"]);
+    expect(simulator.syncEvents()).toHaveLength(0);
+    expect(
+      await screen.findByText("This change request was rejected and has no effect on the baseline."),
+    ).toBeInTheDocument();
+  });
+});

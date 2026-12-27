@@ -60,6 +60,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   docs: ["docs", "knowledge", "知识库"],
   skills: ["skills", "library", "技能"],
   apps: ["apps", "integrations", "connected", "accounts", "composio", "应用", "集成"],
+  collab: ["collab", "demand", "requirements", "reviews", "baselines", "changes", "需求协作", "评审", "基线", "变更"],
   settings: ["settings", "config", "preferences", "设置", "配置"],
 };
 

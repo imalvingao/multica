@@ -1,0 +1,515 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ArrowLeftRight, Check, Lock, Plus } from "@multica/ui/icons";
+import { toast } from "sonner";
+import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
+import { Button } from "@multica/ui/components/ui/button";
+import { Input } from "@multica/ui/components/ui/input";
+import { Label } from "@multica/ui/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@multica/ui/components/ui/dialog";
+import { canAct } from "@multica/core/collab";
+import {
+  collabBaselinesOptions,
+  type Baseline,
+  type BaselineConfirmResult,
+  type Proof,
+} from "@multica/core/collab";
+import { AppLink, useNavigation } from "../navigation";
+import { useT } from "../i18n";
+import {
+  useCollabClient,
+  useCollabPaths,
+  useCollabQueryContext,
+  useInvalidateCollab,
+} from "./context";
+import {
+  BaselineStatusBadge,
+  CollabErrorAlert,
+  EMPTY_PROOF,
+  EmptyBlock,
+  ErrorBlock,
+  LoadingBlock,
+  ProofFields,
+  SnapshotView,
+  SyncStatusBadge,
+  actorName,
+  emptyFormState,
+  formStateToSnapshot,
+  formatDateTime,
+  snapshotToForm,
+  validateSnapshotForm,
+  SnapshotForm,
+  type SnapshotFormState,
+} from "./shared";
+
+export function ConfirmBaselineDialog({
+  baseline,
+  open,
+  onOpenChange,
+  onConfirmed,
+}: {
+  baseline: Baseline;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConfirmed?: (result: BaselineConfirmResult) => void;
+}) {
+  const { t } = useT("collab");
+  const client = useCollabClient();
+  const invalidate = useInvalidateCollab();
+  const [proof, setProof] = useState<Proof>(EMPTY_PROOF);
+  const [touched, setTouched] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  const mutation = useMutation({
+    mutationFn: (input: Proof) => client.confirmBaseline(baseline.id, input, { ifMatch: baseline.rev }),
+  });
+
+  const proofMissing = touched && !proof.ref.trim();
+  const close = () => {
+    setProof(EMPTY_PROOF);
+    setTouched(false);
+    setError(null);
+    onOpenChange(false);
+  };
+
+  const handleSubmit = async () => {
+    setTouched(true);
+    if (!proof.ref.trim()) return;
+    setError(null);
+    try {
+      const result = await mutation.mutateAsync({ ...proof, ref: proof.ref.trim() });
+      toast.success(t(($) => $.toast.baseline_confirmed));
+      close();
+      await invalidate();
+      onConfirmed?.(result.data);
+    } catch (err) {
+      setError(err);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mutation.isPending) return;
+        if (!next) close();
+        else onOpenChange(true);
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {t(($) => $.baselines.confirm_dialog_title, { no: baseline.no })}
+          </DialogTitle>
+          <DialogDescription>{t(($) => $.baselines.confirm_dialog_description)}</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <Alert>
+            <Lock />
+            <AlertDescription>{t(($) => $.baselines.confirm_warning)}</AlertDescription>
+          </Alert>
+          <ProofFields
+            value={proof}
+            onChange={setProof}
+            idPrefix="collab-confirm-baseline"
+            refError={proofMissing ? t(($) => $.proof.ref_required) : undefined}
+          />
+          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
+            {t(($) => $.common.cancel)}
+          </Button>
+          <Button type="button" onClick={() => void handleSubmit()} disabled={mutation.isPending}>
+            {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.baselines.confirm)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function CreateBaselineDialog({
+  requirementId,
+  requirementTitle,
+  open,
+  onOpenChange,
+  onCreated,
+}: {
+  requirementId: string;
+  requirementTitle?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated?: (baseline: Baseline) => void;
+}) {
+  const { t } = useT("collab");
+  const client = useCollabClient();
+  const ctx = useCollabQueryContext();
+  const invalidate = useInvalidateCollab();
+  const [form, setForm] = useState<SnapshotFormState>(emptyFormState);
+  const [target, setTarget] = useState("handing_over");
+  const [touched, setTouched] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  const missing = touched ? validateSnapshotForm(form) : [];
+  const targetMissing = touched && !target.trim();
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      client.createBaseline({
+        scope: ctx.scope,
+        requirement_id: requirementId,
+        snapshot: formStateToSnapshot(form, requirementTitle ?? ""),
+        target: target.trim(),
+      }),
+  });
+
+  const close = () => {
+    setForm(emptyFormState());
+    setTarget("handing_over");
+    setTouched(false);
+    setError(null);
+    onOpenChange(false);
+  };
+
+  const handleSubmit = async () => {
+    setTouched(true);
+    const invalid = validateSnapshotForm(form);
+    if (invalid.length > 0 || !target.trim()) return;
+    setError(null);
+    try {
+      const result = await mutation.mutateAsync();
+      toast.success(t(($) => $.toast.baseline_created));
+      close();
+      await invalidate();
+      onCreated?.(result.data);
+    } catch (err) {
+      setError(err);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && mutation.isPending) return;
+        if (!next) close();
+        else onOpenChange(true);
+      }}
+    >
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t(($) => $.baselines.create_dialog_title)}</DialogTitle>
+          <DialogDescription>{t(($) => $.baselines.create_dialog_description)}</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          {missing.length > 0 ? (
+            <Alert variant="destructive">
+              <AlertDescription>{t(($) => $.baselines.snapshot_incomplete)}</AlertDescription>
+            </Alert>
+          ) : null}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="collab-create-baseline-target">{t(($) => $.baselines.target_label)}</Label>
+            <Input
+              id="collab-create-baseline-target"
+              value={target}
+              onChange={(event) => setTarget(event.target.value)}
+              placeholder={t(($) => $.baselines.target_placeholder)}
+              aria-invalid={targetMissing ? true : undefined}
+            />
+            {targetMissing ? (
+              <p className="text-caption text-destructive" role="alert">
+                {t(($) => $.baselines.target_required)}
+              </p>
+            ) : null}
+          </div>
+          <SnapshotForm value={form} onChange={setForm} idPrefix="collab-create-baseline" errors={missing} />
+          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
+            {t(($) => $.common.cancel)}
+          </Button>
+          <Button type="button" onClick={() => void handleSubmit()} disabled={mutation.isPending}>
+            {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.baselines.create)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Prefill a snapshot form from an existing baseline snapshot. */
+export function baselineToForm(baseline: Baseline): SnapshotFormState {
+  return snapshotToForm(baseline.snapshot);
+}
+
+export function BaselineVersionList({
+  baselines,
+  currentBaselineId,
+  showConfirm = true,
+  onConfirmClick,
+  onCompare,
+}: {
+  baselines: Baseline[];
+  currentBaselineId?: string;
+  showConfirm?: boolean;
+  onConfirmClick?: (baseline: Baseline) => void;
+  onCompare?: (from: Baseline, to: Baseline) => void;
+}) {
+  const { t } = useT("collab");
+  const wsPaths = useCollabPaths();
+  const sorted = [...baselines].sort((a, b) => b.no - a.no);
+  const current = baselines.find((baseline) => baseline.id === currentBaselineId);
+
+  return (
+    <ul className="flex flex-col gap-3">
+      {sorted.map((baseline) => {
+        const confirmAllowed = canAct(baseline.allowed_actions, "confirm");
+        const confirmable = baseline.status === "draft";
+        const supersededBy = baseline.superseded_by_baseline_id
+          ? baselines.find((item) => item.id === baseline.superseded_by_baseline_id)
+          : undefined;
+        return (
+          <li key={baseline.id} className="rounded-lg border p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-title-sm font-medium">
+                {t(($) => $.common.baseline_version, { no: baseline.no })}
+              </span>
+              <BaselineStatusBadge status={baseline.status} />
+              {baseline.sync_status ? <SyncStatusBadge status={baseline.sync_status} /> : null}
+              {baseline.target ? (
+                <span className="text-caption text-muted-foreground">{baseline.target}</span>
+              ) : null}
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {wsPaths ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    nativeButton={false}
+                    render={<AppLink href={wsPaths.collabBaseline(baseline.id)} />}
+                  >
+                    {t(($) => $.baselines.view_detail)}
+                  </Button>
+                ) : null}
+                {baseline.status === "confirmed" && current && current.id !== baseline.id && onCompare ? (
+                  <Button variant="outline" size="sm" onClick={() => onCompare(baseline, current)}>
+                    <ArrowLeftRight />
+                    {t(($) => $.baselines.compare_with_current)}
+                  </Button>
+                ) : null}
+                {showConfirm && confirmable ? (
+                  <Button
+                    size="sm"
+                    disabled={!confirmAllowed}
+                    title={!confirmAllowed ? t(($) => $.baselines.confirm_requires_action) : undefined}
+                    onClick={() => onConfirmClick?.(baseline)}
+                  >
+                    <Check />
+                    {t(($) => $.baselines.confirm)}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <p className="mt-2 line-clamp-2 text-body text-muted-foreground">
+              {baseline.snapshot.objective}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
+              {baseline.created_at ? (
+                <span>
+                  {t(($) => $.common.created)}: {formatDateTime(baseline.created_at)}
+                  {baseline.created_by_name || baseline.created_by
+                    ? ` ${t(($) => $.common.by, {
+                        name: actorName(baseline.created_by_name, baseline.created_by, t(($) => $.common.unknown_actor)),
+                      })}`
+                    : ""}
+                </span>
+              ) : null}
+              {baseline.status === "confirmed" && baseline.confirmed_at ? (
+                <span>
+                  {formatDateTime(baseline.confirmed_at)}
+                  {baseline.confirmed_by_name || baseline.confirmed_by
+                    ? ` ${t(($) => $.common.by, {
+                        name: actorName(baseline.confirmed_by_name, baseline.confirmed_by, t(($) => $.common.unknown_actor)),
+                      })}`
+                    : ""}
+                </span>
+              ) : null}
+              {baseline.event_id ? (
+                <span>{t(($) => $.common.event_id, { id: baseline.event_id })}</span>
+              ) : null}
+            </div>
+            {baseline.status === "confirmed" ? (
+              <p className="mt-2 text-caption text-muted-foreground">
+                {t(($) => $.baselines.immutable_note)}
+              </p>
+            ) : null}
+            {baseline.status === "superseded" ? (
+              <p className="mt-2 text-caption text-muted-foreground">
+                {t(($) => $.baselines.superseded_note)}
+                {baseline.superseded_by_baseline_id ? (
+                  <>
+                    {" "}
+                    {supersededBy
+                      ? t(($) => $.baselines.superseded_by, { no: supersededBy.no })
+                      : null}{" "}
+                    {wsPaths ? (
+                      <AppLink
+                        href={wsPaths.collabBaseline(baseline.superseded_by_baseline_id)}
+                        className="underline underline-offset-4"
+                      >
+                        {t(($) => $.common.open_baseline)}
+                      </AppLink>
+                    ) : null}
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+            {confirmable && !confirmAllowed ? (
+              <p className="mt-2 text-caption text-muted-foreground">
+                {t(($) => $.baselines.confirm_requires_action)}
+              </p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function BaselinesPanel({
+  requirementId,
+  requirementTitle,
+}: {
+  requirementId: string;
+  requirementTitle?: string;
+}) {
+  const { t } = useT("collab");
+  const client = useCollabClient();
+  const ctx = useCollabQueryContext();
+  const wsPaths = useCollabPaths();
+  const { push } = useNavigation();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [confirming, setConfirming] = useState<Baseline | null>(null);
+  const query = useQuery(collabBaselinesOptions(client, ctx, requirementId));
+
+  const baselines = query.data ?? [];
+  const current = baselines.find((baseline) => baseline.status === "confirmed");
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-title-sm font-medium">{t(($) => $.baselines.title)}</h2>
+          <p className="text-caption text-muted-foreground">{t(($) => $.baselines.subtitle)}</p>
+        </div>
+        <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+          <Plus />
+          {t(($) => $.baselines.create)}
+        </Button>
+      </div>
+
+      {query.isLoading ? (
+        <LoadingBlock />
+      ) : query.error ? (
+        <ErrorBlock error={query.error} onRetry={() => void query.refetch()} />
+      ) : baselines.length === 0 ? (
+        <EmptyBlock title={t(($) => $.baselines.empty_requirement)} />
+      ) : (
+        <BaselineVersionList
+          baselines={baselines}
+          currentBaselineId={current?.id}
+          onConfirmClick={(baseline) => setConfirming(baseline)}
+          onCompare={(from, to) =>
+            wsPaths ? push(wsPaths.collabBaselineCompare(from.id, to.id)) : undefined
+          }
+        />
+      )}
+
+      <CreateBaselineDialog
+        requirementId={requirementId}
+        requirementTitle={requirementTitle}
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+      />
+      {confirming ? (
+        <ConfirmBaselineDialog
+          baseline={confirming}
+          open
+          onOpenChange={(open) => {
+            if (!open) setConfirming(null);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** Read-only full snapshot plus metadata for a single baseline. */
+export function BaselineDetailView({ baseline }: { baseline: Baseline }) {
+  const { t } = useT("collab");
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-title-lg font-medium">
+          {t(($) => $.common.baseline_version, { no: baseline.no })}
+        </span>
+        <BaselineStatusBadge status={baseline.status} />
+        {baseline.sync_status ? <SyncStatusBadge status={baseline.sync_status} /> : null}
+        {baseline.requirement_title ? (
+          <span className="text-body text-muted-foreground">{baseline.requirement_title}</span>
+        ) : null}
+      </div>
+      {baseline.status === "confirmed" ? (
+        <Alert>
+          <Lock />
+          <AlertDescription>{t(($) => $.baselines.immutable_note)}</AlertDescription>
+        </Alert>
+      ) : null}
+      {baseline.status === "superseded" ? (
+        <Alert>
+          <AlertDescription>{t(($) => $.baselines.superseded_note)}</AlertDescription>
+        </Alert>
+      ) : null}
+      <dl className="grid gap-2 text-caption text-muted-foreground sm:grid-cols-2">
+        {baseline.target ? (
+          <div>
+            <dt className="inline">{t(($) => $.baselines.target_label)}: </dt>
+            <dd className="inline">{baseline.target}</dd>
+          </div>
+        ) : null}
+        {baseline.created_at ? (
+          <div>
+            <dt className="inline">{t(($) => $.common.created)}: </dt>
+            <dd className="inline">{formatDateTime(baseline.created_at)}</dd>
+          </div>
+        ) : null}
+        {baseline.confirmed_at ? (
+          <div>
+            <dt className="inline">{t(($) => $.common.updated)}: </dt>
+            <dd className="inline">{formatDateTime(baseline.confirmed_at)}</dd>
+          </div>
+        ) : null}
+        {baseline.event_id ? (
+          <div>
+            <dt className="inline">{t(($) => $.history.event_id)}: </dt>
+            <dd className="inline">{baseline.event_id}</dd>
+          </div>
+        ) : null}
+      </dl>
+      <section className="rounded-lg border p-4">
+        <h3 className="mb-3 text-title-sm font-medium">{t(($) => $.baselines.snapshot)}</h3>
+        <SnapshotView snapshot={baseline.snapshot} />
+      </section>
+    </div>
+  );
+}
