@@ -43,11 +43,15 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	reviewStore := collabv1.NewPGReviewStore(h.DB)
 	baselineStore := collabv1.NewPGBaselineStoreWithTx(h.DB, h.TxStarter)
 	changeStore := collabv1.NewPGChangeStoreWithTx(h.DB, h.TxStarter)
+	attachmentStore := collabv1.NewPGAttachmentStore(h.DB)
+	epicStore := collabv1.NewPGEpicStore(h.DB)
+	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
+	storyStore := collabv1.NewPGStoryStore(h.DB)
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        collabv1.NewPGNoteStore(h.DB),
-		Attachments:  collabv1.NewPGAttachmentStore(h.DB),
+		Attachments:  attachmentStore,
 		Reviews:      reviewStore,
 		Baselines:    baselineStore,
 	})
@@ -58,5 +62,22 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Templates:    templateStore,
 	})
 	collabv1.RegisterChangeRoutes(h.CollabV1, collabv1.ChangeDeps{Requirements: reqStore, Baselines: baselineStore, Changes: changeStore})
+	collabv1.RegisterEpicRoutes(h.CollabV1, collabv1.EpicDeps{
+		Epics:        epicStore,
+		Baselines:    baselineStore,
+		Requirements: reqStore,
+		Solutions:    solutionStore,
+		Stories:      storyStore,
+	})
+	collabv1.RegisterSolutionRoutes(h.CollabV1, collabv1.SolutionDeps{
+		Solutions:   solutionStore,
+		Epics:       epicStore,
+		Attachments: attachmentStore,
+		Stories:     storyStore,
+	})
+	collabv1.RegisterStoryQueryRoutes(h.CollabV1, collabv1.StoryQueryDeps{
+		Stories:   storyStore,
+		Solutions: solutionStore,
+	})
 	h.CollabV1.RegisterPeopleRoutes()
 }

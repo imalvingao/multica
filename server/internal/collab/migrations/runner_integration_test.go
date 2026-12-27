@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -260,6 +260,29 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"change_req_proof_object_check":               "c",
 		"change_req_archive_pair_check":               "c",
 		"change_req_decision_pair_check":              "c",
+		"epic_tenant_code_unique":                     "u",
+		"epic_code_non_empty_check":                   "c",
+		"epic_title_non_empty_check":                  "c",
+		"epic_state_format_check":                     "c",
+		"epic_followers_array_check":                  "c",
+		"epic_progress_check":                         "c",
+		"epic_archive_pair_check":                     "c",
+		"solution_epic_type_no_unique":                "u",
+		"solution_type_check":                         "c",
+		"solution_no_non_empty_check":                 "c",
+		"solution_tag_non_empty_check":                "c",
+		"solution_reason_non_empty_check":             "c",
+		"solution_archive_pair_check":                 "c",
+		"solution_activation_pair_check":              "c",
+		"solution_active_not_archived_check":          "c",
+		"story_type_check":                            "c",
+		"story_title_non_empty_check":                 "c",
+		"story_state_format_check":                    "c",
+		"story_owner_type_check":                      "c",
+		"story_followers_array_check":                 "c",
+		"story_solution_refs_array_check":             "c",
+		"story_progress_check":                        "c",
+		"story_archive_pair_check":                    "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -375,6 +398,20 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"change_req_tenant_id_id_key",
 		"change_scope_list_idx",
 		"change_requirement_list_idx",
+		"epic_pkey",
+		"epic_tenant_id_id_key",
+		"epic_tenant_code_unique",
+		"epic_scope_list_idx",
+		"solution_pkey",
+		"solution_tenant_id_id_key",
+		"solution_epic_type_no_unique",
+		"solution_scope_list_idx",
+		"solution_epic_list_idx",
+		"solution_active_unique",
+		"story_pkey",
+		"story_tenant_id_id_key",
+		"story_scope_list_idx",
+		"story_epic_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1500,7 +1537,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -1686,6 +1723,46 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"user_id":  {"uuid", "NO"},
 			"state":    {"text", "NO"},
 			"position": {"integer", "NO"},
+		},
+		"epic": {
+			"code":           {"text", "NO"},
+			"title":          {"text", "NO"},
+			"state":          {"text", "NO"},
+			"baseline_id":    {"uuid", "NO"},
+			"requirement_id": {"uuid", "NO"},
+			"owner_id":       {"uuid", "YES"},
+			"followers_json": {"jsonb", "NO"},
+			"progress":       {"integer", "NO"},
+			"archived_at":    {"timestamp with time zone", "YES"},
+			"archived_by":    {"uuid", "YES"},
+		},
+		"solution": {
+			"epic_id":           {"uuid", "NO"},
+			"type":              {"text", "NO"},
+			"no":                {"text", "NO"},
+			"tag":               {"text", "NO"},
+			"reason":            {"text", "NO"},
+			"file_id":           {"uuid", "YES"},
+			"active":            {"boolean", "NO"},
+			"activated_by":      {"uuid", "YES"},
+			"activated_at":      {"timestamp with time zone", "YES"},
+			"activation_reason": {"text", "NO"},
+			"archived_at":       {"timestamp with time zone", "YES"},
+			"archived_by":       {"uuid", "YES"},
+		},
+		"story": {
+			"epic_id":            {"uuid", "NO"},
+			"type":               {"text", "NO"},
+			"title":              {"text", "NO"},
+			"state":              {"text", "NO"},
+			"owner_type":         {"text", "YES"},
+			"owner_id":           {"uuid", "YES"},
+			"followers_json":     {"jsonb", "NO"},
+			"solution_refs_json": {"jsonb", "NO"},
+			"baseline_id":        {"uuid", "YES"},
+			"progress":           {"integer", "NO"},
+			"archived_at":        {"timestamp with time zone", "YES"},
+			"archived_by":        {"uuid", "YES"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}

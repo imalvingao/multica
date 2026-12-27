@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 54 versions:
+- The v01 plan has 61 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -36,6 +36,10 @@ database.
     tables in one transactional migration.
   - `v01.0051` through `v01.0054` each create or drop one explicit
     baseline/change index as a single concurrent statement.
+  - `v01.0055_epic_solution_core` creates the `epic`, `solution`, and `story`
+    (read-core) tables in one transactional migration.
+  - `v01.0056` through `v01.0061` each create or drop one explicit
+    epic/solution/story index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -59,6 +63,8 @@ tables, and the people slice adds four people-organization tables:
 | Template configuration (increment `v01.0025`) | `template` |
 | Requirements (increments `v01.0027`–`v01.0030`) | `requirement`, `note`, `attachment`, `review` |
 | People organization (increments `v01.0040`, slice 04) | `org`, `org_member`, `binding`, `nomination` |
+| Baselines and changes (increments `v01.0050`, `v01.0051`–`v01.0054`) | `baseline`, `change_req` |
+| Epics and solution versions (increments `v01.0055`, `v01.0056`–`v01.0061`) | `epic`, `solution`, `story` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
@@ -456,6 +462,41 @@ Indexes (separate concurrent migrations): `baseline_scope_list_idx` and
 `baseline_requirement_list_idx` and `change_requirement_list_idx` on
 `(tenant_id, requirement_id, created_at ASC, id)`.
 
+#### `collab.epic`, `collab.solution`, and `collab.story` (increment `v01.0055_epic_solution_core`)
+
+`collab.epic` stores epics pinned to a confirmed requirement baseline. Columns:
+shared columns, `code` (non-empty, unique per tenant), `title` (non-empty),
+`state` (`draft` or another slug state), `baseline_id` and `requirement_id`
+(required immutable-reference UUIDs), `owner_id` (nullable UUID),
+`followers_json` (JSONB array), `progress` (`0`–`100`), and
+`archived_at` / `archived_by` (paired soft-archive metadata).
+
+`collab.solution` stores product and technical solution versions. Columns:
+shared columns, `epic_id` (required UUID), `type` (`product` or `tech`), `no`
+(non-empty version number, unique per tenant, epic, and type), `tag` and
+`reason` (non-empty), `file_id` (nullable attachment reference), `active`
+(boolean, default false), paired `activated_by` / `activated_at`,
+`activation_reason`, and paired `archived_at` / `archived_by`. An active row
+cannot be archived (`solution_active_not_archived_check`); the partial unique
+index `solution_active_unique` allows at most one active non-archived version
+per tenant, epic, and type.
+
+`collab.story` is the minimal read-core projection used by epic related-story
+queries and solution reference stale detection (full story CRUD, links, and
+dispatch arrive in the story slice). Columns: shared columns, `epic_id`
+(required UUID), `type` (`user_story` default or `enabler_story`), `title`
+(non-empty), `state` (default `draft`), `owner_type` / `owner_id` (nullable,
+`user` or `agent`), `followers_json` and `solution_refs_json` (JSONB arrays),
+`baseline_id` (nullable UUID), `progress` (`0`–`100`), and paired
+`archived_at` / `archived_by`.
+
+Indexes (separate concurrent migrations): `epic_scope_list_idx`,
+`solution_scope_list_idx`, and `story_scope_list_idx` on `(tenant_id, scope_kind,
+scope_key, updated_at DESC, id)`; `solution_epic_list_idx` on `(tenant_id,
+epic_id, type, created_at DESC, id)`; `solution_active_unique` on `(tenant_id,
+epic_id, type) WHERE active AND archived_at IS NULL`; `story_epic_list_idx` on
+`(tenant_id, epic_id, updated_at DESC, id)`.
+
 ### People organization (`v01.0040_people_org`)
 
 #### `collab.org`
@@ -601,16 +642,16 @@ stale causes to the same unavailable state, and
 Every explicit index in v01 is created and dropped concurrently:
 
 - `v01.0002` through `v01.0024`, `v01.0026`, `v01.0031` through `v01.0039`,
-  `v01.0041` through `v01.0049`, and `v01.0051` through `v01.0054` (46
-  versions in total) each contain
+  `v01.0041` through `v01.0049`, `v01.0051` through `v01.0054`, and `v01.0056`
+  through `v01.0061` (52 versions in total) each contain
   exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The eight transactional table migrations (`v01.0001_shared_foundation`,
+- The nine transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
-  `v01.0040_people_org`, and `v01.0050_baseline_change_core`) contain no
-  explicit index DDL.
+  `v01.0040_people_org`, `v01.0050_baseline_change_core`, and
+  `v01.0055_epic_solution_core`) contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -809,8 +850,8 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 20 tables, columns, constraints, 46 valid
-   indexes (none invalid), two functions, four triggers, and 54 ledger rows in
+1. `up` creates the expected 24 tables, columns, constraints, 52 explicit
+   indexes (none invalid), two functions, four triggers, and 61 ledger rows in
    order; a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
@@ -823,7 +864,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 46 indexes, the 20 tables, and all functions/triggers,
+5. `down` removes the 52 explicit indexes, the 24 tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -852,23 +893,23 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=54 rolled_back=0
+# expected: collab migration up complete: applied=61 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: attachment, baseline, binding, change_req, event, import_map,
+# expected: attachment, baseline, binding, change_req, epic, event, import_map,
 #           inbox_event, nomination, note, notice, org, org_member, outbox,
 #           policy, projection, relation, request_key, requirement, review,
-#           schema_version, template
+#           schema_version, solution, story, template
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 54|v01.0001_shared_foundation|v01.0054_change_requirement_list_idx
+# expected: 61|v01.0001_shared_foundation|v01.0061_story_epic_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=54
+# expected: collab migration down complete: applied=0 rolled_back=61
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables
