@@ -274,6 +274,129 @@ describe("WorkspaceCollabTemplatesPage project entry", () => {
     expect(screen.getByLabelText("Display name")).toHaveValue("Feature");
   });
 
+  it("confirms before switching project context when the draft has unsaved changes", async () => {
+    const user = userEvent.setup();
+    const projectA = "p-alpha";
+    const projectB = "p-beta";
+    state.projects = [
+      { id: projectA, title: "Project Alpha", lead_type: "member", lead_id: "u1", archived_at: null },
+      { id: projectB, title: "Project Beta", lead_type: "member", lead_id: "u1", archived_at: null },
+    ];
+    const mock = setMock({
+      templates: [
+        makeFeatureRecord("tpl-ws", WORKSPACE_SCOPE, { version: 1, state: "active" }),
+      ],
+    });
+    renderWorkspacePage();
+
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Project context" })).toBeEnabled(),
+    );
+    await selectProject(user, "Project Alpha");
+    expect(await screen.findByText("Inherited template preview")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Override in this scope" }));
+    expect(await screen.findByText("Create override from Workspace")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "Unsaved Alpha" },
+    });
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+
+    // Switching from project A to project B prompts first; cancel keeps the draft.
+    await selectProject(user, "Project Beta");
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    expect(
+      screen.getByText("Switching scope discards your unsaved template changes."),
+    ).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Keep editing" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Project Alpha",
+    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("Unsaved Alpha");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(
+      mock.calls.some(
+        (call) =>
+          call.method === "listTemplates" && call.params?.scope.project_id === projectB,
+      ),
+    ).toBe(false);
+
+    // Confirming discards the draft and loads project B's inherited template.
+    await selectProject(user, "Project Beta");
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Discard and switch scope",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        mock.calls.some(
+          (call) =>
+            call.method === "listTemplates" && call.params?.scope.project_id === projectB,
+        ),
+      ).toBe(true),
+    );
+    expect(await screen.findByText("Inherited template preview")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Project Beta",
+    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("Feature");
+    expect(screen.queryByText("Unsaved Alpha")).toBeNull();
+
+    // Switching from a project back to workspace-only also prompts; cancel keeps the new draft.
+    await user.click(screen.getByRole("button", { name: "Override in this scope" }));
+    expect(await screen.findByText("Create override from Workspace")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "Unsaved Beta" },
+    });
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    const workspaceCallsBefore = mock.calls.filter(
+      (call) => call.method === "listTemplates" && call.params?.scope.kind === "workspace",
+    ).length;
+    await selectProject(user, "Workspace only");
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Keep editing" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Project Beta",
+    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("Unsaved Beta");
+    expect(
+      mock.calls.filter(
+        (call) => call.method === "listTemplates" && call.params?.scope.kind === "workspace",
+      ).length,
+    ).toBe(workspaceCallsBefore);
+
+    // Confirm switching to workspace-only; the draft is discarded and workspace scope loads.
+    await selectProject(user, "Workspace only");
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Discard and switch scope",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        mock.calls.filter(
+          (call) => call.method === "listTemplates" && call.params?.scope.kind === "workspace",
+        ).length,
+      ).toBeGreaterThan(workspaceCallsBefore),
+    );
+    expect(await screen.findByText("Active template Feature")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Workspace only",
+    );
+    expect(screen.getByRole("combobox", { name: "Scope" })).toHaveTextContent("Workspace");
+    expect(screen.getByLabelText("Display name")).toHaveValue("Feature");
+    expect(screen.queryByText("Unsaved Beta")).toBeNull();
+    expect(mock.calls.some((call) => call.method === "createTemplate")).toBe(false);
+  });
+
   it("denies project override to a member who is neither workspace admin nor project lead", async () => {
     const user = userEvent.setup();
     state.memberRole = "member";

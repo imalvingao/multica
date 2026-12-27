@@ -99,6 +99,11 @@ export interface CollabTemplatesPageProps {
   userId?: string | null;
   permissionVersion?: string | number | null;
   scopePermissions?: Partial<Record<CollabScopeKind, boolean>>;
+  /** Optional workspace project switcher shown beside the scope selector. */
+  projectOptions?: Array<{ id: string; label: string }>;
+  selectedProjectId?: string | null;
+  projectListLoading?: boolean;
+  onProjectChange?: (projectId: string | null) => void;
   /** Also refetch role/permission sources owned by the host route. */
   onPermissionRefresh?: () => void | Promise<void>;
 }
@@ -118,6 +123,8 @@ interface TypeRow {
   activeVersions: CollabTemplateRecord[];
   draftVersions: CollabTemplateRecord[];
 }
+
+const WORKSPACE_ONLY_PROJECT = "__workspace_only__";
 
 function lifecycleBadgeVariant(state: string): NonNullable<BadgeProps["variant"]> {
   if (state === "active") return "success";
@@ -167,6 +174,10 @@ export function CollabTemplatesPage({
   userId,
   permissionVersion,
   scopePermissions,
+  projectOptions,
+  selectedProjectId,
+  projectListLoading,
+  onProjectChange,
   onPermissionRefresh,
 }: CollabTemplatesPageProps) {
   const { t } = useT("collab");
@@ -229,6 +240,9 @@ export function CollabTemplatesPage({
   const [openingId, setOpeningId] = React.useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = React.useState<{ run: () => void } | null>(null);
   const [pendingScope, setPendingScope] = React.useState<CollabScope | null>(null);
+  const [pendingProject, setPendingProject] = React.useState<{ projectId: string | null } | null>(
+    null,
+  );
   const [conflict, setConflict] = React.useState<ConflictState | null>(null);
   const [archiveOpen, setArchiveOpen] = React.useState(false);
   const [saveError, setSaveError] = React.useState<unknown>(null);
@@ -275,6 +289,7 @@ export function CollabTemplatesPage({
     setOpeningId(null);
     setPendingSwitch(null);
     setPendingScope(null);
+    setPendingProject(null);
     setConflict(null);
     setPermissionDenied(false);
     setSaveError(null);
@@ -453,6 +468,17 @@ export function CollabTemplatesPage({
     applyScopeKind(kind);
   }
 
+  function requestProjectChange(value: string) {
+    if (!onProjectChange) return;
+    const nextProjectId = value === WORKSPACE_ONLY_PROJECT ? null : value;
+    if (nextProjectId === (selectedProjectId ?? null)) return;
+    if (isEditorDirty(editor)) {
+      setPendingProject({ projectId: nextProjectId });
+      return;
+    }
+    onProjectChange(nextProjectId);
+  }
+
   function handleDraftChange(mutate: (draft: CollabTemplateConfig) => void) {
     setEditor((current) => updateEditorDraft(current, mutate));
   }
@@ -613,6 +639,13 @@ export function CollabTemplatesPage({
     value: item.kind,
     label: text(`scopeLabel.${item.kind}`),
   }));
+  const projectPickerItems = [
+    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
+    ...(projectOptions ?? []).map((project) => ({
+      value: project.id,
+      label: project.label,
+    })),
+  ];
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
@@ -626,29 +659,60 @@ export function CollabTemplatesPage({
             </p>
           ) : null}
         </div>
-        {scopes.length > 1 ? (
-          <div className="flex items-center gap-2">
-            <span className="text-caption text-muted-foreground">{t(($) => $.scope)}</span>
-            <Select
-              items={scopeItems}
-              value={scope.kind}
-              onValueChange={(value) =>
-                requestScopeChange(String(value ?? scope.kind) as CollabScopeKind)
-              }
-            >
-              <SelectTrigger aria-label={t(($) => $.scope)} className="w-52">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {scopeItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          {onProjectChange ? (
+            <div className="flex items-center gap-2">
+              <span className="text-caption text-muted-foreground">
+                {t(($) => $.projectContext)}
+              </span>
+              <Select
+                items={projectPickerItems}
+                value={selectedProjectId ?? WORKSPACE_ONLY_PROJECT}
+                onValueChange={(value) =>
+                  requestProjectChange(String(value ?? WORKSPACE_ONLY_PROJECT))
+                }
+              >
+                <SelectTrigger
+                  aria-label={t(($) => $.projectContext)}
+                  className="w-64"
+                  disabled={projectListLoading}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {projectPickerItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+          {scopes.length > 1 ? (
+            <div className="flex items-center gap-2">
+              <span className="text-caption text-muted-foreground">{t(($) => $.scope)}</span>
+              <Select
+                items={scopeItems}
+                value={scope.kind}
+                onValueChange={(value) =>
+                  requestScopeChange(String(value ?? scope.kind) as CollabScopeKind)
+                }
+              >
+                <SelectTrigger aria-label={t(($) => $.scope)} className="w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {scopeItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {permissionBlocked ? (
@@ -989,6 +1053,35 @@ export function CollabTemplatesPage({
       </Dialog>
 
       <Dialog
+        open={!!pendingProject}
+        onOpenChange={(open) => {
+          if (!open) setPendingProject(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t(($) => $.editor.unsavedScopeTitle)}</DialogTitle>
+            <DialogDescription>{t(($) => $.editor.unsavedScopeDesc)}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingProject(null)}>
+              {t(($) => $.editor.keepEditing)}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const nextProjectId = pendingProject?.projectId ?? null;
+                setPendingProject(null);
+                onProjectChange?.(nextProjectId);
+              }}
+            >
+              {t(($) => $.editor.unsavedScopeConfirm)}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
         open={!!conflict}
         onOpenChange={(open) => {
           if (!open) setConflict(null);
@@ -1085,8 +1178,6 @@ export function TenantCollabTemplatesPage({ tenantId }: { tenantId: string }) {
   );
 }
 
-const WORKSPACE_ONLY_PROJECT = "__workspace_only__";
-
 export function WorkspaceCollabTemplatesPage() {
   const workspace = useCurrentWorkspace();
   const tenantId = useCurrentTenantId();
@@ -1138,49 +1229,22 @@ export function WorkspaceCollabTemplatesPage() {
       isTenantAdmin ||
       (selectedProject.lead_type === "member" &&
         selectedProject.lead_id === member.userId));
-  const projectItems = [
-    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
-    ...projects.map((project) => ({
-      value: project.id,
-      label: project.title.trim() || project.id,
-    })),
-  ];
+  const projectOptions = projects.map((project) => ({
+    id: project.id,
+    label: project.title.trim() || project.id,
+  }));
 
   return (
     <div className="mx-auto w-full max-w-6xl px-6 py-6">
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <span className="text-caption text-muted-foreground">
-          {t(($) => $.projectContext)}
-        </span>
-        <Select
-          items={projectItems}
-          value={selectedProject?.id ?? WORKSPACE_ONLY_PROJECT}
-          onValueChange={(value) => {
-            const next = String(value ?? WORKSPACE_ONLY_PROJECT);
-            setProjectId(next === WORKSPACE_ONLY_PROJECT ? null : next);
-          }}
-        >
-          <SelectTrigger
-            aria-label={t(($) => $.projectContext)}
-            className="w-64"
-            disabled={projectsQuery.isLoading}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {projectItems.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
       <CollabTemplatesPage
         key={selectedProject?.id ?? WORKSPACE_ONLY_PROJECT}
         tenantId={tenantId}
         workspaceId={workspace.id}
         projectId={selectedProject?.id ?? null}
+        projectOptions={projectOptions}
+        selectedProjectId={selectedProject?.id ?? null}
+        projectListLoading={projectsQuery.isLoading}
+        onProjectChange={(nextProjectId) => setProjectId(nextProjectId)}
         scopePermissions={{
           tenant: false,
           workspace: canEditWorkspace,

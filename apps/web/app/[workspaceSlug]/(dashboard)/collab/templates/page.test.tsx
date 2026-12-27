@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
@@ -173,11 +173,33 @@ describe("web collab templates page entry", () => {
     expect(screen.getByRole("combobox", { name: "Scope" })).toHaveTextContent("Project");
     expect(screen.getByRole("button", { name: "New template" })).toBeEnabled();
 
+    await user.click(screen.getByRole("button", { name: "Override in this scope" }));
+    expect(await screen.findByText("Create override from Workspace")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "Unsaved Alpha" },
+    });
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     await user.click(screen.getByRole("combobox", { name: "Project context" }));
     await user.click(await screen.findByRole("option", { name: "Project Beta" }));
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Project Alpha",
+    );
+    expect(screen.getByLabelText("Display name")).toHaveValue("Unsaved Alpha");
+
+    await user.click(screen.getByRole("combobox", { name: "Project context" }));
+    await user.click(await screen.findByRole("option", { name: "Project Beta" }));
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(screen.getByRole("button", { name: "Discard and switch scope" }));
     expect(
       await screen.findByText("You cannot edit templates in this scope"),
     ).toBeInTheDocument();
+    expect(await screen.findByText("Inherited template preview")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Project context" })).toHaveTextContent(
+      "Project Beta",
+    );
     const overrideButtons = screen.getAllByRole("button", { name: "Override in Project" });
     expect(overrideButtons.length).toBeGreaterThan(0);
     for (const button of overrideButtons) expect(button).toBeDisabled();
