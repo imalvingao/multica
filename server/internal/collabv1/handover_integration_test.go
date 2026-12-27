@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -761,4 +762,227 @@ END $$`); err != nil {
 			t.Fatalf("round %d unknown winner action %q", round, winnerAction)
 		}
 	}
+}
+
+func seedPGActiveHandoverTemplate(t *testing.T, ctx context.Context, h *pgHandoverHarness, scope Scope, typ, name string, cfg TemplateConfig, base time.Time) TemplateRecord {
+	t.Helper()
+	rec := TemplateRecord{Scope: scope, Type: typ, Name: name}
+	rec.ApplyTemplateConfig(cfg)
+	created, err := h.pgTemplates.Create(ctx, rec, h.adminA, base)
+	if err != nil {
+		t.Fatalf("seed PG template create: %+v", err)
+	}
+	active, err := h.pgTemplates.UpdateState(ctx, h.tenantA, created.ID, created.Rev, TemplateVersionDraft, TemplateVersionActive, h.adminA, base.Add(time.Second))
+	if err != nil {
+		t.Fatalf("seed PG template activate: %+v", err)
+	}
+	return active
+}
+
+func TestHandoverPostgresIdentityKindIsolationIntegration(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+	h := newPGHandoverHarness(t, pool, ctx)
+	roles := []any{map[string]any{"role": "owner", "users": []string{h.memberA, h.leadA}}}
+
+	pgHandoverRows := func(t *testing.T, subjectID string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.handover WHERE tenant_id = $1::uuid AND subject_id = $2::uuid`, h.tenantA, subjectID).Scan(&n); err != nil {
+			t.Fatalf("count handover rows: %v", err)
+		}
+		return n
+	}
+	pgTenantCount := func(t *testing.T, query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("count query %q: %v", query, err)
+		}
+		return n
+	}
+
+	// Receiver scope with a role restriction rejects an agent that shares a
+	// user's UUID on both entry points, without persisting any business effect.
+	id1, rev1 := h.createApprovedRequirement(t, h.memberA, "PG role scope isolation", roles)
+	rec := h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id1, "closed",
+		[]Receiver{{Kind: "agent", ID: h.memberA}}, "role spoof")
+	e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+		t.Fatalf("PG role restriction agent error = %+v", e)
+	}
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id1+"/transition", h.memberA,
+		jsonBody(map[string]any{
+			"to": "closed", "comment": "role spoof transition",
+			"receivers": []Receiver{{Kind: "agent", ID: h.memberA}},
+		}), rev1)
+	e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+		t.Fatalf("PG transition role restriction agent error = %+v", e)
+	}
+	if n := pgHandoverRows(t, id1); n != 0 {
+		t.Fatalf("handover rows after rejected receivers = %d", n)
+	}
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.recipient WHERE tenant_id = $1::uuid`, h.tenantA); n != 0 {
+		t.Fatalf("recipient rows after rejected receivers = %d", n)
+	}
+	if events := pgEventRows(t, pool, ctx, h.tenantA, id1); len(events) != 0 {
+		t.Fatalf("events after rejected receivers = %#v", events)
+	}
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid`, h.tenantA); n != 0 {
+		t.Fatalf("outbox rows after rejected receivers = %d", n)
+	}
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid`, h.tenantA); n != 0 {
+		t.Fatalf("notice rows after rejected receivers = %d", n)
+	}
+	if n := handoverAuditCount(h.audit.Records()); n != 0 {
+		t.Fatalf("handover audits after rejected receivers = %d", n)
+	}
+	var dbState, dbLock string
+	var dbRev int64
+	if err := pool.QueryRow(ctx, `SELECT state, rev, COALESCE(handover_lock_id::text, '') FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, id1).Scan(&dbState, &dbRev, &dbLock); err != nil {
+		t.Fatalf("query requirement after rejected receivers: %v", err)
+	}
+	if dbState != "approved" || dbLock != "" || dbRev != 3 {
+		t.Errorf("requirement after rejected receivers = state:%s rev:%d lock:%s", dbState, dbRev, dbLock)
+	}
+
+	// Legal user receiver via POST succeeds and persists.
+	rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id1, "closed",
+		[]Receiver{{Kind: "user", ID: h.leadA}}, "legal user")
+	hid := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))["id"].(string)
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.recipient WHERE tenant_id = $1::uuid AND handover_id = $2::uuid AND kind = 'user' AND id_ref = $3::uuid`, h.tenantA, hid, h.leadA); n != 1 {
+		t.Fatalf("legal user recipient rows = %d, want 1", n)
+	}
+
+	// A same-UUID agent must not act as the user initiator on any path.
+	agentPrincipal := h.addAgentPrincipalForUser(t, h.memberA, h.memberA, testUUID(t, 920))
+	var (
+		hStatus, hClose, reqState, reqLock string
+		hRev, hRemindCount                 int
+		lastReminded                       *time.Time
+	)
+	readState := func() (string, int, int, *time.Time, string, string, int64, string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT status, rev, remind_count, last_reminded_at, COALESCE(close_reason, '') FROM collab.handover WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, hid).Scan(&hStatus, &hRev, &hRemindCount, &lastReminded, &hClose); err != nil {
+			t.Fatalf("query handover state: %v", err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT state, rev, COALESCE(handover_lock_id::text, '') FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, id1).Scan(&reqState, &dbRev, &reqLock); err != nil {
+			t.Fatalf("query requirement state: %v", err)
+		}
+		return hStatus, hRev, hRemindCount, lastReminded, hClose, reqState, dbRev, reqLock
+	}
+	eventsBefore := len(pgEventRows(t, pool, ctx, h.tenantA, id1))
+	outboxBefore := pgTenantCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid`, h.tenantA)
+	noticesBefore := pgTenantCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid`, h.tenantA)
+	auditsBefore := handoverAuditCount(h.audit.Records())
+	s0, s1, s2, s3, s4, s5, s6, s7 := readState()
+
+	rec = h.doAsPrincipal(http.MethodGet, APIPrefix+"/handovers?"+h.scopeQuery(h.proj1Scope())+"&view=initiated", "", nil, agentPrincipal)
+	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 0 {
+		t.Fatalf("PG agent initiated list = %#v", items)
+	}
+	if items := handoverList(t, h.reqHarness, h.memberA, h.proj1Scope(), "view=initiated"); len(items) != 1 || items[0]["id"] != hid {
+		t.Fatalf("PG user initiated list = %#v", items)
+	}
+	rec = h.doAsPrincipal(http.MethodGet, APIPrefix+"/handovers/"+hid, "", nil, agentPrincipal)
+	detail := decodeSuccess(t, rec, http.StatusOK)
+	if actions := handoverActionList(t, detail); hasString(actions, "remind") || hasString(actions, "revoke") {
+		t.Fatalf("PG agent allowed_actions = %v", actions)
+	}
+	rec = h.doAsPrincipal(http.MethodPost, APIPrefix+"/handovers/"+hid+"/decide",
+		jsonBody(map[string]any{"action": "remind"}), writeHeaders(h.nextKey("pg-spoof-remind"), "1"), agentPrincipal)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	rec = h.doAsPrincipal(http.MethodPost, APIPrefix+"/handovers/"+hid+"/decide",
+		jsonBody(map[string]any{"action": "revoke", "reason": "spoofed"}), writeHeaders(h.nextKey("pg-spoof-revoke"), "1"), agentPrincipal)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+
+	a0, a1, a2, a3, a4, a5, a6, a7 := readState()
+	if fmtState(s0, s1, s2, s3, s4) != fmtState(a0, a1, a2, a3, a4) || a5 != s5 || a6 != s6 || a7 != s7 {
+		t.Fatalf("PG state changed after spoofed actions: before=%v after=%v",
+			[]any{s0, s1, s2, s3, s4, s5, s6, s7}, []any{a0, a1, a2, a3, a4, a5, a6, a7})
+	}
+	if got := len(pgEventRows(t, pool, ctx, h.tenantA, id1)); got != eventsBefore {
+		t.Fatalf("PG events after spoofed actions = %d, want %d", got, eventsBefore)
+	}
+	if got := pgTenantCount(t, `SELECT count(*) FROM collab.outbox WHERE tenant_id = $1::uuid`, h.tenantA); got != outboxBefore {
+		t.Fatalf("PG outbox after spoofed actions = %d, want %d", got, outboxBefore)
+	}
+	if got := pgTenantCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid`, h.tenantA); got != noticesBefore {
+		t.Fatalf("PG notices after spoofed actions = %d, want %d", got, noticesBefore)
+	}
+	if got := handoverAuditCount(h.audit.Records()); got != auditsBefore {
+		t.Fatalf("PG handover audits after spoofed actions = %d, want %d", got, auditsBefore)
+	}
+
+	// The same-type user initiator retains initiated view and actions.
+	rec = h.do(http.MethodGet, APIPrefix+"/handovers/"+hid, h.memberA, "", nil)
+	userDetail := decodeSuccess(t, rec, http.StatusOK)
+	if actions := handoverActionList(t, userDetail); !hasString(actions, "remind") || !hasString(actions, "revoke") {
+		t.Fatalf("PG user allowed_actions = %v", actions)
+	}
+	rec = h.decideHandover(t, h.memberA, hid, "remind", "", "1")
+	reminded := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if reminded["status"] != HandoverStatusPending || reminded["remind_count"] != float64(1) || reminded["rev"] != float64(2) {
+		t.Fatalf("PG user remind response = %#v", reminded)
+	}
+	rec = h.decideHandover(t, h.memberA, hid, "revoke", "no longer needed", "2")
+	revoked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if revoked["status"] != HandoverStatusRevoked || revoked["rev"] != float64(3) {
+		t.Fatalf("PG user revoke response = %#v", revoked)
+	}
+	f0, f1, f2, f3, f4, f5, f6, f7 := readState()
+	if f0 != HandoverStatusRevoked || f5 != "approved" || f7 != "" {
+		t.Errorf("PG final state = %v", []any{f0, f1, f2, f3, f4, f5, f6, f7})
+	}
+	events := pgEventRows(t, pool, ctx, h.tenantA, id1)
+	if len(events) != 3 || events[0].Type != "handover.created" || events[1].Type != "handover.reminded" || events[2].Type != "handover.revoked" {
+		t.Fatalf("PG identity isolation events = %#v", events)
+	}
+	for _, ev := range events {
+		if got := pgOutboxCount(t, pool, ctx, h.tenantA, ev.ID); got != 1 {
+			t.Errorf("PG outbox rows for event %s = %d, want 1", ev.ID, got)
+		}
+	}
+	if got := handoverAuditCount(h.audit.Records()); got != auditsBefore+2 {
+		t.Errorf("PG handover audits after user actions = %d, want %d", got, auditsBefore+2)
+	}
+	if got := pgTenantCount(t, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid`, h.tenantA); got <= noticesBefore {
+		t.Errorf("PG notices after remind = %d, want > %d", got, noticesBefore)
+	}
+
+	// Kinds-only scope permits a legal user and a legal agent receiver.
+	seedPGActiveHandoverTemplate(t, ctx, h, h.proj2Scope(), "workflow", "PG kinds-only workflow",
+		workflowConfigWithReceiverScope(&ReceiverScope{Kinds: []string{"user", "agent"}}), time.Date(2026, 12, 27, 9, 5, 0, 0, time.UTC))
+	agentRecipient := testUUID(t, 921)
+	id2, _ := h.createApprovedRequirementAt(t, h.memberA, h.proj2Scope(), "workflow", "PG legal agent POST", []any{})
+	rec = h.createHandoverViaHTTP(t, h.memberA, h.proj2Scope(), id2, "closed",
+		[]Receiver{{Kind: "agent", ID: agentRecipient}}, "legal agent POST")
+	agentHid := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))["id"].(string)
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.recipient WHERE tenant_id = $1::uuid AND handover_id = $2::uuid AND kind = 'agent' AND id_ref = $3::uuid`, h.tenantA, agentHid, agentRecipient); n != 1 {
+		t.Fatalf("PG legal agent recipient rows = %d, want 1", n)
+	}
+	id3, rev3 := h.createApprovedRequirementAt(t, h.memberA, h.proj2Scope(), "workflow", "PG legal agent transition", []any{})
+	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id3+"/transition", h.memberA,
+		jsonBody(map[string]any{
+			"to": "closed", "comment": "legal agent transition",
+			"receivers": []Receiver{{Kind: "agent", ID: agentRecipient}},
+		}), rev3)
+	legalLocked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	legalHid, _ := legalLocked["handover_id"].(string)
+	if legalLocked["state"] != "approved" || legalLocked["handover_locked"] != true || !ValidUUID(legalHid) {
+		t.Fatalf("PG legal agent transition = %#v", legalLocked)
+	}
+	if n := pgHandoverRows(t, id3); n != 1 {
+		t.Fatalf("PG legal agent transition handover rows = %d, want 1", n)
+	}
+	if n := pgTenantCount(t, `SELECT count(*) FROM collab.recipient WHERE tenant_id = $1::uuid AND handover_id = $2::uuid AND kind = 'agent' AND id_ref = $3::uuid`, h.tenantA, legalHid, agentRecipient); n != 1 {
+		t.Fatalf("PG legal agent transition recipient rows = %d, want 1", n)
+	}
+}
+
+func fmtState(status string, rev, remindCount int, lastReminded *time.Time, closeReason string) string {
+	if lastReminded == nil {
+		return fmt.Sprintf("%s/%d/%d/nil/%s", status, rev, remindCount, closeReason)
+	}
+	return fmt.Sprintf("%s/%d/%d/%s/%s", status, rev, remindCount, lastReminded.UTC().Format(time.RFC3339), closeReason)
 }

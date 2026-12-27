@@ -1032,11 +1032,20 @@ func validateTransitionReceivers(edge EdgeDef, rec RequirementRecord, receivers 
 			if len(edge.ReceiverScope.Kinds) > 0 && !containsString(edge.ReceiverScope.Kinds, kind) {
 				return nil, ErrInvalidField("receivers", "receiver kind is not allowed by receiver_scope")
 			}
-			if len(edge.ReceiverScope.Roles) > 0 && !roleUsers[rid] {
-				return nil, ErrInvalidField("receivers", "receiver is not assigned to an allowed role")
-			}
-			if len(userIDs) > 0 && !userIDs[rid] {
-				return nil, ErrInvalidField("receivers", "receiver is not listed in receiver_scope")
+			// roles and user_ids describe human users only. An agent receiver
+			// cannot be authorized by a user list or a role's user set, so a
+			// scope with either restriction rejects agents.
+			if kind == "agent" {
+				if len(edge.ReceiverScope.Roles) > 0 || len(userIDs) > 0 {
+					return nil, ErrInvalidField("receivers", "agent receiver is not allowed when receiver_scope restricts users")
+				}
+			} else {
+				if len(edge.ReceiverScope.Roles) > 0 && !roleUsers[rid] {
+					return nil, ErrInvalidField("receivers", "receiver is not assigned to an allowed role")
+				}
+				if len(userIDs) > 0 && !userIDs[rid] {
+					return nil, ErrInvalidField("receivers", "receiver is not listed in receiver_scope")
+				}
 			}
 		}
 		key := kind + ":" + rid

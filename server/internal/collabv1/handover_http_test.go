@@ -14,9 +14,14 @@ import (
 
 func (h *reqHarness) createApprovedRequirement(t *testing.T, creator, title string, roles []any) (string, string) {
 	t.Helper()
+	return h.createApprovedRequirementAt(t, creator, h.proj1Scope(), "workflow", title, roles)
+}
+
+func (h *reqHarness) createApprovedRequirementAt(t *testing.T, creator string, scope Scope, typ, title string, roles []any) (string, string) {
+	t.Helper()
 	created := h.createRequirement(t, creator, map[string]any{
-		"scope":    h.proj1Scope(),
-		"type":     "workflow",
+		"scope":    scope,
+		"type":     typ,
 		"title":    title,
 		"owner":    h.memberA,
 		"priority": "p1",
@@ -115,6 +120,41 @@ func auditActions(records []AuditRecord, targetID string) []string {
 		}
 	}
 	return out
+}
+
+func handoverAuditCount(records []AuditRecord) int {
+	count := 0
+	for _, rec := range records {
+		if rec.TargetType == "handover" {
+			count++
+		}
+	}
+	return count
+}
+
+func workflowConfigWithReceiverScope(scope *ReceiverScope) TemplateConfig {
+	cfg := requirementWorkflowConfig()
+	for i := range cfg.Edges {
+		if cfg.Edges[i].HandoverRequired {
+			cfg.Edges[i].ReceiverScope = scope
+		}
+	}
+	return cfg
+}
+
+func (h *reqHarness) addAgentPrincipalForUser(t *testing.T, agentID, userID, taskID string) *middleware.Principal {
+	t.Helper()
+	h.dir.AddAgent(AgentRecord{ID: agentID, TenantID: h.tenantA, WorkspaceID: h.wsA1, ScopeType: "project", ScopeID: h.projA1})
+	h.dir.AddTaskBinding(TaskBinding{TaskID: taskID, AgentID: agentID, UserID: userID, TenantID: h.tenantA, Epoch: 1, ExpiresAt: time.Now().Add(time.Hour)})
+	h.policies.Add(Policy{
+		TenantID:    h.tenantA,
+		Scope:       h.proj1Scope(),
+		Action:      "*",
+		SubjectKind: SubjectAgent,
+		SubjectID:   agentID,
+		Effect:      EffectAllow,
+	})
+	return taskP(agentID, taskID, userID)
 }
 
 func TestHandoverHTTPTransitionCreatePartialAndAllAccept(t *testing.T) {
@@ -618,7 +658,10 @@ func (h *reqHarness) doAsPrincipal(method, path, body string, headers map[string
 
 func TestHandoverHTTPAgentRecipientsAndInitiator(t *testing.T) {
 	h := newReqHarness(t)
-	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template", requirementWorkflowConfig())
+	// Agent receivers are allowed when receiver_scope.kinds permits agent and
+	// no user-only role or user_ids restriction is configured.
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template",
+		workflowConfigWithReceiverScope(&ReceiverScope{Kinds: []string{"user", "agent"}}))
 	agentID := testUUID(t, 901)
 	taskID := testUUID(t, 902)
 	h.dir.AddAgent(AgentRecord{ID: agentID, TenantID: h.tenantA, WorkspaceID: h.wsA1, ScopeType: "project", ScopeID: h.projA1})
@@ -700,5 +743,241 @@ func TestHandoverHTTPAgentRecipientsAndInitiator(t *testing.T) {
 	revoked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
 	if revoked["status"] != HandoverStatusRevoked || revoked["decided_by"] != agentID {
 		t.Errorf("agent revoke response = %#v", revoked)
+	}
+}
+
+func TestHandoverHTTPReceiverScopeKindIsolation(t *testing.T) {
+	t.Run("role restriction rejects agent sharing a user uuid", func(t *testing.T) {
+		h := newReqHarness(t)
+		h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template",
+			workflowConfigWithReceiverScope(&ReceiverScope{Kinds: []string{"user", "agent"}, Roles: []string{"owner"}}))
+		roles := []any{map[string]any{"role": "owner", "users": []string{h.memberA, h.leadA}}}
+		id, revStr := h.createApprovedRequirement(t, h.memberA, "Role scope isolation", roles)
+		baseRev := int64(requirementData(t, h.getRequirement(t, h.memberA, id))["rev"].(float64))
+		assertUnchanged := func() {
+			t.Helper()
+			req := requirementData(t, h.getRequirement(t, h.memberA, id))
+			if req["state"] != "approved" || int64(req["rev"].(float64)) != baseRev || req["handover_locked"] != false {
+				t.Fatalf("requirement changed after rejected receiver: %#v", req)
+			}
+			if _, ok := req["handover_id"]; ok {
+				t.Fatalf("requirement gained handover_id after rejected receiver: %#v", req)
+			}
+			if items := handoverList(t, h, h.memberA, h.proj1Scope(), "view=all"); len(items) != 0 {
+				t.Fatalf("handovers persisted after rejected receiver: %#v", items)
+			}
+			if events := h.handoverStore.AllEvents(); len(events) != 0 {
+				t.Fatalf("events persisted after rejected receiver: %#v", events)
+			}
+			if notices := noticesFor(t, h.handoverStore, h.tenantA, ""); len(notices) != 0 {
+				t.Fatalf("notices persisted after rejected receiver: %#v", notices)
+			}
+			if n := handoverAuditCount(h.audit.Records()); n != 0 {
+				t.Fatalf("handover audits persisted after rejected receiver: %d", n)
+			}
+		}
+
+		// Same UUID as a user in the allowed role must not authorize an agent.
+		rec := h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "agent", ID: h.memberA}}, "role spoof")
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+			t.Fatalf("role restriction agent receiver error = %+v", e)
+		}
+		assertUnchanged()
+
+		rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA,
+			jsonBody(map[string]any{
+				"to": "closed", "comment": "role spoof transition",
+				"receivers": []Receiver{{Kind: "agent", ID: h.memberA}},
+			}), revStr)
+		e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+			t.Fatalf("transition role restriction agent receiver error = %+v", e)
+		}
+		assertUnchanged()
+
+		// An unrelated agent is still rejected while personnel restrictions exist.
+		rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "agent", ID: testUUID(t, 907)}}, "unrelated agent")
+		assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		assertUnchanged()
+
+		// A user inside the restricted role remains a valid receiver.
+		rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "user", ID: h.memberA}}, "legal user")
+		created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		recips, _ := created["receivers"].([]any)
+		if created["status"] != HandoverStatusPending || len(recips) != 1 ||
+			recips[0].(map[string]any)["kind"] != "user" || recips[0].(map[string]any)["id"] != h.memberA {
+			t.Fatalf("legal user handover = %#v", created)
+		}
+	})
+
+	t.Run("user_ids restriction rejects agent sharing a user uuid", func(t *testing.T) {
+		h := newReqHarness(t)
+		h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template",
+			workflowConfigWithReceiverScope(&ReceiverScope{Kinds: []string{"user", "agent"}, UserIDs: []string{h.memberA}}))
+		id, revStr := h.createApprovedRequirement(t, h.memberA, "User IDs scope isolation", []any{})
+		baseRev := int64(requirementData(t, h.getRequirement(t, h.memberA, id))["rev"].(float64))
+
+		rec := h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "agent", ID: h.memberA}}, "user_ids spoof")
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+			t.Fatalf("user_ids restriction agent receiver error = %+v", e)
+		}
+		rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA,
+			jsonBody(map[string]any{
+				"to": "closed", "comment": "user_ids spoof transition",
+				"receivers": []Receiver{{Kind: "agent", ID: h.memberA}},
+			}), revStr)
+		e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != "receivers" || !strings.Contains(e.Message, "agent receiver") {
+			t.Fatalf("transition user_ids restriction agent receiver error = %+v", e)
+		}
+		// A user outside the explicit user_ids list is still rejected.
+		rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "user", ID: h.leadA}}, "unlisted user")
+		assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		req := requirementData(t, h.getRequirement(t, h.memberA, id))
+		if req["state"] != "approved" || int64(req["rev"].(float64)) != baseRev || req["handover_locked"] != false {
+			t.Fatalf("requirement changed after rejected receivers: %#v", req)
+		}
+		if items := handoverList(t, h, h.memberA, h.proj1Scope(), "view=all"); len(items) != 0 {
+			t.Fatalf("handovers persisted after rejected receivers: %#v", items)
+		}
+		if events := h.handoverStore.AllEvents(); len(events) != 0 {
+			t.Fatalf("events persisted after rejected receivers: %#v", events)
+		}
+		if n := handoverAuditCount(h.audit.Records()); n != 0 {
+			t.Fatalf("handover audits persisted after rejected receivers: %d", n)
+		}
+
+		// The explicitly listed user is accepted.
+		rec = h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+			[]Receiver{{Kind: "user", ID: h.memberA}}, "listed user")
+		created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		if created["status"] != HandoverStatusPending {
+			t.Fatalf("listed user handover = %#v", created)
+		}
+		recips, _ := created["receivers"].([]any)
+		if len(recips) != 1 || recips[0].(map[string]any)["kind"] != "user" {
+			t.Fatalf("listed user handover receivers = %#v", created["receivers"])
+		}
+	})
+
+	t.Run("kinds only permits legal user and agent receivers", func(t *testing.T) {
+		h := newReqHarness(t)
+		h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template",
+			workflowConfigWithReceiverScope(&ReceiverScope{Kinds: []string{"user", "agent"}}))
+		agentID := testUUID(t, 906)
+		id1, _ := h.createApprovedRequirement(t, h.memberA, "Agent POST receiver", []any{})
+		rec := h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id1, "closed",
+			[]Receiver{{Kind: "agent", ID: agentID}}, "legal agent create")
+		created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		recips, _ := created["receivers"].([]any)
+		if created["status"] != HandoverStatusPending || len(recips) != 1 ||
+			recips[0].(map[string]any)["kind"] != "agent" || recips[0].(map[string]any)["id"] != agentID {
+			t.Fatalf("legal agent handover = %#v", created)
+		}
+
+		id2, rev2 := h.createApprovedRequirement(t, h.memberA, "Agent transition receiver", []any{})
+		rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id2+"/transition", h.memberA,
+			jsonBody(map[string]any{
+				"to": "closed", "comment": "legal agent transition",
+				"receivers": []Receiver{{Kind: "agent", ID: agentID}},
+			}), rev2)
+		locked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if locked["state"] != "approved" || locked["handover_locked"] != true || !ValidUUID(locked["handover_id"].(string)) {
+			t.Fatalf("legal agent transition = %#v", locked)
+		}
+	})
+}
+
+func TestHandoverHTTPInitiatorKindIsolation(t *testing.T) {
+	h := newReqHarness(t)
+	h.createActiveConfig(t, h.adminA, h.proj1Scope(), "workflow", "Workflow template", requirementWorkflowConfig())
+	roles := []any{map[string]any{"role": "owner", "users": []string{h.memberA, h.leadA}}}
+	id, _ := h.createApprovedRequirement(t, h.memberA, "Initiator kind isolation", roles)
+	rec := h.createHandoverViaHTTP(t, h.memberA, h.proj1Scope(), id, "closed",
+		[]Receiver{{Kind: "user", ID: h.leadA}}, "user initiated")
+	created := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+	hid := created["id"].(string)
+
+	// An agent shares the initiator's user UUID and has scope permissions.
+	agentPrincipal := h.addAgentPrincipalForUser(t, h.memberA, h.memberA, testUUID(t, 920))
+	beforeRec, getErr := h.handoverStore.GetByID(context.Background(), hid)
+	if getErr != nil {
+		t.Fatalf("read handover before spoofed actions: %+v", getErr)
+	}
+	beforeReq := requirementData(t, h.getRequirement(t, h.memberA, id))
+	beforeEvents := len(h.handoverStore.AllEvents())
+	beforeNotices := len(noticesFor(t, h.handoverStore, h.tenantA, ""))
+	beforeAudits := handoverAuditCount(h.audit.Records())
+
+	// The agent cannot see the order in the initiated view.
+	rec = h.doAsPrincipal(http.MethodGet, APIPrefix+"/handovers?"+h.scopeQuery(h.proj1Scope())+"&view=initiated", "", nil, agentPrincipal)
+	if items := listItems(t, decodeSuccess(t, rec, http.StatusOK)); len(items) != 0 {
+		t.Fatalf("agent initiated list = %#v", items)
+	}
+	// allowed_actions must not offer initiator actions to the same-UUID agent.
+	rec = h.doAsPrincipal(http.MethodGet, APIPrefix+"/handovers/"+hid, "", nil, agentPrincipal)
+	detail := decodeSuccess(t, rec, http.StatusOK)
+	if actions := handoverActionList(t, detail); hasString(actions, "remind") || hasString(actions, "revoke") {
+		t.Fatalf("agent allowed_actions = %v", actions)
+	}
+	// Remind and revoke are denied with no business change.
+	rec = h.doAsPrincipal(http.MethodPost, APIPrefix+"/handovers/"+hid+"/decide",
+		jsonBody(map[string]any{"action": "remind"}), writeHeaders(h.nextKey("spoof-remind"), "1"), agentPrincipal)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	rec = h.doAsPrincipal(http.MethodPost, APIPrefix+"/handovers/"+hid+"/decide",
+		jsonBody(map[string]any{"action": "revoke", "reason": "spoofed revoke"}), writeHeaders(h.nextKey("spoof-revoke"), "1"), agentPrincipal)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+
+	afterRec, getErr := h.handoverStore.GetByID(context.Background(), hid)
+	if getErr != nil {
+		t.Fatalf("read handover after spoofed actions: %+v", getErr)
+	}
+	if afterRec.Status != beforeRec.Status || afterRec.Rev != beforeRec.Rev || afterRec.RemindCount != beforeRec.RemindCount ||
+		afterRec.CloseReason != beforeRec.CloseReason || afterRec.LastRemindedAt != nil {
+		t.Fatalf("handover changed after spoofed actions: before=%+v after=%+v", beforeRec, afterRec)
+	}
+	afterReq := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if afterReq["state"] != beforeReq["state"] || afterReq["rev"] != beforeReq["rev"] || afterReq["handover_locked"] != beforeReq["handover_locked"] {
+		t.Fatalf("requirement changed after spoofed actions: before=%#v after=%#v", beforeReq, afterReq)
+	}
+	if got := len(h.handoverStore.AllEvents()); got != beforeEvents {
+		t.Fatalf("events after spoofed actions = %d, want %d", got, beforeEvents)
+	}
+	if got := len(noticesFor(t, h.handoverStore, h.tenantA, "")); got != beforeNotices {
+		t.Fatalf("notices after spoofed actions = %d, want %d", got, beforeNotices)
+	}
+	if got := handoverAuditCount(h.audit.Records()); got != beforeAudits {
+		t.Fatalf("audits after spoofed actions = %d, want %d", got, beforeAudits)
+	}
+
+	// The same-type user initiator keeps the initiator views and actions.
+	if items := handoverList(t, h, h.memberA, h.proj1Scope(), "view=initiated"); len(items) != 1 || items[0]["id"] != hid {
+		t.Fatalf("user initiated list = %#v", items)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/handovers/"+hid, h.memberA, "", nil)
+	userDetail := decodeSuccess(t, rec, http.StatusOK)
+	if actions := handoverActionList(t, userDetail); !hasString(actions, "remind") || !hasString(actions, "revoke") {
+		t.Fatalf("user allowed_actions = %v", actions)
+	}
+	rec = h.decideHandover(t, h.memberA, hid, "remind", "", "1")
+	reminded := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if reminded["status"] != HandoverStatusPending || reminded["action"] != HandoverActionRemind || reminded["remind_count"] != float64(1) {
+		t.Fatalf("user remind response = %#v", reminded)
+	}
+	rec = h.decideHandover(t, h.memberA, hid, "revoke", "no longer needed", "2")
+	revoked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if revoked["status"] != HandoverStatusRevoked || revoked["action"] != HandoverActionRevoke || revoked["rev"] != float64(3) {
+		t.Fatalf("user revoke response = %#v", revoked)
+	}
+	events := eventsFor(t, h.handoverStore, h.tenantA, id)
+	if len(events) != 3 || events[0].Type != "handover.created" || events[1].Type != "handover.reminded" || events[2].Type != "handover.revoked" {
+		t.Fatalf("events after user actions = %#v", events)
 	}
 }
