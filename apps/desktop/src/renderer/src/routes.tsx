@@ -20,6 +20,10 @@ const DocRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: 
 const DocHistoryRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocHistoryRoute })));
 const DocFolderRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocFolderRoute })));
 const ProjectDetailPage = lazy(() => import("./pages/project-detail-page").then((m) => ({ default: m.ProjectDetailPage })));
+const CollabOrgsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabOrgsPage })));
+const CollabOrgDetailRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabOrgDetailRoute })));
+const CollabBindingsPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabBindingsPage })));
+const CollabRequirementRolesRoute = lazy(() => import("./pages/collab-pages").then((m) => ({ default: m.CollabRequirementRolesRoute })));
 const AutopilotDetailPage = lazy(() => import("./pages/autopilot-detail-page").then((m) => ({ default: m.AutopilotDetailPage })));
 const SkillDetailPage = lazy(() => import("./pages/skill-detail-page").then((m) => ({ default: m.SkillDetailPage })));
 const AppDetailPage = lazy(() => import("./pages/app-detail-page").then((m) => ({ default: m.AppDetailPage })));
@@ -126,6 +130,10 @@ export const appRoutes: RouteObject[] = [
           },
           { path: "projects", element: <ProjectsPage /> },
           { path: "projects/:id", element: <ProjectDetailPage /> },
+          { path: "collab", element: <CollabOrgsPage /> },
+          { path: "collab/orgs/:id", element: <CollabOrgDetailRoute /> },
+          { path: "collab/bindings", element: <CollabBindingsPage /> },
+          { path: "collab/requirements/:id", element: <CollabRequirementRolesRoute /> },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
           {

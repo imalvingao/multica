@@ -26,6 +26,7 @@ import frUi from "./fr/ui.json";
 import frSquads from "./fr/squads.json";
 import frBilling from "./fr/billing.json";
 import frTenant from "./fr/tenant.json";
+import frCollab from "./fr/collab.json";
 
 const resources: LocaleResources = {
   docs: frDocs,
@@ -55,6 +56,7 @@ const resources: LocaleResources = {
   squads: frSquads,
   billing: frBilling,
   tenant: frTenant,
+  collab: frCollab,
 };
 
 export default resources;

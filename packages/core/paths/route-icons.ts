@@ -56,6 +56,7 @@ export type NavLabelKey =
   | "autopilots"
   | "agents"
   | "squads"
+  | "collab"
   | "usage"
   | "runtimes"
   | "docs"
@@ -74,6 +75,7 @@ export type WorkspacePageKey =
   | "autopilots"
   | "agents"
   | "squads"
+  | "collab"
   | "usage"
   | "runtimes"
   | "docs"
@@ -104,6 +106,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   autopilots: { segment: "autopilots", icon: "Zap", navKey: "autopilots" },
   agents: { segment: "agents", icon: "Bot", navKey: "agents" },
   squads: { segment: "squads", icon: "Users", navKey: "squads" },
+  collab: { segment: "collab", icon: "Users", navKey: "collab" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },
   runtimes: { segment: "runtimes", icon: "Monitor", navKey: "runtimes" },
   docs: { segment: "docs", icon: "FileText", navKey: "docs" },

@@ -593,6 +593,12 @@ export function TeamPanel() {
                 </span>
               }
             />
+            <PanelLink
+              href={p.collab()}
+              icon={<Users />}
+              label={t(($) => $.nav.collab)}
+              active={isPathWithin(pathname, p.collab())}
+            />
           </PanelList>
         </PanelSection>
 

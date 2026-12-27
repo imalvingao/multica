@@ -117,6 +117,12 @@ function workspaceScoped(slug: string) {
     apps: () => `${ws}/apps`,
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,
+    // Collab v1 slice 04: people organizations, scope bindings and
+    // requirement-level role assignees.
+    collab: () => `${ws}/collab`,
+    collabOrg: (id: string) => `${ws}/collab/orgs/${encode(id)}`,
+    collabBindings: () => `${ws}/collab/bindings`,
+    collabRequirement: (id: string) => `${ws}/collab/requirements/${encode(id)}`,
     attachmentPreview: (id: string) => `${ws}/attachments/${encode(id)}/preview`,
   };
 }

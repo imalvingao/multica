@@ -110,6 +110,8 @@ export function parseTabSubject(url: string): TabSubject {
       return id
         ? { kind: "actor", actorType: "squad", id }
         : { kind: "page", page: "squads" };
+    case "collab":
+      return { kind: "page", page: "collab" };
     case "usage":
       return { kind: "page", page: "usage" };
     case "inbox":
