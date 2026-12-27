@@ -1665,8 +1665,11 @@ Requirement request shapes:
 
 Transition validation against the pinned template: the `(from, to)` edge must
 exist (`422 INVALID_EDGE` otherwise); a target state with
-`baseline_confirmed=true` is rejected with `422 INVALID_EDGE` until baseline
-confirmation is delivered, writing no state, comment note, or audit event;
+`baseline_confirmed=true` requires a confirmed current baseline and is
+rejected with `409 BASELINE_REQUIRED` (or `422 INVALID_EDGE` when baseline
+confirmation is unavailable) when none exists, writing no state, comment note,
+or audit event; a confirmed baseline gate also guards transitions out of a
+`baseline_confirmed` state;
 `values` may only set fields in the edge's `editable_fields` and must be valid
 template values; edge `defaults` are applied first; after applying defaults
 and overrides every field in `required_fields` must be non-empty
@@ -1740,8 +1743,9 @@ write response; `POST /requirements` returns `201 Created`):
 
 `allowed_actions` is the intersection of caller permissions and state: `update`
 when the caller may update, `transition` when the caller may transition and a
-non-terminal state has an outgoing edge whose target is not a
-`baseline_confirmed` state, and `archive` when the caller may archive; archived
+non-terminal state has an outgoing edge whose target is permitted (a
+`baseline_confirmed` target requires a confirmed current baseline), and
+`archive` when the caller may archive; archived
 or handover-locked requirements return `[]`. Fields not listed in the pinned
 state's `visible_fields` (when set) are hidden: `owner` and `priority` become
 null and hidden custom values are omitted from `values`; `title` is always

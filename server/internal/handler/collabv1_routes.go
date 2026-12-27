@@ -38,12 +38,18 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		TenantModeOn: tenantSaaSEnabled,
 	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
+	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
+	baselineStore := collabv1.NewPGBaselineStoreWithTx(h.DB, h.TxStarter)
+	changeStore := collabv1.NewPGChangeStoreWithTx(h.DB, h.TxStarter)
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
-		Requirements: collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
 		Templates:    collabv1.NewPGTemplateStore(h.DB),
 		Notes:        collabv1.NewPGNoteStore(h.DB),
 		Attachments:  collabv1.NewPGAttachmentStore(h.DB),
 		Reviews:      collabv1.NewPGReviewStore(h.DB),
+		Baselines:    baselineStore,
 	})
+	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{Requirements: reqStore, Baselines: baselineStore})
+	collabv1.RegisterChangeRoutes(h.CollabV1, collabv1.ChangeDeps{Requirements: reqStore, Baselines: baselineStore, Changes: changeStore})
 	h.CollabV1.RegisterPeopleRoutes()
 }

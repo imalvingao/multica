@@ -154,7 +154,7 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("down to v01.0026 error = %v", err)
 	}
-	if len(res.RolledBack) != 23 || res.RolledBack[0] != "v01.0049_nomination_req_role_idx" || res.RolledBack[22] != "v01.0027_requirement_core" {
+	if len(res.RolledBack) != 28 || res.RolledBack[0] != "v01.0054_change_requirement_list_idx" || res.RolledBack[27] != "v01.0027_requirement_core" {
 		t.Fatalf("down to v01.0026 rolled back = %v", res.RolledBack)
 	}
 	res, err = Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
@@ -205,7 +205,7 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("up to latest error = %v", err)
 	}
-	if len(res.Applied) != 24 || res.Applied[0] != "v01.0026_template_scope_list_idx" || res.Applied[23] != "v01.0049_nomination_req_role_idx" {
+	if len(res.Applied) != 29 || res.Applied[0] != "v01.0026_template_scope_list_idx" || res.Applied[28] != "v01.0054_change_requirement_list_idx" {
 		t.Fatalf("up to latest applied = %v", res.Applied)
 	}
 	var indexDef string

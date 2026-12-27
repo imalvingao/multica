@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -244,6 +244,22 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"nomination_non_empty_check":                  "c",
 		"nomination_state_check":                      "c",
 		"nomination_position_non_negative_check":      "c",
+		"baseline_requirement_no_unique":              "u",
+		"baseline_no_positive_check":                  "c",
+		"baseline_state_check":                        "c",
+		"baseline_target_non_empty_check":             "c",
+		"baseline_snapshot_object_check":              "c",
+		"baseline_proof_object_check":                 "c",
+		"baseline_acceptance_refs_array_check":        "c",
+		"baseline_confirmed_pair_check":               "c",
+		"change_req_state_check":                      "c",
+		"change_req_kind_check":                       "c",
+		"change_req_reason_non_empty_check":           "c",
+		"change_req_delta_object_check":               "c",
+		"change_req_impact_object_check":              "c",
+		"change_req_proof_object_check":               "c",
+		"change_req_archive_pair_check":               "c",
+		"change_req_decision_pair_check":              "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -350,6 +366,15 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"binding_org_idx",
 		"nomination_req_role_user_unique",
 		"nomination_req_role_idx",
+		"baseline_pkey",
+		"baseline_tenant_id_id_key",
+		"baseline_requirement_no_unique",
+		"baseline_scope_list_idx",
+		"baseline_requirement_list_idx",
+		"change_req_pkey",
+		"change_req_tenant_id_id_key",
+		"change_scope_list_idx",
+		"change_requirement_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1475,7 +1500,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -1583,6 +1608,36 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"handover_lock_id": {"uuid", "YES"},
 			"archived_at":      {"timestamp with time zone", "YES"},
 			"archived_by":      {"uuid", "YES"},
+			"current_baseline": {"uuid", "YES"},
+		},
+		"baseline": {
+			"requirement_id":       {"uuid", "NO"},
+			"no":                   {"bigint", "YES"},
+			"state":                {"text", "NO"},
+			"title":                {"text", "NO"},
+			"snapshot":             {"jsonb", "NO"},
+			"target":               {"text", "NO"},
+			"proof":                {"jsonb", "NO"},
+			"acceptance_refs_json": {"jsonb", "NO"},
+			"source_change_id":     {"uuid", "YES"},
+			"source_baseline_id":   {"uuid", "YES"},
+			"confirmed_by":         {"uuid", "YES"},
+			"confirmed_at":         {"timestamp with time zone", "YES"},
+		},
+		"change_req": {
+			"requirement_id": {"uuid", "NO"},
+			"from_id":        {"uuid", "NO"},
+			"to_id":          {"uuid", "YES"},
+			"kind":           {"text", "NO"},
+			"reason":         {"text", "NO"},
+			"delta":          {"jsonb", "NO"},
+			"impact":         {"jsonb", "NO"},
+			"state":          {"text", "NO"},
+			"decided_by":     {"uuid", "YES"},
+			"decided_at":     {"timestamp with time zone", "YES"},
+			"decision_proof": {"jsonb", "NO"},
+			"archived_at":    {"timestamp with time zone", "YES"},
+			"archived_by":    {"uuid", "YES"},
 		},
 		"note": {
 			"requirement_id": {"uuid", "NO"},

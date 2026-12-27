@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 49 versions:
+- The v01 plan has 54 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -32,6 +32,10 @@ database.
     `org_member`, `binding`, `nomination`) in one transactional migration.
   - `v01.0041` through `v01.0049` each create or drop one explicit
     people-organization index as a single concurrent statement.
+  - `v01.0050_baseline_change_core` creates the `baseline` and `change_req`
+    tables in one transactional migration.
+  - `v01.0051` through `v01.0054` each create or drop one explicit
+    baseline/change index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -335,6 +339,7 @@ primitive, and soft archive metadata.
 | `values_json` | `JSONB` | Required, default `{}`; must be a JSON object with template field values. |
 | `roles_json` | `JSONB` | Required, default `[]`; must be a JSON array of `{role, users}` assignments. |
 | `state` | `TEXT` | Required; slug matching `^[a-z][a-z0-9_-]{0,63}$`, validated against the pinned template's states by the service. |
+| `current_baseline` | `UUID` | Nullable; audited pointer to the requirement's current confirmed baseline. |
 | `handover_lock_id` | `UUID` | Nullable; in-flight handover lock primitive. |
 | `archived_at` | `TIMESTAMPTZ` | Nullable; soft archive timestamp. |
 | `archived_by` | `UUID` | Nullable; soft archive actor. |
@@ -426,6 +431,30 @@ Indexes (separate concurrent migrations): `review_scope_list_idx` on
 `(tenant_id, scope_kind, scope_key, created_at DESC, id)`;
 `review_requirement_list_idx` on `(tenant_id, requirement_id, created_at ASC,
 id)`.
+#### `collab.baseline` and `collab.change_req` (increment `v01.0050_baseline_change_core`)
+
+`collab.baseline` stores immutable confirmed baseline snapshots plus draft
+baselines awaiting confirmation. Columns: shared columns, `requirement_id`
+(required UUID), `no` (required, positive, unique per tenant and requirement),
+`state` (`draft`, `confirmed`, `superseded`), `title`, `snapshot` (JSONB
+object), `target`, `proof` (JSONB object), `acceptance_refs_json` (JSONB
+array), `source_change_id` / `source_baseline_id` (nullable UUIDs), and
+`confirmed_by` / `confirmed_at` (paired nullable confirmation metadata).
+Confirmed rows are only superseded, never updated in place or deleted.
+
+`collab.change_req` stores change requests. Columns: shared columns,
+`requirement_id`, `from_id` (required UUID), `to_id` (nullable UUID),
+`kind` (`standard`, `temporary_insertion`, `production_hotfix`), `reason`
+(non-empty), `delta` / `impact` (JSONB objects), `state` (`draft`,
+`assessing`, `pending_confirm`, `confirmed`, `rejected`, `merged`),
+`decided_by` / `decided_at` / `decision_proof` (paired decision metadata), and
+`archived_at` / `archived_by` (paired soft-archive metadata).
+
+Indexes (separate concurrent migrations): `baseline_scope_list_idx` and
+`change_scope_list_idx` on `(tenant_id, scope_kind, scope_key, created_at, id)`;
+`baseline_requirement_list_idx` and `change_requirement_list_idx` on
+`(tenant_id, requirement_id, created_at, id)`.
+
 ### People organization (`v01.0040_people_org`)
 
 #### `collab.org`
@@ -571,14 +600,16 @@ stale causes to the same unavailable state, and
 Every explicit index in v01 is created and dropped concurrently:
 
 - `v01.0002` through `v01.0024`, `v01.0026`, `v01.0031` through `v01.0039`,
-  and `v01.0041` through `v01.0049` (42 versions in total) each contain
+  `v01.0041` through `v01.0049`, and `v01.0051` through `v01.0054` (46
+  versions in total) each contain
   exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The seven transactional table migrations (`v01.0001_shared_foundation`,
-  `v01.0025_template_config`, `v01.0027` through `v01.0030`, and
-  `v01.0040_people_org`) contain no explicit index DDL.
+- The eight transactional table migrations (`v01.0001_shared_foundation`,
+  `v01.0025_template_config`, `v01.0027` through `v01.0030`,
+  `v01.0040_people_org`, and `v01.0050_baseline_change_core`) contain no
+  explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -777,8 +808,8 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 18 tables, columns, constraints, 42 valid
-   indexes (none invalid), two functions, four triggers, and 49 ledger rows in
+1. `up` creates the expected 20 tables, columns, constraints, 46 valid
+   indexes (none invalid), two functions, four triggers, and 54 ledger rows in
    order; a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
@@ -791,7 +822,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 42 indexes, the 18 tables, and all functions/triggers,
+5. `down` removes the 46 indexes, the 20 tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -820,22 +851,23 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=39 rolled_back=0
+# expected: collab migration up complete: applied=54 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: attachment, event, import_map, inbox_event, note, notice, outbox,
+# expected: attachment, baseline, binding, change_req, event, import_map,
+#           inbox_event, nomination, note, notice, org, org_member, outbox,
 #           policy, projection, relation, request_key, requirement, review,
 #           schema_version, template
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 49|v01.0001_shared_foundation|v01.0049_nomination_req_role_idx
+# expected: 54|v01.0001_shared_foundation|v01.0054_change_requirement_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=39
+# expected: collab migration down complete: applied=0 rolled_back=54
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

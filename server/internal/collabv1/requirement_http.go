@@ -28,6 +28,7 @@ type RequirementDeps struct {
 	Notes        NoteStore
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
+	Baselines    BaselineStore
 }
 
 // RequirementService implements the requirement, note, review, and attachment
@@ -38,6 +39,7 @@ type RequirementService struct {
 	Notes        NoteStore
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
+	Baselines    BaselineStore
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -50,6 +52,7 @@ func NewRequirementService(deps RequirementDeps) *RequirementService {
 		Notes:        deps.Notes,
 		Attachments:  deps.Attachments,
 		Reviews:      deps.Reviews,
+		Baselines:    deps.Baselines,
 		Audit:        NopAuditSink{},
 		Now:          time.Now,
 	}
@@ -509,8 +512,16 @@ func (s *RequirementService) allowedActions(ctx context.Context, ident Identity,
 				continue
 			}
 			target := findStateDef(*cfg, edge.To)
-			if target == nil || target.BaselineConfirmed {
+			if target == nil {
 				continue
+			}
+			if target.BaselineConfirmed {
+				if s.Baselines == nil {
+					continue
+				}
+				if _, berr := s.Baselines.CurrentConfirmed(ctx, rec.ID); berr != nil {
+					continue
+				}
 			}
 			actions = append(actions, "transition")
 			break
@@ -937,8 +948,21 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if targetState.BaselineConfirmed {
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
-		return
+		if s.Baselines == nil {
+			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
+			return
+		}
+		if _, berr := s.Baselines.CurrentConfirmed(r.Context(), current.ID); berr != nil {
+			WriteError(w, r, berr)
+			return
+		}
+	} else if s.Baselines != nil {
+		if currentState := findStateDef(cfg, current.State); currentState != nil && currentState.BaselineConfirmed {
+			if _, berr := s.Baselines.CurrentConfirmed(r.Context(), current.ID); berr != nil {
+				WriteError(w, r, berr)
+				return
+			}
+		}
 	}
 	comment := strings.TrimSpace(req.Comment)
 	if edge.CommentRequired && comment == "" {
@@ -1064,6 +1088,9 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		"has_comment":    comment != "",
 		"receiver_count": len(receivers),
 	}
+	if fromState := findStateDef(cfg, current.State); fromState != nil && !targetState.Terminal && (fromState.Terminal || isClosedRequirementState(fromState.Code)) {
+		extra["reopen"] = true
+	}
 	if noteID != "" {
 		extra["note_id"] = noteID
 	}
@@ -1072,6 +1099,14 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 }
 
 // ---- list ----
+
+func isClosedRequirementState(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "closed", "rejected", "cancelled", "canceled", "archived":
+		return true
+	}
+	return false
+}
 
 func identityIDs(ident Identity) map[string]bool {
 	ids := map[string]bool{}
