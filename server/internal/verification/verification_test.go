@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/notify"
 )
 
@@ -182,26 +183,33 @@ func TestUpstreamPurposesKeepUpstreamStore(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	target := "upstream-purpose-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + "@example.test"
-	purpose := "login"
-	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
-		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
-	})
-
+	base := strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
+	upstreamPurposes := []string{
+		auth.VerificationPurposeLogin,
+		auth.VerificationPurposeAccountDeletion,
+		auth.VerificationPurposeTwoFactor,
+	}
 	s := New(pool, notify.NewDispatcher())
-	if _, err := s.Send(ctx, "email", target, purpose, "req-upstream-1"); err != nil {
-		t.Fatalf("send upstream purpose: %v", err)
-	}
-	var tenantRows, upstreamRows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&tenantRows); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&upstreamRows); err != nil {
-		t.Fatal(err)
-	}
-	if tenantRows != 0 || upstreamRows != 1 {
-		t.Fatalf("upstream purpose storage: tenant_verification_code=%d verification_code=%d, want 0 and 1", tenantRows, upstreamRows)
+	for _, purpose := range upstreamPurposes {
+		target := "upstream-purpose-" + purpose + "-" + base + "@example.test"
+		t.Cleanup(func() {
+			_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+			_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+			_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
+		})
+
+		if _, err := s.Send(ctx, "email", target, purpose, "req-upstream-1"); err != nil {
+			t.Fatalf("send upstream purpose %s: %v", purpose, err)
+		}
+		var tenantRows, upstreamRows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&tenantRows); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&upstreamRows); err != nil {
+			t.Fatal(err)
+		}
+		if tenantRows != 0 || upstreamRows != 1 {
+			t.Fatalf("upstream purpose %s storage: tenant_verification_code=%d verification_code=%d, want 0 and 1", purpose, tenantRows, upstreamRows)
+		}
 	}
 }
