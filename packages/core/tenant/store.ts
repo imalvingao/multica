@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 import type { QueryClient } from "@tanstack/react-query";
 import { getApi } from "../api";
 import { defaultStorage } from "../platform/storage";
+import { wipeLocalSearchIndex } from "../search-index/instance";
 
 /**
  * The active tenant (enterprise) context. Mirrors the workspace singleton in
@@ -14,7 +15,9 @@ import { defaultStorage } from "../platform/storage";
  * server data stays in TanStack Query, keyed by tenant id.
  */
 
-const STORAGE_KEY = "multica_current_tenant_id";
+export const TENANT_CONTEXT_STORAGE_KEY = "multica_current_tenant_id";
+
+const STORAGE_KEY = TENANT_CONTEXT_STORAGE_KEY;
 
 function readPersistedTenantId(): string | null {
   if (typeof window === "undefined") return null;
@@ -86,13 +89,41 @@ export function tenantQueryKey(tenantId: string | null | undefined) {
 }
 
 /**
+ * Cache roots that belong to the signed-in account rather than a tenant.
+ * Everything else in the query cache is treated as tenant/workspace scoped.
+ */
+const ACCOUNT_SCOPED_QUERY_ROOTS: ReadonlySet<string> = new Set(["me", "app-config"]);
+
+export function isAccountScopedQueryKey(key: readonly unknown[]): boolean {
+  const root = key[0];
+  return typeof root === "string" && ACCOUNT_SCOPED_QUERY_ROOTS.has(root);
+}
+
+/**
+ * Drops every tenant- and workspace-scoped query, keeping only account-level
+ * caches. The workspace-scoped roots are many (`issues`, `projects`, `agents`,
+ * `autopilot`, wake-ups, attachments, …), so rather than maintaining a list
+ * that silently goes stale when a feature adds a root, everything outside the
+ * explicit account allowlist is removed. In-flight fetches are cancelled
+ * first so a late response can never repopulate the cache after the switch.
+ */
+export function clearTenantScopedQueries(queryClient: QueryClient): void {
+  void queryClient.cancelQueries();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (isAccountScopedQueryKey(query.queryKey)) continue;
+    queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+  }
+}
+
+/**
  * Switches the active tenant and reconciles the query cache.
  *
- * Tenant-scoped data from the previous tenant is removed (not merely
+ * Tenant/workspace data from the previous tenant is removed (not merely
  * invalidated) so it can never render under the new tenant while refetching.
- * Workspace lists are tenant-filtered too, so they are dropped; the caller's
- * account-level caches stay. The server enforces access per request from
- * `X-Tenant-ID`; this only prevents cross-tenant client cache bleed.
+ * The local search index is wiped for the same reason: it holds indexed copies
+ * of the previous tenant's issues and comments. The caller's account-level
+ * caches stay. The server enforces access per request from `X-Tenant-ID`; this
+ * prevents cross-tenant client cache bleed.
  */
 export function switchTenant(
   queryClient: QueryClient | undefined,
@@ -102,13 +133,10 @@ export function switchTenant(
   if (previous === tenantId) return false;
   setCurrentTenantId(tenantId);
   if (queryClient) {
-    queryClient.removeQueries({ queryKey: ["tenant"] });
-    queryClient.removeQueries({ queryKey: ["workspaces"] });
-    queryClient.removeQueries({ queryKey: ["invitations"] });
-    // Search results and inbox summaries are tenant/workspace scoped.
-    queryClient.removeQueries({ queryKey: ["search"] });
-    queryClient.removeQueries({ queryKey: ["inbox"] });
+    clearTenantScopedQueries(queryClient);
   }
+  // Search/command-palette data must not survive a tenant switch.
+  void wipeLocalSearchIndex();
   return true;
 }
 

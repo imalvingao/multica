@@ -6,6 +6,7 @@ import {
 } from "@multica/views/navigation";
 import { useAuthStore } from "@multica/core/auth";
 import { workspaceSlugForPath, paths } from "@multica/core/paths";
+import { isTenantSurfacePath } from "@multica/core/tenant/entries";
 import {
   useTabStore,
   getActiveTab,
@@ -51,7 +52,10 @@ function tryRouteToTenantOverlay(path: string): boolean {
     overlay.open({ type: "apply" });
     return true;
   }
-  if (pathname === "/tenants" || pathname.startsWith("/tenants/")) {
+  // `/tenants/*` and `/platform/*` both render through the shared tenant
+  // surface host. The descriptor is owned by `@multica/core/tenant/entries`
+  // so adding a surface route does not require touching desktop navigation.
+  if (isTenantSurfacePath(path)) {
     overlay.open({ type: "tenants", path });
     return true;
   }
@@ -277,9 +281,9 @@ export function DesktopNavigationProvider({
         title?: string,
         opts?: { activate?: boolean; allowDuplicate?: boolean },
       ) => {
-        // Apply / tenant console are full-window overlays, not workspace
-        // tabs; modifier-click links must land there too instead of being
-        // dropped by sanitizeTabPath.
+        // Apply / tenant console / platform console are full-window
+        // overlays, not workspace tabs; modifier-click links must land there
+        // too instead of being dropped by sanitizeTabPath.
         if (tryRouteToTenantOverlay(path)) return;
         // Cross-workspace "open in new tab" switches workspace and opens
         // the path there (focus follows the user), REGARDLESS of

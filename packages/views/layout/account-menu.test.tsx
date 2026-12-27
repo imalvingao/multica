@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE, useAppearanceStore, useInstalledThemesStore } from "@multica/core/appearance";
@@ -10,6 +11,8 @@ import { renderWithI18n } from "../test/i18n";
 import { useLayoutTourStore } from "@multica/core/layout-tour";
 import { AccountMenu } from "./account-menu";
 import { AppShellProvider } from "./app-shell-context";
+import { registerTenantMenuExtension } from "../extensions";
+import { registerTenantViews } from "../tenant/register";
 
 const language = vi.hoisted(() => ({
   persist: vi.fn(),
@@ -18,6 +21,22 @@ const language = vi.hoisted(() => ({
 }));
 
 const theme = vi.hoisted(() => ({ current: "light", setTheme: vi.fn() }));
+
+const tenantMenu = vi.hoisted(() => ({
+  tenants: [] as { id: string; name: string; status: string; role: string | null; workspace_ids: string[]; pending: boolean }[],
+  platformMe: null as { is_platform_admin: boolean } | null,
+}));
+
+vi.mock("@multica/core/tenant/queries", () => ({
+  myTenantsOptions: () => ({
+    queryKey: ["tenant", "mine"],
+    queryFn: async () => tenantMenu.tenants,
+  }),
+  platformMeOptions: () => ({
+    queryKey: ["platform", "me"],
+    queryFn: async () => tenantMenu.platformMe,
+  }),
+}));
 
 vi.mock("@multica/ui/components/common/theme-provider", () => ({
   useTheme: () => ({
@@ -84,6 +103,8 @@ beforeEach(() => {
 afterEach(() => {
   theme.setTheme.mockReset();
   document.documentElement.lang = "en";
+  registerTenantMenuExtension(null);
+  configStore.getState().setTenantConfig();
   vi.restoreAllMocks();
 });
 
@@ -299,5 +320,98 @@ describe("AccountMenu What's new entry", () => {
 
   it("stays out of the classic menu, whose Help menu already has it", async () => {
     expect(await openWhatsNew(false)).toBeNull();
+  });
+});
+
+
+describe("AccountMenu tenant entries", () => {
+  function renderTenantMenu() {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <AccountMenu />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+  }
+
+  beforeEach(() => {
+    registerTenantViews();
+    tenantMenu.tenants = [];
+    tenantMenu.platformMe = null;
+    configStore.getState().setTenantConfig({
+      tenant_mode: "tenant",
+      onboarding_enabled: true,
+      platform_console_enabled: true,
+    });
+  });
+
+  it("offers the platform and tenant consoles when the caller has access", async () => {
+    tenantMenu.platformMe = { is_platform_admin: true };
+    tenantMenu.tenants = [
+      { id: "t1", name: "Acme", status: "active", role: "admin", workspace_ids: ["ws1"], pending: false },
+    ];
+    renderTenantMenu();
+
+    expect(await screen.findByRole("menuitem", { name: "Tenant console" })).toHaveAttribute(
+      "href",
+      "/tenants",
+    );
+    expect(await screen.findByRole("menuitem", { name: "Platform console" })).toHaveAttribute(
+      "href",
+      "/platform/tenants",
+    );
+    expect(screen.queryByRole("menuitem", { name: "Apply for an enterprise" })).not.toBeInTheDocument();
+  });
+
+  it("offers self-service apply only when onboarding is enabled and the caller has no enterprise", async () => {
+    renderTenantMenu();
+    expect(await screen.findByRole("menuitem", { name: "Apply for an enterprise" })).toHaveAttribute(
+      "href",
+      "/apply",
+    );
+    expect(screen.queryByRole("menuitem", { name: "Tenant console" })).not.toBeInTheDocument();
+
+    cleanup();
+    configStore.getState().setTenantConfig({
+      tenant_mode: "tenant",
+      onboarding_enabled: false,
+      platform_console_enabled: true,
+    });
+    renderTenantMenu();
+    await screen.findByRole("menuitem", { name: /Theme/ });
+    expect(screen.queryByRole("menuitem", { name: "Apply for an enterprise" })).not.toBeInTheDocument();
+  });
+
+  it("hides platform console access when the deployment disables it", async () => {
+    tenantMenu.platformMe = { is_platform_admin: true };
+    tenantMenu.tenants = [
+      { id: "t1", name: "Acme", status: "active", role: "admin", workspace_ids: ["ws1"], pending: false },
+    ];
+    configStore.getState().setTenantConfig({
+      tenant_mode: "tenant",
+      onboarding_enabled: true,
+      platform_console_enabled: false,
+    });
+    renderTenantMenu();
+
+    expect(await screen.findByRole("menuitem", { name: "Tenant console" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Platform console" })).not.toBeInTheDocument();
+  });
+
+  it("adds no tenant entries in legacy mode", async () => {
+    tenantMenu.platformMe = { is_platform_admin: true };
+    tenantMenu.tenants = [
+      { id: "t1", name: "Acme", status: "active", role: "admin", workspace_ids: ["ws1"], pending: false },
+    ];
+    configStore.getState().setTenantConfig({ tenant_mode: "legacy" });
+    renderTenantMenu();
+
+    await screen.findByRole("menuitem", { name: /Theme/ });
+    expect(screen.queryByRole("menuitem", { name: "Tenant console" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Platform console" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Apply for an enterprise" })).not.toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { setApiInstance } from "../api";
 import { QueryClient } from "@tanstack/react-query";
@@ -24,6 +24,18 @@ import {
   setCurrentTenantId,
   tenantQueryKey,
 } from "./store";
+
+const searchIndex = vi.hoisted(() => ({
+  wipe: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock("../search-index/instance", () => ({
+  wipeLocalSearchIndex: searchIndex.wipe,
+}));
+
+beforeEach(() => {
+  searchIndex.wipe.mockClear();
+});
 
 afterEach(() => {
   resetTenantContextForTests();
@@ -404,6 +416,86 @@ describe("tenant context and API header", () => {
     expect(switchTenant(qc, "t-new")).toBe(false);
     expect(tenantQueryKey("t-new")).toEqual(["tenant", "t-new"]);
     expect(tenantQueryKey(null)).toEqual(["tenant", "__none__"]);
+  });
+
+  it("leaves no tenant, workspace, project or permission cache behind", () => {
+    const qc = new QueryClient();
+    const scopedEntries: [readonly unknown[], unknown][] = [
+      [["tenant", "old", "members"], [{ id: "u1" }]],
+      [["tenant", "old", "detail"], { id: "old" }],
+      [["workspaces"], [{ id: "ws-old" }]],
+      [["workspace-list"], [{ id: "ws-old" }]],
+      [["workspace-by-slug", "acme"], { id: "ws-old" }],
+      [["workspace-features", "ws-old"], { flag: true }],
+      [["issues", "ws-old"], [{ id: "issue-old" }]],
+      [["issue-detail", "issue-old"], { title: "Secret issue" }],
+      [["agents", "ws-old"], [{ id: "agent-old" }]],
+      [["projects", "ws-old"], [{ id: "project-old" }]],
+      [["autopilot", "ws-old"], [{ id: "auto-old" }]],
+      [["workspace-wakeups", "ws-old"], []],
+      [["invitations"], [{ id: "invite-old" }]],
+      [["search", "query"], { items: ["secret"] }],
+      [["platform", "tenants"], [{ id: "tenant-old" }]],
+      [["usage", "ws-old"], { members: 3 }],
+      [["permissions", "ws-old", "v3"], { role: "admin" }],
+    ];
+    for (const [key, value] of scopedEntries) {
+      qc.setQueryData(key, value);
+    }
+    qc.setQueryData(["me"], { id: "u1" });
+    qc.setQueryData(["app-config", "billing-available"], true);
+
+    expect(switchTenant(qc, "t-new")).toBe(true);
+
+    for (const [key] of scopedEntries) {
+      expect(qc.getQueryData(key)).toBeUndefined();
+    }
+    expect(qc.getQueryCache().getAll().map((query) => query.queryKey).sort()).toEqual(
+      [["app-config", "billing-available"], ["me"]].sort(),
+    );
+    expect(searchIndex.wipe).toHaveBeenCalledOnce();
+  });
+
+  it("cancels in-flight tenant queries and discards responses that arrive after the switch", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let resolveLate!: (value: unknown) => void;
+    let requestSignal: AbortSignal | undefined;
+    const pending = qc.fetchQuery({
+      queryKey: ["issues", "ws-old", "detail"],
+      queryFn: ({ signal }) => {
+        requestSignal = signal;
+        return new Promise((resolve) => {
+          resolveLate = resolve;
+        });
+      },
+    });
+    pending.catch(() => undefined);
+    await vi.waitFor(() => expect(requestSignal).toBeDefined());
+
+    expect(switchTenant(qc, "t-new")).toBe(true);
+    expect(requestSignal?.aborted).toBe(true);
+
+    // A server response that ignores the abort still cannot repopulate the
+    // cache under the new tenant.
+    resolveLate({ id: "issue-old", title: "Previous tenant data" });
+    await pending.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(qc.getQueryCache().find({ queryKey: ["issues", "ws-old", "detail"] })).toBeUndefined();
+    expect(qc.getQueryData(["issues", "ws-old", "detail"])).toBeUndefined();
+    expect(qc.getQueryCache().findAll()).toEqual([]);
+  });
+
+  it("keeps the API client's X-Tenant-ID in lockstep with the switch", () => {
+    const client = new ApiClient("https://api.example.test");
+    setApiInstance(client);
+    client.setTenantId("t-old");
+    const qc = new QueryClient();
+
+    expect(switchTenant(qc, "t-new")).toBe(true);
+    expect(client.getTenantId()).toBe("t-new");
+    expect(switchTenant(qc, null)).toBe(true);
+    expect(client.getTenantId()).toBeNull();
   });
 
   it("stamps X-Tenant-ID on requests only while a tenant is active", async () => {

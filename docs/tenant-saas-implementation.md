@@ -335,6 +335,40 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - Actual results and environment are recorded in the I74-197 and I74-198
   delivery comments.
 
+## Shared tenant surface registration and session cleanup (T-16f)
+
+- **Shared route registry**: `packages/core/tenant/entries.ts` owns the tenant
+  surface URL grammar (`/apply`, `/tenants/*`, `/platform/*`) and console
+  section paths. Web and Desktop both resolve paths through it.
+- **Shared views**: `packages/views/tenant/surface.tsx` (`TenantSurfaceView`)
+  selects the existing tenant/platform/apply pages. Web's
+  `apps/web/app/tenants/[[...slug]]`, `platform/[[...slug]]` and `apply`
+  routes preserve the existing URLs (including `/platform` →
+  `/platform/tenants` and `?tenant_id=` on audit), while Desktop's
+  `tenant-overlay` renders the same view under `DragStrip` for `/apply`,
+  `/tenants/*` and `/platform/*`.
+- **Entry and cleanup registration**: `packages/views/tenant/register.ts`
+  (`registerTenantViews`) registers the tenant menu extension and the tenant
+  session-cleanup handler. Both `apps/web/components/web-providers.tsx` and
+  `apps/desktop/src/renderer/src/main.tsx` call it at module scope alongside
+  `registerEE()`. `packages/core/platform/session-cleanup.ts` invokes
+  registered cleanup handlers, so logout/session expiry clears the tenant
+  context and persisted key without importing tenant internals directly.
+- **Tenant switch**: `switchTenant` updates `X-Tenant-ID`, cancels in-flight
+  queries, removes every non-account query root (`me`, `app-config` stay), and
+  wipes the local search index; late responses cannot repopulate the cache.
+- **Verification (2026-12-27)**: `@multica/core` 350 files / 4841 passed / 1
+  skipped; targeted core/views/desktop tests cover route parsing, surface
+  selection, menu/cleanup registration, overlay routing, switcher context and
+  cache clearing; `pnpm lint`, `check:ui-tokens`, `check:ui-motion` pass.
+  Isolated real-server Playwright checks passed for the tenant switcher and
+  platform console routes (`E2E-02`). Full onboarding registration E2E
+  (`E2E-01`) remains blocked by the pre-existing `verification_code_purpose_check`
+  conflict between migrations 988 and 1110 (documented in T-16g), not by the
+  frontend routes. Desktop packaging/installers were not built. Existing
+  unrelated test/typecheck baseline failures remain in `@multica/web` /
+  `@multica/views` tab tests and `@multica/desktop` updater/diagnostic files.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired
