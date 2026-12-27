@@ -169,7 +169,10 @@
     "add_receiver": "수신자 추가",
     "selected_receivers": "선택한 수신자",
     "remove": "제거",
-    "remove_receiver": "{{id}} 제거"
+    "remove_receiver": "{{id}} 제거",
+    "comment_label_required": "코멘트 (필수)",
+    "comment_required": "이 인수인계에는 코멘트가 필요합니다.",
+    "receivers_frozen_hint": "수신자는 생성 후 고정됩니다. 변경하려면 거부하거나 철회한 뒤 다시 시작하세요."
   },
   "subject": {
     "initiate": "인수인계 시작",
@@ -190,13 +193,15 @@
     "error": "이 업무 객체의 인수인계를 불러오지 못했습니다.",
     "retry": "다시 시도",
     "no_available_edge": "템플릿에 현재 상태에서 사용할 수 있는 인계 전이가 없습니다.",
-    "roles_error": "수신자 범위의 역할 할당을 불러오지 못했습니다."
+    "roles_error": "수신자 범위의 역할 할당을 불러오지 못했습니다.",
+    "no_permission": "인수인계를 시작할 권한이 없습니다."
   },
   "errors": {
     "invalid_field": "요청에 잘못된 필드가 있습니다.",
     "invalid_receivers": "허용 범위를 벗어난 수신자가 있습니다.",
     "invalid_reason": "이 작업에는 사유가 필요합니다.",
     "invalid_to_state": "대상 상태가 허용되지 않습니다.",
+    "invalid_comment": "이 인수인계에는 코멘트가 필요합니다.",
     "unauthenticated": "세션이 만료되었습니다. 다시 로그인하세요.",
     "denied": "이 작업을 수행할 권한이 없습니다.",
     "human_required": "이 작업은 사람이 수행해야 합니다.",

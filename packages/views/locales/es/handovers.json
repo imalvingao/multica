@@ -169,7 +169,10 @@
     "add_receiver": "Añadir receptor",
     "selected_receivers": "Receptores seleccionados",
     "remove": "Quitar",
-    "remove_receiver": "Quitar {{id}}"
+    "remove_receiver": "Quitar {{id}}",
+    "comment_label_required": "Comentario (obligatorio)",
+    "comment_required": "Se requiere un comentario para este traspaso.",
+    "receivers_frozen_hint": "Los receptores se congelan tras la creación. Para cambiarlos, rechaza o revoca este traspaso e inicia uno nuevo."
   },
   "subject": {
     "initiate": "Iniciar traspaso",
@@ -190,13 +193,15 @@
     "error": "No se pudieron cargar los traspasos de este objeto.",
     "retry": "Reintentar",
     "no_available_edge": "La plantilla no tiene ninguna transición de handover disponible desde el estado actual.",
-    "roles_error": "No se pudieron cargar las asignaciones de rol para el alcance de receptores."
+    "roles_error": "No se pudieron cargar las asignaciones de rol para el alcance de receptores.",
+    "no_permission": "No tienes permiso para iniciar un traspaso."
   },
   "errors": {
     "invalid_field": "La solicitud contiene un campo no válido.",
     "invalid_receivers": "Uno o más receptores están fuera del alcance permitido.",
     "invalid_reason": "Se requiere un motivo para esta acción.",
     "invalid_to_state": "El estado destino no está permitido.",
+    "invalid_comment": "Se requiere un comentario para este traspaso.",
     "unauthenticated": "Tu sesión ha caducado. Inicia sesión de nuevo.",
     "denied": "No tienes permiso para realizar esta acción.",
     "human_required": "Esta acción requiere una persona.",

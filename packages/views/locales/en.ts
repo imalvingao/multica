@@ -27,6 +27,7 @@ import enUi from "./en/ui.json";
 import enSquads from "./en/squads.json";
 import enBilling from "./en/billing.json";
 import enTenant from "./en/tenant.json";
+import enCollab from "./en/collab.json";
 
 const resources: LocaleResources = {
   docs: enDocs,
@@ -57,6 +58,7 @@ const resources: LocaleResources = {
   squads: enSquads,
   billing: enBilling,
   tenant: enTenant,
+  collab: enCollab,
 };
 
 export default resources;

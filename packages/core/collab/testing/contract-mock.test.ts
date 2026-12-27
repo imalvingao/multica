@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError, setApiInstance } from "../../api";
 import {
-  COLLAB_API_BASE,
   createHandover,
   decideHandover,
   getHandover,
@@ -11,6 +10,7 @@ import {
   type HandoverScope,
 } from "../api";
 import type { SubjectRef } from "../schema";
+import { COLLAB_API_BASE } from "../types";
 import {
   CONTRACT_MOCK_IDS,
   createHandoverContractMock,

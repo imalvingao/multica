@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { isImeComposing } from "@multica/core/utils";
 import {
+  commentRequiredForTarget,
   createIdempotencyKey,
   hasDraftErrors,
   isCanonicalReceiverId,
@@ -89,6 +90,7 @@ export function CreateHandoverDialog({
     error: HandoverDraftError;
   } | null>(null);
   const [comment, setComment] = useState("");
+  const [commentTouched, setCommentTouched] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverError, setServerError] = useState<unknown>(null);
   const keyRef = useRef<string>("");
@@ -100,6 +102,7 @@ export function CreateHandoverDialog({
     setManualDraft({ user: "", agent: "" });
     setManualError(null);
     setComment("");
+    setCommentTouched(false);
     setSubmitted(false);
     setServerError(null);
     keyRef.current = createIdempotencyKey();
@@ -126,7 +129,10 @@ export function CreateHandoverDialog({
     () => validateHandoverDraft({ to_state: toState, receivers, comment }, config),
     [toState, receivers, comment, config],
   );
+  const commentRequired = commentRequiredForTarget(config, toState);
   const showErrors = submitted || selected.size > 0;
+  const showCommentError =
+    Boolean(draftErrors.comment) && (submitted || commentTouched);
 
   const changeToState = (value: string) => {
     setToState(value);
@@ -135,6 +141,7 @@ export function CreateHandoverDialog({
     setSelected(new Set());
     setManualDraft({ user: "", agent: "" });
     setManualError(null);
+    setCommentTouched(false);
     setSubmitted(false);
     setServerError(null);
     keyRef.current = createIdempotencyKey();
@@ -329,6 +336,12 @@ export function CreateHandoverDialog({
               <p className="text-caption text-muted-foreground">
                 {t(($) => $.create.receivers_hint)}
               </p>
+              <p
+                className="text-caption text-muted-foreground"
+                data-slot="receivers-frozen-hint"
+              >
+                {t(($) => $.create.receivers_frozen_hint)}
+              </p>
             </div>
             {hasCandidates ? (
               <div className="space-y-3">
@@ -446,15 +459,31 @@ export function CreateHandoverDialog({
 
           <div className="space-y-1.5">
             <Label htmlFor="handover-create-comment" className="text-caption text-muted-foreground">
-              {t(($) => $.create.comment_label)}
+              {commentRequired
+                ? t(($) => $.create.comment_label_required)
+                : t(($) => $.create.comment_label)}
             </Label>
             <Textarea
               id="handover-create-comment"
               value={comment}
-              onChange={(event) => setComment(event.target.value)}
+              onChange={(event) => {
+                setComment(event.target.value);
+                setCommentTouched(true);
+              }}
               placeholder={t(($) => $.create.comment_placeholder)}
               rows={2}
+              aria-required={commentRequired || undefined}
+              aria-invalid={showCommentError ? true : undefined}
             />
+            {showCommentError ? (
+              <p
+                className="text-label text-destructive"
+                role="alert"
+                data-slot="comment-required-error"
+              >
+                {t(($) => $.create.comment_required)}
+              </p>
+            ) : null}
           </div>
         </div>
         <DialogFooter>

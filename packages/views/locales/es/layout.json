@@ -16,7 +16,8 @@
     "settings": "Ajustes",
     "views": "Vistas",
     "docs": "Documentos",
-    "handovers": "Traspasos"
+    "handovers": "Traspasos",
+    "collab": "Requisitos"
   },
   "tab": {
     "issue": "Tarea",

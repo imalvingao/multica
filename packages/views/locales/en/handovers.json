@@ -169,7 +169,10 @@
     "add_receiver": "Add receiver",
     "selected_receivers": "Selected receivers",
     "remove": "Remove",
-    "remove_receiver": "Remove {{id}}"
+    "remove_receiver": "Remove {{id}}",
+    "comment_label_required": "Comment (required)",
+    "comment_required": "A comment is required for this handover.",
+    "receivers_frozen_hint": "Receivers are frozen after creation. To change them, reject or revoke this handover and start a new one."
   },
   "subject": {
     "initiate": "Start handover",
@@ -190,13 +193,15 @@
     "error": "Couldn't load handovers for this business object.",
     "retry": "Retry",
     "no_available_edge": "The template has no handover edge available from the current state.",
-    "roles_error": "Couldn't load role assignments for receiver scope."
+    "roles_error": "Couldn't load role assignments for receiver scope.",
+    "no_permission": "You don't have permission to start a handover."
   },
   "errors": {
     "invalid_field": "The request contains an invalid field.",
     "invalid_receivers": "One or more receivers are outside the allowed scope.",
     "invalid_reason": "A reason is required for this action.",
     "invalid_to_state": "The target state is not allowed.",
+    "invalid_comment": "A comment is required for this handover.",
     "unauthenticated": "Your session has expired. Sign in again.",
     "denied": "You don't have permission to perform this action.",
     "human_required": "This action requires a person.",

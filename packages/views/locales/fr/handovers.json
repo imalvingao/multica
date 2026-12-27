@@ -169,7 +169,10 @@
     "add_receiver": "Ajouter un destinataire",
     "selected_receivers": "Destinataires sélectionnés",
     "remove": "Retirer",
-    "remove_receiver": "Retirer {{id}}"
+    "remove_receiver": "Retirer {{id}}",
+    "comment_label_required": "Commentaire (obligatoire)",
+    "comment_required": "Un commentaire est requis pour ce transfert.",
+    "receivers_frozen_hint": "Les destinataires sont figés après la création. Pour les modifier, rejetez ou révoquez ce transfert puis relancez-en un."
   },
   "subject": {
     "initiate": "Lancer un transfert",
@@ -190,13 +193,15 @@
     "error": "Impossible de charger les transferts de cet objet.",
     "retry": "Réessayer",
     "no_available_edge": "Le modèle n'offre aucune transition de transfert depuis l'état actuel.",
-    "roles_error": "Impossible de charger les attributions de rôle pour le périmètre des destinataires."
+    "roles_error": "Impossible de charger les attributions de rôle pour le périmètre des destinataires.",
+    "no_permission": "Vous n'avez pas la permission de démarrer un transfert."
   },
   "errors": {
     "invalid_field": "La requête contient un champ invalide.",
     "invalid_receivers": "Un ou plusieurs destinataires sont hors du périmètre autorisé.",
     "invalid_reason": "Un motif est requis pour cette action.",
     "invalid_to_state": "L'état cible n'est pas autorisé.",
+    "invalid_comment": "Un commentaire est requis pour ce transfert.",
     "unauthenticated": "Votre session a expiré. Reconnectez-vous.",
     "denied": "Vous n'avez pas la permission d'effectuer cette action.",
     "human_required": "Cette action nécessite une personne.",

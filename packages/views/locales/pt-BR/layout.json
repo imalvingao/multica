@@ -16,7 +16,8 @@
     "settings": "Configurações",
     "views": "Visualizações",
     "docs": "Documentos",
-    "handovers": "Transferências"
+    "handovers": "Transferências",
+    "collab": "Requisitos"
   },
   "tab": {
     "issue": "Tarefa",

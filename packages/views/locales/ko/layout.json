@@ -16,7 +16,8 @@
     "settings": "설정",
     "views": "뷰",
     "docs": "문서",
-    "handovers": "인수인계"
+    "handovers": "인수인계",
+    "collab": "요구사항"
   },
   "tab": {
     "issue": "태스크",

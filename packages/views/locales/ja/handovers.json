@@ -169,7 +169,10 @@
     "add_receiver": "受信者を追加",
     "selected_receivers": "選択した受信者",
     "remove": "削除",
-    "remove_receiver": "{{id}} を削除"
+    "remove_receiver": "{{id}} を削除",
+    "comment_label_required": "コメント（必須）",
+    "comment_required": "このハンドオーバーにはコメントが必要です。",
+    "receivers_frozen_hint": "受信者は作成後に固定されます。変更するには拒否または取り消して再作成してください。"
   },
   "subject": {
     "initiate": "ハンドオーバーを開始",
@@ -190,13 +193,15 @@
     "error": "この対象オブジェクトのハンドオーバーを読み込めませんでした。",
     "retry": "再試行",
     "no_available_edge": "テンプレートには現在の状態から利用できる引き継ぎ遷移がありません。",
-    "roles_error": "受信者範囲のロール割り当てを読み込めませんでした。"
+    "roles_error": "受信者範囲のロール割り当てを読み込めませんでした。",
+    "no_permission": "ハンドオーバーを開始する権限がありません。"
   },
   "errors": {
     "invalid_field": "リクエストに無効な項目があります。",
     "invalid_receivers": "許可された範囲外の受信者が含まれています。",
     "invalid_reason": "この操作には理由が必要です。",
     "invalid_to_state": "移行先ステータスは許可されていません。",
+    "invalid_comment": "このハンドオーバーにはコメントが必要です。",
     "unauthenticated": "セッションの有効期限が切れました。再度サインインしてください。",
     "denied": "この操作を行う権限がありません。",
     "human_required": "この操作は人が行う必要があります。",

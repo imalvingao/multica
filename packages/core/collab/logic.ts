@@ -15,10 +15,10 @@ import {
   type ParsedReceiverDecisionStatus,
   type ReceiverDecision,
   type ReceiverKind,
-  type ScopeKind,
   type SubjectKind,
   type SubjectRef,
 } from "./schema";
+import type { ScopeKind } from "./types";
 
 export const HANDOVER_ACTION_SET: ReadonlySet<string> = new Set(HANDOVER_ACTIONS);
 
@@ -217,6 +217,7 @@ export interface HandoverDraft {
 export interface HandoverDraftErrors {
   to_state?: HandoverDraftError;
   receivers?: HandoverDraftError;
+  comment?: "required";
 }
 
 const CANONICAL_UUID_RE =
@@ -460,7 +461,31 @@ export function validateHandoverDraft(
     toState,
   );
   if (receiverError) errors.receivers = receiverError;
+  if (
+    commentRequiredForTarget(config, toState) &&
+    (draft.comment ?? "").trim().length === 0
+  ) {
+    errors.comment = "required";
+  }
   return errors;
+}
+
+/** True when the selected target edge requires a non-empty comment. */
+export function commentRequiredForTarget(
+  config: HandoverConfig,
+  toState?: string,
+): boolean {
+  const targets = config.targets ?? [];
+  if (targets.length > 0) {
+    const state = toState?.trim() ?? "";
+    const target = state
+      ? targets.find((item) => item.to_state === state)
+      : targets.length === 1
+        ? targets[0]
+        : undefined;
+    return target?.comment_required === true;
+  }
+  return config.comment_required === true;
 }
 
 export function hasDraftErrors(errors: HandoverDraftErrors): boolean {
@@ -693,9 +718,15 @@ export function readHandoverConfigFromTemplate(
       for (const edge of applicable) {
         const toState = typeof edge.to === "string" ? edge.to : "";
         const scope = readEdgeReceiverScope(edge.receiver_scope);
+        const commentRequired =
+          edge.comment_required === true || edge.requires_comment === true;
         if (toState.length > 0 && !seenTargets.has(toState)) {
           seenTargets.add(toState);
-          targets.push({ to_state: toState, scope });
+          targets.push({
+            to_state: toState,
+            comment_required: commentRequired,
+            scope,
+          });
         }
         if (!scope) {
           unrestricted = true;
@@ -746,6 +777,8 @@ export function readHandoverConfigFromTemplate(
         roles: roles.size > 0 ? [...roles] : legacy.roles,
         user_ids: userIDs.size > 0 ? [...userIDs] : legacy.user_ids,
         targets,
+        comment_required:
+          targets.length === 1 ? targets[0]?.comment_required === true : false,
         configured: true,
       };
     }
@@ -839,6 +872,8 @@ export function normalizeHandoverConfig(
     agents: readCandidates(scope.agents, "agent"),
     roles,
     user_ids: userIds,
+    comment_required:
+      record.comment_required === true || record.requires_comment === true,
     configured,
   };
 }

@@ -37,6 +37,11 @@ describe("bucketDiagnosticPath", () => {
 
   it("templates every workspace detail route", () => {
     expect(bucketDiagnosticPath("/acme/issues/MUL-5345")).toBe("/:slug/issues/:id");
+    expect(bucketDiagnosticPath("/acme/collab")).toBe("/:slug/collab");
+    expect(bucketDiagnosticPath("/acme/collab/new")).toBe("/:slug/collab/new");
+    expect(bucketDiagnosticPath("/acme/collab/requirements/r-1")).toBe(
+      "/:slug/collab/requirements/:id",
+    );
     expect(bucketDiagnosticPath("/acme/projects/p1")).toBe("/:slug/projects/:id");
     expect(bucketDiagnosticPath("/acme/autopilots/ap-7")).toBe("/:slug/autopilots/:id");
     expect(bucketDiagnosticPath("/acme/agents/agt_9")).toBe("/:slug/agents/:id");

@@ -42,6 +42,8 @@ export interface SubjectHandoverPanelProps {
   onChangeState?: () => void;
   onEditBaseline?: () => void;
   onDeleteReceivers?: () => void;
+  /** Called after the dialog creates a handover, so the host can refresh. */
+  onHandoverCreated?: () => void;
 }
 
 function fallbackScope(): HandoverScope {
@@ -57,6 +59,7 @@ export function SubjectHandoverPanel({
   onChangeState,
   onEditBaseline,
   onDeleteReceivers,
+  onHandoverCreated,
 }: SubjectHandoverPanelProps) {
   const { t } = useT("handovers");
   const p = useWorkspacePaths();
@@ -177,6 +180,14 @@ export function SubjectHandoverPanel({
             data-slot="handover-no-edge-hint"
           >
             {t(($) => $.subject.no_available_edge)}
+          </p>
+        ) : null}
+        {!canInitiate ? (
+          <p
+            className="text-label text-muted-foreground"
+            data-slot="handover-no-permission-hint"
+          >
+            {t(($) => $.subject.no_permission)}
           </p>
         ) : null}
         {rolesError ? (
@@ -364,7 +375,10 @@ export function SubjectHandoverPanel({
           scope={scope}
           subject={subject}
           config={effectiveConfig}
-          onCreated={refreshAll}
+          onCreated={() => {
+            refreshAll();
+            onHandoverCreated?.();
+          }}
           onRefresh={refreshAll}
         />
       ) : null}

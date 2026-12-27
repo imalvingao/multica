@@ -27,6 +27,7 @@ import koUi from "./ko/ui.json";
 import koSquads from "./ko/squads.json";
 import koBilling from "./ko/billing.json";
 import koTenant from "./ko/tenant.json";
+import koCollab from "./ko/collab.json";
 
 const resources: LocaleResources = {
   docs: koDocs,
@@ -57,6 +58,7 @@ const resources: LocaleResources = {
   squads: koSquads,
   billing: koBilling,
   tenant: koTenant,
+  collab: koCollab,
 };
 
 export default resources;

@@ -20,6 +20,7 @@ export function useHandoverErrorText(): (err: unknown) => string {
           if (field === "receivers") return t(($) => $.errors.invalid_receivers);
           if (field === "reason") return t(($) => $.errors.invalid_reason);
           if (field === "to_state") return t(($) => $.errors.invalid_to_state);
+          if (field === "comment") return t(($) => $.errors.invalid_comment);
           return t(($) => $.errors.invalid_field);
         case "UNAUTHENTICATED":
           return t(($) => $.errors.unauthenticated);
@@ -46,7 +47,6 @@ export function useHandoverErrorText(): (err: unknown) => string {
         case "EVIDENCE_REQUIRED":
           return t(($) => $.errors.evidence_required);
         case "RATE_LIMIT":
-        case "RATE_LIMITED":
           return t(($) => $.errors.rate_limit);
         case "SYNC_UNAVAILABLE":
           return t(($) => $.errors.sync_unavailable);

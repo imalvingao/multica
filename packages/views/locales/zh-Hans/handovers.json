@@ -169,7 +169,10 @@
     "add_receiver": "添加接收人",
     "selected_receivers": "已选接收人",
     "remove": "移除",
-    "remove_receiver": "移除 {{id}}"
+    "remove_receiver": "移除 {{id}}",
+    "comment_label_required": "备注（必填）",
+    "comment_required": "此交接必须填写备注。",
+    "receivers_frozen_hint": "接收人创建后即冻结；如需更换，请拒绝或撤销后重新发起交接。"
   },
   "subject": {
     "initiate": "发起交接",
@@ -190,13 +193,15 @@
     "error": "加载该业务对象的交接单失败。",
     "retry": "重试",
     "no_available_edge": "模板在当前状态下没有可用的交接流转。",
-    "roles_error": "加载接收人范围的角色分配失败。"
+    "roles_error": "加载接收人范围的角色分配失败。",
+    "no_permission": "你没有发起交接的权限。"
   },
   "errors": {
     "invalid_field": "请求包含无效字段。",
     "invalid_receivers": "存在不在允许范围内的接收人。",
     "invalid_reason": "此操作必须填写原因。",
     "invalid_to_state": "目标状态不被允许。",
+    "invalid_comment": "此交接必须填写备注。",
     "unauthenticated": "会话已过期，请重新登录。",
     "denied": "你没有执行此操作的权限。",
     "human_required": "此操作需要由人工执行。",

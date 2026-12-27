@@ -57,25 +57,38 @@ vi.mock("@multica/core/auth", () => ({
     selector({ user: { id: state.actorId } }),
 }));
 
-vi.mock("@multica/core/paths", () => ({
-  useCurrentWorkspace: () => ({
-    id: state.workspaceId,
-    slug: "acme",
-    name: "Acme",
-    tenant_id: state.tenantId,
-  }),
-  useWorkspacePaths: () => ({
-    handovers: () => "/acme/handovers",
-    handoverDetail: (id: string) => `/acme/handovers/${id}`,
-    inbox: () => "/acme/inbox",
-    issues: () => "/acme/issues",
-    issueDetail: (id: string) => `/acme/issues/${id}`,
-  }),
-}));
+vi.mock("@multica/core/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/paths")>();
+  return {
+    ...actual,
+    useCurrentWorkspace: () => ({
+      id: state.workspaceId,
+      slug: "acme",
+      name: "Acme",
+      tenant_id: state.tenantId,
+    }),
+    useWorkspaceSlug: () => "acme",
+    useWorkspacePaths: () => ({
+      handovers: () => "/acme/handovers",
+      handoverDetail: (id: string) => `/acme/handovers/${id}`,
+      inbox: () => "/acme/inbox",
+      issues: () => "/acme/issues",
+      issueDetail: (id: string) => `/acme/issues/${id}`,
+      collab: () => "/acme/collab",
+      collabNew: () => "/acme/collab/new",
+      collabRequirement: (id: string) => `/acme/collab/requirements/${id}`,
+    }),
+  };
+});
 
-vi.mock("@multica/core/tenant/store", () => ({
-  useCurrentTenantId: () => state.tenantId,
-}));
+vi.mock("@multica/core/tenant/store", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@multica/core/tenant/store")>();
+  return {
+    ...actual,
+    useCurrentTenantId: () => state.tenantId,
+  };
+});
 
 vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({
@@ -91,6 +104,8 @@ import { HandoverManagementPage } from "./handover-management-page";
 import { HandoverDetailPage } from "./handover-detail-page";
 import { SubjectHandoverPanel } from "./subject-handover-panel";
 import { renderWithProviders } from "./testing/harness";
+import { CollabRequirementDetailPage } from "../collab/requirement-detail-page";
+import type { NavigationAdapter } from "../navigation";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -579,7 +594,11 @@ describeLive("live UI + API integration against running collaboration API", () =
     expect(within(dialog).queryByText("Agents")).toBeNull();
 
     await user.click(within(dialog).getByRole("checkbox", { name: /Mina Member/ }));
-    await user.type(within(dialog).getByLabelText("Comment (optional)"), "panel live");
+    expect(within(dialog).getByLabelText("Comment (required)")).toHaveAttribute(
+      "aria-required",
+      "true",
+    );
+    await user.type(within(dialog).getByLabelText("Comment (required)"), "panel live");
     await user.click(within(dialog).getByRole("button", { name: "Create handover" }));
 
     const notice = await waitFor(() => {
@@ -846,7 +865,7 @@ describeLive("live UI + API integration against running collaboration API", () =
       ),
     ).not.toBeNull();
     await user.type(
-      within(dialog).getByLabelText("Comment (optional)"),
+      within(dialog).getByLabelText("Comment (required)"),
       "agent-only live",
     );
 
@@ -905,7 +924,7 @@ describeLive("live UI + API integration against running collaboration API", () =
       ),
     ).not.toBeNull();
     await user.type(
-      within(dialog).getByLabelText("Comment (optional)"),
+      within(dialog).getByLabelText("Comment (required)"),
       "user-only live",
     );
     await user.click(
@@ -924,5 +943,135 @@ describeLive("live UI + API integration against running collaboration API", () =
     expect(detail.to_state).toBe("closed");
     expect(detail.created_by).toBe(cfg.leadId);
     expect(receiverKeys(detail.receivers)).toEqual([`user:${cfg.memberId}`]);
+  });
+
+  it("T-10-C03/F-01 @10b-J: requirement detail page mounts handover panel, requires comment, locks entries and opens handover", async () => {
+    const user = userEvent.setup();
+    const pageType = `ui_page_${runId}`;
+    await createActiveTemplate(pageType, templateFixture({
+      kinds: ["user"],
+      roles: ["owner"],
+      user_ids: [cfg.memberId],
+    }));
+    const req = await createApprovedRequirement("detail page ui", {
+      type: pageType,
+      roles: [{ role: "owner", users: [cfg.leadId, cfg.memberId] }],
+    });
+
+    setActor("lead");
+    const pushed: string[] = [];
+    const navigation: NavigationAdapter = {
+      pathname: `/acme/collab/requirements/${req.id}`,
+      searchParams: new URLSearchParams(),
+      hash: "",
+      push: (path) => {
+        pushed.push(path);
+      },
+      replace: () => {},
+      back: () => {},
+      getShareableUrl: (path) => `https://app.test${path}`,
+    };
+    renderWithProviders(<CollabRequirementDetailPage requirementId={req.id} />, {
+      navigation,
+    });
+
+    expect(await screen.findByText(req.title)).toBeVisible();
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    const start = screen.getByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Target state")).toHaveValue("closed");
+    const commentLabel = within(dialog).getByLabelText("Comment (required)");
+    expect(commentLabel).toHaveAttribute("aria-required", "true");
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Mina Member/ }),
+      ).toBeInTheDocument();
+    });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("checkbox", { name: /Lee Lead/ }),
+    ).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Mina Member/ }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("A comment is required for this handover."),
+    ).toBeVisible();
+    expect((await requirementState(req.id)).handover_locked).toBe(false);
+
+    // The real server independently rejects a missing comment with field=comment.
+    const rejected = await raw(
+      "POST",
+      "/handovers",
+      "lead",
+      {
+        scope: scopeBody(),
+        subject: { kind: "requirement", id: req.id },
+        to_state: "closed",
+        receivers: [{ kind: "user", id: cfg.memberId }],
+      },
+      { "Idempotency-Key": createIdempotencyKey() },
+    );
+    expect(rejected.status).toBe(400);
+    const rejectedBody = asRecord(rejected.body);
+    expect(rejectedBody.code).toBe("INVALID_FIELD");
+    expect(rejectedBody.field).toBe("comment");
+    expect((await requirementState(req.id)).handover_locked).toBe(false);
+
+    await user.type(
+      within(dialog).getByLabelText("Comment (required)"),
+      "detail page live handover",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    const notice = await waitFor(() => {
+      const el = document.querySelector('[data-slot="handover-in-flight-notice"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const handoverId = notice.getAttribute("data-handover-id");
+    expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const panel = document.querySelector(
+      '[data-slot="subject-handover-panel"]',
+    ) as HTMLElement;
+    expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
+    for (const name of ["Change state", "Edit baseline", "Delete receivers"]) {
+      const button = within(panel).getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("data-locked", "true");
+    }
+    expect(
+      within(panel).getByText("Change state is locked while a handover is in flight."),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText("Baseline editing is locked while a handover is in flight."),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText("Deleting receivers is locked while a handover is in flight."),
+    ).toBeInTheDocument();
+
+    const openLink = within(notice).getByRole("link", { name: "Open handover" });
+    expect(openLink).toHaveAttribute("href", `/acme/handovers/${handoverId}`);
+    await user.click(openLink);
+    expect(pushed).toContain(`/acme/handovers/${handoverId}`);
+
+    const locked = await requirementState(req.id);
+    expect(locked.handover_locked).toBe(true);
+    expect(locked.handover_id).toBe(handoverId);
+    const detail = await handoverData(String(handoverId));
+    expect(detail.to_state).toBe("closed");
+    expect(detail.created_by).toBe(cfg.leadId);
+    expect(receiverKeys(detail.receivers)).toEqual([`user:${cfg.memberId}`]);
+    expect(detail.comment).toBe("detail page live handover");
   });
 });

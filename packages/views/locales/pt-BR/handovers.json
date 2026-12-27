@@ -169,7 +169,10 @@
     "add_receiver": "Adicionar destinatário",
     "selected_receivers": "Destinatários selecionados",
     "remove": "Remover",
-    "remove_receiver": "Remover {{id}}"
+    "remove_receiver": "Remover {{id}}",
+    "comment_label_required": "Comentário (obrigatório)",
+    "comment_required": "É necessário um comentário para esta transferência.",
+    "receivers_frozen_hint": "Os destinatários ficam congelados após a criação. Para alterá-los, rejeite ou revogue esta transferência e inicie uma nova."
   },
   "subject": {
     "initiate": "Iniciar transferência",
@@ -190,13 +193,15 @@
     "error": "Não foi possível carregar as transferências deste objeto.",
     "retry": "Tentar novamente",
     "no_available_edge": "O modelo não tem nenhuma transição de repasse disponível a partir do estado atual.",
-    "roles_error": "Não foi possível carregar as atribuições de papel para o escopo de destinatários."
+    "roles_error": "Não foi possível carregar as atribuições de papel para o escopo de destinatários.",
+    "no_permission": "Você não tem permissão para iniciar uma transferência."
   },
   "errors": {
     "invalid_field": "A solicitação contém um campo inválido.",
     "invalid_receivers": "Um ou mais destinatários estão fora do escopo permitido.",
     "invalid_reason": "Um motivo é obrigatório para esta ação.",
     "invalid_to_state": "O estado de destino não é permitido.",
+    "invalid_comment": "É necessário um comentário para esta transferência.",
     "unauthenticated": "Sua sessão expirou. Faça login novamente.",
     "denied": "Você não tem permissão para realizar esta ação.",
     "human_required": "Esta ação requer uma pessoa.",

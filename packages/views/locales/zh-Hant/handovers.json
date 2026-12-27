@@ -169,7 +169,10 @@
     "add_receiver": "新增接收人",
     "selected_receivers": "已選接收人",
     "remove": "移除",
-    "remove_receiver": "移除 {{id}}"
+    "remove_receiver": "移除 {{id}}",
+    "comment_label_required": "備註（必填）",
+    "comment_required": "此交接必須填寫備註。",
+    "receivers_frozen_hint": "接收人建立後即凍結；如需更換，請拒絕或撤銷後重新發起交接。"
   },
   "subject": {
     "initiate": "發起交接",
@@ -190,13 +193,15 @@
     "error": "載入此業務物件的交接單失敗。",
     "retry": "重試",
     "no_available_edge": "範本在目前狀態下沒有可用的交接流轉。",
-    "roles_error": "載入接收人範圍的角色指派失敗。"
+    "roles_error": "載入接收人範圍的角色指派失敗。",
+    "no_permission": "你沒有發起交接的權限。"
   },
   "errors": {
     "invalid_field": "請求包含無效欄位。",
     "invalid_receivers": "存在不在允許範圍內的接收人。",
     "invalid_reason": "此操作必須填寫原因。",
     "invalid_to_state": "目標狀態不被允許。",
+    "invalid_comment": "此交接必須填寫備註。",
     "unauthenticated": "工作階段已過期，請重新登入。",
     "denied": "你沒有執行此操作的權限。",
     "human_required": "此操作需要由人工執行。",

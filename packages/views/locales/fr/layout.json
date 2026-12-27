@@ -16,7 +16,8 @@
     "settings": "Paramètres",
     "views": "Vues",
     "docs": "Documents",
-    "handovers": "Transferts"
+    "handovers": "Transferts",
+    "collab": "Exigences"
   },
   "tab": {
     "issue": "Tâche",

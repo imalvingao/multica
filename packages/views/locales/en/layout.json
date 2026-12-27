@@ -16,7 +16,8 @@
     "settings": "Settings",
     "views": "Views",
     "docs": "Docs",
-    "handovers": "Handovers"
+    "handovers": "Handovers",
+    "collab": "Requirements"
   },
   "tab": {
     "issue": "Issue",

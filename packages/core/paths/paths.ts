@@ -65,6 +65,9 @@ function workspaceScoped(slug: string) {
     composeIssue: (draftId: string) => `${ws}/compose/${encode(draftId)}`,
     issues: () => `${ws}/issues`,
     issueDetail: (ref: IssueRouteRef) => `${ws}/issues/${encode(ref)}`,
+    collab: () => `${ws}/collab`,
+    collabNew: () => `${ws}/collab/new`,
+    collabRequirement: (id: string) => `${ws}/collab/requirements/${encode(id)}`,
     // Opens the newest upload of the deliverable named `filename` on this
     // issue. Addresses the file by name, not by attachment id, so the link
     // keeps pointing at the latest version as new ones are uploaded.

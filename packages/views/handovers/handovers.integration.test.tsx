@@ -786,6 +786,76 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
     });
   });
 
+  it("requires a comment on a comment_required target edge and maps server field=comment errors", async () => {
+    const user = userEvent.setup();
+    setupMock({
+      templateConfig: {
+        require_handover: true,
+        to_states: ["closed"],
+        edges: [
+          {
+            from: "approved",
+            to: "closed",
+            handover_required: true,
+            comment_required: true,
+            receiver_scope: { kinds: ["user"], roles: ["owner"] },
+          },
+        ],
+      },
+    });
+    mock.setRequirementRoles(subjectA.id, [
+      {
+        role: "owner",
+        users: [CONTRACT_MOCK_IDS.actorId, CONTRACT_MOCK_IDS.receiverId],
+      },
+    ]);
+
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} currentState="approved" />,
+    );
+    const start = await screen.findByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    const dialog = await screen.findByRole("dialog");
+    const commentInput = within(dialog).getByLabelText("Comment (required)");
+    expect(commentInput).toHaveAttribute("aria-required", "true");
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: /Riley Mock/ }),
+      ).toBeInTheDocument();
+    });
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: /Riley Mock/ }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("A comment is required for this handover."),
+    ).toBeInTheDocument();
+    expect(commentInput).toHaveAttribute("aria-invalid", "true");
+    expect(mock.listHandoverRecords()).toHaveLength(0);
+
+    await user.type(commentInput, "ready to close");
+    expect(
+      within(dialog).queryByText("A comment is required for this handover."),
+    ).toBeNull();
+    mock.failNext({
+      status: 400,
+      code: "INVALID_FIELD",
+      field: "comment",
+      message: "comment is required",
+      times: 1,
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create handover" }),
+    );
+    expect(
+      await within(dialog).findByText("A comment is required for this handover."),
+    ).toBeInTheDocument();
+    expect(mock.listHandoverRecords()).toHaveLength(0);
+  });
+
   it("keeps an empty role ∩ user_ids intersection empty and never falls back to unrestricted receivers", async () => {
     const user = userEvent.setup();
     setupMock({
@@ -978,7 +1048,7 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
     ).toBeDisabled();
   });
 
-  it("disables Start when the host knows the actor cannot initiate handovers", async () => {
+  it("disables Start with a reason when the host knows the actor cannot initiate handovers", async () => {
     renderWithProviders(
       <SubjectHandoverPanel
         subject={subjectB}
@@ -987,6 +1057,9 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
       />,
     );
     expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      await screen.findByText("You don't have permission to start a handover."),
+    ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Start handover" }),
     ).toBeDisabled();
@@ -1056,7 +1129,7 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
     ).toBeNull();
   });
 
-  it("maps both RATE_LIMITED and RATE_LIMIT errors to the localized rate-limit message", async () => {
+  it("maps the official RATE_LIMIT error to the localized rate-limit message", async () => {
     const user = userEvent.setup();
     const handover = mock.seedHandover({
       subject: subjectA,
@@ -1071,7 +1144,7 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
     const dialog = await screen.findByRole("dialog");
     mock.failNext({
       status: 429,
-      code: "RATE_LIMITED",
+      code: "RATE_LIMIT",
       message: "too many requests",
     });
     await user.click(
@@ -1082,22 +1155,6 @@ describe("handover contract hardening (T-10-C01/C03 @10b-M)", () => {
         "Too many requests. Wait a moment and try again.",
       ),
     ).toBeInTheDocument();
-
-    mock.failNext({
-      status: 429,
-      code: "RATE_LIMIT",
-      message: "too many requests",
-    });
-    await user.click(
-      within(dialog).getByRole("button", { name: "Send reminder" }),
-    );
-    await waitFor(() =>
-      expect(
-        within(dialog).getByText(
-          "Too many requests. Wait a moment and try again.",
-        ),
-      ).toBeInTheDocument(),
-    );
     expect(mock.getHandoverRecord(handover.id)?.reminds ?? []).toHaveLength(0);
   });
 

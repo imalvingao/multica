@@ -19,7 +19,11 @@ export function makeNavigationAdapter(
 
 export function renderWithProviders(
   ui: ReactElement,
-  options: { pathname?: string; queryClient?: QueryClient } = {},
+  options: {
+    pathname?: string;
+    queryClient?: QueryClient;
+    navigation?: NavigationAdapter;
+  } = {},
 ) {
   const client =
     options.queryClient ??
@@ -31,7 +35,9 @@ export function renderWithProviders(
     });
   return renderWithI18n(
     <QueryClientProvider client={client}>
-      <NavigationProvider value={makeNavigationAdapter(options.pathname)}>
+      <NavigationProvider
+        value={options.navigation ?? makeNavigationAdapter(options.pathname)}
+      >
         {ui}
       </NavigationProvider>
     </QueryClientProvider>,

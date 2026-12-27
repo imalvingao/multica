@@ -24,10 +24,10 @@ import type {
   ReceiverDecision,
   ReceiverKind,
   RemindRecord,
-  ScopeKind,
   SubjectKind,
   SubjectRef,
 } from "../schema";
+import type { ScopeKind } from "../types";
 
 export const MOCK_API_BASE = "/api/collab/v1";
 

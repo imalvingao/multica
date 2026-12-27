@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/errors";
-import { applyDecisionToHandover, allowedActionsForHandover, configNeedsRequirementRoles, deriveReceiverRows, findInFlightHandoverForSubject, isCanonicalReceiverId, matchesHandoverSearch, mergeRoleUsersIntoConfig, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, receiverOptionsForTarget, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
+import { applyDecisionToHandover, allowedActionsForHandover, commentRequiredForTarget, configNeedsRequirementRoles, deriveReceiverRows, findInFlightHandoverForSubject, isCanonicalReceiverId, matchesHandoverSearch, mergeRoleUsersIntoConfig, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, receiverOptionsForTarget, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
 import type { Handover, HandoverConfig } from "./schema";
 
 const ACTOR = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -517,6 +517,7 @@ describe("per-target receiver scope", () => {
     targets: [
       {
         to_state: "B",
+        comment_required: false,
         scope: {
           kinds: ["user"],
           roles: ["owner"],
@@ -527,6 +528,7 @@ describe("per-target receiver scope", () => {
       },
       {
         to_state: "C",
+        comment_required: false,
         scope: {
           kinds: ["user", "agent"],
           roles: ["reviewer"],
@@ -613,6 +615,7 @@ describe("per-target receiver scope", () => {
         targets: [
           {
             to_state: "C",
+            comment_required: false,
             scope: {
               kinds: ["user"],
               roles: ["reviewer"],
@@ -645,6 +648,7 @@ describe("per-target receiver scope", () => {
       targets: [
         {
           to_state: "done",
+          comment_required: false,
           scope: {
             kinds: ["agent"],
             roles: [],
@@ -673,6 +677,7 @@ describe("per-target receiver scope", () => {
       targets: [
         {
           to_state: "done",
+          comment_required: false,
           scope: {
             kinds: ["user"],
             roles: [],
@@ -705,6 +710,7 @@ describe("per-target receiver scope", () => {
           targets: [
             {
               to_state: "B",
+              comment_required: false,
               scope: {
                 kinds: ["user", "agent"],
                 roles: ["owner"],
@@ -755,6 +761,7 @@ describe("per-target receiver scope", () => {
     expect(parsed?.targets).toEqual([
       {
         to_state: "closed",
+        comment_required: false,
         scope: {
           kinds: ["user"],
           roles: ["owner"],
@@ -765,6 +772,7 @@ describe("per-target receiver scope", () => {
       },
       {
         to_state: "returned",
+        comment_required: false,
         scope: {
           kinds: ["agent"],
           roles: [],
@@ -775,6 +783,76 @@ describe("per-target receiver scope", () => {
       },
     ]);
     expect(parsed?.to_states).toEqual(["closed", "returned"]);
+  });
+
+  it("reads comment_required per target edge and validates the selected edge", () => {
+    const raw = {
+      items: [
+        {
+          type: "workflow",
+          edges: [
+            {
+              from: "approved",
+              to: "closed",
+              handover_required: true,
+              comment_required: true,
+              receiver_scope: { kinds: ["user"], roles: ["owner"] },
+            },
+            {
+              from: "approved",
+              to: "returned",
+              handover_required: true,
+              comment_required: false,
+              receiver_scope: { kinds: ["user"], roles: ["owner"] },
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = readHandoverConfigFromTemplate(raw, "requirement", {
+      currentState: "approved",
+    });
+    expect(parsed?.targets?.map((target) => [target.to_state, target.comment_required])).toEqual([
+      ["closed", true],
+      ["returned", false],
+    ]);
+    expect(commentRequiredForTarget(parsed!, "closed")).toBe(true);
+    expect(commentRequiredForTarget(parsed!, "returned")).toBe(false);
+    const merged = mergeRoleUsersIntoConfig(parsed!, [
+      { role: "owner", users: [RECEIVER] },
+    ]);
+    expect(
+      validateHandoverDraft(
+        { to_state: "closed", receivers: [{ kind: "user", id: RECEIVER }] },
+        merged,
+      ),
+    ).toEqual({ comment: "required" });
+    expect(
+      validateHandoverDraft(
+        {
+          to_state: "closed",
+          receivers: [{ kind: "user", id: RECEIVER }],
+          comment: "   ",
+        },
+        merged,
+      ),
+    ).toEqual({ comment: "required" });
+    expect(
+      validateHandoverDraft(
+        {
+          to_state: "closed",
+          receivers: [{ kind: "user", id: RECEIVER }],
+          comment: "ready to close",
+        },
+        merged,
+      ),
+    ).toEqual({});
+    expect(
+      validateHandoverDraft(
+        { to_state: "returned", receivers: [{ kind: "user", id: RECEIVER }] },
+        merged,
+      ),
+    ).toEqual({});
   });
 });
 

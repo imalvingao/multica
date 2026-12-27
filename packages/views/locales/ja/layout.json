@@ -16,7 +16,8 @@
     "settings": "設定",
     "views": "ビュー",
     "docs": "ドキュメント",
-    "handovers": "ハンドオーバー"
+    "handovers": "ハンドオーバー",
+    "collab": "要件"
   },
   "tab": {
     "issue": "タスク",
