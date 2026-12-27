@@ -1,5 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { collabTemplateApi, type CollabUpdateOptions } from "./api";
+import { collabGateApi } from "./gates-api";
+import type {
+  CollabGateSubmitInput,
+  CollabGateVoteInput,
+  GateRecord,
+} from "./gates";
 import { collabKeys, type CollabIdentity } from "./queries";
 import type { CollabScope, CollabTemplateConfig, CollabTemplateRecord } from "./schema";
 
@@ -115,5 +121,51 @@ export function useArchiveActiveCollabTemplate(identity: CollabIdentity, scope: 
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: collabKeys.all() });
     },
+  });
+}
+
+function cacheGateRecord(
+  qc: ReturnType<typeof useQueryClient>,
+  identity: CollabIdentity,
+  scope: CollabScope,
+  record: GateRecord,
+) {
+  const effectiveScope = record.scope.tenant_id ? record.scope : scope;
+  qc.setQueryData(collabKeys.gate(identity, effectiveScope, record.id), record);
+  void qc.invalidateQueries({ queryKey: collabKeys.all() });
+}
+
+export interface SubmitCollabGateVariables {
+  input: CollabGateSubmitInput;
+  idempotencyKey?: string;
+}
+
+export interface VoteCollabGateVariables {
+  id: string;
+  input: CollabGateVoteInput;
+  rev: number;
+  idempotencyKey?: string;
+}
+
+export function useSubmitCollabGate(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: SubmitCollabGateVariables) =>
+      collabGateApi.submitGate(variables.input, {
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => cacheGateRecord(qc, identity, scope, record),
+  });
+}
+
+export function useVoteCollabGate(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: VoteCollabGateVariables) =>
+      collabGateApi.voteGate(variables.id, variables.input, {
+        rev: variables.rev,
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => cacheGateRecord(qc, identity, scope, record),
   });
 }

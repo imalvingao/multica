@@ -1608,6 +1608,7 @@ function GatesTab({
         <div className="flex flex-col gap-1">
           <h3 className="text-label font-medium">{t(($) => $.gatesTab.title)}</h3>
           <p className="text-caption text-muted-foreground">{t(($) => $.gatesTab.description)}</p>
+          <p className="text-caption text-muted-foreground">{t(($) => $.gatesTab.policySummary)}</p>
         </div>
         <Button
           size="sm"

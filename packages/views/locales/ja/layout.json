@@ -16,7 +16,8 @@
     "settings": "設定",
     "views": "ビュー",
     "docs": "ドキュメント",
-    "collab_templates": "要件テンプレート"
+    "collab_templates": "要件テンプレート",
+    "collab_checks": "ステージチェック"
   },
   "tab": {
     "issue": "タスク",

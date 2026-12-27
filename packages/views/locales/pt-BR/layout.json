@@ -16,7 +16,8 @@
     "settings": "Configurações",
     "views": "Visualizações",
     "docs": "Documentos",
-    "collab_templates": "Modelos de requisitos"
+    "collab_templates": "Modelos de requisitos",
+    "collab_checks": "Verificações de etapa"
   },
   "tab": {
     "issue": "Tarefa",

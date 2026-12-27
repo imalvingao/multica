@@ -16,7 +16,8 @@
     "settings": "Ajustes",
     "views": "Vistas",
     "docs": "Documentos",
-    "collab_templates": "Plantillas de requisitos"
+    "collab_templates": "Plantillas de requisitos",
+    "collab_checks": "Controles de etapa"
   },
   "tab": {
     "issue": "Tarea",

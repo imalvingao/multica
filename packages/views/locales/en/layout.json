@@ -16,7 +16,8 @@
     "settings": "Settings",
     "views": "Views",
     "docs": "Docs",
-    "collab_templates": "Requirement templates"
+    "collab_templates": "Requirement templates",
+    "collab_checks": "Stage checks"
   },
   "tab": {
     "issue": "Issue",

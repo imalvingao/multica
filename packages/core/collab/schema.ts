@@ -375,4 +375,4 @@ export function parseCollabTemplateList(raw: unknown): CollabTemplateList {
   return CollabTemplateListSchema.parse(raw);
 }
 
-export { nullableString };
+export { boolWithDefault, nullableString, numberWithDefault, stringWithDefault };

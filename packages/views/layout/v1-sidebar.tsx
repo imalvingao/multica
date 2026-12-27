@@ -42,6 +42,7 @@ import {
   Inbox,
   Layers,
   Link2,
+  ListChecks,
   ListTodo,
   Lock,
   MessageSquare,
@@ -1201,6 +1202,7 @@ function V1WorkspaceSidebarContent({
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -1898,12 +1900,20 @@ function V1WorkspaceSidebarContent({
             />
           ) : null}
           {wsId && !layoutLoading && !guest ? (
-            <TopNavRow
-              href={p.collabTemplates()}
-              icon={Layers}
-              label={t(($) => $.nav.collab_templates)}
-              active={onCollab}
-            />
+            <>
+              <TopNavRow
+                href={p.collabTemplates()}
+                icon={Layers}
+                label={t(($) => $.nav.collab_templates)}
+                active={onCollab}
+              />
+              <TopNavRow
+                href={p.collabChecks()}
+                icon={ListChecks}
+                label={t(($) => $.nav.collab_checks)}
+                active={onCollabChecks}
+              />
+            </>
           ) : null}
         </ul>
 
@@ -2232,6 +2242,7 @@ function V1CollapsedRailContent({
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -2568,16 +2579,28 @@ function V1CollapsedRailContent({
           </TooltipHint>
         ) : null}
         {wsId && !layoutLoading && !guest ? (
-          <TooltipHint label={t(($) => $.nav.collab_templates)} side="right">
-            <AppLink
-              href={p.collabTemplates()}
-              aria-label={t(($) => $.nav.collab_templates)}
-              aria-current={onCollab ? "page" : undefined}
-              className={railItemClass(onCollab)}
-            >
-              <Layers aria-hidden="true" className="size-[16px]" />
-            </AppLink>
-          </TooltipHint>
+          <>
+            <TooltipHint label={t(($) => $.nav.collab_templates)} side="right">
+              <AppLink
+                href={p.collabTemplates()}
+                aria-label={t(($) => $.nav.collab_templates)}
+                aria-current={onCollab ? "page" : undefined}
+                className={railItemClass(onCollab)}
+              >
+                <Layers aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_checks)} side="right">
+              <AppLink
+                href={p.collabChecks()}
+                aria-label={t(($) => $.nav.collab_checks)}
+                aria-current={onCollabChecks ? "page" : undefined}
+                className={railItemClass(onCollabChecks)}
+              >
+                <ListChecks aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+          </>
         ) : null}
 
         {!layoutLoading && readySections(orderedRailSections, hiddenSectionSet, {

@@ -101,7 +101,8 @@
     "migration": "迁移",
     "settings": "设置",
     "backToApp": "返回应用",
-    "apply": "申请企业入驻"
+    "apply": "申请企业入驻",
+    "collabChecks": "阶段检查"
   },
   "config": {
     "logModeBanner": "一个或多个验证渠道当前运行在日志模式。该模式仅用于受控试运行——正式开放入驻前请配置真实渠道。",

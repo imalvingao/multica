@@ -74,6 +74,7 @@ function workspaceScoped(slug: string) {
     projectDetail: (id: string) => `${ws}/projects/${encode(id)}`,
     autopilots: () => `${ws}/autopilots`,
     collabTemplates: () => `${ws}/collab/templates`,
+    collabChecks: () => `${ws}/collab/checks`,
     autopilotDetail: (id: string) => `${ws}/autopilots/${encode(id)}`,
     agents: () => `${ws}/agents`,
     // Step 1 of agent creation: choose where the agent runs.
@@ -154,6 +155,7 @@ export const paths = {
   tenantInvitations: (tenantId: string) => `/tenants/${encode(tenantId)}/invitations`,
   tenantWorkspaces: (tenantId: string) => `/tenants/${encode(tenantId)}/workspaces`,
   tenantCollabTemplates: (tenantId: string) => `/tenants/${encode(tenantId)}/collab/templates`,
+  tenantCollabChecks: (tenantId: string) => `/tenants/${encode(tenantId)}/collab/checks`,
   tenantAgents: (tenantId: string) => `/tenants/${encode(tenantId)}/agents`,
   tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
   tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,

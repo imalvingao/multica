@@ -16,7 +16,8 @@
     "settings": "Paramètres",
     "views": "Vues",
     "docs": "Documents",
-    "collab_templates": "Modèles de requirements"
+    "collab_templates": "Modèles de requirements",
+    "collab_checks": "Contrôles d'étape"
   },
   "tab": {
     "issue": "Tâche",

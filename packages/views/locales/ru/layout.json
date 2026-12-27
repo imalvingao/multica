@@ -16,7 +16,8 @@
     "settings": "Настройки",
     "views": "Представления",
     "docs": "Документы",
-    "collab_templates": "Шаблоны требований"
+    "collab_templates": "Шаблоны требований",
+    "collab_checks": "Проверки этапов"
   },
   "tab": {
     "issue": "Задача",

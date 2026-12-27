@@ -101,7 +101,8 @@
     "migration": "Migração",
     "settings": "Configurações",
     "backToApp": "Voltar ao app",
-    "apply": "Solicitar uma empresa"
+    "apply": "Solicitar uma empresa",
+    "collabChecks": "Verificações de etapa"
   },
   "config": {
     "logModeBanner": "Um ou mais canais de verificação estão em modo de log. Isso é apenas para testes controlados — configure um canal real antes de abrir o cadastro.",
