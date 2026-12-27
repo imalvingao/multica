@@ -33,6 +33,8 @@ The first T-09b delivery used v0.1 field assumptions. Those were reconciled agai
 | Dispatch | `assignee` and `stage` required; generate issue assumed | `generate_issue: true` is rejected `400 INVALID_FIELD` in association-only mode; dispatch returns detail with `dispatch` and links; `rev` increments | UI dispatch dialog supports association-only assignee/stage/issue/sub-issue fields; live UI dispatch returned 200 and rendered stage/assignee |
 | Trace fields | `trace.iteration`/`trace.release` described only as nullable | Real server returns scalar UUID strings (or null) for `trace.iteration`/`trace.release`; arrays are UUID strings | Lenient `StoryTraceSchema` accepts nullable strings; live detail rendered requirement title, baseline, solution refs, issues, runs, PRs, evidence IDs |
 | Status codes / trace | Unspecified | Create 201; GET/PATCH/link/dispatch/DELETE 200; `X-Trace-ID` matches `trace_id`; writes require `Idempotency-Key` and resource writes require `If-Match` | API client sends both headers; captured trace IDs below |
+| Primary issue default (second-round review P2 T-09-C02@09b-M/J) | Detail fell back to the first `kind=issue` link when no link had `primary: true`, showing it as main issue and pre-filling it as the dispatch main issue | Only an explicit `primary: true` issue link is the main issue; with no primary, the main issue and dispatch main-issue default stay empty, while all non-primary issue links remain preserved and jumpable | `story-detail-page.tsx` uses only an explicit primary; contract and page tests cover non-primary preservation, empty dispatch defaults, and unique primary promotion; real API and browser re-verified below; fixed in code commit `8d3d4e896` |
+| Archived story lifecycle (second-round review P2 T-09-C01@09b-M) | Mock tracked archived stories in a separate in-memory set, did not increment `rev` on archive, and treated archived detail and a second archive as 404 | Real server archive returns HTTP 200 envelope with `rev+1`, `archived_at`, `allowed_actions: []`; same-key replay returns the cached response without incrementing `rev`; default list hides archived stories while `include_archived=true` and detail GET remain readable (200); new-key PATCH/links/dispatch/archive on an archived story return 422 `INVALID_EDGE`; stale `If-Match` on an active story returns 409 `REV_CONFLICT` | `mock.ts` now derives archived state solely from `story.archived_at`, increments `rev` on archive, preserves the archive envelope and replay semantics, and mirrors the 422/409 branches; contract tests and live API re-verification below; fixed in code commit `8d3d4e896` |
 
 Review notes for the system architect (implemented compatibly, no blocking divergence found):
 
@@ -242,3 +244,70 @@ All screenshots were captured against the isolated environment with synthetic da
 - Verified flows used an admin caller with full permissions in one isolated workspace. Role-limited UI behavior is covered by mock/unit tests and the live server's server-authoritative `403`/`allowed_actions` contract; a full multi-user role matrix, archived-epic mutation matrix, and live external run/PR services were not part of this run.
 - The isolated template had an empty `story_state_linkage` map, so the live browser detail displayed `State link —`; state-linkage map rendering is covered by the page/contract mock tests, and story-state-to-epic-state linkage is implemented by T-09a on the server.
 - No production data, real credentials, or live third-party services were used. Contract mock results are explicitly separated from the real backend results above.
+
+## Second-round review fix addendum (2026-12-28)
+
+Second-round review returned two frontend-only P2 defects on fixed code commit `d4971e5b9a3bebe50ce431619037fdebece49472`. Both were fixed without changing server code, permissions, or the API contract in fixed code commit `8d3d4e896bcac2b8b73c1029c984115764ac51dd` (this document addendum is a separate follow-up commit). The original record above is preserved.
+
+### Fixes
+
+1. **T-09-C02@09b-M/J — explicit primary only.** `packages/views/collab/story-detail-page.tsx` no longer falls back to `issueLinks[0]`. When no issue link has `primary: true`, the detail main issue and dispatch main-issue default stay empty, and every non-primary issue link remains listed and jumpable as a sub-issue. The link dialog starts with an empty main issue and only promotes an issue when the user sets it as primary.
+2. **T-09-C01@09b-M — archive lifecycle matches the server.** `packages/core/collab/mock.ts` removed the separate `archivedIds` set and now uses `story.archived_at` as the single source of truth: archive returns a 200 envelope at `rev+1` with `archived_at` and `allowed_actions: []`; same-key replay returns the cached response without bumping `rev`; default list hides archived stories while `include_archived=true` and detail GET still return them; new-key mutations on an archived story return 422 `INVALID_EDGE`; stale `If-Match` on an active story returns 409 `REV_CONFLICT`. The test-only exposed `archivedIds` is now a derived getter over story state.
+
+### Automated tests added and re-executed
+
+- New contract-mock cases in `packages/core/collab/collab.contract.test.ts`:
+  - `preserves explicit non-primary issue links and promotes exactly one primary on request`
+  - `archives with If-Match returning an envelope with empty allowed_actions, then hides it from active lists only`
+- New page case in `packages/views/collab/collab-pages.test.tsx`:
+  - `does not promote a non-primary issue link into the main issue or dispatch default`
+- Re-executed after the fixes (no test was skipped):
+  - `pnpm --filter @multica/core exec vitest run collab/collab.contract.test.ts paths/route-icons.test.ts paths/spaces.test.ts --reporter=dot` — 3 files, **44 tests passed** (contract suite: **20 tests**, one added).
+  - `pnpm --filter @multica/views exec vitest run collab/collab-pages.test.tsx locales/parity.test.ts locales/copy-hygiene.test.ts --reporter=dot` — 3 files, **503 tests passed** (page suite: **19 tests**, one added; locale parity/hygiene: 484).
+  - `pnpm --filter @multica/views exec vitest run search/search-command.test.tsx search/search-command.visibility.test.tsx --reporter=dot` — 2 files, **140 tests passed**.
+  - `pnpm --filter @multica/views exec vitest run layout/panels/work-panel.test.tsx layout/global-shortcuts.chat.test.tsx --reporter=dot` — 2 files, **65 tests passed**.
+  - `pnpm --filter @multica/desktop exec vitest run src/renderer/src/routes.test.ts --reporter=dot` — 1 file, **40 tests passed**.
+  - `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck`, `pnpm --filter @multica/web typecheck` — all passed.
+  - `pnpm lint` — passed (0 errors; 20 pre-existing warnings, none in the collab change set).
+  - `pnpm check:ui-tokens` and `pnpm check:ui-motion` — clean (1735 source files checked each).
+  - `git diff --check` — clean.
+
+### Real T-09a API re-verification (second round)
+
+The same isolated PostgreSQL 16 database and Go server built from T-09a commit `79b3a094b` were used in a fresh isolated tenant/workspace with synthetic data only. Requirement `30a46511-559e-4664-b5ae-180e1252b1d0`, baseline `3192176c-5b37-43e0-8d69-23317bdfa831` (confirmation event `e79b2d04-0032-4803-85c1-edd2b5999397`), epic `7400dab5-1a68-4fff-9848-352152892518`, solution `4ee9d3e3-77c9-49f7-8f23-d671650d25c5`, synthetic issues `COLL-5` (`01a2b8b2-b7ae-7ee8-ad66-6a294644cb52`) and `COLL-6` (`01a2b8b2-b7b7-7349-bfe4-6f79cd20c8be`).
+
+| Scenario | Real API calls | Result | Trace ID(s) |
+| --- | --- | --- | --- |
+| Preserve non-primary issue links | Create story `83b6de56-ce4f-4261-918f-b05c3e3f469f` (rev 1); link `COLL-5` `primary:false` (rev 2); link `COLL-6` `primary:false` (rev 3); GET detail | Both links stay `primary:false`; refresh returns two issue links with no primary | `5c38df0a268a/3SmkUnB5pM-000086`, `-000087`, `-000088`, `-000089` |
+| Explicit primary promotion and switch | Link `COLL-5` `primary:true` (rev 4); link `COLL-6` `primary:true` (rev 5); GET detail | Exactly one primary each time; after refresh `COLL-6` is the only primary and `COLL-5` remains linked as `primary:false` | `-000090`, `-000092` |
+| Stale active revision | PATCH active story with `If-Match: 1` and a new idempotency key | 409 `REV_CONFLICT` | `-000093` |
+| Archive envelope and increment | Archive story `87b3071b-3976-4b74-b817-d843687535ee` from rev 2 with `If-Match: 2` and key K | 200; `rev: 3`; `archived_at: 2026-12-27T18:10:50Z`; `allowed_actions: []` | `-000097` |
+| Archive idempotent replay | Repeat DELETE with same key K and stale `If-Match: 2` | 200; `rev: 3`; same `archived_at`; no further rev increment | `-000098` |
+| Archived visibility | Default list; list with `include_archived=true`; GET archived detail | Default list excludes archived story and includes active story; `include_archived=true` returns item at rev 3 with `archived_at`; detail returns 200 at rev 3 with `archived_at` and `allowed_actions: []` | `-000099`, `-000100`, `-000101` |
+| Archived mutations reject | New keys at current rev 3: PATCH, POST `/links`, POST `/dispatch`, DELETE | All four return 422 `INVALID_EDGE`; subsequent GET still rev 3 | `-000102` to `-000105`, `-000106` |
+
+### Real browser primary-link verification (second round)
+
+A fresh synthetic story `68b1f7f1-ace2-434c-9bb3-a1538c0a1fa4` (rev 2) with a single non-primary link to `COLL-5` was loaded in the real Next.js app against the real T-09a server:
+
+- Before promotion: detail displayed `No linked issue`, preserved the jumpable `COLL-5` link (`/collab-t09b/issues/COLL-5`), and had no `Open issue` main-issue link. Dispatch dialog showed `Main issue` empty and `Sub-issues` `01a2b8b2-b7ae-7ee8-ad66-6a294644cb52`.
+- Edited links: set `COLL-5` as primary. `POST /links` returned 200 rev 3; reload GET returned rev 3 with exactly one primary (`COLL-5`) and `Open issue` pointed to `/collab-t09b/issues/COLL-5`.
+- Switched primary to `COLL-6`: `POST /links` returned 200 rev 4; after reload GET returned rev 4 with exactly one primary (`COLL-6`), both issue links preserved, `COLL-5` demoted to `primary:false`, and `Open issue` pointed to `/collab-t09b/issues/COLL-6`.
+- Result: 0 page errors, 0 console errors. Synthetic-only screenshots were inspected and attached: `detail-nonprimary.png` (no main issue, non-primary link as sub-issue) and `detail-primary-switched.png` (unique `COLL-6` main issue and preserved `COLL-5` sub-issue after reload).
+
+### Non-empty state linkage verification
+
+To address the review note that an empty linkage map only proves the empty state, non-empty linkage was verified against real server state projection and detail display:
+
+| Step | Real result | Trace ID |
+| --- | --- | --- |
+| Create story `72cc2b9f-c425-46ca-b79a-57ab0ded3426` with `state: "draft"` and `state_linkage: {"done":"done","in_progress":"active"}` | 201; rev 1; mapping stored in response | `5c38df0a268a/3SmkUnB5pM-000283` |
+| PATCH story state to `in_progress` at rev 1 | 200; story rev 2; state `in_progress`; mapping unchanged | `-000284` |
+| GET parent epic before/after | Before: `draft`, rev 1; after: `active`, rev 2 (projection applied once) | `-000285` |
+| GET story detail | 200; rev 2; non-empty mapping `{"done":"done","in_progress":"active"}` returned | `-000286` |
+| Open detail in real browser | Displayed `in_progress` and `State link done → done, in_progress → active`; 0 page/console errors; screenshot `detail-state-linkage.png` inspected | — |
+
+### Updated limits
+
+- The first-run note that the isolated template had an empty `story_state_linkage` remains true for that first scenario; the non-empty linkage scenario above now verifies projection and detail display end to end.
+- Still not exercised in a live multi-user matrix: role-limited UI behavior beyond the mock/unit tests and server-authoritative `403`/`allowed_actions` contract, archived-epic mutation matrix, and live external run/PR services.
