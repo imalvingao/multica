@@ -15,7 +15,8 @@
     "apps": "应用",
     "settings": "设置",
     "views": "视图",
-    "docs": "知识库"
+    "docs": "知识库",
+    "collab": "迭代与版本"
   },
   "tab": {
     "issue": "任务",

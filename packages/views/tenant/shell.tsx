@@ -42,6 +42,7 @@ export type TenantSection =
   | "invitations"
   | "workspaces"
   | "agents"
+  | "collab"
   | "audit"
   | "migration"
   | "settings";
@@ -232,6 +233,7 @@ export function TenantConsoleShell({
   navItems.push(
     { key: "workspaces", href: paths.tenantWorkspaces(tenantId), label: t(($) => $.nav.workspaces) },
     { key: "agents", href: paths.tenantAgents(tenantId), label: t(($) => $.nav.agents) },
+    { key: "collab", href: paths.tenantCollabIterations(tenantId), label: t(($) => $.nav.collab) },
   );
   if (isAdmin) {
     navItems.push(

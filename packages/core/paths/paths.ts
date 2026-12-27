@@ -74,6 +74,17 @@ function workspaceScoped(slug: string) {
     projectDetail: (id: string) => `${ws}/projects/${encode(id)}`,
     autopilots: () => `${ws}/autopilots`,
     autopilotDetail: (id: string) => `${ws}/autopilots/${encode(id)}`,
+    // Collaboration domain (demand-side planning). Iterations and releases are
+    // created only here; the Multica execution side is read-only.
+    collab: () => `${ws}/collab`,
+    collabIterations: () => `${ws}/collab/iterations`,
+    collabIterationNew: () => `${ws}/collab/iterations/new`,
+    collabIterationDetail: (id: string) =>
+      `${ws}/collab/iterations/${encode(id)}`,
+    collabReleases: () => `${ws}/collab/releases`,
+    collabReleaseNew: () => `${ws}/collab/releases/new`,
+    collabReleaseDetail: (id: string) =>
+      `${ws}/collab/releases/${encode(id)}`,
     agents: () => `${ws}/agents`,
     // Step 1 of agent creation: choose where the agent runs.
     newAgent: () => `${ws}/agents/new`,
@@ -156,6 +167,18 @@ export const paths = {
   tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
   tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,
   tenantSettings: (tenantId: string) => `/tenants/${encode(tenantId)}/settings`,
+  tenantCollabIterations: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations`,
+  tenantCollabIterationNew: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations/new`,
+  tenantCollabIterationDetail: (tenantId: string, id: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations/${encode(id)}`,
+  tenantCollabReleases: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases`,
+  tenantCollabReleaseNew: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases/new`,
+  tenantCollabReleaseDetail: (tenantId: string, id: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases/${encode(id)}`,
 };
 
 export type WorkspacePaths = ReturnType<typeof workspaceScoped>;
