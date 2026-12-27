@@ -66,6 +66,9 @@ export function SyncRetryDialog({
   const submitSeqRef = React.useRef(0);
 
   const eventId = record?.event_id ?? "";
+  // Reset the form on event or identity/scope changes, but keep the denial
+  // error visible when a 403 bumps the permission version and re-fetches.
+  const scopeKey = `${cacheCtx.userId}|${cacheCtx.tenantId}|${cacheCtx.workspaceId}|${cacheCtx.projectId ?? ""}`;
   React.useEffect(() => {
     submitSeqRef.current += 1;
     setReason("");
@@ -73,7 +76,7 @@ export function SyncRetryDialog({
     setSubmitError(null);
     setResult(null);
     keyRef.current = null;
-  }, [eventId, cacheCtx]);
+  }, [eventId, scopeKey]);
 
   const isPending = retry.isPending;
   const isDenied = isCollabForbiddenError(submitError);

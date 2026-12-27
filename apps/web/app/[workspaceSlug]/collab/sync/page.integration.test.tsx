@@ -8,10 +8,6 @@ import enCommon from "@multica/views/locales/en/common.json";
 import { ApiClient } from "@multica/core/api/client";
 import { setApiInstance } from "@multica/core/api";
 import { createIdempotencyKey } from "@multica/core/collab/mutations";
-import {
-  CollabPermissionProvider,
-  type CollabPermissionSnapshot,
-} from "@multica/views/collab";
 
 /**
  * T-06-C05@06b-J through the real /[workspaceSlug]/collab/sync route.
@@ -41,6 +37,7 @@ interface Fixture {
   admin_a: string;
   member_a: string;
   req_a: string;
+  req_a2: string;
   scopes: Record<string, FixtureScope>;
 }
 
@@ -157,22 +154,76 @@ function installRecordingFetch(): CapturedCall[] {
   return calls;
 }
 
+function rowFor(eventId: string): HTMLElement {
+  return screen.getByTestId(`sync-row-${eventId}`);
+}
+
 function useApiUser(user: string) {
   const client = new ApiClient(J_BASE_URL);
   client.setToken(user);
   setApiInstance(client);
 }
 
-function routeTree(queryClient: QueryClient, snapshot: CollabPermissionSnapshot): ReactNode {
+function routeTree(queryClient: QueryClient): ReactNode {
   return (
     <I18nProvider locale="en" resources={RESOURCES}>
       <QueryClientProvider client={queryClient}>
-        <CollabPermissionProvider value={snapshot}>
-          <CollabSyncRoutePage />
-        </CollabPermissionProvider>
+        <CollabSyncRoutePage />
       </QueryClientProvider>
     </I18nProvider>
   );
+}
+
+async function createPolicy(body: Json, idempotencyKey: string): Promise<{ id: string; rev: number }> {
+  const res = await apiCall("POST", "/api/collab/v1/policies", fixture.admin_a, {
+    idempotencyKey,
+    body,
+  });
+  expect(res.status).toBe(201);
+  const data = asRecord(res.body.data);
+  return { id: String(data.id), rev: Number(data.rev ?? 1) };
+}
+
+async function deletePolicy(id: string, rev: number, idempotencyKey: string): Promise<void> {
+  const res = await apiCall("DELETE", `/api/collab/v1/policies/${id}`, fixture.admin_a, {
+    idempotencyKey,
+    ifMatch: String(rev),
+  });
+  expect(res.status).toBe(200);
+}
+
+function retryAllowPolicyForMember(): Json {
+  return {
+    scope: { ...fixture.scopes.project_a },
+    action: "sync.retry",
+    subject_kind: "user",
+    subject_id: fixture.member_a,
+    effect: "allow",
+  };
+}
+
+function retryDenyRolePolicy(): Json {
+  return {
+    scope: { ...fixture.scopes.project_a },
+    action: "sync.retry",
+    subject_kind: "role",
+    subject_id: "member",
+    effect: "deny",
+  };
+}
+
+async function createPendingIterationInProjectA2(): Promise<string> {
+  const created = await apiCall("POST", "/api/collab/v1/iterations", fixture.admin_a, {
+    idempotencyKey: createIdempotencyKey(),
+    body: {
+      scope: { ...fixture.scopes.project_a2 },
+      name: "Route C05 Project A2 Iter",
+      start_at: "2026-12-28T00:00:00Z",
+      requirement_ids: [fixture.req_a2],
+    },
+  });
+  expect(created.status).toBe(201);
+  return String(asRecord(created.body.data).sync_event_id);
 }
 
 async function createFailedIteration(): Promise<string> {
@@ -220,95 +271,110 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J real route: permission refresh, restore and isolation", () => {
-  it("enforces deny, revocation, restoration and scope switching from the real route", async () => {
+describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J real route: authoritative permissions, refresh, restore and isolation", () => {
+  it("enforces grant, 403 revocation, restore and scope switching from the real route without injected snapshots", async () => {
     const eventId = await createFailedIteration();
+    const projectA2EventId = await createPendingIterationInProjectA2();
     const calls = installRecordingFetch();
     useApiUser(fixture.member_a);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
-    const refresh = vi.fn();
 
-    // Unresolved effective permissions keep writes disabled without guessing roles.
-    const { rerender } = render(routeTree(queryClient, {}));
+    // The route consumes the member's real GET /sync permissions metadata:
+    // read allowed, retry denied, so writes stay disabled without role guesses.
+    const { rerender } = render(routeTree(queryClient));
     const initialRow = await screen.findByTestId(`sync-row-${eventId}`);
     expect(within(initialRow).getByText("Failed")).toBeInTheDocument();
     expect(within(initialRow).getByRole("button", { name: "Retry" })).toBeDisabled();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
-
-    // A stale client permission snapshot allows opening the retry, but the real
-    // backend rejects the member attempt with 403 and the route asks for refresh.
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: true },
-        version: "member-v1",
-        refresh,
-      }),
+    const memberList = await apiCall(
+      "GET",
+      `/api/collab/v1/sync?${new URLSearchParams({
+        scope_kind: "project",
+        tenant_id: fixture.tenant_a,
+        workspace_id: fixture.workspace_a1,
+        project_id: fixture.project_a,
+      }).toString()}`,
+      fixture.member_a,
     );
-    const memberRow = await screen.findByTestId(`sync-row-${eventId}`);
-    const memberRetry = within(memberRow).getByRole("button", { name: "Retry" });
-    expect(memberRetry).not.toBeDisabled();
-    fireEvent.click(memberRetry);
+    expect(memberList.status).toBe(200);
+    expect(asRecord(memberList.body.permissions)).toEqual({
+      "sync.read": true,
+      "sync.retry": false,
+    });
+
+    // Granting sync.retry on project A makes the browser refresh re-enable the
+    // retry entry from the fresh GET /sync metadata.
+    const allow = await createPolicy(retryAllowPolicyForMember(), createIdempotencyKey());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(within(rowFor(eventId)).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+    });
+
+    // A deny-wins role policy revokes retry after the UI loaded; the real
+    // retry POST returns 403 and the route automatically re-requests GET /sync
+    // and disables writes from the new metadata.
+    const deny = await createPolicy(retryDenyRolePolicy(), createIdempotencyKey());
+    fireEvent.click(within(rowFor(eventId)).getByRole("button", { name: "Retry" }));
     const dialog = await screen.findByTestId("sync-retry-dialog");
     fireEvent.change(within(dialog).getByLabelText("Reason"), {
-      target: { value: "Real route member retry" },
+      target: { value: "Route member retry while denied" },
     });
+    const syncGetsBeforeDenied = calls.filter(
+      (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+    ).length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
     await waitFor(() => {
       expect(within(dialog).getByRole("alert")).toHaveTextContent(
         "You do not have permission for this operation.",
       );
     });
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(
+        calls.filter(
+          (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+        ).length,
+      ).toBeGreaterThan(syncGetsBeforeDenied);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    });
     const deniedAudit = await auditRetryDenied(eventId);
     expect(deniedAudit).toHaveLength(1);
-
-    // Host refreshes permissions after 403 and revokes write access with a new version.
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: false },
-        version: "member-v2",
-        refresh,
-      }),
+    const unchanged = await ctrl<{ sync_record: Json }>(
+      "GET",
+      `/__j/state?event_id=${eventId}`,
     );
+    expect(unchanged.sync_record).toMatchObject({
+      status: "failed",
+      attempt: 1,
+      rev: 1,
+      retried_by: null,
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
       expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     });
-    const revokedRow = await screen.findByTestId(`sync-row-${eventId}`);
-    const revokedRetry = within(revokedRow).getByRole("button", { name: "Retry" });
-    expect(revokedRetry).toBeDisabled();
-    fireEvent.click(revokedRetry);
-    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
-    expect(
-      calls.filter(
-        (call) =>
-          call.method === "POST" &&
-          call.path === `/api/collab/v1/sync/${eventId}/retry`,
-      ),
-    ).toHaveLength(1);
+    expect(within(rowFor(eventId)).getByRole("button", { name: "Retry" })).toBeDisabled();
 
-    // Restoring permission under the authorized admin identity allows a real retry.
-    routeMock.user = { id: fixture.admin_a };
-    useApiUser(fixture.admin_a);
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: true },
-        version: "admin-v3",
-        refresh,
-      }),
-    );
-    const adminRow = await screen.findByTestId(`sync-row-${eventId}`);
-    const adminRetry = within(adminRow).getByRole("button", { name: "Retry" });
-    expect(adminRetry).not.toBeDisabled();
-    fireEvent.click(adminRetry);
-    const adminDialog = await screen.findByTestId("sync-retry-dialog");
-    fireEvent.change(within(adminDialog).getByLabelText("Reason"), {
-      target: { value: "Real route admin retry" },
+    // Deleting the deny restores retry; refreshing re-enables the entry and
+    // the real retry succeeds with 202 and shows the result panel.
+    await deletePolicy(deny.id, deny.rev, createIdempotencyKey());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(within(rowFor(eventId)).getByRole("button", { name: "Retry" })).not.toBeDisabled();
     });
-    fireEvent.click(within(adminDialog).getByRole("button", { name: "Retry" }));
-    await within(adminDialog).findByTestId("sync-retry-result");
-    expect(within(adminDialog).getByText(/was re-queued as attempt 2\./)).toBeInTheDocument();
+    fireEvent.click(within(rowFor(eventId)).getByRole("button", { name: "Retry" }));
+    const restoredDialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(restoredDialog).getByLabelText("Reason"), {
+      target: { value: "Real route member retry" },
+    });
+    fireEvent.click(within(restoredDialog).getByRole("button", { name: "Retry" }));
+    await within(restoredDialog).findByTestId("sync-retry-result");
+    expect(within(restoredDialog).getByText(/was re-queued as attempt 2\./)).toBeInTheDocument();
     const applied = await ctrl<{ sync_record: Json }>(
       "GET",
       `/__j/state?event_id=${eventId}`,
@@ -317,42 +383,58 @@ describe.skipIf(!J_BASE_URL)("T-06-C05@06b-J real route: permission refresh, res
       status: "pending",
       attempt: 2,
       rev: 2,
-      retry_reason: "Real route admin retry",
-      retried_by: fixture.admin_a,
+      retry_reason: "Real route member retry",
+      retried_by: fixture.member_a,
     });
 
-    // Switching the project context clears the open dialog/result and re-keys the query.
+    // Switching the project context clears the dialog/result/selection and
+    // re-keys the query. Project A2 has only a pending record and its GET
+    // /sync metadata denies retry for the same member.
     routeMock.searchParams = new URLSearchParams({ project_id: fixture.project_a2 });
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: true },
-        version: "admin-v3",
-        refresh,
-      }),
-    );
+    rerender(routeTree(queryClient));
     await waitFor(() => {
       expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
       expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
       expect(screen.queryByTestId(`sync-row-${eventId}`)).not.toBeInTheDocument();
     });
-    expect(await screen.findByText("No sync records")).toBeInTheDocument();
+    const projectA2Row = await screen.findByTestId(`sync-row-${projectA2EventId}`);
+    expect(within(projectA2Row).getByRole("button", { name: "Resend" })).toBeDisabled();
+    const projectA2List = await apiCall(
+      "GET",
+      `/api/collab/v1/sync?${new URLSearchParams({
+        scope_kind: "project",
+        tenant_id: fixture.tenant_a,
+        workspace_id: fixture.workspace_a1,
+        project_id: fixture.project_a2,
+      }).toString()}`,
+      fixture.member_a,
+    );
+    expect(projectA2List.status).toBe(200);
+    expect(asRecord(projectA2List.body.permissions)).toEqual({
+      "sync.read": true,
+      "sync.retry": false,
+    });
     expect(
       calls.some(
         (call) =>
           call.method === "GET" && call.path.includes(`project_id=${fixture.project_a2}`),
       ),
     ).toBe(true);
+    expect(allow.id).toBeTruthy();
 
     console.info(
       "[T-06-C05@06b-J route]",
       JSON.stringify({
         event_id: eventId,
-        unresolved_write_disabled: true,
-        member_denied_audit: deniedAudit.length,
-        permission_refresh_calls: refresh.mock.calls.length,
-        restored_admin_attempt: 2,
-        admin_record_rev: 2,
+        member_initial_permissions: { "sync.read": true, "sync.retry": false },
+        granted_retry_enabled: true,
+        denied_post_status: 403,
+        denied_audit_count: deniedAudit.length,
+        get_refetched_after_403: true,
+        restored_retry_attempt: 2,
+        restored_record_rev: 2,
         project_switch_isolated: true,
+        project_a2_retry_denied: true,
       }),
     );
   });

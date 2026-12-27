@@ -36,11 +36,14 @@ import {
   type CollabSyncCacheContext,
 } from "@multica/core/collab/queries";
 import {
+  EMPTY_SYNC_PERMISSIONS,
   SYNC_STATUSES,
   normalizeSyncAction,
   syncRetryActionKind,
   type CollabScope,
+  type SyncPermissions,
   type SyncRecord,
+  type SyncRecordList,
   type SyncRetryEnvelope,
 } from "@multica/core/collab/schema";
 import { useT } from "../i18n";
@@ -60,23 +63,18 @@ import {
 
 const OBJECT_TYPE_FILTERS = ["iteration", "release"] as const;
 
-export interface CollabPermissions {
-  readSync?: boolean;
-  retrySync?: boolean;
-}
-
 export interface CollabSyncPageProps {
   workspaceId: string;
   tenantId: string;
   userId?: string;
   projectId?: string;
-  /** Bumped by the host when the caller's permissions change. */
-  permissionVersion?: string | number;
-  permissions?: CollabPermissions;
-  /** Called after a 403 denial so the host can refresh permission state. */
-  onPermissionRefresh?: () => void;
   /** Page size for GET /sync (contract default 50, max 500). */
   pageSize?: number;
+}
+
+function latestSyncPermissions(pages: SyncRecordList[] | undefined): SyncPermissions {
+  const latest = pages && pages.length > 0 ? pages[pages.length - 1] : undefined;
+  return latest?.permissions ?? EMPTY_SYNC_PERMISSIONS;
 }
 
 export function CollabSyncPage({
@@ -84,17 +82,24 @@ export function CollabSyncPage({
   tenantId,
   userId,
   projectId,
-  permissionVersion,
-  permissions,
-  onPermissionRefresh,
   pageSize,
 }: CollabSyncPageProps) {
   const { t } = useT("collab");
   const label = useCollabLabel();
   const queryClient = useQueryClient();
 
-  const canRead = permissions?.readSync ?? true;
-  const canRetryFromProps = permissions?.retrySync ?? true;
+  // The permission version advances whenever the identity/scope changes or a
+  // 403 forces a fresh permission read. It is part of the query cache key, so
+  // a late response from an older scope/permission version never populates the
+  // current context.
+  const permissionScopeKey = JSON.stringify([
+    userId ?? "anonymous",
+    tenantId,
+    workspaceId,
+    projectId ?? "",
+  ]);
+  const [permissionEpoch, setPermissionEpoch] = React.useState(0);
+  const permissionVersion = `${permissionScopeKey}#${permissionEpoch}`;
 
   const cacheCtx = React.useMemo<CollabSyncCacheContext>(
     () => ({ userId: userId ?? "anonymous", tenantId, workspaceId, projectId, permissionVersion }),
@@ -113,20 +118,17 @@ export function CollabSyncPage({
   const [selectedEventId, setSelectedEventId] = React.useState<string | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = React.useState<SyncRecord | null>(null);
   const [retryTarget, setRetryTarget] = React.useState<SyncRecord | null>(null);
-  const [retryDenied, setRetryDenied] = React.useState(false);
   const [retryResults, setRetryResults] = React.useState<Record<string, SyncRetryEnvelope>>({});
 
-  // Switching user/tenant/workspace/project/permission context clears every
-  // operational state synchronously (selection, dialog, filters, retry
-  // results and runtime denial) instead of carrying it into the new context.
+  // Switching user/tenant/workspace/project clears every operational state
+  // synchronously (selection, dialog, filters and retry results) instead of
+  // carrying it into the new context. A 403 permission refresh keeps the
+  // dialog open so the denial stays visible while writes are disabled.
   const stateResetKey = JSON.stringify([
     cacheCtx.userId,
     cacheCtx.tenantId,
     cacheCtx.workspaceId,
     cacheCtx.projectId,
-    cacheCtx.permissionVersion ?? null,
-    canRead,
-    canRetryFromProps,
   ]);
   const [prevStateResetKey, setPrevStateResetKey] = React.useState(stateResetKey);
   if (prevStateResetKey !== stateResetKey) {
@@ -136,7 +138,6 @@ export function CollabSyncPage({
     setSelectedEventId(null);
     setSelectedSnapshot(null);
     setRetryTarget(null);
-    setRetryDenied(false);
     setRetryResults({});
   }
   const stateResetKeyRef = React.useRef(stateResetKey);
@@ -171,8 +172,14 @@ export function CollabSyncPage({
 
   const listQuery = useInfiniteQuery({
     ...syncListInfiniteOptions(cacheCtx, { scope, filters }),
-    enabled: canRead,
   });
+
+  // Effective permissions come only from the authoritative `permissions`
+  // metadata on GET /sync (contract v0.1.2 §6.4). Missing/error responses
+  // default both decisions to false; errors never leave writes enabled.
+  const permissions: SyncPermissions = listQuery.isError
+    ? EMPTY_SYNC_PERMISSIONS
+    : latestSyncPermissions(listQuery.data?.pages);
 
   const records = flattenSyncPages(listQuery.data?.pages);
   const selectedRecord = selectedEventId
@@ -182,7 +189,7 @@ export function CollabSyncPage({
   // The retry dialog keeps the record snapshot captured when the user opened
   // it, so a filtered list refresh cannot unmount the result panel.
   const retryRecord = retryTarget;
-  const canRetry = canRetryFromProps && !retryDenied;
+  const canRetry = permissions["sync.read"] && permissions["sync.retry"];
 
   function resetSelectionOnFilterChange() {
     setSelectedEventId(null);
@@ -193,8 +200,10 @@ export function CollabSyncPage({
   function handleDenied() {
     // Ignore late responses from a previous user/tenant/scope context.
     if (stateResetKeyRef.current !== stateResetKey) return;
-    setRetryDenied(true);
-    onPermissionRefresh?.();
+    // Advance the permission version and re-request GET /sync so the retry
+    // entry follows fresh authoritative permissions instead of stale state.
+    setPermissionEpoch((current) => current + 1);
+    void queryClient.cancelQueries({ queryKey: cacheKey });
   }
 
   function handleRetryApplied(eventId: string, envelope: SyncRetryEnvelope) {
@@ -217,18 +226,6 @@ export function CollabSyncPage({
         updated_at: envelope.data.scheduled_at,
       });
     }
-  }
-
-  if (!canRead) {
-    return (
-      <div className="flex flex-col gap-4" data-testid="collab-sync-page">
-        <PageHeader title={t(($) => $.title)} subtitle={t(($) => $.subtitle)} />
-        <EmptyBlock
-          title={t(($) => $.forbidden.title)}
-          description={t(($) => $.forbidden.description)}
-        />
-      </div>
-    );
   }
 
   return (
@@ -316,7 +313,7 @@ export function CollabSyncPage({
           </SelectContent>
         </Select>
 
-        {!canRetryFromProps || retryDenied ? (
+        {!canRetry ? (
           <span className="text-caption text-muted-foreground">
             {t(($) => $.retry.noPermission)}
           </span>

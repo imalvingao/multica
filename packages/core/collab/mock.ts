@@ -582,6 +582,8 @@ export class CollabContractMock {
     const nextOffset = offset + page.length;
     const nextCursor = nextOffset < filtered.length ? encodeCursor({ o: nextOffset, f: fingerprint }) : "";
 
+    const read = this.principal.canReadSync === true;
+    const retry = read && this.principal.canRetrySync === true;
     return {
       status: 200,
       headers: {},
@@ -589,6 +591,10 @@ export class CollabContractMock {
         items: page.map(publicRecord),
         next_cursor: nextCursor,
         trace_id: this.traceId(),
+        permissions: {
+          "sync.read": read,
+          "sync.retry": retry,
+        },
       },
     };
   }

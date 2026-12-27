@@ -25,8 +25,11 @@ import {
   type MockSyncRecord,
 } from "./mock";
 import {
+  EMPTY_SYNC_PERMISSIONS,
   EMPTY_SYNC_RECORD_LIST,
   normalizeSyncAction,
+  normalizeSyncPermissions,
+  SyncPermissionsSchema,
   SyncRecordListSchema,
   syncRetryActionKind,
   type CollabScope,
@@ -102,12 +105,13 @@ describe("T-06-C01@06b-M contract simulation: no execution-side create entry", (
     ]);
   });
 
-  it("keeps only sync-projected records in the list", async () => {
+  it("keeps only sync-projected records in the list and returns authoritative permissions metadata", async () => {
     const mock = new CollabContractMock();
     installMock(mock);
     const list = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE });
     expect(list.items.map((item) => item.event_id)).toContain(MOCK_EVENT_ITERATION_CREATE);
     expect(list.items.every((item) => !("tenant_id" in item))).toBe(true);
+    expect(list.permissions).toEqual({ "sync.read": true, "sync.retry": true });
   });
 });
 
@@ -580,9 +584,10 @@ describe("T-06-C05@06b-M contract simulation: tenant/scope/permission isolation"
       principal: { ...defaultMockPrincipal(), canRetrySync: false },
     });
     installMock(noRetry);
-    // Read still works; retry is denied, audited, and never auto-retried.
+    // Read still works with synced metadata; retry is denied, audited, and never auto-retried.
     const readable = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE });
     expect(readable.items.length).toBeGreaterThan(0);
+    expect(readable.permissions).toEqual({ "sync.read": true, "sync.retry": false });
 
     const retryDenied = await expectApiError(
       collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "no permission", rev: 1 }, "key-denied"),
@@ -637,6 +642,28 @@ describe("schema, cache keys and error mapping", () => {
       updated_at: "42",
     });
     expect(parsed.next_cursor).toBe("");
+    expect(parsed.permissions).toEqual(EMPTY_SYNC_PERMISSIONS);
+
+    const permissive = SyncRecordListSchema.parse({
+      items: [],
+      next_cursor: "",
+      permissions: { "sync.read": true, "sync.retry": true, extra: "ignored" },
+    });
+    expect(permissive.permissions).toEqual({ "sync.read": true, "sync.retry": true });
+
+    const brokenPermissions = SyncRecordListSchema.parse({
+      items: [],
+      next_cursor: "",
+      permissions: { "sync.read": "yes", "sync.retry": true },
+    });
+    expect(brokenPermissions.permissions).toEqual({
+      "sync.read": false,
+      "sync.retry": false,
+    });
+    expect(
+      SyncPermissionsSchema.parse({ "sync.read": false, "sync.retry": true }),
+    ).toEqual({ "sync.read": false, "sync.retry": false });
+    expect(normalizeSyncPermissions(null)).toEqual(EMPTY_SYNC_PERMISSIONS);
 
     const fallback = parseWithFallback("not-json-shape", SyncRecordListSchema, EMPTY_SYNC_RECORD_LIST, {
       endpoint: "GET /api/collab/v1/sync",

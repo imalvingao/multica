@@ -20,10 +20,6 @@ import {
   MOCK_TENANT_A,
   MOCK_WORKSPACE_A,
 } from "@multica/core/collab/mock";
-import {
-  CollabPermissionProvider,
-  type CollabPermissionSnapshot,
-} from "@multica/views/collab";
 
 interface RouteMockState {
   searchParams: URLSearchParams;
@@ -82,6 +78,10 @@ interface CapturedCall {
 
 const RESOURCES = { en: { collab: enCollab, common: enCommon } };
 
+function rowFor(eventId: string): HTMLElement {
+  return screen.getByTestId(`sync-row-${eventId}`);
+}
+
 function installMock(mock: CollabContractMock): CapturedCall[] {
   const baseFetch = createCollabMockFetch(mock);
   const calls: CapturedCall[] = [];
@@ -105,25 +105,23 @@ function installMock(mock: CollabContractMock): CapturedCall[] {
   return calls;
 }
 
-function routeTree(queryClient: QueryClient, snapshot?: CollabPermissionSnapshot): ReactNode {
+function routeTree(queryClient: QueryClient): ReactNode {
   return (
     <I18nProvider locale="en" resources={RESOURCES}>
       <QueryClientProvider client={queryClient}>
-        <CollabPermissionProvider value={snapshot ?? {}}>
-          <CollabSyncRoutePage />
-        </CollabPermissionProvider>
+        <CollabSyncRoutePage />
       </QueryClientProvider>
     </I18nProvider>
   );
 }
 
-function renderRoute(snapshot?: CollabPermissionSnapshot) {
+function renderRoute() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return {
     queryClient,
-    ...render(routeTree(queryClient, snapshot)),
+    ...render(routeTree(queryClient)),
   };
 }
 
@@ -159,15 +157,17 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     cleanup();
     routeMock.searchParams = new URLSearchParams({ project_id: "not-a-uuid" });
     const callsWithoutProject = installMock(new CollabContractMock());
-    renderRoute({ permissions: { readSync: true, retrySync: true }, version: "v1" });
+    renderRoute();
     await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     const workspaceGet = callsWithoutProject.find((call) => call.method === "GET");
     expect(workspaceGet?.path).toContain("scope_kind=workspace");
     expect(workspaceGet?.path).not.toContain("project_id=");
   });
 
-  it("keeps writes disabled while effective permissions are unresolved", async () => {
-    const mock = new CollabContractMock();
+  it("disables writes when GET /sync permissions metadata denies sync.retry", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+    });
     const calls = installMock(mock);
     renderRoute();
 
@@ -185,17 +185,68 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     expect(mock.retryHistory).toHaveLength(0);
   });
 
+  it("keeps writes disabled for legacy list responses without permissions metadata", async () => {
+    const mock = new CollabContractMock();
+    const baseFetch = createCollabMockFetch(mock);
+    const calls: CapturedCall[] = [];
+    vi.stubGlobal(
+      "fetch",
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl, "https://api.example.test");
+        calls.push({
+          method: (init?.method ?? "GET").toUpperCase(),
+          path: `${url.pathname}${url.search}`,
+        });
+        const response = await baseFetch(input, init);
+        if ((init?.method ?? "GET").toUpperCase() === "GET") {
+          const body = (await response.json()) as Record<string, unknown>;
+          delete body.permissions;
+          return new Response(JSON.stringify(body), {
+            status: response.status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return response;
+      }) as typeof fetch,
+    );
+    setApiInstance(new ApiClient("https://api.example.test"));
+    renderRoute();
+
+    const row = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(mock.retryHistory).toHaveLength(0);
+  });
+
   it("handles 403 refresh, revoked permissions, restored permissions and context switching through the route", async () => {
-    const mock = new CollabContractMock({
-      principal: { ...defaultMockPrincipal(), canRetrySync: false },
-    });
-    const calls = installMock(mock);
-    const refresh = vi.fn();
-    const { queryClient, rerender } = renderRoute({
-      permissions: { readSync: true, retrySync: true },
-      version: "v1",
-      refresh,
-    });
+    const mock = new CollabContractMock();
+    let denyNextPost = true;
+    const baseFetch = createCollabMockFetch(mock);
+    const calls: CapturedCall[] = [];
+    vi.stubGlobal(
+      "fetch",
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl, "https://api.example.test");
+        const headers = new Headers(init?.headers);
+        calls.push({
+          method: (init?.method ?? "GET").toUpperCase(),
+          path: `${url.pathname}${url.search}`,
+          ifMatch: headers.get("If-Match") ?? undefined,
+          body: typeof init?.body === "string" ? init.body : undefined,
+        });
+        if ((init?.method ?? "GET").toUpperCase() === "POST" && denyNextPost) {
+          denyNextPost = false;
+          mock.principal.canRetrySync = false;
+        }
+        return baseFetch(input, init);
+      }) as typeof fetch,
+    );
+    setApiInstance(new ApiClient("https://api.example.test"));
+    const { queryClient, rerender } = renderRoute();
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     const retryButton = within(failedRow).getByRole("button", { name: "Retry" });
@@ -212,16 +263,32 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
         "You do not have permission for this operation.",
       );
     });
-    expect(refresh).toHaveBeenCalledTimes(1);
 
-    // Host refreshes after the 403 and reports revoked permissions with a new version.
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: false },
-        version: "v2",
-        refresh,
-      }),
+    // The 403 advances the permission version and re-requests GET /sync; the
+    // fresh metadata revokes write access on the dialog and the row.
+    await waitFor(() => {
+      expect(
+        calls.filter(
+          (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    });
+    expect(
+      screen.getAllByText(
+        "Retrying sync events requires the sync.retry permission, so retry is disabled.",
+      ).length,
+    ).toBeGreaterThan(0);
+    const deniedPosts = calls.filter(
+      (call) =>
+        call.method === "POST" &&
+        call.path === `/api/collab/v1/sync/${MOCK_EVENT_ITERATION_CREATE}/retry`,
     );
+    expect(deniedPosts).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
       expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     });
@@ -230,27 +297,15 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
         await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`),
       ).getByRole("button", { name: "Retry" }),
     ).toBeDisabled();
-    expect(
-      screen.getByText(
-        "Retrying sync events requires the sync.retry permission, so retry is disabled.",
-      ),
-    ).toBeInTheDocument();
-    const deniedPosts = calls.filter(
-      (call) =>
-        call.method === "POST" &&
-        call.path === `/api/collab/v1/sync/${MOCK_EVENT_ITERATION_CREATE}/retry`,
-    );
-    expect(deniedPosts).toHaveLength(1);
 
-    // Permissions are restored (server now allows the retry) and the same route context can submit again.
+    // Permissions are restored on the server; a refresh re-enables retry.
     mock.principal.canRetrySync = true;
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: true },
-        version: "v3",
-        refresh,
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(
+        within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+      ).not.toBeDisabled();
+    });
     const restoredRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     const restoredRetry = within(restoredRow).getByRole("button", { name: "Retry" });
     expect(restoredRetry).not.toBeDisabled();
@@ -280,13 +335,7 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
       id: "44444444-4444-4444-8444-444444444444",
       tenant_id: routeMock.tenantId,
     };
-    rerender(
-      routeTree(queryClient, {
-        permissions: { readSync: true, retrySync: true },
-        version: "v3",
-        refresh,
-      }),
-    );
+    rerender(routeTree(queryClient));
     await waitFor(() => {
       expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
     });
@@ -306,10 +355,7 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     const user = userEvent.setup();
     const mock = new CollabContractMock();
     installMock(mock);
-    renderRoute({
-      permissions: { readSync: true, retrySync: true },
-      version: "v1",
-    });
+    renderRoute();
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));

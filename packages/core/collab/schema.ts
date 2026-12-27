@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * Collaboration API contract v0.1 (docs/collab-v1-contract.md) types and
+ * Collaboration API contract v0.1.2 (docs/collab-v1-contract.md) types and
  * lenient Zod schemas for the sync-record view (slice T-06b).
  *
  * Every UI-consumed payload is parsed through these schemas so installed
@@ -124,6 +124,40 @@ export const SyncRecordSchema = z.object({
 });
 export type SyncRecord = z.infer<typeof SyncRecordSchema>;
 
+export interface SyncPermissions {
+  "sync.read": boolean;
+  "sync.retry": boolean;
+}
+
+export const EMPTY_SYNC_PERMISSIONS: SyncPermissions = Object.freeze({
+  "sync.read": false,
+  "sync.retry": false,
+});
+
+/**
+ * Normalize the authoritative effective permission metadata returned with
+ * `GET /sync` (contract v0.1.2 §6.4). Missing, malformed, or error responses
+ * default both decisions to false; `sync.retry` is always false whenever
+ * `sync.read` is not effective. Clients never infer permissions from roles.
+ */
+export function normalizeSyncPermissions(value: unknown): SyncPermissions {
+  const raw =
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const read = raw["sync.read"] === true;
+  const retry = read && raw["sync.retry"] === true;
+  return { "sync.read": read, "sync.retry": retry };
+}
+
+export const SyncPermissionsSchema = z.preprocess(
+  normalizeSyncPermissions,
+  z.object({
+    "sync.read": z.boolean(),
+    "sync.retry": z.boolean(),
+  }),
+);
+
 export const SyncRecordListSchema = z.object({
   items: z.preprocess(
     (value) => (Array.isArray(value) ? value : []),
@@ -134,6 +168,7 @@ export const SyncRecordListSchema = z.object({
     z.string(),
   ),
   trace_id: optionalString,
+  permissions: SyncPermissionsSchema,
 });
 export type SyncRecordList = z.infer<typeof SyncRecordListSchema>;
 
@@ -167,4 +202,8 @@ export const CollabErrorEnvelopeSchema = z.object({
 });
 export type CollabErrorEnvelope = z.infer<typeof CollabErrorEnvelopeSchema>;
 
-export const EMPTY_SYNC_RECORD_LIST: SyncRecordList = { items: [], next_cursor: "" };
+export const EMPTY_SYNC_RECORD_LIST: SyncRecordList = {
+  items: [],
+  next_cursor: "",
+  permissions: { ...EMPTY_SYNC_PERMISSIONS },
+};

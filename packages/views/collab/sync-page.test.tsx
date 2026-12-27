@@ -639,24 +639,13 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
   });
 });
 
-describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope isolation", () => {
-  it("shows a forbidden state and issues no request without sync.read", async () => {
-    const mock = new CollabContractMock();
+describe("T-06-C05@06b-M: authoritative permissions, denial handling and tenant/scope isolation", () => {
+  it("disables retry and resend from GET /sync permissions metadata without inferring roles", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+    });
     const calls = installMock(mock);
-    renderPage({ permissions: { readSync: false } });
-
-    expect(screen.getByText("Sync records are not available")).toBeInTheDocument();
-    expect(
-      screen.getByText("Viewing sync records requires the sync.read permission in this scope."),
-    ).toBeInTheDocument();
-    expect(screen.queryByTestId("read-only-notice")).not.toBeInTheDocument();
-    expect(calls).toHaveLength(0);
-  });
-
-  it("disables retry and resend when the caller lacks sync.retry", async () => {
-    const mock = new CollabContractMock();
-    const calls = installMock(mock);
-    renderPage({ permissions: { retrySync: false } });
+    renderPage();
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     expect(within(failedRow).getByRole("button", { name: "Retry" })).toBeDisabled();
@@ -667,15 +656,70 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
       screen.getAllByText(/requires the sync\.retry permission/).length,
     ).toBeGreaterThan(0);
     expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
   });
 
-  it("handles a server 403 denial: shows the error, disables retry and requests a permission refresh", async () => {
-    const mock = new CollabContractMock({
-      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+  it("defaults writes to disabled for legacy list responses without permissions metadata", async () => {
+    const mock = new CollabContractMock();
+    const calls = installMock(mock, async (base, input, init) => {
+      const response = await base(input, init);
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && String(input).includes("/api/collab/v1/sync")) {
+        const body = (await response.json()) as Record<string, unknown>;
+        delete body.permissions;
+        return new Response(JSON.stringify(body), {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return response;
     });
-    installMock(mock);
-    const onPermissionRefresh = vi.fn();
-    renderPage({ onPermissionRefresh });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(failedRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }),
+    ).toBeDisabled();
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it("maps a real read denial to the forbidden error without rendering records", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), canReadSync: false },
+    });
+    const calls = installMock(mock);
+    renderPage();
+
+    expect(
+      await screen.findByText("You do not have permission for this operation."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(mock.audit).toContainEqual(
+      expect.objectContaining({
+        action: "sync.read",
+        result: "denied",
+        reason_code: "DENIED",
+      }),
+    );
+  });
+
+  it("handles a server 403 denial: re-fetches GET /sync, disables writes and restores after refresh", async () => {
+    const mock = new CollabContractMock();
+    let denyNextPost = true;
+    const calls = installMock(mock, async (base, input, init) => {
+      if (
+        (init?.method ?? "GET").toUpperCase() === "POST" &&
+        String(input).includes("/sync/") &&
+        denyNextPost
+      ) {
+        denyNextPost = false;
+        // Revoke the server-side grant before the retry reaches the backend.
+        mock.principal.canRetrySync = false;
+      }
+      return base(input, init);
+    });
+    const { queryClient } = renderPage();
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     const retryButton = within(failedRow).getByRole("button", { name: "Retry" });
@@ -693,10 +737,22 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
         "You do not have permission for this operation.",
       );
     });
-    expect(onPermissionRefresh).toHaveBeenCalledTimes(1);
     expect(within(dialog).getByText(/denied and audited/)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+
+    // The 403 advances the permission version and re-requests GET /sync; the
+    // fresh metadata revokes write access and disables the dialog submit.
+    await waitFor(() => {
+      expect(
+        calls.filter(
+          (call) => call.method === "GET" && call.path.startsWith("/api/collab/v1/sync"),
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    });
     expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(3);
+    expect(mock.retryHistory).toHaveLength(0);
     expect(mock.audit).toContainEqual(
       expect.objectContaining({
         action: "sync.retry",
@@ -705,6 +761,107 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
         reason_code: "DENIED",
       }),
     );
+    const versions = queryClient
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.queryKey)
+      .filter((key) => key[0] === "collab" && key[1] === "sync")
+      .map((key) => String(key[6]));
+    expect(new Set(versions).size).toBeGreaterThanOrEqual(2);
+
+    // Close the denial dialog after the automatic permission refresh; the row
+    // action stays disabled from the fresh server metadata.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    const refreshedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(refreshedRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+
+    // Restoring the server grant and refreshing the view re-enables retry and
+    // lets the request complete against the same event.
+    mock.principal.canRetrySync = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(
+        within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+      ).not.toBeDisabled();
+    });
+    fireEvent.click(
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+    );
+    const restoredDialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(restoredDialog).getByLabelText("Reason"), {
+      target: { value: "Retry after restore" },
+    });
+    fireEvent.click(within(restoredDialog).getByRole("button", { name: "Retry" }));
+    await within(restoredDialog).findByTestId("sync-retry-result");
+    expect(mock.retryHistory).toHaveLength(1);
+    expect(mock.retryHistory[0]).toMatchObject({
+      event_id: MOCK_EVENT_ITERATION_CREATE,
+      reason: "Retry after restore",
+      attempt: 4,
+    });
+  });
+
+  it("ignores a late GET /sync response from the previous permission version after a 403 refresh", async () => {
+    const mock = new CollabContractMock();
+    let getCount = 0;
+    let holdNextGet = false;
+    let releaseHeldGet: () => void = () => {};
+    let heldGet: Promise<void> | null = null;
+    let denyNextPost = true;
+    const calls = installMock(mock, async (base, input, init) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && String(input).includes("/sync/") && denyNextPost) {
+        denyNextPost = false;
+        mock.principal.canRetrySync = false;
+      }
+      const response = await base(input, init);
+      if (method === "GET" && String(input).includes("/api/collab/v1/sync")) {
+        getCount += 1;
+        if (holdNextGet && !heldGet) {
+          holdNextGet = false;
+          heldGet = new Promise<void>((resolve) => {
+            releaseHeldGet = resolve;
+          });
+          await heldGet;
+        }
+      }
+      return response;
+    });
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    expect(within(failedRow).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+
+    // Start a refresh whose response still carries the old allowed permissions.
+    holdNextGet = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(getCount).toBeGreaterThanOrEqual(2);
+      expect(heldGet).not.toBeNull();
+    });
+
+    // A 403 forces a new permission version; the new GET denies writes.
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Retry during stale refresh" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    });
+    await waitFor(() => {
+      expect(getCount).toBeGreaterThanOrEqual(3);
+    });
+
+    // Releasing the old version's response must not re-enable the write entry.
+    releaseHeldGet();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
@@ -757,23 +914,70 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
     expect(calls.some((call) => call.path.includes(`tenant_id=${MOCK_TENANT_B}`))).toBe(true);
   });
 
-  it("clears selection, dialog and retry state on a user switch and ignores a late 403", async () => {
+  it("ignores a late GET /sync response from an older scope and permission version", async () => {
     const mock = new CollabContractMock({
-      principal: { ...defaultMockPrincipal(), canRetrySync: false },
+      principal: { ...defaultMockPrincipal(), tenantIds: [MOCK_TENANT_A, MOCK_TENANT_B] },
     });
+    let releaseOld: () => void = () => {};
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    let holdFirstGet = true;
+    const calls = installMock(mock, async (base, input, init) => {
+      const response = await base(input, init);
+      if (
+        holdFirstGet &&
+        (init?.method ?? "GET").toUpperCase() === "GET" &&
+        String(input).includes(`tenant_id=${MOCK_TENANT_A}`)
+      ) {
+        holdFirstGet = false;
+        await oldGate;
+      }
+      return response;
+    });
+    const { queryClient, rerender } = renderPage();
+    await waitFor(() => {
+      expect(calls.some((call) => call.path.includes(`tenant_id=${MOCK_TENANT_A}`))).toBe(true);
+    });
+
+    // The old response (computed while retry was allowed) is still in flight.
+    // Switching scope requests fresh permission metadata for the new context.
+    mock.principal.canRetrySync = false;
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <CollabSyncPage
+          {...DEFAULT_PROPS}
+          tenantId={MOCK_TENANT_B}
+          workspaceId={MOCK_WORKSPACE_B}
+        />
+      </QueryClientProvider>,
+    );
+    const tenantBRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_TENANT_B}`);
+    expect(within(tenantBRow).getByRole("button", { name: "Retry" })).toBeDisabled();
+
+    releaseOld();
+    await waitFor(() => {
+      expect(calls.filter((call) => call.path.includes(`tenant_id=${MOCK_TENANT_A}`))).toHaveLength(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    expect(
+      within(rowFor(MOCK_EVENT_TENANT_B)).getByRole("button", { name: "Retry" }),
+    ).toBeDisabled();
+  });
+
+  it("clears selection, dialog and retry state on a user switch and ignores a late 403", async () => {
+    const mock = new CollabContractMock();
     let gate: { promise: Promise<void>; release: () => void } | null = null;
     installMock(mock, async (base, input, init) => {
       if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
         await gate.promise;
+        // The backend denies the old context's retry after the user switched.
+        mock.principal.canRetrySync = false;
       }
       return base(input, init);
     });
-    const onPermissionRefresh = vi.fn();
-    const { queryClient, rerender } = renderPage({
-      userId: "user-a",
-      permissionVersion: "1",
-      onPermissionRefresh,
-    });
+    const { queryClient, rerender } = renderPage({ userId: "user-a" });
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));
@@ -797,12 +1001,7 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
 
     rerender(
       <QueryClientProvider client={queryClient}>
-        <CollabSyncPage
-          {...DEFAULT_PROPS}
-          userId="user-b"
-          permissionVersion="1"
-          onPermissionRefresh={onPermissionRefresh}
-        />
+        <CollabSyncPage {...DEFAULT_PROPS} userId="user-b" />
       </QueryClientProvider>,
     );
     // Selection and dialog are cleared synchronously for the new user.
@@ -819,7 +1018,6 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
       ).toBe(true);
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onPermissionRefresh).not.toHaveBeenCalled();
     expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     expect(
       within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
@@ -831,8 +1029,10 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
     ).not.toBeInTheDocument();
   });
 
-  it("clears retry results on a permission-version switch and ignores a late 202", async () => {
-    const mock = new CollabContractMock();
+  it("clears retry results on a scope switch and ignores a late 202", async () => {
+    const mock = new CollabContractMock({
+      principal: { ...defaultMockPrincipal(), tenantIds: [MOCK_TENANT_A, MOCK_TENANT_B] },
+    });
     let gate: { promise: Promise<void>; release: () => void } | null = null;
     installMock(mock, async (base, input, init) => {
       if ((init?.method ?? "GET").toUpperCase() === "POST" && gate) {
@@ -840,10 +1040,7 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
       }
       return base(input, init);
     });
-    const { queryClient, rerender } = renderPage({
-      userId: "user-a",
-      permissionVersion: "1",
-    });
+    const { queryClient, rerender } = renderPage({ userId: "user-a" });
 
     const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
     fireEvent.click(within(failedRow).getByRole("button", { name: "Retry" }));
@@ -867,14 +1064,15 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
       <QueryClientProvider client={queryClient}>
         <CollabSyncPage
           {...DEFAULT_PROPS}
+          tenantId={MOCK_TENANT_B}
+          workspaceId={MOCK_WORKSPACE_B}
           userId="user-a"
-          permissionVersion="2"
         />
       </QueryClientProvider>,
     );
     expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
     expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
-    const newRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    const newRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_TENANT_B}`);
     expect(within(newRow).getByText("Failed")).toBeInTheDocument();
 
     gate.release();
@@ -883,20 +1081,12 @@ describe("T-06-C05@06b-M: permission gating, denial handling and tenant/scope is
       expect(mock.retryHistory).toHaveLength(1);
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // The late 202 from the old permission context must not select a record
-    // or carry a retry result into the new context.
+    // The late 202 from the old context must not select a record or carry a
+    // retry result into the new context.
     expect(screen.queryByTestId("sync-detail")).not.toBeInTheDocument();
     expect(screen.queryByTestId("sync-detail-retry-result")).not.toBeInTheDocument();
-    expect(within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByText("Failed")).toBeInTheDocument();
-
-    // Reopening the same event in the new context starts with a clean dialog.
-    fireEvent.click(
-      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
-    );
-    const freshDialog = await screen.findByTestId("sync-retry-dialog");
-    expect(within(freshDialog).getByLabelText("Reason")).toHaveValue("");
-    expect(within(freshDialog).queryByTestId("sync-retry-result")).not.toBeInTheDocument();
-    expect(within(freshDialog).getByRole("button", { name: "Retry" })).not.toBeDisabled();
+    expect(within(rowFor(MOCK_EVENT_TENANT_B)).getByText("Failed")).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
   });
 });
 
