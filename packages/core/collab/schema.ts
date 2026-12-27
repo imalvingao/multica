@@ -73,6 +73,7 @@ export function syncRetryActionKind(status: string): SyncRetryActionKind | null 
 
 export const SyncRecordSchema = z.object({
   event_id: stringWithDefault(""),
+  rev: nonNegativeNumberWithDefault(1),
   object_type: stringWithDefault("unknown"),
   object_id: stringWithDefault(""),
   event_type: stringWithDefault("unknown"),

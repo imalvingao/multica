@@ -202,7 +202,7 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
 
     const staleOnly = await collabSyncApi.listSync({
       scope: TENANT_A_SCOPE,
-      state: "skipped_stale",
+      status: "skipped_stale",
     });
     expect(staleOnly.items).toHaveLength(1);
     expect(staleOnly.items[0]?.last_error).toContain("stale source_version");
@@ -221,7 +221,7 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     const mock = new CollabContractMock();
     installMock(mock);
 
-    const failed = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE, state: "failed" });
+    const failed = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE, status: "failed" });
     expect(failed.items).toHaveLength(1);
     expect(failed.items[0]).toMatchObject({
       event_id: MOCK_EVENT_ITERATION_CREATE,
@@ -233,7 +233,7 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     const reason = "Retry after consumer outage";
     const first = await collabSyncApi.retrySync(
       MOCK_EVENT_ITERATION_CREATE,
-      { reason },
+      { reason, rev: 1 },
       "retry-key-1",
     );
     expect(first.data).toMatchObject({
@@ -248,12 +248,13 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     // Same key + same body replays the 202 body without a second attempt.
     const replay = await collabSyncApi.retrySync(
       MOCK_EVENT_ITERATION_CREATE,
-      { reason },
+      { reason, rev: 1 },
       "retry-key-1",
     );
     expect(replay.data).toEqual(first.data);
     expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(4);
     expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.status).toBe("pending");
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(2);
     expect(mock.retryHistory).toHaveLength(1);
     expect(mock.audit.filter((entry) => entry.action === "sync.retry" && entry.result === "applied")).toHaveLength(1);
     expect(mock.audit.some((entry) => entry.action === "sync.retry" && entry.result === "replayed")).toBe(true);
@@ -266,7 +267,7 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
 
     // Same key with a different body is rejected with KEY_REUSED.
     const reused = await expectApiError(
-      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "different" }, "retry-key-1"),
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "different", rev: 1 }, "retry-key-1"),
     );
     expect(reused.status).toBe(409);
     expect((reused.body as { code?: string }).code).toBe("KEY_REUSED");
@@ -275,12 +276,78 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     // A fresh key queues another attempt of the same event ID.
     const second = await collabSyncApi.retrySync(
       MOCK_EVENT_ITERATION_CREATE,
-      { reason: "Second manual resend" },
+      { reason: "Second manual resend", rev: 2 },
       "retry-key-2",
     );
     expect(second.data.original_event_id).toBe(MOCK_EVENT_ITERATION_CREATE);
     expect(second.data.attempt).toBe(5);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(3);
     expect(mock.retryHistory).toHaveLength(2);
+  });
+
+  it("enforces If-Match on retry: required, integer-only, and matching the current rev", async () => {
+    const mock = new CollabContractMock();
+    installMock(mock);
+    const path = `${COLLAB_API_PREFIX}/sync/${MOCK_EVENT_ITERATION_CREATE}/retry`;
+
+    const missing = mock.handle({
+      method: "POST",
+      path,
+      headers: { "Idempotency-Key": "match-missing" },
+      body: JSON.stringify({ reason: "no precondition" }),
+    });
+    expect(missing.status).toBe(400);
+    expect(missing.body).toMatchObject({ code: "INVALID_FIELD", field: "If-Match" });
+
+    const weak = mock.handle({
+      method: "POST",
+      path,
+      headers: { "Idempotency-Key": "match-weak", "If-Match": 'W/"1"' },
+      body: JSON.stringify({ reason: "weak precondition" }),
+    });
+    expect(weak.status).toBe(400);
+    expect(weak.body).toMatchObject({ code: "INVALID_FIELD", field: "If-Match" });
+
+    const nonInteger = mock.handle({
+      method: "POST",
+      path,
+      headers: { "Idempotency-Key": "match-bad", "If-Match": "abc" },
+      body: JSON.stringify({ reason: "bad precondition" }),
+    });
+    expect(nonInteger.status).toBe(400);
+    expect(nonInteger.body).toMatchObject({ code: "INVALID_FIELD", field: "If-Match" });
+
+    const stale = await expectApiError(
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "old rev", rev: 9 }, "key-stale"),
+    );
+    expect(stale.status).toBe(409);
+    expect((stale.body as { code?: string }).code).toBe("REV_CONFLICT");
+    expect(mock.retryHistory).toHaveLength(0);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.attempt).toBe(3);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(1);
+
+    const quoted = mock.handle({
+      method: "POST",
+      path,
+      headers: { "Idempotency-Key": "match-quoted", "If-Match": '"1"' },
+      body: JSON.stringify({ reason: "quoted precondition" }),
+    });
+    expect(quoted.status).toBe(202);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(2);
+
+    const staleAfterApply = await expectApiError(
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "stale again", rev: 1 }, "key-stale-2"),
+    );
+    expect(staleAfterApply.status).toBe(409);
+    expect((staleAfterApply.body as { code?: string }).code).toBe("REV_CONFLICT");
+
+    const fresh = await collabSyncApi.retrySync(
+      MOCK_EVENT_ITERATION_CREATE,
+      { reason: "fresh rev", rev: 2 },
+      "key-fresh",
+    );
+    expect(fresh.data.attempt).toBe(5);
+    expect(mock.records.find((r) => r.event_id === MOCK_EVENT_ITERATION_CREATE)?.rev).toBe(3);
   });
 
   it("validates the retry request strictly against the contract", async () => {
@@ -288,14 +355,14 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     installMock(mock);
 
     const emptyReason = await expectApiError(
-      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "" }, "key-empty"),
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "", rev: 1 }, "key-empty"),
     );
     expect(emptyReason.status).toBe(400);
     expect((emptyReason.body as { code?: string; field?: string }).code).toBe("INVALID_FIELD");
     expect((emptyReason.body as { field?: string }).field).toBe("reason");
 
     const longReason = await expectApiError(
-      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "x".repeat(501) }, "key-long"),
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "x".repeat(501), rev: 1 }, "key-long"),
     );
     expect(longReason.status).toBe(400);
     expect((longReason.body as { field?: string }).field).toBe("reason");
@@ -318,7 +385,7 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
     expect((missingKey.body as { field?: string }).field).toBe("Idempotency-Key");
 
     const badEvent = await expectApiError(
-      collabSyncApi.retrySync("not-a-uuid", { reason: "ok" }, "key-bad-event"),
+      collabSyncApi.retrySync("not-a-uuid", { reason: "ok", rev: 1 }, "key-bad-event"),
     );
     expect(badEvent.status).toBe(400);
     expect((badEvent.body as { field?: string }).field).toBe("event");
@@ -347,7 +414,7 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
       collabSyncApi.listSync({
         scope: TENANT_A_SCOPE,
         limit: 2,
-        state: "failed",
+        status: "failed",
         cursor: page1.next_cursor,
       }),
     );
@@ -374,8 +441,8 @@ describe("T-06-C04@06b-M contract simulation: sync records, retry and audit", ()
 
     const releaseOnly = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE, object_type: "release" });
     expect(releaseOnly.items.every((item) => item.object_type === "release")).toBe(true);
-    expect(buildSyncListPath({ scope: PROJECT_A_SCOPE, state: "failed", limit: 10 })).toBe(
-      `${COLLAB_API_PREFIX}/sync?scope_kind=project&tenant_id=${MOCK_TENANT_A}&workspace_id=${MOCK_WORKSPACE_A}&project_id=${MOCK_PROJECT_A}&state=failed&limit=10`,
+    expect(buildSyncListPath({ scope: PROJECT_A_SCOPE, status: "failed", limit: 10 })).toBe(
+      `${COLLAB_API_PREFIX}/sync?scope_kind=project&tenant_id=${MOCK_TENANT_A}&workspace_id=${MOCK_WORKSPACE_A}&project_id=${MOCK_PROJECT_A}&status=failed&limit=10`,
     );
   });
 });
@@ -392,7 +459,7 @@ describe("T-06-C05@06b-M contract simulation: tenant/scope/permission isolation"
     expect((crossTenantRead.body as { code?: string }).code).toBe("NOT_FOUND");
 
     const crossTenantRetry = await expectApiError(
-      collabSyncApi.retrySync(MOCK_EVENT_TENANT_B, { reason: "cross tenant" }, "key-cross"),
+      collabSyncApi.retrySync(MOCK_EVENT_TENANT_B, { reason: "cross tenant", rev: 1 }, "key-cross"),
     );
     expect(crossTenantRetry.status).toBe(404);
     expect((crossTenantRetry.body as { code?: string }).code).toBe("NOT_FOUND");
@@ -447,7 +514,7 @@ describe("T-06-C05@06b-M contract simulation: tenant/scope/permission isolation"
     expect(readable.items.length).toBeGreaterThan(0);
 
     const retryDenied = await expectApiError(
-      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "no permission" }, "key-denied"),
+      collabSyncApi.retrySync(MOCK_EVENT_ITERATION_CREATE, { reason: "no permission", rev: 1 }, "key-denied"),
     );
     expect(retryDenied.status).toBe(403);
     expect((retryDenied.body as { code?: string }).code).toBe("DENIED");
@@ -470,6 +537,7 @@ describe("schema, cache keys and error mapping", () => {
       items: [
         {
           event_id: "e1",
+          rev: "bad",
           object_type: "iteration",
           object_id: "o1",
           event_type: "create",
@@ -485,6 +553,7 @@ describe("schema, cache keys and error mapping", () => {
     });
     expect(parsed.items).toHaveLength(1);
     expect(parsed.items[0]).toMatchObject({
+      rev: 1,
       source_version: 0,
       status: "new-server-status",
       attempt: 0,
@@ -501,14 +570,14 @@ describe("schema, cache keys and error mapping", () => {
 
   it("scopes cache keys by user, tenant, workspace, project and permission version", () => {
     const base = { userId: "u1", tenantId: "t1", workspaceId: "w1" };
-    const key = collabSyncKeys.list(base, { state: "failed" });
+    const key = collabSyncKeys.list(base, { status: "failed" });
     expect(key).toEqual(["collab", "sync", "u1", "t1", "w1", "", "0", "list", "failed", "", 50]);
-    expect(collabSyncKeys.list({ ...base, userId: "u2" }, { state: "failed" })).not.toEqual(key);
-    expect(collabSyncKeys.list({ ...base, tenantId: "t2" }, { state: "failed" })).not.toEqual(key);
-    expect(collabSyncKeys.list({ ...base, workspaceId: "w2" }, { state: "failed" })).not.toEqual(key);
-    expect(collabSyncKeys.list({ ...base, projectId: "p1" }, { state: "failed" })).not.toEqual(key);
+    expect(collabSyncKeys.list({ ...base, userId: "u2" }, { status: "failed" })).not.toEqual(key);
+    expect(collabSyncKeys.list({ ...base, tenantId: "t2" }, { status: "failed" })).not.toEqual(key);
+    expect(collabSyncKeys.list({ ...base, workspaceId: "w2" }, { status: "failed" })).not.toEqual(key);
+    expect(collabSyncKeys.list({ ...base, projectId: "p1" }, { status: "failed" })).not.toEqual(key);
     expect(
-      collabSyncKeys.list({ ...base, permissionVersion: 2 }, { state: "failed" }),
+      collabSyncKeys.list({ ...base, permissionVersion: 2 }, { status: "failed" }),
     ).not.toEqual(key);
     expect(syncListOptions(base, { scope: TENANT_A_SCOPE, filters: {} }).queryKey).toEqual(
       collabSyncKeys.list(base, {}),

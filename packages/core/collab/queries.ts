@@ -16,7 +16,7 @@ export interface CollabSyncCacheContext {
 }
 
 export interface SyncListFilters {
-  state?: string;
+  status?: string;
   object_type?: string;
   limit?: number;
 }
@@ -36,7 +36,7 @@ export const collabSyncKeys = {
     [
       ...collabSyncKeys.all(ctx),
       "list",
-      filters.state ?? "",
+      filters.status ?? "",
       filters.object_type ?? "",
       filters.limit ?? 50,
     ] as const,

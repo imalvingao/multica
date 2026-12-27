@@ -28,6 +28,7 @@ interface CapturedCall {
   method: string;
   path: string;
   idempotencyKey?: string;
+  ifMatch?: string;
   body?: string;
 }
 
@@ -55,6 +56,7 @@ function installMock(mock: CollabContractMock, wrap?: FetchWrapper) {
       method: (init?.method ?? "GET").toUpperCase(),
       path: `${url.pathname}${url.search}`,
       idempotencyKey: headers.get("Idempotency-Key") ?? undefined,
+      ifMatch: headers.get("If-Match") ?? undefined,
       body: typeof init?.body === "string" ? init.body : undefined,
     });
     return wrap ? wrap(baseFetch, input, init) : baseFetch(input, init);
@@ -258,6 +260,7 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
       `/api/collab/v1/sync/${MOCK_EVENT_ITERATION_CREATE}/retry`,
     );
     expect(retryCalls[0]?.idempotencyKey).toBeTruthy();
+    expect(retryCalls[0]?.ifMatch).toBe("1");
     expect(JSON.parse(retryCalls[0]?.body ?? "{}")).toEqual({
       reason: "Retry after consumer outage",
     });
@@ -362,6 +365,8 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
     const posts = calls.filter((call) => call.method === "POST");
     expect(posts).toHaveLength(2);
     expect(posts[0]?.idempotencyKey).toBe(posts[1]?.idempotencyKey);
+    expect(posts[0]?.ifMatch).toBe("1");
+    expect(posts[1]?.ifMatch).toBe("1");
     expect(mock.retryHistory).toHaveLength(1);
     expect(mock.retryHistory[0]?.attempt).toBe(4);
   });

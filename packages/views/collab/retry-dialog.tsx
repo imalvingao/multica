@@ -101,6 +101,7 @@ export function SyncRetryDialog({
       const envelope = await retry.mutateAsync({
         eventId: record.event_id,
         reason: trimmed,
+        rev: record.rev,
         idempotencyKey: keyRef.current.key,
       });
       setResult(envelope);

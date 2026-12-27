@@ -115,6 +115,7 @@ const DEFAULT_TIME_START = Date.parse("2026-12-27T11:00:00Z");
 function publicRecord(record: MockSyncRecord): SyncRecord {
   return {
     event_id: record.event_id,
+    rev: record.rev ?? 1,
     object_type: record.object_type,
     object_id: record.object_id,
     event_type: record.event_type,
@@ -165,6 +166,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_ITERATION_CREATE,
+      rev: 1,
       object_type: "iteration",
       object_id: "44444444-4444-4444-8444-444444444444",
       event_type: "create",
@@ -177,6 +179,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_ITERATION_CHANGE,
+      rev: 1,
       object_type: "iteration",
       object_id: "44444444-4444-4444-8444-444444444444",
       event_type: "change",
@@ -189,6 +192,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_RELEASE_CREATE,
+      rev: 1,
       object_type: "release",
       object_id: "55555555-5555-4555-8555-555555555555",
       event_type: "create",
@@ -201,6 +205,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_RELEASE_STALE,
+      rev: 1,
       object_type: "release",
       object_id: "55555555-5555-4555-8555-555555555556",
       event_type: "change",
@@ -213,6 +218,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_ITERATION_CANCEL,
+      rev: 1,
       object_type: "iteration",
       object_id: "44444444-4444-4444-8444-444444444445",
       event_type: "cancel",
@@ -225,6 +231,7 @@ export function syncMockFixture(): MockSyncRecord[] {
     {
       ...base,
       event_id: MOCK_EVENT_RELEASE_ARCHIVE,
+      rev: 1,
       object_type: "release",
       object_id: "55555555-5555-4555-8555-555555555557",
       event_type: "archive",
@@ -239,6 +246,7 @@ export function syncMockFixture(): MockSyncRecord[] {
       workspace_id: MOCK_WORKSPACE_B,
       project_id: MOCK_PROJECT_B,
       event_id: MOCK_EVENT_TENANT_B,
+      rev: 1,
       object_type: "iteration",
       object_id: "44444444-4444-4444-8444-444444444446",
       event_type: "create",
@@ -282,7 +290,10 @@ export class CollabContractMock {
   private now: () => string;
 
   constructor(options: CollabMockOptions = {}) {
-    this.records = (options.records ?? syncMockFixture()).map((record) => ({ ...record }));
+    this.records = (options.records ?? syncMockFixture()).map((record) => ({
+      ...record,
+      rev: record.rev ?? 1,
+    }));
     this.principal = { ...defaultMockPrincipal(), ...(options.principal ?? {}) };
     this.workspaces = options.workspaces ?? defaultMockWorkspaces();
     this.now = options.now ?? (() => this.advanceClock());
@@ -506,10 +517,10 @@ export class CollabContractMock {
       return this.denied("sync.read", "sync", scope.tenant_id);
     }
 
-    const state = search.get("state") || "";
+    const status = search.get("status") || "";
     const objectType = search.get("object_type") || "";
-    if (state && !["pending", "success", "failed", "skipped_stale"].includes(state)) {
-      return this.invalid("state", "invalid sync status filter");
+    if (status && !["pending", "success", "failed", "skipped_stale"].includes(status)) {
+      return this.invalid("status", "invalid sync status filter");
     }
     const limitRaw = search.get("limit");
     let limit = 50;
@@ -526,7 +537,7 @@ export class CollabContractMock {
       tenant_id: scope.tenant_id,
       workspace_id: scope.workspace_id ?? "",
       project_id: scope.project_id ?? "",
-      state,
+      status,
       object_type: objectType,
     });
     let offset = 0;
@@ -543,7 +554,7 @@ export class CollabContractMock {
       .filter((record) => record.tenant_id === scope.tenant_id)
       .filter((record) => !scope.workspace_id || record.workspace_id === scope.workspace_id)
       .filter((record) => !scope.project_id || record.project_id === scope.project_id)
-      .filter((record) => !state || record.status === state)
+      .filter((record) => !status || record.status === status)
       .filter((record) => !objectType || record.object_type === objectType)
       .sort((a, b) => {
         const byUpdated = (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
@@ -593,10 +604,10 @@ export class CollabContractMock {
       if (key !== "reason") return this.invalid(key, `unknown field ${key}`);
     }
     const reasonRaw = (body as { reason?: unknown }).reason;
-    if (typeof reasonRaw !== "string" || reasonRaw.length < 1 || reasonRaw.length > 500) {
+    const reason = typeof reasonRaw === "string" ? reasonRaw.trim() : "";
+    if (reason.length < 1 || reason.length > 500) {
       return this.invalid("reason", "reason must be 1-500 characters");
     }
-    const reason = reasonRaw;
 
     // Optional requested visibility scope on an object route.
     if (search.get("tenant_id") || search.get("scope_kind")) {
@@ -670,7 +681,27 @@ export class CollabContractMock {
       };
     }
 
+    // If-Match is checked after idempotency replay (contract §3.3): a replayed
+    // request with the original key and body returns the cached 202 even if
+    // the record's rev has since advanced.
+    const rawIfMatch = (headers["if-match"] ?? "").trim();
+    if (rawIfMatch === "") {
+      return this.invalid("If-Match", "If-Match with the current rev is required");
+    }
+    if (rawIfMatch.startsWith("W/")) {
+      return this.invalid("If-Match", "If-Match must carry an integer rev");
+    }
+    const normalizedIfMatch = rawIfMatch.replace(/^"+|"+$/g, "");
+    const expectedRev = /^-?\d+$/.test(normalizedIfMatch) ? Number(normalizedIfMatch) : NaN;
+    if (!Number.isFinite(expectedRev) || expectedRev < 0) {
+      return this.invalid("If-Match", "If-Match must carry an integer rev");
+    }
+    if (expectedRev !== (record.rev ?? 1)) {
+      return this.error(409, "REV_CONFLICT", "rev precondition failed; reload the resource and retry");
+    }
+
     record.attempt += 1;
+    record.rev = (record.rev ?? 1) + 1;
     record.status = "pending";
     const scheduledAt = this.now();
     record.updated_at = scheduledAt;
@@ -736,6 +767,7 @@ export class CollabContractMock {
     if (record.status === "success" && applied !== undefined && record.source_version <= applied) {
       const stale: MockSyncRecord = {
         ...record,
+        rev: record.rev ?? 1,
         status: "skipped_stale",
         last_error: `stale source_version ${record.source_version} < applied ${applied}`,
       };
@@ -750,7 +782,7 @@ export class CollabContractMock {
       });
       return { outcome: "skipped_stale", event_id: record.event_id };
     }
-    this.records.push({ ...record });
+    this.records.push({ ...record, rev: record.rev ?? 1 });
     if (record.status === "success") this.noteApplied(record);
     return { outcome: "created", event_id: record.event_id };
   }

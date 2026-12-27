@@ -6,6 +6,7 @@ import type { SyncRetryEnvelope } from "./schema";
 export interface RetrySyncVariables {
   eventId: string;
   reason: string;
+  rev: number;
   idempotencyKey: string;
 }
 
@@ -21,8 +22,8 @@ export function createIdempotencyKey(): string {
 export function useRetrySyncMutation(ctx: CollabSyncCacheContext) {
   const queryClient = useQueryClient();
   return useMutation<SyncRetryEnvelope, unknown, RetrySyncVariables>({
-    mutationFn: ({ eventId, reason, idempotencyKey }) =>
-      collabSyncApi.retrySync(eventId, { reason }, idempotencyKey),
+    mutationFn: ({ eventId, reason, rev, idempotencyKey }) =>
+      collabSyncApi.retrySync(eventId, { reason, rev }, idempotencyKey),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: collabSyncKeys.all(ctx) }),
   });
 }

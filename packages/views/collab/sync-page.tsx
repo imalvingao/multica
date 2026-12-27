@@ -139,7 +139,7 @@ export function CollabSyncPage({
 
   const filters = React.useMemo(
     () => ({
-      state: statusFilter || undefined,
+      status: statusFilter || undefined,
       object_type: objectTypeFilter || undefined,
       limit: pageSize,
     }),

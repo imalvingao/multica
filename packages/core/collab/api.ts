@@ -13,8 +13,8 @@ export const COLLAB_API_PREFIX = "/api/collab/v1";
 
 export interface ListSyncParams {
   scope: CollabScope;
-  /** Sync status filter, sent as the contract list `state` query parameter. */
-  state?: string;
+  /** Sync status filter, sent as the contract list `status` query parameter. */
+  status?: string;
   object_type?: string;
   cursor?: string;
   limit?: number;
@@ -30,7 +30,7 @@ export function buildSyncListPath(params: ListSyncParams): string {
   if (params.scope.tenant_id) search.set("tenant_id", params.scope.tenant_id);
   if (params.scope.workspace_id) search.set("workspace_id", params.scope.workspace_id);
   if (params.scope.project_id) search.set("project_id", params.scope.project_id);
-  if (params.state) search.set("state", params.state);
+  if (params.status) search.set("status", params.status);
   if (params.object_type) search.set("object_type", params.object_type);
   if (params.cursor) search.set("cursor", params.cursor);
   if (params.limit !== undefined) search.set("limit", String(params.limit));
@@ -54,19 +54,23 @@ export const collabSyncApi = {
 
   /**
    * POST /sync/{event}/retry — resend the original event ID. Writes require an
-   * Idempotency-Key; the caller keeps the same key when retrying an uncertain
-   * attempt so a replay returns the original 202 result.
+   * Idempotency-Key and an If-Match header carrying the current sync-record
+   * `rev`; the caller keeps the same key when retrying an uncertain attempt so
+   * a replay returns the original 202 result.
    */
   async retrySync(
     eventId: string,
-    input: { reason: string },
+    input: { reason: string; rev: number },
     idempotencyKey: string,
   ): Promise<SyncRetryEnvelope> {
     const raw = await api.request(
       `${COLLAB_API_PREFIX}/sync/${encodeURIComponent(eventId)}/retry`,
       {
         method: "POST",
-        headers: { "Idempotency-Key": idempotencyKey },
+        headers: {
+          "Idempotency-Key": idempotencyKey,
+          "If-Match": String(input.rev),
+        },
         body: JSON.stringify({ reason: input.reason }),
       },
     );
