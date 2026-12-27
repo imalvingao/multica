@@ -2199,6 +2199,407 @@ repeats state, revision, pointer, and gate checks transactionally under lock.
 Read-only or guest callers receive only actions their direct requests would
 permit.
 
+### 6.9 Epics, solution versions, and related story queries
+
+Epic creation (`POST /epics`, body scope, `epic.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Requested scope; must cover the referenced requirement and baseline scope (`422 SCOPE_MISMATCH` otherwise). |
+| `title` | string | yes | Non-empty, at most 4000 bytes. |
+| `baseline` | uuid | yes | Canonical UUID of a confirmed requirement baseline in the same tenant. Missing, malformed, or non-canonical values return `400 INVALID_FIELD` (`field=baseline`). Unknown, unconfirmed/draft baselines, and baselines whose requirement is missing return `409 BASELINE_REQUIRED` (`field=baseline`) without creating an epic. Cross-tenant or unreadable baselines and requirements return `404 NOT_FOUND` (`field=baseline`) with a desensitized denial audit; baselines or requirements whose scope is not covered by the requested scope return `422 SCOPE_MISMATCH`. The baseline's requirement must share the baseline scope, be readable by the caller, and be unarchived (`422 INVALID_EDGE` otherwise). |
+| `owner` | uuid string or null | no | Canonical lowercase UUID string or null. Omitted or `null` leaves the epic unowned; a non-string value (including an identity object) or a non-canonical UUID returns `400 INVALID_FIELD` (`field=owner`). |
+| `followers` | uuid[] | no | Canonical lowercase UUIDs; duplicates are removed preserving order. Defaults to `[]`. |
+| `progress` | int | no | Completion percentage `0..100`; defaults to `0`. |
+
+Creating an epic pins the referenced baseline and requirement IDs permanently
+(`baseline_id`/`baseline` and `requirement_id`), allocates a display code
+`EP-<first 8 characters of the epic ID>` in uppercase, starts in state `draft`,
+and returns the detail view with empty `solutions` and `stories` arrays. Epic
+detail (`GET /epics/{id}`) returns the related solution IDs in `solutions` and
+related story IDs in `stories` (both arrays, possibly empty). `PATCH
+/epics/{id}` (`If-Match`, `epic.update`) accepts any non-empty subset of
+`title`, `owner`, `followers`, and `progress`; omitted `owner` retains the
+current value, `owner: null` clears it, and baseline/requirement links are
+immutable. `DELETE /epics/{id}` (`If-Match`, `epic.archive`) soft-archives an
+unreferenced epic at `rev+1` and returns `200` with `archived_at` set (archival
+is represented by `archived_at`; the stored `state` remains `"draft"`) and
+`allowed_actions: []`. An epic with any
+unarchived solution version or unarchived story cannot be archived and returns
+`422 INVALID_EDGE`; the reference check and archive write run in one
+transaction with the epic row locked first. Archived epics reject patch,
+archive, and new solution creation with `422 INVALID_EDGE`.
+`GET /epics` accepts filters `requirement_id`, `baseline_id`, `state`, `owner`
+(canonical UUID), and `include_archived=true` (default excludes archived), and
+paginates by `updated_at DESC, id DESC`; list items omit the detail-only
+`solutions` and `stories` arrays.
+
+Solution versions (`POST /solutions`, body scope, `solution.create`):
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Must cover the target epic scope (`422 SCOPE_MISMATCH` otherwise). |
+| `epic` | uuid | yes | Canonical UUID of an unarchived epic in the same tenant. Missing, malformed, unknown, or cross-tenant epics return `404 NOT_FOUND` (`field=epic`); archived epics return `422 INVALID_EDGE`. |
+| `type` | string | yes | `product` or `tech`. Immutable after creation. |
+| `no` | string | yes | Non-empty version number, at most 100 bytes, unique within the epic and type (`400 INVALID_FIELD`, `field=no` on duplicate). |
+| `tag` | string | yes | Non-empty, at most 200 bytes. |
+| `reason` | string | yes | Non-empty change reason, at most 4000 bytes. |
+| `file` | uuid or null | no | Reference to an already uploaded attachment in the same tenant. `null` or omitted leaves the version without an attachment; `PATCH` with `file: null` clears it. |
+
+Attachment references are re-validated against the stored attachment record on
+create and update: the attachment must exist, belong to the same tenant and
+requirement as the epic's pinned requirement, be non-empty (`> 0` bytes), be at
+most 50 MB, and must not be an SVG by filename (`.svg`/`.svgz`) or content type
+(`image/svg+xml`). Failures return `400 INVALID_FIELD` with `field=file`; a
+cross-tenant or unreadable attachment is hidden as `404 NOT_FOUND` with a
+desensitized denial audit, and solution creation/update verifies the caller can
+read the parent epic (`epic.read`) and attachment (`attachment.read`). Solution versions start
+inactive (`active: false`, `state: "inactive"`, `rev: 1`). `PATCH
+/solutions/{id}` (`If-Match`, `solution.update`) edits `no`, `tag`, `reason`,
+and `file`; `epic` and `type` are immutable. Every update verifies the caller
+can read the parent epic (`epic.read`) before applying any field change.
+Responses include resolved attachment metadata (`file_id`, `file_name`,
+`file_content_type`, `file_size`) only when attached and the caller can read
+the attachment (`attachment.read`); otherwise those fields are `null`, the
+attachment identifier is omitted, and a desensitized `attachment.read` denial
+audit is recorded. The same per-object attachment filtering applies to
+solution detail, list, update, activation, and archive responses.
+`GET /solutions` accepts `epic`/`epic_id`, `type`, and
+`include_archived=true` (default excludes archived), and paginates by
+`created_at DESC, id DESC`. Creation locks the parent epic row in the same
+transaction, re-validates the tenant and unarchived state, and then inserts the
+version; concurrent epic archival and solution creation therefore cannot both
+succeed. Creation returns `422 INVALID_EDGE` when the epic was archived first,
+and archival returns `422 INVALID_EDGE` when a solution was created first.
+
+Activation (`POST /solutions/{id}/activate`, resource write with `If-Match`,
+`solution.update`) requires a non-empty `reason`. In one transaction it locks
+the parent epic and target version, deactivates any other active version for
+the same epic and type by bumping its `rev` and marking it inactive, activates
+the target at `rev+1` with `activated_by`/`activated_at`/`activation_reason`,
+and returns the activated version with `active: true`, `state: "active"`,
+`stale: false`, and `allowed_actions` without `activate`. Only one unarchived
+active version per epic and type may exist; a partial unique index enforces the
+same invariant in PostgreSQL. Concurrent activations serialize on the parent
+epic row: activating different targets both succeed sequentially with only the
+last one active, while competing requests for the same target based on the same
+`If-Match` revision fail the loser with `409 REV_CONFLICT` without incrementing
+revision or recording a success audit. Reactivating a previously active version
+follows the same rules.
+
+Stale-reference judgment is computed at read time and never rewrites stored
+references:
+
+- A solution version has `stale: true` and `stale_reason:
+  "non_current_reference"` when it is referenced by an unarchived story, is not
+  active, and another active version exists for the same epic and type. Active
+  versions and versions with no active sibling or no unarchived story
+  reference are not stale; `stale_reason` is `null`.
+- A story has `stale: true` with the same `stale_reason` when any ID in
+  `solution_refs` refers to a missing solution version or to a non-active
+  version while another active version exists for that referenced version's
+  epic and type. Story `solution_refs` remain unchanged until an explicit,
+  audited re-reference; stories that reference only the current active version
+  or have no references are not stale.
+
+Archiving (`DELETE /solutions/{id}`, `If-Match`, `solution.archive`) is
+admin-only and soft-archives an unactivated draft version at `rev+1`, returning
+`200` with `state: "archived"`, `active: false`, `archived_at`, and
+`allowed_actions: []`. A draft here means inactive with no activation metadata
+(`activated_at`, `activated_by`, and `activation_reason` all empty). Active or
+previously activated versions fail with `422 INVALID_EDGE`, as do versions
+referenced by any unarchived story; the reference check and archive write run
+in one transaction after locking the parent epic then the target version.
+Archived versions reject patch and activation with `422 INVALID_EDGE`.
+Archiving an epic does not delete its solution versions or stories, and an epic
+with unarchived solution versions or stories cannot itself be archived
+(`422 INVALID_EDGE`). `allowed_actions` is evaluated per caller: readable callers receive an
+empty list or write actions actually permitted (`update` with `epic.update`,
+`archive` with `epic.archive`, `update`/`activate` with `solution.update`,
+`archive` with `solution.archive`); they never include `view`, and archived
+objects return `[]`. Guest callers are read-only.
+
+`GET /stories` (`story.read`) is the read-core related-story query for epics
+and solutions. It accepts filters `epic`/`epic_id`, `type`
+(`user_story`/`enabler_story`), `state`, `solution_ref` (canonical UUID), and
+`include_archived=true` (default excludes archived), returns each story with
+its `solution_refs`, computed `stale`/`stale_reason`, and owner/follower
+references, and paginates by `updated_at DESC, id DESC`. Full story CRUD,
+links, dispatch, and execution evidence remain in the story slice (T-09a).
+
+Epic create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "title": "Audit export epic",
+  "baseline": "12121212-1212-4121-8121-121212121212",
+  "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+  "followers": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+  "progress": 10
+}
+```
+
+Epic detail response (pins the confirmed baseline and requirement; returns related solution and story IDs):
+
+```json
+{
+  "data": {
+    "id": "13131313-1313-4131-8131-131313131313",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "code": "EP-13131313",
+    "title": "Audit export epic",
+    "state": "draft",
+    "baseline_id": "12121212-1212-4121-8121-121212121212",
+    "baseline": "12121212-1212-4121-8121-121212121212",
+    "requirement_id": "11111111-1111-4111-8111-111111111111",
+    "requirement_title": "Audit export requirement",
+    "owner_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "owner": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "followers": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+    "progress": 10,
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:01Z",
+    "updated_at": "2026-12-27T12:00:01Z",
+    "solutions": ["14141414-1414-4141-8141-141414141414"],
+    "stories": ["15151515-1515-4151-8151-151515151515"]
+  },
+  "allowed_actions": ["update"],
+  "trace_id": "trace-epic-detail"
+}
+```
+
+Solution version creation response:
+
+```json
+{
+  "data": {
+    "id": "14141414-1414-4141-8141-141414141414",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "product",
+    "no": "v1",
+    "version_no": "v1",
+    "tag": "Initial product",
+    "reason": "First approved product solution",
+    "file": "16161616-1616-4161-8161-161616161616",
+    "file_id": "16161616-1616-4161-8161-161616161616",
+    "file_name": "product-solution.pdf",
+    "file_content_type": "application/pdf",
+    "file_size": 4096,
+    "active": false,
+    "is_active": false,
+    "state": "inactive",
+    "stale": false,
+    "stale_reason": null,
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:02Z",
+    "updated_at": "2026-12-27T12:00:02Z"
+  },
+  "allowed_actions": ["update", "activate"],
+  "trace_id": "trace-solution-create"
+}
+```
+
+Solution activation response (atomic switch; previously active versions are deactivated in the same transaction):
+
+```json
+{
+  "data": {
+    "id": "14141414-1414-4141-8141-141414141414",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 3,
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "product",
+    "no": "v1",
+    "version_no": "v1",
+    "tag": "Initial product",
+    "reason": "First approved product solution",
+    "file": "16161616-1616-4161-8161-161616161616",
+    "file_id": "16161616-1616-4161-8161-161616161616",
+    "file_name": "product-solution.pdf",
+    "file_content_type": "application/pdf",
+    "file_size": 4096,
+    "active": true,
+    "is_active": true,
+    "state": "active",
+    "stale": false,
+    "stale_reason": null,
+    "activated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "activated_at": "2026-12-27T12:00:05Z",
+    "activation_reason": "Restore the approved product version",
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:02Z",
+    "updated_at": "2026-12-27T12:00:05Z"
+  },
+  "allowed_actions": ["update", "archive"],
+  "trace_id": "trace-solution-activate"
+}
+```
+
+Solution list response showing stale-reference markers after another version became active:
+
+```json
+{
+  "items": [
+    {
+      "id": "14141414-1414-4141-8141-141414141414",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 2,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "product",
+      "no": "v1",
+      "version_no": "v1",
+      "tag": "Initial product",
+      "reason": "First approved product solution",
+      "file": null,
+      "file_id": null,
+      "file_name": null,
+      "file_size": null,
+      "active": false,
+      "is_active": false,
+      "state": "inactive",
+      "stale": true,
+      "stale_reason": "non_current_reference",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:02Z",
+      "updated_at": "2026-12-27T12:00:06Z"
+    },
+    {
+      "id": "17171717-1717-4171-8171-171717171717",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 2,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "product",
+      "no": "v2",
+      "version_no": "v2",
+      "tag": "Revised product",
+      "reason": "Updated after architecture review",
+      "file": null,
+      "file_id": null,
+      "file_name": null,
+      "file_size": null,
+      "active": true,
+      "is_active": true,
+      "state": "active",
+      "stale": false,
+      "stale_reason": null,
+      "activated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "activated_at": "2026-12-27T12:00:06Z",
+      "activation_reason": "Switch to the revised product solution",
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:03Z",
+      "updated_at": "2026-12-27T12:00:06Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-solution-list"
+}
+```
+
+Related story query response reporting a stale pinned reference without rewriting it:
+
+```json
+{
+  "items": [
+    {
+      "id": "15151515-1515-4151-8151-151515151515",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 1,
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "epic": "13131313-1313-4131-8131-131313131313",
+      "type": "user_story",
+      "title": "Export audit events",
+      "state": "draft",
+      "owner_type": "user",
+      "owner_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "followers": [],
+      "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+      "baseline_id": "12121212-1212-4121-8121-121212121212",
+      "stale": true,
+      "stale_reason": "non_current_reference",
+      "progress": 0,
+      "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "created_at": "2026-12-27T12:00:04Z",
+      "updated_at": "2026-12-27T12:00:04Z"
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-story-query"
+}
+```
+
+Unconfirmed baseline rejection:
+
+```json
+{
+  "code": "BASELINE_REQUIRED",
+  "message": "epic must reference a confirmed baseline",
+  "field": "baseline",
+  "retryable": false,
+  "trace_id": "trace-epic-baseline-gate"
+}
+```
+
+Archiving a solution version referenced by a story:
+
+```json
+{
+  "code": "INVALID_EDGE",
+  "message": "solution version is referenced by stories and cannot be archived",
+  "field": "",
+  "retryable": false,
+  "trace_id": "trace-solution-archive-referenced"
+}
+```
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -3286,6 +3687,54 @@ Envelope and baseline event sample:
   Policy and planning stores are injected as PG stores through `collabv1.Deps`;
   idempotency remains the shared-foundation in-memory implementation.
 
+- Epics, solution versions, and related story queries (`epic_solution.go`,
+  `epic_solution_http.go`, `epic_solution_pg.go`): `collab.epic`,
+  `collab.solution`, and `collab.story` are introduced by increment
+  `v01.0069_epic_solution_core` plus six single-statement concurrent index
+  migrations (`0070`–`0075`), including the partial unique index
+  `collab.solution_active_unique` that permits at most one unarchived active
+  version per epic and type. PG solution activation requires a transaction and
+  locks the epic row before the target version row, deactivates any active
+  sibling with a revision bump, and activates the target with a revision bump,
+  so concurrent activations serialize; competing requests for the same target
+  based on the same revision return `409 REV_CONFLICT` without side effects.
+  Epic creation requires a same-tenant confirmed baseline
+  (`409 BASELINE_REQUIRED`, `field=baseline` for unknown/draft baselines and
+  missing requirements; `404 NOT_FOUND` for cross-tenant or unreadable
+  baselines/requirements; `422 SCOPE_MISMATCH` for scope mismatches; `400
+  INVALID_FIELD` for missing/malformed values), verifies requirement/baseline
+  association and caller read permissions, and keeps the baseline and
+  requirement IDs immutable. Solution attachments are re-validated against
+  stored attachment metadata (existence, same tenant/requirement, non-empty,
+  ≤ 50 MB, no SVG filename or content type) on create and update, and the
+  caller must be able to read the parent epic and attachment. PG solution
+  creation requires a transaction, locks the parent epic row, re-checks the
+  tenant and unarchived state, and inserts in the same transaction so it
+  serializes with epic archival (only one of archive-first or create-first can
+  succeed, the other returns `422 INVALID_EDGE`). Every solution update
+  verifies `epic.read` on the parent epic, and solution responses resolve
+  attachment metadata per object through `attachment.read`, omitting file
+  identifiers and metadata with a desensitized denial audit when unreadable.
+  Stale judgment is
+  computed per request without rewriting story references; `solution_refs` keep
+  the pinned version and report `stale: true` with
+  `stale_reason: "non_current_reference"` when a referenced version is missing
+  or non-active while an active sibling exists, and a solution version is stale
+  only when referenced by an unarchived story. Archiving a solution version
+  requires an unactivated draft with no unarchived story references, and
+  archiving an epic requires no unarchived solution versions or stories; both
+  run the reference check and update in one transaction with the parent epic
+  locked first (T-09a reference writes must take the same parent epic lock) and
+  reject with `422 INVALID_EDGE` (the error catalog defines no separate
+  `SOLUTION_REFERENCED` code); archived epics and solution versions return
+  `200` with `allowed_actions: []`. Epic `progress`
+  is accepted on create and patch (the frontend simulation's write whitelist
+  omits it, and the backend keeps it to satisfy progress query/update
+  requirements). `GET /stories` in this slice is the read-core query used for
+  related-story and stale checks; story CRUD, links, and dispatch remain in
+  T-09a. Epic and solution `allowed_actions` omit `view` and list only
+  permitted write actions, matching the template/requirement/change pattern.
+
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
 
@@ -3522,6 +3971,16 @@ tests for the people slice:
   writes), agent/human permission and `allowed_actions` consistency, and
   requirement transition action suppression, with memory HTTP and isolated
   PostgreSQL integration coverage.
+- `epic_solution_test.go`, `epic_solution_integration_test.go`: epic CRUD,
+  baseline pinning gate (`409 BASELINE_REQUIRED`), permission/cross-tenant
+  hiding, scope mismatch, progress/owner/follower validation, related
+  solution/story IDs, solution CRUD and attachment constraints (missing,
+  wrong requirement, SVG, empty, oversized, cross-tenant), activation and
+  atomic sibling deactivation, single-active invariant, stale-reference
+  judgment for solutions and stories without rewriting references, referenced
+  archive rejection, allowed-actions matrix, cursor pagination, and memory
+  plus isolated PostgreSQL HTTP/store/concurrency integration
+  (`TestEpic*`, `TestSolution*`, `TestStoryQuery*`).
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -3540,9 +3999,10 @@ policy/idempotency persistence, handover execution beyond the lock state and
 basic `handover_pending` list filter, and the remaining domain slice handlers
 (handovers, gates, acceptances, sync worker). The template configuration,
 requirement workflow/notes/attachments/reviews, baseline/change lifecycle,
-people organization/resolution, and planning (iterations/releases/policies)
-slices are implemented and verified by their own unit, HTTP, PostgreSQL
-integration, and migration tests in `internal/collabv1` and
-`internal/collab/migrations`; the other slices are verified when implemented.
+people organization/resolution, planning (iterations/releases/policies), and
+epic/solution/story-query slices are implemented and verified by their own
+unit, HTTP, PostgreSQL integration, and migration tests in `internal/collabv1`
+and `internal/collab/migrations`; the other slices (including full story
+CRUD/links/dispatch) are verified when implemented.
 The mock stores and synthetic examples in this package are the contract test
 harness, not a substitute for those later integration tests.

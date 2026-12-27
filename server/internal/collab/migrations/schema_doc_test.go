@@ -24,3 +24,23 @@ func TestSchemaV01BaselineChangeDocConsistency(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaV01EpicSolutionDocConsistency(t *testing.T) {
+	raw, err := os.ReadFile("SCHEMA_V01.md")
+	if err != nil {
+		t.Fatalf("read SCHEMA_V01.md: %v", err)
+	}
+	doc := string(raw)
+	for _, want := range []string{
+		"`v01.0069_epic_solution_core`",
+		"`collab.epic`, `collab.solution`, and `collab.story` (increment `v01.0069_epic_solution_core`)",
+		"`solution_active_unique`",
+		"`solution_active_not_archived_check`",
+		"`epic_scope_list_idx`",
+		"`story_epic_list_idx`",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("SCHEMA_V01.md epic/solution documentation missing %q", want)
+		}
+	}
+}

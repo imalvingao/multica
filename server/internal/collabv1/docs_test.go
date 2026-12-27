@@ -475,11 +475,13 @@ func validateDocSamples(m map[string]any) error {
 			}
 		}
 		if _, hasBaseline := data["baseline_id"]; hasBaseline {
-			if err := hasAllKeys(data, "baseline_id", "requirement_id", "no", "target", "event_id", "confirmed_at"); err != nil {
-				return fmt.Errorf("baseline confirmation response: %v", err)
-			}
-			if no, ok := data["no"].(json.Number); !ok || func() bool { n, _ := no.Int64(); return n < 1 }() {
-				return fmt.Errorf("baseline confirmation no must be >= 1")
+			if _, isConfirmation := data["no"]; isConfirmation {
+				if err := hasAllKeys(data, "baseline_id", "requirement_id", "no", "target", "event_id", "confirmed_at"); err != nil {
+					return fmt.Errorf("baseline confirmation response: %v", err)
+				}
+				if no, ok := data["no"].(json.Number); !ok || func() bool { n, _ := no.Int64(); return n < 1 }() {
+					return fmt.Errorf("baseline confirmation no must be >= 1")
+				}
 			}
 		}
 		if _, hasRemaining := data["remaining_receivers"]; hasRemaining {

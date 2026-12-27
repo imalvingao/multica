@@ -2,6 +2,7 @@ package collabv1_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -32,9 +33,29 @@ func TestCollabV1RoutesWiring(t *testing.T) {
 		"/baselines/{id}/confirm",
 		"/changes",
 		"/changes/{id}/decide",
+		"/solutions/{id}/activate",
 		"/resolve",
 	} {
 		want := http.MethodPost + " " + collabv1.APIPrefix + path
+		if !mounted[want] {
+			t.Errorf("route %q is not mounted", want)
+		}
+	}
+	for _, route := range []string{
+		http.MethodGet + " /epics",
+		http.MethodGet + " /epics/{id}",
+		http.MethodPatch + " /epics/{id}",
+		http.MethodDelete + " /epics/{id}",
+		http.MethodGet + " /solutions",
+		http.MethodGet + " /solutions/{id}",
+		http.MethodPatch + " /solutions/{id}",
+		http.MethodDelete + " /solutions/{id}",
+		http.MethodGet + " /stories",
+	} {
+		want := route
+		if method, path, ok := strings.Cut(route, " "); ok {
+			want = method + " " + collabv1.APIPrefix + path
+		}
 		if !mounted[want] {
 			t.Errorf("route %q is not mounted", want)
 		}
