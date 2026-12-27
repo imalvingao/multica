@@ -359,10 +359,12 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 		}
 		return syncProcessOutcome{skipped: true}, nil
 	}
-	// The event is contiguous. A lower/equal source version or sequence is
-	// acknowledged without overwriting state, but its sequence still advances
-	// the contiguous cursor.
-	if state.exists && (parsed.SourceVersion <= state.appliedVersion || event.Seq <= state.appliedSeq) {
+	// A contiguous lower/equal source version or sequence is acknowledged
+	// without overwriting state, but its sequence still advances the contiguous
+	// cursor. A stale event across a sequence gap must not advance the cursor
+	// past the missing predecessor; it waits for the gap to close so the newer
+	// event can still be applied.
+	if state.exists && (parsed.SourceVersion <= state.appliedVersion || event.Seq <= state.appliedSeq) && event.Seq == state.processedSeq+1 {
 		reason := fmt.Sprintf("stale event skipped: source_version %d (applied %d), seq %d (applied %d)",
 			parsed.SourceVersion, state.appliedVersion, event.Seq, state.appliedSeq)
 		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, true, now, reason); aerr != nil {

@@ -1188,17 +1188,21 @@ Versioning, ordering, and staleness:
 - A consumer applies an event only when its `source_version` is strictly
   greater than the projection's applied `source_version` and all lower `seq`
   values and parent dependencies are resolved. A duplicate event ID or an
-  equal/lower version is acknowledged without overwriting state and is marked
-  `skipped_stale` in the sync record; a lower version never replaces newer
-  master data. The consumer tracks contiguous processed `seq` independently
-  from the applied master, so acknowledging an old event still advances the
-  sequence cursor without changing master data. A missing sequence or
-  unresolved parent/event reference leaves the projection `pending` and the
-  item `stale: true` with a reason such as `missing_event` or
-  `missing_parent`; the worker actively requests retry of the missing
-  predecessor/parent delivery and retries use the original event ID. A
-  projection whose applied event is still behind an already observed newer
-  sequence/version remains `pending`/stale until the stream catches up.
+  already processed `seq` is acknowledged without overwriting state and marked
+  `skipped_stale` in the sync record. An equal/lower version is likewise
+  acknowledged as `skipped_stale` once its sequence is contiguous; a lower
+  version never replaces newer master data. If an equal/lower version arrives
+  across a missing sequence, it waits as pending/`missing_event` and is skipped
+  only after the gap closes. The consumer tracks contiguous processed `seq`
+  independently from the applied master, so acknowledging a contiguous old
+  event still advances the sequence cursor without changing master data, while
+  a stale event across a gap never advances the cursor past the missing
+  sequence. A missing sequence or unresolved parent/event reference leaves the
+  projection `pending` and the item `stale: true` with a reason such as
+  `missing_event` or `missing_parent`; the worker actively requests retry of
+  the missing predecessor/parent delivery and retries use the original event
+  ID. A projection whose applied event is still behind an already observed
+  newer sequence/version remains `pending`/stale until the stream catches up.
 - `stale` is `true` when the stored projection is behind the latest observed
   master version or a required reference is unresolved, with the cause in
   `stale_reason`; otherwise `stale` is `false` and `stale_reason` is `null`.

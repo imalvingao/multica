@@ -660,8 +660,10 @@ reference and ordering checks are enforced by the transactional sync worker and
 API guards. The worker also stores a per-object contiguous stream checkpoint in
 the shared `collab.projection` table (`source = execution.iteration` or
 `execution.release`, `last_seq` = contiguous processed sequence, `data` holding
-the applied confirmed `baseline_refs`), so acknowledging a stale event can
-advance transport ordering without overwriting the applied master. Manual
+the applied confirmed `baseline_refs`), so acknowledging a contiguous stale
+event can advance transport ordering without overwriting the applied master;
+a stale event that arrives across a missing sequence instead waits as pending
+until the gap closes so the cursor never skips the missing predecessor. Manual
 retries compare and advance `sync_record.rev` with `If-Match`; every result
 commit is fenced against the monotonic outbox row `rev` claim token, which
 advances on each claim and manual retry and is never reset, while

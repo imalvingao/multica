@@ -855,3 +855,130 @@ func TestSyncIntegrationPGPendingExhaustionUpdatesMasterStatus(t *testing.T) {
 		t.Fatalf("guard quarantine drain had extra due work = (%v, %+v)", did, aerr)
 	}
 }
+
+// A: a stale old-version snapshot that arrives across a sequence gap must not
+// advance the contiguous stream cursor past the missing legal mutation. The
+// stale event waits for the missing predecessor, is acknowledged as
+// skipped_stale only once its sequence is contiguous, and leaves the newer
+// applied master and subsequent events reachable.
+func TestSyncIntegrationPGStaleOutOfOrderPreservesContiguousCursor(t *testing.T) {
+	h, pool, _, syncStore := newSyncPGHarness(t)
+	ctx := context.Background()
+	projA := h.projAScope()
+	now := syncTestNow().Add(time.Minute)
+	worker := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
+
+	// seq=1, source_version=1, name=A applies normally.
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Ordered A", "start_at": "2027-06-01T00:00:00Z",
+	}), writeHeaders("sync-pg-a-stale-oo-create", ""))
+	created := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	iterID := created["id"].(string)
+	event1 := created["sync_event_id"].(string)
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("seq1 drain processed %d, want 1", n)
+	}
+	proj := loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Ordered A" || proj.AppliedVersion != 1 || proj.AppliedSeq != 1 {
+		t.Fatalf("projection after seq1 = %+v", proj)
+	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, iterID); cursor != 1 {
+		t.Fatalf("contiguous cursor after seq1 = %d, want 1", cursor)
+	}
+
+	// The legal seq=2, source_version=2, name=B mutation exists but its
+	// delivery is deferred.
+	rec = h.do(http.MethodPatch, APIPrefix+"/iterations/"+iterID, humanP(h.adminA), peopleJSON(t, map[string]any{
+		"name": "Ordered B",
+	}), writeHeaders("sync-pg-a-stale-oo-update", "1"))
+	updated := decodeSuccess(t, rec, http.StatusOK)["data"].(map[string]any)
+	event2 := updated["sync_event_id"].(string)
+	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(time.Hour), event2); err != nil {
+		t.Fatalf("defer seq2 outbox: %v", err)
+	}
+
+	// Deliver an independent event ID carrying the old seq=3,
+	// source_version=1, name=A snapshot before seq2 arrives.
+	staleBase := loadPlanningEventRecord(t, pool, event1)
+	staleRec := staleBase
+	staleRec.ID = uuid.New()
+	staleRec.Seq = 3
+	staleRec.SourceVersion = 1
+	staleRec.At = now
+	staleRec.Payload = mutateEventPayload(t, staleBase.Payload, func(payload map[string]any) {
+		master := payload["master"].(map[string]any)
+		master["source_version"] = int64(1)
+		master["name"] = "Ordered A"
+	})
+	insertSyncEventRecord(t, pool, staleRec)
+	// Inserting the event pulls earlier pending deliveries for the same object
+	// forward in the same transaction; keep the legal seq2 deferred so seq3 is
+	// the only due delivery.
+	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(time.Hour), event2); err != nil {
+		t.Fatalf("re-defer seq2 outbox after seq3 insert: %v", err)
+	}
+
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("first stale seq3 RunOnce = (%v, %+v)", did, aerr)
+	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, iterID); cursor != 1 {
+		t.Fatalf("contiguous cursor after out-of-order stale seq3 = %d, want 1", cursor)
+	}
+	sr3 := syncRecordForEvent(t, syncStore, staleRec.ID.String())
+	if sr3.Status != SyncStatusPending || sr3.LastError == nil || !strings.Contains(*sr3.LastError, "missing event seq 2") ||
+		sr3.BlockedOn == nil || sr3.BlockedOn.String() != event2 {
+		t.Fatalf("out-of-order stale seq3 sync record = %+v", sr3)
+	}
+	proj = loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Ordered A" || proj.AppliedVersion != 1 || proj.AppliedSeq != 1 {
+		t.Fatalf("projection while stale seq3 waits = %+v", proj)
+	}
+
+	// Delivering the missing legal seq2 applies B and requeues the contiguous
+	// stale seq3, which advances the cursor to 3 without overwriting B.
+	if n := runSyncIdle(t, worker); n != 2 {
+		t.Fatalf("seq2 and stale seq3 drain processed %d, want 2", n)
+	}
+	proj = loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Ordered B" || proj.AppliedVersion != 2 || proj.AppliedSeq != 2 ||
+		proj.ObservedVersion != 2 || proj.SyncStatus != SyncStatusSuccess || proj.StaleReason != "" {
+		t.Fatalf("projection after seq2 and stale seq3 = %+v", proj)
+	}
+	if sr2 := syncRecordForEvent(t, syncStore, event2); sr2.Status != SyncStatusSuccess {
+		t.Fatalf("seq2 sync record = %+v", sr2)
+	}
+	sr3 = syncRecordForEvent(t, syncStore, staleRec.ID.String())
+	if sr3.Status != SyncStatusSkipped || sr3.LastError == nil || !strings.Contains(*sr3.LastError, "stale event skipped") || sr3.BlockedOn != nil {
+		t.Fatalf("stale seq3 sync record after catch-up = %+v", sr3)
+	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, iterID); cursor != 3 {
+		t.Fatalf("contiguous cursor after seq2 and stale seq3 = %d, want 3", cursor)
+	}
+
+	// A subsequent seq4 with a newer source_version applies normally.
+	newerRec := loadPlanningEventRecord(t, pool, event2)
+	newerRec.ID = uuid.New()
+	newerRec.Seq = 4
+	newerRec.SourceVersion = 3
+	newerRec.At = now
+	newerRec.Payload = mutateEventPayload(t, newerRec.Payload, func(payload map[string]any) {
+		master := payload["master"].(map[string]any)
+		master["source_version"] = int64(3)
+		master["name"] = "Ordered C"
+	})
+	insertSyncEventRecord(t, pool, newerRec)
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("seq4 drain processed %d, want 1", n)
+	}
+	proj = loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Ordered C" || proj.AppliedVersion != 3 || proj.AppliedSeq != 4 ||
+		proj.ObservedVersion != 3 || proj.SyncStatus != SyncStatusSuccess || proj.StaleReason != "" {
+		t.Fatalf("projection after seq4 = %+v", proj)
+	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, iterID); cursor != 4 {
+		t.Fatalf("contiguous cursor after seq4 = %d, want 4", cursor)
+	}
+	if sr4 := syncRecordForEvent(t, syncStore, newerRec.ID.String()); sr4.Status != SyncStatusSuccess {
+		t.Fatalf("seq4 sync record = %+v", sr4)
+	}
+}
