@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 49 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 49 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people org table + people indexes)", len(plan))
+	if len(plan) != 57 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 57 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people org table + people indexes + handover/recipient tables and indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,8 +40,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 42 {
-		t.Errorf("registered concurrent index cleanups = %d, want 42", len(cleanups))
+	if len(cleanups) != 48 {
+		t.Errorf("registered concurrent index cleanups = %d, want 48", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
@@ -409,7 +409,7 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 
 func isTableMigrationVersion(version string) bool {
 	switch version {
-	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org":
+	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_handover", "v01.0051_recipient":
 		return true
 	}
 	return false
@@ -434,5 +434,7 @@ func expectedV01IndexNames() []string {
 		"org_scope_list_idx", "org_member_scope_list_idx", "org_member_org_idx", "org_member_primary_idx",
 		"binding_scope_list_idx", "binding_active_scope_role_idx", "binding_org_idx",
 		"nomination_scope_list_idx", "nomination_req_role_idx",
+		"handover_scope_list_idx", "handover_subject_active_idx", "handover_creator_list_idx", "handover_subject_list_idx",
+		"recipient_handover_idx", "recipient_actor_list_idx",
 	}
 }

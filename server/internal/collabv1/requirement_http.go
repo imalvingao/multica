@@ -28,6 +28,7 @@ type RequirementDeps struct {
 	Notes        NoteStore
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
+	Handover     *HandoverService
 }
 
 // RequirementService implements the requirement, note, review, and attachment
@@ -38,6 +39,7 @@ type RequirementService struct {
 	Notes        NoteStore
 	Attachments  AttachmentStore
 	Reviews      ReviewStore
+	Handover     *HandoverService
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -50,6 +52,7 @@ func NewRequirementService(deps RequirementDeps) *RequirementService {
 		Notes:        deps.Notes,
 		Attachments:  deps.Attachments,
 		Reviews:      deps.Reviews,
+		Handover:     deps.Handover,
 		Audit:        NopAuditSink{},
 		Now:          time.Now,
 	}
@@ -875,6 +878,145 @@ func validateTransitionReceivers(edge EdgeDef, rec RequirementRecord, receivers 
 	return out, nil
 }
 
+type preparedRequirementTransition struct {
+	Edge        EdgeDef
+	TargetState *StateDef
+	Candidate   RequirementRecord
+	Receivers   []Receiver
+	Comment     string
+}
+
+// prepareRequirementTransition validates a transition request against the
+// pinned template without mutating any state. It is shared by the ordinary
+// transition handler and the handover create endpoint so both apply identical
+// edge, field, comment and receiver-scope rules.
+func prepareRequirementTransition(cfg TemplateConfig, current RequirementRecord, to, comment string, values map[string]any, receivers []Receiver) (preparedRequirementTransition, *Error) {
+	to = strings.TrimSpace(to)
+	if to == "" {
+		return preparedRequirementTransition{}, ErrInvalidField("to", "target state is required")
+	}
+	var edge *EdgeDef
+	for i := range cfg.Edges {
+		if cfg.Edges[i].From == current.State && cfg.Edges[i].To == to {
+			cp := cfg.Edges[i]
+			edge = &cp
+			break
+		}
+	}
+	if edge == nil {
+		return preparedRequirementTransition{}, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q is not allowed by the pinned template", current.State, to))
+	}
+	targetState := findStateDef(cfg, to)
+	if targetState == nil {
+		return preparedRequirementTransition{}, ErrInternal()
+	}
+	if targetState.BaselineConfirmed {
+		return preparedRequirementTransition{}, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to))
+	}
+	comment = strings.TrimSpace(comment)
+	if edge.CommentRequired && comment == "" {
+		return preparedRequirementTransition{}, ErrInvalidField("comment", "a comment is required for this transition")
+	}
+	if len(comment) > maxTransitionComment {
+		return preparedRequirementTransition{}, ErrInvalidField("comment", "comment must be at most 40000 characters")
+	}
+	if !edge.HandoverRequired && len(receivers) > 0 {
+		return preparedRequirementTransition{}, ErrInvalidField("receivers", "receivers are only allowed on handover transitions")
+	}
+	specs := requirementFieldSpecs(cfg)
+	candidate := cloneRequirementRecord(current)
+	for key := range edge.Defaults {
+		val := edge.Defaults[key]
+		if val == nil {
+			continue
+		}
+		if _, known := specs[key]; !known {
+			continue
+		}
+		path := "values." + key
+		if isTopLevelRequirementField(key) {
+			path = key
+		}
+		if ferr := applyRequirementField(&candidate, key, val, path); ferr != nil {
+			return preparedRequirementTransition{}, ferr
+		}
+	}
+	requestKeys := make([]string, 0, len(values))
+	for key := range values {
+		requestKeys = append(requestKeys, key)
+	}
+	sort.Strings(requestKeys)
+	editable := stringSet(edge.EditableFields)
+	for _, key := range requestKeys {
+		if _, known := specs[key]; !known {
+			return preparedRequirementTransition{}, ErrInvalidField("values."+key, "unknown field")
+		}
+		if !editable[key] {
+			return preparedRequirementTransition{}, ErrInvalidField("values."+key, "field is not editable on this transition")
+		}
+		path := "values." + key
+		if isTopLevelRequirementField(key) {
+			path = key
+		}
+		if ferr := applyRequirementField(&candidate, key, values[key], path); ferr != nil {
+			return preparedRequirementTransition{}, ferr
+		}
+	}
+	if err := validateRequirementRecord(&candidate, cfg); err != nil {
+		return preparedRequirementTransition{}, err
+	}
+	for _, field := range edge.RequiredFields {
+		missing := false
+		path := "values." + field
+		switch field {
+		case "title":
+			path = "title"
+			missing = strings.TrimSpace(candidate.Title) == ""
+		case "owner":
+			path = "owner"
+			missing = candidate.Owner == ""
+		case "priority":
+			path = "priority"
+			missing = candidate.Priority == ""
+		default:
+			missing = fieldValueMissing(candidate.Values[field])
+		}
+		if missing {
+			return preparedRequirementTransition{}, ErrInvalidField(path, "field is required for this transition")
+		}
+	}
+	if edge.HandoverRequired && len(receivers) == 0 {
+		return preparedRequirementTransition{}, ErrInvalidField("receivers", "a handover requires at least one receiver")
+	}
+	transitionReceivers := make([]TransitionReceiver, 0, len(receivers))
+	for _, receiver := range receivers {
+		transitionReceivers = append(transitionReceivers, TransitionReceiver{Kind: receiver.Kind, ID: receiver.ID})
+	}
+	normalized, recvErr := validateTransitionReceivers(*edge, candidate, transitionReceivers)
+	if recvErr != nil {
+		return preparedRequirementTransition{}, recvErr
+	}
+	outReceivers := make([]Receiver, 0, len(normalized))
+	for _, receiver := range normalized {
+		outReceivers = append(outReceivers, Receiver{Kind: receiver.Kind, ID: receiver.ID})
+	}
+	return preparedRequirementTransition{
+		Edge:        *edge,
+		TargetState: targetState,
+		Candidate:   candidate,
+		Receivers:   outReceivers,
+		Comment:     comment,
+	}, nil
+}
+
+func transitionReceiversAsContract(receivers []TransitionReceiver) []Receiver {
+	out := make([]Receiver, 0, len(receivers))
+	for _, receiver := range receivers {
+		out = append(out, Receiver{Kind: receiver.Kind, ID: receiver.ID})
+	}
+	return out
+}
+
 func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Request) {
 	ident, _ := IdentityFromContext(r.Context())
 	scope, ok := ScopeFromContext(r.Context())
@@ -910,6 +1052,10 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, requirementLockedError())
 		return
 	}
+	if current.Rev != meta.Rev {
+		WriteError(w, r, ErrRevConflict(""))
+		return
+	}
 	cfg, err := s.loadPinnedTemplate(r.Context(), current)
 	if err != nil {
 		WriteError(w, r, err)
@@ -919,134 +1065,42 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, ErrInternal())
 		return
 	}
-	var edge *EdgeDef
-	for i := range cfg.Edges {
-		if cfg.Edges[i].From == current.State && cfg.Edges[i].To == to {
-			cp := cfg.Edges[i]
-			edge = &cp
-			break
-		}
-	}
-	if edge == nil {
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q is not allowed by the pinned template", current.State, to)))
+	prep, prepErr := prepareRequirementTransition(cfg, current, to, req.Comment, req.Values, transitionReceiversAsContract(req.Receivers))
+	if prepErr != nil {
+		WriteError(w, r, prepErr)
 		return
 	}
-	targetState := findStateDef(cfg, to)
-	if targetState == nil {
-		WriteError(w, r, ErrInternal())
-		return
-	}
-	if targetState.BaselineConfirmed {
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
-		return
-	}
-	comment := strings.TrimSpace(req.Comment)
-	if edge.CommentRequired && comment == "" {
-		WriteError(w, r, ErrInvalidField("comment", "a comment is required for this transition"))
-		return
-	}
-	if len(comment) > maxTransitionComment {
-		WriteError(w, r, ErrInvalidField("comment", "comment must be at most 40000 characters"))
-		return
-	}
-	if !edge.HandoverRequired && len(req.Receivers) > 0 {
-		WriteError(w, r, ErrInvalidField("receivers", "receivers are only allowed on handover transitions"))
-		return
-	}
-	specs := requirementFieldSpecs(cfg)
-	candidate := cloneRequirementRecord(current)
-	for key := range edge.Defaults {
-		val := edge.Defaults[key]
-		if val == nil {
-			continue
-		}
-		if _, known := specs[key]; !known {
-			continue
-		}
-		path := "values." + key
-		if isTopLevelRequirementField(key) {
-			path = key
-		}
-		if ferr := applyRequirementField(&candidate, key, val, path); ferr != nil {
-			WriteError(w, r, ferr)
+	if prep.Edge.HandoverRequired {
+		if s.Handover == nil {
+			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("handover transition from %q to %q requires the handover flow and is not available yet", current.State, to)))
 			return
 		}
-	}
-	requestKeys := make([]string, 0, len(req.Values))
-	for key := range req.Values {
-		requestKeys = append(requestKeys, key)
-	}
-	sort.Strings(requestKeys)
-	editable := stringSet(edge.EditableFields)
-	for _, key := range requestKeys {
-		if _, known := specs[key]; !known {
-			WriteError(w, r, ErrInvalidField("values."+key, "unknown field"))
+		if _, createErr := s.Handover.CreateFromTransition(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment); createErr != nil {
+			WriteError(w, r, createErr)
 			return
 		}
-		if !editable[key] {
-			WriteError(w, r, ErrInvalidField("values."+key, "field is not editable on this transition"))
+		updated, getErr := s.Requirements.GetByID(r.Context(), current.ID)
+		if getErr != nil {
+			WriteError(w, r, getErr)
 			return
 		}
-		path := "values." + key
-		if isTopLevelRequirementField(key) {
-			path = key
-		}
-		if ferr := applyRequirementField(&candidate, key, req.Values[key], path); ferr != nil {
-			WriteError(w, r, ferr)
+		currentState := findStateDef(cfg, updated.State)
+		if currentState == nil {
+			WriteError(w, r, ErrInternal())
 			return
 		}
-	}
-	if err := validateRequirementRecord(&candidate, cfg); err != nil {
-		WriteError(w, r, err)
+		WriteData(w, r, http.StatusOK, updated.View(currentState), s.allowedActions(r.Context(), ident, updated, currentState, &cfg))
 		return
 	}
-	for _, field := range edge.RequiredFields {
-		missing := false
-		path := "values." + field
-		switch field {
-		case "title":
-			path = "title"
-			missing = strings.TrimSpace(candidate.Title) == ""
-		case "owner":
-			path = "owner"
-			missing = candidate.Owner == ""
-		case "priority":
-			path = "priority"
-			missing = candidate.Priority == ""
-		default:
-			missing = fieldValueMissing(candidate.Values[field])
-		}
-		if missing {
-			WriteError(w, r, ErrInvalidField(path, "field is required for this transition"))
-			return
-		}
-	}
-	if edge.HandoverRequired {
-		if len(req.Receivers) == 0 {
-			WriteError(w, r, ErrInvalidField("receivers", "a handover requires at least one receiver"))
-			return
-		}
-	}
-	receivers, recvErr := validateTransitionReceivers(*edge, candidate, req.Receivers)
-	if recvErr != nil {
-		WriteError(w, r, recvErr)
-		return
-	}
-	if edge.HandoverRequired {
-		// Handover execution (lock acquisition and recipient inbox) is delivered
-		// by the handover task; T-02a validates the edge and receiver scope but
-		// never performs a partial handover transition.
-		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("handover transition from %q to %q requires the handover flow and is not available yet", current.State, to)))
-		return
-	}
-	candidate.State = to
+	candidate := prep.Candidate
+	candidate.State = prep.Edge.To
 	var transitionNote *NoteRecord
-	if comment != "" {
+	if prep.Comment != "" {
 		transitionNote = &NoteRecord{
 			Scope:         current.Scope,
 			RequirementID: current.ID,
 			Kind:          NoteKindTransition,
-			Body:          comment,
+			Body:          prep.Comment,
 		}
 	}
 	updated, createdNote, err := s.Requirements.ApplyTransition(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now(), transitionNote, s.Notes)
@@ -1061,14 +1115,14 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 	extra := map[string]any{
 		"from_state":     current.State,
 		"to_state":       updated.State,
-		"has_comment":    comment != "",
-		"receiver_count": len(receivers),
+		"has_comment":    prep.Comment != "",
+		"receiver_count": len(prep.Receivers),
 	}
 	if noteID != "" {
 		extra["note_id"] = noteID
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.transition", updated, extra)
-	WriteData(w, r, http.StatusOK, updated.View(targetState), s.allowedActions(r.Context(), ident, updated, targetState, &cfg))
+	WriteData(w, r, http.StatusOK, updated.View(prep.TargetState), s.allowedActions(r.Context(), ident, updated, prep.TargetState, &cfg))
 }
 
 // ---- list ----

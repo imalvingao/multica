@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
- - The v01 plan has 49 versions:
+ - The v01 plan has 57 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -32,6 +32,11 @@ database.
     `org_member`, `binding`, `nomination`) in one transactional migration.
   - `v01.0041` through `v01.0049` each create or drop one explicit
     people-organization index as a single concurrent statement.
+  - `v01.0050_handover` and `v01.0051_recipient` each create one
+    handover-domain table (`handover`, `recipient`) in a transactional
+    migration.
+  - `v01.0052` through `v01.0057` each create or drop one explicit
+    handover-domain index as a single concurrent statement.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -46,7 +51,8 @@ database.
 
 The v01 shared foundation creates nine shared tables; the template slice adds
 one configuration table, the requirement slice adds four requirement-domain
-tables, and the people slice adds four people-organization tables:
+tables, the people slice adds four people-organization tables, and the handover
+slice adds two handover-domain tables:
 
 | Group | Tables |
 | --- | --- |
@@ -55,11 +61,12 @@ tables, and the people slice adds four people-organization tables:
 | Template configuration (increment `v01.0025`) | `template` |
 | Requirements (increments `v01.0027`–`v01.0030`) | `requirement`, `note`, `attachment`, `review` |
 | People organization (increment `v01.0040`) | `org`, `org_member`, `binding`, `nomination` |
+| Handover (increments `v01.0050`–`v01.0051`) | `handover`, `recipient` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
-including its own reverse-order `.down.sql`; the template, requirement, and
-people slices are the increments added so far.
+including its own reverse-order `.down.sql`; the template, requirement, people,
+and handover slices are the increments added so far.
 
 ## Columns shared by every table
 
@@ -500,6 +507,72 @@ Indexes (separate concurrent migrations): `nomination_scope_list_idx`;
 `nomination_req_role_idx` on
 `(tenant_id, req_id, role, state, position, created_at, id)`.
 
+### Handover domain (`v01.0050_handover`–`v01.0057_recipient_actor_list_idx`)
+
+The handover slice adds two tables. `handover` carries the shared metadata
+columns and scope rules; `recipient` is a child table that still carries the
+full shared metadata columns and scope checks.
+
+#### `collab.handover` (increment `v01.0050_handover`)
+
+A handover order over one subject object, freezing the requested target state
+and the candidate field snapshot while recipients decide. Not a foreign-key
+child of `requirement`; subject ownership and scope are re-checked by the
+service inside the transaction.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `created_by_kind` | `TEXT` | Required; `user` or `agent`. |
+| `subject_kind` | `TEXT` | Required; one of `requirement`, `epic`, `story` (slug format). |
+| `subject_id` | `UUID` | Required; target subject stable ID. |
+| `from_state` | `TEXT` | Required; source state code (slug format). |
+| `to_state` | `TEXT` | Required; requested target state code (slug format). |
+| `status` | `TEXT` | Required, default `pending`; one of `pending`, `partially_accepted`, `accepted`, `rejected`, `revoked`. |
+| `comment` | `TEXT` | Required, default `''`; optional initiator comment. |
+| `candidate_json` | `JSONB` | Required, default `{}`; JSON object snapshot of the target-state candidate fields (`title`, `owner`, `priority`, `values`). |
+| `close_reason` | `TEXT` | Required, default `''`; reason supplied for reject or revoke. |
+| `accepted_at` | `TIMESTAMPTZ` | Nullable; set when all recipients accepted. |
+| `closed_at` | `TIMESTAMPTZ` | Nullable; set when the order reaches a terminal status. |
+| `remind_count` | `INTEGER` | Required, default `0`; `>= 0`; number of remind actions applied. |
+| `last_reminded_at` | `TIMESTAMPTZ` | Nullable; timestamp of the last remind action for rate limiting. |
+
+Constraints: `handover_created_by_kind_check`, `handover_subject_kind_check`,
+`handover_state_format_check`, `handover_status_check`,
+`handover_candidate_object_check`, `handover_close_reason_check`,
+`handover_accepted_time_check`, `handover_closed_time_check`, and
+`handover_remind_count_non_negative_check` (`remind_count >= 0`).
+
+Indexes (separate concurrent migrations): `handover_scope_list_idx` on
+`(tenant_id, scope_kind, scope_key, status, updated_at DESC, id)`; partial
+unique `handover_subject_active_idx` on `(tenant_id, subject_kind, subject_id)
+WHERE status IN ('pending', 'partially_accepted')` (one active order per
+subject); `handover_creator_list_idx` on
+`(tenant_id, created_by, status, updated_at DESC, id)`; and
+`handover_subject_list_idx` on
+`(tenant_id, subject_kind, subject_id, updated_at DESC, id)`.
+
+#### `collab.recipient` (increment `v01.0051_recipient`)
+
+Frozen recipient roster and per-recipient decision for a handover order.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `handover_id` | `UUID` | Required; owning handover in the same tenant. |
+| `kind` | `TEXT` | Required; `user` or `agent`. |
+| `id_ref` | `UUID` | Required; recipient subject ID (user or agent stable ID). |
+| `decision` | `TEXT` | Required, default `pending`; one of `pending`, `accepted`, `rejected`, `invalidated`. |
+| `reason` | `TEXT` | Required, default `''`; optional decision reason. |
+| `decided_at` | `TIMESTAMPTZ` | Nullable; set when the recipient decided. |
+| `position` | `INTEGER` | Required, default `0`; `>= 0`; frozen roster order. |
+
+Constraints: `recipient_handover_actor_unique`
+(`UNIQUE (tenant_id, handover_id, kind, id_ref)`), `recipient_kind_check`,
+`recipient_decision_check`, `recipient_position_non_negative_check`.
+
+Indexes (separate concurrent migrations): `recipient_handover_idx` on
+`(tenant_id, handover_id, position, id)`; `recipient_actor_list_idx` on
+`(tenant_id, kind, id_ref, decision, handover_id)`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -738,8 +811,10 @@ Future slices extend the registry in `shared/ids.go` as follows:
   non-blocking try-lock while waiting so a blocked contender does not hold an
   open statement snapshot that can deadlock `CREATE INDEX CONCURRENTLY`.
 - Transactional migrations (the base migration, the template table increment,
-  and the `v01.0027`–`v01.0030` requirement-domain table increments) run their
-  SQL and ledger insert/delete in one transaction.
+  the `v01.0027`–`v01.0030` requirement-domain table increments, the
+  `v01.0040` people-organization table increment, and the `v01.0050`–`v01.0051`
+  handover-domain table increments) run their SQL and ledger insert/delete in
+  one transaction.
   Concurrent-index migrations run their single statement outside a transaction
   and record or delete the ledger row in a short transaction, with
   invalid-index cleanup before and after as described under "Index strategy".
@@ -777,9 +852,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 14 tables, columns, constraints, 33 valid
-   indexes (none invalid), two functions, four triggers, and 39 ledger rows in
-   order; a repeated `up` applies nothing.
+1. `up` creates the expected 20 tables, columns, constraints, valid indexes
+   (none invalid), two functions, four triggers, and 57 ledger rows in order;
+   a repeated `up` applies nothing.
 2. Scope shapes, `rev`, and table-specific checks and unique constraints reject
    invalid rows and accept valid rows.
 3. `event` rejects `UPDATE`, `DELETE`, and `TRUNCATE` with SQLSTATE `55000`.
@@ -791,7 +866,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 33 indexes, the 14 tables, and all functions/triggers,
+5. `down` removes the indexes, the 20 tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -820,22 +895,23 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=39 rolled_back=0
+# expected: collab migration up complete: applied=57 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: attachment, event, import_map, inbox_event, note, notice, outbox,
-#           policy, projection, relation, request_key, requirement, review,
+# expected: attachment, binding, event, handover, import_map, inbox_event, note,
+#           nomination, notice, org, org_member, outbox, policy, projection,
+#           recipient, relation, request_key, requirement, review,
 #           schema_version, template
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 39|v01.0001_shared_foundation|v01.0039_review_requirement_list_idx
+# expected: 57|v01.0001_shared_foundation|v01.0057_recipient_actor_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=39
+# expected: collab migration down complete: applied=0 rolled_back=57
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

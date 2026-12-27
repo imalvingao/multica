@@ -13,11 +13,13 @@ import (
 
 type reqHarness struct {
 	*templateHarness
-	reqStore  *MemoryRequirementStore
-	noteStore *MemoryNoteStore
-	attStore  *MemoryAttachmentStore
-	revStore  *MemoryReviewStore
-	reqSvc    *RequirementService
+	reqStore      *MemoryRequirementStore
+	noteStore     *MemoryNoteStore
+	attStore      *MemoryAttachmentStore
+	revStore      *MemoryReviewStore
+	handoverStore *MemoryHandoverStore
+	handoverSvc   *HandoverService
+	reqSvc        *RequirementService
 }
 
 type failCreateNoteStore struct {
@@ -53,19 +55,29 @@ func newReqHarness(t *testing.T) *reqHarness {
 		attStore:        NewMemoryAttachmentStore(),
 		revStore:        NewMemoryReviewStore(),
 	}
+	h.handoverStore = NewMemoryHandoverStore(h.reqStore, h.noteStore)
+	h.handoverSvc = RegisterHandoverRoutes(h.rt, HandoverDeps{
+		Handovers:    h.handoverStore,
+		Requirements: h.reqStore,
+		Templates:    h.store,
+		Notes:        h.noteStore,
+	})
 	h.reqSvc = RegisterRequirementRoutes(h.rt, RequirementDeps{
 		Requirements: h.reqStore,
 		Templates:    h.store,
 		Notes:        h.noteStore,
 		Attachments:  h.attStore,
 		Reviews:      h.revStore,
+		Handover:     h.handoverSvc,
 	})
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	tick := 0
-	h.reqSvc.Now = func() time.Time {
+	clock := func() time.Time {
 		tick++
 		return base.Add(time.Duration(tick) * time.Second)
 	}
+	h.reqSvc.Now = clock
+	h.handoverSvc.Now = clock
 	return h
 }
 
@@ -941,17 +953,24 @@ func TestRequirementHTTPTransitionMatrixReceiversAndLock(t *testing.T) {
 	if e.Field != "receivers" || !strings.Contains(e.Message, "allowed role") {
 		t.Errorf("out-of-role receiver error = %+v", e)
 	}
-	e = assertError(t, transition(`{"to":"closed","comment":"done","receivers":[{"kind":"user","id":"`+h.memberA+`"}]}`), http.StatusUnprocessableEntity, CodeInvalidEdge)
-	if !strings.Contains(e.Message, "handover flow") {
-		t.Errorf("handover boundary message = %q", e.Message)
-	}
-	// The handover attempt left state, rev, and notes untouched.
-	afterHandover := requirementData(t, h.getRequirement(t, h.memberA, id))
-	if afterHandover["state"] != "approved" || afterHandover["rev"] != float64(3) {
-		t.Errorf("handover attempt mutated requirement: %#v", afterHandover)
+	// A handover transition creates an in-flight handover, locks the
+	// requirement, and does not advance the state until all receivers accept.
+	handoverResp := decodeSuccess(t, transition(`{"to":"closed","comment":"done","receivers":[{"kind":"user","id":"`+h.memberA+`"}]}`), http.StatusOK)
+	afterHandover := requirementData(t, handoverResp)
+	handoverID, _ := afterHandover["handover_id"].(string)
+	if afterHandover["state"] != "approved" || afterHandover["handover_locked"] != true || !ValidUUID(handoverID) {
+		t.Errorf("handover transition response = %#v", afterHandover)
 	}
 	if notesAfter := listItems(t, decodeSuccess(t, h.do(http.MethodGet, APIPrefix+"/requirements/"+id+"/notes", h.memberA, "", nil), http.StatusOK)); len(notesAfter) != 1 {
-		t.Errorf("handover attempt created a note: %#v", notesAfter)
+		t.Errorf("handover creation created an eager note: %#v", notesAfter)
+	}
+	// Revoke the preparation handover so the rest of this test can exercise
+	// the explicit lock primitive independently.
+	revokeRec := h.mutatingDo(t, http.MethodPost, APIPrefix+"/handovers/"+handoverID+"/decide", h.memberA, `{"action":"revoke","reason":"reset test handover"}`, "1")
+	decodeSuccess(t, revokeRec, http.StatusOK)
+	releasedView := requirementData(t, h.getRequirement(t, h.memberA, id))
+	if releasedView["state"] != "approved" || releasedView["handover_locked"] != false {
+		t.Errorf("requirement after handover revoke = %#v", releasedView)
 	}
 
 	// A requirement without any role assignments cannot satisfy a role-limited
@@ -1171,13 +1190,13 @@ func verifyRolesFieldPatchIsolation(t *testing.T, h *reqHarness, reqType, title 
 	}
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+id+"/transition", h.memberA,
 		`{"to":"handover","receivers":[{"kind":"user","id":"`+h.memberA+`"}]}`, "2")
-	e = assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
-	if !strings.Contains(e.Message, "handover flow") {
-		t.Errorf("handover boundary message = %q", e.Message)
+	decodedHandover := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if decodedHandover["state"] != "draft" || decodedHandover["handover_locked"] != true || !ValidUUID(decodedHandover["handover_id"].(string)) {
+		t.Errorf("handover transition response = %#v", decodedHandover)
 	}
 	afterHandover := requirementData(t, h.getRequirement(t, h.memberA, id))
-	if afterHandover["state"] != "draft" || afterHandover["rev"] != float64(2) || afterHandover["title"] != title {
-		t.Errorf("handover attempt mutated requirement: %#v", afterHandover)
+	if afterHandover["state"] != "draft" || afterHandover["handover_locked"] != true || afterHandover["title"] != title || afterHandover["rev"] != float64(3) {
+		t.Errorf("handover transition mutated requirement unexpectedly: %#v", afterHandover)
 	}
 	afterRoles, _ := afterHandover["roles"].([]any)
 	if len(afterRoles) != 1 {

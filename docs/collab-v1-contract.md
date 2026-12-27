@@ -109,7 +109,7 @@ Errors use a single envelope with no `data` wrapper:
 | `BASELINE_REQUIRED` | 409 | no | Operation requires a confirmed baseline. |
 | `MERGE_REQUIRED` | 409 | no | Patch/temporary release cannot close until merge-back is complete. |
 | `GATE_PENDING` | 409 | no | Close/archive blocked by an unfinished required stage gate. |
-| `INVALID_EDGE` | 422 | no | State transition not allowed by the template edge set, operation on an archived/terminal resource, or handover transition whose execution flow is not yet available. |
+| `INVALID_EDGE` | 422 | no | State transition not allowed by the template edge set, operation on an archived/terminal resource, or handover creation on an edge that does not require a handover. |
 | `SCOPE_MISMATCH` | 422 | no | Association or request scope does not cover the target scope, or requested scope is not contained in the authorized scope. Only evaluated after the caller has read access to the target object. |
 | `ROLE_UNMAPPED` | 422 | no | Required role has no resolvable assignee. |
 | `ROLE_FORBIDDEN` | 422 | no | Resolved assignee lacks permission for the role. |
@@ -634,6 +634,59 @@ Decision response:
   "trace_id": "7d1f1a7c2f4e4a9c"
 }
 ```
+
+Handover state machine, locking, and decision rules (slice 10 / T-10a):
+
+- Statuses are `pending` (created, no accept yet), `partially_accepted` (at
+  least one accept while others are pending), and terminal `accepted`,
+  `rejected`, or `revoked`. A partial accept keeps the subject's original state
+  and lock; `/decide` also returns `rev`, `receivers` (per-recipient decisions),
+  `close_reason`, and `remind_count` alongside the contract fields above.
+- One active (`pending` or `partially_accepted`) handover per subject is
+  enforced by the partial unique index; concurrent creates on the same subject
+  serialize on the requirement row and the loser receives
+  `409 HANDOVER_LOCKED`. Creating locks the source requirement
+  (`handover_lock_id`) and bumps its `rev`; while locked, requirement edits,
+  transitions, archive, and receiver deletion are rejected with
+  `409 HANDOVER_LOCKED` and handover create on the same subject is rejected
+  too. Requirement lists expose `handover_locked` and `handover_id`, and
+  `handover_pending=true|false` filters by the lock.
+- Only a frozen recipient whose own decision is still `pending` may `accept` or
+  `reject` a handover, matching the actor kind (`user`/`agent`) and ID. Only
+  the initiator may `revoke` or `remind`. Both `reject` and `revoke` require a
+  non-blank `reason`; accepted recipients remain accepted records.
+- `accept` when other recipients are pending moves the handover to
+  `partially_accepted` and notifies only the initiator. The final `accept`
+  atomically advances the requirement to `to_state`, applies the frozen
+  candidate title/owner/priority/values, writes a `transition` note from the
+  handover comment, releases the lock, marks the handover `accepted` with
+  `accepted_at`/`closed_at`, and notifies the initiator and human recipients.
+- `reject` terminates the whole order (RV-08 default): the subject stays in its
+  original state, the lock is released (requirement `rev` advances), pending
+  recipients become `invalidated`, previously accepted recipients are kept, and
+  a new handover order is required to retry. `revoke` behaves the same way for
+  the initiator (no terminal transition, pending recipients invalidated).
+- `remind` is rate-limited per handover (`HandoverRemindCooldown`, one minute)
+  and returns `429 RATE_LIMITED` inside the cooldown; it increments
+  `remind_count`, records `last_reminded_at`, notifies pending human recipients,
+  and keeps the handover active and the subject locked.
+- Concurrent decisions at the same `If-Match` revision serialize on the
+  handover row; exactly one final accept or revoke wins and the other returns
+  `409 REV_CONFLICT` without partial writes.
+- `GET /handovers` supports scope query parameters, `view=all|pending|initiated`
+  (`pending` shows active orders awaiting the caller's decision; `initiated`
+  shows orders created by the caller), optional `status`,
+  `subject_kind` (`requirement`/`epic`/`story`), `subject_id` /
+  `requirement_id`, `active=true|false`, and pagination, with per-item
+  `handover.read` authorization.
+- `allowed_actions` on a handover is empty for terminal statuses; for active
+  orders it lists `remind`/`revoke` for the initiator and `accept`/`reject` for
+  a pending recipient (gated by `handover.decide`).
+- Each create and decision action appends a `handover.*` event on the subject
+  stream (`requirement:<id>`, source `demand`), writes a webhook outbox row and
+  per-recipient `notice` rows, and records a desensitized audit action
+  (`handover.create`, `handover.accept`, `handover.reject`, `handover.revoke`,
+  `handover.remind`).
 
 Example create request, `POST /requirements` with `Idempotency-Key: 4c1b...`:
 
@@ -1681,11 +1734,20 @@ requirement; the requirement update and note insert run in one transaction, so
 a note write failure leaves requirement fields, state, rev, notes, and success
 audit unchanged. A failed transition releases its idempotency key for retry;
 replaying a successful transition key returns the stored response without a
-second rev, note, or audit. Handover execution (lock acquisition, recipient
-handover decision flow) is delivered by the handover slice: a transition
-across an edge with `handover_required=true` validates the edge and receivers
-and then returns `422 INVALID_EDGE` without mutating the requirement in this
-increment.
+second rev, note, or audit. A transition across an edge with `handover_required=true` validates the edge,
+required fields, comment, defaults, overrides, and receivers, then creates a
+pending handover order in the same transaction and returns the still-unchanged
+requirement now marked `handover_locked=true` with its `handover_id`; it does
+not advance the requirement state or write a transition comment yet. The same
+rules apply to `POST /handovers`: it requires a non-archived, unlocked subject
+in the covered scope, a canonical `subject.id` with `subject.kind=requirement`,
+a template edge that sets `handover_required=true`, and at least one distinct
+receiver inside the edge's `receiver_scope` (`kinds`, assigned `roles`, explicit
+`user_ids`); each receiver must have kind `user` or `agent` and a canonical UUID
+ID, and a template edge without handover configuration is rejected. After all recipients accept, the
+frozen candidate fields and target state are applied atomically (requirement
+update, transition note, handover acceptance, event/outbox, and notices commit
+together); any failure rolls the whole acceptance back.
 
 Requirement views and lists:
 
@@ -2304,7 +2366,14 @@ Event envelope v0.1:
 | `acceptance_refs` | `{kind: AcceptanceKind, criteria: string, assignee: uuid}[]` | yes | Pinned acceptance references; may be empty. Each item's fields are required. |
 | `proof` | `Proof` | yes | Confirmation evidence. |
 
-`handover.accepted` payload:
+`handover.accepted` payload is emitted on the final accept. The other handover
+event types (`handover.created`, `handover.partially_accepted`,
+`handover.rejected`, `handover.revoked`, `handover.reminded`) use the same
+envelope on stream `requirement:<id>` with source `demand` and carry the
+handover ID, subject, source state, target state, resulting status, receiver
+snapshot/remaining receivers, actor details, and action-specific fields
+(`comment_present`, `reason_present`, `remind_count`, or `source_version` on
+acceptance). `handover.accepted` carries:
 
 | Field | Type | Required | Rule |
 | --- | --- | --- | --- |
@@ -2806,10 +2875,12 @@ Envelope and baseline event sample:
   field names or transition endpoints/comment presence/note id; note,
   attachment, and review actions record ids, kind/result, counts, size, and
   checksum but never note body, opinion text, file content, or reviewer-free
-  sensitive data. Handover execution beyond lock state and basic
-  `handover_pending` listing is left to the handover slice; transitions across
-  `handover_required` edges validate edge, required fields, comment, and
-  receivers, then return `422 INVALID_EDGE` without partial mutation.
+  sensitive data. Handover creation, state machine, in-flight lock, recipient decisions, and
+atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
+(`HandoverService`, `PGHandoverStore`, `RegisterHandoverRoutes`) and wired in
+`server/internal/handler/collabv1_routes.go` with
+`NewPGHandoverStoreWithTx`; transitions across `handover_required` edges call
+`HandoverService.CreateFromTransition` inside the same transactional flow.
 - `GET /requirements` filters by view and query filters in the store, then
   applies per-item `requirement.read` object authorization and cursor paging
   over `updated_at DESC, id DESC` keys. `GET /attachments` filters per item by
@@ -3021,6 +3092,15 @@ tests for the people slice:
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
+- `handover_http_test.go`, `handover_integration_test.go`: handover
+  transition creation and receiver scope validation, multi-receiver
+  partial/final accept, reject/revoke/remind state machine and RV-08 default
+  termination, in-flight lock blocking of requirement edits/transitions/archive
+  and duplicate handovers, atomic acceptance rollback/retry, events/outbox/
+  notices/audit persistence, list views/filters/authorization, human and agent
+  recipients/initiators, and PostgreSQL HTTP integration plus concurrency
+  (parallel create, final accept vs revoke revision conflict) against an
+  isolated `collab_*_test` database.
 - `requirement_http_test.go`, `requirement_child_http_test.go`,
   `requirement_integration_test.go`: requirement CRUD, template pinning and
   required-field validation, state-machine edge/required/comment/receiver
@@ -3036,9 +3116,9 @@ tests for the people slice:
   immutability and concurrent parent-archive serialization, and memory + PostgreSQL
   store/HTTP integration against an isolated `collab_*_test` database
   (including direct DB snapshots and constraint rejections). `internal/collab/migrations` tests
-  cover the 39-entry migration plan, static schema rules, template and
-  requirement-domain table constraints, up/down rollback, and concurrent
-  index cleanup.
+  cover the 57-entry migration plan, static schema rules, template,
+  requirement-domain, people, and handover table constraints, up/down
+  rollback, and concurrent index cleanup.
 - `template_config_test.go`, `template_http_test.go`,
   `template_integration_test.go`: template configuration validation
   (fields, states, edges/transition matrix, stage gates, acceptance stages,

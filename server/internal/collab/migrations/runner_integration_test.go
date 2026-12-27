@@ -243,7 +243,21 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"nomination_req_role_user_unique":             "u",
 		"nomination_non_empty_check":                  "c",
 		"nomination_state_check":                      "c",
-		"nomination_position_non_negative_check":      "c"} {
+		"nomination_position_non_negative_check":      "c",
+		"handover_creator_kind_check":                 "c",
+		"handover_subject_kind_check":                 "c",
+		"handover_state_format_check":                 "c",
+		"handover_status_check":                       "c",
+		"handover_candidate_object_check":             "c",
+		"handover_close_reason_check":                 "c",
+		"handover_accepted_time_check":                "c",
+		"handover_closed_time_check":                  "c",
+		"handover_remind_count_non_negative_check":    "c",
+		"recipient_kind_check":                        "c",
+		"recipient_decision_check":                    "c",
+		"recipient_handover_actor_unique":             "u",
+		"recipient_position_non_negative_check":       "c",
+		"recipient_decided_time_check":                "c"} {
 		expectedConstraints[name] = kind
 	}
 	for name, wantKind := range expectedConstraints {
@@ -296,8 +310,10 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		expectedIndexes = append(expectedIndexes,
 			table+"_pkey",
 			table+"_tenant_id_id_key",
-			table+"_scope_list_idx",
 		)
+		if table != "recipient" {
+			expectedIndexes = append(expectedIndexes, table+"_scope_list_idx")
+		}
 	}
 	expectedIndexes = append(expectedIndexes,
 		"policy_lookup_idx",
@@ -349,6 +365,12 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"binding_org_idx",
 		"nomination_req_role_user_unique",
 		"nomination_req_role_idx",
+		"handover_subject_active_idx",
+		"handover_creator_list_idx",
+		"handover_subject_list_idx",
+		"recipient_handover_actor_unique",
+		"recipient_handover_idx",
+		"recipient_actor_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1470,7 +1492,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination", "handover", "recipient"}
 }
 
 func collabTableNamesForTest() []string {
@@ -1631,6 +1653,30 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"state":    {"text", "NO"},
 			"position": {"integer", "NO"},
 		},
+		"handover": {
+			"created_by_kind":  {"text", "NO"},
+			"subject_kind":     {"text", "NO"},
+			"subject_id":       {"uuid", "NO"},
+			"from_state":       {"text", "NO"},
+			"to_state":         {"text", "NO"},
+			"status":           {"text", "NO"},
+			"comment":          {"text", "NO"},
+			"candidate_json":   {"jsonb", "NO"},
+			"close_reason":     {"text", "NO"},
+			"accepted_at":      {"timestamp with time zone", "YES"},
+			"closed_at":        {"timestamp with time zone", "YES"},
+			"remind_count":     {"integer", "NO"},
+			"last_reminded_at": {"timestamp with time zone", "YES"},
+		},
+		"recipient": {
+			"handover_id": {"uuid", "NO"},
+			"kind":        {"text", "NO"},
+			"id_ref":      {"uuid", "NO"},
+			"decision":    {"text", "NO"},
+			"reason":      {"text", "NO"},
+			"decided_at":  {"timestamp with time zone", "YES"},
+			"position":    {"integer", "NO"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
 	for _, table := range collabTableNamesForTest() {
@@ -1783,6 +1829,12 @@ func defaultExtras(table string) ([]string, []any) {
 	case "nomination":
 		return []string{"req_id", "role", "user_id", "state", "position"},
 			[]any{uuid.New(), "role-" + key, uuid.New(), "active", 0}
+	case "handover":
+		return []string{"created_by_kind", "subject_kind", "subject_id", "from_state", "to_state", "status", "comment", "candidate_json", "close_reason", "remind_count"},
+			[]any{"user", "requirement", uuid.New(), "draft", "review", "pending", "", map[string]any{}, "", 0}
+	case "recipient":
+		return []string{"handover_id", "kind", "id_ref", "decision", "reason", "position"},
+			[]any{uuid.New(), "user", uuid.New(), "pending", "", 0}
 	default:
 		panic("unknown table " + table)
 	}

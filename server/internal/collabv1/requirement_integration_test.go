@@ -460,12 +460,21 @@ func newPGReqHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context) (*re
 	t.Helper()
 	base := newTemplateHarness(t)
 	templates := NewPGTemplateStore(pool)
-	svc := RegisterRequirementRoutes(base.rt, RequirementDeps{
-		Requirements: NewPGRequirementStore(pool),
+	reqStore := NewPGRequirementStore(pool)
+	noteStore := NewPGNoteStore(pool)
+	handoverSvc := RegisterHandoverRoutes(base.rt, HandoverDeps{
+		Handovers:    NewPGHandoverStore(pool),
+		Requirements: reqStore,
 		Templates:    templates,
-		Notes:        NewPGNoteStore(pool),
+		Notes:        noteStore,
+	})
+	svc := RegisterRequirementRoutes(base.rt, RequirementDeps{
+		Requirements: reqStore,
+		Templates:    templates,
+		Notes:        noteStore,
 		Attachments:  NewPGAttachmentStore(pool),
 		Reviews:      NewPGReviewStore(pool),
+		Handover:     handoverSvc,
 	})
 	seedTime := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	rec := TemplateRecord{Scope: base.proj1Scope(), Type: "workflow", Name: "PG workflow"}
@@ -480,11 +489,13 @@ func newPGReqHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context) (*re
 	}
 	clock := seedTime.Add(10 * time.Minute)
 	tick := 0
-	svc.Now = func() time.Time {
+	clockFn := func() time.Time {
 		tick++
 		return clock.Add(time.Duration(tick) * time.Second)
 	}
-	return &reqHarness{templateHarness: base, reqSvc: svc}, templates, active
+	svc.Now = clockFn
+	handoverSvc.Now = clockFn
+	return &reqHarness{templateHarness: base, reqSvc: svc, handoverSvc: handoverSvc}, templates, active
 }
 
 func TestRequirementPostgresHTTPIntegration(t *testing.T) {
@@ -609,13 +620,22 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 		t.Errorf("transition note after rejected writes = %#v", transitionNoteGet)
 	}
 
-	// approved -> closed is handover-gated: rejected without mutating state.
+	// approved -> closed is handover-gated: creates a pending handover and locks
+	// the requirement without advancing its state; revoking releases the lock.
 	rec = h.mutatingDo(t, http.MethodPost, APIPrefix+"/requirements/"+reqID+"/transition", h.memberA,
 		jsonBody(map[string]any{"to": "closed", "comment": "Attempt handover early", "receivers": []any{map[string]any{"kind": "user", "id": h.memberA}}}), "3")
-	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+	locked := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	handoverID, _ := locked["handover_id"].(string)
+	if locked["state"] != "approved" || locked["rev"] != float64(4) || locked["handover_locked"] != true || !ValidUUID(handoverID) {
+		t.Fatalf("requirement after handover create = %#v", locked)
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/handovers/"+handoverID+"/decide", h.memberA,
+		jsonBody(map[string]any{"action": "revoke", "reason": "release for lifecycle test"}), writeHeaders(h.nextKey("pg-handover-revoke"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
 	stillApproved := h.getRequirement(t, h.memberA, reqID)
-	if requirementData(t, stillApproved)["state"] != "approved" || requirementData(t, stillApproved)["rev"] != float64(3) {
-		t.Fatalf("requirement mutated after rejected handover = %#v", stillApproved)
+	released := requirementData(t, stillApproved)
+	if released["state"] != "approved" || released["handover_locked"] != false || released["rev"] != float64(5) {
+		t.Fatalf("requirement after handover revoke = %#v", released)
 	}
 
 	// List endpoints return persisted rows and filters.
@@ -639,12 +659,12 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 	}
 
 	// Archive requirement through HTTP; lists exclude it and notes become immutable.
-	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", "3")
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", "5")
 	archived := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
-	if archived["archived"] != true || archived["rev"] != float64(4) {
+	if archived["archived"] != true || archived["rev"] != float64(6) {
 		t.Fatalf("archived = %#v", archived)
 	}
-	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", "4")
+	rec = h.mutatingDo(t, http.MethodDelete, APIPrefix+"/requirements/"+reqID, h.adminA, "", "6")
 	assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
 	if items := listItems(t, h.listRequirements(t, h.memberA, h.proj1Scope(), "")); len(items) != 0 {
 		t.Fatalf("list after archive = %#v", items)
@@ -680,7 +700,7 @@ func TestRequirementPostgresHTTPIntegration(t *testing.T) {
 		Scan(&dbState, &dbRev, &dbTitle, &dbOwner, &dbPriority, &valuesJSON, &rolesJSON, &dbArchivedAt); err != nil {
 		t.Fatalf("query persisted requirement: %v", err)
 	}
-	if dbState != "approved" || dbRev != 4 || dbTitle != "PG requirement lifecycle" || dbOwner != h.memberA || dbPriority != "p1" || dbArchivedAt == nil {
+	if dbState != "approved" || dbRev != 6 || dbTitle != "PG requirement lifecycle" || dbOwner != h.memberA || dbPriority != "p1" || dbArchivedAt == nil {
 		t.Errorf("persisted requirement row = state:%s rev:%d title:%q owner:%s priority:%s archived:%v", dbState, dbRev, dbTitle, dbOwner, dbPriority, dbArchivedAt)
 	}
 	if !strings.Contains(valuesJSON, "Ship persisted flow") || !strings.Contains(valuesJSON, "Server and API") {
