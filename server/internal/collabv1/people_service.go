@@ -1107,3 +1107,29 @@ func (s *PeopleService) ResolveBaselineConfirmers(ctx context.Context, actor Ide
 		audit:                 audit,
 	})
 }
+
+// ResolveGateCheckers resolves the eligible human checkers for one stage gate
+// role using the same T-04a resolution pipeline as public resolve: requirement
+// role assignees / nominations, then active scope bindings along
+// project -> workspace -> tenant, with every candidate checked against the
+// human-only gate.vote permission. It is a trusted internal adapter for the
+// stage gate slice (the caller has already authorized gate.create/read on the
+// requirement scope), so it does not require the submitter to hold
+// binding.read.
+func (s *PeopleService) ResolveGateCheckers(ctx context.Context, actor Identity, scope Scope, req RequirementRecord, stage, role string) (ResolveView, *Error) {
+	role = strings.TrimSpace(role)
+	roleUsers := make([]string, 0)
+	for _, assignment := range req.Roles {
+		if strings.EqualFold(strings.TrimSpace(assignment.Role), role) {
+			roleUsers = append(roleUsers, assignment.Users...)
+			break
+		}
+	}
+	return s.resolveInternal(ctx, actor, scope, ResolveRequest{
+		Req: req.ID, Stage: stage, Role: role,
+	}, PermGateVote, resolveInternalOptions{
+		trusted:               true,
+		requirementCandidates: roleUsers,
+		audit:                 true,
+	})
+}

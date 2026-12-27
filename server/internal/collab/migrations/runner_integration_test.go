@@ -372,6 +372,31 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"evidence_test_ref_length_check":                          "c",
 		"evidence_delivery_note_length_check":                     "c",
 		"evidence_dedupe_key_non_empty_check":                     "c",
+		"gate_subject_kind_check":                                 "c",
+		"gate_stage_format_check":                                 "c",
+		"gate_round_positive_check":                               "c",
+		"gate_template_refs_check":                                "c",
+		"gate_status_check":                                       "c",
+		"gate_source_check":                                       "c",
+		"gate_basis_length_check":                                 "c",
+		"gate_return_to_check":                                    "c",
+		"gate_returned_stage_length_check":                        "c",
+		"gate_next_stage_length_check":                            "c",
+		"gate_outcome_reason_length_check":                        "c",
+		"gate_created_by_kind_check":                              "c",
+		"gate_snapshot_object_check":                              "c",
+		"gate_roster_object_check":                                "c",
+		"gate_proof_object_check":                                 "c",
+		"gate_decided_pair_check":                                 "c",
+		"gate_round_unique":                                       "u",
+		"vote_round_positive_check":                               "c",
+		"vote_result_check":                                       "c",
+		"vote_reason_length_check":                                "c",
+		"vote_reason_required_check":                              "c",
+		"vote_proof_object_check":                                 "c",
+		"vote_sod_override_check":                                 "c",
+		"vote_gate_user_unique":                                   "u",
+		"vote_non_empty_check":                                    "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -534,6 +559,9 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"evidence_story_idx",
 		"evidence_run_lookup_idx",
 		"evidence_issue_lookup_idx",
+		"gate_subject_list_idx",
+		"gate_active_unique",
+		"vote_gate_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1738,7 +1766,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination", "handover", "recipient", "iteration", "iteration_requirement", "release", "release_content", "sync_record", "execution_iteration_projection", "execution_release_projection"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination", "handover", "recipient", "iteration", "iteration_requirement", "release", "release_content", "sync_record", "execution_iteration_projection", "execution_release_projection", "gate", "vote"}
 }
 
 func collabTableNamesForTest() []string {
@@ -2111,6 +2139,40 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"release_id":   {"uuid", "YES"},
 			"is_primary":   {"boolean", "NO"},
 		},
+		"gate": {
+			"subject_kind":          {"text", "NO"},
+			"subject_id":            {"uuid", "NO"},
+			"stage":                 {"text", "NO"},
+			"round":                 {"integer", "NO"},
+			"template_id":           {"uuid", "NO"},
+			"template_version":      {"bigint", "NO"},
+			"template_rev":          {"bigint", "NO"},
+			"status":                {"text", "NO"},
+			"source":                {"text", "NO"},
+			"basis":                 {"text", "NO"},
+			"created_by_kind":       {"text", "NO"},
+			"submitted_by_user":     {"uuid", "YES"},
+			"snapshot":              {"jsonb", "NO"},
+			"roster":                {"jsonb", "NO"},
+			"proof":                 {"jsonb", "NO"},
+			"return_to":             {"text", "NO"},
+			"returned_stage":        {"text", "NO"},
+			"next_executable_stage": {"text", "NO"},
+			"outcome_reason":        {"text", "NO"},
+			"decided_by":            {"uuid", "YES"},
+			"decided_at":            {"timestamp with time zone", "YES"},
+			"previous_gate_id":      {"uuid", "YES"},
+		},
+		"vote": {
+			"gate_id":              {"uuid", "NO"},
+			"user_id":              {"uuid", "NO"},
+			"round":                {"integer", "NO"},
+			"result":               {"text", "NO"},
+			"reason":               {"text", "NO"},
+			"proof":                {"jsonb", "NO"},
+			"separation_of_duties": {"boolean", "NO"},
+			"sod_override":         {"boolean", "NO"},
+		},
 		"evidence": {
 			"story_id":      {"uuid", "NO"},
 			"link_id":       {"uuid", "YES"},
@@ -2297,6 +2359,12 @@ func defaultExtras(table string) ([]string, []any) {
 	case "execution_iteration_projection":
 		return []string{"name", "goal", "requirement_ids", "start_at", "end_at", "state", "source_version", "source_updated_at", "sync_status", "applied_source_version", "applied_seq", "observed_source_version"},
 			[]any{"iter-proj-" + key, "", []string{}, testNow, testNow.Add(24 * time.Hour), "plan", int64(1), testNow, "pending", int64(0), int64(0), int64(0)}
+	case "gate":
+		return []string{"subject_kind", "subject_id", "stage", "round", "template_id", "template_version", "template_rev", "status", "source", "basis", "created_by_kind", "snapshot", "roster", "proof", "return_to", "returned_stage", "next_executable_stage", "outcome_reason"},
+			[]any{"requirement", uuid.New(), "s1", 1, uuid.New(), int64(1), int64(1), "pending", "votes", "", "user", map[string]any{}, map[string]any{}, map[string]any{}, "", "", "", ""}
+	case "vote":
+		return []string{"gate_id", "user_id", "round", "result", "reason", "proof", "separation_of_duties", "sod_override"},
+			[]any{uuid.New(), uuid.New(), 1, "pass", "", map[string]any{}, true, false}
 	case "execution_release_projection":
 		return []string{"number", "name", "kind", "parent_id", "main_branch", "target_branch", "must_merge", "content", "state", "source_version", "source_updated_at", "sync_status", "applied_source_version", "applied_seq", "observed_source_version"},
 			[]any{"proj-" + key, "", "major", nil, "main", "release/" + key, false, []any{}, "plan", int64(1), testNow, "pending", int64(0), int64(0), int64(0)}

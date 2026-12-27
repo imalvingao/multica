@@ -30,6 +30,13 @@ type RequirementDeps struct {
 	Reviews      ReviewStore
 	Handover     *HandoverService
 	Baselines    BaselineStore
+	Gates        GatePendingChecker
+}
+
+// GatePendingChecker reports whether a requirement still has an in-flight
+// stage gate check (EX-16). GateService implements it.
+type GatePendingChecker interface {
+	HasPendingGate(ctx context.Context, tenantID, requirementID string) (bool, *Error)
 }
 
 // RequirementService implements the requirement, note, review, and attachment
@@ -42,6 +49,7 @@ type RequirementService struct {
 	Reviews      ReviewStore
 	Handover     *HandoverService
 	Baselines    BaselineStore
+	Gates        GatePendingChecker
 	Audit        AuditSink
 	Now          func() time.Time
 	authz        *Authorizer
@@ -56,6 +64,7 @@ func NewRequirementService(deps RequirementDeps) *RequirementService {
 		Reviews:      deps.Reviews,
 		Handover:     deps.Handover,
 		Baselines:    deps.Baselines,
+		Gates:        deps.Gates,
 		Audit:        NopAuditSink{},
 		Now:          time.Now,
 	}
@@ -828,6 +837,17 @@ func (s *RequirementService) handleArchive(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, requirementLockedError())
 		return
 	}
+	if s.Gates != nil {
+		pending, gateErr := s.Gates.HasPendingGate(r.Context(), current.Scope.TenantID, current.ID)
+		if gateErr != nil {
+			WriteError(w, r, gateErr)
+			return
+		}
+		if pending {
+			WriteError(w, r, ErrGatePending("requirement cannot be archived while a stage gate check is pending"))
+			return
+		}
+	}
 	cfg, err := s.loadPinnedTemplate(r.Context(), current)
 	if err != nil {
 		WriteError(w, r, err)
@@ -1106,6 +1126,17 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 				WriteError(w, r, berr)
 				return
 			}
+		}
+	}
+	if (targetState.Terminal || isClosedRequirementState(to)) && s.Gates != nil {
+		pending, gateErr := s.Gates.HasPendingGate(r.Context(), current.Scope.TenantID, current.ID)
+		if gateErr != nil {
+			WriteError(w, r, gateErr)
+			return
+		}
+		if pending {
+			WriteError(w, r, ErrGatePending("requirement cannot be closed while a stage gate check is pending"))
+			return
 		}
 	}
 	if prep.Edge.HandoverRequired {

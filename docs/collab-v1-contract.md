@@ -523,7 +523,7 @@ Shared value shapes:
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
 | 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
-| 11, 12 | `gates(subject, stage, proof)`; `gates/{id}/vote(result, reason, return_to, proof)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Returns result, actual human actor, round, source, and next executable stage. Human decisions submit `passed`, `returned`, or `rejected`; `pending` and `exempt` are system-generated. |
+| 11, 12 | `gates(scope, subject, stage, proof)`; `gates/{id}/vote(result, reason, return_to, proof)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Stage gates freeze the pinned template gate config and resolved human roster, support `all`/`any`/`sequential` countersign, current/previous return and resubmission rounds, separation-of-duties with explicit override recording the actual checker, and explicit exemption. Gate decisions return result, actual human actor, round, source, and next executable stage; human decisions submit `pass`/`return`/`reject`; `pending`, `partially_passed`, `passed`, `returned`, `rejected`, and `exempt` are gate states (`pending` and `exempt` system-generated). Acceptance human decisions submit `passed`, `returned`, or `rejected`. See section 6.11 for stage-gate behavior. |
 | 13, 14 | `GET events?entity&since&format`; `GET context?task_id&as_of`; `GET notices`; `notices/{id}/read` | Timeline or authorized export; task context `{principal, refs, relations, valid_at}`; read state. Events are immutable; there is no update route. |
 
 ### 6.2 Baseline confirmation, handover, and common examples
@@ -2968,6 +2968,326 @@ Dispatch request binding main and execution sub-issues:
 }
 ```
 
+### 6.11 Stage gates
+
+`POST /gates` submits one stage-gate round for a requirement. The request body
+contains `scope` (the request scope must cover the requirement scope), `subject`
+(`{kind: "requirement", id: canonical UUID}`), `stage` (the configured gate
+`stage` key), and optional `proof`. Human principals and agents may submit;
+the response records `submitted_by`, `submitted_by_kind` (`user` or `agent`),
+and, when applicable, `submitted_by_user` (the agent's effective user without
+granting the agent checker rights). The gate rule set is read once from the
+requirement's pinned template (`template_id`, `template_version`,
+`template_rev`) and frozen into the gate snapshot (`stage`, `name`, `enabled`,
+`roles`, `countersign_mode`, `evidence_required`, `allow_exempt`,
+`separation_of_duties`, `handover_required`, `return_to`, and the enabled
+`stage_order` in template order). Later template edits never change an existing
+round. A stage that is not configured or is disabled in the pinned template is
+rejected with `422 INVALID_EDGE`; ordinary internal subtasks are not required to
+configure a gate for every node.
+
+For each configured role, the server calls the trusted people-resolution
+pipeline (`ResolveGateCheckers`) and freezes the resolved human checkers into
+`roster` (`role`, `users`, `source`, `mode`, `policy_rev`) and `checkers`.
+Resolution errors are returned before any gate row is created: no configured
+or resolved checker is `422 ROLE_UNMAPPED` with `角色未分配`, a candidate
+without human `gate.vote` permission is `422 ROLE_FORBIDDEN`, and resolution is
+audited. An active (`pending` or `partially_passed`) gate rejects another
+submission for the same requirement and stage (`422 INVALID_EDGE`); a `passed`
+or `exempt` gate is terminal for that stage and also rejects resubmission.
+A `returned` or `rejected` round can be resubmitted: the next round receives
+`round = previous.round + 1`, `previous_gate_id`, a newly frozen roster, and no
+inherited votes; earlier rounds and their votes remain queryable.
+
+Explicit exemption: when the pinned gate configuration sets `allow_exempt`
+true (or the configured resolver action reports explicit exemption with basis
+`gate_config`), submission creates a system-generated `exempt` record with
+`source: "exempt"`, `exempt: true`, a non-empty `basis`
+(`template_allow_exempt` or `gate_config`), empty roster/checkers/votes, and no
+evidence requirement. No path exempts a gate unless the pinned configuration
+explicitly allows it; a missing checker otherwise blocks and never silently
+passes. Exemption emits `gate.exempted` and an audit record.
+
+`POST /gates/{id}/vote` is a human-only `gate.vote` action requiring
+`If-Match: rev`; agents are rejected with `403 HUMAN_REQUIRED` and are not
+members of eligible rosters. Body fields are `result` (`pass`, `return`,
+`reject`), optional `reason` (required and non-empty for `return`/`reject`, at
+most 4000 characters), optional `proof`, and optional `return_to` (`current`
+or `previous`, valid only for `return`). Only a checker in the frozen roster
+may vote; duplicate voting in a round is `422 INVALID_EDGE`; sequential
+countersign requires voting in frozen roster order. `countersign_mode` controls
+completion: `all` requires every roster checker to pass, `any` passes on the
+first pass, and `sequential` requires every checker to pass in order. A partial
+pass moves the round to `partially_passed` without advancing the stage. Any
+`return` or `reject` terminates the round immediately and records the opinion,
+`decided_by` (the actual human checker), and `decided_at`. `return_to=previous`
+is allowed only when the frozen configuration's `return_to` is `previous`
+(otherwise `422 INVALID_EDGE`) and sets `returned_stage` to the preceding
+enabled stage (or the current stage when none exists). Passing or exemption
+sets `next_executable_stage` to the next enabled configured stage (or omits the
+next stage value when none follows); returned/rejected rounds report the
+current or returned stage as `next_executable_stage`. A stale `If-Match` or a
+losing concurrent vote returns `409 REV_CONFLICT` with no writes; a vote on a
+terminal gate returns `422 INVALID_EDGE`.
+
+Separation of duties: `separation_of_duties` defaults to true. When true, the
+human who submitted the gate (the executor) cannot also check it: the attempt
+returns `403 DENIED`, writes no vote or event, and records a denied
+`gate.vote` audit. When the pinned configuration explicitly sets
+`separation_of_duties: false`, the same person may vote; the vote and gate
+truthfully record `actual_checker`, `separation_of_duties: false`, and
+`separation_of_duties_override: true` in the view, decision response, event,
+and success audit. An agent submission boundary and the human checker record
+apply regardless of countersign mode.
+
+The architecture-design node is executed through the same stage-gate engine:
+a template configures its stage (for example `S2`) with the required roles
+(for example `tech_manager` approval and optional `developer`
+implementability countersign), and checkers pass/return through the generic
+endpoint above. No requirement-domain architecture editing is introduced.
+
+`GET /gates` accepts query scope plus `view=all|pending|to_me|submitted`,
+optional comma-separated `status` values, `subject_kind=requirement`,
+`subject_id` or `requirement_id`, `stage`, and standard pagination; each item
+is authorized with `gate.read` object authorization and sorted by
+`updated_at DESC, id DESC`. `to_me` lists active gates for which the caller is
+an eligible checker under the frozen roster, sequential order, duplicate-vote,
+and separation-of-duties rules; `pending` lists active gates; `submitted`
+lists gates the caller submitted directly or through an agent task effective
+user. `GET /gates/{id}` reads one record with `gate.read` and eligible
+`allowed_actions` (`["vote"]` only for an eligible human active-gate checker).
+Cross-tenant reads/writes and missing IDs return `404 NOT_FOUND`. Response
+objects include `id`, `scope`, `rev`, `subject`, `stage`, `name`, `round`,
+`template_id`, `template_version`, `template_rev`, `status`, `source`,
+optional `basis`, `exempt`, frozen `config`, `roster`, `checkers`, `votes`,
+optional `proof`, submitter fields, `return_to`/`returned_stage` when set,
+`next_executable_stage`, optional `outcome_reason`/`previous_gate_id`/
+`decided_by`/`decided_at`, and audit timestamps. Vote items expose
+`actual_checker`, `separation_of_duties`, and
+`separation_of_duties_override`. The vote response repeats `result`,
+`actual_checker`, `round`, `source`, `status`, `next_executable_stage`,
+`return_to`/`returned_stage` when relevant, the vote item, and `event_id`.
+
+Gate writes append immutable process events on stream `requirement:<id>` with
+source `demand` and contiguous per-`(tenant, source, stream)` sequence, plus an
+outbox row and notices in the same transaction: `gate.submitted`,
+`gate.resubmitted` (round > 1), `gate.exempted`, `gate.partially_passed`,
+`gate.passed`, `gate.returned`, and `gate.rejected`. Event payloads carry the
+gate/subject/stage/round/status/source, submitter kind and effective user,
+frozen config/roster/checkers, proof presence, result, `actual_checker`,
+`checker_role`, SoD flags, return target/returned stage, and next executable
+stage; submission notifies the frozen checkers, while terminal pass/return/
+reject notifies the submitter's effective user when present. Audit actions
+`gate.create` and `gate.vote` record desensitized gate metadata (scope, stage,
+round, template refs, status/source/exempt/basis, rev, roster/checker counts,
+result/actual checker/SoD flags, event ID, and reason-presence booleans without
+reason text). Under EX-16, closing or archiving a requirement while any active
+(`pending` or `partially_passed`) stage gate is in flight returns `409
+GATE_PENDING` without mutating the requirement; returned, rejected, passed, and
+exempt rounds do not block.
+
+Create response (`201 Created`):
+
+```json
+{
+  "data": {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 1,
+    "subject": {"kind": "requirement", "id": "11111111-1111-4111-8111-111111111111"},
+    "stage": "S2",
+    "name": "Architecture design",
+    "round": 1,
+    "template_id": "44444444-4444-4444-8444-444444444444",
+    "template_version": 1,
+    "template_rev": 1,
+    "status": "pending",
+    "source": "votes",
+    "exempt": false,
+    "config": {
+      "stage": "S2",
+      "name": "Architecture design",
+      "enabled": true,
+      "roles": ["tech_manager", "developer"],
+      "countersign_mode": "all",
+      "evidence_required": true,
+      "allow_exempt": false,
+      "separation_of_duties": true,
+      "handover_required": false,
+      "return_to": "current",
+      "stage_order": ["S1", "S2", "S3"]
+    },
+    "roster": [
+      {
+        "role": "tech_manager",
+        "users": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+        "source": "project",
+        "mode": "all",
+        "policy_rev": 3
+      },
+      {
+        "role": "developer",
+        "users": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+        "source": "project",
+        "mode": "all",
+        "policy_rev": 3
+      }
+    ],
+    "checkers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+    "votes": [],
+    "proof": {"type": "link", "ref": "https://docs.example/architecture-v1"},
+    "submitted_by": "efefefef-efef-4efe-8fef-efefefefefef",
+    "submitted_by_kind": "agent",
+    "submitted_by_user": "f1f1f1f1-f1f1-41f1-81f1-f1f1f1f1f1f1",
+    "return_to": "current",
+    "next_executable_stage": "S2",
+    "created_by": "efefefef-efef-4efe-8fef-efefefefefef",
+    "updated_by": "efefefef-efef-4efe-8fef-efefefefefef",
+    "created_at": "2026-12-27T13:00:00Z",
+    "updated_at": "2026-12-27T13:00:00Z"
+  },
+  "allowed_actions": [],
+  "trace_id": "trace-gate-create"
+}
+```
+
+Vote decision response (`200 OK`; passing the final checker of an all-countersign
+round):
+
+```json
+{
+  "data": {
+    "gate": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      },
+      "rev": 4,
+      "subject": {"kind": "requirement", "id": "11111111-1111-4111-8111-111111111111"},
+      "stage": "S2",
+      "name": "Architecture design",
+      "round": 1,
+      "template_id": "44444444-4444-4444-8444-444444444444",
+      "template_version": 1,
+      "template_rev": 1,
+      "status": "passed",
+      "source": "votes",
+      "exempt": false,
+      "config": {
+        "stage": "S2",
+        "name": "Architecture design",
+        "enabled": true,
+        "roles": ["tech_manager", "developer"],
+        "countersign_mode": "all",
+        "evidence_required": true,
+        "allow_exempt": false,
+        "separation_of_duties": true,
+        "handover_required": false,
+        "return_to": "current",
+        "stage_order": ["S1", "S2", "S3"]
+      },
+      "roster": [
+        {
+          "role": "tech_manager",
+          "users": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+          "source": "project",
+          "mode": "all",
+          "policy_rev": 3
+        },
+        {
+          "role": "developer",
+          "users": ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+          "source": "project",
+          "mode": "all",
+          "policy_rev": 3
+        }
+      ],
+      "checkers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"],
+      "votes": [
+        {
+          "id": "55555555-5555-4555-8555-555555555555",
+          "gate_id": "22222222-2222-4222-8222-222222222222",
+          "user_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          "actual_checker": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          "role": "tech_manager",
+          "round": 1,
+          "result": "pass",
+          "separation_of_duties": true,
+          "separation_of_duties_override": false,
+          "voted_at": "2026-12-27T13:02:00Z"
+        },
+        {
+          "id": "66666666-6666-4666-8666-666666666666",
+          "gate_id": "22222222-2222-4222-8222-222222222222",
+          "user_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "actual_checker": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "role": "developer",
+          "round": 1,
+          "result": "pass",
+          "separation_of_duties": true,
+          "separation_of_duties_override": false,
+          "voted_at": "2026-12-27T13:03:00Z"
+        }
+      ],
+      "proof": {"type": "link", "ref": "https://docs.example/architecture-v1"},
+      "submitted_by": "efefefef-efef-4efe-8fef-efefefefefef",
+      "submitted_by_kind": "agent",
+      "submitted_by_user": "f1f1f1f1-f1f1-41f1-81f1-f1f1f1f1f1f1",
+      "return_to": "current",
+      "next_executable_stage": "S3",
+      "decided_by": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "decided_at": "2026-12-27T13:03:00Z",
+      "created_by": "efefefef-efef-4efe-8fef-efefefefefef",
+      "updated_by": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "created_at": "2026-12-27T13:00:00Z",
+      "updated_at": "2026-12-27T13:03:00Z"
+    },
+    "id": "22222222-2222-4222-8222-222222222222",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 4,
+    "gate_id": "22222222-2222-4222-8222-222222222222",
+    "stage": "S2",
+    "round": 1,
+    "result": "pass",
+    "status": "passed",
+    "actual_checker": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "source": "votes",
+    "next_executable_stage": "S3",
+    "return_to": "current",
+    "separation_of_duties": true,
+    "separation_of_duties_override": false,
+    "vote": {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "gate_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "actual_checker": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "role": "developer",
+      "round": 1,
+      "result": "pass",
+      "separation_of_duties": true,
+      "separation_of_duties_override": false,
+      "voted_at": "2026-12-27T13:03:00Z"
+    },
+    "event_id": "77777777-7777-4777-8777-777777777777"
+  },
+  "allowed_actions": [],
+  "trace_id": "trace-gate-vote"
+}
+```
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -3435,6 +3755,18 @@ the consumer keeps the pinned baseline and marks the reference stale; it does
 not silently re-pin it. Missing test evidence is shown as a missing item
 (`test_evidence: []`). The same `source_version` ordering, duplicate handling,
 and retry-ID rules apply to these events.
+
+Stage-gate events (`gate.submitted`, `gate.resubmitted`, `gate.exempted`,
+`gate.partially_passed`, `gate.passed`, `gate.returned`, `gate.rejected`) use
+the same envelope on stream `requirement:<id>` with source `demand` and carry
+the frozen gate configuration/roster/checkers, stage, round, status, source,
+submitter kind/effective user, proof presence, result, actual checker, checker
+role, separation-of-duties flags, return target/returned stage, and next
+executable stage. `gate.submitted`/`gate.resubmitted` notify the frozen
+checkers; terminal pass/return/reject events notify the submitter's effective
+user when present. Exempted gates carry `source: "exempt"` and a non-empty
+`basis` (`template_allow_exempt` or `gate_config`). Gate mutations write the
+event, outbox row, notices, gate/vote rows, and revision update atomically.
 
 Envelope and baseline event sample:
 
@@ -3926,6 +4258,32 @@ atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
 `server/internal/handler/collabv1_routes.go` with
 `NewPGHandoverStoreWithTx`; transitions across `handover_required` edges call
 `HandoverService.CreateFromTransition` inside the same transactional flow.
+- Stage-gate persistence uses two isolated tables introduced by
+  `v01.0097_gate` (`collab.gate`) and `v01.0098_vote` (`collab.vote`) plus
+  single-statement concurrent index migrations `v01.0099_gate_scope_list_idx`,
+  `v01.0100_gate_subject_list_idx`, `v01.0101_gate_active_unique` (partial
+  unique on active `pending`/`partially_passed` gate per tenant/subject/stage),
+  `v01.0102_vote_scope_list_idx`, and `v01.0103_vote_gate_list_idx`, with
+  matching down migrations and cleanup registration. Constraints enforce scope
+  and rev shapes, allowed gate status/source/kind/return values, unique
+  `(tenant, subject_kind, subject_id, stage, round)`, unique vote per gate and
+  user, vote result enum, reason-required-for-return/reject, proof JSON object
+  shape, and `sod_override` only when separation of duties is disabled; there
+  are no foreign keys or cascades. Public stage-gate behavior lives in
+  `server/internal/collabv1/gate_models.go`, `gate_store.go`,
+  `gate_store_pg.go`, and `gate_http.go` (`GateService`, `PGGateStore`,
+  `MemoryGateStore`, `RegisterGateRoutes`), wired from
+  `server/internal/handler/collabv1_routes.go` with
+  `NewPGGateStoreWithTx` and the shared people/template/requirement/audit
+  services; `requirement_http.go` calls `HasPendingGate` (EX-16) before
+  closing/archiving and rejects with `409 GATE_PENDING` while an active gate is
+  in flight. PostgreSQL creation/voting uses a transaction-scoped advisory lock
+  on tenant/subject/stage and row locks; gate rev CAS, round allocation,
+  frozen snapshot/roster, vote rows, event/outbox/notices, and audit all commit
+  atomically. The service resolves human checkers through `ResolveGateCheckers`
+  (which reuses the trusted T-04a pipeline with `gate.vote`), audits
+  `gate.create`/`gate.vote` success and denied votes without reason text, and
+  records explicit exemption only from the pinned gate configuration.
 - `GET /requirements` filters by view and query filters in the store, then
   applies per-item `requirement.read` object authorization and cursor paging
   over `updated_at DESC, id DESC` keys. `GET /attachments` filters per item by
@@ -4349,6 +4707,20 @@ tests for the people slice:
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
+- `gate_http_test.go`, `gate_integration_test.go`: pinned stage-gate config
+  snapshot and roster freezing, evidence/role resolution failures, explicit
+  exemption (`template_allow_exempt`/`gate_config`) with `gate.exempted`
+  events/audit and no silent pass, all/any/sequential countersign, current and
+  previous return with reason retention, rejected rounds, resubmission round
+  allocation and previous-round vote retention, separation-of-duties denial and
+  explicit override with truthful actual-checker records, architecture-design
+  stage role checks/approvals, agent submission boundary and `403
+  HUMAN_REQUIRED`/`403 DENIED` vote rejection, list views/filters/pagination and
+  per-item authorization, cross-tenant hiding, EX-16 close/archive
+  `GATE_PENDING` blocking, template pinning under later template versions, and
+  PostgreSQL HTTP/store persistence, event/outbox/notice/audit rows, and
+  concurrent vote revision conflicts against an isolated `collab_*_test`
+  database.
 - `handover_http_test.go`, `handover_integration_test.go`: handover
   transition creation and receiver scope validation, multi-receiver
   partial/final accept, reject/revoke/remind state machine and RV-08 default
@@ -4373,9 +4745,10 @@ tests for the people slice:
   immutability and concurrent parent-archive serialization, and memory + PostgreSQL
   store/HTTP integration against an isolated `collab_*_test` database
   (including direct DB snapshots and constraint rejections). `internal/collab/migrations` tests
-  cover the 57-entry migration plan, static schema rules, template,
-  requirement-domain, people, and handover table constraints, up/down
-  rollback, and concurrent index cleanup.
+  cover the 103-entry migration plan, static schema rules, template,
+  requirement-domain, people, handover, baseline/change, planning, and
+  stage-gate table constraints, up/down rollback, and concurrent index
+  cleanup.
 - `template_config_test.go`, `template_http_test.go`,
   `template_integration_test.go`: template configuration validation
   (fields, states, edges/transition matrix, stage gates, acceptance stages,
@@ -4422,12 +4795,12 @@ recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this contract harness: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
 policy/idempotency persistence verification beyond their PG stores, and the
-remaining domain slice handlers (gates, acceptances, sync worker). The template
+remaining domain slice handlers (acceptances, sync worker). The template
 configuration, requirement workflow/notes/attachments/reviews, people
 organization/resolution, handover, baseline/change lifecycle, planning
-(iterations/releases/policies), and epic/solution/story-query/story-delivery
-slices are implemented and verified by their own unit, HTTP, PostgreSQL
-integration, and migration tests in `internal/collabv1` and
+(iterations/releases/policies), epic/solution/story-query/story-delivery, and
+stage-gate slices are implemented and verified by their own unit, HTTP,
+PostgreSQL integration, and migration tests in `internal/collabv1` and
 `internal/collab/migrations`; the other slices are verified when implemented.
 The mock stores and synthetic examples in this package are the contract test
 harness, not a substitute for those later integration tests.

@@ -66,7 +66,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Templates:    templateStore,
 		Notes:        noteStore,
 	})
-	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
+	requirementService := collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
@@ -75,6 +75,13 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Handover:     handoverService,
 		Baselines:    baselineStore,
 	})
+	gateService := collabv1.RegisterGateRoutes(h.CollabV1, collabv1.GateDeps{
+		Gates:        collabv1.NewPGGateStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Audit:        auditSink,
+	})
+	requirementService.Gates = gateService
 	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{
 		Requirements: reqStore,
 		Baselines:    baselineStore,
