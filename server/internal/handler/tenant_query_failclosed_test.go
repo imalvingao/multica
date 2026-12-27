@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	tenantdb "github.com/multica-ai/multica/server/internal/tenantquery/tenantdb"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -167,6 +169,202 @@ func TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed(t *testing.T) {
 	t.Logf("EVIDENCE http ownership evidence W1=%v want=%v; W2=%v want=%v", gotHTTPW1, wantW1, gotHTTPW2, wantW2)
 	if !slices.Equal(gotHTTPW1, wantW1) || !slices.Equal(gotHTTPW2, wantW2) {
 		t.Fatalf("HTTP snapshot ownership W1=%v (want %v) W2=%v (want %v)", gotHTTPW1, wantW1, gotHTTPW2, wantW2)
+	}
+}
+
+// TestTenantQueryNamespaceSyntaxRules verifies the shared explicit-namespace
+// predicate copied into all seven tenant queries: exactly six '/'-delimited
+// segments and canonical 8-4-4-4-12 UUID groups. Each malformed namespace is
+// inserted as running, completed (newer than the control outcome), and deferred
+// so snapshot active/deferred/outcome, run counts, activity, working agents,
+// and history all reject it. A valid six-segment control must be returned by
+// every query in both workspaces.
+func TestTenantQueryNamespaceSyntaxRules(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	f := newTenantGapFixture(t, "active")
+	adminID, _ := f.user("tq-ns-admin")
+	w1Member, _ := f.user("tq-ns-w1")
+	w2Member, _ := f.user("tq-ns-w2")
+	f.tenantMembership(adminID, "admin", "active")
+	f.tenantMembership(w1Member, "member", "active")
+	f.tenantMembership(w2Member, "member", "active")
+	ws1 := f.workspace("TQ ns syntax ws1")
+	ws2 := f.workspace("TQ ns syntax ws2")
+	f.member(ws1, adminID, "owner")
+	f.member(ws1, w1Member, "member")
+	f.member(ws2, adminID, "owner")
+	f.member(ws2, w2Member, "member")
+	rt := dbfx.Runtime(t, "tq ns syntax runtime", testutil.Cols{
+		"workspace_id": ws1, "owner_id": adminID, "visibility": "public", "tenant_id": f.tenantID,
+	})
+	agentID := f.agent(ws1, "tq ns syntax agent", "tenant", f.tenantID, adminID, adminID, "active")
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET runtime_id=$2::uuid WHERE id=$1::uuid`, agentID, rt); err != nil {
+		t.Fatalf("bind runtime: %v", err)
+	}
+	tqAddTarget(t, agentID, ws1, adminID)
+	tqAddTarget(t, agentID, ws2, adminID)
+	tqCleanupFixture(t, f)
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	nsW1 := tqNamespace(f.tenantID, ws1, "", agentID, "workspace", ws1, "shared")
+	nsW2 := tqNamespace(f.tenantID, ws2, "", agentID, "workspace", ws2, "shared")
+	insertTriplet := func(label, namespace string, createdAt time.Time) map[string]string {
+		t.Helper()
+		running := tqInsertTask(t, tqTaskSpec{
+			agentID: agentID, runtimeID: rt, userID: adminID, tenantID: f.tenantID,
+			namespace: namespace, status: "running", createdAt: createdAt, startedAt: createdAt,
+		})
+		completed := tqInsertTask(t, tqTaskSpec{
+			agentID: agentID, runtimeID: rt, userID: adminID, tenantID: f.tenantID,
+			namespace: namespace, status: "completed",
+			createdAt: createdAt.Add(time.Minute), startedAt: createdAt.Add(time.Minute), completedAt: createdAt.Add(3 * time.Minute),
+		})
+		deferred := tqInsertTask(t, tqTaskSpec{
+			agentID: agentID, runtimeID: rt, userID: adminID, tenantID: f.tenantID,
+			namespace: namespace, status: "deferred", createdAt: createdAt.Add(2 * time.Minute),
+		})
+		t.Logf("EVIDENCE namespace syntax fixture %s: running=%s completed=%s deferred=%s ns=%q",
+			label, running, completed, deferred, namespace)
+		return map[string]string{"running": running, "completed": completed, "deferred": deferred}
+	}
+
+	validW1 := insertTriplet("valid-w1", nsW1, base)
+	validW2 := insertTriplet("valid-w2", nsW2, base)
+
+	malformedCases := []struct {
+		name      string
+		namespace string
+	}{
+		{"trailing-slash", nsW1 + "/"},
+		{"empty-seventh-with-content", nsW1 + "//extra"},
+		{"missing-segment", strings.Join(strings.Split(nsW1, "/")[:5], "/")},
+		{"noncanonical-project-uuid", tqNamespace(f.tenantID, ws1, strings.Repeat("d", 36), agentID, "workspace", ws1, "shared")},
+		{"noncanonical-agent-uuid", tqNamespace(f.tenantID, ws1, "", strings.Repeat("a", 36), "workspace", ws1, "shared")},
+		{"noncanonical-scope-uuid", tqNamespace(f.tenantID, ws1, "", agentID, "workspace", strings.Repeat("b", 36), "shared")},
+		{"noncanonical-user-uuid", tqNamespace(f.tenantID, ws1, "", agentID, "personal", adminID, strings.Repeat("c", 36))},
+	}
+	var excluded []string
+	var malformedNames []string
+	for i, tc := range malformedCases {
+		malformedNames = append(malformedNames, tc.name)
+		ids := insertTriplet(tc.name, tc.namespace, base.Add(time.Duration(30+i)*time.Minute))
+		excluded = append(excluded, ids["running"], ids["completed"], ids["deferred"])
+	}
+	wantW1 := tqSorted(validW1["running"], validW1["completed"], validW1["deferred"])
+	wantW2 := tqSorted(validW2["running"], validW2["completed"], validW2["deferred"])
+
+	ext := tenantdb.New(testPool)
+	ctx := context.Background()
+	snapW1, err := ext.ListWorkspaceAgentTaskSnapshot(ctx, parseUUID(ws1))
+	if err != nil {
+		t.Fatalf("extension W1 snapshot: %v", err)
+	}
+	snapW2, err := ext.ListWorkspaceAgentTaskSnapshot(ctx, parseUUID(ws2))
+	if err != nil {
+		t.Fatalf("extension W2 snapshot: %v", err)
+	}
+	gotSnapW1 := tqExtTaskIDs(snapW1)
+	gotSnapW2 := tqExtTaskIDs(snapW2)
+	t.Logf("EVIDENCE namespace syntax snapshot W1=%v want=%v; W2=%v want=%v; malformed=%v excluded=%v",
+		gotSnapW1, wantW1, gotSnapW2, wantW2, malformedNames, tqSorted(excluded...))
+	if !slices.Equal(gotSnapW1, wantW1) {
+		t.Fatalf("snapshot W1 = %v, want %v (malformed namespaces must be excluded)", gotSnapW1, wantW1)
+	}
+	if !slices.Equal(gotSnapW2, wantW2) {
+		t.Fatalf("snapshot W2 = %v, want %v", gotSnapW2, wantW2)
+	}
+	// The HTTP snapshot must match the direct extension result (architect repro).
+	httpSnapIDs := func(userID, workspaceID string) []string {
+		w := httptest.NewRecorder()
+		testHandler.ListWorkspaceAgentTaskSnapshot(w, tqReq(t, http.MethodGet, "/api/agent-task-snapshot", userID, workspaceID, f.tenantID))
+		rows := tqJSON[AgentTaskResponse](t, w, "snapshot "+workspaceID)
+		out := make([]string, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := httpSnapIDs(w1Member, ws1); !slices.Equal(got, wantW1) {
+		t.Fatalf("HTTP snapshot W1 = %v, want %v", got, wantW1)
+	}
+	if got := httpSnapIDs(w2Member, ws2); !slices.Equal(got, wantW2) {
+		t.Fatalf("HTTP snapshot W2 = %v, want %v", got, wantW2)
+	}
+
+	runW1, err := ext.GetWorkspaceAgentRunCounts(ctx, parseUUID(ws1))
+	if err != nil {
+		t.Fatalf("extension W1 run counts: %v", err)
+	}
+	runW2, err := ext.GetWorkspaceAgentRunCounts(ctx, parseUUID(ws2))
+	if err != nil {
+		t.Fatalf("extension W2 run counts: %v", err)
+	}
+	wantRun := map[string]int32{agentID: 3}
+	t.Logf("EVIDENCE namespace syntax run counts W1=%v W2=%v want=%v", tqMapRunCounts(runW1), tqMapRunCounts(runW2), wantRun)
+	if got := tqMapRunCounts(runW1); !mapEq(got, wantRun) {
+		t.Fatalf("run counts W1 = %v, want %v", got, wantRun)
+	}
+	if got := tqMapRunCounts(runW2); !mapEq(got, wantRun) {
+		t.Fatalf("run counts W2 = %v, want %v", got, wantRun)
+	}
+
+	actW1, err := ext.GetWorkspaceAgentActivity30d(ctx, parseUUID(ws1))
+	if err != nil {
+		t.Fatalf("extension W1 activity: %v", err)
+	}
+	actW2, err := ext.GetWorkspaceAgentActivity30d(ctx, parseUUID(ws2))
+	if err != nil {
+		t.Fatalf("extension W2 activity: %v", err)
+	}
+	wantAct := map[string]tqActivityTotals{agentID: {task: 1, completed: 1, duration: 1}}
+	t.Logf("EVIDENCE namespace syntax activity W1=%v W2=%v want=%v", tqMapExtActivity(actW1), tqMapExtActivity(actW2), wantAct)
+	if !activityEq(tqMapExtActivity(actW1), wantAct) {
+		t.Fatalf("activity W1 = %v, want %v", tqMapExtActivity(actW1), wantAct)
+	}
+	if !activityEq(tqMapExtActivity(actW2), wantAct) {
+		t.Fatalf("activity W2 = %v, want %v", tqMapExtActivity(actW2), wantAct)
+	}
+
+	workW1, err := ext.ListWorkspaceWorkingAgents(ctx, tenantdb.ListWorkspaceWorkingAgentsParams{ID: parseUUID(ws1)})
+	if err != nil {
+		t.Fatalf("extension W1 working: %v", err)
+	}
+	workW2, err := ext.ListWorkspaceWorkingAgents(ctx, tenantdb.ListWorkspaceWorkingAgentsParams{ID: parseUUID(ws2)})
+	if err != nil {
+		t.Fatalf("extension W2 working: %v", err)
+	}
+	wantWork := map[string]int32{agentID: 1}
+	t.Logf("EVIDENCE namespace syntax working W1=%v W2=%v want=%v", tqMapExtWorking(workW1), tqMapExtWorking(workW2), wantWork)
+	if got := tqMapExtWorking(workW1); !mapEq(got, wantWork) {
+		t.Fatalf("working W1 = %v, want %v", got, wantWork)
+	}
+	if got := tqMapExtWorking(workW2); !mapEq(got, wantWork) {
+		t.Fatalf("working W2 = %v, want %v", got, wantWork)
+	}
+
+	before := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	histW1, err := ext.ListAgentTasksInWorkspace(ctx, tenantdb.ListAgentTasksInWorkspaceParams{
+		WorkspaceID: parseUUID(ws1), AgentID: parseUUID(agentID), BeforeCreatedAt: before, BeforeID: parseUUID(agentID), PageLimit: 100,
+	})
+	if err != nil {
+		t.Fatalf("extension W1 history: %v", err)
+	}
+	histW2, err := ext.ListAgentTasksInWorkspace(ctx, tenantdb.ListAgentTasksInWorkspaceParams{
+		WorkspaceID: parseUUID(ws2), AgentID: parseUUID(agentID), BeforeCreatedAt: before, BeforeID: parseUUID(agentID), PageLimit: 100,
+	})
+	if err != nil {
+		t.Fatalf("extension W2 history: %v", err)
+	}
+	t.Logf("EVIDENCE namespace syntax history W1=%v W2=%v wantW1=%v wantW2=%v", tqExtHistoryIDs(histW1), tqExtHistoryIDs(histW2), wantW1, wantW2)
+	if got := tqExtHistoryIDs(histW1); !slices.Equal(got, wantW1) {
+		t.Fatalf("history W1 = %v, want %v", got, wantW1)
+	}
+	if got := tqExtHistoryIDs(histW2); !slices.Equal(got, wantW2) {
+		t.Fatalf("history W2 = %v, want %v", got, wantW2)
 	}
 }
 

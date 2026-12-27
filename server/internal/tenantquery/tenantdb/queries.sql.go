@@ -95,11 +95,11 @@ WHERE (a.workspace_id = $1 OR (a.scope_type = 'tenant' AND a.tenant_id = w.tenan
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (
@@ -191,11 +191,11 @@ WHERE (a.workspace_id = $1 OR (a.scope_type = 'tenant' AND a.tenant_id = w.tenan
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (
@@ -289,11 +289,11 @@ WHERE atq.agent_id = $2
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (
@@ -775,11 +775,11 @@ WHERE (a.workspace_id = $1 OR (a.scope_type = 'tenant' AND a.tenant_id = w.tenan
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (
@@ -823,11 +823,11 @@ WHERE (a.workspace_id = $1 OR (a.scope_type = 'tenant' AND a.tenant_id = w.tenan
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (
@@ -875,11 +875,11 @@ JOIN LATERAL (
         atq.execution_namespace <> ''
         AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
         AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-        AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-        AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-        AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-        AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-        AND split_part(atq.execution_namespace, '/', 7) = ''
+        AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+        AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+        AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+        AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+        AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
         AND (
           split_part(atq.execution_namespace, '/', 3) = 'p:none'
           OR EXISTS (
@@ -1035,11 +1035,11 @@ WHERE (a.workspace_id = $1 OR (a.scope_type = 'tenant' AND a.tenant_id = w.tenan
       atq.execution_namespace <> ''
       AND split_part(atq.execution_namespace, '/', 1) = 't:' || w.tenant_id::text
       AND split_part(atq.execution_namespace, '/', 2) = 'w:' || w.id::text
-      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F-]{36}|none)$'
-      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F-]{36}$'
-      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F-]{36}|shared)$'
-      AND split_part(atq.execution_namespace, '/', 7) = ''
+      AND split_part(atq.execution_namespace, '/', 3) ~ '^p:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|none)$'
+      AND split_part(atq.execution_namespace, '/', 4) ~ '^a:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 5) ~ '^s:(tenant|workspace|project|personal):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      AND split_part(atq.execution_namespace, '/', 6) ~ '^u:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|shared)$'
+      AND cardinality(string_to_array(atq.execution_namespace, '/')) = 6
       AND (
         split_part(atq.execution_namespace, '/', 3) = 'p:none'
         OR EXISTS (

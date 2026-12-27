@@ -75,10 +75,13 @@ branches, working agents, and `ListAgentTasksInWorkspace`:
 
 - An explicit `execution_namespace` must be well formed for this tenant and
   workspace: `t:<tenant>/w:<workspace>/p:<uuid|none>/a:<agent>/s:<scope>:<id>/u:<uuid|shared>`
-  with exactly six segments. The tenant and workspace segments must equal the
-  request tenant and workspace; when the project segment names a project, that
-  project must belong to the request workspace. The agent's home workspace
-  does not override the namespace.
+  with exactly six segments (`cardinality(string_to_array(namespace, '/')) = 6`).
+  Every UUID segment must use canonical 8-4-4-4-12 grouping; trailing slashes,
+  empty seventh segments followed by content, missing segments, and malformed
+  UUIDs are rejected. The tenant and workspace segments must equal the request
+  tenant and workspace; when the project segment names a project, that project
+  must belong to the request workspace. The agent's home workspace does not
+  override the namespace.
 - An empty `execution_namespace` requires an issue or chat session belonging
   to the request workspace. A task with no namespace, issue, or chat evidence
   belongs to no workspace, including the agent's home workspace.
@@ -162,7 +165,7 @@ Integration / isolation tests (require a disposable migrated PostgreSQL):
 cd server
 DATABASE_URL='<disposable migrated postgres DSN>' \
   go test ./internal/handler -run \
-  'TestTenantQueryScopeIsolationAndTaskColumns|TestTenantQuerySnapshotOutcomeIsolationInterleaved|TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed|TestTenantQueryPrivateProjectAggregateAccess|TestTenantQueryModeFailClosedAndPreflightOrdering|TestTenantTaskTokenRealBindingAndRevocation|TestTaskToResponseCarriesForkScopeColumns' \
+  'TestTenantQueryScopeIsolationAndTaskColumns|TestTenantQuerySnapshotOutcomeIsolationInterleaved|TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed|TestTenantQueryNamespaceSyntaxRules|TestTenantQueryPrivateProjectAggregateAccess|TestTenantQueryModeFailClosedAndPreflightOrdering|TestTenantTaskTokenRealBindingAndRevocation|TestTaskToResponseCarriesForkScopeColumns' \
   -count=1 -v
 ```
 
@@ -184,20 +187,27 @@ Coverage:
    (`TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed`)**: malformed
    namespaces, no-evidence tasks, mismatched tenant/workspace/project/issue/chat
    references are excluded from every workspace and endpoint.
-4. **Project access and preflight
+4. **Namespace syntax across all seven query copies
+   (`TestTenantQueryNamespaceSyntaxRules`)**: trailing slash,
+   empty-seventh-segment-with-content, missing segment, and noncanonical UUID
+   grouping for every UUID segment are inserted as running, completed, and
+   deferred tasks; snapshot active/deferred/outcome, run counts, activity,
+   working agents, and history all exclude the 21 malformed rows and return
+   only the three valid six-segment control rows per workspace.
+5. **Project access and preflight
    (`TestTenantQueryPrivateProjectAggregateAccess`,
    `TestTenantQueryModeFailClosedAndPreflightOrdering`)**: private project
    filtering/redaction; non-member 404, invalid viewer 403 before DB access,
    and tenant/dual DB-nil requests fail with 500 while legacy mode keeps its
    existing path.
-5. **Token binding and revocation
+6. **Token binding and revocation
    (`TestTenantTaskTokenRealBindingAndRevocation`)**: real `Auth` +
    `RequireWorkspaceMember` middleware; valid token, forged identity headers
    overridden, cross-workspace header 403, task/agent mismatch 403, effective
    user mismatch 403/404, token revocation and epoch bump 401, and membership
    removal refusing the old token on history, detail, snapshot, activity, and
    working agents.
-6. **Fork columns**: `ListAgentTasks` responses carry `tenant_id`,
+7. **Fork columns**: `ListAgentTasks` responses carry `tenant_id`,
    `execution_namespace`, `project_id`, and `stopped_reason`; `result` remains
    null in history.
 
