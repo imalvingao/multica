@@ -440,8 +440,15 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 func (w *SyncWorker) lockProjectionTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, parsed parsedSyncObject) (syncProjectionState, error) {
 	var state syncProjectionState
 	table := "collab.execution_iteration_projection"
+	objectType := localStoryProjectionObjectIter
 	if parsed.ObjectType == "release" {
 		table = "collab.execution_release_projection"
+		objectType = localStoryProjectionObjectRel
+	}
+	// Serialize with story link/progress/archive mutations before touching or
+	// creating the projection row, including when no projection row exists yet.
+	if aerr := lockLocalStoryProjectionKey(ctx, tx, tenantID.String(), objectType, parsed.ObjectID.String()); aerr != nil {
+		return syncProjectionState{}, aerr
 	}
 	err := tx.QueryRow(ctx, `SELECT applied_source_version, applied_seq, observed_source_version FROM `+table+` WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
 		uuidArg(tenantID), uuidArg(parsed.ObjectID)).Scan(&state.appliedVersion, &state.appliedSeq, &state.observed)

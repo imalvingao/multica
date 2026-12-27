@@ -35,6 +35,7 @@ type execLocalPGHarness struct {
 	now        time.Time
 	clock      func() time.Time
 	keySeq     int
+	mu         sync.Mutex
 }
 
 func newExecLocalPGHarness(t *testing.T) *execLocalPGHarness {
@@ -59,6 +60,8 @@ func newExecLocalPGHarness(t *testing.T) *execLocalPGHarness {
 		now:         time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
 	}
 	h.clock = func() time.Time {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		h.now = h.now.Add(time.Second)
 		return h.now
 	}
@@ -118,6 +121,8 @@ func (h *execLocalPGHarness) mountRouterWithAudit(idem IdempotencyStore, gates R
 func (h *execLocalPGHarness) scope() Scope { return h.projAScope() }
 
 func (h *execLocalPGHarness) nextKey(prefix string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.keySeq++
 	return prefix + "-" + uuid.NewString()[:8]
 }

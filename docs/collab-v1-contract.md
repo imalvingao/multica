@@ -1415,7 +1415,10 @@ Merge-back and local-field behavior:
   the release master version stays unchanged. Event `story_id`/`issue_id` are
   resolved from an active (non-archived) story linked to the release and its
   primary issue link; either is `null` when no active story/primary issue
-  exists. `commit`/`pr_id`/`proof` are `null` only for `pending`.
+  exists. `commit`/`pr_id`/`proof` are `null` only for `pending`. The merge
+  transaction takes the per-`(tenant, source, stream)` advisory lock first and
+  the per-target release story-binding advisory lock second, before locking the
+  release projection row, matching the sync worker lock order.
 - The optional `ReleaseGateReader` is evaluated before the merge-back write; a
   reader failure returns an error and leaves no merge row, local projection
   change, event, or master mutation. Merge-back writes, the local mirror,
@@ -1435,13 +1438,17 @@ Merge-back and local-field behavior:
 - Local `story_ids` and `progress` on iteration and release projections are
   derived from unarchived linked stories (`collab.work_link`) sorted by story
   ID, with `done` counting stories whose `progress >= 100`. Story link,
-  progress/state update, and archive writes lock the affected target
-  projections in a deterministic order (sorted iteration IDs, then sorted
-  release IDs) before mutating and then aggregate links in a new statement, so
-  concurrent links, progress updates, archives, or unlinks to the same target
-  serialize and never lose each other's changes. Lock order is projection
-  before planning master, matching merge writes and sync workers. All writes
-  preserve master fields and unrelated local keys. Local `acceptance_summary`
+  progress/state update, and archive writes acquire transaction-scoped
+  PostgreSQL advisory locks keyed by tenant, object type, and target ID for the
+  affected targets in a deterministic order (sorted iteration IDs, then sorted
+  release IDs), then lock the matching projection rows in the same order before
+  mutating and aggregating links in a new statement. Sync workers and merge
+  writes acquire the same per-target advisory lock before locking or creating a
+  projection row, so first projection creation and concurrent story mutations
+  serialize even when no projection row exists yet and story bindings are
+  preserved under either commit order. Lock order is projection before planning
+  master, matching merge writes and sync workers. All writes preserve master
+  fields and unrelated local keys. Local `acceptance_summary`
   is updated only through the acceptance-slice service method
   (`RecordReleaseAcceptanceSummary`) and is never written back to the demand
   master.
@@ -4395,12 +4402,14 @@ tests for the people slice:
   `collab.merge_back` table (`v01.0089_merge_back`, unique per
   `(tenant_id, release_id)`, status/commit/proof/branch CHECK constraints)
   plus the concurrent `merge_back_scope_list_idx` index
-  (`v01.0090_merge_back_scope_list_idx`). Merge writes lock the release
-  projection row, verify freshness against the demand release master in the
-  same transaction, upsert the merge row, update `local.merge_back`, and append
-  the `delivery.merge.changed` execution event with an advisory-locked
-  per-`(tenant, source, stream)` sequence and payload `source_version` equal to
-  the merge record `rev`. Gate reader evaluation precedes the write, and the
+  (`v01.0090_merge_back_scope_list_idx`). Merge writes take the
+  per-`(tenant, source, stream)` advisory lock and then the per-target
+  story-binding advisory lock before locking the release projection row, verify
+  freshness against the demand release master in the same transaction, upsert
+  the merge row, update `local.merge_back`, and append the
+  `delivery.merge.changed` execution event with a per-`(tenant, source, stream)`
+  sequence and payload `source_version` equal to the merge record `rev`. Gate
+  reader evaluation precedes the write, and the
   merge write, local mirror, event, and successful idempotency result share
   one transaction; failures roll back with no merge row/event and retry emits
   one event. Planning `TransitionRelease` rechecks
@@ -4408,16 +4417,22 @@ tests for the people slice:
   `must_merge` releases, returning `409 MERGE_REQUIRED` when evidence is
   missing or targets a branch other than `main`; the in-memory planning/sync
   stores mirror the same rules through `SetPlanningMirror` and
-  `SetSyncStore`. Story link/progress/archive mutations lock target projection
-  rows in deterministic order before mutating and aggregate links afterwards,
-  so concurrent writes on different stories targeting the same release or
-  iteration serialize without lost updates; clearing the last active story
+  `SetSyncStore`. Story link/progress/archive mutations acquire per-target
+  transaction advisory locks in deterministic order (sorted iteration IDs, then
+  sorted release IDs) before locking target projection rows in the same order,
+  mutating, and aggregating links afterwards, so concurrent writes on different
+  stories targeting the same release or iteration serialize without lost
+  updates. Sync workers and merge writes acquire the same per-target advisory
+  lock before locking or creating a projection row, serializing first
+  projection creation with story mutations; clearing the last active story
   resets `story_ids`/`progress` while preserving `acceptance_summary` and
   `merge_back` across resyncs. `SyncService.CheckReleaseAcceptanceGate`,
   `SyncService.RecordReleaseAcceptanceSummary`, and `Deps.ReleaseGates` are the
   integration seams for later gate/acceptance slices (T-11a/T-12a); no
   acceptance or gate HTTP endpoints are added by this slice. Verified by
-  `execution_local_test.go` and `execution_local_integration_test.go`
+  `execution_local_test.go`,
+  `execution_local_integration_test.go`, and
+  `execution_local_projection_race_integration_test.go`
   (`TestMergeBackEndpointAndReleaseGateMemory`,
   `TestExecutionLocalStoryBindingsMemory`,
   `TestReleaseAcceptanceSummaryAndStateIndependenceMemory`,
@@ -4426,6 +4441,7 @@ tests for the people slice:
   `TestExecutionLocalMergeEventPayloadPostgresIntegration`,
   `TestExecutionLocalMergeFailureAtomicityPostgresIntegration`,
   `TestExecutionLocalStoryBindingsConcurrencyPostgresIntegration`,
+  `TestExecutionLocalFirstProjectionStoryBindingRacePostgresIntegration`,
   `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`) plus the
   migration plan/runner schema tests and `SCHEMA_V01.md`.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,

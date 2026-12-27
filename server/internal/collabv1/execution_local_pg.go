@@ -17,6 +17,36 @@ const mergeBackSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(
 	rev, release_id::text, source_branch, target_branch, COALESCE(commit_sha, ''), COALESCE(pr_id::text, ''), status,
 	COALESCE(proof_json::text, ''), COALESCE(updated_by::text, ''), updated_at`
 
+const (
+	executionEventSource              = "execution"
+	localStoryProjectionObjectIter    = "iteration"
+	localStoryProjectionObjectRel     = "release"
+	localStoryProjectionLockNamespace = "collab.execution.story_bindings"
+)
+
+func lockExecutionAdvisoryXact(ctx context.Context, q PeopleDB, lockKey string) *Error {
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	return nil
+}
+
+func executionStreamLockKey(tenantID, stream string) string {
+	return tenantID + "|" + executionEventSource + "|" + stream
+}
+
+func localStoryProjectionLockKey(tenantID, objectType, targetID string) string {
+	return tenantID + "|" + localStoryProjectionLockNamespace + "|" + objectType + "|" + targetID
+}
+
+// lockLocalStoryProjectionKey serializes first-projection creation and story
+// link/progress mutations for one tenant object before either side attempts a
+// projection row lock or insert. The lock is transaction-scoped and reentrant
+// within the same transaction.
+func lockLocalStoryProjectionKey(ctx context.Context, q PeopleDB, tenantID, objectType, targetID string) *Error {
+	return lockExecutionAdvisoryXact(ctx, q, localStoryProjectionLockKey(tenantID, objectType, targetID))
+}
+
 func nullableStringArg(p *string) any {
 	if p == nil || strings.TrimSpace(*p) == "" {
 		return nil
@@ -117,6 +147,14 @@ func (s *PGSyncStore) RecordReleaseMergeBack(ctx context.Context, in MergeBackWr
 	now := in.Now.UTC()
 	var out MergeBackRecord
 	aerr := pgSyncWithTx(ctx, s.db, func(tx pgx.Tx) *Error {
+		// Match the sync worker lock order: per-stream advisory lock first, then
+		// the per-target story-binding advisory lock, then projection/master rows.
+		if aerr := lockExecutionAdvisoryXact(ctx, tx, executionStreamLockKey(in.TenantID.String(), "release:"+in.ReleaseID.String())); aerr != nil {
+			return aerr
+		}
+		if aerr := lockLocalStoryProjectionKey(ctx, tx, in.TenantID.String(), localStoryProjectionObjectRel, in.ReleaseID.String()); aerr != nil {
+			return aerr
+		}
 		proj, err := scanReleaseProjection(tx.QueryRow(ctx, `SELECT `+releaseProjectionSelectColumns+` FROM collab.execution_release_projection WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, uuidArg(in.TenantID), uuidArg(in.ReleaseID)))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -299,12 +337,10 @@ func insertMergeBackEventTx(ctx context.Context, tx pgx.Tx, in MergeBackWriteInp
 	refsJSON, _ := json.Marshal(refs)
 	payloadJSON, _ := json.Marshal(payload)
 	stream := "release:" + rec.ReleaseID
-	const eventSource = "execution"
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, in.TenantID.String()+"|"+eventSource+"|"+stream); err != nil {
-		return mapPeoplePGError(err, nil)
-	}
+	// RecordReleaseMergeBack holds the per-(tenant, source, stream) advisory
+	// lock for the whole merge transaction, matching sync worker stream locking.
 	var seq int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3`, uuidArg(in.TenantID), eventSource, stream).Scan(&seq); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3`, uuidArg(in.TenantID), executionEventSource, stream).Scan(&seq); err != nil {
 		return ErrInternal()
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO collab.event (
@@ -315,7 +351,7 @@ func insertMergeBackEventTx(ctx context.Context, tx pgx.Tx, in MergeBackWriteInp
 		$7::uuid, $7::uuid, $8::timestamptz, $8::timestamptz,
 		$9::text, $10, 'delivery.merge.changed', $11::jsonb, $12::text, $13::jsonb, $8::timestamptz, $14::jsonb, $15::text)`,
 		uuid.NewString(), in.TenantID, string(in.Scope.Kind), nullableScopeUUID(in.Scope.WorkspaceID), nullableScopeUUID(in.Scope.ProjectID), in.Scope.ScopeKey(),
-		nullableScopeUUID(in.Actor.String()), now, stream, seq, string(actorJSON), eventSource, string(refsJSON), string(payloadJSON), in.TraceID)
+		nullableScopeUUID(in.Actor.String()), now, stream, seq, string(actorJSON), executionEventSource, string(refsJSON), string(payloadJSON), in.TraceID)
 	if err != nil {
 		return mapPeoplePGError(err, nil)
 	}
@@ -522,17 +558,32 @@ func refreshReleaseLocalStoryDataIfLinked(ctx context.Context, q PeopleDB, tenan
 	return refreshReleaseLocalStoryDataLocked(ctx, q, tenantID, releaseID, true)
 }
 
-// lockStoryTargetProjectionsTx acquires projection row locks in a single
-// deterministic order (sorted iteration IDs, then sorted release IDs) before
-// story mutations change links or progress. Merge writes and sync workers
-// follow the same projection-before-master lock order.
+// lockStoryTargetProjectionsTx acquires per-target advisory locks in a single
+// deterministic order (sorted iteration IDs, then sorted release IDs), then
+// the matching projection row locks. Sync workers and merge writes take the
+// same advisory lock before creating or locking a projection, so a first
+// projection insert and a concurrent story binding serialize even when no
+// projection row exists yet. All target projection locks use
+// projection-before-master order.
 func lockStoryTargetProjectionsTx(ctx context.Context, q PeopleDB, tenantID string, iterationIDs, releaseIDs []string) *Error {
-	for _, id := range uniqueSortedStrings(iterationIDs) {
+	iters := uniqueSortedStrings(iterationIDs)
+	rels := uniqueSortedStrings(releaseIDs)
+	for _, id := range iters {
+		if aerr := lockLocalStoryProjectionKey(ctx, q, tenantID, localStoryProjectionObjectIter, id); aerr != nil {
+			return aerr
+		}
+	}
+	for _, id := range rels {
+		if aerr := lockLocalStoryProjectionKey(ctx, q, tenantID, localStoryProjectionObjectRel, id); aerr != nil {
+			return aerr
+		}
+	}
+	for _, id := range iters {
 		if _, _, aerr := lockLocalStoryProjection(ctx, q, "execution_iteration_projection", tenantID, id); aerr != nil {
 			return aerr
 		}
 	}
-	for _, id := range uniqueSortedStrings(releaseIDs) {
+	for _, id := range rels {
 		if _, _, aerr := lockLocalStoryProjection(ctx, q, "execution_release_projection", tenantID, id); aerr != nil {
 			return aerr
 		}
