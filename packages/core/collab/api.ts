@@ -8,12 +8,14 @@ import {
   OrgListSchema,
   OrgMemberEnvelopeSchema,
   OrgMemberListSchema,
+  NominationEnvelopeSchema,
   RequirementEnvelopeSchema,
   ResolveEnvelopeSchema,
   buildCollabScope,
   collabScopeQuery,
   emptyBindingResource,
   emptyMemberResource,
+  emptyNominationResource,
   emptyOrgResource,
   emptyRequirementResource,
   emptyResolveResource,
@@ -22,6 +24,7 @@ import {
   type CollabBindingPatch,
   type CollabListParams,
   type CollabListResult,
+  type CollabNomination,
   type CollabOrg,
   type CollabOrgInput,
   type CollabOrgMember,
@@ -29,7 +32,6 @@ import {
   type CollabOrgMemberPatch,
   type CollabOrgPatch,
   type CollabRequirement,
-  type CollabRequirementRoleInput,
   type CollabResolveInput,
   type CollabResolveResult,
   type CollabResource,
@@ -66,6 +68,9 @@ function listQuery(params?: CollabListParams): Record<string, string | number | 
   const query: Record<string, string | number | undefined> = collabScopeQuery(params?.scope);
   if (params?.cursor) query.cursor = params.cursor;
   if (typeof params?.limit === "number") query.limit = params.limit;
+  if (params?.state) query.state = params.state;
+  if (params?.role?.trim()) query.role = params.role.trim();
+  if (params?.org?.trim()) query.org = params.org.trim();
   return query;
 }
 
@@ -196,13 +201,16 @@ export const collabApi = {
     patch: CollabOrgMemberPatch,
     options?: CollabWriteOptions,
   ): Promise<CollabResource<CollabOrgMember>> {
+    // A person may hold multiple roles in one organization. The contract
+    // selects the membership row with the `role` query parameter; the body
+    // carries only the mutable rank/primary fields.
+    const roleQuery = withQuery("", { role: patch.role?.trim() || undefined });
     const body = compactBody({
-      role: patch.role === undefined ? undefined : patch.role.trim(),
       rank: patch.rank,
       primary: patch.primary,
     });
     const raw = await api.request(
-      `${orgsPath}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+      `${orgsPath}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}${roleQuery}`,
       {
         method: "PATCH",
         headers: writeHeaders(rev, options),
@@ -217,13 +225,26 @@ export const collabApi = {
     );
   },
 
-  async removeMember(orgId: string, userId: string, rev: number, options?: CollabWriteOptions): Promise<void> {
-    await api.request(
-      `${orgsPath}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+  async removeMember(
+    orgId: string,
+    userId: string,
+    rev: number,
+    role?: string,
+    options?: CollabWriteOptions,
+  ): Promise<CollabResource<CollabOrg>> {
+    const roleQuery = withQuery("", { role: role?.trim() || undefined });
+    const raw = await api.request(
+      `${orgsPath}/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}${roleQuery}`,
       {
         method: "DELETE",
         headers: writeHeaders(rev, options),
       },
+    );
+    return parseEnvelope(
+      raw,
+      OrgEnvelopeSchema,
+      emptyOrgResource(orgId),
+      "DELETE /api/collab/v1/orgs/{id}/members/{user_id}",
     );
   },
 
@@ -311,27 +332,39 @@ export const collabApi = {
     );
   },
 
-  async updateRequirementRoles(
-    id: string,
-    rev: number,
-    roles: CollabRequirementRoleInput[],
-    options?: CollabWriteOptions,
-  ): Promise<CollabResource<CollabRequirement>> {
-    const rolesBody = roles.map((entry) => ({
-      role: entry.role.trim(),
-      users: [...entry.users],
-      ...(entry.mode ? { mode: entry.mode } : {}),
-    }));
-    const raw = await api.request(`${requirementsPath}/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: writeHeaders(rev, options),
-      body: jsonBody({ roles: rolesBody }),
-    });
+  async getNomination(requirementId: string, role: string): Promise<CollabResource<CollabNomination>> {
+    const raw = await api.request(
+      `${requirementsPath}/${encodeURIComponent(requirementId)}/nominations/${encodeURIComponent(role.trim())}`,
+    );
     return parseEnvelope(
       raw,
-      RequirementEnvelopeSchema,
-      emptyRequirementResource(id),
-      "PATCH /api/collab/v1/requirements/{id}",
+      NominationEnvelopeSchema,
+      emptyNominationResource(role.trim()),
+      "GET /api/collab/v1/requirements/{id}/nominations/{role}",
+    );
+  },
+
+  async putNomination(
+    requirementId: string,
+    role: string,
+    rev: number,
+    users: string[],
+    options?: CollabWriteOptions,
+  ): Promise<CollabResource<CollabNomination>> {
+    const trimmed = role.trim();
+    const raw = await api.request(
+      `${requirementsPath}/${encodeURIComponent(requirementId)}/nominations/${encodeURIComponent(trimmed)}`,
+      {
+        method: "PUT",
+        headers: writeHeaders(rev, options),
+        body: jsonBody({ users: [...users] }),
+      },
+    );
+    return parseEnvelope(
+      raw,
+      NominationEnvelopeSchema,
+      emptyNominationResource(trimmed),
+      "PUT /api/collab/v1/requirements/{id}/nominations/{role}",
     );
   },
 };

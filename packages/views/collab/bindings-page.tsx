@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
@@ -34,6 +34,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import {
   bindingListQueryOptions,
   orgListQueryOptions,
+  orgQueryOptions,
 } from "@multica/core/collab/queries";
 import {
   useArchiveBindingMutation,
@@ -44,6 +45,7 @@ import {
   COLLAB_BINDING_MODES,
   normalizeBindingMode,
   type CollabBinding,
+  type CollabScope,
 } from "@multica/core/collab/schema";
 import { AppLink } from "../navigation";
 import { useT } from "../i18n";
@@ -63,6 +65,30 @@ import {
   defaultScopeChoice,
   type ScopeChoice,
 } from "./shared";
+
+// A binding at a scope may use an organization whose scope covers it: the
+// exact scope, its parent workspace (for project scopes), or the tenant.
+function coveringScopesFor(scope: CollabScope | null): CollabScope[] {
+  if (!scope) return [];
+  const scopes: CollabScope[] = [scope];
+  if (scope.kind === "project" && scope.workspace_id) {
+    scopes.push({
+      kind: "workspace",
+      tenant_id: scope.tenant_id,
+      workspace_id: scope.workspace_id,
+      project_id: null,
+    });
+  }
+  if (scope.kind !== "tenant") {
+    scopes.push({
+      kind: "tenant",
+      tenant_id: scope.tenant_id,
+      workspace_id: null,
+      project_id: null,
+    });
+  }
+  return scopes;
+}
 
 export function CollabBindingsPage() {
   const { t } = useT("collab");
@@ -104,18 +130,65 @@ export function CollabBindingsPage() {
   const [createError, setCreateError] = React.useState<unknown>(null);
 
   const createScope = ctx.buildScope(createScopeChoice.kind, createScopeChoice.projectId);
-  const createOrgListParams = React.useMemo(
-    () => (createScope ? { scope: createScope } : undefined),
+  const createCoveringScopes = React.useMemo(
+    () => coveringScopesFor(createScope),
     [createScope],
   );
-  const createOrgsQuery = useQuery(
-    orgListQueryOptions(
-      ctx.queryContext,
-      createOrgListParams,
-      createOpen && Boolean(createScope),
+  const createOrgQueries = useQueries({
+    queries: createCoveringScopes.map((scope) =>
+      orgListQueryOptions(
+        ctx.queryContext,
+        { scope },
+        createOpen && Boolean(createScope),
+      ),
     ),
+  });
+  const createOrgsLoading = createOrgQueries.some((query) => query.isLoading);
+  const createOrgsError = createOrgQueries.find((query) => query.error)?.error ?? null;
+  const createOrgOptions = React.useMemo(() => {
+    const seen = new Set<string>();
+    const options: { id: string; name: string }[] = [];
+    for (const query of createOrgQueries) {
+      for (const item of query.data?.items ?? []) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        options.push({ id: item.id, name: item.name });
+      }
+    }
+    return options;
+  }, [createOrgQueries]);
+
+  // T-04a BindingView has no org_name; resolve names from organization records.
+  const missingOrgIds = React.useMemo(
+    () =>
+      Array.from(
+        new Set(
+          bindings
+            .filter((binding) => !binding.org_name && binding.org)
+            .map((binding) => binding.org),
+        ),
+      ),
+    [bindings],
   );
-  const createOrgOptions = createOrgsQuery.data?.items ?? [];
+  const orgNameQueries = useQueries({
+    queries: missingOrgIds.map((orgId) => orgQueryOptions(ctx.queryContext, orgId)),
+  });
+  const orgNames = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const binding of bindings) {
+      if (binding.org_name) map.set(binding.org, binding.org_name);
+    }
+    for (const query of orgNameQueries) {
+      const row = query.data?.data;
+      if (row?.id && row.name) map.set(row.id, row.name);
+    }
+    return map;
+  }, [bindings, orgNameQueries]);
+  const orgDisplayName = React.useCallback(
+    (binding: CollabBinding | null) =>
+      binding ? orgNames.get(binding.org) || binding.org_name || binding.org : "",
+    [orgNames],
+  );
 
   const [editTarget, setEditTarget] = React.useState<CollabBinding | null>(null);
   const [editRole, setEditRole] = React.useState("");
@@ -296,7 +369,7 @@ export function CollabBindingsPage() {
                       href={p.collabOrg(binding.org)}
                       className="font-medium underline-offset-4 hover:underline"
                     >
-                      {binding.org_name || binding.org}
+                      {orgDisplayName(binding) || binding.org}
                     </AppLink>
                     <CollabScopeBadge
                       scope={binding.scope}
@@ -372,7 +445,7 @@ export function CollabBindingsPage() {
                   setCreateOrg(String(next ?? ""));
                   setCreateOrgError(null);
                 }}
-                disabled={!createScope || createOrgsQuery.isLoading || createOrgOptions.length === 0}
+                disabled={!createScope || createOrgsLoading || createOrgOptions.length === 0}
               >
                 <SelectTrigger
                   id="collab-binding-create-org"
@@ -389,7 +462,7 @@ export function CollabBindingsPage() {
                   ))}
                 </SelectContent>
               </Select>
-              {createScope && !createOrgsQuery.isLoading && createOrgOptions.length === 0 ? (
+              {createScope && !createOrgsLoading && !createOrgsError && createOrgOptions.length === 0 ? (
                 <p className="text-caption text-muted-foreground">
                   {t(($) => $.bindings.noOrgs)}
                 </p>
@@ -398,6 +471,7 @@ export function CollabBindingsPage() {
                   {t(($) => $.bindings.orgScopeMismatchHint)}
                 </p>
               )}
+              {createOrgsError ? <CollabErrorAlert error={createOrgsError} /> : null}
               <CollabValidation message={createOrgError} />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -474,7 +548,7 @@ export function CollabBindingsPage() {
                 {t(($) => $.bindings.orgLabel)}
               </span>
               <span className="font-medium">
-                {editTarget ? editTarget.org_name || editTarget.org : ""}
+                {orgDisplayName(editTarget)}
               </span>
             </div>
             <div className="flex flex-col gap-1.5">

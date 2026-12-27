@@ -164,6 +164,12 @@ interface RequirementRow {
   updated_at: string | null;
 }
 
+interface NominationSetRow {
+  role: string;
+  users: string[];
+  rev: number;
+}
+
 interface IdempotencyEntry {
   fingerprint: string;
   response: CollabMockResponse;
@@ -340,6 +346,27 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     created_at: createdAt,
     updated_at: createdAt,
   }));
+  const nominationSets = new Map<string, NominationSetRow>();
+  const nominationKey = (requirementId: string, role: string): string =>
+    `${requirementId}:${role.trim()}`;
+  const getNominationSet = (requirementId: string, role: string): NominationSetRow => {
+    const key = nominationKey(requirementId, role);
+    const existing = nominationSets.get(key);
+    if (existing) return existing;
+    const created: NominationSetRow = { role: role.trim(), users: [], rev: 0 };
+    nominationSets.set(key, created);
+    return created;
+  };
+  for (const requirement of requirements) {
+    for (const entry of requirement.roles) {
+      const users = dedupeUsers(entry.users);
+      nominationSets.set(nominationKey(requirement.id, entry.role), {
+        role: entry.role,
+        users,
+        rev: users.length > 0 ? 1 : 0,
+      });
+    }
+  }
   const exemptRules = seed.exempt ?? [];
 
   const idempotencyStore = new Map<string, IdempotencyEntry>();
@@ -398,8 +425,13 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     };
   };
 
-  const okEnvelope = <T>(data: T, traceId: string, allowedActions: string[] = []): CollabMockResponse => ({
-    status: 200,
+  const okEnvelope = <T>(
+    data: T,
+    traceId: string,
+    allowedActions: string[] = [],
+    status = 200,
+  ): CollabMockResponse => ({
+    status,
     body: { data, allowed_actions: allowedActions, trace_id: traceId },
   });
 
@@ -418,28 +450,25 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     updated_at: row.updated_at,
   });
 
-  const memberView = (row: MemberRow): CollabOrgMember => {
-    const user = users.get(row.user);
-    return {
-      user: row.user,
-      user_id: row.user,
-      name: user?.name ?? "",
-      email: user?.email ?? "",
-      role: row.role,
-      rank: row.rank,
-      primary: row.primary,
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-    };
-  };
+  const memberView = (row: MemberRow): CollabOrgMember => ({
+    // T-04a MemberView carries no display fields; the UI resolves names from
+    // workspace members. Keep the mock equally lean so tests cover that path.
+    user: row.user,
+    user_id: row.user,
+    name: "",
+    email: "",
+    role: row.role,
+    rank: row.rank,
+    primary: row.primary,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  });
 
   const bindingView = (row: BindingRow): CollabBinding => {
-    const org = orgs.find((candidate) => candidate.id === row.org);
     return {
       id: row.id,
       scope: cloneScope(row.scope),
       org: row.org,
-      ...(org ? { org_name: org.name } : {}),
       role: row.role,
       mode: row.mode,
       rev: row.rev,
@@ -455,12 +484,22 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     rev: row.rev,
     state: row.state,
     title: row.title,
-    roles: cloneRoles(row.roles),
+    roles: row.roles.map((entry) => {
+      const set = nominationSets.get(nominationKey(row.id, entry.role));
+      return {
+        role: entry.role,
+        users: set ? [...set.users] : [...entry.users],
+        mode: entry.mode ?? null,
+      };
+    }),
     created_at: row.created_at,
     updated_at: row.updated_at,
   });
 
-  const resolveView = (result: Omit<CollabResolveResult, "policy_rev">): CollabResolveResult => ({
+  const resolveView = (
+    result: Omit<CollabResolveResult, "policy_rev" | "exempt_basis"> & { exempt_basis?: string | null },
+  ): CollabResolveResult => ({
+    exempt_basis: null,
     ...result,
     policy_rev: policyRev,
   });
@@ -563,7 +602,17 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     query: URLSearchParams,
     traceId: string,
   ): { scope: CollabScope } | { response: CollabMockResponse } => {
-    const allowed = new Set(["scope_kind", "tenant_id", "workspace_id", "project_id", "cursor", "limit"]);
+    const allowed = new Set([
+      "scope_kind",
+      "tenant_id",
+      "workspace_id",
+      "project_id",
+      "cursor",
+      "limit",
+      "state",
+      "role",
+      "org",
+    ]);
     for (const key of query.keys()) {
       if (!allowed.has(key)) {
         return { response: errorBody("INVALID_FIELD", `Unknown query parameter ${key}`, traceId, key) };
@@ -695,9 +744,9 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
     return { items: slice, nextCursor };
   };
 
-  const orgAllowedActions = (): string[] =>
-    caller === "admin" ? ["update", "archive", "member_manage"] : [];
-  const bindingAllowedActions = (): string[] => (caller === "admin" ? ["update", "archive"] : []);
+  // T-04a people handlers return an empty allowed_actions array; management
+  // affordances stay visible and authority is enforced by the server.
+  const noAllowedActions = (): string[] => [];
 
   const requireWrite = (traceId: string): CollabMockResponse | null =>
     caller === "admin" ? null : errorBody("DENIED", "Caller lacks the required collab permission", traceId);
@@ -757,12 +806,11 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       }
       executors = body.executors as string[];
     }
-    void executors; // Separation policy fields are not part of the T-04 contract response.
-
     const requirement = requirements.find((candidate) => candidate.id === reqId);
     if (!requirement) return errorBody("NOT_FOUND", "Requirement not found", traceId, "req");
-    if (!scopeCovers(scope, requirement.scope)) {
-      return errorBody("SCOPE_MISMATCH", "Request scope does not cover the requirement scope", traceId, "scope");
+    // T-04a requires the exact requirement scope; broader parent scopes are rejected.
+    if (!collabScopesEqual(scope, requirement.scope)) {
+      return errorBody("SCOPE_MISMATCH", "Request scope does not match the requirement scope", traceId, "scope");
     }
 
     const exemptRule = exemptRules.find(
@@ -772,11 +820,11 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       return okEnvelope(
         resolveView({
           users: [],
-          source: null,
-          mode: null,
+          source: "exempt",
+          mode: "all",
           blocked_reason: null,
           exempt: true,
-          exempt_basis: exemptRule.basis,
+          allow_basis: "exempt",
         }),
         traceId,
       );
@@ -784,67 +832,99 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
 
     let candidates: string[] = [];
     let source: string | null = null;
+    let resolver: "executors" | "nomination" | "binding" | null = null;
     let mode: string | null = null;
     let permissionScope: CollabScope = requirement.scope;
+    let bindingOrgId: string | null = null;
 
-    const designated = requirement.roles.find(
-      (entry) => entry.role === role && entry.users.length > 0,
-    );
-    if (designated) {
-      candidates = dedupeUsers(designated.users);
+    if (executors.length > 0) {
+      candidates = dedupeUsers(executors);
       source = "requirement";
-      mode = designated.mode ?? "all";
-      permissionScope = requirement.scope;
+      resolver = "executors";
+      mode = "all";
     } else {
-      for (const level of scopeChain(scope)) {
-        const binding = bindings.find(
-          (candidate) =>
-            candidate.state === "active" &&
-            candidate.role === role &&
-            collabScopesEqual(candidate.scope, level),
-        );
-        if (!binding) continue;
-        const org = orgs.find((candidate) => candidate.id === binding.org);
-        if (!org || org.state === "archived") continue;
-        const rows = members
-          .map((row, index) => ({ row, index }))
-          .filter(({ row }) => row.org === org.id && row.role === role)
-          .sort((a, b) => {
-            if (a.row.primary !== b.row.primary) return a.row.primary ? -1 : 1;
-            if (a.row.rank !== b.row.rank) return a.row.rank - b.row.rank;
-            return a.index - b.index;
-          });
-        if (rows.length === 0) continue;
-        const bindingMode = normalizeBindingMode(binding.mode) || "all";
-        const ordered = dedupeUsers(rows.map(({ row }) => row.user));
-        if (bindingMode === "primary") {
-          const primaries = dedupeUsers(rows.filter(({ row }) => row.primary).map(({ row }) => row.user));
-          candidates = primaries.length > 0 ? primaries : ordered.slice(0, 1);
-        } else {
-          candidates = ordered;
+      const nomination = nominationSets.get(nominationKey(requirement.id, role));
+      if (nomination && nomination.users.length > 0) {
+        candidates = dedupeUsers(nomination.users);
+        source = "requirement";
+        resolver = "nomination";
+        mode = "all";
+      } else {
+        for (const level of scopeChain(scope)) {
+          const binding = bindings.find(
+            (candidate) =>
+              candidate.state === "active" &&
+              candidate.role === role &&
+              collabScopesEqual(candidate.scope, level),
+          );
+          if (!binding) continue;
+          source = level.kind;
+          resolver = "binding";
+          permissionScope = level;
+          bindingOrgId = binding.org;
+          const org = orgs.find((candidate) => candidate.id === binding.org);
+          if (org && org.state !== "archived") {
+            const rows = members
+              .map((row, index) => ({ row, index }))
+              .filter(({ row }) => row.org === org.id && row.role === role)
+              .sort((a, b) => {
+                if (a.row.primary !== b.row.primary) return a.row.primary ? -1 : 1;
+                if (a.row.rank !== b.row.rank) return a.row.rank - b.row.rank;
+                return a.index - b.index;
+              });
+            candidates = dedupeUsers(rows.map(({ row }) => row.user));
+          }
+          mode = normalizeBindingMode(binding.mode) || "all";
+          break;
         }
-        source = level.kind;
-        mode = bindingMode;
-        permissionScope = level;
-        break;
       }
     }
 
-    if (candidates.length === 0) {
+    if (!resolver || candidates.length === 0) {
       if (resolveBlockedStyle === "data") {
         return okEnvelope(
           resolveView({
             users: [],
-            source: null,
-            mode: null,
+            source,
+            mode,
             blocked_reason: "ROLE_UNMAPPED",
             exempt: false,
-            exempt_basis: null,
+            allow_basis: "blocked",
           }),
           traceId,
         );
       }
-      return errorBody("ROLE_UNMAPPED", "Role has no resolvable assignee", traceId, "role");
+      return errorBody("ROLE_UNMAPPED", "角色未分配：no resolvable assignee for role", traceId, "role");
+    }
+
+    if (mode === "primary") {
+      let selected: string[] = [];
+      if (resolver === "binding") {
+        selected = dedupeUsers(
+          members
+            .filter((row) => row.org === bindingOrgId && row.role === role && row.primary)
+            .map((row) => row.user),
+        );
+      } else if (candidates.length === 1) {
+        selected = candidates;
+      }
+      if (selected.length !== 1) {
+        if (resolveBlockedStyle === "data") {
+          return okEnvelope(
+            resolveView({
+              users: [],
+              source,
+              mode,
+              blocked_reason: "ROLE_UNMAPPED",
+              exempt: false,
+              allow_basis: "blocked",
+            }),
+            traceId,
+          );
+        }
+        return errorBody("ROLE_UNMAPPED", "角色未分配：主负责人未唯一指定", traceId, "role");
+      }
+      candidates = selected;
     }
 
     const forbidden = candidates.filter((userId) => isUserForbidden(userId, role, permissionScope));
@@ -857,17 +937,12 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
             mode,
             blocked_reason: "ROLE_FORBIDDEN",
             exempt: false,
-            exempt_basis: null,
+            allow_basis: "blocked",
           }),
           traceId,
         );
       }
-      return errorBody(
-        "ROLE_FORBIDDEN",
-        "Resolved candidate lacks the required scope permission",
-        traceId,
-        "role",
-      );
+      return errorBody("ROLE_FORBIDDEN", "候选人员无权限", traceId, "role");
     }
 
     return okEnvelope(
@@ -877,10 +952,19 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
         mode,
         blocked_reason: null,
         exempt: false,
-        exempt_basis: null,
+        allow_basis: "resolved",
       }),
       traceId,
     );
+  };
+
+  const normalizeStateFilter = (raw: string | null, traceId: string): string | CollabMockResponse => {
+    const value = (raw ?? "").trim().toLowerCase();
+    if (!value) return "active";
+    if (value !== "active" && value !== "archived" && value !== "all") {
+      return errorBody("INVALID_FIELD", "state must be active, archived or all", traceId, "state");
+    }
+    return value;
   };
 
   const dispatchRead = (
@@ -893,8 +977,14 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       const parsedScope = parseScopeQuery(query, traceId);
       if ("response" in parsedScope) return parsedScope.response;
       const scope = parsedScope.scope;
-      const rows = orgs.filter((org) => org.state !== "archived" && collabScopesEqual(org.scope, scope));
-      const page = paginate(rows, query, `orgs|${scopeKey(scope)}|${tenantId}`, traceId);
+      const state = normalizeStateFilter(query.get("state"), traceId);
+      if (typeof state !== "string") return state;
+      const rows = orgs.filter(
+        (org) =>
+          collabScopesEqual(org.scope, scope) &&
+          (state === "all" || org.state === state),
+      );
+      const page = paginate(rows, query, `orgs|${scopeKey(scope)}|${state}|${tenantId}`, traceId);
       if ("response" in page) return page.response;
       return listEnvelope(page.items.map(orgView), page.nextCursor, traceId);
     }
@@ -902,10 +992,23 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       const parsedScope = parseScopeQuery(query, traceId);
       if ("response" in parsedScope) return parsedScope.response;
       const scope = parsedScope.scope;
+      const state = normalizeStateFilter(query.get("state"), traceId);
+      if (typeof state !== "string") return state;
+      const roleFilter = query.get("role")?.trim() ?? "";
+      const orgFilter = query.get("org")?.trim() ?? "";
       const rows = bindings.filter(
-        (binding) => binding.state !== "archived" && collabScopesEqual(binding.scope, scope),
+        (binding) =>
+          collabScopesEqual(binding.scope, scope) &&
+          (state === "all" || binding.state === state) &&
+          (!roleFilter || binding.role === roleFilter) &&
+          (!orgFilter || binding.org === orgFilter),
       );
-      const page = paginate(rows, query, `bindings|${scopeKey(scope)}|${tenantId}`, traceId);
+      const page = paginate(
+        rows,
+        query,
+        `bindings|${scopeKey(scope)}|${state}|${roleFilter}|${orgFilter}|${tenantId}`,
+        traceId,
+      );
       if ("response" in page) return page.response;
       return listEnvelope(page.items.map(bindingView), page.nextCursor, traceId);
     }
@@ -914,7 +1017,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       const orgId = decodeURIComponent(orgMatch[1] ?? "");
       const org = orgs.find((candidate) => candidate.id === orgId);
       if (!org) return errorBody("NOT_FOUND", "Organization not found", traceId);
-      return okEnvelope(orgView(org), traceId, orgAllowedActions());
+      return okEnvelope(orgView(org), traceId, noAllowedActions());
     }
     const membersMatch = /^\/orgs\/([^/]+)\/members$/.exec(rel);
     if (membersMatch) {
@@ -922,28 +1025,41 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       const org = orgs.find((candidate) => candidate.id === orgId);
       if (!org) return errorBody("NOT_FOUND", "Organization not found", traceId);
       for (const key of query.keys()) {
-        if (key !== "cursor" && key !== "limit") {
+        if (key !== "cursor" && key !== "limit" && key !== "role") {
           return errorBody("INVALID_FIELD", `Unknown query parameter ${key}`, traceId, key);
         }
       }
-      const rows = members.filter((row) => row.org === org.id);
-      const page = paginate(rows, query, `members|${org.id}|${scopeKey(org.scope)}`, traceId);
+      const roleFilter = query.get("role")?.trim() ?? "";
+      const rows = members.filter(
+        (row) => row.org === org.id && (!roleFilter || row.role === roleFilter),
+      );
+      const page = paginate(rows, query, `members|${org.id}|${roleFilter}|${scopeKey(org.scope)}`, traceId);
       if ("response" in page) return page.response;
       return listEnvelope(page.items.map(memberView), page.nextCursor, traceId);
+    }
+    const nominationMatch = /^\/requirements\/([^/]+)\/nominations\/([^/]+)$/.exec(rel);
+    if (nominationMatch) {
+      const requirementId = decodeURIComponent(nominationMatch[1] ?? "");
+      const role = decodeURIComponent(nominationMatch[2] ?? "").trim();
+      const requirement = requirements.find((candidate) => candidate.id === requirementId);
+      if (!requirement) return errorBody("NOT_FOUND", "Requirement not found", traceId);
+      if (!role) return errorBody("INVALID_FIELD", "role is required", traceId, "role");
+      const set = getNominationSet(requirementId, role);
+      return okEnvelope({ role: set.role, users: [...set.users], rev: set.rev }, traceId, noAllowedActions());
     }
     const bindingMatch = /^\/bindings\/([^/]+)$/.exec(rel);
     if (bindingMatch) {
       const bindingId = decodeURIComponent(bindingMatch[1] ?? "");
       const binding = bindings.find((candidate) => candidate.id === bindingId);
       if (!binding) return errorBody("NOT_FOUND", "Binding not found", traceId);
-      return okEnvelope(bindingView(binding), traceId, bindingAllowedActions());
+      return okEnvelope(bindingView(binding), traceId, noAllowedActions());
     }
     const requirementMatch = /^\/requirements\/([^/]+)$/.exec(rel);
     if (requirementMatch) {
       const requirementId = decodeURIComponent(requirementMatch[1] ?? "");
       const requirement = requirements.find((candidate) => candidate.id === requirementId);
       if (!requirement) return errorBody("NOT_FOUND", "Requirement not found", traceId);
-      return okEnvelope(requirementView(requirement), traceId, ["update"]);
+      return okEnvelope(requirementView(requirement), traceId, noAllowedActions());
     }
     return errorBody("NOT_FOUND", "Endpoint not found", traceId);
   };
@@ -951,6 +1067,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
   const dispatchWrite = (
     req: CollabMockRequest,
     rel: string,
+    query: URLSearchParams,
     traceId: string,
   ): CollabMockResponse => {
     const bodyParsed = parseBody(req, traceId);
@@ -977,7 +1094,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       };
       orgs.push(row);
       policyRev += 1;
-      return okEnvelope(orgView(row), traceId, orgAllowedActions());
+      return okEnvelope(orgView(row), traceId, noAllowedActions(), 201);
     }
 
     const orgMatch = /^\/orgs\/([^/]+)$/.exec(rel);
@@ -998,7 +1115,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
         org.rev += 1;
         org.updated_at = createdAt;
         policyRev += 1;
-        return okEnvelope(orgView(org), traceId, orgAllowedActions());
+        return okEnvelope(orgView(org), traceId, noAllowedActions());
       }
       if (req.method === "DELETE") {
         org.state = "archived";
@@ -1045,10 +1162,8 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       if (members.some((row) => row.org === org.id && row.user === user && row.role === role)) {
         return errorBody("INVALID_FIELD", "Member already holds this role", traceId, "role");
       }
-      if (primary) {
-        for (const row of members) {
-          if (row.org === org.id && row.role === role) row.primary = false;
-        }
+      if (primary && members.some((row) => row.org === org.id && row.role === role && row.primary)) {
+        return errorBody("INVALID_FIELD", "another member is already primary for this role", traceId, "primary");
       }
       const row: MemberRow = {
         org: org.id,
@@ -1062,7 +1177,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       members.push(row);
       org.rev += 1;
       policyRev += 1;
-      return okEnvelope(memberView(row), traceId, ["update", "delete"]);
+      return okEnvelope(memberView(row), traceId, noAllowedActions(), 201);
     }
 
     const memberMatch = /^\/orgs\/([^/]+)\/members\/([^/]+)$/.exec(rel);
@@ -1077,50 +1192,40 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       if (conflict) return conflict;
       const rows = members.filter((row) => row.org === org.id && row.user === userId);
       if (rows.length === 0) return errorBody("NOT_FOUND", "Organization member not found", traceId);
-      if (req.method === "DELETE") {
-        for (let index = members.length - 1; index >= 0; index -= 1) {
-          const row = members[index];
-          if (row && row.org === org.id && row.user === userId) members.splice(index, 1);
+      const roleQuery = (query.get("role") ?? "").trim();
+      let target: MemberRow | undefined;
+      if (roleQuery) {
+        target = rows.find((row) => row.role === roleQuery);
+        if (!target) return errorBody("NOT_FOUND", "Organization member not found", traceId);
+      } else {
+        if (rows.length > 1) {
+          return errorBody("INVALID_FIELD", "role is required to select one of multiple member roles", traceId, "role");
         }
+        target = rows[0];
+      }
+      if (!target) return errorBody("NOT_FOUND", "Organization member not found", traceId);
+      if (req.method === "DELETE") {
+        const index = members.indexOf(target);
+        if (index >= 0) members.splice(index, 1);
         org.rev += 1;
         policyRev += 1;
-        return { status: 204, body: null };
+        return okEnvelope(orgView(org), traceId, noAllowedActions());
       }
       if (req.method === "PATCH") {
         const unknown = rejectUnknownFields(body, ["role", "rank", "primary"], traceId);
         if (unknown) return unknown;
-        const nextRole = body.role === undefined ? undefined : typeof body.role === "string" ? body.role.trim() : "";
-        if (nextRole !== undefined && !nextRole) {
-          return errorBody("INVALID_FIELD", "role must be a non-empty string", traceId, "role");
-        }
-        let target: MemberRow | undefined;
-        if (nextRole !== undefined) {
-          target = rows.find((row) => row.role === nextRole);
-          if (!target) {
-            if (rows.length !== 1 || body.primary !== undefined || body.rank !== undefined) {
-              // Changing a role requires the row to exist when several roles
-              // are held; a lone row may be renamed when only `role` is patched.
-              if (rows.length !== 1) {
-                return errorBody("INVALID_FIELD", "role does not match an existing member role", traceId, "role");
-              }
-            }
-            if (rows.length > 1) {
-              return errorBody("INVALID_FIELD", "role is required to identify the member row", traceId, "role");
-            }
-            target = rows[0];
-            if (!target) return errorBody("NOT_FOUND", "Organization member not found", traceId);
+        if (body.role !== undefined) {
+          const nextRole = typeof body.role === "string" ? body.role.trim() : "";
+          if (!nextRole) {
+            return errorBody("INVALID_FIELD", "role must be a non-empty string", traceId, "role");
+          }
+          if (nextRole !== target.role) {
             if (members.some((row) => row.org === org.id && row.user === userId && row.role === nextRole)) {
               return errorBody("INVALID_FIELD", "Member already holds this role", traceId, "role");
             }
             target.role = nextRole;
           }
-        } else {
-          if (rows.length > 1) {
-            return errorBody("INVALID_FIELD", "role is required to identify the member row", traceId, "role");
-          }
-          target = rows[0];
         }
-        if (!target) return errorBody("NOT_FOUND", "Organization member not found", traceId);
         if (body.rank !== undefined) {
           if (typeof body.rank !== "number" || !Number.isInteger(body.rank) || body.rank < 0) {
             return errorBody("INVALID_FIELD", "rank must be a non-negative integer", traceId, "rank");
@@ -1131,17 +1236,20 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
           if (typeof body.primary !== "boolean") {
             return errorBody("INVALID_FIELD", "primary must be a boolean", traceId, "primary");
           }
-          if (body.primary) {
-            for (const row of members) {
-              if (row.org === org.id && row.role === target.role) row.primary = false;
-            }
+          if (
+            body.primary &&
+            members.some(
+              (row) => row !== target && row.org === org.id && row.role === target.role && row.primary,
+            )
+          ) {
+            return errorBody("INVALID_FIELD", "another member is already primary for this role", traceId, "primary");
           }
           target.primary = body.primary;
         }
         target.updated_at = createdAt;
         org.rev += 1;
         policyRev += 1;
-        return okEnvelope(memberView(target), traceId, ["update", "delete"]);
+        return okEnvelope(memberView(target), traceId, noAllowedActions());
       }
       return errorBody("NOT_FOUND", "Endpoint not found", traceId);
     }
@@ -1164,14 +1272,9 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       if (org.scope.tenant_id !== scope.tenant_id) {
         return errorBody("SCOPE_MISMATCH", "Organization belongs to another tenant", traceId, "org");
       }
-      if (scope.kind === "project" && org.scope.kind === "project" && !collabScopesEqual(org.scope, scope)) {
-        return errorBody("SCOPE_MISMATCH", "Organization belongs to another project", traceId, "org");
-      }
-      if (scope.kind === "workspace" && org.scope.kind === "project" && org.scope.workspace_id !== scope.workspace_id) {
-        return errorBody("SCOPE_MISMATCH", "Organization belongs to another workspace", traceId, "org");
-      }
-      if (scope.kind === "tenant" && org.scope.tenant_id !== scope.tenant_id) {
-        return errorBody("SCOPE_MISMATCH", "Organization belongs to another tenant", traceId, "org");
+      // Binding scope must be within the organization scope (org scope covers it).
+      if (!scopeCovers(org.scope, scope)) {
+        return errorBody("SCOPE_MISMATCH", "binding scope must be within the organization scope", traceId, "org");
       }
       const role = typeof body.role === "string" ? body.role.trim() : "";
       if (!role) return errorBody("INVALID_FIELD", "role is required", traceId, "role");
@@ -1192,7 +1295,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       };
       bindings.push(row);
       policyRev += 1;
-      return okEnvelope(bindingView(row), traceId, bindingAllowedActions());
+      return okEnvelope(bindingView(row), traceId, noAllowedActions(), 201);
     }
 
     const bindingMatch = /^\/bindings\/([^/]+)$/.exec(rel);
@@ -1225,7 +1328,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
         binding.rev += 1;
         binding.updated_at = createdAt;
         policyRev += 1;
-        return okEnvelope(bindingView(binding), traceId, bindingAllowedActions());
+        return okEnvelope(bindingView(binding), traceId, noAllowedActions());
       }
       if (req.method === "DELETE") {
         binding.state = "archived";
@@ -1237,61 +1340,42 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
       return errorBody("NOT_FOUND", "Endpoint not found", traceId);
     }
 
-    const requirementMatch = /^\/requirements\/([^/]+)$/.exec(rel);
-    if (requirementMatch && req.method === "PATCH") {
-      const requirementId = decodeURIComponent(requirementMatch[1] ?? "");
+    const nominationMatch = /^\/requirements\/([^/]+)\/nominations\/([^/]+)$/.exec(rel);
+    if (nominationMatch && req.method === "PUT") {
+      const denied = requireWrite(traceId);
+      if (denied) return denied;
+      const requirementId = decodeURIComponent(nominationMatch[1] ?? "");
+      const role = decodeURIComponent(nominationMatch[2] ?? "").trim();
       const requirement = requirements.find((candidate) => candidate.id === requirementId);
       if (!requirement) return errorBody("NOT_FOUND", "Requirement not found", traceId);
-      const conflict = requireIfMatch(req, requirement.rev, traceId);
+      if (!role) return errorBody("INVALID_FIELD", "role is required", traceId, "role");
+      const set = getNominationSet(requirementId, role);
+      const conflict = requireIfMatch(req, set.rev, traceId);
       if (conflict) return conflict;
-      const unknown = rejectUnknownFields(body, ["roles"], traceId);
+      const unknown = rejectUnknownFields(body, ["users"], traceId);
       if (unknown) return unknown;
-      if (!Array.isArray(body.roles)) {
-        return errorBody("INVALID_FIELD", "roles must be an array", traceId, "roles");
+      if (!Array.isArray(body.users) || body.users.some((entry) => typeof entry !== "string")) {
+        return errorBody("INVALID_FIELD", "users must be an array of user ids", traceId, "users");
       }
-      const nextRoles: CollabRequirementRole[] = [];
-      for (const rawEntry of body.roles) {
-        if (!isPlainObject(rawEntry)) {
-          return errorBody("INVALID_FIELD", "roles entries must be objects", traceId, "roles");
-        }
-        for (const key of Object.keys(rawEntry)) {
-          if (!["role", "users", "mode"].includes(key)) {
-            return errorBody("INVALID_FIELD", `Unknown field roles.${key}`, traceId, `roles.${key}`);
+      const userIds = dedupeUsers(body.users as string[]);
+      if (users.size > 0) {
+        for (const userId of userIds) {
+          if (!users.has(userId)) {
+            return errorBody("INVALID_FIELD", "users contains an unknown user", traceId, "users");
           }
         }
-        const role = typeof rawEntry.role === "string" ? rawEntry.role.trim() : "";
-        if (!role) return errorBody("INVALID_FIELD", "roles.role is required", traceId, "roles.role");
-        if (!Array.isArray(rawEntry.users) || rawEntry.users.some((entry) => typeof entry !== "string")) {
-          return errorBody("INVALID_FIELD", "roles.users must be an array of user ids", traceId, "roles.users");
-        }
-        const userIds = dedupeUsers(rawEntry.users as string[]);
-        if (users.size > 0) {
-          for (const userId of userIds) {
-            if (!users.has(userId)) {
-              return errorBody("INVALID_FIELD", "roles.users contains an unknown user", traceId, "roles.users");
-            }
-          }
-        }
-        let mode: string | null = null;
-        if (rawEntry.mode !== undefined && rawEntry.mode !== null) {
-          const normalized = typeof rawEntry.mode === "string" ? normalizeBindingMode(rawEntry.mode) : "";
-          if (!(COLLAB_BINDING_MODES as readonly string[]).includes(normalized)) {
-            return errorBody(
-              "INVALID_FIELD",
-              "roles.mode must be primary, all, any or sequential",
-              traceId,
-              `roles.mode`,
-            );
-          }
-          mode = normalized;
-        }
-        nextRoles.push({ role, users: userIds, mode });
       }
-      requirement.roles = nextRoles;
-      requirement.rev += 1;
+      set.users = userIds;
+      set.rev += 1;
+      const entry = requirement.roles.find((candidate) => candidate.role === role);
+      if (entry) {
+        entry.users = [...userIds];
+      } else {
+        requirement.roles.push({ role, users: [...userIds], mode: null });
+      }
       requirement.updated_at = createdAt;
       policyRev += 1;
-      return okEnvelope(requirementView(requirement), traceId, ["update"]);
+      return okEnvelope({ role, users: [...userIds], rev: set.rev }, traceId, noAllowedActions());
     }
 
     return errorBody("NOT_FOUND", "Endpoint not found", traceId);
@@ -1397,7 +1481,7 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
         headers: { ...(stored.response.headers ?? {}), "Idempotent-Replayed": "true" },
       };
     }
-    const response = dispatchWrite(req, rel, traceId);
+    const response = dispatchWrite(req, rel, query, traceId);
     if (response.status >= 200 && response.status < 300) {
       idempotencyStore.set(idemKey, {
         fingerprint,
@@ -1430,6 +1514,10 @@ export function createCollabMockServer(seed: CollabMockSeed): CollabMockServer {
         ...row,
         scope: cloneScope(row.scope),
         roles: cloneRoles(row.roles),
+      })),
+      nominations: Array.from(nominationSets.values()).map((row) => ({
+        ...row,
+        users: [...row.users],
       })),
       users: Array.from(users.values()).map((user) => ({ ...user })),
       policy_rev: policyRev,

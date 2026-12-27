@@ -53,6 +53,14 @@ export const collabKeys = {
     [...collabKeys.all(ctx), "bindings", "detail", bindingId] as const,
   requirement: (ctx: CollabQueryContext, requirementId: string) =>
     [...collabKeys.all(ctx), "requirements", "detail", requirementId] as const,
+  requirementNominations: (ctx: CollabQueryContext, requirementId: string, roles: string[]) =>
+    [
+      ...collabKeys.all(ctx),
+      "requirements",
+      requirementId,
+      "nominations",
+      roles.join("\u0000"),
+    ] as const,
 };
 
 export function orgListQueryOptions(
@@ -117,5 +125,24 @@ export function requirementQueryOptions(
     queryKey: collabKeys.requirement(ctx, requirementId),
     queryFn: () => collabApi.getRequirement(requirementId),
     enabled: enabled && Boolean(ctx.tenantId) && Boolean(requirementId),
+  });
+}
+
+export function requirementNominationsQueryOptions(
+  ctx: CollabQueryContext,
+  requirementId: string,
+  roles: string[],
+  enabled = true,
+) {
+  const normalizedRoles = [...new Set(roles.map((role) => role.trim()).filter(Boolean))];
+  return queryOptions({
+    queryKey: collabKeys.requirementNominations(ctx, requirementId, normalizedRoles),
+    queryFn: async () => {
+      const responses = await Promise.all(
+        normalizedRoles.map((role) => collabApi.getNomination(requirementId, role)),
+      );
+      return Object.fromEntries(responses.map((response) => [response.data.role || "", response.data]));
+    },
+    enabled: enabled && Boolean(ctx.tenantId) && Boolean(requirementId) && normalizedRoles.length > 0,
   });
 }

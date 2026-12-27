@@ -49,7 +49,6 @@ import {
   CollabInlineSpinner,
   CollabLoading,
   CollabPageHeader,
-  CollabPermissionNotice,
   CollabScopeBadge,
   CollabSinglePersonSelect,
   CollabValidation,
@@ -72,9 +71,6 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
 
   const orgQuery = useQuery(orgQueryOptions(ctx.queryContext, orgId));
   const org = orgQuery.data?.data;
-  const allowedActions = orgQuery.data?.allowed_actions ?? [];
-  const canUpdate = allowedActions.includes("update");
-  const canManageMembers = allowedActions.includes("member_manage");
 
   const membersQuery = useQuery(
     orgMembersQueryOptions(ctx.queryContext, orgId, undefined, Boolean(org)),
@@ -254,6 +250,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
         orgId: org.id,
         userId: removeTarget.user_id,
         rev: org.rev,
+        role: removeTarget.role,
       });
       toast.success(t(($) => $.orgDetail.memberRemoved));
       setRemoveTarget(null);
@@ -291,7 +288,6 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
   }
 
   const archived = isArchivedState(org.state);
-  const readOnly = !canUpdate && !canManageMembers;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
@@ -308,7 +304,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
         }
         back={backLink}
         actions={
-          canUpdate && !archived ? (
+          !archived ? (
             <>
               <Button type="button" variant="outline" size="sm" onClick={openRename}>
                 <Pencil />
@@ -337,7 +333,6 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
           <AlertDescription>{t(($) => $.orgs.archivedNotice)}</AlertDescription>
         </Alert>
       ) : null}
-      {readOnly ? <CollabPermissionNotice /> : null}
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -349,7 +344,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
               {t(($) => $.orgDetail.membersSubtitle)}
             </p>
           </div>
-          {canManageMembers && !archived ? (
+          {!archived ? (
             <Button type="button" onClick={openAdd}>
               <Plus />
               {t(($) => $.orgDetail.addMember)}
@@ -404,7 +399,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
                   </TableCell>
                   <TableCell>{member.rank}</TableCell>
                   <TableCell>
-                    {canManageMembers && !archived ? (
+                    {!archived ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
                           type="button"
@@ -689,6 +684,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
             <DialogDescription>
               {t(($) => $.orgDetail.removeMemberDesc, {
                 user: removeTarget ? displayPerson(removeTarget) : "",
+                role: removeTarget?.role ?? "",
               })}
             </DialogDescription>
           </DialogHeader>

@@ -311,7 +311,7 @@ describe("collab api + contract mock", () => {
     expect(server.snapshot().orgs.find((row) => row.id === ORG)?.name).toBe("Fresh");
   });
 
-  it("supports one person holding multiple roles and role-many-people persistence", async () => {
+  it("supports multiple roles per person with role-scoped PATCH/DELETE and primary conflicts", async () => {
     const server = useMock();
     const org = await collabApi.getOrg(ORG);
     const added = await collabApi.addMember(ORG, org.data.rev, {
@@ -326,21 +326,53 @@ describe("collab api + contract mock", () => {
     expect(adaRoles.sort()).toEqual(["approver", "reviewer"]);
     expect(members.items.filter((member) => member.role === "reviewer")).toHaveLength(2);
 
-    const refreshed = await collabApi.getOrg(ORG);
+    // Switching primary to Bo conflicts with Ada's existing reviewer primary.
+    let refreshed = await collabApi.getOrg(ORG);
+    await expect(
+      collabApi.updateMember(ORG, USER_B, refreshed.data.rev, { role: "reviewer", primary: true }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "INVALID_FIELD" && info.field === "primary";
+    });
+
+    // Clear Ada's reviewer primary by selecting that role row via query string.
+    refreshed = await collabApi.getOrg(ORG);
+    const cleared = await collabApi.updateMember(ORG, USER_A, refreshed.data.rev, {
+      role: "reviewer",
+      primary: false,
+    });
+    expect(cleared.data.role).toBe("reviewer");
+    expect(cleared.data.primary).toBe(false);
+    const patchCall = server.calls().at(-1);
+    expect(patchCall?.path).toContain(`/orgs/${ORG}/members/${USER_A}?role=reviewer`);
+    expect(JSON.parse(patchCall?.body ?? "{}")).toEqual({ primary: false });
+
+    refreshed = await collabApi.getOrg(ORG);
     const updated = await collabApi.updateMember(ORG, USER_B, refreshed.data.rev, {
       role: "reviewer",
       primary: true,
     });
     expect(updated.data.primary).toBe(true);
-    const after = await collabApi.listMembers(ORG);
-    const reviewerPrimary = after.items.filter((member) => member.role === "reviewer" && member.primary);
-    expect(reviewerPrimary.map((member) => member.user)).toEqual([USER_B]);
 
-    const refreshedAgain = await collabApi.getOrg(ORG);
-    await collabApi.removeMember(ORG, USER_A, refreshedAgain.data.rev);
-    const afterRemove = await collabApi.listMembers(ORG);
-    expect(afterRemove.items.filter((member) => member.user === USER_A)).toEqual([]);
-    expect(server.snapshot().members.filter((row) => row.user === USER_A)).toEqual([]);
+    // Omitting role for a multi-role member is rejected by the server contract.
+    refreshed = await collabApi.getOrg(ORG);
+    await expect(collabApi.removeMember(ORG, USER_A, refreshed.data.rev)).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "INVALID_FIELD" && info.field === "role";
+    });
+
+    // DELETE with role removes only the selected role row and returns the org view.
+    refreshed = await collabApi.getOrg(ORG);
+    const afterRemove = await collabApi.removeMember(ORG, USER_A, refreshed.data.rev, "approver");
+    expect(afterRemove.data.id).toBe(ORG);
+    expect(afterRemove.data.rev).toBe(refreshed.data.rev + 1);
+    const removeCall = server.calls().at(-1);
+    expect(removeCall?.method).toBe("DELETE");
+    expect(removeCall?.path).toContain(`?role=approver`);
+    const remaining = await collabApi.listMembers(ORG);
+    expect(remaining.items.filter((member) => member.user === USER_A).map((member) => member.role)).toEqual([
+      "reviewer",
+    ]);
   });
 
   it("enforces request validation: unknown fields, weak If-Match, missing Idempotency-Key", async () => {
@@ -397,6 +429,7 @@ describe("collab api + contract mock", () => {
       blocked_reason: null,
       policy_rev: 1,
       exempt: false,
+      allow_basis: "resolved",
       exempt_basis: null,
     });
     const resolveCall = server.calls().at(-1);
@@ -404,7 +437,7 @@ describe("collab api + contract mock", () => {
     expect(resolveCall?.headers?.["if-match"]).toBeUndefined();
   });
 
-  it("falls back project -> workspace -> tenant and reports the actual source and mode", async () => {
+  it("falls back project -> workspace -> tenant for the exact requirement scope", async () => {
     useMock();
     const project = await collabApi.resolveRole({
       scope: projectScope,
@@ -415,9 +448,27 @@ describe("collab api + contract mock", () => {
     expect(project.data.users).toEqual([USER_A, USER_B]);
     expect(project.data.source).toBe("project");
     expect(project.data.mode).toBe("all");
+    expect(project.data.allow_basis).toBe("resolved");
 
+    // Broader parent scopes never substitute for the requirement scope.
+    await expect(
+      collabApi.resolveRole({ scope: workspaceScope, req: REQ, stage: "review", role: "reviewer" }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "SCOPE_MISMATCH" && info.status === 422;
+    });
+    await expect(
+      collabApi.resolveRole({ scope: tenantScope, req: REQ, stage: "review", role: "reviewer" }),
+    ).rejects.toSatisfy((error: unknown) => collabErrorInfo(error).code === "SCOPE_MISMATCH");
+
+    useMock({
+      bindings: [
+        { id: BINDING_WORKSPACE, scope: workspaceScope, org: ORG, role: "reviewer", mode: "primary" },
+        { id: BINDING_TENANT, scope: tenantScope, org: ORG, role: "reviewer", mode: "all" },
+      ],
+    });
     const workspace = await collabApi.resolveRole({
-      scope: workspaceScope,
+      scope: projectScope,
       req: REQ,
       stage: "review",
       role: "reviewer",
@@ -426,8 +477,11 @@ describe("collab api + contract mock", () => {
     expect(workspace.data.source).toBe("workspace");
     expect(workspace.data.mode).toBe("primary");
 
+    useMock({
+      bindings: [{ id: BINDING_TENANT, scope: tenantScope, org: ORG, role: "reviewer", mode: "all" }],
+    });
     const tenant = await collabApi.resolveRole({
-      scope: tenantScope,
+      scope: projectScope,
       req: REQ,
       stage: "review",
       role: "reviewer",
@@ -436,16 +490,19 @@ describe("collab api + contract mock", () => {
     expect(tenant.data.source).toBe("tenant");
   });
 
-  it("skips bindings whose org has no members and resolves ROLE_UNMAPPED", async () => {
+  it("stops at the first active binding and returns ROLE_UNMAPPED when its org has no members", async () => {
     useMock({
       bindings: [
         { id: BINDING_PROJECT, scope: projectScope, org: ORG_OTHER, role: "reviewer", mode: "all" },
         { id: BINDING_WORKSPACE, scope: workspaceScope, org: ORG, role: "reviewer", mode: "all" },
       ],
     });
-    const res = await collabApi.resolveRole({ scope: projectScope, req: REQ, stage: "review", role: "reviewer" });
-    expect(res.data.source).toBe("workspace");
-    expect(res.data.users).toEqual([USER_A, USER_B]);
+    await expect(
+      collabApi.resolveRole({ scope: projectScope, req: REQ, stage: "review", role: "reviewer" }),
+    ).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "ROLE_UNMAPPED" && info.status === 422 && isCollabRoleBlockedError(error);
+    });
 
     await expect(
       collabApi.resolveRole({ scope: projectScope, req: REQ, stage: "review", role: "nobody-role" }),
@@ -453,6 +510,21 @@ describe("collab api + contract mock", () => {
       const info = collabErrorInfo(error);
       return info.code === "ROLE_UNMAPPED" && info.status === 422 && isCollabRoleBlockedError(error);
     });
+  });
+
+  it("prefers request executors over nominations and bindings and reports allow basis", async () => {
+    useMock();
+    const res = await collabApi.resolveRole({
+      scope: projectScope,
+      req: REQ,
+      stage: "review",
+      role: "reviewer",
+      executors: [USER_C],
+    });
+    expect(res.data.users).toEqual([USER_C]);
+    expect(res.data.source).toBe("requirement");
+    expect(res.data.mode).toBe("all");
+    expect(res.data.allow_basis).toBe("resolved");
   });
 
   it("returns blocked_reason in data style for servers that encode blocking in the payload", async () => {
@@ -478,7 +550,7 @@ describe("collab api + contract mock", () => {
     });
   });
 
-  it("recognizes exempt stages and returns their basis", async () => {
+  it("recognizes exempt stages with the T-04a allow basis shape", async () => {
     useMock({ exempt: [{ stage: "emergency", basis: "incident policy" }] });
     const res = await collabApi.resolveRole({
       scope: projectScope,
@@ -487,7 +559,10 @@ describe("collab api + contract mock", () => {
       role: "reviewer",
     });
     expect(res.data.exempt).toBe(true);
-    expect(res.data.exempt_basis).toBe("incident policy");
+    expect(res.data.allow_basis).toBe("exempt");
+    expect(res.data.source).toBe("exempt");
+    expect(res.data.mode).toBe("all");
+    expect(res.data.exempt_basis).toBeNull();
     expect(res.data.users).toEqual([]);
   });
 
@@ -512,7 +587,9 @@ describe("collab api + contract mock", () => {
       mode: "sequential",
     });
     expect(binding.data.mode).toBe("sequential");
-    expect(binding.data.org_name).toBe("Design Group");
+    expect(binding.data.org).toBe(ORG_OTHER);
+    // T-04a BindingView has no org_name; callers resolve organization names separately.
+    expect(binding.data.org_name).toBeUndefined();
     const updated = await collabApi.updateBinding(binding.data.id, binding.data.rev, { mode: "any" });
     expect(updated.data.rev).toBe(2);
     await collabApi.archiveBinding(updated.data.id, updated.data.rev);
@@ -538,28 +615,68 @@ describe("collab api + contract mock", () => {
     });
   });
 
-  it("reads and updates requirement roles with If-Match and Idempotency-Key", async () => {
+  it("reads and writes requirement nominations with If-Match and Idempotency-Key", async () => {
     const server = useMock();
     const req = await collabApi.getRequirement(REQ);
     expect(req.data.roles).toEqual([{ role: "owner", users: [USER_C], mode: null }]);
-    const updated = await collabApi.updateRequirementRoles(REQ, req.data.rev, [
-      { role: "owner", users: [USER_C] },
-      { role: "reviewer", users: [USER_A, USER_B], mode: "any" },
-    ]);
-    expect(updated.data.rev).toBe(req.data.rev + 1);
-    expect(updated.data.roles).toEqual([
-      { role: "owner", users: [USER_C], mode: null },
-      { role: "reviewer", users: [USER_A, USER_B], mode: "any" },
-    ]);
-    const patchCall = server.calls().at(-1);
-    expect(patchCall?.headers?.["if-match"]).toBe(String(req.data.rev));
-    expect(patchCall?.headers?.["idempotency-key"]).toBeTruthy();
-    expect(JSON.parse(patchCall?.body ?? "{}")).toEqual({
-      roles: [
-        { role: "owner", users: [USER_C] },
-        { role: "reviewer", users: [USER_A, USER_B], mode: "any" },
-      ],
+
+    const owner = await collabApi.getNomination(REQ, "owner");
+    expect(owner.data).toEqual({ role: "owner", users: [USER_C], rev: 1 });
+    expect(owner.allowed_actions).toEqual([]);
+    const approver = await collabApi.getNomination(REQ, "approver");
+    expect(approver.data).toEqual({ role: "approver", users: [], rev: 0 });
+
+    const savedOwner = await collabApi.putNomination(REQ, "owner", owner.data.rev, [USER_C]);
+    expect(savedOwner.data).toEqual({ role: "owner", users: [USER_C], rev: 2 });
+    const putOwner = server.calls().at(-1);
+    expect(putOwner?.headers?.["if-match"]).toBe("1");
+    expect(putOwner?.headers?.["idempotency-key"]).toBeTruthy();
+    expect(JSON.parse(putOwner?.body ?? "{}")).toEqual({ users: [USER_C] });
+
+    const savedApprover = await collabApi.putNomination(REQ, "approver", 0, [USER_A, USER_B, USER_A]);
+    expect(savedApprover.data).toEqual({ role: "approver", users: [USER_A, USER_B], rev: 1 });
+
+    // Stale If-Match surfaces REV_CONFLICT.
+    await expect(collabApi.putNomination(REQ, "approver", 0, [USER_A])).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "REV_CONFLICT" && info.status === 409;
     });
+
+    // Empty users revokes the set while retaining its revision history.
+    const revoked = await collabApi.putNomination(REQ, "approver", 1, []);
+    expect(revoked.data).toEqual({ role: "approver", users: [], rev: 2 });
+
+    const client = new ApiClient("http://collab.test");
+    client.setToken("test-token");
+    client.setTenantId(TENANT);
+    const nominationPath = `/api/collab/v1/requirements/${REQ}/nominations/approver`;
+    const rawPut = (body: unknown, rev: number) =>
+      client.request(nominationPath, {
+        method: "PUT",
+        headers: { "If-Match": String(rev), "Idempotency-Key": `raw-${rev}-${Math.random()}` },
+        body: JSON.stringify(body),
+      });
+
+    // Strict body validation: users is required and unknown fields are rejected.
+    await expect(rawPut({}, 2)).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "INVALID_FIELD" && info.field === "users";
+    });
+    await expect(rawPut({ users: null }, 2)).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "INVALID_FIELD" && info.field === "users";
+    });
+    await expect(rawPut({ users: [USER_A], extra: true }, 2)).rejects.toSatisfy((error: unknown) => {
+      const info = collabErrorInfo(error);
+      return info.code === "INVALID_FIELD";
+    });
+
+    const savedEmpty = await collabApi.putNomination(REQ, "approver", 2, []);
+    expect(savedEmpty.data).toEqual({ role: "approver", users: [], rev: 3 });
+    await expect(collabApi.getNomination(REQ, "approver")).resolves.toSatisfy(
+      (value: { data: { users: string[]; rev: number } }) =>
+        value.data.users.length === 0 && value.data.rev === 3,
+    );
   });
 
   it("maps permission errors and status fallback codes", async () => {
@@ -575,7 +692,8 @@ describe("collab api + contract mock", () => {
     expect(org.allowed_actions).toEqual([]);
     server.setCaller("admin");
     const adminOrg = await collabApi.getOrg(ORG);
-    expect(adminOrg.allowed_actions).toEqual(["update", "archive", "member_manage"]);
+    // T-04a people routes always return an empty allowed_actions array.
+    expect(adminOrg.allowed_actions).toEqual([]);
   });
 });
 

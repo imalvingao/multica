@@ -10,17 +10,19 @@ import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { requirementQueryOptions } from "@multica/core/collab/queries";
+import {
+  requirementNominationsQueryOptions,
+  requirementQueryOptions,
+} from "@multica/core/collab/queries";
 import {
   useResolveRoleMutation,
-  useUpdateRequirementRolesMutation,
+  useSaveRequirementNominationsMutation,
 } from "@multica/core/collab/mutations";
 import { collabErrorCode } from "@multica/core/collab/errors";
 import {
   normalizeBindingMode,
+  type CollabNomination,
   type CollabRequirement,
-  type CollabRequirementRole,
-  type CollabRequirementRoleInput,
   type CollabResolveResult,
 } from "@multica/core/collab/schema";
 import { AppLink } from "../navigation";
@@ -44,18 +46,12 @@ interface RoleDraft {
   role: string;
   users: string[];
   mode: string | null;
+  rev: number;
 }
 
-function toDraftRows(
-  roles: CollabRequirementRole[],
-  keyFor: (index: number) => string,
-): RoleDraft[] {
-  return roles.map((entry, index) => ({
-    key: keyFor(index),
-    role: entry.role,
-    users: [...entry.users],
-    mode: entry.mode ? normalizeBindingMode(entry.mode) : null,
-  }));
+function sameUsers(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((user, index) => user === b[index]);
 }
 
 function rowsEqual(a: RoleDraft[], b: RoleDraft[]): boolean {
@@ -65,9 +61,39 @@ function rowsEqual(a: RoleDraft[], b: RoleDraft[]): boolean {
     if (!other) return false;
     if (row.role.trim() !== other.role.trim()) return false;
     if ((row.mode ?? null) !== (other.mode ?? null)) return false;
-    if (row.users.length !== other.users.length) return false;
-    return row.users.every((user, userIndex) => user === other.users[userIndex]);
+    return sameUsers(row.users, other.users);
   });
+}
+
+function buildBaselineRows(
+  requirement: CollabRequirement,
+  nominations: Record<string, CollabNomination> | undefined,
+  overrides: Record<string, CollabNomination>,
+  extraRoles: string[],
+): RoleDraft[] {
+  const roles: string[] = [];
+  for (const entry of requirement.roles) {
+    const role = entry.role.trim();
+    if (role && !roles.includes(role)) roles.push(role);
+  }
+  for (const role of extraRoles) {
+    if (role && !roles.includes(role)) roles.push(role);
+  }
+  const rows: RoleDraft[] = [];
+  for (const role of roles) {
+    const meta = requirement.roles.find((entry) => entry.role.trim() === role);
+    const nomination = overrides[role] ?? nominations?.[role];
+    const users = nomination ? [...nomination.users] : [];
+    if (users.length === 0) continue;
+    rows.push({
+      key: `server-${role}`,
+      role,
+      users,
+      mode: meta?.mode ? normalizeBindingMode(meta.mode) : null,
+      rev: nomination?.rev ?? 0,
+    });
+  }
+  return rows;
 }
 
 function normalizeResolveCode(value: string | null | undefined): string {
@@ -82,7 +108,33 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
   const reqQuery = useQuery(requirementQueryOptions(ctx.queryContext, requirementId));
   const requirement: CollabRequirement | undefined = reqQuery.data?.data;
 
-  const updateRoles = useUpdateRequirementRolesMutation(ctx.queryContext);
+  const [extraRoles, setExtraRoles] = React.useState<string[]>([]);
+  const [nominationOverrides, setNominationOverrides] = React.useState<
+    Record<string, CollabNomination>
+  >({});
+
+  const nominationRoles = React.useMemo(() => {
+    const roles: string[] = [];
+    for (const entry of requirement?.roles ?? []) {
+      const role = entry.role.trim();
+      if (role && !roles.includes(role)) roles.push(role);
+    }
+    for (const role of extraRoles) {
+      if (role && !roles.includes(role)) roles.push(role);
+    }
+    return roles;
+  }, [requirement?.roles, extraRoles]);
+
+  const nominationsQuery = useQuery(
+    requirementNominationsQueryOptions(
+      ctx.queryContext,
+      requirementId,
+      nominationRoles,
+      Boolean(requirement),
+    ),
+  );
+
+  const saveNominations = useSaveRequirementNominationsMutation(ctx.queryContext);
   const resolveRole = useResolveRoleMutation();
 
   const keyRef = React.useRef(0);
@@ -92,8 +144,11 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
   }, []);
 
   const serverDrafts = React.useMemo(
-    () => toDraftRows(requirement?.roles ?? [], (index) => `server-${index}`),
-    [requirement?.roles],
+    () =>
+      requirement
+        ? buildBaselineRows(requirement, nominationsQuery.data, nominationOverrides, extraRoles)
+        : [],
+    [requirement, nominationsQuery.data, nominationOverrides, extraRoles],
   );
 
   const [draft, setDraft] = React.useState<RoleDraft[] | null>(null);
@@ -112,6 +167,8 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
 
   React.useEffect(() => {
     setDraft(null);
+    setExtraRoles([]);
+    setNominationOverrides({});
     setFormError(null);
     setSaveError(null);
     setStage("");
@@ -129,7 +186,7 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
 
   const addRow = () => {
     setFormError(null);
-    setDraft([...rows, { key: nextKey(), role: "", users: [], mode: null }]);
+    setDraft([...rows, { key: nextKey(), role: "", users: [], mode: null, rev: 0 }]);
   };
 
   const removeRow = (key: string) => {
@@ -158,21 +215,51 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
     }
     setFormError(null);
     setSaveError(null);
-    const payload: CollabRequirementRoleInput[] = rows.map((row) => ({
-      role: row.role.trim(),
-      users: [...row.users],
-      ...(row.mode ? { mode: row.mode } : {}),
-    }));
+    const baselineByRole = new Map(serverDrafts.map((row) => [row.role.trim(), row]));
+    const currentRoles = new Set(rows.map((row) => row.role.trim()));
+    const sets: { role: string; rev: number; users: string[] }[] = [];
+    for (const row of rows) {
+      const role = row.role.trim();
+      const base = baselineByRole.get(role);
+      if (!base || !sameUsers(base.users, row.users)) {
+        sets.push({ role, rev: base?.rev ?? 0, users: [...row.users] });
+      }
+    }
+    for (const base of serverDrafts) {
+      const role = base.role.trim();
+      if (!currentRoles.has(role) && (base.users.length > 0 || base.rev > 0)) {
+        sets.push({ role, rev: base.rev, users: [] });
+      }
+    }
+    if (sets.length === 0) {
+      setDraft(null);
+      return;
+    }
     try {
-      const updated = await updateRoles.mutateAsync({
-        id: requirement.id || requirementId,
-        rev: requirement.rev,
-        roles: payload,
+      const saved = await saveNominations.mutateAsync({
+        requirementId: requirement.id || requirementId,
+        sets,
       });
-      setDraft(toDraftRows(updated.data.roles, () => nextKey()));
+      setNominationOverrides((previous) => {
+        const next = { ...previous };
+        for (const entry of saved) next[entry.role] = entry;
+        return next;
+      });
+      const roleNames = requirement.roles.map((entry) => entry.role.trim());
+      const activeExtra = rows
+        .map((row) => row.role.trim())
+        .filter((role) => role && !roleNames.includes(role));
+      setExtraRoles((previous) => {
+        const merged = new Set([...previous, ...activeExtra, ...roleNames]);
+        const activeSet = new Set(rows.map((row) => row.role.trim()));
+        return Array.from(merged).filter((role) => activeSet.has(role) && !roleNames.includes(role));
+      });
+      setDraft(null);
       setResolveResult(null);
       setResolveError(null);
       toast.success(t(($) => $.requirement.rolesSaved));
+      void reqQuery.refetch();
+      void nominationsQuery.refetch();
     } catch (error) {
       setSaveError(error);
     }
@@ -214,7 +301,7 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
     </AppLink>
   );
 
-  if (reqQuery.isLoading) {
+  if (reqQuery.isLoading || (Boolean(requirement) && nominationsQuery.isLoading)) {
     return (
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
         <CollabPageHeader title={t(($) => $.requirement.rolesTitle)} back={backLink} />
@@ -235,10 +322,24 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
     );
   }
 
+  if (nominationsQuery.error && nominationRoles.length > 0) {
+    return (
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
+        <CollabPageHeader title={t(($) => $.requirement.rolesTitle)} back={backLink} />
+        <CollabErrorAlert
+          error={nominationsQuery.error}
+          onRetry={() => void nominationsQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
   const saveConflict = collabErrorCode(saveError) === "REV_CONFLICT";
   const resolveErrorCode = collabErrorCode(resolveError);
   const blockedCode = normalizeResolveCode(resolveResult?.blocked_reason);
-  const exemptBasis = resolveResult?.exempt_basis ?? null;
+  // T-04a reports exempt resolutions with allow_basis="exempt"; older
+  // payloads carried exempt_basis/exemption_basis, kept as a lenient fallback.
+  const exemptBasis = resolveResult?.exempt_basis ?? resolveResult?.allow_basis ?? null;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
@@ -265,17 +366,17 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
             {dirty ? <Badge variant="warning">{t(($) => $.requirement.unsaved)}</Badge> : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" onClick={addRow} disabled={updateRoles.isPending}>
+            <Button type="button" variant="outline" onClick={addRow} disabled={saveNominations.isPending}>
               <Plus />
               {t(($) => $.requirement.addRole)}
             </Button>
             <Button
               type="button"
               onClick={() => void submitSave()}
-              disabled={!dirty || updateRoles.isPending}
+              disabled={!dirty || saveNominations.isPending}
             >
-              {updateRoles.isPending ? <CollabInlineSpinner /> : null}
-              {updateRoles.isPending
+              {saveNominations.isPending ? <CollabInlineSpinner /> : null}
+              {saveNominations.isPending
                 ? t(($) => $.requirement.savingRoles)
                 : t(($) => $.requirement.saveRoles)}
             </Button>
@@ -307,7 +408,7 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                         placeholder={t(($) => $.requirement.rolePlaceholder)}
                         value={row.role}
                         onChange={(event) => updateRow(row.key, { role: event.target.value })}
-                        disabled={updateRoles.isPending}
+                        disabled={saveNominations.isPending}
                       />
                     </div>
                     {row.mode ? (
@@ -323,7 +424,7 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                       size="sm"
                       variant="outline"
                       onClick={() => removeRow(row.key)}
-                      disabled={updateRoles.isPending}
+                      disabled={saveNominations.isPending}
                       className="mt-5"
                     >
                       <Trash2 />
@@ -339,7 +440,7 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                         people={ctx.people}
                         selected={row.users}
                         onChange={(next) => updateRow(row.key, { users: next })}
-                        disabled={updateRoles.isPending}
+                        disabled={saveNominations.isPending}
                         ariaLabelPrefix={rowLabel}
                       />
                     )}
@@ -365,8 +466,10 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
                   variant="outline"
                   onClick={() => {
                     setSaveError(null);
+                    setNominationOverrides({});
                     setDraft(null);
                     void reqQuery.refetch();
+                    void nominationsQuery.refetch();
                   }}
                 >
                   <RefreshCw />

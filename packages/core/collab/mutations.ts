@@ -4,11 +4,11 @@ import { collabKeys, type CollabQueryContext } from "./queries";
 import type {
   CollabBindingInput,
   CollabBindingPatch,
+  CollabNomination,
   CollabOrgInput,
   CollabOrgMemberInput,
   CollabOrgMemberPatch,
   CollabOrgPatch,
-  CollabRequirementRoleInput,
   CollabResolveInput,
 } from "./schema";
 
@@ -67,8 +67,8 @@ export function useUpdateOrgMemberMutation(ctx: CollabQueryContext) {
 export function useRemoveOrgMemberMutation(ctx: CollabQueryContext) {
   const invalidate = useInvalidateCollab(ctx);
   return useMutation({
-    mutationFn: (vars: { orgId: string; userId: string; rev: number }) =>
-      collabApi.removeMember(vars.orgId, vars.userId, vars.rev),
+    mutationFn: (vars: { orgId: string; userId: string; rev: number; role?: string }) =>
+      collabApi.removeMember(vars.orgId, vars.userId, vars.rev, vars.role),
     onSuccess: () => invalidate(),
   });
 }
@@ -98,12 +98,32 @@ export function useArchiveBindingMutation(ctx: CollabQueryContext) {
   });
 }
 
-export function useUpdateRequirementRolesMutation(ctx: CollabQueryContext) {
+export interface CollabNominationWrite {
+  role: string;
+  rev: number;
+  users: string[];
+}
+
+export function useSaveRequirementNominationsMutation(ctx: CollabQueryContext) {
   const invalidate = useInvalidateCollab(ctx);
   return useMutation({
-    mutationFn: (vars: { id: string; rev: number; roles: CollabRequirementRoleInput[] }) =>
-      collabApi.updateRequirementRoles(vars.id, vars.rev, vars.roles),
-    onSuccess: () => invalidate(),
+    mutationFn: async (vars: {
+      requirementId: string;
+      sets: CollabNominationWrite[];
+    }): Promise<CollabNomination[]> => {
+      const saved: CollabNomination[] = [];
+      for (const set of vars.sets) {
+        const response = await collabApi.putNomination(
+          vars.requirementId,
+          set.role,
+          set.rev,
+          set.users,
+        );
+        saved.push(response.data);
+      }
+      return saved;
+    },
+    onSettled: () => invalidate(),
   });
 }
 

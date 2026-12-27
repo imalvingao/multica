@@ -278,6 +278,7 @@ export const CollabResolveResultSchema = z
     blocked_reason: nullableString,
     policy_rev: numberWithDefault(0),
     exempt: boolWithDefault(false),
+    allow_basis: nullableString.optional(),
     exempt_basis: nullableString.optional(),
     exemption_basis: nullableString.optional(),
   })
@@ -289,10 +290,21 @@ export const CollabResolveResultSchema = z
     blocked_reason: raw.blocked_reason,
     policy_rev: raw.policy_rev,
     exempt: raw.exempt,
+    allow_basis: raw.allow_basis ?? null,
     exempt_basis: raw.exempt_basis ?? raw.exemption_basis ?? null,
   }));
 
 export type CollabResolveResult = z.infer<typeof CollabResolveResultSchema>;
+
+export const CollabNominationSchema = z
+  .object({
+    role: stringWithDefault(""),
+    users: listOf(stringValue),
+    rev: numberWithDefault(0),
+  })
+  .loose();
+
+export type CollabNomination = z.infer<typeof CollabNominationSchema>;
 
 export interface CollabRequirementRole {
   role: string;
@@ -331,12 +343,6 @@ export const CollabRequirementSchema = z
   .loose();
 
 export type CollabRequirement = z.infer<typeof CollabRequirementSchema>;
-
-export interface CollabRequirementRoleInput {
-  role: string;
-  users: string[];
-  mode?: string | null;
-}
 
 export interface CollabErrorEnvelope {
   code: string;
@@ -405,6 +411,7 @@ export const BindingEnvelopeSchema = envelopeSchema(CollabBindingSchema);
 export const BindingListSchema = listSchema(CollabBindingSchema);
 export const ResolveEnvelopeSchema = envelopeSchema(CollabResolveResultSchema);
 export const RequirementEnvelopeSchema = envelopeSchema(CollabRequirementSchema);
+export const NominationEnvelopeSchema = envelopeSchema(CollabNominationSchema);
 
 export interface CollabResource<T> {
   data: T;
@@ -422,6 +429,9 @@ export interface CollabListParams {
   scope?: CollabScope | null;
   cursor?: string | null;
   limit?: number;
+  state?: "active" | "archived" | "all";
+  role?: string;
+  org?: string;
 }
 
 export interface CollabWriteOptions {
@@ -497,7 +507,20 @@ export function emptyResolveResource(): CollabResource<CollabResolveResult> {
       blocked_reason: null,
       policy_rev: 0,
       exempt: false,
+      allow_basis: null,
       exempt_basis: null,
+    },
+    allowed_actions: [],
+    trace_id: "",
+  };
+}
+
+export function emptyNominationResource(role = ""): CollabResource<CollabNomination> {
+  return {
+    data: {
+      role,
+      users: [],
+      rev: 0,
     },
     allowed_actions: [],
     trace_id: "",

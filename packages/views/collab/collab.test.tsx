@@ -347,7 +347,8 @@ describe("CollabOrgDetailPage", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByText("approver")).toBeInTheDocument();
     const patchCall = collabCalls(harness, "PATCH", `/api/collab/v1/orgs/${ORG}/members/`)[0]!;
-    expect(JSON.parse(patchCall.body ?? "{}")).toMatchObject({ role: "approver", rank: 0, primary: false });
+    expect(patchCall.path).toContain(`/members/${USER_A}?role=approver`);
+    expect(JSON.parse(patchCall.body ?? "{}")).toEqual({ rank: 0, primary: false });
     expect(harness.server.snapshot().members.filter((row) => row.user === USER_A).map((row) => row.role)).toEqual(
       expect.arrayContaining(["reviewer", "approver"]),
     );
@@ -355,31 +356,44 @@ describe("CollabOrgDetailPage", () => {
       harness.server.snapshot().members.find((row) => row.user === USER_A && row.role === "approver"),
     ).toMatchObject({ rank: 0, primary: false });
 
-    // Remove Bo (all roles) after confirming.
+    // Remove Bo's selected role after confirming.
     const boRow = screen.getByText("Bo").closest("tr")!;
     await user.click(within(boRow as HTMLElement).getByRole("button", { name: "Remove" }));
     dlg = dialog();
-    expect(dlg.getByText(/Remove Bo and all roles from this organization\?/)).toBeInTheDocument();
+    expect(
+      dlg.getByText("Remove Bo from the reviewer role in this organization?"),
+    ).toBeInTheDocument();
     await user.click(dlg.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.queryByText("Bo")).toBeNull());
+    const deleteCall = collabCalls(harness, "DELETE", `/api/collab/v1/orgs/${ORG}/members/${USER_B}`)[0]!;
+    expect(deleteCall.path).toContain("?role=reviewer");
     expect(harness.server.snapshot().members.filter((row) => row.user === USER_B)).toEqual([]);
   }, 20000);
 
-  it("hides management controls and explains missing permission when allowed actions are empty", async () => {
-    setup({ caller: "member" });
+  it("keeps management controls visible and surfaces server permission errors", async () => {
+    const harness = setup({ caller: "member" });
+    const user = userEvent.setup();
     renderPage(<CollabOrgDetailPage orgId={ORG} />);
 
     expect(await screen.findByRole("heading", { name: "Quality Group" })).toBeInTheDocument();
-    expect(await screen.findByText("Permission required")).toBeInTheDocument();
+    expect(await screen.findByText("Ada")).toBeInTheDocument();
+    // T-04a returns empty allowed_actions for everyone, so controls stay visible
+    // and the server enforces write permission on submit.
+    expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add member" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Remove" }).length).toBeGreaterThan(0);
+
+    const boRow = screen.getByText("Bo").closest("tr")!;
+    await user.click(within(boRow as HTMLElement).getByRole("button", { name: "Remove" }));
+    const dlg = dialog();
+    await user.click(dlg.getByRole("button", { name: "Remove" }));
+    expect(await dlg.findByText("Permission required")).toBeInTheDocument();
     expect(
-      screen.getByText("You do not have permission to perform this action."),
+      dlg.getByText("You do not have permission to perform this action."),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add member" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(harness.server.snapshot().members.some((row) => row.user === USER_B)).toBe(true);
   });
 });
 
@@ -401,11 +415,14 @@ describe("CollabBindingsPage", () => {
     expect(dlg.getByText("Enter a role.")).toBeInTheDocument();
     expect(collabCalls(harness, "POST", "/api/collab/v1/bindings")).toHaveLength(0);
 
-    // Switching the create scope to project scopes the organization picker and
-    // reports that no organizations exist in that scope.
+    // Project-scoped bindings may use covering workspace/tenant organizations,
+    // so the picker aggregates organizations across the covering scopes.
     await pickOption(user, dlg.getByRole("combobox", { name: "Scope type" }), "Project");
     await pickOption(user, dlg.getByRole("combobox", { name: "Project" }), "Apollo");
-    expect(await dlg.findByText("No organizations available. Create one first.")).toBeInTheDocument();
+    const projectOrgTrigger = dlg.getByRole("combobox", { name: "Organization" });
+    await waitFor(() => expect((projectOrgTrigger as HTMLButtonElement).disabled).toBe(false));
+    await pickOption(user, projectOrgTrigger, "Quality Group");
+    expect(dlg.queryByText("No organizations available. Create one first.")).toBeNull();
     await pickOption(user, dlg.getByRole("combobox", { name: "Scope type" }), "Workspace");
     const orgTrigger = dlg.getByRole("combobox", { name: "Organization" });
     await waitFor(() => expect((orgTrigger as HTMLButtonElement).disabled).toBe(false));
@@ -495,22 +512,20 @@ describe("CollabRequirementRolesPage", () => {
     await user.type(inputs[1]!, "owner");
     await user.click(screen.getByRole("button", { name: "Save roles" }));
     expect(await screen.findByText("Each role can appear only once.")).toBeInTheDocument();
-    expect(collabCalls(harness, "PATCH", `/api/collab/v1/requirements/`)).toHaveLength(0);
+    expect(collabCalls(harness, "PUT", "/api/collab/v1/requirements/")).toHaveLength(0);
 
     await user.clear(inputs[1]!);
     await user.type(inputs[1]!, "approver");
     await user.click(screen.getByRole("button", { name: "Save roles" }));
     await waitFor(() => expect(screen.queryAllByText("Unsaved changes")).toHaveLength(0));
     expect((screen.getByRole("button", { name: "Save roles" }) as HTMLButtonElement).disabled).toBe(true);
-    const patchCall = collabCalls(harness, "PATCH", `/api/collab/v1/requirements/${REQ}`)[0]!;
-    expect(patchCall.headers?.["if-match"]).toBe("1");
-    expect(patchCall.headers?.["idempotency-key"]).toBeTruthy();
-    expect(JSON.parse(patchCall.body ?? "{}")).toEqual({
-      roles: [
-        { role: "owner", users: [USER_C] },
-        { role: "approver", users: [USER_A, USER_B] },
-      ],
-    });
+    const putCalls = collabCalls(harness, "PUT", `/api/collab/v1/requirements/${REQ}/nominations/`);
+    expect(putCalls).toHaveLength(1);
+    const putCall = putCalls[0]!;
+    expect(putCall.path).toContain(`/requirements/${REQ}/nominations/approver`);
+    expect(putCall.headers?.["if-match"]).toBe("0");
+    expect(putCall.headers?.["idempotency-key"]).toBeTruthy();
+    expect(JSON.parse(putCall.body ?? "{}")).toEqual({ users: [USER_A, USER_B] });
     expect(harness.server.snapshot().requirements.find((row) => row.id === REQ)?.roles).toEqual([
       { role: "owner", users: [USER_C], mode: null },
       { role: "approver", users: [USER_A, USER_B], mode: null },
@@ -530,10 +545,25 @@ describe("CollabRequirementRolesPage", () => {
 
     expect(await screen.findByText("Resolution result")).toBeInTheDocument();
     let result = within(screen.getByText("Resolution result").closest("div")!);
-    expect(result.getByText("Cy")).toBeInTheDocument();
+    // Explicit executors outrank stored nominations.
+    expect(result.getByText("Bo")).toBeInTheDocument();
+    expect(result.queryByText("Cy")).toBeNull();
     expect(result.getByText("Requirement role")).toBeInTheDocument();
     expect(result.getByText("All must approve")).toBeInTheDocument();
     expect(result.getByText("Policy revision 1")).toBeInTheDocument();
+
+    // Without executors the stored nomination resolves the owner role.
+    const executorBo = screen.getByRole("checkbox", { name: "Executors: Bo" });
+    await user.click(executorBo);
+    await waitFor(() => expect(executorBo).toHaveAttribute("aria-checked", "false"));
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByText("Resolution result").closest("div")!).getByText("Cy"),
+      ).toBeInTheDocument(),
+    );
+    result = within(screen.getByText("Resolution result").closest("div")!);
+    expect(result.queryByText("Bo")).toBeNull();
     first.unmount();
 
     const second = renderPage(<CollabRequirementRolesPage requirementId={REQ_WS} />);
@@ -560,7 +590,7 @@ describe("CollabRequirementRolesPage", () => {
     expect(result.getByText("All must approve")).toBeInTheDocument();
   }, 20000);
 
-  it("shows exempt resolution with and without a recorded basis", async () => {
+  it("shows exempt resolution with the server allow basis", async () => {
     setup();
     const user = userEvent.setup();
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
@@ -573,7 +603,7 @@ describe("CollabRequirementRolesPage", () => {
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(await screen.findByText("Exempt")).toBeInTheDocument();
     expect(
-      screen.getByText("Resolution is skipped for this role. Basis: Standard process"),
+      screen.getByText("Resolution is skipped for this role. Basis: exempt"),
     ).toBeInTheDocument();
 
     await user.clear(stage);
@@ -582,7 +612,7 @@ describe("CollabRequirementRolesPage", () => {
     await user.type(role, "owner");
     await user.click(screen.getByRole("button", { name: "Resolve" }));
     expect(
-      await screen.findByText("Resolution is skipped for this role. No basis was recorded."),
+      await screen.findByText("Resolution is skipped for this role. Basis: exempt"),
     ).toBeInTheDocument();
   });
 
@@ -639,32 +669,36 @@ describe("CollabRequirementRolesPage", () => {
     expect(screen.getByText("You do not have permission to resolve this role.")).toBeInTheDocument();
   });
 
-  it("shows REV_CONFLICT guidance and reloads the latest requirement roles", async () => {
+  it("shows REV_CONFLICT guidance and reloads the latest role nominations", async () => {
     const harness = setup();
     const user = userEvent.setup();
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "owner: Cy" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
 
     const bump = harness.server.handle({
-      method: "PATCH",
-      path: `/api/collab/v1/requirements/${REQ}`,
+      method: "PUT",
+      path: `/api/collab/v1/requirements/${REQ}/nominations/owner`,
       headers: {
         "content-type": "application/json",
         "x-tenant-id": TENANT,
         "if-match": "1",
         "idempotency-key": "server-bump-1",
       },
-      body: JSON.stringify({ roles: [{ role: "owner", users: [USER_C, USER_A] }] }),
+      body: JSON.stringify({ users: [USER_C, USER_A] }),
     });
     expect(bump.status).toBe(200);
 
-    await user.click(screen.getByRole("button", { name: "Add role" }));
-    const inputs = screen.getAllByRole("textbox", { name: "Role" });
-    await user.type(inputs[1]!, "approver");
-    fireEvent.click(await screen.findByRole("checkbox", { name: "approver: Ada" }));
+    // Edit the stale owner set so saving sends If-Match with the old revision.
+    fireEvent.click(screen.getByRole("checkbox", { name: "owner: Ada" }));
     await user.click(screen.getByRole("button", { name: "Save roles" }));
 
-    expect(await screen.findByText("This item was changed by someone else. Reload and try again.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This item was changed by someone else. Reload and try again."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Reload the requirement and try again.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Reload" }));
 
@@ -673,7 +707,11 @@ describe("CollabRequirementRolesPage", () => {
         screen.queryByText("This item was changed by someone else. Reload and try again."),
       ).toBeNull(),
     );
-    expect(screen.getByRole("checkbox", { name: "owner: Ada" })).toHaveAttribute(
+    expect(await screen.findByRole("checkbox", { name: "owner: Ada" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("checkbox", { name: "owner: Cy" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
