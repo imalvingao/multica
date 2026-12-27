@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -309,6 +309,35 @@ describe("CollabRequirementDetailPage", () => {
     expect(uploadPost.headers["Idempotency-Key"]).toBeTruthy();
     expect(uploadPost.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
     expect(await screen.findByText("notes.txt")).toBeVisible();
+  });
+
+  it("renders localized transition note labels and a neutral fallback for unknown kinds", async () => {
+    server = installDetailServer({
+      notes: [
+        {
+          id: "99999999-9999-4999-8999-999999999905",
+          requirement_id: TEST_IDS.requirement,
+          kind: "transition",
+          body: "Moved to handover",
+          author_name: "Alice",
+          created_at: "2026-01-02T04:00:00Z",
+        },
+        {
+          id: "99999999-9999-4999-8999-999999999906",
+          requirement_id: TEST_IDS.requirement,
+          kind: "future_kind",
+          body: "Future note",
+          author_name: "Bob",
+          created_at: "2026-01-02T05:00:00Z",
+        },
+      ],
+    });
+    renderDetail();
+
+    expect(await screen.findByText("Transition note")).toBeVisible();
+    expect(screen.getByText("Other")).toBeVisible();
+    expect(screen.queryByText("notes.kind.transition")).toBeNull();
+    expect(screen.queryByText("notes.kind.future_kind")).toBeNull();
   });
 
   it("rejects SVG and oversized attachments before sending a request", async () => {
@@ -675,5 +704,267 @@ describe("CollabTransitionDialog", () => {
     await waitFor(() => {
       expect(findCalls(server.calls, "GET", DETAIL_PATH).length).toBeGreaterThan(before);
     });
+  });
+
+  it("restricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs", async () => {
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+      edges: TEST_TEMPLATE.edges.map((edge) =>
+        edge.to === "handing_over"
+          ? {
+              ...edge,
+              receiver_scope: {
+                kinds: ["user"],
+                roles: [],
+                user_ids: [TEST_IDS.reviewer],
+              },
+            }
+          : edge,
+      ),
+    };
+    server = installDetailServer({
+      requirement: { state: "reviewing" },
+      template,
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const { user: actor, dialog } = await openTransition();
+    const target = within(dialog).getByLabelText("Target state") as HTMLSelectElement;
+    await actor.selectOptions(target, "handing_over");
+
+    const receiverKind = within(dialog).getByLabelText(
+      "Receiver type",
+    ) as HTMLSelectElement;
+    expect(Array.from(receiverKind.options).map((option) => option.value)).toEqual([
+      "user",
+    ]);
+    expect(receiverKind).toBeDisabled();
+
+    const receiverId = within(dialog).getByLabelText("Receiver ID") as HTMLInputElement;
+    await actor.type(receiverId, TEST_IDS.owner);
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This receiver is outside the allowed receiver scope for this transition.",
+      ),
+    ).toBeVisible();
+    expect(receiverId).toHaveAttribute("aria-invalid", "true");
+    expect(receiverKind).toHaveAttribute("aria-invalid", "true");
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
+
+    await actor.clear(receiverId);
+    await actor.type(receiverId, TEST_IDS.reviewer);
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    });
+    const post = findCalls(server.calls, "POST", TRANSITION_PATH)[0]!;
+    expect(post.headers["If-Match"]).toBe("3");
+    expect(post.body).toEqual({
+      to: "handing_over",
+      receivers: [{ kind: "user", id: TEST_IDS.reviewer }],
+    });
+  });
+
+  it("maps server INVALID_FIELD responses to highlighted controls with a generic fallback", async () => {
+    let postCount = 0;
+    const responses = [
+      {
+        field: "comment",
+        message: "invalid comment",
+      },
+      {
+        field: "values.budget",
+        message: "invalid budget",
+      },
+      {
+        field: "mystery",
+        message: "invalid unknown field",
+      },
+    ];
+    server = installDetailServer({
+      onRequest: (request) => {
+        if (request.method === "POST" && request.url.pathname === TRANSITION_PATH) {
+          const response = responses[Math.min(postCount, responses.length - 1)]!;
+          postCount += 1;
+          return {
+            status: 400,
+            body: {
+              code: "INVALID_FIELD",
+              message: response.message,
+              field: response.field,
+              trace_id: "t-invalid",
+              retryable: false,
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const { user: actor, dialog } = await openTransition();
+    await actor.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await actor.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready",
+    );
+    await actor.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await actor.type(
+      dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
+      "42",
+    );
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+
+    await actor.click(submit);
+    await waitFor(() => {
+      expect(dialog.querySelector("#collab-transition-comment")).toHaveAttribute(
+        "aria-invalid",
+        "true",
+      );
+    });
+    expect(within(dialog).queryByText("Something went wrong")).toBeNull();
+    expect(
+      within(dialog).queryByText("Some fields are invalid. Check the highlighted fields."),
+    ).toBeNull();
+
+    await actor.click(submit);
+    await waitFor(() => {
+      expect(dialog.querySelector("#collab-transition-field-budget")).toHaveAttribute(
+        "aria-invalid",
+        "true",
+      );
+    });
+    expect(dialog.querySelector("#collab-transition-comment")).not.toHaveAttribute(
+      "aria-invalid",
+    );
+    expect(within(dialog).queryByText("Something went wrong")).toBeNull();
+
+    await actor.click(submit);
+    expect(
+      await within(dialog).findByText("Something went wrong"),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByText("Some fields are invalid. Check the highlighted fields."),
+    ).toBeVisible();
+    expect(dialog.querySelector("#collab-transition-field-budget")).not.toHaveAttribute(
+      "aria-invalid",
+    );
+
+    const posts = findCalls(server.calls, "POST", TRANSITION_PATH);
+    expect(posts).toHaveLength(3);
+    expect(posts.map((post) => post.headers["If-Match"])).toEqual(["3", "3", "3"]);
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("blocks stale resubmission when reload fails after a conflict", async () => {
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+    };
+    let failReload = false;
+    let detailGets = 0;
+    server = installDetailServer({
+      template,
+      onRequest: (request) => {
+        if (
+          request.method === "GET" &&
+          request.url.pathname === DETAIL_PATH
+        ) {
+          detailGets += 1;
+          if (failReload) {
+            return {
+              status: 500,
+              body: {
+                code: "INTERNAL",
+                message: "boom",
+                trace_id: "t-reload",
+                retryable: true,
+              },
+            };
+          }
+        }
+        if (
+          request.method === "POST" &&
+          request.url.pathname === TRANSITION_PATH
+        ) {
+          return {
+            status: 409,
+            body: {
+              code: "REV_CONFLICT",
+              message: "stale revision",
+              trace_id: "t",
+              retryable: true,
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const { user: actor, dialog } = await openTransition();
+    await actor.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await actor.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready",
+    );
+    await actor.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+
+    const beforeReload = detailGets;
+    failReload = true;
+    await actor.click(within(dialog).getByRole("button", { name: "Reload" }));
+    expect(await within(dialog).findByText("Latest requirement not loaded")).toBeVisible();
+    expect(
+      within(dialog).getByText("Submitting stale data is blocked. Reload again to retry."),
+    ).toBeVisible();
+    expect(within(dialog).getByText("The server hit an unexpected error.")).toBeVisible();
+    expect(detailGets).toBeGreaterThan(beforeReload);
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeVisible();
+
+    failReload = false;
+    await actor.click(within(dialog).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText("Latest requirement not loaded")).toBeNull();
+    });
+    expect(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    ).toBeEnabled();
   });
 });

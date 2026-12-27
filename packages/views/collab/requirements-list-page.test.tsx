@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,15 @@ function renderList(initialScope: CollabScope = TEST_SCOPE, initialView?: "all" 
 }
 
 const emptyPage = { items: [], next_cursor: null, trace_id: "t" };
+const DETAIL_PATH = `/api/collab/v1/requirements/${TEST_IDS.requirement}`;
+const TEMPLATE_PATH = `/api/collab/v1/templates/${TEST_IDS.template}`;
+const TRANSITION_PATH = `${DETAIL_PATH}/transition`;
+const transitionTemplate = {
+  ...TEST_TEMPLATE,
+  fields: TEST_TEMPLATE.fields.map((field) =>
+    field.key === "budget" ? { ...field, required_on_transition: false } : field,
+  ),
+};
 
 let server: ReturnType<typeof installCollabServer>;
 
@@ -225,6 +234,318 @@ describe("CollabRequirementsPage", () => {
     );
     expect(templateCalls).toHaveLength(1);
     expect(templateCalls[0]!.headers["X-Tenant-ID"]).toBe(TEST_IDS.tenant);
+  });
+
+  it("reloads the latest detail after a list-entry conflict and retries with the new If-Match", async () => {
+    const user = userEvent.setup();
+    const rawItem = makeRequirement({ title: "List row" });
+    delete (rawItem as Record<string, unknown>).allowed_actions;
+    let detailRev = 3;
+    let detailTitle = "List row";
+    let postCount = 0;
+    server = installCollabServer((request) => {
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/requirements") {
+        return {
+          body: { items: [rawItem], next_cursor: null, trace_id: "t-conflict" },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === DETAIL_PATH) {
+        return {
+          body: {
+            data: makeRequirement({
+              title: detailTitle,
+              rev: detailRev,
+              state: "clarifying",
+              allowed_actions: ["update", "transition"],
+            }),
+            allowed_actions: ["update", "transition"],
+            trace_id: "t-detail",
+          },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === TEMPLATE_PATH) {
+        return {
+          body: { data: transitionTemplate, allowed_actions: [], trace_id: "t-tpl" },
+        };
+      }
+      if (request.method === "POST" && request.url.pathname === TRANSITION_PATH) {
+        postCount += 1;
+        if (postCount === 1) {
+          return {
+            status: 409,
+            body: {
+              code: "REV_CONFLICT",
+              message: "stale revision",
+              trace_id: "t",
+              retryable: true,
+            },
+          };
+        }
+        return {
+          body: {
+            data: makeRequirement({
+              title: detailTitle,
+              rev: detailRev + 1,
+              state: "reviewing",
+              allowed_actions: ["update", "transition"],
+            }),
+            allowed_actions: ["update", "transition"],
+            trace_id: "t-transition",
+          },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("List row")).closest("tr")!;
+    await user.click(within(row).getByRole("button", { name: "Transition" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await user.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready",
+    );
+    await user.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
+
+    detailRev = 4;
+    detailTitle = "List row updated";
+    const detailBefore = findCalls(server.calls, "GET", DETAIL_PATH).length;
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(findCalls(server.calls, "GET", DETAIL_PATH)).toHaveLength(
+        detailBefore + 1,
+      );
+    });
+    expect(await within(dialog).findByText(/List row updated/)).toBeVisible();
+    expect(
+      within(dialog).queryByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    await waitFor(() => {
+      expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(2);
+    });
+    const retry = findCalls(server.calls, "POST", TRANSITION_PATH)[1]!;
+    expect(retry.headers["If-Match"]).toBe("4");
+    expect(retry.body).toEqual({
+      to: "reviewing",
+      comment: "Ready",
+      values: { level: "p0" },
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("blocks list-entry stale resubmission when reload loses transition permission", async () => {
+    const user = userEvent.setup();
+    const rawItem = makeRequirement({ title: "Permission row", state: "reviewing" });
+    delete (rawItem as Record<string, unknown>).allowed_actions;
+    let permissionLost = false;
+    server = installCollabServer((request) => {
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/requirements") {
+        return {
+          body: { items: [rawItem], next_cursor: null, trace_id: "t-perm" },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === DETAIL_PATH) {
+        const actions = permissionLost ? ["update"] : ["update", "transition"];
+        return {
+          body: {
+            data: makeRequirement({
+              title: "Permission row",
+              state: "reviewing",
+              rev: permissionLost ? 4 : 3,
+              allowed_actions: actions,
+            }),
+            allowed_actions: actions,
+            trace_id: "t-detail",
+          },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === TEMPLATE_PATH) {
+        return {
+          body: { data: transitionTemplate, allowed_actions: [], trace_id: "t-tpl" },
+        };
+      }
+      if (request.method === "POST" && request.url.pathname === TRANSITION_PATH) {
+        return {
+          status: 409,
+          body: {
+            code: "REV_CONFLICT",
+            message: "stale revision",
+            trace_id: "t",
+            retryable: true,
+          },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("Permission row")).closest("tr")!;
+    await user.click(within(row).getByRole("button", { name: "Transition" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("Target state"), "done");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+
+    permissionLost = true;
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
+    expect(await within(dialog).findByText("Transition unavailable")).toBeVisible();
+    expect(
+      within(dialog).getByText("You do not have permission for this action."),
+    ).toBeVisible();
+    expect(within(row).getByText("Read only")).toBeVisible();
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("blocks list-entry stale resubmission when reloading the detail fails", async () => {
+    const user = userEvent.setup();
+    const rawItem = makeRequirement({ title: "Reload failure row", state: "reviewing" });
+    delete (rawItem as Record<string, unknown>).allowed_actions;
+    let failReload = false;
+    let detailGets = 0;
+    server = installCollabServer((request) => {
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/requirements") {
+        return {
+          body: { items: [rawItem], next_cursor: null, trace_id: "t-fail" },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === DETAIL_PATH) {
+        detailGets += 1;
+        if (failReload) {
+          return {
+            status: 500,
+            body: {
+              code: "INTERNAL",
+              message: "boom",
+              trace_id: "t-reload",
+              retryable: true,
+            },
+          };
+        }
+        return {
+          body: {
+            data: makeRequirement({
+              title: "Reload failure row",
+              state: "reviewing",
+              allowed_actions: ["update", "transition"],
+            }),
+            allowed_actions: ["update", "transition"],
+            trace_id: "t-detail",
+          },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === TEMPLATE_PATH) {
+        return {
+          body: { data: transitionTemplate, allowed_actions: [], trace_id: "t-tpl" },
+        };
+      }
+      if (request.method === "POST" && request.url.pathname === TRANSITION_PATH) {
+        return {
+          status: 409,
+          body: {
+            code: "REV_CONFLICT",
+            message: "stale revision",
+            trace_id: "t",
+            retryable: true,
+          },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("Reload failure row")).closest("tr")!;
+    await user.click(within(row).getByRole("button", { name: "Transition" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("Target state"), "done");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    await within(dialog).findByText(
+      "This requirement was updated by someone else. Reload and try again.",
+    );
+
+    const beforeReload = detailGets;
+    failReload = true;
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
+    expect(await within(dialog).findByText("Latest requirement not loaded")).toBeVisible();
+    expect(detailGets).toBeGreaterThan(beforeReload);
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("keeps guest rows read-only when lazy detail actions omit transition", async () => {
+    const user = userEvent.setup();
+    const rawItem = makeRequirement({ title: "Guest requirement" });
+    delete (rawItem as Record<string, unknown>).allowed_actions;
+    server = installCollabServer((request) => {
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/requirements") {
+        return {
+          body: { items: [rawItem], next_cursor: null, trace_id: "t-guest" },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === DETAIL_PATH) {
+        return {
+          body: {
+            data: makeRequirement({
+              title: "Guest requirement",
+              allowed_actions: [],
+            }),
+            allowed_actions: [],
+            trace_id: "t-detail",
+          },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("Guest requirement")).closest("tr")!;
+    await user.click(within(row).getByRole("button", { name: "Transition" }));
+    await waitFor(() => {
+      expect(within(row).getByText("Read only")).toBeVisible();
+    });
+    expect(within(row).queryByRole("button", { name: "Transition" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(findCalls(server.calls, "GET", DETAIL_PATH)).toHaveLength(1);
+    expect(findCalls(server.calls, "GET", TEMPLATE_PATH)).toHaveLength(0);
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
   });
 
   it("pages forward and back with cursor tokens", async () => {

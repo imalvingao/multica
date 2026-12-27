@@ -525,6 +525,27 @@ const optBool = z.preprocess(
   z.boolean().optional(),
 );
 
+export const ReceiverScopeSchema = z.preprocess(
+  (raw) => {
+    const obj = asRecord(raw);
+    if (!obj) return raw;
+    return {
+      kinds: obj.kinds,
+      roles: obj.roles,
+      user_ids: obj.user_ids ?? obj.userIds,
+    };
+  },
+  z
+    .object({
+      kinds: stringList,
+      roles: stringList,
+      user_ids: stringList,
+    })
+    .loose(),
+);
+
+export type ReceiverScope = z.infer<typeof ReceiverScopeSchema>;
+
 export const TemplateEdgeSchema = z.preprocess(
   (raw) => {
     if (Array.isArray(raw)) {
@@ -555,6 +576,7 @@ export const TemplateEdgeSchema = z.preprocess(
           : typeof obj.handover_required === "boolean"
             ? obj.handover_required
             : undefined;
+    const receiverScope = asRecord(obj.receiver_scope);
     return {
       ...obj,
       from,
@@ -566,6 +588,7 @@ export const TemplateEdgeSchema = z.preprocess(
           ? obj.handover_required
           : receiverFlag,
       required_fields: requiredFields,
+      receiver_scope: receiverScope ?? undefined,
     };
   },
   z
@@ -577,6 +600,7 @@ export const TemplateEdgeSchema = z.preprocess(
       requires_receivers: optBool,
       handover_required: optBool,
       required_fields: stringList,
+      receiver_scope: ReceiverScopeSchema.optional(),
     })
     .loose(),
 );

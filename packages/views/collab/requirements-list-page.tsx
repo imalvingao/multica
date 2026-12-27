@@ -118,6 +118,7 @@ function CollabRequirementsListBody({
   const [cursorStack, setCursorStack] = React.useState<Array<string | null>>([null]);
   const [transitionTarget, setTransitionTarget] =
     React.useState<CollabRequirement | null>(null);
+  const [rowDetails, setRowDetails] = React.useState<Record<string, CollabRequirement>>({});
   const [rowLoadingId, setRowLoadingId] = React.useState<string | null>(null);
   const [rowError, setRowError] = React.useState<unknown>(null);
 
@@ -181,7 +182,13 @@ function CollabRequirementsListBody({
     if (rowLoadingId) return;
     setRowError(null);
     if (item.allowed_actions_known) {
-      setTransitionTarget(item);
+      if (
+        hasAction(item, "transition") &&
+        !item.archived &&
+        !item.handover_locked
+      ) {
+        setTransitionTarget(item);
+      }
       return;
     }
     setRowLoadingId(item.id);
@@ -189,7 +196,17 @@ function CollabRequirementsListBody({
       const envelope = await collabApi.getRequirement(item.id, {
         tenantId: scope.tenant_id || null,
       });
-      setTransitionTarget(envelope.data);
+      const detail = envelope.data;
+      setRowDetails((current) => ({ ...current, [item.id]: detail }));
+      // The list response cannot tell permissions; only present the transition
+      // dialog after detail actions confirm the row is operable.
+      if (
+        hasAction(detail, "transition") &&
+        !detail.archived &&
+        !detail.handover_locked
+      ) {
+        setTransitionTarget(detail);
+      }
     } catch (err) {
       setRowError(err);
     } finally {
@@ -197,7 +214,21 @@ function CollabRequirementsListBody({
     }
   }
 
-  function handleTransitioned(_envelope: RequirementEnvelope) {
+  async function reloadTransitionRequirement() {
+    const current = transitionTarget;
+    if (!current) return;
+    const envelope = await collabApi.getRequirement(current.id, {
+      tenantId: scope.tenant_id || null,
+    });
+    setRowDetails((details) => ({ ...details, [current.id]: envelope.data }));
+    setTransitionTarget(envelope.data);
+  }
+
+  function handleTransitioned(envelope: RequirementEnvelope) {
+    const detail = envelope.data;
+    if (detail.id) {
+      setRowDetails((current) => ({ ...current, [detail.id]: detail }));
+    }
     setTransitionTarget(null);
     void query.refetch();
   }
@@ -344,13 +375,19 @@ function CollabRequirementsListBody({
               </TableHeader>
               <TableBody>
                 {items.map((item) => {
-                  const actionsKnown = item.allowed_actions_known;
-                  const actionHidden =
-                    actionsKnown && !hasAction(item, "transition");
-                  const readOnly =
-                    actionsKnown
-                      ? !hasAction(item, "transition")
-                      : item.archived || item.handover_locked;
+                  const knownDetail = rowDetails[item.id];
+                  const resolved =
+                    !item.allowed_actions_known && knownDetail
+                      ? knownDetail
+                      : item;
+                  const actionsKnown = resolved.allowed_actions_known;
+                  const canTransition =
+                    hasAction(resolved, "transition") &&
+                    !resolved.archived &&
+                    !resolved.handover_locked;
+                  const readOnly = actionsKnown
+                    ? !canTransition
+                    : resolved.archived || resolved.handover_locked;
                   return (
                     <TableRow key={item.id}>
                       <TableCell className="max-w-xs">
@@ -371,7 +408,7 @@ function CollabRequirementsListBody({
                       </TableCell>
                       <TableCell>{formatDateTime(item.updated_at)}</TableCell>
                       <TableCell>
-                        {!actionHidden && !readOnly ? (
+                        {!readOnly ? (
                           <Button
                             type="button"
                             variant="outline"
@@ -438,9 +475,7 @@ function CollabRequirementsListBody({
           template={templateQuery.data?.data}
           templateLoading={templateQuery.isLoading}
           onTransitioned={handleTransitioned}
-          onReload={() => {
-            void query.refetch();
-          }}
+          onReload={reloadTransitionRequirement}
         />
       ) : null}
     </CollabShell>

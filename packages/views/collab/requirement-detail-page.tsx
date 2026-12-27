@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowLeft,
@@ -100,6 +100,12 @@ export function CollabRequirementDetailPage({
   const { t } = useT("collab");
   const label = useCollabLabel();
   const validationText = useCollabValidationText();
+
+  function noteKindText(kind: string): string {
+    const key = `notes.kind.${kind}`;
+    const translated = label(key);
+    return translated !== key ? translated : label("notes.kind.unknown");
+  }
   const attachmentErrorText = useCollabAttachmentErrorText();
   const links = useCollabLinks();
   const baseCtx = useCollabBaseContext();
@@ -120,6 +126,7 @@ export function CollabRequirementDetailPage({
     ...collabRequirementDetailOptions(requirementId, requestCtx),
     enabled: !!requirementId,
   });
+  const queryClient = useQueryClient();
 
   const [transitionOpen, setTransitionOpen] = React.useState(false);
   const [noteKind, setNoteKind] = React.useState<NoteKind>("comment");
@@ -313,6 +320,16 @@ export function CollabRequirementDetailPage({
       {t(($) => $.common.backToList)}
     </CollabLink>
   );
+
+  async function reloadRequirementForTransition() {
+    const envelope = await collabApi.getRequirement(requirementId, {
+      tenantId,
+    });
+    queryClient.setQueryData(
+      collabRequirementDetailOptions(requirementId, requestCtx).queryKey,
+      envelope,
+    );
+  }
 
   if (reqQuery.isLoading) {
     return (
@@ -580,7 +597,7 @@ export function CollabRequirementDetailPage({
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="neutral">
-                        {label(`notes.kind.${note.kind}`)}
+                        {noteKindText(note.kind)}
                       </Badge>
                       <span className="text-caption text-muted-foreground">
                         {note.author_name || note.author_id || "—"}
@@ -943,7 +960,7 @@ export function CollabRequirementDetailPage({
           void reqQuery.refetch();
           onTransitioned?.(result);
         }}
-        onReload={() => void reqQuery.refetch()}
+        onReload={reloadRequirementForTransition}
       />
     </CollabShell>
   );

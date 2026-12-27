@@ -31,17 +31,22 @@ import {
   type TransitionInput,
 } from "@multica/core/collab/types";
 import {
+  allowedReceiverKinds,
   hasAction,
   validateTransition,
   type ValidationIssueMap,
 } from "@multica/core/collab/validation";
-import { isCollabConflict } from "@multica/core/collab/errors";
+import {
+  collabFieldError,
+  isCollabConflict,
+} from "@multica/core/collab/errors";
 import { useT } from "../i18n";
 import {
   CollabErrorNotice,
   FieldError,
   InlineSpinner,
   NativeSelect,
+  useCollabErrorText,
   useCollabLabel,
   useCollabValidationText,
 } from "./shared";
@@ -54,7 +59,8 @@ export interface CollabTransitionDialogProps {
   templateLoading?: boolean;
   tenantId?: string | null;
   onTransitioned?: (envelope: RequirementEnvelope) => void;
-  onReload?: () => void;
+  /** Re-fetch the latest requirement detail. Rejecting blocks stale submission. */
+  onReload?: () => Promise<void>;
 }
 
 function isSelectField(type: string): boolean {
@@ -78,6 +84,7 @@ export function CollabTransitionDialog({
 }: CollabTransitionDialogProps) {
   const { t } = useT("collab");
   const label = useCollabLabel();
+  const errorText = useCollabErrorText();
   const validationText = useCollabValidationText();
   const transition = useTransitionRequirement();
 
@@ -90,6 +97,9 @@ export function CollabTransitionDialog({
   const [issues, setIssues] = React.useState<ValidationIssueMap>({});
   const [submitError, setSubmitError] = React.useState<unknown>(null);
   const [conflict, setConflict] = React.useState(false);
+  const [reloading, setReloading] = React.useState(false);
+  const [reloadFailed, setReloadFailed] = React.useState(false);
+  const [reloadError, setReloadError] = React.useState<unknown>(null);
 
   const requirementId = requirement?.id ?? "";
 
@@ -102,12 +112,52 @@ export function CollabTransitionDialog({
     setIssues({});
     setSubmitError(null);
     setConflict(false);
+    setReloading(false);
+    setReloadFailed(false);
+    setReloadError(null);
   }, [open, requirementId]);
+
+  const targets = requirement
+    ? allowedTransitionTargets(template, requirement.state)
+    : [];
+  const targetAllowed = target === "" || targets.includes(target);
+  const edge =
+    requirement && target && targetAllowed
+      ? findTransitionEdge(template, requirement.state, target)
+      : null;
+
+  // A reload can change the requirement state so the chosen target is no
+  // longer part of the matrix. Clear it and surface the validation reason.
+  React.useEffect(() => {
+    if (!open || !target || targetAllowed) return;
+    setTarget("");
+    setIssues((current) => ({ ...current, to: "not_allowed" }));
+    setSubmitError(null);
+    setConflict(false);
+  }, [open, target, targetAllowed]);
+
+  const allowedKinds = allowedReceiverKinds(edge);
+  const allowedKindsKey = allowedKinds.join(",");
+  const defaultReceiverKind: Receiver["kind"] = allowedKinds[0] ?? "user";
+
+  // Keep existing receiver rows inside the current edge's allowed kinds.
+  React.useEffect(() => {
+    if (!open || !target) return;
+    const kinds = allowedKindsKey.split(",").filter(Boolean);
+    if (kinds.length === 0) return;
+    setReceivers((current) => {
+      let changed = false;
+      const next = current.map((receiver) => {
+        if (kinds.includes(receiver.kind)) return receiver;
+        changed = true;
+        return { ...receiver, kind: kinds[0] as Receiver["kind"] };
+      });
+      return changed ? next : current;
+    });
+  }, [open, target, requirementId, requirement?.rev, requirement?.state, allowedKindsKey]);
 
   if (!requirement) return null;
 
-  const targets = allowedTransitionTargets(template, requirement.state);
-  const edge = target ? findTransitionEdge(template, requirement.state, target) : null;
   const receiverRequired = target
     ? edge?.requires_receivers === true ||
       (edge?.requires_receivers === undefined && HANDOVER_STATES.includes(target))
@@ -131,7 +181,9 @@ export function CollabTransitionDialog({
   const locked = requirement.handover_locked || requirement.in_flight;
   const permitted = hasAction(requirement, "transition");
   const pending = transition.isPending;
-  const disabled = pending || locked || !permitted || !template;
+  const staleBlocked = reloadFailed;
+  const disabled =
+    pending || reloading || staleBlocked || locked || !permitted || !template;
 
   function updateReceiver(index: number, patch: Partial<Receiver>) {
     setReceivers((current) =>
@@ -140,11 +192,33 @@ export function CollabTransitionDialog({
   }
 
   function addReceiver() {
-    setReceivers((current) => [...current, { kind: "user", id: "" }]);
+    setReceivers((current) => [...current, { kind: defaultReceiverKind, id: "" }]);
   }
 
   function removeReceiver(index: number) {
     setReceivers((current) => current.filter((_, i) => i !== index));
+  }
+
+  function applyServerFieldError(error: unknown): boolean {
+    const fieldError = collabFieldError(error);
+    if (!fieldError) return false;
+    if (fieldError.field === "receivers") {
+      if (!receiverRequired) return false;
+      setIssues((current) => ({ ...current, receivers: "receiver_out_of_scope" }));
+      return true;
+    }
+    if (fieldError.field === "comment") {
+      setIssues((current) => ({ ...current, comment: "invalid" }));
+      return true;
+    }
+    if (fieldKeys.includes(fieldError.field)) {
+      setIssues((current) => ({
+        ...current,
+        [`fields.${fieldError.field}`]: "invalid",
+      }));
+      return true;
+    }
+    return false;
   }
 
   function buildValues(): Record<string, unknown> {
@@ -157,6 +231,24 @@ export function CollabTransitionDialog({
         field?.type === "number" && Number.isFinite(Number(raw)) ? Number(raw) : raw.trim();
     }
     return out;
+  }
+
+  async function handleReload() {
+    if (reloading || !onReload) return;
+    setReloading(true);
+    setReloadError(null);
+    try {
+      await onReload();
+      setConflict(false);
+      setSubmitError(null);
+      setReloadFailed(false);
+      setIssues({});
+    } catch (err) {
+      setReloadFailed(true);
+      setReloadError(err);
+    } finally {
+      setReloading(false);
+    }
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -183,13 +275,22 @@ export function CollabTransitionDialog({
       onOpenChange(false);
       onTransitioned?.(result);
     } catch (err) {
-      if (isCollabConflict(err)) setConflict(true);
-      setSubmitError(err);
+      if (isCollabConflict(err)) {
+        setConflict(true);
+        setReloadFailed(false);
+        setReloadError(null);
+        setSubmitError(err);
+      } else if (!applyServerFieldError(err)) {
+        setSubmitError(err);
+      }
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !pending && !reloading && onOpenChange(next)}
+    >
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{t(($) => $.transition.title)}</DialogTitle>
@@ -298,15 +399,21 @@ export function CollabTransitionDialog({
                         aria-label={t(($) => $.transition.receiverKind)}
                         className="w-28"
                         value={receiver.kind}
-                        disabled={disabled}
+                        disabled={disabled || allowedKinds.length <= 1}
+                        aria-invalid={issues.receivers ? true : undefined}
                         onChange={(event) =>
                           updateReceiver(index, {
                             kind: event.target.value as Receiver["kind"],
                           })
                         }
                       >
-                        <option value="user">{t(($) => $.transition.receiverUser)}</option>
-                        <option value="agent">{t(($) => $.transition.receiverAgent)}</option>
+                        {allowedKinds.map((kind) => (
+                          <option key={kind} value={kind}>
+                            {kind === "user"
+                              ? t(($) => $.transition.receiverUser)
+                              : t(($) => $.transition.receiverAgent)}
+                          </option>
+                        ))}
                       </NativeSelect>
                       <Input
                         aria-label={t(($) => $.transition.receiverId)}
@@ -398,6 +505,17 @@ export function CollabTransitionDialog({
             </Alert>
           ) : null}
 
+          {staleBlocked ? (
+            <Alert variant="destructive">
+              <AlertCircle />
+              <AlertTitle>{t(($) => $.transition.reloadFailedTitle)}</AlertTitle>
+              <AlertDescription>
+                <span>{t(($) => $.transition.reloadFailedDesc)}</span>
+                {reloadError ? <span> {errorText(reloadError)}</span> : null}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {submitError ? (
             conflict ? (
               <CollabErrorNotice
@@ -406,10 +524,13 @@ export function CollabTransitionDialog({
                   onReload ? (
                     <button
                       type="button"
-                      className="ml-2 underline underline-offset-4"
-                      onClick={() => onReload()}
+                      className="ml-2 underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={reloading}
+                      onClick={() => void handleReload()}
                     >
-                      {t(($) => $.transition.reload)}
+                      {reloading
+                        ? t(($) => $.transition.reloading)
+                        : t(($) => $.transition.reload)}
                     </button>
                   ) : null
                 }
@@ -423,7 +544,7 @@ export function CollabTransitionDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={pending}
+              disabled={pending || reloading}
               onClick={() => onOpenChange(false)}
             >
               {t(($) => $.common.cancel)}

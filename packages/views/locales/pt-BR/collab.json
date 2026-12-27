@@ -23,7 +23,8 @@
     "not_allowed": "Esta opção não é permitida.",
     "locked": "Este requisito está bloqueado e não pode ser alterado agora.",
     "template_missing": "Nenhum modelo está disponível para este requisito.",
-    "no_permission": "Você não tem permissão para esta ação."
+    "no_permission": "Você não tem permissão para esta ação.",
+    "receiver_out_of_scope": "Este recebedor está fora do escopo de recebedores permitido para esta transição."
   },
   "errors": {
     "INVALID_FIELD": "Alguns campos são inválidos. Verifique os campos destacados.",
@@ -177,7 +178,10 @@
     "submit": "Confirmar transição",
     "submitting": "Enviando...",
     "unavailableTitle": "Transição indisponível",
-    "reload": "Recarregar"
+    "reload": "Recarregar",
+    "reloading": "Recarregando...",
+    "reloadFailedTitle": "O requisito mais recente não foi carregado",
+    "reloadFailedDesc": "O envio de dados desatualizados foi bloqueado. Recarregue novamente para tentar."
   },
   "notes": {
     "sectionTitle": "Esclarecimentos e comentários",
@@ -188,7 +192,9 @@
     "submitting": "Publicando...",
     "kind": {
       "comment": "Comentário",
-      "clarification": "Esclarecimento"
+      "clarification": "Esclarecimento",
+      "transition": "Nota da transição",
+      "unknown": "Outro"
     }
   },
   "reviews": {

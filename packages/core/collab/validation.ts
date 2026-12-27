@@ -6,6 +6,7 @@ import {
   type AttachmentValidationError,
   type CollabScope,
   type CreateRequirementInput,
+  type Receiver,
   type TransitionInput,
 } from "./types";
 import {
@@ -102,7 +103,8 @@ export type ValidationReason =
   | "not_allowed"
   | "locked"
   | "template_missing"
-  | "no_permission";
+  | "no_permission"
+  | "receiver_out_of_scope";
 
 /** Reason code -> key inside the `collab` i18n namespace. */
 export const VALIDATION_KEYS: Record<ValidationReason, string> = {
@@ -113,6 +115,7 @@ export const VALIDATION_KEYS: Record<ValidationReason, string> = {
   locked: "validation.locked",
   template_missing: "validation.template_missing",
   no_permission: "validation.no_permission",
+  receiver_out_of_scope: "validation.receiver_out_of_scope",
 };
 
 export type ValidationIssueMap = Record<string, ValidationReason>;
@@ -256,8 +259,61 @@ export interface ValidateTransitionContext {
   requirement: Pick<
     CollabRequirement,
     "state" | "allowed_actions" | "handover_locked" | "in_flight"
-  >;
+  > & {
+    roles?: CollabRequirement["roles"];
+  };
   template: RequirementTemplate | null | undefined;
+}
+
+/**
+ * Receiver kinds accepted by an edge's `receiver_scope`. An absent or empty
+ * kinds list leaves both contract receiver kinds open, matching the server.
+ */
+export function allowedReceiverKinds(
+  edge: TemplateEdge | null | undefined,
+): Receiver["kind"][] {
+  const rawKinds = edge?.receiver_scope?.kinds ?? [];
+  if (rawKinds.length === 0) return ["user", "agent"];
+  const kinds: Receiver["kind"][] = [];
+  for (const kind of rawKinds) {
+    if ((kind === "user" || kind === "agent") && !kinds.includes(kind)) {
+      kinds.push(kind);
+    }
+  }
+  return kinds;
+}
+
+/**
+ * Mirrors the server's `receiver_scope` rules for client feedback: kinds,
+ * allowed role assignees from the requirement, and explicit user IDs. The
+ * server remains the final authority.
+ */
+export function receiverScopeIssue(
+  edge: TemplateEdge | null | undefined,
+  requirement: { roles?: CollabRoleAssignment[] },
+  receiver: Receiver,
+): ValidationReason | null {
+  const scope = edge?.receiver_scope;
+  if (!scope) return null;
+  const id = (receiver.id ?? "").trim();
+  if (scope.kinds.length > 0 && !scope.kinds.includes(receiver.kind)) {
+    return "receiver_out_of_scope";
+  }
+  if (scope.roles.length > 0) {
+    const allowedRoles = new Set(scope.roles);
+    const eligibleUsers = new Set<string>();
+    for (const assignment of requirement.roles ?? []) {
+      if (!allowedRoles.has(assignment.role)) continue;
+      for (const assignee of roleAssigneeIds(assignment)) {
+        eligibleUsers.add(assignee);
+      }
+    }
+    if (!eligibleUsers.has(id)) return "receiver_out_of_scope";
+  }
+  if (scope.user_ids.length > 0 && !scope.user_ids.includes(id)) {
+    return "receiver_out_of_scope";
+  }
+  return null;
 }
 
 function edgeRequiresComment(edge: TemplateEdge | null): boolean {
@@ -310,10 +366,16 @@ export function validateTransition(
       (receiver) =>
         !receiver ||
         (receiver.kind !== "user" && receiver.kind !== "agent") ||
-        !isUuid(receiver.id),
+        !isUuid((receiver.id ?? "").trim()),
     )
   ) {
     issues.receivers = "invalid";
+  } else if (
+    receivers.some(
+      (receiver) => receiverScopeIssue(edge, requirement, receiver) !== null,
+    )
+  ) {
+    issues.receivers = "receiver_out_of_scope";
   }
 
   const requiredFieldKeys = new Set<string>(edge?.required_fields ?? []);

@@ -23,7 +23,8 @@
     "not_allowed": "この選択肢は許可されていません。",
     "locked": "この要件はロックされており、現在変更できません。",
     "template_missing": "この要件に利用できるテンプレートがありません。",
-    "no_permission": "この操作を行う権限がありません。"
+    "no_permission": "この操作を行う権限がありません。",
+    "receiver_out_of_scope": "この引き継ぎ先は、この遷移で許可された範囲外です。"
   },
   "errors": {
     "INVALID_FIELD": "一部の項目が無効です。強調表示された項目を確認してください。",
@@ -177,7 +178,10 @@
     "submit": "遷移を確定",
     "submitting": "送信中...",
     "unavailableTitle": "現在は遷移できません",
-    "reload": "再読み込み"
+    "reload": "再読み込み",
+    "reloading": "再読み込み中...",
+    "reloadFailedTitle": "最新の要件を読み込めませんでした",
+    "reloadFailedDesc": "古いデータの送信をブロックしました。再読み込みしてからお試しください。"
   },
   "notes": {
     "sectionTitle": "明確化とコメント",
@@ -188,7 +192,9 @@
     "submitting": "投稿中...",
     "kind": {
       "comment": "コメント",
-      "clarification": "明確化"
+      "clarification": "明確化",
+      "transition": "遷移メモ",
+      "unknown": "その他"
     }
   },
   "reviews": {

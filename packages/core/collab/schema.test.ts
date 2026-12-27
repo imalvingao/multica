@@ -227,6 +227,44 @@ describe("template parsing", () => {
     expect(allowedTransitionTargets(parsed, "a")).toEqual(["b", "c"]);
   });
 
+  it("parses receiver_scope kinds, roles and explicit user ids", () => {
+    const parsed = TemplateSchema.parse({
+      id: "t1",
+      edges: [
+        {
+          from: "reviewing",
+          to: "handing_over",
+          receiver_scope: {
+            kinds: ["user"],
+            roles: ["owner"],
+            user_ids: [TENANT],
+          },
+        },
+        {
+          from: "reviewing",
+          to: "closed",
+          receiver_scope: {
+            kinds: ["agent"],
+            roles: [],
+            userIds: [WORKSPACE],
+          },
+        },
+        { from: "draft", to: "reviewing" },
+      ],
+    });
+    expect(parsed.edges[0]!.receiver_scope).toEqual({
+      kinds: ["user"],
+      roles: ["owner"],
+      user_ids: [TENANT],
+    });
+    expect(parsed.edges[1]!.receiver_scope).toEqual({
+      kinds: ["agent"],
+      roles: [],
+      user_ids: [WORKSPACE],
+    });
+    expect(parsed.edges[2]!.receiver_scope).toBeUndefined();
+  });
+
   it("maps server handover flags and hides baseline-confirmed targets", () => {
     const parsed = TemplateSchema.parse({
       id: "t1",

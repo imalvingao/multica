@@ -14,6 +14,7 @@ import {
   type TransitionInput,
 } from "./types";
 import {
+  allowedReceiverKinds,
   canTransition,
   hasAction,
   isUuid,
@@ -434,6 +435,125 @@ describe("validateTransition", () => {
         req,
       ),
     ).toEqual({});
+  });
+
+  it("restricts receiver kinds to the edge receiver_scope", () => {
+    const base = makeTemplate();
+    const scoped = {
+      ...base,
+      edges: base.edges.map((edge) =>
+        edge.to === "handing_over"
+          ? {
+              ...edge,
+              receiver_scope: { kinds: ["user"], roles: [], user_ids: [] },
+            }
+          : edge,
+      ),
+    };
+    const edge = findTransitionEdge(scoped, "reviewing", "handing_over");
+    expect(allowedReceiverKinds(edge)).toEqual(["user"]);
+    expect(allowedReceiverKinds(findTransitionEdge(base, "reviewing", "handing_over"))).toEqual([
+      "user",
+      "agent",
+    ]);
+
+    const req = makeRequirement({ state: "reviewing" });
+    const agentIssues = validateTransition(
+      { to: "handing_over", receivers: [{ kind: "agent", id: AGENT }] },
+      { requirement: req, template: scoped },
+    );
+    expect(agentIssues.receivers).toBe("receiver_out_of_scope");
+    const userIssues = validateTransition(
+      { to: "handing_over", receivers: [{ kind: "user", id: USER }] },
+      { requirement: req, template: scoped },
+    );
+    expect(userIssues.receivers).toBeUndefined();
+    // Format problems keep precedence over scope feedback.
+    const invalidIssues = validateTransition(
+      { to: "handing_over", receivers: [{ kind: "agent", id: "bad" }] },
+      { requirement: req, template: scoped },
+    );
+    expect(invalidIssues.receivers).toBe("invalid");
+  });
+
+  it("validates receiver roles and explicit user_ids from receiver_scope", () => {
+    const base = makeTemplate();
+    const withScope = (scope: {
+      kinds: string[];
+      roles: string[];
+      user_ids: string[];
+    }) => ({
+      ...base,
+      edges: base.edges.map((edge) =>
+        edge.to === "handing_over" ? { ...edge, receiver_scope: scope } : edge,
+      ),
+    });
+    const req = makeRequirement({
+      state: "reviewing",
+      roles: [
+        { role: "owner", user: USER, users: [], name: null, kind: null },
+        { role: "reviewer", user: USER_2, users: [], name: null, kind: null },
+      ],
+    });
+
+    const rolesTemplate = withScope({
+      kinds: ["user", "agent"],
+      roles: ["owner"],
+      user_ids: [],
+    });
+    expect(
+      validateTransition(
+        { to: "handing_over", receivers: [{ kind: "user", id: USER }] },
+        { requirement: req, template: rolesTemplate },
+      ).receivers,
+    ).toBeUndefined();
+    expect(
+      validateTransition(
+        { to: "handing_over", receivers: [{ kind: "user", id: USER_2 }] },
+        { requirement: req, template: rolesTemplate },
+      ).receivers,
+    ).toBe("receiver_out_of_scope");
+
+    const usersTemplate = withScope({
+      kinds: ["user"],
+      roles: [],
+      user_ids: [USER_2],
+    });
+    expect(
+      validateTransition(
+        { to: "handing_over", receivers: [{ kind: "user", id: ` ${USER_2} ` }] },
+        { requirement: req, template: usersTemplate },
+      ).receivers,
+    ).toBeUndefined();
+    expect(
+      validateTransition(
+        { to: "handing_over", receivers: [{ kind: "user", id: USER }] },
+        { requirement: req, template: usersTemplate },
+      ).receivers,
+    ).toBe("receiver_out_of_scope");
+  });
+
+  it("filters receiver kinds to contract values and deduplicates them", () => {
+    const base = makeTemplate();
+    const scoped = {
+      ...base,
+      edges: base.edges.map((edge) =>
+        edge.to === "handing_over"
+          ? {
+              ...edge,
+              receiver_scope: {
+                kinds: ["agent", "agent", "unknown"],
+                roles: [],
+                user_ids: [],
+              },
+            }
+          : edge,
+      ),
+    };
+    expect(
+      allowedReceiverKinds(findTransitionEdge(scoped, "reviewing", "handing_over")),
+    ).toEqual(["agent"]);
+    expect(allowedReceiverKinds(null)).toEqual(["user", "agent"]);
   });
 
   it("reports template_missing when the template is unavailable", () => {

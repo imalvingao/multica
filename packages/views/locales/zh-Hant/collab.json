@@ -23,7 +23,8 @@
     "not_allowed": "不允許選擇此項。",
     "locked": "目前需求已鎖定，暫時無法修改。",
     "template_missing": "目前需求缺少可用的範本。",
-    "no_permission": "你沒有執行此操作的權限。"
+    "no_permission": "你沒有執行此操作的權限。",
+    "receiver_out_of_scope": "此接收人不在本次流轉允許的接收人範圍內。"
   },
   "errors": {
     "INVALID_FIELD": "部分欄位不合法，請檢查標示的欄位。",
@@ -177,7 +178,10 @@
     "submit": "確認流轉",
     "submitting": "提交中...",
     "unavailableTitle": "目前無法流轉",
-    "reload": "重新載入"
+    "reload": "重新載入",
+    "reloading": "正在重新載入...",
+    "reloadFailedTitle": "未能載入最新需求",
+    "reloadFailedDesc": "已阻止提交舊版本資料，請重新載入後再試。"
   },
   "notes": {
     "sectionTitle": "釐清與評論",
@@ -188,7 +192,9 @@
     "submitting": "提交中...",
     "kind": {
       "comment": "評論",
-      "clarification": "釐清"
+      "clarification": "釐清",
+      "transition": "流轉說明",
+      "unknown": "其他"
     }
   },
   "reviews": {

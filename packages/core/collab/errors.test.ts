@@ -5,8 +5,10 @@ import {
   COLLAB_ERROR_KEYS,
   collabErrorInfo,
   collabErrorKey,
+  collabFieldError,
   isCollabConflict,
   isCollabDenied,
+  isCollabInvalidField,
   isCollabNotFound,
   isCollabRetryable,
 } from "./errors";
@@ -43,6 +45,55 @@ describe("collab error mapping", () => {
     expect(isCollabConflict(error)).toBe(true);
     expect(isCollabRetryable(error)).toBe(false);
     expect(isCollabNotFound(error)).toBe(false);
+  });
+
+  it("maps INVALID_FIELD to normalized field-level targets", () => {
+    const invalidField = (field: string) =>
+      new ApiError("invalid", 400, "Bad Request", {
+        code: "INVALID_FIELD",
+        message: "invalid field",
+        field,
+        trace_id: "trace-10",
+        retryable: false,
+      });
+    const receivers = invalidField("receivers");
+    expect(isCollabInvalidField(receivers, "receivers")).toBe(true);
+    expect(isCollabInvalidField(receivers, "comment")).toBe(false);
+    expect(collabFieldError(receivers)).toEqual({
+      field: "receivers",
+      key: "validation.receiver_out_of_scope",
+    });
+    expect(collabFieldError(invalidField("comment"))).toEqual({
+      field: "comment",
+      key: "validation.invalid",
+    });
+    expect(collabFieldError(invalidField("fields.priority"))).toEqual({
+      field: "priority",
+      key: "validation.invalid",
+    });
+    expect(collabFieldError(invalidField("values.budget"))).toEqual({
+      field: "budget",
+      key: "validation.invalid",
+    });
+    expect(collabFieldError(invalidField("title"))).toEqual({
+      field: "title",
+      key: "validation.invalid",
+    });
+    expect(collabFieldError(invalidField("mystery"))).toEqual({
+      field: "mystery",
+      key: "validation.invalid",
+    });
+    expect(
+      collabFieldError(invalidField("fields.")),
+    ).toBeUndefined();
+    expect(
+      collabFieldError(
+        new ApiError("denied", 403, "Forbidden", {
+          code: "DENIED",
+          field: "receivers",
+        }),
+      ),
+    ).toBeUndefined();
   });
 
   it("falls back to retryability by status/code and non-Api errors", () => {

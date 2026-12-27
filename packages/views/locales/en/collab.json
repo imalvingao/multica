@@ -23,7 +23,8 @@
     "not_allowed": "This choice is not allowed.",
     "locked": "This requirement is locked and cannot be changed right now.",
     "template_missing": "No template is available for this requirement.",
-    "no_permission": "You do not have permission for this action."
+    "no_permission": "You do not have permission for this action.",
+    "receiver_out_of_scope": "This receiver is outside the allowed receiver scope for this transition."
   },
   "errors": {
     "INVALID_FIELD": "Some fields are invalid. Check the highlighted fields.",
@@ -177,7 +178,10 @@
     "submit": "Confirm transition",
     "submitting": "Submitting...",
     "unavailableTitle": "Transition unavailable",
-    "reload": "Reload"
+    "reload": "Reload",
+    "reloading": "Reloading...",
+    "reloadFailedTitle": "Latest requirement not loaded",
+    "reloadFailedDesc": "Submitting stale data is blocked. Reload again to retry."
   },
   "notes": {
     "sectionTitle": "Clarifications & comments",
@@ -188,7 +192,9 @@
     "submitting": "Posting...",
     "kind": {
       "comment": "Comment",
-      "clarification": "Clarification"
+      "clarification": "Clarification",
+      "transition": "Transition note",
+      "unknown": "Other"
     }
   },
   "reviews": {

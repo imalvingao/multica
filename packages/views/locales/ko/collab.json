@@ -23,7 +23,8 @@
     "not_allowed": "허용되지 않는 선택입니다.",
     "locked": "이 요구사항은 잠겨 있어 지금은 변경할 수 없습니다.",
     "template_missing": "이 요구사항에 사용할 템플릿이 없습니다.",
-    "no_permission": "이 작업을 수행할 권한이 없습니다."
+    "no_permission": "이 작업을 수행할 권한이 없습니다.",
+    "receiver_out_of_scope": "이 수신자는 이번 전환에서 허용된 수신자 범위를 벗어났습니다."
   },
   "errors": {
     "INVALID_FIELD": "일부 필드가 올바르지 않습니다. 표시된 필드를 확인하세요.",
@@ -177,7 +178,10 @@
     "submit": "전환 확인",
     "submitting": "제출 중...",
     "unavailableTitle": "지금은 전환할 수 없습니다",
-    "reload": "새로 고침"
+    "reload": "새로 고침",
+    "reloading": "새로 고치는 중...",
+    "reloadFailedTitle": "최신 요구사항을 불러오지 못했습니다",
+    "reloadFailedDesc": "오래된 데이터 제출이 차단되었습니다. 다시 새로 고친 후 시도하세요."
   },
   "notes": {
     "sectionTitle": "명확화 및 댓글",
@@ -188,7 +192,9 @@
     "submitting": "게시 중...",
     "kind": {
       "comment": "댓글",
-      "clarification": "명확화"
+      "clarification": "명확화",
+      "transition": "전환 메모",
+      "unknown": "기타"
     }
   },
   "reviews": {

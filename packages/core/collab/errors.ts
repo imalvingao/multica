@@ -105,6 +105,46 @@ export function isCollabRetryable(error: unknown): boolean {
   return collabErrorInfo(error).retryable;
 }
 
+export function isCollabInvalidField(error: unknown, field: string): boolean {
+  const info = collabErrorInfo(error);
+  return info.code === "INVALID_FIELD" && info.field === field;
+}
+
+export interface CollabFieldError {
+  /** Normalized field name: `receivers`, `comment`, or a template field key. */
+  field: string;
+  /** i18n key relative to the `collab` namespace. */
+  key: string;
+}
+
+/**
+ * Maps a server `INVALID_FIELD` response to the form control that should show
+ * it. Field values arrive as `values.<key>` (server) or `fields.<key>`
+ * (client/contract sync), and are normalized to `<key>`; other fields are
+ * returned as-is so callers can match them against their rendered controls and
+ * keep the generic error fallback for unknown fields.
+ */
+export function collabFieldError(
+  error: unknown,
+): CollabFieldError | undefined {
+  const info = collabErrorInfo(error);
+  if (info.code !== "INVALID_FIELD" || !info.field) return undefined;
+  if (info.field === "receivers") {
+    return { field: "receivers", key: "validation.receiver_out_of_scope" };
+  }
+  if (info.field === "comment") {
+    return { field: "comment", key: "validation.invalid" };
+  }
+  if (
+    info.field.startsWith("fields.") ||
+    info.field.startsWith("values.")
+  ) {
+    const key = info.field.slice(info.field.indexOf(".") + 1);
+    return key ? { field: key, key: "validation.invalid" } : undefined;
+  }
+  return { field: info.field, key: "validation.invalid" };
+}
+
 function looksLikeDuplicateTitle(field: string | undefined, message: string | undefined): boolean {
   if (field !== "title" || !message) return false;
   return /duplicate|already\s+exists?|exists|unique|重名|已存在|重复/i.test(message);

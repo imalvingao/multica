@@ -23,7 +23,8 @@
     "not_allowed": "Ce choix n'est pas autorisé.",
     "locked": "Cette exigence est verrouillée et ne peut pas être modifiée pour le moment.",
     "template_missing": "Aucun modèle n'est disponible pour cette exigence.",
-    "no_permission": "Vous n'avez pas la permission d'effectuer cette action."
+    "no_permission": "Vous n'avez pas la permission d'effectuer cette action.",
+    "receiver_out_of_scope": "Ce destinataire n'est pas dans la portée autorisée pour cette transition."
   },
   "errors": {
     "INVALID_FIELD": "Certains champs sont invalides. Vérifiez les champs signalés.",
@@ -177,7 +178,10 @@
     "submit": "Confirmer la transition",
     "submitting": "Envoi...",
     "unavailableTitle": "Transition indisponible",
-    "reload": "Recharger"
+    "reload": "Recharger",
+    "reloading": "Rechargement...",
+    "reloadFailedTitle": "Dernière exigence non chargée",
+    "reloadFailedDesc": "L'envoi de données obsolètes est bloqué. Rechargez à nouveau pour réessayer."
   },
   "notes": {
     "sectionTitle": "Clarifications et commentaires",
@@ -188,7 +192,9 @@
     "submitting": "Publication...",
     "kind": {
       "comment": "Commentaire",
-      "clarification": "Clarification"
+      "clarification": "Clarification",
+      "transition": "Note de transition",
+      "unknown": "Autre"
     }
   },
   "reviews": {

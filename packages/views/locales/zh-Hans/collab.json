@@ -23,7 +23,8 @@
     "not_allowed": "不允许选择此项。",
     "locked": "当前需求已锁定，暂时无法修改。",
     "template_missing": "当前需求缺少可用的模板。",
-    "no_permission": "你没有执行此操作的权限。"
+    "no_permission": "你没有执行此操作的权限。",
+    "receiver_out_of_scope": "该接收人不在本次流转允许的接收人范围内。"
   },
   "errors": {
     "INVALID_FIELD": "部分字段不合法，请检查标出的字段。",
@@ -177,7 +178,10 @@
     "submit": "确认流转",
     "submitting": "提交中...",
     "unavailableTitle": "当前无法流转",
-    "reload": "重新加载"
+    "reload": "重新加载",
+    "reloading": "正在重新加载...",
+    "reloadFailedTitle": "未能加载最新需求",
+    "reloadFailedDesc": "已阻止提交旧版本数据，请重新加载后再试。"
   },
   "notes": {
     "sectionTitle": "澄清与评论",
@@ -188,7 +192,9 @@
     "submitting": "提交中...",
     "kind": {
       "comment": "评论",
-      "clarification": "澄清"
+      "clarification": "澄清",
+      "transition": "流转说明",
+      "unknown": "其他"
     }
   },
   "reviews": {
