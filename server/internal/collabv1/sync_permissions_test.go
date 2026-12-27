@@ -338,6 +338,131 @@ func (s *failAfterPolicyStore) ListByTenant(ctx context.Context, tenantID string
 	return s.inner.ListByTenant(ctx, tenantID)
 }
 
+// denyAfterPolicyStore returns the inner store's policies on the first
+// ListByTenant call and adds a project-scoped sync.read deny on every later
+// call. It simulates a normal permission revocation between the route guard
+// and the handler's pre-list re-check without any policy store error.
+type denyAfterPolicyStore struct {
+	inner PolicyStore
+	calls atomic.Int32
+	deny  Policy
+}
+
+func (s *denyAfterPolicyStore) ListByTenant(ctx context.Context, tenantID string) ([]Policy, error) {
+	policies, err := s.inner.ListByTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if s.calls.Add(1) > 1 {
+		policies = append(policies, s.deny)
+	}
+	return policies, nil
+}
+
+// hideAfterDirectory delegates the first LoadAccess call to the inner
+// directory and reports the scope as not found afterwards, simulating a
+// project becoming private or losing visibility mid-request.
+type hideAfterDirectory struct {
+	inner Directory
+	calls atomic.Int32
+}
+
+func (d *hideAfterDirectory) ResolveIdentity(ctx context.Context, p middleware.Principal, tenantHint string) (Identity, *Error) {
+	return d.inner.ResolveIdentity(ctx, p, tenantHint)
+}
+
+func (d *hideAfterDirectory) LoadAccess(ctx context.Context, id Identity, scope Scope) (Access, *Error) {
+	if d.calls.Add(1) > 1 {
+		return Access{}, ErrNotFound()
+	}
+	return d.inner.LoadAccess(ctx, id, scope)
+}
+
+func TestSyncHTTPPermissionsRecheckRevocation(t *testing.T) {
+	h, _, _ := newSyncMemoryHarness(t)
+	projA := h.projAScope()
+	projQuery := h.scopeQuery(projA)
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Revoked Sprint", "start_at": "2027-01-04T00:00:00Z",
+	}), writeHeaders("sync-perm-revoke-iter", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+
+	store := &denyAfterPolicyStore{
+		inner: h.policies,
+		deny: Policy{
+			ID: testUUID(t, 2401), TenantID: h.tenantA, Scope: projA,
+			Action: PermSyncRead, SubjectKind: SubjectUser, SubjectID: h.memberA, Effect: EffectDeny,
+		},
+	}
+	h.rt.Authorizer().Policies = store
+	h.audit.Reset()
+
+	// The route guard sees the original policies and allows the request; the
+	// handler's pre-list re-check sees the normal sync.read deny and must
+	// reject with the original error and one denial audit instead of returning
+	// items with permissions.sync.read=false.
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery, humanP(h.memberA), "", nil)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
+	requireNoSyncPermissions(t, rec)
+	var errBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("error response is not JSON: %v body=%s", err, rec.Body.String())
+	}
+	if _, ok := errBody["items"]; ok {
+		t.Fatalf("denied GET /sync must not return items: %s", rec.Body.String())
+	}
+	if store.calls.Load() < 2 {
+		t.Fatalf("policy store calls = %d, want guard plus pre-list re-check", store.calls.Load())
+	}
+	records := h.audit.Records()
+	if len(records) != 1 {
+		t.Fatalf("re-check denial audit records = %d, want 1: %+v", len(records), records)
+	}
+	last := records[0]
+	if last.Result != "denied" || last.Action != string(PermSyncRead) || last.ReasonCode != CodeDenied {
+		t.Errorf("re-check denial audit = %+v", last)
+	}
+}
+
+func TestSyncHTTPPermissionsRecheckVisibility(t *testing.T) {
+	h, _, _ := newSyncMemoryHarness(t)
+	projA := h.projAScope()
+	projQuery := h.scopeQuery(projA)
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Hidden Sprint", "start_at": "2027-01-04T00:00:00Z",
+	}), writeHeaders("sync-perm-hidden-iter", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+
+	directory := &hideAfterDirectory{inner: h.dir}
+	h.rt.Authorizer().Directory = directory
+	h.audit.Reset()
+
+	// The route guard still sees the project; the handler's pre-list re-check
+	// sees it as hidden/private and must return 404 with one denial audit
+	// instead of returning items and permissions.
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery, humanP(h.memberA), "", nil)
+	assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	requireNoSyncPermissions(t, rec)
+	var errBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("error response is not JSON: %v body=%s", err, rec.Body.String())
+	}
+	if _, ok := errBody["items"]; ok {
+		t.Fatalf("hidden GET /sync must not return items: %s", rec.Body.String())
+	}
+	if directory.calls.Load() < 2 {
+		t.Fatalf("directory LoadAccess calls = %d, want guard plus pre-list re-check", directory.calls.Load())
+	}
+	records := h.audit.Records()
+	if len(records) != 1 {
+		t.Fatalf("re-check hiding audit records = %d, want 1: %+v", len(records), records)
+	}
+	last := records[0]
+	if last.Result != "denied" || last.Action != string(PermSyncRead) || last.ReasonCode != CodeNotFound {
+		t.Errorf("re-check hiding audit = %+v", last)
+	}
+}
+
 func TestSyncHTTPPermissionsMetadataMemory(t *testing.T) {
 	h, _, _ := newSyncMemoryHarness(t)
 	projA := h.projAScope()
@@ -574,4 +699,37 @@ func TestSyncHTTPPermissionsMetadataMemory(t *testing.T) {
 	rec = fresh.do(http.MethodGet, APIPrefix+"/sync?"+fresh.scopeQuery(freshProj), humanP(fresh.memberA), "", nil)
 	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
 	requireNoSyncPermissions(t, rec)
+}
+
+func TestSyncHTTPPermissionsRetryMetadataFailure(t *testing.T) {
+	h, _, _ := newSyncMemoryHarness(t)
+	projA := h.projAScope()
+	projQuery := h.scopeQuery(projA)
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Retry Metadata Failure Sprint", "start_at": "2027-01-04T00:00:00Z",
+	}), writeHeaders("sync-perm-retry-fail-iter", ""))
+	decodeSuccess(t, rec, http.StatusCreated)
+
+	// sync.read succeeds for both the route guard and pre-list re-check; the
+	// read-only sync.retry metadata evaluation then hits a policy store error
+	// and must fail closed without items, permissions, or audit records.
+	store := &failAfterPolicyStore{inner: h.policies, failAfter: 2}
+	h.rt.Authorizer().Policies = store
+	h.audit.Reset()
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery, humanP(h.memberA), "", nil)
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	requireNoSyncPermissions(t, rec)
+	var errBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatalf("error response is not JSON: %v body=%s", err, rec.Body.String())
+	}
+	if _, ok := errBody["items"]; ok {
+		t.Fatalf("failed GET /sync must not return items: %s", rec.Body.String())
+	}
+	if store.calls.Load() < 3 {
+		t.Fatalf("policy store calls = %d, want guard, re-check, and retry metadata", store.calls.Load())
+	}
+	if records := h.audit.Records(); len(records) != 0 {
+		t.Fatalf("read-only metadata failure wrote audit records: %+v", records)
+	}
 }

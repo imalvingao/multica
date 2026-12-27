@@ -1178,14 +1178,18 @@ subjects, roles, or unrelated permission keys are exposed.
 Evaluating the metadata is read-only: it writes no audit records and grants no
 access. The server still authorizes each `GET /sync` and
 `POST /sync/{event}/retry` independently; denials keep their existing status
-codes and audit behavior. When `sync.read` is not effective on the requested
-scope, `GET /sync` returns the existing error (`403 DENIED` for a readable
-scope without permission, or `404 NOT_FOUND` for a hidden, cross-tenant, or
-cross-scope target) and no `permissions` object; clients must treat both
-`sync.read` and `sync.retry` as false for that scope. A failed metadata
-evaluation (for example an unavailable policy store) fails closed with
-`500 INTERNAL` and no `permissions` object. `POST /sync/{event}/retry` keeps
-its existing response shape and never carries `permissions`.
+codes and audit behavior. Before reading the list, `GET /sync` re-validates
+`sync.read` for the exact scope, so a revocation or visibility change observed
+during the request also returns the existing error with no `items` or
+`permissions` and the existing single denial audit. When `sync.read` is not
+effective on the requested scope, `GET /sync` returns the existing error
+(`403 DENIED` for a readable scope without permission, or `404 NOT_FOUND` for a
+hidden, cross-tenant, or cross-scope target) and no `permissions` object;
+clients must treat both `sync.read` and `sync.retry` as false for that scope. A
+failed metadata evaluation (for example an unavailable policy store) fails
+closed with `500 INTERNAL` and no `permissions` object.
+`POST /sync/{event}/retry` keeps its existing response shape and never carries
+`permissions`.
 
 Decisions are not cached server-side and may change between requests after
 policy create/update/delete, membership, role, or agent delegation changes.
@@ -3107,20 +3111,25 @@ Envelope and baseline event sample:
   replaces the default key and a deny on `acceptance.user_confirm` wins.
 - List responses include `trace_id` alongside `items` and `next_cursor`.
 - `GET /sync` list responses include `permissions` (`sync.read`, `sync.retry`)
-  evaluated per request by `Authorizer.EffectiveSyncPermissions` with the same
-  decision order as `AuthorizeScope`: tenant mode, platform-admin audit-only
-  default, tenant boundary, directory access, catalog constraints, deny-wins
-  policies, agent delegation (explicit agent grant plus effective-user
-  decision), and default role grants. Evaluating the metadata writes no audit
-  records and grants no access; enforcement of `GET /sync` and
-  `POST /sync/{event}/retry` is unchanged. `sync.retry` is reported `false`
-  when `sync.read` is not effective, matching retry's visibility-before-action
-  order. Metadata evaluation failures fail closed with `500 INTERNAL` and no
-  `permissions` object. `GET /policies` exposes admin-only explicit policy
-  rows and `POST /resolve` resolves role assignees; neither provides a
-  non-audited effective caller permission read, so this backward-compatible
-  metadata field is the reusable authoritative source and requires no new
-  endpoint, table, or migration.
+  evaluated per request with the same decision order as `AuthorizeScope`:
+  tenant mode, platform-admin audit-only default, tenant boundary, directory
+  access, catalog constraints, deny-wins policies, agent delegation (explicit
+  agent grant plus effective-user decision), and default role grants. Before
+  reading the list, `AuthorizeEffectiveSyncPermissions` re-runs the enforcing
+  `sync.read` scope decision, so a revocation or visibility change observed
+  after the route guard returns the original 403/404 error and one denial
+  audit record with no `items` or `permissions`. On success `sync.read` is
+  true and `sync.retry` is evaluated read-only from the same resolved access
+  and decision kernel, writing no audit records and granting no access;
+  `Authorizer.EffectiveSyncPermissions` remains the read-only decision helper.
+  Enforcement of `POST /sync/{event}/retry` is unchanged. `sync.retry` is
+  reported `false` when `sync.read` is not effective, matching retry's
+  visibility-before-action order. Metadata evaluation failures fail closed
+  with `500 INTERNAL` and no `permissions` object. `GET /policies` exposes
+  admin-only explicit policy rows and `POST /resolve` resolves role assignees;
+  neither provides a non-audited effective caller permission read, so this
+  backward-compatible metadata field is the reusable authoritative source and
+  requires no new endpoint, table, or migration.
 - Errors use one envelope (`code`, `message`, optional `field`, `trace_id`,
   `retryable`) for all 19 catalog error codes; there is no separate data
   wrapper on errors.
@@ -3656,7 +3665,10 @@ tests for the people slice:
   policy-store failure fail-closed; HTTP `GET /sync` metadata for authorized,
   denied, cross-tenant, cross-scope, and agent identities, no metadata on
   errors, decision changes after policy allow/deny/delete, retry alignment,
-  and existing sync GET/retry regression; PostgreSQL integration with
+  pre-list re-check rejection for a normal mid-request revocation or
+  visibility loss with one denial audit and no items or permissions
+  (`TestSyncHTTPPermissionsRecheck*`), and existing sync GET/retry
+  regression; PostgreSQL integration with
   `PGPolicyStore` and `PGSyncStore` for persisted grants, deny/revoke/restore,
   cross-scope hiding, guest denial, and agent metadata
   (`TestEffectiveScopePermission*`, `TestEffectiveSyncPermissions*`,

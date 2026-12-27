@@ -88,10 +88,12 @@ func (rt *Router) handleListSync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, aerr)
 		return
 	}
-	// Effective permission metadata is evaluated through the same decision
-	// kernel as the guard, without writing audit records. Internal failures
-	// fail closed instead of returning a partial or misleading snapshot.
-	permissions, aerr := rt.authz.EffectiveSyncPermissions(r.Context(), id, scope)
+	// Re-run the enforcing sync.read scope decision immediately before listing
+	// so a revocation or visibility change after the route guard rejects with
+	// the original 403/404 semantics and one denial audit record instead of
+	// returning records with a misleading snapshot. Once sync.read is allowed,
+	// the sync.retry metadata decision is read-only.
+	permissions, aerr := rt.authz.AuthorizeEffectiveSyncPermissions(r.Context(), id, scope)
 	if aerr != nil {
 		WriteError(w, r, aerr)
 		return

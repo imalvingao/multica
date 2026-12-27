@@ -579,6 +579,13 @@ func (a *Authorizer) EffectiveScopePermission(ctx context.Context, id Identity, 
 	if err := a.checkAccess(id, scope, access, false); err != nil {
 		return false, nil
 	}
+	return a.decidePermission(ctx, id, access, scope, perm)
+}
+
+// decidePermission applies the catalog constraints and policy/default decision
+// for an already-resolved access view. It writes no audit records and grants no
+// access; an internal policy-store failure is returned so callers fail closed.
+func (a *Authorizer) decidePermission(ctx context.Context, id Identity, access Access, scope Scope, perm Permission) (bool, *Error) {
 	ps, ok := LookupPermission(perm)
 	if !ok {
 		return false, nil
@@ -607,6 +614,27 @@ func (a *Authorizer) EffectiveSyncPermissions(ctx context.Context, id Identity, 
 		return SyncPermissions{}, err
 	}
 	return SyncPermissions{Read: read, Retry: read && retry}, nil
+}
+
+// AuthorizeEffectiveSyncPermissions re-checks enforcing sync.read access for
+// the exact request scope immediately before a sync list query and returns the
+// caller's effective sync.read and sync.retry decisions. A denial or visibility
+// change observed on this re-check follows the normal enforcement path: the
+// original 403/404 error is returned and one denial audit record is written, so
+// a request can never return records with sync.read reported false. When
+// sync.read is allowed, sync.retry is evaluated read-only from the same
+// resolved access and decision kernel; a successful call writes no audit
+// records and grants no access.
+func (a *Authorizer) AuthorizeEffectiveSyncPermissions(ctx context.Context, id Identity, scope Scope) (SyncPermissions, *Error) {
+	access, err := a.authorizeScope(ctx, id, PermSyncRead, scope)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	retry, err := a.decidePermission(ctx, id, access, scope, PermSyncRetry)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	return SyncPermissions{Read: true, Retry: retry}, nil
 }
 
 // AuthorizeObject authorizes an item/action operation on a resource. The
