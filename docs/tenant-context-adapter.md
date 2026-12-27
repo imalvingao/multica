@@ -25,7 +25,7 @@ request. Values are trimmed and lower-cased. Any value other than `dual` or
 | Access point | Location | Legacy checks retained |
 | --- | --- | --- |
 | Task-token revocation | `server/internal/middleware/auth.go` (`Auth`) | Revoked token returns `401 {"error":"token revoked","code":"token_revoked"}`. A missing epoch row defaults to epoch 1; an epoch lookup error or a mismatching epoch returns the same 401. |
-| Task-token lookup failures | `server/internal/middleware/auth.go` (`Auth`) | Not found returns `401 {"error":"invalid token"}`; lookup unavailable returns `503`; canceled request returns `499`. These remain before the gate and are unchanged in all modes. |
+| Task-token lookup failures | `server/internal/middleware/auth.go` (`Auth`) | Not found returns `401 {"error":"invalid token"}`; lookup unavailable returns `503`; canceled request returns `499`. These remain before the gate and are unchanged in all modes. An expired token has no lookup row, so it takes this `not found` branch and is rejected before the gate; it is not shadow-compared online (the adapter covers the same outcome in the revocation comparison set). |
 | Workspace tenant context | `server/internal/middleware/workspace.go` (`RequireWorkspaceMember` chain) | Missing tenant context returns `404 not_found`. A non-empty `X-Tenant-ID` that differs from the workspace tenant returns `403 forbidden`. A `task_token` actor whose `X-Task-Tenant-ID` differs from the workspace tenant returns `401 token_revoked`. Suspended tenants return `403 tenant_suspended`; other non-active statuses return `404 not_found`. Restricted guests with a non-guest role return `404 not_found`. Human memberships that are not active (except a restricted guest acting as guest) return `404 not_found`. |
 
 Checks that run before the tenant hooks (token binding to workspace, PAT
@@ -83,36 +83,44 @@ replace it to exercise gate latching and fallback.
 
 | Verdict | Condition | Effect |
 | --- | --- | --- |
-| `match` | Both allow or both deny identically | None. |
-| `stricter` | Legacy allows, port denies | None. The port decision is only used in `tenant` mode; `dual` still returns the legacy allow. |
-| `expansion` | Legacy denies, port allows | Latches the gate and logs an error. The response is the legacy denial. |
-| `unexplained` | Both deny but status, code, or message differs | Latches the gate and logs an error. The response is the legacy denial. |
-| `legacy` | `legacy` mode, or the gate is already latched | Returns the legacy decision. |
+| `match` | Both allow or both deny identically | None. While open, `tenant` mode uses the port decision. |
+| `expansion` | Legacy denies, port allows | Latches the gate and logs a warning and an error. Returns the legacy denial in both `dual` and `tenant` mode. |
+| `unexplained` | Legacy allows while the port denies, or both deny with a different status, code, or message | Latches the gate and logs a warning and an error. No stricter-denial exception is approved in the current baseline, so a narrowing difference is treated as unexplained. Returns the legacy decision in both `dual` and `tenant` mode. |
+| `legacy` | `legacy` mode | Returns the legacy decision. The gate is not consulted and does not latch. |
+| `stopped_fallback` | Gate already latched | Returns the legacy decision built by the current mode's path. |
 
 In `dual` mode the gate always returns the legacy decision. In `tenant` mode
-it returns the port decision only while open and not latched. Once latched,
-every later request in the process falls back to the legacy decision; the gate
-does not reset itself. `Gate.Reset()` exists for tests.
+it returns the port decision only while open and not latched. Falling back
+means using the legacy decision computed by the current mode: the middleware
+still runs the tenant-context and epoch checks and still builds both
+decisions, and only the enforcement result switches to the legacy one. It does
+not switch the request to `legacy` mode. Once latched, every later request in
+the process falls back in the same way; the gate does not reset itself.
+`Gate.Reset()` exists for tests and controlled operator restarts. The latch is
+process-wide and shared across stages (workspace tenant checks and task-token
+epoch checks); restarting the process clears it.
 
 Observability is structured logging through `log/slog`:
 
-- Non-match verdicts log a warning `tenantctx shadow decision difference`.
-- An expansion or unexplained difference logs an error
+- Every non-match verdict logs a warning `tenantctx shadow decision difference`.
+- A latched difference (expansion or unexplained) additionally logs an error
   `tenantctx switch stopped; falling back to legacy decision`.
-- Stricter differences log a warning and do not stop the switch.
 - Fields are `mode`, `stage`, `verdict`, `old_allow`, `old_status`,
   `old_code`, `new_allow`, `new_status`, `new_code`, and `switch_stopped`.
   Request paths, user IDs, tenant IDs, and tokens are not logged.
 
 ## 5. Revocation comparison set
 
-`tenantctx.RevocationSet()` returns a fixed matrix of 24 scenarios with the
-expected decision for each mode. `CheckRevocationSet(ctx, port)` runs every
-scenario in `legacy`, `dual`, and `tenant` and returns mismatches.
+`tenantctx.RevocationSet()` returns a fixed matrix of 24 scenarios (9 token
+and 15 workspace) with the expected decision for each mode.
+`CheckRevocationSet(ctx, port)` runs every scenario in `legacy`, `dual`, and
+`tenant` (72 comparisons) and returns mismatches. Tests lock the exact count,
+the full scenario ID list, uniqueness, and stage distribution.
 
 Token scenarios: active token, revoked token, expired token, bumped epoch,
 epoch lookup error, missing epoch row at the default epoch, missing epoch row
-at a non-default epoch, and token lookup unavailable.
+at a non-default epoch, token lookup unavailable, and canceled token request
+(`499`).
 
 Workspace scenarios: removed member, missing tenant context, forged and
 matching `X-Tenant-ID`, task-token tenant mismatch and match, human membership
@@ -125,6 +133,23 @@ The middleware acceptance tests drive the same cases end to end through the
 `Auth` → `RequireWorkspaceMember` chain with a fake database and assert the
 HTTP status, JSON error, error code, and that no extra queries run in `legacy`
 mode.
+
+### Evidence layers
+
+The three test layers cover different things and are not interchangeable:
+
+- **Port evidence**: `CheckRevocationSet` compares `tenantctx.Adapter`
+  decisions for all 24 scenarios against the expected decisions in every mode.
+  It does not execute SQL or HTTP.
+- **HTTP evidence**: middleware tests run the real `Auth` and workspace
+  middleware chain with a fake database and injected `tenantScopePort` where
+  needed. They cover middleware wiring, response shape, query counts, and
+  latching/fallback behavior, not a real PostgreSQL database.
+- **Shadow evidence**: gate tests compare legacy and port decisions and verify
+  latching, the shared cross-stage latch, and structured logs. Online shadow
+  comparison covers the workspace tenant stage and task-token epoch/revocation
+  stages. Token lookup failures (`not found`/expired, unavailable, canceled)
+  return before the gate and are not shadow-compared online.
 
 ## 6. Verification
 
@@ -160,7 +185,8 @@ DATABASE_URL="postgres://x@127.0.0.1:1/x?sslmode=disable" \
   authority.
 - The gate latch is process-local and permanent until restart. A deployment
   that sees an expansion or unexplained difference logs the event and should
-  stay on `dual` until the difference is explained.
+  stay on `dual` until the difference is explained. Restarting the process
+  clears the latch.
 - The middleware tests use an in-memory fake database. A real PostgreSQL
   instance with the tenant migrations is not exercised here; the queries
   themselves are unchanged from the existing middleware.

@@ -54,8 +54,8 @@ func TestAdapterMatchesRevocationSet(t *testing.T) {
 		}
 		t.Fatalf("adapter has %d revocation-set mismatches", len(mismatches))
 	}
-	if got := len(RevocationSet()); got < 20 {
-		t.Fatalf("revocation set has %d scenarios, expected at least 20", got)
+	if got := len(RevocationSet()); got != 24 {
+		t.Fatalf("revocation set has %d scenarios, expected 24", got)
 	}
 }
 
@@ -97,7 +97,39 @@ func TestCheckRevocationSetDetectsExpandedPort(t *testing.T) {
 }
 
 func TestRevocationSetCoversAcceptanceScenarios(t *testing.T) {
+	wantIDs := []string{
+		"token_active",
+		"token_revoked",
+		"token_expired",
+		"token_epoch_bumped",
+		"token_epoch_lookup_error",
+		"token_epoch_default_missing_row",
+		"token_epoch_default_missing_row_nondefault",
+		"token_lookup_unavailable",
+		"token_request_canceled",
+		"workspace_member_removed",
+		"workspace_tenant_context_missing",
+		"request_tenant_header_mismatch",
+		"request_tenant_header_match",
+		"task_token_tenant_mismatch",
+		"task_token_tenant_match",
+		"tenant_membership_removed_human",
+		"tenant_membership_left_human",
+		"tenant_membership_removed_task_token",
+		"tenant_restricted_guest_non_guest_role",
+		"tenant_restricted_guest_guest_role",
+		"tenant_suspended",
+		"tenant_pending_review",
+		"tenant_status_unknown",
+		"workspace_active_member",
+	}
+	want := map[string]bool{}
+	for _, id := range wantIDs {
+		want[id] = true
+	}
+
 	ids := map[string]bool{}
+	tokenCount, workspaceCount := 0, 0
 	for _, sc := range RevocationSet() {
 		if sc.ID == "" || sc.Description == "" {
 			t.Fatalf("scenario missing id or description: %+v", sc)
@@ -106,22 +138,27 @@ func TestRevocationSetCoversAcceptanceScenarios(t *testing.T) {
 			t.Fatalf("duplicate scenario id %q", sc.ID)
 		}
 		ids[sc.ID] = true
+		if !want[sc.ID] {
+			t.Errorf("unexpected scenario id %q", sc.ID)
+		}
+		switch sc.Stage {
+		case stageToken:
+			tokenCount++
+		case stageWorkspace:
+			workspaceCount++
+		default:
+			t.Errorf("scenario %q has unexpected stage %q", sc.ID, sc.Stage)
+		}
 	}
-	required := []string{
-		"token_revoked",
-		"token_expired",
-		"token_epoch_bumped",
-		"request_tenant_header_mismatch",
-		"task_token_tenant_mismatch",
-		"tenant_membership_removed_human",
-		"tenant_membership_left_human",
-		"tenant_suspended",
-		"tenant_pending_review",
-		"workspace_member_removed",
-	}
-	for _, id := range required {
+	for _, id := range wantIDs {
 		if !ids[id] {
 			t.Errorf("revocation set is missing required scenario %q", id)
 		}
+	}
+	if tokenCount != 9 || workspaceCount != 15 {
+		t.Errorf("scenario counts = %d token + %d workspace, want 9 + 15", tokenCount, workspaceCount)
+	}
+	if len(ids) != len(wantIDs) {
+		t.Errorf("scenario count = %d, want %d", len(ids), len(wantIDs))
 	}
 }

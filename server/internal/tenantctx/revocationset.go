@@ -61,6 +61,7 @@ func RevocationSet() []Scenario {
 	tokenRevoked := Deny(401, "token_revoked", "token revoked")
 	invalidToken := Deny(401, "", "invalid token")
 	lookupUnavailable := Deny(503, "", "task token lookup unavailable")
+	canceledRequest := Deny(499, "", "")
 
 	activeWorkspace := func() WorkspaceFacts {
 		return WorkspaceFacts{
@@ -124,6 +125,12 @@ func RevocationSet() []Scenario {
 			Description:  "task token store failure is reported as unavailable in every mode",
 			Token:        TokenFacts{State: TokenLookupUnavailable},
 			ExpectLegacy: lookupUnavailable, ExpectDual: lookupUnavailable, ExpectTenant: lookupUnavailable,
+		},
+		{
+			ID: "token_request_canceled", Stage: stageToken,
+			Description:  "canceled task token request is reported as client closed request in every mode",
+			Token:        TokenFacts{State: TokenRequestCanceled},
+			ExpectLegacy: canceledRequest, ExpectDual: canceledRequest, ExpectTenant: canceledRequest,
 		},
 
 		// Workspace membership and tenant-context stage.

@@ -15,16 +15,14 @@ const (
 	VerdictLegacy Verdict = "legacy"
 	// VerdictMatch means both implementations returned the same outcome.
 	VerdictMatch Verdict = "match"
-	// VerdictStricter means legacy allowed the request and the port denied it.
-	// The allowed set shrinks, which is an explained difference and does not
-	// stop the switch.
-	VerdictStricter Verdict = "stricter"
 	// VerdictExpansion means legacy denied the request and the port allowed it.
 	// The allowed set widens, which always stops the switch.
 	VerdictExpansion Verdict = "expansion"
-	// VerdictUnexplained means both implementations denied the request with a
-	// different status, code or message. The difference is not explained, so
-	// it stops the switch.
+	// VerdictUnexplained means the decisions differ without an approved rule:
+	// either legacy allowed while the port denied, or both denied with a
+	// different status, code or message. No stricter-denial exception is
+	// approved in the current baseline, so a shrinking decision is also
+	// unexplained and stops the switch.
 	VerdictUnexplained Verdict = "unexplained"
 	// VerdictStoppedFallback means the switch had already stopped; the legacy
 	// decision was returned.
@@ -110,10 +108,9 @@ func (g *Gate) Decide(mode Mode, stage string, oldDecision, newDecision Decision
 			"new_code", newDecision.Code,
 			"switch_stopped", latch,
 		}
+		slog.Warn("tenantctx shadow decision difference", attrs...)
 		if latch {
 			slog.Error("tenantctx switch stopped; falling back to legacy decision", attrs...)
-		} else {
-			slog.Warn("tenantctx shadow decision difference", attrs...)
 		}
 	}
 
@@ -130,11 +127,13 @@ func classify(oldDecision, newDecision Decision) Verdict {
 	if oldDecision.Allow && newDecision.Allow {
 		return VerdictMatch
 	}
-	if oldDecision.Allow && !newDecision.Allow {
-		return VerdictStricter
-	}
 	if !oldDecision.Allow && newDecision.Allow {
 		return VerdictExpansion
+	}
+	if oldDecision.Allow != newDecision.Allow {
+		// Legacy allows while the port denies. No stricter-denial exception
+		// is approved in the current baseline, so this is unexplained.
+		return VerdictUnexplained
 	}
 	if oldDecision.Status == newDecision.Status &&
 		oldDecision.Code == newDecision.Code &&

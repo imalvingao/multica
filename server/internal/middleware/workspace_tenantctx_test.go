@@ -687,8 +687,11 @@ func TestWorkspaceTenantContextGateLatchesAndFallsBackToLegacy(t *testing.T) {
 		t.Fatalf("unexpected stop event: %+v", event)
 	}
 
-	// Now the port would reject a valid request (a stricter decision), but the
-	// latched gate returns the legacy decision, which allows it.
+	// Now the port would reject a valid request (a narrowing decision), but the
+	// latched gate returns the legacy decision, which allows it. The current
+	// mode's epoch and tenant-context checks still run; fallback must not switch
+	// the request to legacy mode.
+	epochBefore, tctxBefore := fake.epochCalls, fake.tctxCalls
 	req = taskTokenRequest(map[string]string{
 		"X-Workspace-ID": tenantTestWorkspace,
 		"X-Tenant-ID":    tenantTestTenantA,
@@ -697,5 +700,57 @@ func TestWorkspaceTenantContextGateLatchesAndFallsBackToLegacy(t *testing.T) {
 	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK || !called {
 		t.Fatalf("latched fallback: status=%d called=%v body=%s", rr.Code, called, rr.Body.String())
+	}
+	if fake.epochCalls <= epochBefore || fake.tctxCalls <= tctxBefore {
+		t.Fatalf("latched tenant request skipped checks: epoch %d->%d, tctx %d->%d",
+			epochBefore, fake.epochCalls, tctxBefore, fake.tctxCalls)
+	}
+}
+
+func TestWorkspaceTenantContextOldAllowNewDenyLatches(t *testing.T) {
+	t.Setenv("MULTICA_TENANT_MODE", "tenant")
+	tenantctx.DefaultGate().Reset()
+	t.Cleanup(tenantctx.DefaultGate().Reset)
+
+	previous := tenantScopePort
+	tenantScopePort = fallbackTestPort{base: tenantctx.NewAdapter()}
+	t.Cleanup(func() { tenantScopePort = previous })
+
+	fake := newTenantTestDB(t)
+	called := false
+	handler := tenantChain(fake, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Legacy allows the valid request, the port denies it. No stricter-denial
+	// exception is approved, so the gate must latch and enforce the legacy allow.
+	req := taskTokenRequest(map[string]string{
+		"X-Workspace-ID": tenantTestWorkspace,
+		"X-Tenant-ID":    tenantTestTenantA,
+	})
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !called {
+		t.Fatalf("first request: status=%d called=%v body=%s", rr.Code, called, rr.Body.String())
+	}
+	if !tenantctx.DefaultGate().Stopped() {
+		t.Fatal("gate must latch when legacy allows and the port denies")
+	}
+	event, _ := tenantctx.DefaultGate().StopEvent()
+	if event.Verdict != tenantctx.VerdictUnexplained || event.Stage != "workspace_tenant" {
+		t.Fatalf("unexpected stop event: %+v", event)
+	}
+
+	// A later request still runs the tenant checks and returns the legacy allow.
+	epochBefore, tctxBefore := fake.epochCalls, fake.tctxCalls
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("post-stop request: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if fake.epochCalls <= epochBefore || fake.tctxCalls <= tctxBefore {
+		t.Fatalf("post-stop tenant request skipped checks: epoch %d->%d, tctx %d->%d",
+			epochBefore, fake.epochCalls, tctxBefore, fake.tctxCalls)
 	}
 }
