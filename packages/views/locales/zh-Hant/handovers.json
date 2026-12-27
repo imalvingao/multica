@@ -194,7 +194,8 @@
     "retry": "重試",
     "no_available_edge": "範本在目前狀態下沒有可用的交接流轉。",
     "roles_error": "載入接收人範圍的角色指派失敗。",
-    "no_permission": "你沒有發起交接的權限。"
+    "no_permission": "你沒有發起交接的權限。",
+    "no_write_permission": "你沒有修改流轉狀態或編輯流程資料的權限。"
   },
   "errors": {
     "invalid_field": "請求包含無效欄位。",

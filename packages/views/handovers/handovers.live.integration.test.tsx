@@ -657,6 +657,9 @@ describeLive("live UI + API integration against running collaboration API", () =
         subject={{ kind: "requirement", id: req.id }}
         subjectType={type}
         currentState="approved"
+        onChangeState={() => {}}
+        onEditBaseline={() => {}}
+        onDeleteReceivers={() => {}}
       />,
     );
     await screen.findByText("Handover required");
@@ -1088,6 +1091,18 @@ describeLive("live UI + API integration against running collaboration API", () =
     expect(
       panel.querySelector('[data-slot="handover-no-permission-hint"]'),
     ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-workflow-no-permission-hint"]'),
+    ).toBeNull();
+    // The server empties allowed_actions while locked; the page must show the
+    // in-flight lock, not a read-only or missing-permission state.
+    expect(screen.queryByText("Read only")).toBeNull();
+    expect(screen.queryByText("View only")).toBeNull();
+    expect(
+      screen.queryByText(
+        "You do not have write access to this requirement. You can still view its comments, reviews, attachments and change history.",
+      ),
+    ).toBeNull();
 
     const openLink = within(notice).getByRole("link", { name: "Open handover" });
     expect(openLink).toHaveAttribute("href", `/acme/handovers/${handoverId}`);
@@ -1102,5 +1117,50 @@ describeLive("live UI + API integration against running collaboration API", () =
     expect(detail.created_by).toBe(cfg.leadId);
     expect(receiverKeys(detail.receivers)).toEqual([`user:${cfg.memberId}`]);
     expect(detail.comment).toBe("detail page live handover");
+  });
+
+  it("T-10-C03/D-09: archived requirement with empty allowed actions shows view-only state without missing-permission hints", async () => {
+    const pageType = `ui_arch_${runId}`;
+    await createActiveTemplate(pageType, templateFixture({
+      kinds: ["user"],
+      roles: ["owner"],
+      user_ids: [cfg.memberId],
+    }));
+    const req = await createApprovedRequirement("archived page ui", {
+      type: pageType,
+      roles: [{ role: "owner", users: [cfg.leadId, cfg.memberId] }],
+    });
+    const current = await requirementState(req.id);
+    const archived = await raw("DELETE", `/requirements/${req.id}`, "admin", undefined, {
+      "Idempotency-Key": createIdempotencyKey(),
+      "If-Match": String(current.rev),
+    });
+    expect(archived.status).toBe(200);
+    const archivedBody = asRecord(archived.body);
+    expect(archivedBody.allowed_actions).toEqual([]);
+    expect(asRecord(archivedBody.data).archived).toBe(true);
+
+    setActor("lead");
+    renderWithProviders(<CollabRequirementDetailPage requirementId={req.id} />);
+    expect(await screen.findByText(req.title)).toBeVisible();
+    expect(await screen.findByText("View only")).toBeVisible();
+    expect(screen.getByText("Read only")).toBeVisible();
+    expect(
+      await screen.findByText("No handovers have been started for this business object."),
+    ).toBeInTheDocument();
+    const panel = document.querySelector(
+      '[data-slot="subject-handover-panel"]',
+    ) as HTMLElement;
+    expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Change state" })).toBeDisabled();
+    expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-no-permission-hint"]'),
+    ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-workflow-no-permission-hint"]'),
+    ).toBeNull();
+    expect(panel.querySelectorAll('[data-slot="handover-lock-hint"]')).toHaveLength(0);
   });
 });

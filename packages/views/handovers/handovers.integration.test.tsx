@@ -532,15 +532,53 @@ describe("subject handover panel (T-10b contract simulation)", () => {
     expect(openLinks.some((link) => link.getAttribute("href") === `/acme/handovers/${record.id}`)).toBe(true);
   });
 
-  it("omits baseline and receiver entries when the host does not provide handlers", async () => {
+  it("omits workflow entries when the host does not provide handlers", async () => {
     renderWithProviders(
       <SubjectHandoverPanel subject={subjectA} currentState="draft" />,
     );
 
     expect(await screen.findByText("Handover required")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change state" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change state" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit baseline" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete receivers" })).toBeNull();
+    expect(screen.queryByText("Workflow actions")).toBeNull();
+  });
+
+  it("disables wired workflow entries and explains why for a read-only actor", async () => {
+    const user = userEvent.setup();
+    const onChangeState = vi.fn();
+    const onEditBaseline = vi.fn();
+    const onDeleteReceivers = vi.fn();
+    renderWithProviders(
+      <SubjectHandoverPanel
+        subject={subjectA}
+        currentState="draft"
+        canInitiate={false}
+        canWrite={false}
+        onChangeState={onChangeState}
+        onEditBaseline={onEditBaseline}
+        onDeleteReceivers={onDeleteReceivers}
+      />,
+    );
+
+    expect(await screen.findByText("Handover required")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "You don't have permission to change workflow state or edit workflow data.",
+      ),
+    ).toBeVisible();
+    for (const name of ["Change state", "Edit baseline", "Delete receivers"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute(
+        "aria-describedby",
+        "handover-workflow-no-permission-hint",
+      );
+    }
+    await user.click(screen.getByRole("button", { name: "Change state" }));
+    expect(onChangeState).not.toHaveBeenCalled();
+    expect(onEditBaseline).not.toHaveBeenCalled();
+    expect(onDeleteReceivers).not.toHaveBeenCalled();
   });
 
   it("does not show the no-permission hint when a lock or archive blocks initiation", async () => {
@@ -614,7 +652,9 @@ describe("subject handover panel (T-10b contract simulation)", () => {
 
   it("shows a server HANDOVER_LOCKED race and refreshes to the in-flight handover", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SubjectHandoverPanel subject={subjectA} />);
+    renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} onChangeState={() => {}} />,
+    );
     await screen.findByText("Handover required");
     await user.click(screen.getByRole("button", { name: "Start handover" }));
     const dialog = await screen.findByRole("dialog");
@@ -644,7 +684,9 @@ describe("subject handover panel (T-10b contract simulation)", () => {
 
   it("allows a new handover after a rejection (RV-08) and falls back when config is absent", async () => {
     const user = userEvent.setup();
-    const firstView = renderWithProviders(<SubjectHandoverPanel subject={subjectA} />);
+    const firstView = renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} onChangeState={() => {}} />,
+    );
     await screen.findByText("Handover required");
     await user.click(screen.getByRole("button", { name: "Start handover" }));
     let dialog = await screen.findByRole("dialog");
@@ -667,7 +709,9 @@ describe("subject handover panel (T-10b contract simulation)", () => {
 
     // Remount with a fresh query client to read the rejected state.
     firstView.unmount();
-    const secondView = renderWithProviders(<SubjectHandoverPanel subject={subjectA} />);
+    const secondView = renderWithProviders(
+      <SubjectHandoverPanel subject={subjectA} onChangeState={() => {}} />,
+    );
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Change state" })).toBeEnabled();
     });

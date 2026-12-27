@@ -39,6 +39,12 @@ export interface SubjectHandoverPanelProps {
    * actors receive 403 DENIED).
    */
   canInitiate?: boolean;
+  /**
+   * Whether the current actor may change workflow state or edit workflow data,
+   * when the host knows. Read-only actors get disabled entries with a visible
+   * reason; the server remains authoritative.
+   */
+  canWrite?: boolean;
   /** True when the host already renders the archived/read-only explanation. */
   archived?: boolean;
   /**
@@ -63,6 +69,7 @@ export function SubjectHandoverPanel({
   subjectType,
   currentState,
   canInitiate = true,
+  canWrite = true,
   archived = false,
   handoverLocked = false,
   onChangeState,
@@ -114,6 +121,16 @@ export function SubjectHandoverPanel({
   };
 
   const locked = Boolean(handoverLocked) || lock.isLocked || lock.isLoading;
+  const entriesAvailable = Boolean(
+    onChangeState || onEditBaseline || onDeleteReceivers,
+  );
+  const entryDisabled = locked || !canWrite;
+  const entryDescribedBy = (lockHintId: string) =>
+    locked
+      ? lockHintId
+      : !canWrite && !archived
+        ? "handover-workflow-no-permission-hint"
+        : undefined;
   const rolesLoading = needsRequirementRoles && requirementRolesQuery.isLoading;
   const rolesError = needsRequirementRoles && requirementRolesQuery.isError;
   const hasUsableConfiguredEdge = Boolean(
@@ -251,92 +268,105 @@ export function SubjectHandoverPanel({
           </Alert>
         ) : null}
 
-        <section className="space-y-2" aria-label={t(($) => $.subject.entries_title)}>
-          <h3 className="text-caption font-medium text-muted-foreground">
-            {t(($) => $.subject.entries_title)}
-          </h3>
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={locked}
-                onClick={onChangeState}
-                data-slot="handover-lock-entry"
-                data-entry="change_state"
-                data-locked={locked ? "true" : "false"}
-                aria-describedby={locked ? "handover-lock-state-hint" : undefined}
+        {entriesAvailable ? (
+          <section className="space-y-2" aria-label={t(($) => $.subject.entries_title)}>
+            <h3 className="text-caption font-medium text-muted-foreground">
+              {t(($) => $.subject.entries_title)}
+            </h3>
+            {!canWrite && !locked && !archived ? (
+              <p
+                id="handover-workflow-no-permission-hint"
+                className="text-label text-muted-foreground"
+                data-slot="handover-workflow-no-permission-hint"
               >
-                {t(($) => $.subject.change_state)}
-              </Button>
-              {locked ? (
-                <span
-                  id="handover-lock-state-hint"
-                  className="text-label text-muted-foreground"
-                  data-slot="handover-lock-hint"
-                >
-                  <Lock aria-hidden="true" className="mr-1 inline size-3" />
-                  {t(($) => $.subject.lock_state)}
-                </span>
+                {t(($) => $.subject.no_write_permission)}
+              </p>
+            ) : null}
+            <div className="space-y-2">
+              {onChangeState ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={entryDisabled}
+                    onClick={onChangeState}
+                    data-slot="handover-lock-entry"
+                    data-entry="change_state"
+                    data-locked={locked ? "true" : "false"}
+                    aria-describedby={entryDescribedBy("handover-lock-state-hint")}
+                  >
+                    {t(($) => $.subject.change_state)}
+                  </Button>
+                  {locked ? (
+                    <span
+                      id="handover-lock-state-hint"
+                      className="text-label text-muted-foreground"
+                      data-slot="handover-lock-hint"
+                    >
+                      <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                      {t(($) => $.subject.lock_state)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              {onEditBaseline ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={entryDisabled}
+                    onClick={onEditBaseline}
+                    data-slot="handover-lock-entry"
+                    data-entry="baseline"
+                    data-locked={locked ? "true" : "false"}
+                    aria-describedby={entryDescribedBy("handover-lock-baseline-hint")}
+                  >
+                    {t(($) => $.subject.edit_baseline)}
+                  </Button>
+                  {locked ? (
+                    <span
+                      id="handover-lock-baseline-hint"
+                      className="text-label text-muted-foreground"
+                      data-slot="handover-lock-hint"
+                    >
+                      <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                      {t(($) => $.subject.lock_baseline)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              {onDeleteReceivers ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={entryDisabled}
+                    onClick={onDeleteReceivers}
+                    data-slot="handover-lock-entry"
+                    data-entry="receivers"
+                    data-locked={locked ? "true" : "false"}
+                    aria-describedby={entryDescribedBy("handover-lock-receivers-hint")}
+                  >
+                    {t(($) => $.subject.delete_receivers)}
+                  </Button>
+                  {locked ? (
+                    <span
+                      id="handover-lock-receivers-hint"
+                      className="text-label text-muted-foreground"
+                      data-slot="handover-lock-hint"
+                    >
+                      <Lock aria-hidden="true" className="mr-1 inline size-3" />
+                      {t(($) => $.subject.lock_receivers)}
+                    </span>
+                  ) : null}
+                </div>
               ) : null}
             </div>
-            {onEditBaseline ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={locked}
-                  onClick={onEditBaseline}
-                  data-slot="handover-lock-entry"
-                  data-entry="baseline"
-                  data-locked={locked ? "true" : "false"}
-                  aria-describedby={locked ? "handover-lock-baseline-hint" : undefined}
-                >
-                  {t(($) => $.subject.edit_baseline)}
-                </Button>
-                {locked ? (
-                  <span
-                    id="handover-lock-baseline-hint"
-                    className="text-label text-muted-foreground"
-                    data-slot="handover-lock-hint"
-                  >
-                    <Lock aria-hidden="true" className="mr-1 inline size-3" />
-                    {t(($) => $.subject.lock_baseline)}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-            {onDeleteReceivers ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={locked}
-                  onClick={onDeleteReceivers}
-                  data-slot="handover-lock-entry"
-                  data-entry="receivers"
-                  data-locked={locked ? "true" : "false"}
-                  aria-describedby={locked ? "handover-lock-receivers-hint" : undefined}
-                >
-                  {t(($) => $.subject.delete_receivers)}
-                </Button>
-                {locked ? (
-                  <span
-                    id="handover-lock-receivers-hint"
-                    className="text-label text-muted-foreground"
-                    data-slot="handover-lock-hint"
-                  >
-                    <Lock aria-hidden="true" className="mr-1 inline size-3" />
-                    {t(($) => $.subject.lock_receivers)}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </section>
+          </section>
+        ) : null}
 
         <section className="space-y-2" aria-label={t(($) => $.subject.handover_history)}>
           <h3 className="text-caption font-medium text-muted-foreground">

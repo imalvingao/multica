@@ -194,7 +194,8 @@
     "retry": "Tentar novamente",
     "no_available_edge": "O modelo não tem nenhuma transição de repasse disponível a partir do estado atual.",
     "roles_error": "Não foi possível carregar as atribuições de papel para o escopo de destinatários.",
-    "no_permission": "Você não tem permissão para iniciar uma transferência."
+    "no_permission": "Você não tem permissão para iniciar uma transferência.",
+    "no_write_permission": "Você não tem permissão para alterar o estado do fluxo nem editar os dados do fluxo."
   },
   "errors": {
     "invalid_field": "A solicitação contém um campo inválido.",

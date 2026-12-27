@@ -194,7 +194,8 @@
     "retry": "Reintentar",
     "no_available_edge": "La plantilla no tiene ninguna transición de handover disponible desde el estado actual.",
     "roles_error": "No se pudieron cargar las asignaciones de rol para el alcance de receptores.",
-    "no_permission": "No tienes permiso para iniciar un traspaso."
+    "no_permission": "No tienes permiso para iniciar un traspaso.",
+    "no_write_permission": "No tienes permiso para cambiar el estado del flujo ni editar los datos del flujo."
   },
   "errors": {
     "invalid_field": "La solicitud contiene un campo no válido.",

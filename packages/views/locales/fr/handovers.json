@@ -194,7 +194,8 @@
     "retry": "Réessayer",
     "no_available_edge": "Le modèle n'offre aucune transition de transfert depuis l'état actuel.",
     "roles_error": "Impossible de charger les attributions de rôle pour le périmètre des destinataires.",
-    "no_permission": "Vous n'avez pas la permission de démarrer un transfert."
+    "no_permission": "Vous n'avez pas la permission de démarrer un transfert.",
+    "no_write_permission": "Vous n'avez pas la permission de modifier l'état du flux ni d'éditer les données du flux."
   },
   "errors": {
     "invalid_field": "La requête contient un champ invalide.",

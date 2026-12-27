@@ -194,7 +194,8 @@
     "retry": "Retry",
     "no_available_edge": "The template has no handover edge available from the current state.",
     "roles_error": "Couldn't load role assignments for receiver scope.",
-    "no_permission": "You don't have permission to start a handover."
+    "no_permission": "You don't have permission to start a handover.",
+    "no_write_permission": "You don't have permission to change workflow state or edit workflow data."
   },
   "errors": {
     "invalid_field": "The request contains an invalid field.",

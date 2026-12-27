@@ -194,7 +194,8 @@
     "retry": "重试",
     "no_available_edge": "模板在当前状态下没有可用的交接流转。",
     "roles_error": "加载接收人范围的角色分配失败。",
-    "no_permission": "你没有发起交接的权限。"
+    "no_permission": "你没有发起交接的权限。",
+    "no_write_permission": "你没有修改流转状态或编辑流程数据的权限。"
   },
   "errors": {
     "invalid_field": "请求包含无效字段。",

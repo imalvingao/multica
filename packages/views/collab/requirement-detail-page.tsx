@@ -160,6 +160,12 @@ export function CollabRequirementDetailPage({
     [envelope, requirement],
   );
   const authorized = allowedActions.length > 0;
+  const handoverLocked = Boolean(
+    requirement?.handover_locked || requirement?.in_flight,
+  );
+  // An active handover lock empties allowed_actions too; that is a temporary
+  // lock, not a read-only actor.
+  const readOnly = !authorized && !handoverLocked;
   const canWrite =
     hasAction(allowedActions, "update") ||
     hasAction(allowedActions, "transition");
@@ -412,7 +418,7 @@ export function CollabRequirementDetailPage({
         actions={
           <>
             <RequirementStateBadge state={requirement.state} />
-            {!authorized ? (
+            {readOnly ? (
               <Badge variant="neutral">{t(($) => $.detail.readOnly)}</Badge>
             ) : null}
             {canTransition ? (
@@ -424,7 +430,7 @@ export function CollabRequirementDetailPage({
         }
       />
 
-      {!authorized ? (
+      {readOnly ? (
         <Alert>
           <AlertCircle />
           <AlertTitle>{t(($) => $.detail.readOnlyTitle)}</AlertTitle>
@@ -442,8 +448,9 @@ export function CollabRequirementDetailPage({
         subjectType={requirement.type || null}
         currentState={requirement.state}
         canInitiate={canWrite}
+        canWrite={canWrite}
         archived={requirement.archived}
-        handoverLocked={requirement.handover_locked || requirement.in_flight}
+        handoverLocked={handoverLocked}
         onChangeState={() => setTransitionOpen(true)}
         onHandoverCreated={() => {
           void reqQuery.refetch();

@@ -117,7 +117,7 @@ function installDetailServer(state: DetailServerState = {}) {
   const attachments = [...(state.attachments ?? [])];
   const events = [...(state.events ?? [])];
   const handovers = [...(state.handovers ?? [])];
-  const envelopeActions = state.allowedActions ?? ["update", "transition"];
+  let envelopeActions = state.allowedActions ?? ["update", "transition"];
   let nextHandoverSequence = 1;
 
   const server = installCollabServer((request) => {
@@ -215,6 +215,8 @@ function installDetailServer(state: DetailServerState = {}) {
         handover_locked: true,
         in_flight: true,
       };
+      // Match the server: an active handover lock empties allowed_actions.
+      envelopeActions = [];
       return {
         body: {
           data: handover,
@@ -655,6 +657,16 @@ describe("CollabRequirementDetailPage", () => {
     expect(
       panel.querySelector('[data-slot="handover-no-permission-hint"]'),
     ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-workflow-no-permission-hint"]'),
+    ).toBeNull();
+    expect(screen.queryByText("Read only")).toBeNull();
+    expect(screen.queryByText("View only")).toBeNull();
+    expect(
+      screen.queryByText(
+        "You do not have write access to this requirement. You can still view its comments, reviews, attachments and change history.",
+      ),
+    ).toBeNull();
     // The legacy detail-page duplicate notifications stay removed.
     expect(screen.queryByText("Handover locked")).toBeNull();
     expect(screen.queryByText("Operation in progress")).toBeNull();
@@ -751,6 +763,11 @@ describe("CollabRequirementDetailPage", () => {
     expect(
       panel.querySelector('[data-slot="handover-no-permission-hint"]'),
     ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-workflow-no-permission-hint"]'),
+    ).toBeNull();
+    expect(screen.queryByText("Read only")).toBeNull();
+    expect(screen.queryByText("View only")).toBeNull();
 
     const openLink = within(noticeBox).getByRole("link", {
       name: "Open handover",
@@ -778,7 +795,8 @@ describe("CollabRequirementDetailPage", () => {
     });
   });
 
-  it("disables handover initiation with a reason when the host has no write permission", async () => {
+  it("disables handover initiation and workflow entries with a reason when the host has no write permission", async () => {
+    const user = userEvent.setup();
     server = installDetailServer({
       requirement: { allowed_actions: [] },
       allowedActions: [],
@@ -786,15 +804,29 @@ describe("CollabRequirementDetailPage", () => {
     renderDetail();
 
     await screen.findByText("Collaboration workbench");
+    expect(screen.getByText("Read only")).toBeVisible();
+    expect(screen.getByText("View only")).toBeVisible();
     expect(
       await screen.findByText("You don't have permission to start a handover."),
+    ).toBeVisible();
+    expect(
+      await screen.findByText(
+        "You don't have permission to change workflow state or edit workflow data.",
+      ),
     ).toBeVisible();
     const panel = document.querySelector(
       '[data-slot="subject-handover-panel"]',
     ) as HTMLElement;
     expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
     // Host handlers for baseline editing and receiver deletion are not wired in T-02b.
-    expect(within(panel).getByRole("button", { name: "Change state" })).toBeEnabled();
+    const changeState = within(panel).getByRole("button", { name: "Change state" });
+    expect(changeState).toBeDisabled();
+    expect(changeState).toHaveAttribute(
+      "aria-describedby",
+      "handover-workflow-no-permission-hint",
+    );
+    await user.click(changeState);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Edit baseline" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Delete receivers" })).toBeNull();
   });
@@ -814,7 +846,11 @@ describe("CollabRequirementDetailPage", () => {
     expect(
       panel.querySelector('[data-slot="handover-no-permission-hint"]'),
     ).toBeNull();
+    expect(
+      panel.querySelector('[data-slot="handover-workflow-no-permission-hint"]'),
+    ).toBeNull();
     expect(within(panel).getByRole("button", { name: "Start handover" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Change state" })).toBeDisabled();
   });
 
   it("shows a not-found state when the requirement is missing", async () => {
