@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +33,7 @@ type execLocalPGHarness struct {
 	gates      *fakeReleaseGateReader
 	worker     *SyncWorker
 	now        time.Time
+	clock      func() time.Time
 	keySeq     int
 }
 
@@ -54,24 +58,43 @@ func newExecLocalPGHarness(t *testing.T) *execLocalPGHarness {
 		gates:       newFakeReleaseGateReader(),
 		now:         time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
 	}
-	clock := func() time.Time {
+	h.clock = func() time.Time {
 		h.now = h.now.Add(time.Second)
 		return h.now
 	}
-	h.worker = NewSyncWorker(h.syncStore, h.audit, clock)
+	h.worker = NewSyncWorker(h.syncStore, h.audit, h.clock)
+	h.mountRouter(base.idem, h.gates)
+	return h
+}
+
+func (h *execLocalPGHarness) mountRouter(idem IdempotencyStore, gates ReleaseGateReader) {
+	h.mountRouterWithAudit(idem, gates, h.audit)
+}
+
+func (h *execLocalPGHarness) mountRouterWithAudit(idem IdempotencyStore, gates ReleaseGateReader, auditSink AuditSink) {
+	if idem == nil {
+		idem = NewPGIdempotencyStore(h.pool)
+	}
+	if gates == nil {
+		gates = h.gates
+	}
+	if auditSink == nil {
+		auditSink = h.audit
+	}
+	base := h.testHarness
 	base.router = chi.NewRouter()
 	base.rt = Mount(base.router, Deps{
 		Directory:      base.dir,
 		Policies:       base.policies,
 		PolicyAdmin:    base.policies,
-		Idempotency:    base.idem,
-		Audit:          base.audit,
-		Requirements:   NewPGRequirementReader(pool),
+		Idempotency:    idem,
+		Audit:          auditSink,
+		Requirements:   NewPGRequirementReader(h.pool),
 		ReleaseContent: base.contents,
 		Planning:       h.planning,
 		Sync:           h.syncStore,
-		ReleaseGates:   h.gates,
-		Now:            clock,
+		ReleaseGates:   gates,
+		Now:            h.clock,
 	})
 	epicSvc := RegisterEpicRoutes(base.rt, EpicDeps{
 		Epics: h.epicStore, Baselines: h.baseStore, Requirements: h.reqStore,
@@ -85,12 +108,11 @@ func newExecLocalPGHarness(t *testing.T) *execLocalPGHarness {
 		Baselines: h.baseStore, Requirements: h.reqStore, Templates: h.tplStore,
 		Planning: h.planning, Upstream: h.upstream,
 	})
-	epicSvc.Now = clock
-	solSvc.Now = clock
-	storySvc.Now = clock
+	epicSvc.Now = h.clock
+	solSvc.Now = h.clock
+	storySvc.Now = h.clock
 	base.rt.RegisterPlanningRoutes()
 	base.rt.RegisterSyncRoutes()
-	return h
 }
 
 func (h *execLocalPGHarness) scope() Scope { return h.projAScope() }
@@ -567,6 +589,18 @@ func TestExecutionLocalMergePostgresIntegration(t *testing.T) {
 		evPayloadMap["release_id"] != patchID || evPayloadMap["status"] != MergeBackStatusPending {
 		t.Fatalf("merge event = type=%s source=%s stream=%s seq=%d payload=%s", evType, evSource, evStream, evSeq, evPayload)
 	}
+	if evPayloadMap["source_version"] != float64(1) {
+		t.Fatalf("pending merge event source_version = %#v, want 1", evPayloadMap["source_version"])
+	}
+	for _, key := range []string{"story_id", "issue_id", "pr_id", "commit", "proof"} {
+		if _, ok := evPayloadMap[key]; !ok {
+			t.Fatalf("pending merge event missing required key %q: %s", key, evPayload)
+		}
+	}
+	if evPayloadMap["story_id"] != nil || evPayloadMap["issue_id"] != nil || evPayloadMap["pr_id"] != nil ||
+		evPayloadMap["commit"] != nil || evPayloadMap["proof"] != nil {
+		t.Fatalf("pending merge event optional values = %#v", evPayloadMap)
+	}
 
 	// Gate reader items surface on acceptance pre-check and block because merge is pending.
 	gateID := uuid.NewString()
@@ -631,6 +665,14 @@ func TestExecutionLocalMergePostgresIntegration(t *testing.T) {
 		t.Fatalf("merge replay emitted extra event: %d -> %d", eventsBeforeReplay, got)
 	}
 
+	// Merge writes never changed the release master even though each event's
+	// source_version advanced with the merge record revision.
+	if string(mustJSON(t, masterPublished)) != string(mustJSON(t, h.releaseDetail(t, patchID))) {
+		t.Fatalf("merge-back flow changed release master before close")
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'demand' AND stream = $2`, h.tenantA, "release:"+patchID); got != demandEventsBeforeMerge {
+		t.Fatalf("merge-back flow appended demand events: %d -> %d", demandEventsBeforeMerge, got)
+	}
 	// Acceptance pre-check allows the release once merge and gates are complete.
 	gateCheck, aerr = h.rt.CheckReleaseAcceptanceGate(h.ctx, h.identity(h.memberA), h.scope(), mustUUID(t, patchID))
 	if aerr != nil || !gateCheck.Allowed || gateCheck.BlockedReason != "" || !gateCheck.RequiredMergeSatisfied {
@@ -655,14 +697,51 @@ func TestExecutionLocalMergePostgresIntegration(t *testing.T) {
 	if !found || row.Status != MergeBackStatusVerified || row.Target != "main" || row.Commit == nil || row.PR == nil || row.Proof == nil {
 		t.Fatalf("stored verified merge_back = %+v found=%v", row, found)
 	}
-	// Events on this stream stay monotonically sequenced: pending, wrong trunk, merged, verified.
-	var minSeq, maxSeq, execCount int64
-	if err := h.pool.QueryRow(h.ctx, `SELECT count(*), min(seq), max(seq) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`,
-		h.tenantA, "release:"+patchID).Scan(&execCount, &minSeq, &maxSeq); err != nil {
+	// Events on this stream stay monotonically sequenced with source_version
+	// matching the merge record revision (1, 2, 3, 4) while the release master
+	// source_version remains unchanged.
+	rows, err := h.pool.Query(h.ctx, `SELECT seq, payload::text FROM collab.event
+		WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2 ORDER BY seq`,
+		h.tenantA, "release:"+patchID)
+	if err != nil {
 		t.Fatalf("load merge event sequence: %v", err)
 	}
-	if execCount != 4 || minSeq != 1 || maxSeq != 4 {
-		t.Fatalf("merge event sequence count=%d min=%d max=%d", execCount, minSeq, maxSeq)
+	defer rows.Close()
+	wantEventStatus := []string{MergeBackStatusPending, MergeBackStatusMerged, MergeBackStatusMerged, MergeBackStatusVerified}
+	execCount := 0
+	for rows.Next() {
+		var seq int64
+		var payloadRaw string
+		if err := rows.Scan(&seq, &payloadRaw); err != nil {
+			t.Fatalf("scan merge event sequence: %v", err)
+		}
+		if seq != int64(execCount+1) {
+			t.Fatalf("merge event seq = %d, want %d", seq, execCount+1)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
+			t.Fatalf("decode merge event payload: %v", err)
+		}
+		if payload["source_version"] != float64(execCount+1) {
+			t.Fatalf("merge event seq %d source_version = %#v, want %d", seq, payload["source_version"], execCount+1)
+		}
+		if payload["status"] != wantEventStatus[execCount] {
+			t.Fatalf("merge event seq %d status = %#v, want %s", seq, payload["status"], wantEventStatus[execCount])
+		}
+		if execCount > 0 {
+			for _, key := range []string{"commit", "pr_id", "proof"} {
+				if payload[key] == nil {
+					t.Fatalf("merge event seq %d missing evidence key %s: %s", seq, key, payloadRaw)
+				}
+			}
+		}
+		execCount++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate merge event sequence: %v", err)
+	}
+	if execCount != 4 {
+		t.Fatalf("merge event sequence count = %d, want 4", execCount)
 	}
 	// Master fields were untouched by merge-back writes across the whole flow.
 	if closed["name"] != masterPublished["name"] || closed["target"] != masterPublished["target"] || closed["main"] != masterPublished["main"] {
@@ -773,5 +852,483 @@ func TestExecutionLocalAcceptanceAndStatesPostgresIntegration(t *testing.T) {
 	stored = local["acceptance_summary"].(map[string]any)
 	if stored["result"] != AcceptanceResultPassed || stored["round"] != float64(2) {
 		t.Fatalf("release close changed acceptance_summary: %#v", stored)
+	}
+}
+
+type faultReleaseGateReader struct {
+	mu       sync.Mutex
+	failNext bool
+	calls    int
+}
+
+func (f *faultReleaseGateReader) failNextCall() {
+	f.mu.Lock()
+	f.failNext = true
+	f.mu.Unlock()
+}
+
+func (f *faultReleaseGateReader) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *faultReleaseGateReader) MissingReleaseGateItems(_ context.Context, _ string, _ string) ([]MissingGateItem, *Error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.failNext {
+		f.failNext = false
+		return nil, ErrInternal()
+	}
+	return []MissingGateItem{}, nil
+}
+
+func loadExecutionMergeEvents(t *testing.T, h *execLocalPGHarness, releaseID string) []map[string]any {
+	t.Helper()
+	rows, err := h.pool.Query(h.ctx, `SELECT seq, payload::text FROM collab.event
+		WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2 ORDER BY seq`,
+		h.tenantA, "release:"+releaseID)
+	if err != nil {
+		t.Fatalf("load execution merge events: %v", err)
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var seq int64
+		var raw string
+		if err := rows.Scan(&seq, &raw); err != nil {
+			t.Fatalf("scan execution merge event: %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			t.Fatalf("decode execution merge event: %v", err)
+		}
+		payload["_seq"] = float64(seq)
+		out = append(out, payload)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate execution merge events: %v", err)
+	}
+	return out
+}
+
+func TestExecutionLocalMergeEventPayloadPostgresIntegration(t *testing.T) {
+	h := newExecLocalPGHarness(t)
+	_, baselineID := h.seedRequirementBaseline(t, "PG merge event payload feature")
+	epicID := h.createEpic(t, baselineID)
+	major := h.createRelease(t, map[string]any{"number": "5.0.0", "kind": "major", "target": "release/5.0.0"})
+	majorID := major["id"].(string)
+	patch := h.createRelease(t, map[string]any{"number": "5.0.1", "kind": "patch", "parent": majorID, "target": "release/5.0.1"})
+	patchID := patch["id"].(string)
+
+	story := h.createStory(t, epicID, "PG merge event story", 20)
+	storyID := story["id"].(string)
+	h.syncAll(t)
+	masterBefore := h.releaseDetail(t, patchID)
+
+	// 1. Pending merge with no linked story: nullable keys remain present as null
+	// and source_version is the merge record rev (1), not the release master version.
+	rec := h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA),
+		jsonBody(mergeBody("feature/5.0.1", "main", MergeBackStatusPending)), writeHeaders(h.nextKey("pg-ev-pending"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+	events := loadExecutionMergeEvents(t, h, patchID)
+	if len(events) != 1 {
+		t.Fatalf("merge events after pending = %d, want 1", len(events))
+	}
+	first := events[0]
+	if first["_seq"] != float64(1) || first["source_version"] != float64(1) || first["status"] != MergeBackStatusPending {
+		t.Fatalf("pending merge event = %#v", first)
+	}
+	for _, key := range []string{"story_id", "issue_id", "pr_id", "commit", "proof"} {
+		if _, ok := first[key]; !ok {
+			t.Fatalf("pending merge event missing key %q: %#v", key, first)
+		}
+		if first[key] != nil {
+			t.Fatalf("pending merge event %s = %#v, want null", key, first[key])
+		}
+	}
+
+	// Link a story without a primary issue, then record merged evidence.
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/links", humanP(h.memberA),
+		peopleJSON(t, map[string]any{"release": patchID}), writeHeaders(h.nextKey("pg-ev-story-rel"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA),
+		jsonBody(mergeBody("feature/5.0.1", "main", MergeBackStatusMerged)), writeHeaders(h.nextKey("pg-ev-merged"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+
+	// 2. Merged event resolves the active linked story and carries complete
+	// evidence while issue_id stays null without a primary issue link.
+	events = loadExecutionMergeEvents(t, h, patchID)
+	if len(events) != 2 {
+		t.Fatalf("merge events after merged = %d, want 2", len(events))
+	}
+	second := events[1]
+	if second["_seq"] != float64(2) || second["source_version"] != float64(2) || second["status"] != MergeBackStatusMerged {
+		t.Fatalf("merged merge event = %#v", second)
+	}
+	if second["story_id"] != storyID || second["issue_id"] != nil {
+		t.Fatalf("merged merge event story/issue = %#v/%#v", second["story_id"], second["issue_id"])
+	}
+	if second["commit"] != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" || second["pr_id"] != "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1" {
+		t.Fatalf("merged merge event evidence = %#v", second)
+	}
+	proof, ok := second["proof"].(map[string]any)
+	if !ok || proof["type"] != "pr" || proof["ref"] != "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1" || proof["note"] != "merged" {
+		t.Fatalf("merged merge event proof = %#v", second["proof"])
+	}
+
+	// Add a primary issue to the story, then archive the story. The next event
+	// must not attach the archived story or its historical primary issue.
+	issue := h.upstream.addIssue(h.scope(), "PG merge event issue", "in_progress")
+	rec = h.do(http.MethodPost, APIPrefix+"/stories/"+storyID+"/links", humanP(h.memberA),
+		peopleJSON(t, map[string]any{"issue": issue.ID, "primary": true}), writeHeaders(h.nextKey("pg-ev-story-issue"), "2"))
+	decodeSuccess(t, rec, http.StatusOK)
+	if n := h.countQuery(t, `SELECT count(*) FROM collab.work_link WHERE tenant_id = $1::uuid AND story_id = $2::uuid AND issue_id = $3::uuid AND is_primary`, h.tenantA, storyID, issue.ID); n != 1 {
+		t.Fatalf("story primary issue link rows = %d, want 1", n)
+	}
+	rec = h.do(http.MethodDelete, APIPrefix+"/stories/"+storyID, humanP(h.adminA), "", writeHeaders(h.nextKey("pg-ev-story-archive"), "3"))
+	decodeSuccess(t, rec, http.StatusOK)
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA),
+		jsonBody(mergeBody("feature/5.0.1", "main", MergeBackStatusVerified)), writeHeaders(h.nextKey("pg-ev-verified"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+
+	// 3. Verified event after archive: complete evidence, null story/issue,
+	// source_version 3.
+	events = loadExecutionMergeEvents(t, h, patchID)
+	if len(events) != 3 {
+		t.Fatalf("merge events after verified = %d, want 3", len(events))
+	}
+	third := events[2]
+	if third["_seq"] != float64(3) || third["source_version"] != float64(3) || third["status"] != MergeBackStatusVerified {
+		t.Fatalf("verified merge event = %#v", third)
+	}
+	if third["story_id"] != nil || third["issue_id"] != nil {
+		t.Fatalf("verified merge event attached archived story/issue = %#v/%#v", third["story_id"], third["issue_id"])
+	}
+	if third["commit"] == nil || third["pr_id"] == nil || third["proof"] == nil {
+		t.Fatalf("verified merge event missing complete evidence = %#v", third)
+	}
+	if string(mustJSON(t, masterBefore)) != string(mustJSON(t, h.releaseDetail(t, patchID))) {
+		t.Fatalf("merge event payload flow changed release master")
+	}
+	row, found := h.mergeBackRow(t, patchID)
+	if !found || row.Rev != 3 || row.Status != MergeBackStatusVerified {
+		t.Fatalf("merge row after three events = %+v found=%v", row, found)
+	}
+	local := h.executionReleaseItem(t, patchID)["local"].(map[string]any)
+	if ids := localStringList(t, local, "story_ids"); len(ids) != 0 {
+		t.Fatalf("local story_ids after story archive = %v", ids)
+	}
+}
+
+func TestExecutionLocalMergeFailureAtomicityPostgresIntegration(t *testing.T) {
+	h := newExecLocalPGHarness(t)
+	_, baselineID := h.seedRequirementBaseline(t, "PG merge failure feature")
+	_ = h.createEpic(t, baselineID)
+	major := h.createRelease(t, map[string]any{"number": "6.0.0", "kind": "major", "target": "release/6.0.0"})
+	majorID := major["id"].(string)
+	patch := h.createRelease(t, map[string]any{"number": "6.0.1", "kind": "patch", "parent": majorID, "target": "release/6.0.1"})
+	patchID := patch["id"].(string)
+	h.syncAll(t)
+
+	ensurePeoplePGAuditEventTable(t, h.pool)
+	dbAudit := NewDBAuditSink(h.pool)
+	gates := &faultReleaseGateReader{}
+	h.mountRouterWithAudit(NewPGIdempotencyStore(h.pool), gates, dbAudit)
+
+	masterBefore := h.releaseDetail(t, patchID)
+	requestKeysBefore := h.countQuery(t, `SELECT count(*) FROM collab.request_key WHERE tenant_id = $1::uuid`, h.tenantA)
+	auditBefore := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success")
+	eventsBefore := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patchID)
+
+	// A gate reader failure occurs before any merge-back write: no merge row,
+	// local merge_back key, event, idempotency row, audit row, or master change.
+	gateKey := h.nextKey("pg-gate-fault")
+	gateBody := mergeBody("feature/6.0.1", "main", MergeBackStatusMerged)
+	gateHeaders := writeHeaders(gateKey, "1")
+	gates.failNextCall()
+	rec := h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA), jsonBody(gateBody), gateHeaders)
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	if gates.callCount() != 1 {
+		t.Fatalf("gate reader calls = %d, want 1", gates.callCount())
+	}
+	if _, found := h.mergeBackRow(t, patchID); found {
+		t.Fatalf("failed gate reader wrote merge_back row")
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.execution_release_projection WHERE tenant_id = $1::uuid AND id = $2::uuid AND (local ? 'merge_back')`, h.tenantA, patchID); got != 0 {
+		t.Fatalf("failed gate reader wrote local merge_back: %d", got)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patchID); got != eventsBefore {
+		t.Fatalf("failed gate reader emitted events: %d -> %d", eventsBefore, got)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.request_key WHERE tenant_id = $1::uuid`, h.tenantA); got != requestKeysBefore {
+		t.Fatalf("failed gate reader left idempotency rows: %d -> %d", requestKeysBefore, got)
+	}
+	if got := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success"); got != auditBefore {
+		t.Fatalf("failed gate reader wrote success audit: %d -> %d", auditBefore, got)
+	}
+	if string(mustJSON(t, masterBefore)) != string(mustJSON(t, h.releaseDetail(t, patchID))) {
+		t.Fatalf("failed gate reader changed release master")
+	}
+
+	// Retrying the same idempotency key after the reader recovers executes once
+	// and emits one event; replaying afterwards does not add another event.
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA), jsonBody(gateBody), gateHeaders)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Fatalf("retry after gate failure was unexpectedly replayed")
+	}
+	decodeSuccess(t, rec, http.StatusOK)
+	if row, found := h.mergeBackRow(t, patchID); !found || row.Rev != 1 || row.Status != MergeBackStatusMerged {
+		t.Fatalf("merge row after gate retry = %+v found=%v", row, found)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patchID); got != eventsBefore+1 {
+		t.Fatalf("gate retry event count = %d, want %d", got, eventsBefore+1)
+	}
+	if got := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success"); got != auditBefore+1 {
+		t.Fatalf("gate retry success audit = %d, want %d", got, auditBefore+1)
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA), jsonBody(gateBody), gateHeaders)
+	if rec.Header().Get(HeaderReplayed) != "true" {
+		t.Fatalf("completed gate retry replay header = %q", rec.Header().Get(HeaderReplayed))
+	}
+	decodeSuccess(t, rec, http.StatusOK)
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patchID); got != eventsBefore+1 {
+		t.Fatalf("gate replay emitted extra events: %d, want %d", got, eventsBefore+1)
+	}
+	if row, found := h.mergeBackRow(t, patchID); !found || row.Rev != 1 {
+		t.Fatalf("gate replay changed merge row = %+v found=%v", row, found)
+	}
+
+	// A failure while persisting the idempotency completion rolls back the whole
+	// request transaction: merge row, event, local mirror, audit, and key.
+	patch2 := h.createRelease(t, map[string]any{"number": "6.0.2", "kind": "patch", "parent": majorID, "target": "release/6.0.2"})
+	patch2ID := patch2["id"].(string)
+	h.syncAll(t)
+	master2Before := h.releaseDetail(t, patch2ID)
+	faultIdem := &completeFaultIdemStore{PGIdempotencyStore: NewPGIdempotencyStore(h.pool)}
+	h.mountRouterWithAudit(faultIdem, gates, dbAudit)
+	requestKeysBefore2 := h.countQuery(t, `SELECT count(*) FROM collab.request_key WHERE tenant_id = $1::uuid`, h.tenantA)
+	auditBefore2 := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success")
+	eventsBefore2 := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patch2ID)
+
+	completeKey := h.nextKey("pg-complete-fault")
+	completeBody := mergeBody("feature/6.0.2", "main", MergeBackStatusPending)
+	completeHeaders := writeHeaders(completeKey, "1")
+	faultIdem.failNext.Store(true)
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patch2ID+"/merge", humanP(h.memberA), jsonBody(completeBody), completeHeaders)
+	assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+	if _, found := h.mergeBackRow(t, patch2ID); found {
+		t.Fatalf("failed idempotency completion committed merge_back row")
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.execution_release_projection WHERE tenant_id = $1::uuid AND id = $2::uuid AND (local ? 'merge_back')`, h.tenantA, patch2ID); got != 0 {
+		t.Fatalf("failed idempotency completion committed local merge_back: %d", got)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patch2ID); got != eventsBefore2 {
+		t.Fatalf("failed idempotency completion committed events: %d -> %d", eventsBefore2, got)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.request_key WHERE tenant_id = $1::uuid`, h.tenantA); got != requestKeysBefore2 {
+		t.Fatalf("failed idempotency completion left request_key rows: %d -> %d", requestKeysBefore2, got)
+	}
+	if got := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success"); got != auditBefore2 {
+		t.Fatalf("failed idempotency completion committed audit: %d -> %d", auditBefore2, got)
+	}
+	if string(mustJSON(t, master2Before)) != string(mustJSON(t, h.releaseDetail(t, patch2ID))) {
+		t.Fatalf("failed idempotency completion changed release master")
+	}
+
+	// Retrying the same key/body/If-Match succeeds once and writes one event;
+	// a subsequent replay returns the stored response without additional writes.
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patch2ID+"/merge", humanP(h.memberA), jsonBody(completeBody), completeHeaders)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Fatalf("retry after completion failure was unexpectedly replayed")
+	}
+	decodeSuccess(t, rec, http.StatusOK)
+	if row, found := h.mergeBackRow(t, patch2ID); !found || row.Rev != 1 || row.Status != MergeBackStatusPending {
+		t.Fatalf("merge row after completion retry = %+v found=%v", row, found)
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patch2ID); got != eventsBefore2+1 {
+		t.Fatalf("completion retry event count = %d, want %d", got, eventsBefore2+1)
+	}
+	if got := pgAuditCount(t, h.pool, h.tenantA, string(PermReleaseMerge), "success"); got != auditBefore2+1 {
+		t.Fatalf("completion retry success audit = %d, want %d", got, auditBefore2+1)
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patch2ID+"/merge", humanP(h.memberA), jsonBody(completeBody), completeHeaders)
+	if rec.Header().Get(HeaderReplayed) != "true" {
+		t.Fatalf("completed retry replay header = %q", rec.Header().Get(HeaderReplayed))
+	}
+	decodeSuccess(t, rec, http.StatusOK)
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+patch2ID); got != eventsBefore2+1 {
+		t.Fatalf("completion replay emitted extra events: %d, want %d", got, eventsBefore2+1)
+	}
+	if row, found := h.mergeBackRow(t, patch2ID); !found || row.Rev != 1 {
+		t.Fatalf("completion replay changed merge row = %+v found=%v", row, found)
+	}
+}
+
+func TestExecutionLocalStoryBindingsConcurrencyPostgresIntegration(t *testing.T) {
+	h := newExecLocalPGHarness(t)
+	_, baselineID := h.seedRequirementBaseline(t, "PG story concurrency feature")
+	epic1 := h.createEpic(t, baselineID)
+	epic2 := h.createEpic(t, baselineID)
+	rel1 := h.createRelease(t, map[string]any{"number": "7.0.0", "kind": "major", "target": "release/7.0.0"})
+	rel1ID := rel1["id"].(string)
+	h.syncAll(t)
+
+	story1 := h.createStory(t, epic1, "PG concurrent story 1", 10)
+	story1ID := story1["id"].(string)
+	story2 := h.createStory(t, epic2, "PG concurrent story 2", 100)
+	story2ID := story2["id"].(string)
+	baseStoryTx := h.storyStore.tx
+
+	// Two stories from different epics link to the same release concurrently:
+	// both links and both derived local entries must survive.
+	barrier := newBarrierTxBeginner(h.pool, 2)
+	h.storyStore.tx = barrier
+	linkKeys := []string{h.nextKey("pg-conc-link"), h.nextKey("pg-conc-link")}
+	linkRecs := make([]*httptest.ResponseRecorder, 2)
+	var wg sync.WaitGroup
+	for i, storyID := range []string{story1ID, story2ID} {
+		wg.Add(1)
+		go func(idx int, sid string) {
+			defer wg.Done()
+			linkRecs[idx] = h.do(http.MethodPost, APIPrefix+"/stories/"+sid+"/links", humanP(h.memberA),
+				peopleJSON(t, map[string]any{"release": rel1ID}), writeHeaders(linkKeys[idx], "1"))
+		}(i, storyID)
+	}
+	wg.Wait()
+	h.storyStore.tx = baseStoryTx
+	for i, rec := range linkRecs {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("concurrent link %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	local := h.executionReleaseItem(t, rel1ID)["local"].(map[string]any)
+	ids := localStringList(t, local, "story_ids")
+	wantIDs := []string{story1ID, story2ID}
+	sort.Strings(wantIDs)
+	if len(ids) != 2 || ids[0] != wantIDs[0] || ids[1] != wantIDs[1] {
+		t.Fatalf("concurrent link story_ids = %v, want %v", ids, wantIDs)
+	}
+	if total, done := localProgress(t, local); total != 2 || done != 1 {
+		t.Fatalf("concurrent link progress = %d/%d, want 2/1", done, total)
+	}
+
+	// Concurrently archive both stories: the last commit must clear story_ids
+	// and progress instead of leaving a stale entry.
+	barrier = newBarrierTxBeginner(h.pool, 2)
+	h.storyStore.tx = barrier
+	archiveKeys := []string{h.nextKey("pg-conc-archive"), h.nextKey("pg-conc-archive")}
+	archiveRecs := make([]*httptest.ResponseRecorder, 2)
+	for i, storyID := range []string{story1ID, story2ID} {
+		wg.Add(1)
+		go func(idx int, sid string) {
+			defer wg.Done()
+			archiveRecs[idx] = h.do(http.MethodDelete, APIPrefix+"/stories/"+sid, humanP(h.adminA), "", writeHeaders(archiveKeys[idx], "2"))
+		}(i, storyID)
+	}
+	wg.Wait()
+	h.storyStore.tx = baseStoryTx
+	for i, rec := range archiveRecs {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("concurrent archive %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	local = h.executionReleaseItem(t, rel1ID)["local"].(map[string]any)
+	if ids := localStringList(t, local, "story_ids"); len(ids) != 0 {
+		t.Fatalf("concurrent archive story_ids = %v, want empty", ids)
+	}
+	if total, done := localProgress(t, local); total != 0 || done != 0 {
+		t.Fatalf("concurrent archive progress = %d/%d, want 0/0", done, total)
+	}
+
+	// Resync after all stories are archived preserves acceptance summary and
+	// merge-back local data while keeping story_ids/progress cleared.
+	summaryAt := time.Date(2027, 2, 3, 8, 0, 0, 0, time.UTC)
+	if _, aerr := h.rt.RecordReleaseAcceptanceSummary(h.ctx, h.tenantA, rel1ID, AcceptanceResultPassed, 2, summaryAt); aerr != nil {
+		t.Fatalf("RecordReleaseAcceptanceSummary: %+v", aerr)
+	}
+	rec := h.do(http.MethodPost, APIPrefix+"/execution/releases/"+rel1ID+"/merge", humanP(h.memberA),
+		jsonBody(mergeBody("feature/7.0.0", "main", MergeBackStatusPending)), writeHeaders(h.nextKey("pg-conc-merge"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+rel1ID, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"name": "PG Release 7 resynced"}), writeHeaders(h.nextKey("pg-conc-rename"), "1"))
+	decodeSuccess(t, rec, http.StatusOK)
+	h.syncAll(t)
+	local = h.executionReleaseItem(t, rel1ID)["local"].(map[string]any)
+	if ids := localStringList(t, local, "story_ids"); len(ids) != 0 {
+		t.Fatalf("resync after archive story_ids = %v, want empty", ids)
+	}
+	if total, done := localProgress(t, local); total != 0 || done != 0 {
+		t.Fatalf("resync after archive progress = %d/%d, want 0/0", done, total)
+	}
+	summary, ok := local["acceptance_summary"].(map[string]any)
+	if !ok || summary["result"] != AcceptanceResultPassed || summary["round"] != float64(2) || summary["updated_at"] != summaryAt.Format(RFC3339) {
+		t.Fatalf("resync after archive acceptance_summary = %#v", local["acceptance_summary"])
+	}
+	mergeBack, ok := local["merge_back"].(map[string]any)
+	if !ok || mergeBack["status"] != MergeBackStatusPending || mergeBack["source"] != "feature/7.0.0" || mergeBack["target"] != "main" {
+		t.Fatalf("resync after archive merge_back = %#v", local["merge_back"])
+	}
+
+	// Concurrently unlink both stories from a second release: the final local
+	// bindings must also be empty/zero.
+	rel2 := h.createRelease(t, map[string]any{"number": "7.1.0", "kind": "major", "target": "release/7.1.0"})
+	rel2ID := rel2["id"].(string)
+	h.syncAll(t)
+	story3 := h.createStory(t, epic1, "PG concurrent story 3", 40)
+	story3ID := story3["id"].(string)
+	story4 := h.createStory(t, epic2, "PG concurrent story 4", 100)
+	story4ID := story4["id"].(string)
+
+	barrier = newBarrierTxBeginner(h.pool, 2)
+	h.storyStore.tx = barrier
+	bindKeys := []string{h.nextKey("pg-conc-bind2"), h.nextKey("pg-conc-bind2")}
+	bindRecs := make([]*httptest.ResponseRecorder, 2)
+	for i, storyID := range []string{story3ID, story4ID} {
+		wg.Add(1)
+		go func(idx int, sid string) {
+			defer wg.Done()
+			bindRecs[idx] = h.do(http.MethodPost, APIPrefix+"/stories/"+sid+"/links", humanP(h.memberA),
+				peopleJSON(t, map[string]any{"release": rel2ID}), writeHeaders(bindKeys[idx], "1"))
+		}(i, storyID)
+	}
+	wg.Wait()
+	h.storyStore.tx = baseStoryTx
+	for i, rec := range bindRecs {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("concurrent bind2 %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	local = h.executionReleaseItem(t, rel2ID)["local"].(map[string]any)
+	if ids := localStringList(t, local, "story_ids"); len(ids) != 2 {
+		t.Fatalf("concurrent bind2 story_ids = %v, want 2 entries", ids)
+	}
+
+	barrier = newBarrierTxBeginner(h.pool, 2)
+	h.storyStore.tx = barrier
+	unlinkKeys := []string{h.nextKey("pg-conc-unlink"), h.nextKey("pg-conc-unlink")}
+	unlinkRecs := make([]*httptest.ResponseRecorder, 2)
+	for i, storyID := range []string{story3ID, story4ID} {
+		wg.Add(1)
+		go func(idx int, sid string) {
+			defer wg.Done()
+			unlinkRecs[idx] = h.do(http.MethodPost, APIPrefix+"/stories/"+sid+"/links", humanP(h.memberA),
+				peopleJSON(t, map[string]any{"release": nil}), writeHeaders(unlinkKeys[idx], "2"))
+		}(i, storyID)
+	}
+	wg.Wait()
+	h.storyStore.tx = baseStoryTx
+	for i, rec := range unlinkRecs {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("concurrent unlink %d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	local = h.executionReleaseItem(t, rel2ID)["local"].(map[string]any)
+	if ids := localStringList(t, local, "story_ids"); len(ids) != 0 {
+		t.Fatalf("concurrent unlink story_ids = %v, want empty", ids)
+	}
+	if total, done := localProgress(t, local); total != 0 || done != 0 {
+		t.Fatalf("concurrent unlink progress = %d/%d, want 0/0", done, total)
 	}
 }

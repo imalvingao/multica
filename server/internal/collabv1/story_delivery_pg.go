@@ -228,6 +228,9 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 		if targetsErr != nil {
 			return targetsErr
 		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
+		}
 		updated, scanErr := scanStory(tx.QueryRow(ctx, `UPDATE collab.story SET
 			type = $3::text, title = $4::text, description = $5::text, state = $6::text,
 			owner_type = NULLIF($7::text, ''), owner_id = $8::uuid,
@@ -279,6 +282,9 @@ func (s *PGStoryStore) Archive(ctx context.Context, tenantID, id string, expecte
 		iterIDs, relIDs, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, id)
 		if targetsErr != nil {
 			return targetsErr
+		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
 		}
 		updated, scanErr := scanStory(tx.QueryRow(ctx, `UPDATE collab.story SET
 			archived_at = $3::timestamptz, archived_by = $4::uuid,
@@ -421,6 +427,27 @@ func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string,
 		if lockErr != nil {
 			return lockErr
 		}
+		oldIters, oldRels, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, storyID)
+		if targetsErr != nil {
+			return targetsErr
+		}
+		iterCandidates := map[string]struct{}{}
+		relCandidates := map[string]struct{}{}
+		for _, v := range oldIters {
+			iterCandidates[v] = struct{}{}
+		}
+		for _, v := range oldRels {
+			relCandidates[v] = struct{}{}
+		}
+		if mutation.SetIteration && mutation.IterationID != "" {
+			iterCandidates[mutation.IterationID] = struct{}{}
+		}
+		if mutation.SetRelease && mutation.ReleaseID != "" {
+			relCandidates[mutation.ReleaseID] = struct{}{}
+		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, sortedStringKeys(iterCandidates), sortedStringKeys(relCandidates)); aerr != nil {
+			return aerr
+		}
 		if mutation.SetIssue && mutation.IssueID != "" {
 			if err := s.validateStoryIssueTx(ctx, tx, current.Scope, mutation.IssueID, "issue"); err != nil {
 				return err
@@ -440,10 +467,6 @@ func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string,
 			if err := s.validateStoryEvidenceTargetsTx(ctx, tx, current.Scope, *mutation.Evidence); err != nil {
 				return err
 			}
-		}
-		oldIters, oldRels, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, storyID)
-		if targetsErr != nil {
-			return targetsErr
 		}
 		if mutation.SetIssue {
 			if mutation.IssueID == "" {

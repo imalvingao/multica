@@ -1406,7 +1406,22 @@ Merge-back and local-field behavior:
   transaction. Each accepted change appends one immutable
   `delivery.merge.changed` event with `source="execution"` on the
   `release:<id>` stream and its own per-source `seq`; no demand planning event
-  is appended and demand release fields are never overwritten.
+  is appended and demand release fields are never overwritten. The event
+  payload's `source_version` is the merge record `rev` (1, 2, 3, ... for
+  successive writes on the same release), not the release master
+  `source_version`, so it advances on each pending/merged/verified update while
+  the release master version stays unchanged. Event `story_id`/`issue_id` are
+  resolved from an active (non-archived) story linked to the release and its
+  primary issue link; either is `null` when no active story/primary issue
+  exists. `commit`/`pr_id`/`proof` are `null` only for `pending`.
+- The optional `ReleaseGateReader` is evaluated before the merge-back write; a
+  reader failure returns an error and leaves no merge row, local projection
+  change, event, or master mutation. Merge-back writes, the local mirror,
+  `delivery.merge.changed`, and the successful idempotency result share the
+  request transaction, so a failure before completion rolls back all of them;
+  retrying the same `Idempotency-Key` after a failure executes once and emits
+  one event, and replay of a completed key returns the stored response without
+  appending another event.
 - `must_merge` close guards and the release acceptance pre-check (for
   acceptance slices) require `merge_back.status` in `merged`/`verified` with
   valid evidence and `merge_back.target` equal to the release `main` branch; an
@@ -1418,14 +1433,23 @@ Merge-back and local-field behavior:
 - Local `story_ids` and `progress` on iteration and release projections are
   derived from unarchived linked stories (`collab.work_link`) sorted by story
   ID, with `done` counting stories whose `progress >= 100`. Story link,
-  progress/state update, and archive writes refresh the affected linked
-  projections in the same transaction while preserving all master fields and
-  unrelated local keys. Local `acceptance_summary` is updated only through the
-  acceptance-slice service method (`RecordReleaseAcceptanceSummary`) and is
-  never written back to the demand master.
-- Pre-existing local projection keys survive planning resyncs; when a synced
-  iteration or release has linked stories, the worker recomputes only
-  `story_ids`/`progress`, preserving `acceptance_summary` and `merge_back`.
+  progress/state update, and archive writes lock the affected target
+  projections in a deterministic order (sorted iteration IDs, then sorted
+  release IDs) before mutating and then aggregate links in a new statement, so
+  concurrent links, progress updates, archives, or unlinks to the same target
+  serialize and never lose each other's changes. Lock order is projection
+  before planning master, matching merge writes and sync workers. All writes
+  preserve master fields and unrelated local keys. Local `acceptance_summary`
+  is updated only through the acceptance-slice service method
+  (`RecordReleaseAcceptanceSummary`) and is never written back to the demand
+  master.
+- Pre-existing local projection keys survive planning resyncs. A synced
+  iteration or release whose derived story fields were never managed and that
+  has no link history keeps pre-existing local values; once story fields have
+  been managed (or link rows exist), the worker recomputes only
+  `story_ids`/`progress`—including resetting them to `[]`/`{total:0,done:0}`
+  after all linked stories are archived or unlinked—while preserving
+  `acceptance_summary` and `merge_back`.
 
 ### 6.5 Execution-side return payloads
 
@@ -1480,15 +1504,15 @@ rules described above.
 | --- | --- | --- | --- |
 | `release_id` | uuid | yes | Release projection ID. |
 | `baseline_ids` | uuid[] | yes | Pinned baseline IDs for the release content; may be empty. |
-| `story_id` | uuid nullable | yes | Story ID, or `null` for a release-level merge. |
-| `issue_id` | uuid | yes | Main issue ID. |
-| `pr_id` | uuid | yes | PR ID. |
+| `story_id` | uuid nullable | yes | Active (non-archived) linked story ID, or `null` for a release-level merge or when no active link exists. |
+| `issue_id` | uuid nullable | yes | Primary issue ID of the active linked story, or `null` when there is no active story or primary issue link. |
+| `pr_id` | uuid nullable | yes | PR ID; required for `merged`/`verified`, may be `null` for `pending`. |
 | `source` | string | yes | Source branch. |
 | `target` | string | yes | Target branch. |
-| `commit` | string | yes | Commit SHA, 7–64 hex characters. |
+| `commit` | string nullable | yes | Commit SHA (7–64 hex characters); required for `merged`/`verified`, may be `null` for `pending`. |
 | `status` | `MergeBackStatus` | yes | `pending`, `merged`, or `verified`. |
-| `proof` | `Proof` | yes | Merge evidence. |
-| `source_version` | int | yes | ≥ 1, monotonically increasing per release merge record. |
+| `proof` | `Proof` nullable | yes | Merge evidence; required for `merged`/`verified`, may be `null` for `pending`. |
+| `source_version` | int | yes | ≥ 1; equals the merge record `rev` and increases by 1 for each accepted merge-back write on that release. |
 
 Full event samples for planning and delivery payloads are in section 10.
 
@@ -4373,14 +4397,21 @@ tests for the people slice:
   projection row, verify freshness against the demand release master in the
   same transaction, upsert the merge row, update `local.merge_back`, and append
   the `delivery.merge.changed` execution event with an advisory-locked
-  per-`(tenant, source, stream)` sequence. Planning `TransitionRelease` rechecks
+  per-`(tenant, source, stream)` sequence and payload `source_version` equal to
+  the merge record `rev`. Gate reader evaluation precedes the write, and the
+  merge write, local mirror, event, and successful idempotency result share
+  one transaction; failures roll back with no merge row/event and retry emits
+  one event. Planning `TransitionRelease` rechecks
   the merge row and projection freshness inside the close transaction for
   `must_merge` releases, returning `409 MERGE_REQUIRED` when evidence is
   missing or targets a branch other than `main`; the in-memory planning/sync
   stores mirror the same rules through `SetPlanningMirror` and
-  `SetSyncStore`. Story link/progress/archive mutations refresh linked
-  projection local data in the same story transaction for both PostgreSQL and
-  memory stores. `SyncService.CheckReleaseAcceptanceGate`,
+  `SetSyncStore`. Story link/progress/archive mutations lock target projection
+  rows in deterministic order before mutating and aggregate links afterwards,
+  so concurrent writes on different stories targeting the same release or
+  iteration serialize without lost updates; clearing the last active story
+  resets `story_ids`/`progress` while preserving `acceptance_summary` and
+  `merge_back` across resyncs. `SyncService.CheckReleaseAcceptanceGate`,
   `SyncService.RecordReleaseAcceptanceSummary`, and `Deps.ReleaseGates` are the
   integration seams for later gate/acceptance slices (T-11a/T-12a); no
   acceptance or gate HTTP endpoints are added by this slice. Verified by
@@ -4390,6 +4421,9 @@ tests for the people slice:
   `TestReleaseAcceptanceSummaryAndStateIndependenceMemory`,
   `TestExecutionLocalStoryBindingsPostgresIntegration`,
   `TestExecutionLocalMergePostgresIntegration`,
+  `TestExecutionLocalMergeEventPayloadPostgresIntegration`,
+  `TestExecutionLocalMergeFailureAtomicityPostgresIntegration`,
+  `TestExecutionLocalStoryBindingsConcurrencyPostgresIntegration`,
   `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`) plus the
   migration plan/runner schema tests and `SCHEMA_V01.md`.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,

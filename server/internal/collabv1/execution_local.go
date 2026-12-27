@@ -352,11 +352,14 @@ func (s *SyncService) MergeReleaseBack(ctx context.Context, id Identity, scope S
 	input.TraceID = traceFromContext(ctx)
 	input.Now = s.nowTime()
 
-	rec, aerr := s.store.RecordReleaseMergeBack(ctx, input)
+	// Gate evaluation can fail; run it before the merge-back write so a failed
+	// request leaves no merge row, local projection change, or event behind and
+	// can be retried with the same idempotency key.
+	missingGates, aerr := s.missingReleaseGateItems(ctx, rel.TenantID.String(), rel.ID.String())
 	if aerr != nil {
 		return ReleaseMergeView{}, aerr
 	}
-	missingGates, aerr := s.missingReleaseGateItems(ctx, rel.TenantID.String(), rel.ID.String())
+	rec, aerr := s.store.RecordReleaseMergeBack(ctx, input)
 	if aerr != nil {
 		return ReleaseMergeView{}, aerr
 	}

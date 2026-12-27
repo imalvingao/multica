@@ -243,12 +243,18 @@ func insertMergeBackEventTx(ctx context.Context, tx pgx.Tx, in MergeBackWriteInp
 	var storyID any
 	var issueID any
 	var linkedStory, linkedIssue string
+	// Resolve the effective release link from active (non-archived) stories so
+	// historical archived links never attach stale story/issue IDs to the event.
 	err := tx.QueryRow(ctx, `SELECT wl.story_id::text,
 		COALESCE((SELECT i.issue_id::text FROM collab.work_link i
-			WHERE i.tenant_id = wl.tenant_id AND i.story_id = wl.story_id AND i.issue_id IS NOT NULL AND i.is_primary
+			JOIN collab.story si ON si.id = i.story_id AND si.tenant_id = i.tenant_id
+			WHERE i.tenant_id = wl.tenant_id AND i.story_id = wl.story_id
+			  AND i.issue_id IS NOT NULL AND i.is_primary AND si.archived_at IS NULL
 			ORDER BY i.updated_at DESC, i.id ASC LIMIT 1), '')
-		FROM collab.work_link wl WHERE wl.tenant_id = $1::uuid AND wl.release_id = $2::uuid
-		ORDER BY wl.story_id ASC LIMIT 1`, uuidArg(in.TenantID), uuidArg(in.ReleaseID)).Scan(&linkedStory, &linkedIssue)
+		FROM collab.work_link wl
+		JOIN collab.story s ON s.id = wl.story_id AND s.tenant_id = wl.tenant_id
+		WHERE wl.tenant_id = $1::uuid AND wl.release_id = $2::uuid AND s.archived_at IS NULL
+		ORDER BY wl.story_id ASC, wl.id ASC LIMIT 1`, uuidArg(in.TenantID), uuidArg(in.ReleaseID)).Scan(&linkedStory, &linkedIssue)
 	if err == nil && linkedStory != "" {
 		storyID = linkedStory
 		if linkedIssue != "" {
@@ -280,7 +286,7 @@ func insertMergeBackEventTx(ctx context.Context, tx pgx.Tx, in MergeBackWriteInp
 		"commit":         commit,
 		"status":         rec.Status,
 		"proof":          proof,
-		"source_version": proj.SourceVersion,
+		"source_version": rec.Rev,
 	}
 	refs := map[string]any{"release_id": rec.ReleaseID}
 	if prID != nil {
@@ -342,6 +348,25 @@ func (s *PGSyncStore) SetReleaseAcceptanceSummary(ctx context.Context, tenantID,
 
 // ---- story binding local projection helpers ----
 
+const localStoryBindingsManagedKey = "_story_bindings_managed"
+
+func lockLocalStoryProjection(ctx context.Context, q PeopleDB, table, tenantID, targetID string) (bool, bool, *Error) {
+	tenantUUID, err := uuid.Parse(tenantID)
+	if err != nil {
+		return false, false, ErrInternal()
+	}
+	var managed bool
+	err = q.QueryRow(ctx, `SELECT COALESCE(local->>'`+localStoryBindingsManagedKey+`', '') = 'true'
+		FROM collab.`+table+` WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, uuidArg(tenantUUID), targetID).Scan(&managed)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, false, nil
+		}
+		return false, false, mapPeoplePGError(err, nil)
+	}
+	return true, managed, nil
+}
+
 func storyLocalBindingsForTarget(ctx context.Context, q PeopleDB, tenantID, column, targetID string) ([]string, int, int, *Error) {
 	tenantUUID, err := uuid.Parse(tenantID)
 	if err != nil {
@@ -377,6 +402,19 @@ func storyLocalBindingsForTarget(ctx context.Context, q PeopleDB, tenantID, colu
 	return ids, total, done, nil
 }
 
+func storyTargetHasAnyLinks(ctx context.Context, q PeopleDB, tenantID, column, targetID string) (bool, *Error) {
+	tenantUUID, err := uuid.Parse(tenantID)
+	if err != nil {
+		return false, ErrInternal()
+	}
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM collab.work_link
+		WHERE tenant_id = $1::uuid AND `+column+` = $2::uuid)`, uuidArg(tenantUUID), targetID).Scan(&exists); err != nil {
+		return false, mapPeoplePGError(err, nil)
+	}
+	return exists, nil
+}
+
 func writeIterationLocalStoryData(ctx context.Context, q PeopleDB, tenantID, iterationID string, ids []string, total, done int) *Error {
 	tenantUUID, err := uuid.Parse(tenantID)
 	if err != nil {
@@ -388,7 +426,7 @@ func writeIterationLocalStoryData(ctx context.Context, q PeopleDB, tenantID, ite
 	idsJSON, _ := json.Marshal(ids)
 	progressJSON, _ := json.Marshal(map[string]any{"total": total, "done": done})
 	if _, err := q.Exec(ctx, `UPDATE collab.execution_iteration_projection
-		SET local = jsonb_set(jsonb_set(COALESCE(local, '{}'::jsonb), '{story_ids}', $3::jsonb, true), '{progress}', $4::jsonb, true)
+		SET local = jsonb_set(jsonb_set(jsonb_set(COALESCE(local, '{}'::jsonb), '{story_ids}', $3::jsonb, true), '{progress}', $4::jsonb, true), '{`+localStoryBindingsManagedKey+`}', 'true'::jsonb, true)
 		WHERE tenant_id = $1::uuid AND id = $2::uuid`, uuidArg(tenantUUID), iterationID, string(idsJSON), string(progressJSON)); err != nil {
 		return mapPeoplePGError(err, nil)
 	}
@@ -406,52 +444,110 @@ func writeReleaseLocalStoryData(ctx context.Context, q PeopleDB, tenantID, relea
 	idsJSON, _ := json.Marshal(ids)
 	progressJSON, _ := json.Marshal(map[string]any{"total": total, "done": done})
 	if _, err := q.Exec(ctx, `UPDATE collab.execution_release_projection
-		SET local = jsonb_set(jsonb_set(COALESCE(local, '{}'::jsonb), '{story_ids}', $3::jsonb, true), '{progress}', $4::jsonb, true)
+		SET local = jsonb_set(jsonb_set(jsonb_set(COALESCE(local, '{}'::jsonb), '{story_ids}', $3::jsonb, true), '{progress}', $4::jsonb, true), '{`+localStoryBindingsManagedKey+`}', 'true'::jsonb, true)
 		WHERE tenant_id = $1::uuid AND id = $2::uuid`, uuidArg(tenantUUID), releaseID, string(idsJSON), string(progressJSON)); err != nil {
 		return mapPeoplePGError(err, nil)
 	}
 	return nil
 }
 
-func refreshIterationLocalStoryData(ctx context.Context, q PeopleDB, tenantID, iterationID string) *Error {
+// refreshIterationLocalStoryDataLocked locks the target projection row before
+// aggregating links so concurrent story updates, archives, and link changes
+// serialize on the projection instead of overwriting each other's aggregate.
+func refreshIterationLocalStoryDataLocked(ctx context.Context, q PeopleDB, tenantID, iterationID string, preserveUnmanagedEmpty bool) *Error {
+	exists, managed, aerr := lockLocalStoryProjection(ctx, q, "execution_iteration_projection", tenantID, iterationID)
+	if aerr != nil {
+		return aerr
+	}
+	if !exists {
+		return nil
+	}
 	ids, total, done, aerr := storyLocalBindingsForTarget(ctx, q, tenantID, "iteration_id", iterationID)
 	if aerr != nil {
 		return aerr
 	}
+	if preserveUnmanagedEmpty && total == 0 && !managed {
+		hasLinks, aerr := storyTargetHasAnyLinks(ctx, q, tenantID, "iteration_id", iterationID)
+		if aerr != nil {
+			return aerr
+		}
+		if !hasLinks {
+			return nil
+		}
+	}
 	return writeIterationLocalStoryData(ctx, q, tenantID, iterationID, ids, total, done)
+}
+
+func refreshReleaseLocalStoryDataLocked(ctx context.Context, q PeopleDB, tenantID, releaseID string, preserveUnmanagedEmpty bool) *Error {
+	exists, managed, aerr := lockLocalStoryProjection(ctx, q, "execution_release_projection", tenantID, releaseID)
+	if aerr != nil {
+		return aerr
+	}
+	if !exists {
+		return nil
+	}
+	ids, total, done, aerr := storyLocalBindingsForTarget(ctx, q, tenantID, "release_id", releaseID)
+	if aerr != nil {
+		return aerr
+	}
+	if preserveUnmanagedEmpty && total == 0 && !managed {
+		hasLinks, aerr := storyTargetHasAnyLinks(ctx, q, tenantID, "release_id", releaseID)
+		if aerr != nil {
+			return aerr
+		}
+		if !hasLinks {
+			return nil
+		}
+	}
+	return writeReleaseLocalStoryData(ctx, q, tenantID, releaseID, ids, total, done)
+}
+
+func refreshIterationLocalStoryData(ctx context.Context, q PeopleDB, tenantID, iterationID string) *Error {
+	return refreshIterationLocalStoryDataLocked(ctx, q, tenantID, iterationID, false)
 }
 
 func refreshReleaseLocalStoryData(ctx context.Context, q PeopleDB, tenantID, releaseID string) *Error {
-	ids, total, done, aerr := storyLocalBindingsForTarget(ctx, q, tenantID, "release_id", releaseID)
-	if aerr != nil {
-		return aerr
-	}
-	return writeReleaseLocalStoryData(ctx, q, tenantID, releaseID, ids, total, done)
+	return refreshReleaseLocalStoryDataLocked(ctx, q, tenantID, releaseID, false)
 }
 
-// refreshLocalStoryDataIfLinked refreshes local story bindings only when the
-// target has at least one linked story. Sync-projection tests that seed local
-// data directly without work_link rows keep their values.
+// refreshLocalStoryDataIfLinked refreshes local story bindings while preserving
+// pre-existing local data for targets never managed by story links. Once local
+// story data has been managed (or has historical link rows), clearing the last
+// linked story resets story_ids/progress to empty/zero.
 func refreshIterationLocalStoryDataIfLinked(ctx context.Context, q PeopleDB, tenantID, iterationID string) *Error {
-	ids, total, done, aerr := storyLocalBindingsForTarget(ctx, q, tenantID, "iteration_id", iterationID)
-	if aerr != nil {
-		return aerr
-	}
-	if total == 0 {
-		return nil
-	}
-	return writeIterationLocalStoryData(ctx, q, tenantID, iterationID, ids, total, done)
+	return refreshIterationLocalStoryDataLocked(ctx, q, tenantID, iterationID, true)
 }
 
 func refreshReleaseLocalStoryDataIfLinked(ctx context.Context, q PeopleDB, tenantID, releaseID string) *Error {
-	ids, total, done, aerr := storyLocalBindingsForTarget(ctx, q, tenantID, "release_id", releaseID)
-	if aerr != nil {
-		return aerr
+	return refreshReleaseLocalStoryDataLocked(ctx, q, tenantID, releaseID, true)
+}
+
+// lockStoryTargetProjectionsTx acquires projection row locks in a single
+// deterministic order (sorted iteration IDs, then sorted release IDs) before
+// story mutations change links or progress. Merge writes and sync workers
+// follow the same projection-before-master lock order.
+func lockStoryTargetProjectionsTx(ctx context.Context, q PeopleDB, tenantID string, iterationIDs, releaseIDs []string) *Error {
+	for _, id := range uniqueSortedStrings(iterationIDs) {
+		if _, _, aerr := lockLocalStoryProjection(ctx, q, "execution_iteration_projection", tenantID, id); aerr != nil {
+			return aerr
+		}
 	}
-	if total == 0 {
-		return nil
+	for _, id := range uniqueSortedStrings(releaseIDs) {
+		if _, _, aerr := lockLocalStoryProjection(ctx, q, "execution_release_projection", tenantID, id); aerr != nil {
+			return aerr
+		}
 	}
-	return writeReleaseLocalStoryData(ctx, q, tenantID, releaseID, ids, total, done)
+	return nil
+}
+
+func uniqueSortedStrings(values []string) []string {
+	set := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		if v != "" {
+			set[v] = struct{}{}
+		}
+	}
+	return sortedStringKeys(set)
 }
 
 func storyLinkedTargetIDsTx(ctx context.Context, q PeopleDB, tenantID, storyID string) ([]string, []string, *Error) {
