@@ -38,6 +38,7 @@ describe("appRoutes titles", () => {
       undefined,
       "sync",
       "history",
+      "*",
     ]);
     expect(parseTabSubject("/acme/collab")).toEqual({ kind: "page", page: "collab" });
     expect(parseTabSubject("/acme/collab/sync")).toEqual({ kind: "page", page: "collab" });

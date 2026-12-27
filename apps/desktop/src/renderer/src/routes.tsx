@@ -173,6 +173,7 @@ export const appRoutes: RouteObject[] = [
               { index: true, element: <CollabIndexRoute /> },
               { path: "sync", element: <CollabSyncRoute /> },
               { path: "history", element: <CollabHistoryRoute /> },
+              { path: "*", element: <CollabIndexRoute /> },
             ],
           },
           { path: "attachments/:id/preview", element: <AttachmentPreviewRoute /> },

@@ -48,6 +48,7 @@ function CollabTestRouter({ initialEntry }: { initialEntry: string }) {
             <Route index element={<CollabIndexRoute />} />
             <Route path="sync" element={<CollabSyncRoute />} />
             <Route path="history" element={<CollabHistoryRoute />} />
+            <Route path="*" element={<CollabIndexRoute />} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -85,6 +86,15 @@ describe("desktop collab routes", () => {
     const link = screen.getByRole("link", { name: "Sync records" });
     expect(link).toHaveAttribute("href", "/acme/collab/sync");
     expect(link).toHaveAttribute("aria-current", "page");
+  });
+
+  it("redirects an unknown collab subroute to the shared entry destination", async () => {
+    renderCollabRoute("/acme/collab/unknown");
+    expect(await screen.findByTestId("collab-sync-view")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sync records" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   it("renders the history route with its active destination and permission", () => {
