@@ -48,7 +48,7 @@ export function useTransitionRequirement() {
         tenantId: vars.tenantId,
         signal: vars.signal,
       }),
-    onSettled: () => invalidate(),
+    onSuccess: () => invalidate(),
   });
 }
 

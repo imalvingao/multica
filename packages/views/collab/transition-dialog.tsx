@@ -128,13 +128,15 @@ export function CollabTransitionDialog({
 
   // A reload can change the requirement state so the chosen target is no
   // longer part of the matrix. Clear it and surface the validation reason.
+  // While a revision conflict is on screen, keep it (and its Reload action)
+  // until an explicit user action clears it, even if a background detail
+  // refresh already brought the newer requirement into the dialog.
   React.useEffect(() => {
-    if (!open || !target || targetAllowed) return;
+    if (!open || !target || targetAllowed || conflict) return;
     setTarget("");
     setIssues((current) => ({ ...current, to: "not_allowed" }));
     setSubmitError(null);
-    setConflict(false);
-  }, [open, target, targetAllowed]);
+  }, [open, target, targetAllowed, conflict]);
 
   const allowedKinds = allowedReceiverKinds(edge);
   const allowedKindsKey = allowedKinds.join(",");
@@ -333,6 +335,7 @@ export function CollabTransitionDialog({
                 setTarget(event.target.value);
                 setIssues({});
                 setSubmitError(null);
+                setConflict(false);
               }}
             >
               <option value="">{t(($) => $.transition.targetPlaceholder)}</option>

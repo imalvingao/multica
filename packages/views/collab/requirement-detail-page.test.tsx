@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,15 +20,24 @@ vi.mock("@multica/core/auth", () => ({
     selector({ user: { id: "tester" } }),
 }));
 
-function renderDetail(requirementId = TEST_IDS.requirement) {
-  const qc = new QueryClient({
+function createTestQueryClient() {
+  return new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return renderWithI18n(
-    <QueryClientProvider client={qc}>
-      <CollabRequirementDetailPage requirementId={requirementId} />
-    </QueryClientProvider>,
-  );
+}
+
+function renderDetail(
+  requirementId = TEST_IDS.requirement,
+  qc = createTestQueryClient(),
+) {
+  return {
+    ...renderWithI18n(
+      <QueryClientProvider client={qc}>
+        <CollabRequirementDetailPage requirementId={requirementId} />
+      </QueryClientProvider>,
+    ),
+    qc,
+  };
 }
 
 const DETAIL_PATH = `/api/collab/v1/requirements/${TEST_IDS.requirement}`;
@@ -706,6 +715,151 @@ describe("CollabTransitionDialog", () => {
     });
   });
 
+  it("keeps the conflict notice and reload action across a background detail refresh", async () => {
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+    };
+    let currentState = "draft";
+    let currentRev = 1;
+    let currentTitle = "Detail conflict requirement";
+    server = installDetailServer({
+      template,
+      onRequest: (request) => {
+        if (
+          request.method === "GET" &&
+          request.url.pathname === DETAIL_PATH
+        ) {
+          return {
+            body: {
+              data: makeRequirement({
+                title: currentTitle,
+                state: currentState,
+                rev: currentRev,
+              }),
+              allowed_actions: ["update", "transition"],
+              trace_id: "t-detail",
+            },
+          };
+        }
+        if (
+          request.method === "POST" &&
+          request.url.pathname === TRANSITION_PATH
+        ) {
+          if (request.headers["If-Match"] === "1") {
+            return {
+              status: 409,
+              body: {
+                code: "REV_CONFLICT",
+                message: "stale revision",
+                trace_id: "t",
+                retryable: true,
+              },
+            };
+          }
+          const body = request.body as { to: string };
+          currentState = body.to;
+          currentRev += 1;
+          return {
+            body: {
+              data: makeRequirement({
+                title: currentTitle,
+                state: currentState,
+                rev: currentRev,
+              }),
+              allowed_actions: ["update", "transition"],
+              trace_id: "t-transition",
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    const { qc } = renderDetail();
+
+    await screen.findByText("Detail conflict requirement");
+    const { user: actor, dialog } = await openTransition();
+    await actor.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "clarifying",
+    );
+
+    // Another client advances the requirement while the dialog still holds rev 1.
+    currentState = "clarifying";
+    currentRev = 2;
+    currentTitle = "Detail conflict requirement updated";
+
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+
+    // Simulate a background detail refresh landing while the conflict is shown.
+    await act(async () => {
+      await qc.invalidateQueries();
+    });
+    expect(
+      await within(dialog).findByText(/Detail conflict requirement updated/),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+
+    await actor.click(within(dialog).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByText(
+          "This requirement was updated by someone else. Reload and try again.",
+        ),
+      ).toBeNull();
+    });
+    expect(within(dialog).getByLabelText("Target state")).toHaveValue("");
+    expect(
+      within(dialog).getByText("This choice is not allowed."),
+    ).toBeVisible();
+
+    await actor.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await actor.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready after reload",
+    );
+    await actor.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    const posts = findCalls(server.calls, "POST", TRANSITION_PATH);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.headers["If-Match"]).toBe("1");
+    expect(posts[1]!.headers["If-Match"]).toBe("2");
+    expect(posts[1]!.body).toEqual({
+      to: "reviewing",
+      comment: "Ready after reload",
+      values: { level: "p0" },
+    });
+  });
+
   it("restricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs", async () => {
     const template = {
       ...TEST_TEMPLATE,
@@ -966,5 +1120,90 @@ describe("CollabTransitionDialog", () => {
     expect(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     ).toBeEnabled();
+  });
+
+  it("blocks stale resubmission when reload loses transition permission", async () => {
+    const template = {
+      ...TEST_TEMPLATE,
+      fields: TEST_TEMPLATE.fields.map((field) =>
+        field.key === "budget" ? { ...field, required_on_transition: false } : field,
+      ),
+    };
+    let permissionLost = false;
+    server = installDetailServer({
+      template,
+      onRequest: (request) => {
+        if (
+          request.method === "GET" &&
+          request.url.pathname === DETAIL_PATH
+        ) {
+          const actions = permissionLost
+            ? ["update"]
+            : ["update", "transition"];
+          return {
+            body: {
+              data: makeRequirement({
+                state: "clarifying",
+                rev: permissionLost ? 4 : 3,
+                allowed_actions: actions,
+              }),
+              allowed_actions: actions,
+              trace_id: "t-detail",
+            },
+          };
+        }
+        if (
+          request.method === "POST" &&
+          request.url.pathname === TRANSITION_PATH
+        ) {
+          return {
+            status: 409,
+            body: {
+              code: "REV_CONFLICT",
+              message: "stale revision",
+              trace_id: "t",
+              retryable: true,
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const { user: actor, dialog } = await openTransition();
+    await actor.selectOptions(
+      within(dialog).getByLabelText("Target state"),
+      "reviewing",
+    );
+    await actor.type(
+      dialog.querySelector("#collab-transition-comment") as HTMLElement,
+      "Ready",
+    );
+    await actor.selectOptions(
+      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
+      "p0",
+    );
+    await actor.click(
+      within(dialog).getByRole("button", { name: "Confirm transition" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "This requirement was updated by someone else. Reload and try again.",
+      ),
+    ).toBeVisible();
+
+    permissionLost = true;
+    await actor.click(within(dialog).getByRole("button", { name: "Reload" }));
+    expect(await within(dialog).findByText("Transition unavailable")).toBeVisible();
+    expect(
+      within(dialog).getByText("You do not have permission for this action."),
+    ).toBeVisible();
+    const submit = within(dialog).getByRole("button", { name: "Confirm transition" });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 });
