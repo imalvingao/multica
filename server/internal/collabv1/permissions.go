@@ -622,6 +622,48 @@ func (a *Authorizer) authorizeScope(ctx context.Context, id Identity, perm Permi
 	return access, nil
 }
 
+// CanAccessScope reports whether the caller holds perm on scope without
+// recording an audit record. List handlers use it to filter unauthorized items
+// before pagination; it mirrors the collection authorization checks but is
+// side-effect free. A policy store failure is returned as an internal error so
+// callers never fall back to permissive defaults.
+func (a *Authorizer) CanAccessScope(ctx context.Context, id Identity, perm Permission, scope Scope) (bool, *Error) {
+	if a == nil || !a.tenantModeEnabled() {
+		return false, nil
+	}
+	if err := scope.Validate(); err != nil {
+		return false, nil
+	}
+	if id.PlatformAdmin {
+		return perm == PermAuditRead && !id.IsAgent(), nil
+	}
+	if id.TenantID != "" && scope.TenantID != id.TenantID {
+		return false, nil
+	}
+	access, accessErr := a.Directory.LoadAccess(ctx, id, scope)
+	if accessErr != nil {
+		if accessErr.Code == CodeInternal {
+			return false, accessErr
+		}
+		return false, nil
+	}
+	if err := a.checkAccess(id, scope, access, true); err != nil {
+		return false, nil
+	}
+	ps, ok := LookupPermission(perm)
+	if !ok {
+		return false, nil
+	}
+	if ps.HumanOnly && !id.IsHuman() {
+		return false, nil
+	}
+	allowed, allowErr := a.allowed(ctx, id, access, scope, perm)
+	if allowErr != nil {
+		return false, ErrInternal()
+	}
+	return allowed, nil
+}
+
 func (a *Authorizer) authorizeObject(ctx context.Context, id Identity, perm Permission, requested Scope, res *ResourceMeta) (Access, *Error) {
 	target := res.Scope
 	if target.TenantID == "" || target.Validate() != nil {

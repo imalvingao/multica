@@ -196,13 +196,16 @@ Constraints: `event_source_stream_seq_unique` (`UNIQUE (tenant_id, source,
 stream, seq)`), `event_seq_positive_check`, `event_actor_object_check`,
 `event_non_empty_check`.
 
-Compatibility: on an integrated schema the event migrations (0027/0028 in the
-merge order) add `trace_id` and replace the legacy `event_stream_seq_unique`
-constraint before planning migrations. On an isolated planning branch,
-`v01.0055_planning_master` conditionally adds `trace_id` and replaces the legacy
-constraint when they are absent, refusing upgrades with existing per-source
-sequence gaps instead of renumbering stored events. Its down migration leaves
-both objects to the event migration owner (and to `0001` dropping `event`).
+Compatibility: in the integrated v01 plan (T-03a + T-05a baseline on this
+branch), `v01.0055_planning_master` owns the compatible event schema change
+mapped from the trace slice's original two increments (`0027_event_trace_id` ->
+`trace_id TEXT NOT NULL DEFAULT ''`; `0028_event_source_stream_seq_unique` ->
+`(tenant_id, source, stream, seq)` uniqueness replacing `event_stream_seq_unique`).
+It adds `trace_id` and replaces the legacy constraint conditionally when they
+are absent, so it is a no-op when the event increments already ran earlier in an
+integrated merge order. The upgrade refuses existing per-source sequence gaps
+instead of renumbering stored events. Its down migration leaves both objects in
+place (the full downgrade through `0001` drops `event`).
 
 Indexes (separate concurrent migrations): `event_scope_list_idx`;
 `event_at_idx` on `(tenant_id, at DESC, id)`; `event_type_at_idx` on
