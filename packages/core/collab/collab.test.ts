@@ -4,7 +4,13 @@ import { ApiClient } from "../api/client";
 import { CollabClient, CollabError, collabQuery, createCollabClient, validateAttachmentFile } from "./api";
 import { CollabContractSimulator } from "./contract-sim";
 import { canCollabAction, roleAllowsCollabAction } from "./permissions";
-import { parseEpicEnvelope, parseEpicList, parseSolutionList, parseStoryList } from "./schema";
+import {
+  parseEpicEnvelope,
+  parseEpicList,
+  parseSolutionEnvelope,
+  parseSolutionList,
+  parseStoryList,
+} from "./schema";
 import { workspaceScope } from "./mutations";
 
 const WS = "ws-1";
@@ -361,6 +367,67 @@ describe("collab request building and lenient schemas", () => {
     expect(parseSolutionList({ items: [{ id: "s3", type: "brand-new" }] }, "test").items[0]?.type).toBe("tech");
   });
 
+  it("keeps explicit allowed_actions arrays distinct from missing ones and parses archived_at", () => {
+    const explicitDeny = parseEpicEnvelope(
+      {
+        data: { id: "e1", title: "史诗", archived_at: "2026-01-02T03:04:05Z" },
+        allowed_actions: [],
+        trace_id: "t-1",
+      },
+      "test",
+    );
+    expect(explicitDeny.allowedActions).toEqual([]);
+    expect(explicitDeny.archivedAt).toBe("2026-01-02T03:04:05Z");
+
+    const missingActions = parseEpicEnvelope(
+      { data: { id: "e2", title: "史诗" }, trace_id: "t-2" },
+      "test",
+    );
+    expect(missingActions.allowedActions).toBeNull();
+    expect(missingActions.archivedAt).toBeNull();
+
+    const solutionDeny = parseSolutionEnvelope(
+      { data: { id: "s1", epic_id: "e1", type: "product" }, allowed_actions: [] },
+      "test",
+    );
+    expect(solutionDeny?.allowedActions).toEqual([]);
+    const solutionMissing = parseSolutionEnvelope(
+      { data: { id: "s2", epic_id: "e1", type: "product" } },
+      "test",
+    );
+    expect(solutionMissing?.allowedActions).toBeNull();
+
+    // List items omit allowed_actions by default (role fallback), but an
+    // explicit per-item array is preserved.
+    const list = parseSolutionList(
+      {
+        items: [
+          { id: "s3", epic_id: "e1", type: "product" },
+          { id: "s4", epic_id: "e1", type: "product", allowed_actions: [] },
+        ],
+      },
+      "test",
+    );
+    expect(list.items[0]?.allowedActions).toBeNull();
+    expect(list.items[1]?.allowedActions).toEqual([]);
+
+    const epicList = parseEpicList(
+      {
+        items: [
+          { id: "e3", archived_at: "2026-02-03T00:00:00Z" },
+          { id: "e4", allowed_actions: [] },
+        ],
+      },
+      "test",
+    );
+    expect(epicList.items[0]?.archivedAt).toBe("2026-02-03T00:00:00Z");
+    expect(epicList.items[0]?.allowedActions).toBeNull();
+    expect(epicList.items[1]?.allowedActions).toEqual([]);
+
+    const stories = parseStoryList({ items: [{ id: "st1" }] }, "test");
+    expect(stories.items[0]?.allowedActions).toBeNull();
+  });
+
   it("downgrades cleanly when only request/fetchBlob are available", async () => {
     const sim = new CollabContractSimulator();
     const fake = {
@@ -385,9 +452,26 @@ describe("collab permissions", () => {
     expect(roleAllowsCollabAction("solution.update", "guest")).toBe(false);
 
     const admin = { userId: "u1", role: "admin" as const };
+    const member = { userId: "u3", role: "member" as const };
     const guest = { userId: "u2", role: "guest" as const };
-    expect(canCollabAction([], "epic.create", admin).allowed).toBe(true);
-    expect(canCollabAction([], "epic.create", guest)).toMatchObject({ allowed: false, reason: "guest_role" });
+    // Missing allowed_actions (list projections) falls back to role defaults.
+    for (const missing of [undefined, null] as const) {
+      expect(canCollabAction(missing, "epic.create", admin).allowed).toBe(true);
+      expect(canCollabAction(missing, "epic.archive", admin).allowed).toBe(true);
+      expect(canCollabAction(missing, "epic.archive", member)).toMatchObject({
+        allowed: false,
+        reason: "not_admin_role",
+      });
+      expect(canCollabAction(missing, "epic.create", guest)).toMatchObject({
+        allowed: false,
+        reason: "guest_role",
+      });
+    }
+    // An explicit empty array denies every action, even for admins.
+    expect(canCollabAction([], "epic.create", admin)).toMatchObject({ allowed: false });
+    expect(canCollabAction([], "epic.update", admin)).toMatchObject({ allowed: false });
+    expect(canCollabAction([], "solution.archive", admin)).toMatchObject({ allowed: false });
+    expect(canCollabAction([], "epic.create", guest)).toMatchObject({ allowed: false });
     expect(canCollabAction(["epic.read"], "epic.update", admin)).toMatchObject({ allowed: false });
     expect(canCollabAction(["epic.update"], "epic.update", guest).allowed).toBe(true);
     expect(canCollabAction(["read", "update"], "solution.update", admin).allowed).toBe(true);

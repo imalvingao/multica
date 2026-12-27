@@ -26,11 +26,13 @@ import {
 } from "@multica/core/collab";
 import { useT } from "../../i18n";
 import {
+  isCompleteCollabWriteScope,
   useCollabClient,
   useCollabScope,
-  useCollabWriteScope,
+  useCollabWriteScopeState,
 } from "../api-context";
 import { useCollabErrorMessage } from "../errors";
+import { CollabNotice } from "./collab-ui";
 
 const SELECT_CLASS =
   "h-8 w-full rounded-md border border-input bg-background px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
@@ -48,7 +50,11 @@ export function CreateEpicDialog({
   const wsId = useWorkspaceId();
   const client = useCollabClient();
   const scope = useCollabScope();
-  const writeScope = useCollabWriteScope();
+  const writeScopeState = useCollabWriteScopeState();
+  const writeScope = writeScopeState.scope;
+  const writeReady =
+    writeScopeState.ready &&
+    isCompleteCollabWriteScope(writeScope, writeScopeState.workspaceId);
   const errorMessage = useCollabErrorMessage();
   const { createEpic } = useCollabMutations(client, scope);
 
@@ -95,6 +101,10 @@ export function CreateEpicDialog({
   };
 
   const submit = async () => {
+    if (!writeReady) {
+      setError(t(($) => $.scope.write_unavailable));
+      return;
+    }
     const trimmedTitle = title.trim();
     const baseline = baselineId.trim();
     if (!trimmedTitle) {
@@ -132,6 +142,9 @@ export function CreateEpicDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
+          {!writeReady ? (
+            <CollabNotice message={t(($) => $.scope.write_unavailable)} />
+          ) : null}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="collab-create-title">
               {t(($) => $.create.title_label)}
@@ -257,7 +270,7 @@ export function CreateEpicDialog({
           >
             {t(($) => $.create.cancel)}
           </Button>
-          <Button type="button" onClick={() => void submit()} disabled={submitting}>
+          <Button type="button" onClick={() => void submit()} disabled={submitting || !writeReady}>
             {submitting ? (
               <>
                 <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />

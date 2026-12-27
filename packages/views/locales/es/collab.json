@@ -19,7 +19,8 @@
     "requirement": "Requisito",
     "requirements_unavailable": "Sin requisito vinculado",
     "owner": "Responsable",
-    "followers": "Seguidores"
+    "followers": "Seguidores",
+    "baseline": "Línea base"
   },
   "states": {
     "draft": "Borrador",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "No se pudo archivar la versión",
     "stale_title": "Esta versión está referenciada pero ya no está vigente",
     "stale_hint": "Las historias vinculadas a ella mostrarán un aviso de referencia obsoleta hasta que cambien a la versión vigente.",
-    "archive_invalid_edge": "Solo se pueden archivar versiones borrador sin referencias."
+    "archive_invalid_edge": "Solo se pueden archivar versiones borrador sin referencias.",
+    "upload_epic_archived": "Esta épica está archivada, por lo que no se pueden subir nuevas versiones de solución."
   },
   "upload": {
     "title": "Subir versión de solución",
@@ -160,5 +162,8 @@
     "invalid_field": "Algunos campos no son válidos. Revisa la entrada e inténtalo de nuevo.",
     "request_failed": "La solicitud falló. Inténtalo de nuevo.",
     "invalid_edge": "Esta acción no está permitida en el estado actual."
+  },
+  "scope": {
+    "write_unavailable": "El alcance del espacio de trabajo aún no está listo. Espera a que termine de cargar e inténtalo de nuevo."
   }
 }

@@ -43,7 +43,13 @@ export interface Epic {
   progress: number | null;
   createdAt: string | null;
   updatedAt: string | null;
-  allowedActions: string[];
+  archivedAt: string | null;
+  /**
+   * Actions allowed on this epic, or `null` when the payload did not carry
+   * an allowed_actions list (list items). An explicit empty array denies all
+   * writes and must not fall back to the role default.
+   */
+  allowedActions: string[] | null;
 }
 
 export interface SolutionVersion {
@@ -76,7 +82,8 @@ export interface SolutionVersion {
   archivedAt: string | null;
   createdBy: string | null;
   createdAt: string | null;
-  allowedActions: string[];
+  /** See Epic.allowedActions: `null` means not supplied, `[]` denies all. */
+  allowedActions: string[] | null;
 }
 
 export interface StorySummary {
@@ -93,7 +100,8 @@ export interface StorySummary {
   stale: boolean;
   staleReason: string | null;
   progress: number | null;
-  allowedActions: string[];
+  /** See Epic.allowedActions: `null` means not supplied, `[]` denies all. */
+  allowedActions: string[] | null;
 }
 
 export interface AttachmentInfo {

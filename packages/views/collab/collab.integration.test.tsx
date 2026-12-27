@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiClient } from "@multica/core/api/client";
-import { CollabClient } from "@multica/core/collab";
+import { CollabClient, workspaceScope } from "@multica/core/collab";
 import type { MemberRole, MemberWithUser } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
@@ -13,10 +13,12 @@ import { CollabApiProvider } from "./api-context";
 import { EpicDetailPage } from "./components/epic-detail-page";
 import { EpicsPage } from "./components/epics-page";
 
-// Runs against a live collab v1 backend when COLLAB_E2E_URL is set, e.g.
-// `COLLAB_E2E_URL=http://127.0.0.1:55958 pnpm --filter @multica/views exec vitest run collab/collab.integration.test.tsx`.
-// The harness must expose /__test/config, /__test/stories and /__test/snapshot
-// for fixture IDs and DB assertions. Skipped in normal test runs.
+// Runs against a live collab v1 backend when COLLAB_E2E_URL is set. The
+// reproducible fixture is `bash scripts/collab-e2e/run.sh`, which builds the
+// harness, starts disposable PostgreSQL + harness containers, runs this file,
+// and prints a sanitized DB snapshot summary. The harness exposes
+// /__test/config, /__test/stories and /__test/snapshot for fixture IDs and DB
+// assertions. Skipped in normal test runs.
 const E2E_URL = process.env.COLLAB_E2E_URL?.replace(/\/$/, "") ?? "";
 
 interface E2EConfig {
@@ -271,6 +273,9 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       expect(await within(list).findByText(title)).toBeInTheDocument();
       const createdItem = screen.getByText(title).closest("li")!;
       expect(within(createdItem).getByText(/史诗与方案版本管理需求/)).toBeInTheDocument();
+      expect(
+        within(createdItem).getByText(new RegExp(`Baseline: ${config.baseline_id}`)),
+      ).toBeInTheDocument();
       listView.unmount();
 
       const epicList = await client.listEpics({
@@ -285,6 +290,8 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       renderPage(<EpicDetailPage epicId={epic!.id} />, client);
       expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
       expect(screen.getByText("史诗与方案版本管理需求")).toBeInTheDocument();
+      expect(screen.getByText("Baseline")).toBeInTheDocument();
+      expect(screen.getByText(config.baseline_id)).toBeInTheDocument();
       await user.click(screen.getByRole("tab", { name: "Solution versions" }));
       expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
 
@@ -341,6 +348,34 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       );
       expect(screen.getByText(/e2e-v1\.pdf/)).toBeInTheDocument();
       expect(screen.getByText(/e2e-v2\.pdf/)).toBeInTheDocument();
+
+      // The technical group entry opens the dialog with type=tech already
+      // selected, and submitting without changing it creates a tech version.
+      const techSection = screen.getByRole("region", { name: "Technical solution" });
+      await user.click(
+        within(techSection).getByRole("button", { name: "Upload Technical solution" }),
+      );
+      const techDialog = await screen.findByRole("dialog");
+      expect(within(techDialog).getByLabelText("Type")).toHaveValue("tech");
+      await user.type(within(techDialog).getByLabelText("Version number"), "t1");
+      await user.type(within(techDialog).getByLabelText("Tag"), "final");
+      await user.type(within(techDialog).getByLabelText("Change note"), "技术首版");
+      vi.mocked(toast.success).mockClear();
+      await user.click(within(techDialog).getByRole("button", { name: "Upload" }));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      const techAfterUpload = screen.getByRole("region", { name: "Technical solution" });
+      expect(await within(techAfterUpload).findByText("Version t1")).toBeInTheDocument();
+      const techSolutions = await client.listSolutions({
+        scope_kind: "workspace",
+        workspace_id: config.workspace_id,
+        epic: epic!.id,
+        type: "tech",
+      });
+      expect(techSolutions.items.find((s) => s.no === "t1")).toMatchObject({
+        type: "tech",
+        active: false,
+      });
 
       const solutions = await client.listSolutions({
         scope_kind: "workspace",
@@ -506,6 +541,46 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       expect(
         JSON.stringify(storyRows.find((s) => s.id === story2.id)?.solution_refs),
       ).toContain(v3.id);
+    },
+    60_000,
+  );
+
+  it(
+    "shows the baseline and blocks uploads when opening an archived epic detail directly",
+    async () => {
+      const user = userEvent.setup();
+      const title = `E2E 归档史诗 ${Date.now()}`;
+      const created = await client.createEpic({
+        scope: workspaceScope(config.workspace_id, config.tenant_id),
+        title,
+        baseline: config.baseline_id,
+      });
+      await client.archiveEpic(created.id, created.rev);
+      const archived = await client.getEpic(created.id);
+      expect(archived.archivedAt).toBeTruthy();
+      // The server keeps the raw lifecycle state and marks archiving with archived_at.
+      expect(archived.state).toBe("draft");
+      const snapshotBefore = await fetchSnapshot();
+
+      const view = renderPage(<EpicDetailPage epicId={created.id} />, client);
+      expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
+      expect(screen.getByText("Archived")).toBeInTheDocument();
+      expect(screen.getByText(config.baseline_id)).toBeInTheDocument();
+      await user.click(screen.getByRole("tab", { name: "Solution versions" }));
+      const upload = await screen.findByRole("button", { name: "Upload version" });
+      expect(upload).toBeDisabled();
+      expect(
+        screen.getByText("This epic is archived, so new solution versions can't be uploaded."),
+      ).toBeInTheDocument();
+      await user.click(upload);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      const snapshotAfter = await fetchSnapshot();
+      expect(snapshotAfter.solutions).toEqual(snapshotBefore.solutions);
+      expect(snapshotAfter.epics.find((e) => e.id === created.id)).toMatchObject({
+        archived: true,
+      });
+      view.unmount();
     },
     60_000,
   );

@@ -145,19 +145,44 @@ export function memberName(
   return members.find((m) => m.user_id === id)?.name ?? null;
 }
 
+/** Show archived when either the state or archived_at says the epic is archived. */
+export function effectiveEpicState(
+  epic: Pick<Epic, "state" | "archivedAt">,
+): string {
+  return epic.state === "archived" || epic.archivedAt ? "archived" : epic.state;
+}
+
+export function CollabNotice({ message }: { message: string }) {
+  return (
+    <p
+      role="status"
+      className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-foreground"
+    >
+      {message}
+    </p>
+  );
+}
+
 export function EpicSummaryLine({ epic }: { epic: Epic }) {
   const { t } = useT("collab");
   const req = epic.requirementTitle ?? epic.requirementId;
   return (
-    <p className={cn("truncate text-caption text-muted-foreground")}>
-      {req ? (
-        <>
-          {t(($) => $.epic.requirement)}: {req}
-        </>
-      ) : (
-        t(($) => $.epic.requirements_unavailable)
-      )}
-    </p>
+    <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground")}>
+      <p className="truncate">
+        {req ? (
+          <>
+            {t(($) => $.epic.requirement)}: {req}
+          </>
+        ) : (
+          t(($) => $.epic.requirements_unavailable)
+        )}
+      </p>
+      {epic.baselineId ? (
+        <p className="truncate">
+          {t(($) => $.epic.baseline)}: {epic.baselineId}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

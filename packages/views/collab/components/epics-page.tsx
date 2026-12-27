@@ -32,12 +32,18 @@ import { canCollabAction, epicListOptions } from "@multica/core/collab";
 import { PageHeader, PAGE_GUTTER, PAGE_RAIL } from "../../layout/page-header";
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
-import { useCollabClient, useCollabScope } from "../api-context";
+import {
+  useCollabClient,
+  useCollabScope,
+  useCollabWriteScopeState,
+} from "../api-context";
 import { useCollabErrorMessage } from "../errors";
 import {
   CollabErrorState,
+  CollabNotice,
   EpicProgress,
   EpicSummaryLine,
+  effectiveEpicState,
   memberName,
   useEpicStateBadgeVariant,
   useEpicStateLabel,
@@ -50,6 +56,7 @@ export function EpicsPage() {
   const p = useWorkspacePaths();
   const client = useCollabClient();
   const scope = useCollabScope();
+  const writeScopeState = useCollabWriteScopeState();
   const errorMessage = useCollabErrorMessage();
   const { userId, role } = useCurrentMember(wsId);
 
@@ -60,6 +67,12 @@ export function EpicsPage() {
   const [createOpen, setCreateOpen] = useState(false);
 
   const createDecision = canCollabAction(undefined, "epic.create", { userId, role });
+  const canCreate = createDecision.allowed && writeScopeState.ready;
+  const createBlockReason = !createDecision.allowed
+    ? t(($) => $.page.create_denied)
+    : !writeScopeState.ready
+      ? t(($) => $.scope.write_unavailable)
+      : null;
   const members = membersQuery.data;
   const stateLabel = useEpicStateLabel();
   const stateVariant = useEpicStateBadgeVariant();
@@ -79,8 +92,10 @@ export function EpicsPage() {
     <Button
       type="button"
       size="sm"
-      disabled={!createDecision.allowed}
-      onClick={() => setCreateOpen(true)}
+      disabled={!canCreate}
+      onClick={() => {
+        if (canCreate) setCreateOpen(true);
+      }}
     >
       <Plus className="size-3.5" />
       {t(($) => $.page.new_epic)}
@@ -94,14 +109,14 @@ export function EpicsPage() {
           <span className="truncate">{t(($) => $.page.title)}</span>
         </h1>
         <div className="flex shrink-0 items-center gap-2">
-          {createDecision.allowed ? (
+          {canCreate ? (
             createButton
           ) : (
             <Tooltip>
               <TooltipTrigger render={<span className="inline-flex" />}>
                 {createButton}
               </TooltipTrigger>
-              <TooltipContent>{t(($) => $.page.create_denied)}</TooltipContent>
+              <TooltipContent>{createBlockReason}</TooltipContent>
             </Tooltip>
           )}
         </div>
@@ -110,6 +125,11 @@ export function EpicsPage() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={PAGE_GUTTER}>
           <div className={PAGE_RAIL}>
+            {!writeScopeState.ready ? (
+              <div className="pt-4">
+                <CollabNotice message={t(($) => $.scope.write_unavailable)} />
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2 py-4">
               <InputGroup className="w-full max-w-sm">
                 <InputGroupAddon>
@@ -149,7 +169,7 @@ export function EpicsPage() {
                   <EmptyTitle>{t(($) => $.page.empty_title)}</EmptyTitle>
                   <EmptyDescription>{t(($) => $.page.empty_desc)}</EmptyDescription>
                 </EmptyHeader>
-                {createDecision.allowed ? (
+                {canCreate ? (
                   <EmptyContent>
                     <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
                       <Plus className="size-3.5" />
@@ -186,8 +206,8 @@ export function EpicsPage() {
                               <span className="truncate text-body font-medium text-foreground">
                                 {epic.title}
                               </span>
-                              <Badge variant={stateVariant(epic.state)} size="sm">
-                                {stateLabel(epic.state)}
+                              <Badge variant={stateVariant(effectiveEpicState(epic))} size="sm">
+                                {stateLabel(effectiveEpicState(epic))}
                               </Badge>
                             </div>
                             <EpicSummaryLine epic={epic} />

@@ -44,6 +44,8 @@ const RawEpicSchema = z.object({
   progress: z.union([z.number(), z.object({ percent: z.number().optional(), total: z.number().optional(), done: z.number().optional() })]).nullable().optional(),
   created_at: nullableString,
   updated_at: nullableString,
+  archived_at: nullableString,
+  allowed_actions: z.array(z.string()).optional(),
 });
 
 const RawEpicEnvelopeSchema = z.object({
@@ -101,6 +103,7 @@ const RawSolutionSchema = z.object({
   creator: idLike.nullable().optional(),
   created_at: nullableString,
   updated_at: nullableString,
+  allowed_actions: z.array(z.string()).optional(),
 });
 
 const RawSolutionEnvelopeSchema = z.object({
@@ -212,7 +215,7 @@ function nonEmpty(...values: (string | null | undefined)[]): string | null {
 }
 
 type RawEpic = z.infer<typeof RawEpicSchema>;
-function normalizeEpic(raw: RawEpic, allowedActions: string[] = []): Epic {
+function normalizeEpic(raw: RawEpic, allowedActions: string[] | null = null): Epic {
   return {
     id: raw.id,
     rev: raw.rev ?? 0,
@@ -227,6 +230,7 @@ function normalizeEpic(raw: RawEpic, allowedActions: string[] = []): Epic {
     progress: progressOf(raw.progress),
     createdAt: nonEmpty(raw.created_at),
     updatedAt: nonEmpty(raw.updated_at),
+    archivedAt: nonEmpty(raw.archived_at),
     allowedActions,
   };
 }
@@ -245,7 +249,7 @@ function normalizeAttachment(raw: z.infer<typeof RawAttachmentSchema>): Attachme
 }
 
 type RawSolution = z.infer<typeof RawSolutionSchema>;
-function normalizeSolution(raw: RawSolution, allowedActions: string[] = []): SolutionVersion {
+function normalizeSolution(raw: RawSolution, allowedActions: string[] | null = null): SolutionVersion {
   const file =
     raw.file && typeof raw.file === "object"
       ? raw.file
@@ -311,7 +315,7 @@ function normalizeStory(raw: RawStory): StorySummary {
     stale: raw.stale ?? !!raw.stale_reason,
     staleReason: nonEmpty(raw.stale_reason),
     progress: progressOf(raw.progress),
-    allowedActions: [],
+    allowedActions: null,
   };
 }
 
@@ -342,6 +346,7 @@ const EMPTY_EPIC: Epic = {
   progress: null,
   createdAt: null,
   updatedAt: null,
+  archivedAt: null,
   allowedActions: [],
 };
 
@@ -353,7 +358,7 @@ export function parseEpicEnvelope(raw: unknown, endpoint: string): Epic {
     { endpoint },
   );
   if (!parsed) return EMPTY_EPIC;
-  return normalizeEpic(parsed.data, parsed.allowed_actions ?? []);
+  return normalizeEpic(parsed.data, parsed.allowed_actions ?? null);
 }
 
 export function parseEpicList(raw: unknown, endpoint: string): CollabList<Epic> {
@@ -364,7 +369,7 @@ export function parseEpicList(raw: unknown, endpoint: string): CollabList<Epic> 
     { endpoint },
   );
   return {
-    items: parsed.items.map((item) => normalizeEpic(item)),
+    items: parsed.items.map((item) => normalizeEpic(item, item.allowed_actions ?? null)),
     nextCursor: parsed.next_cursor ?? null,
     traceId: parsed.trace_id ?? null,
   };
@@ -378,7 +383,7 @@ export function parseSolutionEnvelope(raw: unknown, endpoint: string): SolutionV
     { endpoint },
   );
   if (!parsed) return null;
-  return normalizeSolution(parsed.data, parsed.allowed_actions ?? []);
+  return normalizeSolution(parsed.data, parsed.allowed_actions ?? null);
 }
 
 export function parseSolutionList(raw: unknown, endpoint: string): CollabList<SolutionVersion> {
@@ -389,7 +394,7 @@ export function parseSolutionList(raw: unknown, endpoint: string): CollabList<So
     { endpoint },
   );
   return {
-    items: parsed.items.map((item) => normalizeSolution(item)),
+    items: parsed.items.map((item) => normalizeSolution(item, item.allowed_actions ?? null)),
     nextCursor: parsed.next_cursor ?? null,
     traceId: parsed.trace_id ?? null,
   };

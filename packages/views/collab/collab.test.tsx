@@ -18,9 +18,13 @@ import { ActivateSolutionDialog } from "./components/activate-solution-dialog";
 import { EpicDetailPage } from "./components/epic-detail-page";
 import { EpicsPage } from "./components/epics-page";
 import { SolutionVersionsTab } from "./components/solution-versions-tab";
+import { UploadSolutionDialog } from "./components/upload-solution-dialog";
 
 const mocks = vi.hoisted(() => ({
   members: [] as MemberWithUser[],
+  workspace: { id: "ws-1", tenant_id: "tenant-1" } as
+    | { id: string; tenant_id?: string | null }
+    | undefined,
 }));
 
 const USER_ID = "user-1";
@@ -28,6 +32,13 @@ const WS = "ws-1";
 const TENANT = "tenant-1";
 const REQUIREMENT_EPIC = "33333333-3333-4333-8333-333333333333";
 const CONFIRMED_BASELINE = "22222222-2222-4222-8222-222222222222";
+const SCOPE_NOTICE =
+  "Workspace scope isn't ready yet. Wait for the workspace to finish loading, then try again.";
+const INVALID_WORKSPACES = [
+  ["workspace not loaded", undefined],
+  ["workspace id mismatch", { id: "ws-other", tenant_id: TENANT }],
+  ["workspace tenant missing", { id: WS, tenant_id: null }],
+] as const;
 
 vi.mock("@multica/core/auth", () => {
   const state = { user: { id: "user-1" } };
@@ -54,7 +65,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
   return {
     ...actual,
     useWorkspacePaths: () => actual.paths.workspace("acme"),
-    useCurrentWorkspace: () => ({ id: WS, tenant_id: TENANT }),
+    useCurrentWorkspace: () => mocks.workspace,
   };
 });
 
@@ -100,13 +111,18 @@ function renderPage(ui: ReactNode, client: CollabClient) {
     hash: "",
     getShareableUrl: (path) => path,
   };
-  return renderWithI18n(
+  const renderTree = (next: ReactNode) => (
     <QueryClientProvider client={qc}>
       <CollabApiProvider client={client}>
-        <NavigationProvider value={adapter}>{ui}</NavigationProvider>
+        <NavigationProvider value={adapter}>{next}</NavigationProvider>
       </CollabApiProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const result = renderWithI18n(renderTree(ui));
+  return {
+    ...result,
+    rerenderPage: (next: ReactNode) => result.rerender(renderTree(next)),
+  };
 }
 
 async function seedEpic(client: CollabClient, title = "结算史诗") {
@@ -119,6 +135,7 @@ async function seedEpic(client: CollabClient, title = "结算史诗") {
 }
 
 beforeEach(() => {
+  mocks.workspace = { id: WS, tenant_id: TENANT };
   setRole("member");
   vi.mocked(toast.success).mockReset();
   vi.mocked(toast.error).mockReset();
@@ -161,6 +178,7 @@ describe("EpicsPage", () => {
     expect(within(list).getByText("支付重构史诗")).toBeInTheDocument();
     expect(within(list).getByText("Draft")).toBeInTheDocument();
     expect(within(list).getByText(/史诗与方案版本管理/)).toBeInTheDocument();
+    expect(within(list).getByText(new RegExp(`Baseline: ${CONFIRMED_BASELINE}`))).toBeInTheDocument();
     const write = sim.requests.find((r) => r.method === "POST" && r.path === "/epics");
     expect(write?.headers["idempotency-key"]).toBeTruthy();
   });
@@ -258,6 +276,8 @@ describe("EpicDetailPage", () => {
       "/acme/collab/epics",
     );
     expect(screen.getByText("史诗与方案版本管理")).toBeInTheDocument();
+    expect(screen.getByText("Baseline")).toBeInTheDocument();
+    expect(screen.getByText(CONFIRMED_BASELINE)).toBeInTheDocument();
     expect(screen.getByText("User story")).toBeInTheDocument();
     expect(screen.getByText("用户可查看历史方案")).toBeInTheDocument();
     expect(screen.getByText("Enabler story")).toBeInTheDocument();
@@ -558,5 +578,406 @@ describe("SolutionVersionsTab", () => {
     expect(screen.getByRole("button", { name: "Upload version" })).toBeDisabled();
     expect(within(v2Card).getByRole("button", { name: "Set current" })).toBeDisabled();
     expect(within(v2Card).getByRole("button", { name: "Archive" })).toBeDisabled();
+  });
+});
+
+describe("Collab write scope gates", () => {
+  it.each(INVALID_WORKSPACES)(
+    "disables epic creation with no writes when %s, then recovers",
+    async (_label, workspace) => {
+      mocks.workspace = workspace;
+      const user = userEvent.setup();
+      const { sim, client } = setupSim();
+      const { rerenderPage } = renderPage(<EpicsPage />, client);
+
+      expect(await screen.findByText("No epics yet")).toBeInTheDocument();
+      expect(screen.getByText(SCOPE_NOTICE)).toBeInTheDocument();
+      for (const button of screen.getAllByRole("button", { name: "New epic" })) {
+        expect(button).toBeDisabled();
+      }
+      expect(sim.requests.filter((r) => r.method !== "GET")).toEqual([]);
+
+      mocks.workspace = { id: WS, tenant_id: TENANT };
+      rerenderPage(<EpicsPage />);
+      await waitFor(() =>
+        expect(screen.getAllByRole("button", { name: "New epic" })[0]).toBeEnabled(),
+      );
+      await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByLabelText("Title"), "恢复后史诗");
+      await waitFor(() =>
+        expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
+      );
+      await user.selectOptions(
+        within(dialog).getByLabelText("Requirement baseline"),
+        CONFIRMED_BASELINE,
+      );
+      await user.click(within(dialog).getByRole("button", { name: "Create" }));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Epic created"));
+      const write = sim.requests.find((r) => r.method === "POST" && r.path === "/epics");
+      expect(write?.body).toMatchObject({
+        scope: { kind: "workspace", workspace_id: WS, tenant_id: TENANT },
+      });
+    },
+  );
+
+  it("blocks epic creation if the write scope becomes unavailable while the dialog is open", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const { rerenderPage } = renderPage(<EpicsPage />, client);
+    await screen.findByText("No epics yet");
+    await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Title"), "范围检查");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText("Requirement baseline"),
+      CONFIRMED_BASELINE,
+    );
+
+    mocks.workspace = { id: WS, tenant_id: null };
+    rerenderPage(<EpicsPage />);
+    expect(await within(dialog).findByText(SCOPE_NOTICE)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Create" })).toBeDisabled();
+    expect(sim.requests.some((r) => r.method === "POST")).toBe(false);
+  });
+
+  it.each(INVALID_WORKSPACES)(
+    "disables solution upload with no writes when %s, then recovers",
+    async (_label, workspace) => {
+      mocks.workspace = workspace;
+      const user = userEvent.setup();
+      const { sim, client } = setupSim();
+      const epic = await seedEpic(client);
+      const { rerenderPage } = renderPage(
+        <SolutionVersionsTab epicId={epic.id} requirementId={epic.requirementId} />,
+        client,
+      );
+
+      expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
+      expect(screen.getByText(SCOPE_NOTICE)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Upload version" })).toBeDisabled();
+      expect(
+        sim.requests.some(
+          (r) =>
+            r.method === "POST" && (r.path === "/attachments" || r.path === "/solutions"),
+        ),
+      ).toBe(false);
+
+      mocks.workspace = { id: WS, tenant_id: TENANT };
+      rerenderPage(
+        <SolutionVersionsTab epicId={epic.id} requirementId={epic.requirementId} />,
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Upload version" })).toBeEnabled(),
+      );
+      await user.click(screen.getByRole("button", { name: "Upload version" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).queryByText(SCOPE_NOTICE)).not.toBeInTheDocument();
+      await user.type(within(dialog).getByLabelText("Version number"), "v1");
+      await user.type(within(dialog).getByLabelText("Tag"), "final");
+      await user.type(within(dialog).getByLabelText("Change note"), "首版");
+      const pdf = new File(["solution pdf"], "solution.pdf", { type: "application/pdf" });
+      await user.upload(within(dialog).getByLabelText("Attachment"), pdf);
+      await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+      await waitFor(
+        () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
+        { timeout: 3000 },
+      );
+
+      const uploadRequest = sim.requests.find(
+        (r) => r.method === "POST" && r.path === "/attachments",
+      );
+      expect(uploadRequest?.form?.get("tenant_id")).toBe(TENANT);
+      const create = sim.requests.find((r) => r.method === "POST" && r.path === "/solutions");
+      expect(create?.body).toMatchObject({
+        scope: { kind: "workspace", workspace_id: WS, tenant_id: TENANT },
+      });
+      expect(await screen.findByText("Version v1")).toBeInTheDocument();
+    },
+  );
+
+  it("blocks the upload dialog when the write scope becomes unavailable while it is open, then recovers", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    const dialogProps = {
+      open: true,
+      onOpenChange: () => {},
+      epicId: epic.id,
+      requirementId: epic.requirementId,
+      defaultType: "tech" as const,
+    };
+    const { rerenderPage } = renderPage(<UploadSolutionDialog {...dialogProps} />, client);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Type")).toHaveValue("tech");
+    await user.type(within(dialog).getByLabelText("Version number"), "v1");
+    await user.type(within(dialog).getByLabelText("Tag"), "final");
+    await user.type(within(dialog).getByLabelText("Change note"), "技术首版");
+    const pdf = new File(["solution pdf"], "solution.pdf", { type: "application/pdf" });
+    await user.upload(within(dialog).getByLabelText("Attachment"), pdf);
+
+    mocks.workspace = undefined;
+    rerenderPage(<UploadSolutionDialog {...dialogProps} />);
+    expect(await within(dialog).findByText(SCOPE_NOTICE)).toBeInTheDocument();
+    const submit = within(dialog).getByRole("button", { name: "Upload" });
+    expect(submit).toBeDisabled();
+    await user.click(submit);
+    expect(
+      sim.requests.some(
+        (r) =>
+          r.method === "POST" && (r.path === "/attachments" || r.path === "/solutions"),
+      ),
+    ).toBe(false);
+
+    mocks.workspace = { id: WS, tenant_id: TENANT };
+    rerenderPage(<UploadSolutionDialog {...dialogProps} />);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Upload" })).toBeEnabled(),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(
+      () => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"),
+      { timeout: 3000 },
+    );
+    const uploadRequest = sim.requests.find(
+      (r) => r.method === "POST" && r.path === "/attachments",
+    );
+    expect(uploadRequest?.form?.get("tenant_id")).toBe(TENANT);
+    const create = sim.requests.find((r) => r.method === "POST" && r.path === "/solutions");
+    expect(create?.body).toMatchObject({
+      scope: { kind: "workspace", workspace_id: WS, tenant_id: TENANT },
+      type: "tech",
+    });
+  });
+});
+
+describe("Collab archived epic and permission edges", () => {
+  it("shows an archived epic detail and blocks uploads with no write requests", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    await client.archiveEpic(epic.id, epic.rev);
+    const writesBefore = sim.requests.filter((r) => r.method !== "GET").length;
+
+    renderPage(<EpicDetailPage epicId={epic.id} />, client);
+
+    expect(await screen.findByRole("heading", { name: "结算史诗" })).toBeInTheDocument();
+    expect(screen.getByText("Archived")).toBeInTheDocument();
+    expect(screen.getByText(CONFIRMED_BASELINE)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Solution versions" }));
+    const upload = await screen.findByRole("button", { name: "Upload version" });
+    expect(upload).toBeDisabled();
+    expect(
+      screen.getByText("This epic is archived, so new solution versions can't be uploaded."),
+    ).toBeInTheDocument();
+    await user.click(upload);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sim.requests.filter((r) => r.method !== "GET").length).toBe(writesBefore);
+  });
+
+  it("disables type-group upload entry points when the parent epic is archived", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    await client.createSolution({
+      scope: workspaceScope(WS, TENANT),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "产品首版",
+    });
+    const writesBefore = sim.requests.filter((r) => r.method !== "GET").length;
+    renderPage(<SolutionVersionsTab epicId={epic.id} epicArchived />, client);
+
+    expect(await screen.findByText("Version v1")).toBeInTheDocument();
+    const region = screen.getByRole("region", { name: "Product solution" });
+    const groupUpload = within(region).getByRole("button", {
+      name: "Upload Product solution",
+    });
+    const topUpload = screen.getByRole("button", { name: "Upload version" });
+    expect(groupUpload).toBeDisabled();
+    expect(topUpload).toBeDisabled();
+    expect(
+      screen.getByText("This epic is archived, so new solution versions can't be uploaded."),
+    ).toBeInTheDocument();
+    await user.click(groupUpload);
+    await user.click(topUpload);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sim.requests.filter((r) => r.method !== "GET").length).toBe(writesBefore);
+  });
+
+  it("denies admin actions when the solutions list carries explicit empty allowed_actions", async () => {
+    setRole("admin");
+    const user = userEvent.setup();
+    const sim = new CollabContractSimulator();
+    const realFetch = sim.fetch;
+    const wrappedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await realFetch(input, init);
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+        "http://sim.local",
+      );
+      const method = (
+        init?.method ??
+        (input instanceof Request ? input.method : "GET")
+      ).toUpperCase();
+      if (method === "GET" && url.pathname === "/api/collab/v1/solutions") {
+        const json = (await res.json()) as { items: Record<string, unknown>[] };
+        json.items = json.items.map((item) => ({ ...item, allowed_actions: [] }));
+        return new Response(JSON.stringify(json), {
+          status: res.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return res;
+    });
+    vi.stubGlobal("fetch", wrappedFetch);
+    const client = new CollabClient(new ApiClient("http://sim.local"));
+    const epic = await seedEpic(client);
+    await client.createSolution({
+      scope: workspaceScope(WS, TENANT),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "草稿",
+    });
+    const writesBefore = sim.requests.filter((r) => r.method !== "GET").length;
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    const card = (await screen.findByText("Version v1")).closest("li")!;
+    const activate = within(card).getByRole("button", { name: "Set current" });
+    const archive = within(card).getByRole("button", { name: "Archive" });
+    expect(activate).toBeDisabled();
+    expect(archive).toBeDisabled();
+    await user.click(activate);
+    await user.click(archive);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sim.requests.filter((r) => r.method !== "GET").length).toBe(writesBefore);
+  });
+
+  it("uses role defaults when solution list items omit allowed_actions", async () => {
+    setRole("member");
+    const { client } = setupSim();
+    const epic = await seedEpic(client);
+    await client.createSolution({
+      scope: workspaceScope(WS, TENANT),
+      epic: epic.id,
+      type: "product",
+      no: "v1",
+      tag: "draft",
+      reason: "草稿",
+    });
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    const card = (await screen.findByText("Version v1")).closest("li")!;
+    expect(within(card).getByRole("button", { name: "Set current" })).toBeEnabled();
+    expect(within(card).getByRole("button", { name: "Archive" })).toBeDisabled();
+  });
+
+  it("hides archive when activation fields or archived_at are set on a draft-looking version", async () => {
+    setRole("admin");
+    const sim = new CollabContractSimulator();
+    const realFetch = sim.fetch;
+    vi.stubGlobal("fetch", sim.fetch);
+    const client = new CollabClient(new ApiClient("http://sim.local"));
+    const epic = await seedEpic(client);
+    for (const no of ["by", "reason", "archivedAt", "clean"]) {
+      await client.createSolution({
+        scope: workspaceScope(WS, TENANT),
+        epic: epic.id,
+        type: "product",
+        no,
+        tag: "draft",
+        reason: "草稿",
+      });
+    }
+    const overrides: Record<string, Record<string, unknown>> = {
+      by: { activated_by: "user-1", activation_reason: null, activated_at: null },
+      reason: { activated_by: null, activation_reason: "曾启用", activated_at: null },
+      archivedAt: { archived_at: "2026-01-01T00:00:00Z" },
+    };
+    const wrappedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await realFetch(input, init);
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+        "http://sim.local",
+      );
+      const method = (
+        init?.method ??
+        (input instanceof Request ? input.method : "GET")
+      ).toUpperCase();
+      if (method === "GET" && url.pathname === "/api/collab/v1/solutions") {
+        const json = (await res.json()) as { items: Record<string, unknown>[] };
+        json.items = json.items.map((item) => {
+          const override = overrides[String(item.no)];
+          return override ? { ...item, ...override } : item;
+        });
+        return new Response(JSON.stringify(json), {
+          status: res.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return res;
+    });
+    vi.stubGlobal("fetch", wrappedFetch);
+    renderPage(<SolutionVersionsTab epicId={epic.id} />, client);
+
+    for (const no of ["by", "reason", "archivedAt"]) {
+      const card = (await screen.findByText(`Version ${no}`)).closest("li")!;
+      expect(within(card).queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+    }
+    const cleanCard = screen.getByText("Version clean").closest("li")!;
+    expect(within(cleanCard).getByRole("button", { name: "Archive" })).toBeInTheDocument();
+  });
+
+  it("syncs the upload type when opened from the technical group and creates a tech solution", async () => {
+    const user = userEvent.setup();
+    const { sim, client } = setupSim();
+    const epic = await seedEpic(client);
+    await client.createSolution({
+      scope: workspaceScope(WS, TENANT),
+      epic: epic.id,
+      type: "product",
+      no: "p1",
+      tag: "draft",
+      reason: "产品首版",
+    });
+    renderPage(
+      <SolutionVersionsTab epicId={epic.id} requirementId={epic.requirementId} />,
+      client,
+    );
+
+    expect(await screen.findByText("Version p1")).toBeInTheDocument();
+    const techSection = screen.getByRole("region", { name: "Technical solution" });
+    await user.click(
+      within(techSection).getByRole("button", { name: "Upload Technical solution" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Type")).toHaveValue("tech");
+    await user.type(within(dialog).getByLabelText("Version number"), "t1");
+    await user.type(within(dialog).getByLabelText("Tag"), "final");
+    await user.type(within(dialog).getByLabelText("Change note"), "技术首版");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Solution version uploaded"));
+
+    const create = sim.requests
+      .filter((r) => r.method === "POST" && r.path === "/solutions")
+      .at(-1);
+    expect(create?.body).toMatchObject({ type: "tech", no: "t1" });
+    const techRegion = screen.getByRole("region", { name: "Technical solution" });
+    expect(await within(techRegion).findByText("Version t1")).toBeInTheDocument();
   });
 });

@@ -42,11 +42,12 @@ import { useT } from "../../i18n";
 import {
   useCollabClient,
   useCollabScope,
-  useCollabWriteScope,
+  useCollabWriteScopeState,
 } from "../api-context";
 import { useCollabErrorMessage } from "../errors";
 import {
   CollabErrorState,
+  CollabNotice,
   StaleNotice,
   memberName,
   staleMessage,
@@ -79,17 +80,20 @@ function formatDateTime(value: string | null): string | null {
 export function SolutionVersionsTab({
   epicId,
   requirementId,
+  epicArchived = false,
   onReload,
 }: {
   epicId: string;
   requirementId?: string | null;
+  epicArchived?: boolean;
   onReload?: () => void;
 }) {
   const { t } = useT("collab");
   const wsId = useWorkspaceId();
   const client = useCollabClient();
   const scope = useCollabScope();
-  const writeScope = useCollabWriteScope();
+  const writeScopeState = useCollabWriteScopeState();
+  const writeScope = writeScopeState.scope;
   const errorMessage = useCollabErrorMessage();
   const { userId, role } = useCurrentMember(wsId);
   const typeLabel = useSolutionTypeLabel();
@@ -108,6 +112,14 @@ export function SolutionVersionsTab({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const uploadDecision = canCollabAction(undefined, "solution.create", ctx);
+  const uploadBlockReason = epicArchived
+    ? t(($) => $.solutions.upload_epic_archived)
+    : !uploadDecision.allowed
+      ? t(($) => $.solutions.upload_denied)
+      : !writeScopeState.ready
+        ? t(($) => $.scope.write_unavailable)
+        : null;
+  const canOpenUpload = uploadBlockReason === null;
   const archiving = archiveSolution.isPending;
 
   const grouped = useMemo(() => {
@@ -125,6 +137,7 @@ export function SolutionVersionsTab({
   };
 
   const openUpload = (type: SolutionType) => {
+    if (!canOpenUpload) return;
     setUploadType(type);
     setUploadOpen(true);
   };
@@ -156,6 +169,10 @@ export function SolutionVersionsTab({
 
   const confirmArchive = async () => {
     if (!archiveTarget) return;
+    if (!writeScopeState.ready) {
+      setArchiveError(t(($) => $.scope.write_unavailable));
+      return;
+    }
     setArchiveError(null);
     try {
       await archiveSolution.mutateAsync({
@@ -206,7 +223,7 @@ export function SolutionVersionsTab({
         <p className="text-caption text-muted-foreground">
           {t(($) => $.solutions.count_hint, { total: String(total) })}
         </p>
-        {uploadDecision.allowed ? (
+        {canOpenUpload ? (
           <Button type="button" size="sm" onClick={() => openUpload("product")}>
             <Upload className="size-3.5" />
             {t(($) => $.solutions.upload)}
@@ -219,10 +236,16 @@ export function SolutionVersionsTab({
                 {t(($) => $.solutions.upload)}
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{t(($) => $.solutions.upload_denied)}</TooltipContent>
+            <TooltipContent>{uploadBlockReason}</TooltipContent>
           </Tooltip>
         )}
       </div>
+
+      {!writeScopeState.ready ? (
+        <CollabNotice message={t(($) => $.scope.write_unavailable)} />
+      ) : epicArchived ? (
+        <CollabNotice message={t(($) => $.solutions.upload_epic_archived)} />
+      ) : null}
 
       {total === 0 ? (
         <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center">
@@ -243,15 +266,27 @@ export function SolutionVersionsTab({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-body font-medium">{typeLabel(type)}</h3>
                 {uploadDecision.allowed ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => openUpload(type)}
-                  >
-                    <Upload className="size-3.5" />
-                    {t(($) => $.solutions.upload_type, { type: typeLabel(type) })}
-                  </Button>
+                  canOpenUpload ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => openUpload(type)}
+                    >
+                      <Upload className="size-3.5" />
+                      {t(($) => $.solutions.upload_type, { type: typeLabel(type) })}
+                    </Button>
+                  ) : (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="inline-flex" />}>
+                        <Button type="button" size="sm" variant="ghost" disabled>
+                          <Upload className="size-3.5" />
+                          {t(($) => $.solutions.upload_type, { type: typeLabel(type) })}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{uploadBlockReason}</TooltipContent>
+                    </Tooltip>
+                  )
                 ) : null}
               </div>
               {versions.length === 0 ? (
@@ -274,14 +309,21 @@ export function SolutionVersionsTab({
                     const creator = memberName(members, sol.createdBy);
                     const created = formatDateTime(sol.createdAt);
                     const fileSize = formatBytes(sol.fileSize);
-                    const activateDisabled = sol.active || !canActivate;
-                    // The server archives only unactivated drafts: active and
-                    // previously activated versions are rejected with INVALID_EDGE.
+                    const activateDisabled =
+                      sol.active || !canActivate || !writeScopeState.ready;
+                    // The server archives only unactivated drafts: active,
+                    // archived, and previously activated versions (including
+                    // records whose activation fields are populated) are
+                    // rejected with INVALID_EDGE.
                     const archivable =
                       sol.state !== "archived" &&
+                      !sol.archivedAt &&
+                      !sol.active &&
+                      sol.state !== "active" &&
                       !sol.activatedAt &&
-                      sol.state !== "active";
-                    const archiveDisabled = !canArchive;
+                      !sol.activatedBy &&
+                      !sol.activationReason;
+                    const archiveDisabled = !canArchive || !writeScopeState.ready;
 
                     const activateButton = (
                       <Button
@@ -389,7 +431,9 @@ export function SolutionVersionsTab({
                                     {activateButton}
                                   </TooltipTrigger>
                                   <TooltipContent>
-                                    {t(($) => $.solutions.activate_denied)}
+                                    {!writeScopeState.ready
+                                      ? t(($) => $.scope.write_unavailable)
+                                      : t(($) => $.solutions.activate_denied)}
                                   </TooltipContent>
                                 </Tooltip>
                               )
@@ -403,7 +447,9 @@ export function SolutionVersionsTab({
                                     {archiveButton}
                                   </TooltipTrigger>
                                   <TooltipContent>
-                                    {t(($) => $.solutions.archive_denied)}
+                                    {!writeScopeState.ready
+                                      ? t(($) => $.scope.write_unavailable)
+                                      : t(($) => $.solutions.archive_denied)}
                                   </TooltipContent>
                                 </Tooltip>
                               )
@@ -438,6 +484,7 @@ export function SolutionVersionsTab({
         epicId={epicId}
         requirementId={requirementId}
         defaultType={uploadType}
+        epicArchived={epicArchived}
       />
 
       <ActivateSolutionDialog

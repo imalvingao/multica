@@ -19,7 +19,8 @@
     "requirement": "關聯需求",
     "requirements_unavailable": "未關聯需求",
     "owner": "負責人",
-    "followers": "追蹤者"
+    "followers": "追蹤者",
+    "baseline": "基線"
   },
   "states": {
     "draft": "草稿",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "無法封存此版本",
     "stale_title": "此版本被故事引用但已非目前生效版本",
     "stale_hint": "仍綁定此版本的故事會持續顯示過期引用提示，直到切換至目前生效版本。",
-    "archive_invalid_edge": "僅未被引用的草稿版本可以封存。"
+    "archive_invalid_edge": "僅未被引用的草稿版本可以封存。",
+    "upload_epic_archived": "該史詩已封存，無法上傳新的方案版本。"
   },
   "upload": {
     "title": "上傳方案版本",
@@ -160,5 +162,8 @@
     "invalid_field": "部分欄位無效，請檢查輸入後重試。",
     "request_failed": "請求失敗，請重試。",
     "invalid_edge": "目前狀態下不允許執行此操作。"
+  },
+  "scope": {
+    "write_unavailable": "工作區範圍尚未就緒，請等待工作區載入完成後再試。"
   }
 }

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { useT } from "../../i18n";
 import {
   useCollabClient,
-  useCollabWriteScope,
+  useCollabWriteScopeState,
 } from "../api-context";
 import {
   toCollabError,
@@ -26,6 +26,7 @@ import {
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
 import { Loader2 } from "@multica/ui/icons";
 import { useCollabErrorMessage } from "../errors";
+import { CollabNotice } from "./collab-ui";
 
 export function ActivateSolutionDialog({
   open,
@@ -42,7 +43,9 @@ export function ActivateSolutionDialog({
 }) {
   const { t } = useT("collab");
   const client = useCollabClient();
-  const writeScope = useCollabWriteScope();
+  const writeScopeState = useCollabWriteScopeState();
+  const writeScope = writeScopeState.scope;
+  const writeReady = writeScopeState.ready;
   const errorMessage = useCollabErrorMessage();
   const { activateSolution } = useCollabMutations(client, writeScope);
 
@@ -63,6 +66,10 @@ export function ActivateSolutionDialog({
 
   const submit = async () => {
     if (!solution) return;
+    if (!writeReady) {
+      setError(t(($) => $.scope.write_unavailable));
+      return;
+    }
     const trimmed = reason.trim();
     if (!trimmed) {
       setError(t(($) => $.activate.reason_required));
@@ -103,6 +110,9 @@ export function ActivateSolutionDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
+          {!writeReady ? (
+            <CollabNotice message={t(($) => $.scope.write_unavailable)} />
+          ) : null}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="collab-activate-reason">
               {t(($) => $.activate.reason_label)}
@@ -143,7 +153,11 @@ export function ActivateSolutionDialog({
           <Button type="button" variant="outline" onClick={() => close(false)} disabled={submitting}>
             {t(($) => $.activate.cancel)}
           </Button>
-          <Button type="button" onClick={() => void submit()} disabled={submitting || !solution}>
+          <Button
+            type="button"
+            onClick={() => void submit()}
+            disabled={submitting || !solution || !writeReady}
+          >
             {submitting ? (
               <>
                 <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />

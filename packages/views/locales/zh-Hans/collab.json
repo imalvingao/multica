@@ -19,7 +19,8 @@
     "requirement": "关联需求",
     "requirements_unavailable": "未关联需求",
     "owner": "负责人",
-    "followers": "关注者"
+    "followers": "关注者",
+    "baseline": "基线"
   },
   "states": {
     "draft": "草稿",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "无法归档该版本",
     "stale_title": "该版本被故事引用但已非当前生效版本",
     "stale_hint": "仍绑定到该版本的故事会持续显示过期引用提示，直到切换到当前生效版本。",
-    "archive_invalid_edge": "仅未被引用的草稿版本可以归档。"
+    "archive_invalid_edge": "仅未被引用的草稿版本可以归档。",
+    "upload_epic_archived": "该史诗已归档，无法上传新的方案版本。"
   },
   "upload": {
     "title": "上传方案版本",
@@ -160,5 +162,8 @@
     "invalid_field": "部分字段无效，请检查输入后重试。",
     "request_failed": "请求失败，请重试。",
     "invalid_edge": "当前状态下不允许执行该操作。"
+  },
+  "scope": {
+    "write_unavailable": "工作区范围尚未就绪，请等待工作区加载完成后重试。"
   }
 }

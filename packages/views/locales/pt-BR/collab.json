@@ -19,7 +19,8 @@
     "requirement": "Requisito",
     "requirements_unavailable": "Nenhum requisito vinculado",
     "owner": "Responsável",
-    "followers": "Seguidores"
+    "followers": "Seguidores",
+    "baseline": "Linha de base"
   },
   "states": {
     "draft": "Rascunho",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "Não foi possível arquivar a versão",
     "stale_title": "Esta versão é referenciada mas não é mais atual",
     "stale_hint": "As histórias vinculadas a ela mostrarão um aviso de referência desatualizada até mudarem para a versão atual.",
-    "archive_invalid_edge": "Somente versões de rascunho sem referências podem ser arquivadas."
+    "archive_invalid_edge": "Somente versões de rascunho sem referências podem ser arquivadas.",
+    "upload_epic_archived": "Este epic está arquivado, então novas versões de solução não podem ser enviadas."
   },
   "upload": {
     "title": "Enviar versão de solução",
@@ -160,5 +162,8 @@
     "invalid_field": "Alguns campos são inválidos. Verifique a entrada e tente novamente.",
     "request_failed": "A solicitação falhou. Tente novamente.",
     "invalid_edge": "Esta ação não é permitida no estado atual."
+  },
+  "scope": {
+    "write_unavailable": "O escopo do espaço de trabalho ainda não está pronto. Aguarde o carregamento e tente novamente."
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
@@ -23,11 +23,13 @@ import {
 } from "@multica/core/collab";
 import { useT } from "../../i18n";
 import {
+  isCompleteCollabWriteScope,
   useCollabClient,
   useCollabScope,
-  useCollabWriteScope,
+  useCollabWriteScopeState,
 } from "../api-context";
 import { useCollabErrorMessage } from "../errors";
+import { CollabNotice } from "./collab-ui";
 
 export function UploadSolutionDialog({
   open,
@@ -35,22 +37,32 @@ export function UploadSolutionDialog({
   epicId,
   requirementId,
   defaultType = "product",
+  epicArchived = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   epicId: string;
   requirementId?: string | null;
   defaultType?: SolutionType;
+  epicArchived?: boolean;
 }) {
   const { t } = useT("collab");
   const client = useCollabClient();
   const scope = useCollabScope();
-  const writeScope = useCollabWriteScope();
+  const writeScopeState = useCollabWriteScopeState();
+  const writeScope = writeScopeState.scope;
+  const writeScopeRef = useRef(writeScopeState);
+  writeScopeRef.current = writeScopeState;
   const errorMessage = useCollabErrorMessage();
   const { createSolution } = useCollabMutations(client, scope);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [type, setType] = useState<SolutionType>(defaultType);
+  // The dialog stays mounted while closed, so opening it from a type group
+  // must re-apply the requested default type.
+  useEffect(() => {
+    if (open) setType(defaultType);
+  }, [open, defaultType]);
   const [no, setNo] = useState("");
   const [tag, setTag] = useState("");
   const [reason, setReason] = useState("");
@@ -58,6 +70,28 @@ export function UploadSolutionDialog({
   const [fileError, setFileError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const scopeReady =
+    writeScopeState.ready &&
+    isCompleteCollabWriteScope(writeScope, writeScopeState.workspaceId);
+  const blockedReason = epicArchived
+    ? t(($) => $.solutions.upload_epic_archived)
+    : !scopeReady
+      ? t(($) => $.scope.write_unavailable)
+      : null;
+
+  const checkWritable = (expectedWorkspaceId: string): string | null => {
+    if (epicArchived) return t(($) => $.solutions.upload_epic_archived);
+    const current = writeScopeRef.current;
+    if (
+      !current.ready ||
+      current.workspaceId !== expectedWorkspaceId ||
+      !isCompleteCollabWriteScope(current.scope, expectedWorkspaceId)
+    ) {
+      return t(($) => $.scope.write_unavailable);
+    }
+    return null;
+  };
 
   const fileErrorText = (reasonCode: "too_large" | "svg" | "empty"): string => {
     if (reasonCode === "too_large") return t(($) => $.upload.file_too_large);
@@ -99,6 +133,12 @@ export function UploadSolutionDialog({
   };
 
   const submit = async () => {
+    const initialWorkspaceId = writeScopeRef.current.workspaceId;
+    const blocked = checkWritable(initialWorkspaceId);
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
     const trimmedNo = no.trim();
     const trimmedTag = tag.trim();
     const trimmedReason = reason.trim();
@@ -130,15 +170,25 @@ export function UploadSolutionDialog({
     try {
       let fileId: string | null = null;
       if (file) {
+        const blockedBeforeUpload = checkWritable(initialWorkspaceId);
+        if (blockedBeforeUpload) {
+          setError(blockedBeforeUpload);
+          return;
+        }
         const attachment = await client.uploadAttachment(
           file,
-          writeScope,
+          writeScopeRef.current.scope,
           requirementId ?? "",
         );
         fileId = attachment.id;
       }
+      const blockedBeforeCreate = checkWritable(initialWorkspaceId);
+      if (blockedBeforeCreate) {
+        setError(blockedBeforeCreate);
+        return;
+      }
       await createSolution.mutateAsync({
-        scope: writeScope,
+        scope: writeScopeRef.current.scope,
         epic: epicId,
         type,
         no: trimmedNo,
@@ -165,6 +215,7 @@ export function UploadSolutionDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
+          {blockedReason ? <CollabNotice message={blockedReason} /> : null}
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-upload-type">{t(($) => $.upload.type_label)}</Label>
@@ -244,7 +295,11 @@ export function UploadSolutionDialog({
           <Button type="button" variant="outline" onClick={() => close(false)} disabled={submitting}>
             {t(($) => $.upload.cancel)}
           </Button>
-          <Button type="button" onClick={() => void submit()} disabled={submitting}>
+          <Button
+            type="button"
+            onClick={() => void submit()}
+            disabled={submitting || !!blockedReason}
+          >
             {submitting ? (
               <>
                 <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />

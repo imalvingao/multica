@@ -31,6 +31,7 @@ import {
   CollabErrorState,
   EpicProgress,
   StaleNotice,
+  effectiveEpicState,
   memberName,
   staleMessage,
   useEpicStateBadgeVariant,
@@ -168,7 +169,9 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
   const epic = epicQuery.data;
   if (!epic) return null;
 
-  const owner = memberName(members, epic.ownerId);
+  const epicState = effectiveEpicState(epic);
+  const epicArchived = epicState === "archived";
+  const owner = memberName(members, epic.ownerId) ?? epic.ownerId;
   const followerNames = epic.followers
     .map((id) => memberName(members, id))
     .filter((n): n is string => !!n);
@@ -190,8 +193,8 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                 <h1 className="min-w-0 flex-1 truncate text-title font-semibold">
                   {epic.title}
                 </h1>
-                <Badge variant={stateVariant(epic.state)} size="sm">
-                  {stateLabel(epic.state)}
+                <Badge variant={stateVariant(epicState)} size="sm">
+                  {stateLabel(epicState)}
                 </Badge>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-muted-foreground">
@@ -262,6 +265,16 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                       {t(($) => $.epic.requirements_unavailable)}
                     </p>
                   )}
+                  {epic.baselineId ? (
+                    <div className="mt-2 flex flex-wrap items-baseline gap-x-2 text-caption">
+                      <span className="text-muted-foreground">
+                        {t(($) => $.epic.baseline)}
+                      </span>
+                      <span className="break-all text-foreground">
+                        {epic.baselineId}
+                      </span>
+                    </div>
+                  ) : null}
                 </section>
 
                 <section
@@ -348,6 +361,7 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                 <SolutionVersionsTab
                   epicId={epicId}
                   requirementId={epic.requirementId}
+                  epicArchived={epicArchived}
                   onReload={() => {
                     void epicQuery.refetch();
                     void storiesQuery.refetch();

@@ -88,7 +88,19 @@ interface ResolvedTabEntityData extends TabEntityData {
 function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): ResolvedTabEntityData {
   const { t: chatT } = useT("chat");
   const collabClient = useCollabClient();
-  const collabScope = useMemo(() => ({ scope_kind: "workspace", workspace_id: wsId }), [wsId]);
+  const currentWorkspace = useCurrentWorkspace();
+  const collabScope = useMemo(
+    () => ({
+      scope_kind: "workspace",
+      ...(currentWorkspace &&
+      currentWorkspace.id === wsId &&
+      currentWorkspace.tenant_id
+        ? { tenant_id: currentWorkspace.tenant_id }
+        : {}),
+      workspace_id: wsId,
+    }),
+    [currentWorkspace, wsId],
+  );
 
   // Read both inbox lists cache-only; the archived view keeps its own list, so
   // an archived selection has to resolve against the archived cache — the same

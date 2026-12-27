@@ -19,7 +19,8 @@
     "requirement": "Exigence",
     "requirements_unavailable": "Aucune exigence liée",
     "owner": "Responsable",
-    "followers": "Abonnés"
+    "followers": "Abonnés",
+    "baseline": "Référence de base"
   },
   "states": {
     "draft": "Brouillon",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "Impossible d'archiver la version",
     "stale_title": "Cette version est référencée mais n'est plus actuelle",
     "stale_hint": "Les histoires rattachées afficheront une invite de référence obsolète jusqu'à leur passage à la version actuelle.",
-    "archive_invalid_edge": "Seules les versions brouillon non référencées peuvent être archivées."
+    "archive_invalid_edge": "Seules les versions brouillon non référencées peuvent être archivées.",
+    "upload_epic_archived": "Cette épopée est archivée, de nouvelles versions de solution ne peuvent pas être importées."
   },
   "upload": {
     "title": "Importer une version de solution",
@@ -160,5 +162,8 @@
     "invalid_field": "Certains champs sont invalides. Vérifiez la saisie et réessayez.",
     "request_failed": "La requête a échoué. Réessayez.",
     "invalid_edge": "Cette action n'est pas autorisée dans l'état actuel."
+  },
+  "scope": {
+    "write_unavailable": "La portée de l'espace de travail n'est pas encore prête. Attendez la fin du chargement, puis réessayez."
   }
 }

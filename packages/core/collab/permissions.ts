@@ -5,7 +5,8 @@
  * and the server catalog (epic.read/create/update/archive,
  * solution.read/create/update/archive). List items carry no envelope, so the
  * UI falls back to role defaults: guest read-only, member create/update,
- * admin archive. An explicit allowed_actions list always wins.
+ * admin archive. An explicit allowed_actions list always wins, including an
+ * explicit empty array which denies the action.
  */
 import type { MemberRole } from "../types/workspace";
 import type { Decision, PermissionContext } from "../permissions/types";
@@ -31,18 +32,19 @@ export function roleAllowsCollabAction(action: CollabAction, role: MemberRole | 
 
 /**
  * Whether the caller may run `action` on an object with the given
- * `allowedActions` (from the envelope). An empty/absent list means "not
- * supplied" (list projections) and falls back to the role default.
+ * `allowedActions` (from the envelope). `null`/`undefined` means the payload
+ * did not supply an allowed_actions list (list projections) and falls back to
+ * the role default. An explicit array, including `[]`, is authoritative: `[]`
+ * denies every action.
  */
 export function canCollabAction(
-  allowedActions: string[] | undefined,
+  allowedActions: string[] | null | undefined,
   action: CollabAction,
   ctx: PermissionContext,
 ): Decision {
-  const list = allowedActions ?? [];
-  if (list.length > 0) {
+  if (allowedActions != null) {
     const short = action.slice(action.indexOf(".") + 1);
-    if (list.includes(action) || list.includes(short)) return ALLOW;
+    if (allowedActions.includes(action) || allowedActions.includes(short)) return ALLOW;
     return deny("not_resource_owner", "This action is not available on this resource");
   }
   if (!ctx.userId || ctx.role === null) {

@@ -19,7 +19,8 @@
     "requirement": "Requirement",
     "requirements_unavailable": "No linked requirement",
     "owner": "Owner",
-    "followers": "Followers"
+    "followers": "Followers",
+    "baseline": "Baseline"
   },
   "states": {
     "draft": "Draft",
@@ -109,7 +110,8 @@
     "archive_error_fallback": "Could not archive the version",
     "stale_title": "This version is referenced but no longer current",
     "stale_hint": "Stories pinned to it will show a stale reference prompt until they switch to the current version.",
-    "archive_invalid_edge": "Only unreferenced draft versions can be archived."
+    "archive_invalid_edge": "Only unreferenced draft versions can be archived.",
+    "upload_epic_archived": "This epic is archived, so new solution versions can't be uploaded."
   },
   "upload": {
     "title": "Upload solution version",
@@ -160,5 +162,8 @@
     "invalid_field": "Some fields are invalid. Check the input and try again.",
     "request_failed": "The request failed. Try again.",
     "invalid_edge": "This action isn't allowed in the current state."
+  },
+  "scope": {
+    "write_unavailable": "Workspace scope isn't ready yet. Wait for the workspace to finish loading, then try again."
   }
 }

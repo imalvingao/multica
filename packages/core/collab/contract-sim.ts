@@ -135,8 +135,14 @@ export class CollabContractSimulator {
   private readonly idempotency = new Map<string, { fingerprint: string; response: StoredResponse }>();
   private seq = 1000;
   private trace = 0;
-  /** Every request the simulator answered, for assertions (headers etc.). */
-  readonly requests: Array<{ method: string; path: string; headers: Record<string, string>; form?: FormData }> = [];
+  /** Every request the simulator answered, for assertions (headers, body etc.). */
+  readonly requests: Array<{
+    method: string;
+    path: string;
+    headers: Record<string, string>;
+    form?: FormData;
+    body?: unknown;
+  }> = [];
 
   constructor(options: ContractSimulatorOptions = {}) {
     this.options = options;
@@ -233,7 +239,13 @@ export class CollabContractSimulator {
     const req: SimRequest = { method, path, headers, query: parsed.searchParams, body, rawBody, form };
     const resp = await this.handle(req);
     const traceId = `sim-trace-${++this.trace}`;
-    this.requests.push({ method, path, headers: Object.fromEntries(headers.entries()), ...(form ? { form } : {}) });
+    this.requests.push({
+      method,
+      path,
+      headers: Object.fromEntries(headers.entries()),
+      ...(form ? { form } : {}),
+      ...(!form && body !== undefined ? { body } : {}),
+    });
     const payload = typeof resp.body === "string" ? resp.body : JSON.stringify(resp.body);
     const responseHeaders = new Headers(resp.headers);
     if (resp.status !== 204 && resp.status !== 205) {
