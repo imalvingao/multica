@@ -27,7 +27,11 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
 - **C4 onboarding**: application state machine with email/phone verification,
   manual review approve/reject/resubmit, independent SMTP/SMS/log channels,
   TTL/single-use/attempt/resend/daily throttles, production guards, `/api/config`
-  exposure.
+  exposure. Tenant onboarding/contact codes are stored in the fork extension
+  table `tenant_verification_code` (migrations `1129`–`1130`) so the upstream
+  `verification_code` purpose constraint (login/account_deletion/two_factor)
+  stays unchanged; `internal/verification` routes purposes to the matching store
+  and rejects unknown purposes before writing.
 - **Contract alignment (frontend integration)**: `GET /api/invitations`
   envelope + tenant invitation accept/decline; `restricted_items` member list;
   single-member PATCH/admin-transfer responses; `GET /api/agents/{id}/transfers`;

@@ -53,7 +53,38 @@ var (
 	ErrRateLimited = &Error{http.StatusTooManyRequests, "rate_limited", "too many verification code requests; try again later"}
 	ErrBadChannel  = &Error{http.StatusUnprocessableEntity, "validation_failed", "channel must be email or phone"}
 	ErrBadTarget   = &Error{http.StatusUnprocessableEntity, "validation_failed", "invalid verification target"}
+	ErrBadPurpose  = &Error{http.StatusUnprocessableEntity, "validation_failed", "invalid verification purpose"}
 )
+
+// tenantCodePurposes are stored in the tenant-owned tenant_verification_code
+// table. Upstream migration 1110 rebuilt verification_code_purpose_check with
+// only the sign-in purposes, so tenant onboarding and contact codes must not
+// write to the upstream verification_code table.
+var tenantCodePurposes = map[string]bool{
+	PurposeTenantApplyEmail:   true,
+	PurposeTenantApplyPhone:   true,
+	PurposeTenantContactEmail: true,
+	PurposeTenantContactPhone: true,
+}
+
+// upstreamCodePurposes stay in the upstream verification_code table.
+var upstreamCodePurposes = map[string]bool{
+	auth.VerificationPurposeLogin:           true,
+	auth.VerificationPurposeAccountDeletion: true,
+	auth.VerificationPurposeTwoFactor:       true,
+}
+
+// codeStoreTable routes purpose to its storage table. The result comes from
+// the closed sets above and never from caller input.
+func codeStoreTable(purpose string) (string, error) {
+	if tenantCodePurposes[purpose] {
+		return "tenant_verification_code", nil
+	}
+	if upstreamCodePurposes[purpose] {
+		return "verification_code", nil
+	}
+	return "", ErrBadPurpose
+}
 
 // Result is returned by Send.
 type Result struct {
@@ -133,8 +164,9 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 		return Result{}, err
 	}
 	purpose = strings.TrimSpace(purpose)
-	if purpose == "" {
-		return Result{}, ErrBadTarget
+	table, err := codeStoreTable(purpose)
+	if err != nil {
+		return Result{}, err
 	}
 	now := s.now()
 	code := generateCode()
@@ -164,10 +196,10 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 		return Result{}, err
 	}
 	var lastSent *time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT max(created_at) FROM verification_code
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT max(created_at) FROM %s
 		WHERE channel=$1 AND target=$2 AND purpose=$3
-	`, channel, target, purpose).Scan(&lastSent); err != nil {
+	`, table), channel, target, purpose).Scan(&lastSent); err != nil {
 		return Result{}, err
 	}
 	if lastSent != nil {
@@ -179,27 +211,27 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 		}
 	}
 	var recent int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM verification_code
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT count(*) FROM %s
 		WHERE channel=$1 AND target=$2 AND purpose=$3 AND created_at > $4
-	`, channel, target, purpose, now.Add(-24*time.Hour)).Scan(&recent); err != nil {
+	`, table), channel, target, purpose, now.Add(-24*time.Hour)).Scan(&recent); err != nil {
 		return Result{}, err
 	}
 	if recent >= DailySendLimit {
 		return Result{}, ErrRateLimited
 	}
 	// Invalidate older unused codes so only the newest one can verify.
-	if _, err := tx.Exec(ctx, `
-		UPDATE verification_code SET used = true
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+		UPDATE %s SET used = true
 		WHERE channel=$1 AND target=$2 AND purpose=$3 AND used = false
-	`, channel, target, purpose); err != nil {
+	`, table), channel, target, purpose); err != nil {
 		return Result{}, err
 	}
 	expiresAt := now.Add(CodeTTL)
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO verification_code (email, channel, target, purpose, code, code_hash, expires_at, used, attempts)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %s (email, channel, target, purpose, code, code_hash, expires_at, used, attempts)
 		VALUES ($1, $2, $3, $4, '', $5, $6, false, 0)
-	`, target, channel, target, purpose, hash, expiresAt); err != nil {
+	`, table), target, channel, target, purpose, hash, expiresAt); err != nil {
 		return Result{}, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -259,6 +291,11 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	if err != nil {
 		return err
 	}
+	purpose = strings.TrimSpace(purpose)
+	table, err := codeStoreTable(purpose)
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(code) == "" {
 		return ErrInvalidCode
 	}
@@ -299,12 +336,12 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	var expiresAt time.Time
 	var used bool
 	var attempts int
-	err = tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, fmt.Sprintf(`
 		SELECT id::text, code_hash, expires_at, used, attempts
-		FROM verification_code
+		FROM %s
 		WHERE channel=$1 AND target=$2 AND purpose=$3
 		ORDER BY created_at DESC LIMIT 1 FOR UPDATE
-	`, channel, target, purpose).Scan(&id, &storedHash, &expiresAt, &used, &attempts)
+	`, table), channel, target, purpose).Scan(&id, &storedHash, &expiresAt, &used, &attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Unknown target/purpose: count as a failure without revealing why.
 		if err := recordFailure(ctx, tx, channel, target, purpose, failures, masked, requestID, "invalid"); err != nil {
@@ -323,7 +360,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 		return ErrUsed
 	}
 	if !expiresAt.After(now) {
-		if _, err := tx.Exec(ctx, `UPDATE verification_code SET used = true WHERE id=$1`, id); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET used = true WHERE id=$1`, table), id); err != nil {
 			return err
 		}
 		if err := audit.Record(ctx, tx, audit.Event{Category: audit.CategoryVerification, Action: "verification.failed", ActorType: audit.ActorTypeFromContext(ctx), ActorID: audit.ActorIDFromContext(ctx), TargetType: "verification", TargetID: id, Result: audit.ResultDenied, ReasonCode: "expired", Metadata: map[string]any{"channel": channel, "target": masked, "purpose": purpose}, RequestID: requestID}); err != nil {
@@ -343,7 +380,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	}
 
 	if !auth.VerifyVerificationCodeHashForChannel(channel, purpose, target, code, storedHash) {
-		if _, err := tx.Exec(ctx, `UPDATE verification_code SET attempts = attempts + 1 WHERE id=$1`, id); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET attempts = attempts + 1 WHERE id=$1`, table), id); err != nil {
 			return err
 		}
 		if err := recordFailure(ctx, tx, channel, target, purpose, failures, masked, requestID, "invalid", id); err != nil {
@@ -355,7 +392,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 		return commitErr(ctx, tx, ErrInvalidCode)
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE verification_code SET used = true, attempts = attempts + 1 WHERE id=$1`, id); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET used = true, attempts = attempts + 1 WHERE id=$1`, table), id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
