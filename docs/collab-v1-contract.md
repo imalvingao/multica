@@ -1,4 +1,4 @@
-# Collaboration API Contract v0.1
+# Collaboration API Contract v0.1.1
 
 This document is the phase-1 interface contract for the collaboration domain:
 request and response envelopes, authentication and authorization, the
@@ -12,7 +12,9 @@ the endpoint catalog, and verification steps. It matches the implementation in
 - Transport: JSON over HTTPS, UTF-8. Timestamps use RFC 3339 UTC (`Z`). IDs are
   canonical lowercase UUID strings: every `*_id`, `id`, `parent`, `subject.id`,
   `user`, `agent`, `task`, `event`, `baseline`, `issue`, `run`, `pr`, `review`,
-  `org`, and `link` field uses the UUID format.
+  `org`, and `link` field uses the UUID format. Policy `subject_id` is a UUID
+  for `user`, `agent`, and `workspace` subjects but is a role key string for
+  `role` subjects.
 - Unknown request fields are rejected with `400 INVALID_FIELD`; the field name
   is reported in `field` when it can be determined. A JSON body must be an
   object, not `null`, an array, or a scalar.
@@ -492,7 +494,7 @@ Shared value shapes:
 | 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `requirements/{id}/nominations/{role}(users)`; `resolve(scope, req, stage, role, executors)` | Nomination read/replace returns `{role, users, rev}`. Resolve returns `{users, source, mode, blocked_reason, policy_rev, exempt, allow_basis}`. |
-| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
+| 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, goal, requirement_ids, start_at, end_at)`; `releases(scope, number, name, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `goal` defaults to `""`, `requirement_ids` to `[]`, and `end_at` to three weeks after `start_at`. Release `name` defaults to `""`. `requirement_ids` and `content` replace as whole arrays; `parent` cannot be detached. A scope change on PATCH is checked by the independent scope-change key and locked after sync. |
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
 | 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
@@ -777,19 +779,33 @@ Iteration create (`POST /iterations`, body scope):
 | --- | --- | --- | --- | --- |
 | `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
 | `name` | request | string | yes | 1–200 characters. |
+| `goal` | request | string | no | 0–2000 characters; defaults to `""`. An explicit `null` is rejected with `400 INVALID_FIELD` (`field=goal`). |
+| `requirement_ids` | request | uuid[] | no | Defaults to `[]`; explicit `null` and duplicate IDs are rejected (`400 INVALID_FIELD`, `field=requirement_ids`). Each reference is rechecked inside the create transaction for same tenant, scope containment, shared authorization, and requirement readability; any failure rolls back the whole transaction. |
 | `start_at` | request | date-time | yes | Iteration start. |
-| `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at`. |
-| `id`, `scope`, `rev`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. |
+| `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at` and must not be `null`. |
+| `id`, `scope`, `rev`, `name`, `goal`, `requirement_ids`, `start_at`, `end_at`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. Response `requirement_ids` filters out references the caller cannot read. |
 
 Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
 `If-Match` and `Idempotency-Key`):
 
-- Editable request fields: `name`, `start_at`, `end_at`, and `scope`.
+- Editable request fields: `name`, `goal`, `requirement_ids`, `start_at`,
+  `end_at`, and `scope`. Omitted fields stay unchanged; an explicit `null` is
+  rejected with `400 INVALID_FIELD` (`field=<name>`) for every field.
 - At least one editable field must be present. Unknown or server-managed fields
   are rejected with `400 INVALID_FIELD`.
+- `requirement_ids` is replaced as a whole array; `[]` clears all
+  associations. Duplicate IDs are rejected. The replacement is rechecked inside
+  the update transaction for same tenant, scope containment, shared
+  authorization, and requirement readability, and any failure rolls back the
+  whole transaction. Replacement is rejected with `403 DENIED` when the stored
+  association set is not fully readable by the caller, preventing accidental
+  deletion of hidden references. Reads filter out references the caller cannot
+  read.
 - `scope` may only be changed before sync. After `synced_at` is set the request
   returns `400 INVALID_FIELD` (`field=scope`, reason "scope change is locked
-  after sync").
+  after sync") even for an authorized caller, with no data change and no new
+  sync event. There is no exception entry point; a future relaxation requires
+  explicit user confirmation.
 - The body `scope` is the target new scope, not a requested visibility scope;
   a visibility scope for this route uses query parameters. A scope change
   requires the independent `iteration.scope_change` key in addition to
@@ -836,6 +852,8 @@ Iteration create request:
     "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
   },
   "name": "Sprint 12",
+  "goal": "Deliver the first planning increment",
+  "requirement_ids": ["11111111-1111-4111-8111-111111111111"],
   "start_at": "2027-01-04T00:00:00Z",
   "end_at": "2027-01-25T00:00:00Z"
 }
@@ -855,6 +873,8 @@ Iteration response:
     },
     "rev": 1,
     "name": "Sprint 12",
+    "goal": "Deliver the first planning increment",
+    "requirement_ids": ["11111111-1111-4111-8111-111111111111"],
     "start_at": "2027-01-04T00:00:00Z",
     "end_at": "2027-01-25T00:00:00Z",
     "state": "plan",
@@ -888,29 +908,39 @@ Release create (`POST /releases`, body scope):
 | --- | --- | --- | --- | --- |
 | `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
 | `number` | request | string | yes | 1–64 characters; unique within the tenant; duplicate returns `400 INVALID_FIELD` (`field=number`). |
+| `name` | request | string | no | Independent release name, 0–200 characters; defaults to `""`. An explicit `null` is rejected with `400 INVALID_FIELD` (`field=name`). |
 | `kind` | request | `ReleaseKind` | yes | `major`, `patch`, or `temp`. Immutable after create. |
-| `parent` | request | uuid | conditional | Required for `patch` and `temp`; optional for `major`. Must reference a release in the same tenant, must not be the release itself, and must not create a parent cycle. A `patch`/`temp` parent is its base release (normally a `major` release) and is carried into the sync event as the parent reference. |
+| `parent` | request | uuid | conditional | Required for `patch` and `temp`; optional for `major`. When present, must reference a visible release in the same tenant, must not be the release itself, and must not create a parent cycle. Explicit `null` is rejected with `400 INVALID_FIELD` (`field=parent`). A `patch`/`temp` parent is its base release (normally a `major` release) and is carried into the sync event as the parent reference. |
 | `main` | request | string | yes | Main branch name, 1–255 characters. |
 | `target` | request | string | yes | Target branch name, 1–255 characters. |
 | `must_merge` | request | bool | no | Defaults to `true` for `patch` and `temp`, and `false` for `major`. |
 | `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). |
-| `id`, `scope`, `rev`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`. |
+| `id`, `scope`, `rev`, `number`, `name`, `kind`, `parent`, `main`, `target`, `must_merge`, `content`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`; response `parent` is nullable and `name` is always a string (including `""`). |
 
 Release PATCH (`PATCH /releases/{id}`, resource write):
 
-- Editable request fields: `number`, `parent`, `main`, `target`, `must_merge`,
-  `content`, and `scope`. `kind` is immutable and rejected if sent.
+- Editable request fields: `number`, `name`, `parent`, `main`, `target`,
+  `must_merge`, `content`, and `scope`. Omitted fields stay unchanged and an
+  explicit `null` is rejected for every field. `kind` is immutable and rejected
+  if sent.
 - A `scope` change follows the same rules as iteration scope change with the
   independent `release.scope_change` key: the body `scope` is the target new
   scope (not a requested visibility scope), the guard requires target
   `release.update` authorization plus `release.scope_change` on old and new
   scopes, same tenant, all associated edge scopes covered, locked with `400
-  INVALID_FIELD` (`field=scope`) after sync, and audited with distinct
-  `phase: "authorized"` and `phase: "applied"` records including old/new scope
-  keys and the checked edge count. Cross-tenant and locked attempts are audited
-  with desensitized metadata. Release transitions keep `release.update`.
-- Changing `parent` validates tenant, self, and cycle rules and re-validates
-  parent visibility.
+  INVALID_FIELD` (`field=scope`) after sync even for an authorized caller with
+  no data change or new sync event, and audited with distinct `phase:
+  "authorized"` and `phase: "applied"` records including old/new scope keys and
+  the checked edge count. Cross-tenant and locked attempts are audited with
+  desensitized metadata. Release transitions keep `release.update`. There is no
+  exception entry point for post-sync scope changes.
+- Changing `parent` replaces the parent UUID and validates visibility, same
+  tenant, non-self, and no-cycle rules. For every release kind, sending `parent`
+  as `null` or `""` returns `400 INVALID_FIELD` (`field=parent`); there is no
+  detach operation, and omitting `parent` keeps the stored value.
+- `content` is replaced as a whole array; `[]` clears it. Each `iteration`
+  reference must be visible, in the same tenant, and covered by the release
+  scope; other content kinds are shape-validated.
 
 Release transition (`POST /releases/{id}/transition`, resource write):
 
@@ -936,6 +966,7 @@ Release create request (a patch release with a parent and pinned content):
     "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
   },
   "number": "1.2.0",
+  "name": "Payments patch",
   "kind": "patch",
   "parent": "55555555-5555-4555-8555-555555555551",
   "main": "main",
@@ -963,6 +994,7 @@ Release response:
     },
     "rev": 1,
     "number": "1.2.0",
+    "name": "Payments patch",
     "kind": "patch",
     "parent": "55555555-5555-4555-8555-555555555551",
     "main": "main",
@@ -1044,9 +1076,9 @@ envelopes (`items`, `next_cursor`, `trace_id`) and split each item into:
 | Field group | Fields | Mutability |
 | --- | --- | --- |
 | Shared | `id` uuid, `scope` `Scope`, `stale` bool, `stale_reason` string nullable, `sync_status` `SyncStatus` | Read-only projections. |
-| Iteration `master` | `name`, `start_at`, `end_at`, `state` (`IterationStatus`), `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Iteration `master` | `name`, `goal`, `requirement_ids` uuid[], `start_at`, `end_at`, `state` (`IterationStatus`), `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. `requirement_ids` is filtered by caller readability; payloads emitted before v0.1.1 that omit `goal` or `requirement_ids` are read with the POST defaults (`""` and `[]`). |
 | Iteration `local` | `story_ids` uuid[], `progress` `{total:int, done:int}` (both ≥ 0, `done` ≤ `total`) | Maintained by execution-side bindings; never written back to source master. |
-| Release `master` | `number`, `kind`, `parent` uuid nullable, `main`, `target`, `must_merge`, `content` `ReleaseContentRef[]`, `state` (`ReleaseStatus`), `published_at` date-time nullable, `closed_at` date-time nullable, `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. |
+| Release `master` | `number`, `name`, `kind`, `parent` uuid nullable, `main`, `target`, `must_merge`, `content` `ReleaseContentRef[]`, `state` (`ReleaseStatus`), `published_at` date-time nullable, `closed_at` date-time nullable, `source_version` int, `updated_at` date-time | Read-only; mirrors the latest applied source master. Payloads emitted before v0.1.1 that omit `name` are read with the POST default (`""`); `parent_refs` is unchanged and references remain permission-filtered on read surfaces. |
 | Release `local` | `story_ids` uuid[], `progress` `{total:int, done:int}`, `acceptance_summary` `{result: AcceptanceResult, round:int ≥ 1, updated_at: date-time}`, `merge_back` `{status: MergeBackStatus, source:string, target:string, commit:string nullable, pr:uuid nullable, proof:Proof nullable, updated_at:date-time nullable}` | Maintained by execution-side deliveries, gates, and merge evidence; never written back to source master. Local fields do not overwrite any master field. |
 
 Versioning, ordering, and staleness:
@@ -1439,6 +1471,21 @@ Evaluation order:
    decides.
 5. No matching grant and no default grant → denied.
 
+Policy administration (`GET /policies`, `POST /policies`, `PATCH
+/policies/{id}`, `DELETE /policies/{id}`) stores tenant-scoped explicit
+policies in `collab.policy`; `subject_id` is TEXT so role keys are stored
+alongside UUID subjects. Create and update validate `action` as `*` or a known
+permission key, `subject_kind` as `role`, `user`, `agent`, or `workspace`,
+`subject_id` as a known role key or canonical UUID for the other kinds, and
+`effect` as `allow` or `deny`; explicit `null` and empty PATCH bodies are
+rejected. Updates and deletes use `If-Match` revision CAS. An update that
+changes `scope` requires `policy.manage` on the target scope and the new scope
+must cover the stored scope. Lists filter by exact requested scope plus optional
+`action`, `subject_kind`, and `subject_id`, ordered by ID; cross-tenant policies
+are hidden as `404 NOT_FOUND`. Successful create, update, and delete record a
+`policy.manage` success audit. Deny wins and no-match denies remain unchanged
+for policies created through this API.
+
 ### 8.2 Scope admin
 
 A caller is a scope admin when they are an active tenant admin, or (for
@@ -1705,12 +1752,16 @@ Planning event payloads `planning.iteration.changed` and
 | `master` | object | yes | Complete master record for the entity, including `id`, `scope`, `source_version`, `state`, `updated_at`, and type-specific fields below. |
 | `parent_refs` | object | yes | `{release: uuid\|null, baselines: uuid[], changes: uuid[], iterations: uuid[], stories: uuid[]}`. All arrays are present and never `null`; a release event derives `release` from `master.parent` and the arrays from `master.content`; an iteration event uses `release: null` and empty arrays. |
 
-Iteration `master` contains `id`, `scope`, `name`, `start_at`, `end_at`,
-`state` (`IterationStatus`), `source_version`, `source`, `created_by`, and
-`updated_at`. Release `master` contains `id`, `scope`, `number`, `kind`,
-`parent`, `main`, `target`, `must_merge`, `content`, `state`
-(`ReleaseStatus`), `published_at`, `closed_at`, `source_version`, `source`,
-`created_by`, and `updated_at`.
+Iteration `master` contains `id`, `scope`, `name`, `goal`,
+`requirement_ids`, `start_at`, `end_at`, `state` (`IterationStatus`),
+`source_version`, `source`, `created_by`, and `updated_at`. Release `master`
+contains `id`, `scope`, `number`, `name`, `kind`, `parent`, `main`, `target`,
+`must_merge`, `content`, `state` (`ReleaseStatus`), `published_at`,
+`closed_at`, `source_version`, `source`, `created_by`, and `updated_at`. Both
+objects emit the complete master (including the v0.1.1 fields) in their events;
+old payloads missing the new fields are read with the POST defaults
+(`goal: ""`, `requirement_ids: []`, `name: ""`), references are filtered by
+permission on read surfaces, and `parent_refs` keeps its existing shape.
 
 Delivery events `delivery.progress.changed`, `delivery.acceptance.changed`,
 and `delivery.merge.changed` use the payload definitions in section 6.5. They
@@ -2085,8 +2136,9 @@ Envelope and baseline event sample:
   prototype at construction time.
 - In the server wiring (`server/internal/handler/collabv1_routes.go`),
   `PGDirectory` and `PGAuditSink` use the existing tenant/workspace/project/
-  agent/task-token tables and audit package. Policy and idempotency stores are
-  in-memory skeletons until dedicated persistence tables are introduced.
+  agent/task-token tables and audit package. Policies use `PGPolicyStore` over
+  `collab.policy`; iterations and releases use `PGPlanningStore` over the slice
+  05 tables; only idempotency remains in-memory.
 - Human tenant resolution in both `MemoryDirectory` and `PGDirectory` reads
   the caller's non-removed, non-left membership rows. A unique membership
   resolves automatically; multiple memberships require a matching
@@ -2118,6 +2170,28 @@ Envelope and baseline event sample:
 - `If-Match` accepts a non-negative integer, optionally quoted, and rejects
   weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
   (`field=If-Match`).
+- Slice 05 planning persistence (`v01.T05`) uses migrations `0039`–`0050`
+  (after slice 04 `0029`–`0038`): `0039_planning_master` widens
+  `collab.policy.subject_id` to TEXT and creates `collab.iteration`,
+  `collab.iteration_requirement` (unique `(tenant_id, iteration_id,
+  requirement_id)`), `collab.release` (tenant-unique number, parent required for
+  patch/temp, non-self parent check), and `collab.release_content` (unique
+  `(tenant_id, release_id, kind, ref_id)`) with the shared scope columns and
+  checks and no foreign keys or cascades; `0040`–`0050` add the single-statement
+  concurrent scope/list, uniqueness, parent and reference indexes with matching
+  down migrations and cleanup registration. `PGPlanningStore` appends the
+  immutable planning event and outbox row in the same transaction as every
+  master mutation, enforces revision CAS, parent visibility/cycle checks under a
+  tenant-scoped advisory lock, unique number/content/association mapping, scope
+  change updates on child association/content rows, and idempotent archive. The
+  service validates goal/requirement_ids (tenant, scope containment, shared
+  authorization, readability and replacement readability guard) inside the
+  store transaction, filters unreadable references in API views, and rejects
+  post-sync scope changes (`400 INVALID_FIELD`, `field=scope`) before any
+  mutation or event. Events carry the complete master including `goal`,
+  `requirement_ids`, and `name` with `parent_refs` unchanged; old payloads
+  missing those fields read POST defaults, and permission filtering applies on
+  read surfaces and the T-06 projection.
 - Slice 04 people persistence uses migrations `0029`–`0038` (after slices
   01a `0025`–`0026` and 13a `0027`–`0028`): tables `collab.org`,
   `collab.org_member`, `collab.binding`, and `collab.nomination` with scope
@@ -2183,8 +2257,8 @@ Envelope and baseline event sample:
   requirement slice). A nil gate config reader never exempts and resolves
   `gate.vote`; a nil requirement reader fails closed (`500 INTERNAL`) for
   resolve and nomination routes until the upstream reader is wired. Policy and
-  idempotency stores remain the shared-foundation in-memory implementations
-  until their durable slices supply PG stores through `collabv1.Deps`.
+  planning stores are injected as PG stores through `collabv1.Deps`; idempotency
+  remains the shared-foundation in-memory implementation.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2216,7 +2290,9 @@ go build ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -v
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -coverprofile=coverage.out
 COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
-  go test ./internal/collabv1/ -run TestPeopleIntegrationPG -count=1 -v
+  go test ./internal/collabv1/ -run 'TestPeopleIntegrationPG|TestPlanningIntegration' -count=1 -v
+COLLAB_TEST_DATABASE_URL='postgres://…/collab_*_test?sslmode=disable' \
+  go test ./internal/collab/migrations -count=1 -v
 ```
 
 The test suite is self-contained and runs against in-memory stores
@@ -2249,6 +2325,26 @@ tests for the people slice:
   `collab_*_test`; the test recreates only the `collab` schema test fixtures
   and skips when no such database is configured.
 
+- `planning_service_test.go`: unit coverage for slice 05 — iteration goal
+  defaults/null rejection/duplicate rejection, ordered `requirement_ids`
+  association replacement and clearing, atomic rollback on mid-transaction
+  requirement failure, read filtering and replacement guard for unreadable
+  existing references, pre-sync scope-change edge coverage and post-sync lock,
+  release name/parent/content rules (major parent optional, patch/temp parent
+  required, null/empty parent rejection, self/cycle, parent replacement), merge
+  required close guard, publish/close timestamps, archive idempotency, event
+  master/`parent_refs` shape, HTTP auth and creation permission configuration,
+  deny-wins policies, policy CRUD/validation, reopen permission and reason
+  audit phases, scope-change authorized/applied audits, and release HTTP
+  contract (`TestPlanning*`).
+- `planning_pg_integration_test.go`: real PostgreSQL migrations `0001`–`0050`,
+  `PGPlanningStore`, and `PGPolicyStore` — persisted goal/name/ordered child
+  rows, transactional event/outbox atomicity and rollback, unique number and
+  parent cycle errors without partial writes, scope-change child scope updates,
+  post-sync `synced_at` lock with no data/event change and desensitized audit,
+  publish/close timestamps, merge-required close, policy CRUD with TEXT
+  role subject, PG-backed authorization deny-wins, exact-scope list filtering,
+  cross-tenant hiding, and migration up/down/cleanup (`TestPlanningIntegration*`).
 - `contract_test.go`: scope validation/containment, association checks, strict
   decoding (non-object bodies, unknown fields, trailing content, nested
   unknown fields), body-path handling, query scope parsing, `If-Match`
@@ -2327,8 +2423,8 @@ No fixed numerical coverage threshold is mandated for this contract slice; the
 recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this test suite: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance (the people
-slice tests its own PostgreSQL store and migrations separately), real
-policy/idempotency persistence, and the remaining domain slice handlers
+slice tests its own PostgreSQL store and migrations separately), idempotency
+persistence (still in-memory), and the remaining domain slice handlers
 (templates, requirements, baselines, changes, handovers, gates, acceptances,
 sync worker). Those are verified by the slices that implement them. The mock
 stores and synthetic examples in this package are the contract test harness,

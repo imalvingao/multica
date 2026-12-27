@@ -180,40 +180,65 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		expectedConstraints[table+"_rev_check"] = "c"
 	}
 	for name, kind := range map[string]string{
-		"policy_effect_check":                    "c",
-		"policy_non_empty_check":                 "c",
-		"request_key_actor_key_unique":           "u",
-		"request_key_non_empty_check":            "c",
-		"import_map_source_old_id_unique":        "u",
-		"import_map_non_empty_check":             "c",
-		"event_stream_seq_unique":                "u",
-		"event_seq_positive_check":               "c",
-		"event_actor_object_check":               "c",
-		"event_non_empty_check":                  "c",
-		"outbox_event_destination_unique":        "u",
-		"outbox_attempt_non_negative_check":      "c",
-		"outbox_status_check":                    "c",
-		"outbox_non_empty_check":                 "c",
-		"inbox_event_consumer_event_unique":      "u",
-		"inbox_event_non_empty_check":            "c",
-		"projection_source_id_ref_unique":        "u",
-		"projection_last_seq_non_negative_check": "c",
-		"projection_non_empty_check":             "c",
-		"relation_valid_window_check":            "c",
-		"relation_non_empty_check":               "c",
-		"notice_event_user_unique":               "u",
-		"org_state_check":                        "c",
-		"org_non_empty_check":                    "c",
-		"org_member_user_role_unique":            "u",
-		"org_member_rank_non_negative_check":     "c",
-		"org_member_non_empty_check":             "c",
-		"binding_state_check":                    "c",
-		"binding_mode_check":                     "c",
-		"binding_non_empty_check":                "c",
-		"nomination_req_role_user_unique":        "u",
-		"nomination_non_empty_check":             "c",
-		"nomination_state_check":                 "c",
-		"nomination_position_non_negative_check": "c",
+		"policy_effect_check":                               "c",
+		"policy_non_empty_check":                            "c",
+		"request_key_actor_key_unique":                      "u",
+		"request_key_non_empty_check":                       "c",
+		"import_map_source_old_id_unique":                   "u",
+		"import_map_non_empty_check":                        "c",
+		"event_stream_seq_unique":                           "u",
+		"event_seq_positive_check":                          "c",
+		"event_actor_object_check":                          "c",
+		"event_non_empty_check":                             "c",
+		"outbox_event_destination_unique":                   "u",
+		"outbox_attempt_non_negative_check":                 "c",
+		"outbox_status_check":                               "c",
+		"outbox_non_empty_check":                            "c",
+		"inbox_event_consumer_event_unique":                 "u",
+		"inbox_event_non_empty_check":                       "c",
+		"projection_source_id_ref_unique":                   "u",
+		"projection_last_seq_non_negative_check":            "c",
+		"projection_non_empty_check":                        "c",
+		"relation_valid_window_check":                       "c",
+		"relation_non_empty_check":                          "c",
+		"notice_event_user_unique":                          "u",
+		"org_state_check":                                   "c",
+		"org_non_empty_check":                               "c",
+		"org_member_user_role_unique":                       "u",
+		"org_member_rank_non_negative_check":                "c",
+		"org_member_non_empty_check":                        "c",
+		"binding_state_check":                               "c",
+		"binding_mode_check":                                "c",
+		"binding_non_empty_check":                           "c",
+		"nomination_req_role_user_unique":                   "u",
+		"nomination_non_empty_check":                        "c",
+		"nomination_state_check":                            "c",
+		"nomination_position_non_negative_check":            "c",
+		"iteration_state_check":                             "c",
+		"iteration_window_check":                            "c",
+		"iteration_source_version_check":                    "c",
+		"iteration_sync_status_check":                       "c",
+		"iteration_name_non_empty_check":                    "c",
+		"iteration_goal_length_check":                       "c",
+		"iteration_non_empty_check":                         "c",
+		"iteration_requirement_unique":                      "u",
+		"iteration_requirement_position_non_negative_check": "c",
+		"iteration_requirement_non_empty_check":             "c",
+		"release_kind_check":                                "c",
+		"release_parent_required_check":                     "c",
+		"release_parent_not_self_check":                     "c",
+		"release_state_check":                               "c",
+		"release_merge_back_status_check":                   "c",
+		"release_number_non_empty_check":                    "c",
+		"release_name_length_check":                         "c",
+		"release_branch_non_empty_check":                    "c",
+		"release_source_version_check":                      "c",
+		"release_sync_status_check":                         "c",
+		"release_non_empty_check":                           "c",
+		"release_content_kind_check":                        "c",
+		"release_content_unique":                            "u",
+		"release_content_position_non_negative_check":       "c",
+		"release_content_non_empty_check":                   "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -299,6 +324,13 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"binding_org_idx",
 		"nomination_req_role_user_unique",
 		"nomination_req_role_idx",
+		"iteration_requirement_uniq",
+		"iteration_requirement_req_idx",
+		"release_number_uniq",
+		"release_parent_idx",
+		"release_content_release_idx",
+		"release_content_uniq",
+		"release_content_ref_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -497,7 +529,7 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 		{
 			"policy invalid effect", "policy",
 			[]string{"action", "subject_kind", "subject_id", "effect"},
-			[]any{"read", "user", uuid.New(), "grant"}, "policy_effect_check",
+			[]any{"read", "user", uuid.NewString(), "grant"}, "policy_effect_check",
 		},
 		{
 			"event zero seq", "event",
@@ -538,6 +570,46 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 			"nomination negative position", "nomination",
 			[]string{"req_id", "role", "user_id", "state", "position"},
 			[]any{uuid.New(), "reviewer", uuid.New(), "active", -1}, "nomination_position_non_negative_check",
+		},
+		{
+			"iteration window not after start", "iteration",
+			[]string{"name", "goal", "start_at", "end_at", "state", "source_version", "sync_status"},
+			[]any{"Sprint X", "", testNow, testNow, "plan", int64(1), "pending"}, "iteration_window_check",
+		},
+		{
+			"iteration invalid state", "iteration",
+			[]string{"name", "start_at", "end_at", "state"},
+			[]any{"Sprint X", testNow, testNow.Add(time.Hour), "active"}, "iteration_state_check",
+		},
+		{
+			"iteration empty name", "iteration",
+			[]string{"name", "start_at", "end_at"},
+			[]any{"  ", testNow, testNow.Add(time.Hour)}, "iteration_name_non_empty_check",
+		},
+		{
+			"release patch missing parent", "release",
+			[]string{"number", "kind", "parent_id", "main_branch", "target_branch", "must_merge"},
+			[]any{"1.2.0", "patch", nil, "main", "release/1.2.0", true}, "release_parent_required_check",
+		},
+		{
+			"release invalid kind", "release",
+			[]string{"number", "kind", "main_branch", "target_branch"},
+			[]any{"1.3.0", "hotfix", "main", "release/1.3.0"}, "release_kind_check",
+		},
+		{
+			"release invalid state", "release",
+			[]string{"number", "kind", "main_branch", "target_branch", "state"},
+			[]any{"1.4.0", "major", "main", "release/1.4.0", "active"}, "release_state_check",
+		},
+		{
+			"release invalid merge-back status", "release",
+			[]string{"number", "kind", "main_branch", "target_branch", "merge_back_status"},
+			[]any{"1.5.0", "major", "main", "release/1.5.0", "done"}, "release_merge_back_status_check",
+		},
+		{
+			"release content invalid kind", "release_content",
+			[]string{"release_id", "kind", "ref_id"},
+			[]any{uuid.New(), "task", uuid.New()}, "release_content_kind_check",
 		},
 	}
 	for _, tt := range checkCases {
@@ -622,6 +694,27 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 	if err := insertCollabRow(ctx, pool, "relation", tenantScope.scope, 1, relationCols, closedVals); err != nil {
 		t.Errorf("closed relation edge should be allowed alongside open edge: %v", err)
 	}
+
+	// Planning master uniqueness: release number per tenant, iteration
+	// requirement triple, and release content ref triple.
+	assertUnique(t, "release", tenantScope.scope,
+		[]string{"number", "kind", "main_branch", "target_branch"},
+		[]any{"2027.1", "major", "main", "release/2027.1"}, "release_number_uniq")
+	if err := insertCollabRow(ctx, pool, "release", otherTenantScope.scope, 1,
+		[]string{"number", "kind", "main_branch", "target_branch"},
+		[]any{"2027.1", "major", "main", "release/2027.1"}); err != nil {
+		t.Errorf("release number in another tenant should be allowed: %v", err)
+	}
+	iterID := uuid.New()
+	reqID := uuid.New()
+	assertUnique(t, "iteration_requirement", tenantScope.scope,
+		[]string{"iteration_id", "requirement_id", "position"},
+		[]any{iterID, reqID, 0}, "iteration_requirement_unique")
+	relID := uuid.New()
+	refID := uuid.New()
+	assertUnique(t, "release_content", tenantScope.scope,
+		[]string{"release_id", "kind", "ref_id", "position"},
+		[]any{relID, "story", refID, 0}, "release_content_unique")
 }
 
 func TestV01EventIsAppendOnly(t *testing.T) {
@@ -1420,7 +1513,7 @@ func sortedCopy(values []string) []string {
 }
 
 func V01TableNamesForTest() []string {
-	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination"}
+	return []string{"policy", "request_key", "import_map", "event", "outbox", "inbox_event", "projection", "relation", "notice", "org", "org_member", "binding", "nomination", "iteration", "iteration_requirement", "release", "release_content"}
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -1446,7 +1539,7 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 		"policy": {
 			"action":       {"text", "NO"},
 			"subject_kind": {"text", "NO"},
-			"subject_id":   {"uuid", "NO"},
+			"subject_id":   {"text", "NO"},
 			"effect":       {"text", "NO"},
 		},
 		"request_key": {
@@ -1526,6 +1619,47 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"user_id":  {"uuid", "NO"},
 			"state":    {"text", "NO"},
 			"position": {"integer", "NO"},
+		},
+		"iteration": {
+			"name":           {"text", "NO"},
+			"goal":           {"text", "NO"},
+			"start_at":       {"timestamp with time zone", "NO"},
+			"end_at":         {"timestamp with time zone", "NO"},
+			"state":          {"text", "NO"},
+			"source_version": {"bigint", "NO"},
+			"sync_status":    {"text", "NO"},
+			"sync_event_id":  {"uuid", "YES"},
+			"synced_at":      {"timestamp with time zone", "YES"},
+			"archived_at":    {"timestamp with time zone", "YES"},
+		},
+		"iteration_requirement": {
+			"iteration_id":   {"uuid", "NO"},
+			"requirement_id": {"uuid", "NO"},
+			"position":       {"integer", "NO"},
+		},
+		"release": {
+			"number":            {"text", "NO"},
+			"name":              {"text", "NO"},
+			"kind":              {"text", "NO"},
+			"parent_id":         {"uuid", "YES"},
+			"main_branch":       {"text", "NO"},
+			"target_branch":     {"text", "NO"},
+			"must_merge":        {"boolean", "NO"},
+			"state":             {"text", "NO"},
+			"published_at":      {"timestamp with time zone", "YES"},
+			"closed_at":         {"timestamp with time zone", "YES"},
+			"merge_back_status": {"text", "NO"},
+			"source_version":    {"bigint", "NO"},
+			"sync_status":       {"text", "NO"},
+			"sync_event_id":     {"uuid", "YES"},
+			"synced_at":         {"timestamp with time zone", "YES"},
+			"archived_at":       {"timestamp with time zone", "YES"},
+		},
+		"release_content": {
+			"release_id": {"uuid", "NO"},
+			"kind":       {"text", "NO"},
+			"ref_id":     {"uuid", "NO"},
+			"position":   {"integer", "NO"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
@@ -1642,7 +1776,7 @@ func defaultExtras(table string) ([]string, []any) {
 	switch table {
 	case "policy":
 		return []string{"action", "subject_kind", "subject_id", "effect"},
-			[]any{"read", "user", uuid.New(), "allow"}
+			[]any{"read", "user", uuid.NewString(), "allow"}
 	case "request_key":
 		return []string{"actor", "key", "hash", "result"},
 			[]any{uuid.New(), "key-" + key, "hash-" + key, map[string]any{"ok": true}}
@@ -1679,6 +1813,18 @@ func defaultExtras(table string) ([]string, []any) {
 	case "nomination":
 		return []string{"req_id", "role", "user_id", "state", "position"},
 			[]any{uuid.New(), "role-" + key, uuid.New(), "active", 0}
+	case "iteration":
+		return []string{"name", "goal", "start_at", "end_at", "state", "source_version", "sync_status"},
+			[]any{"iter-" + key, "", testNow, testNow.Add(21 * 24 * time.Hour), "plan", int64(1), "pending"}
+	case "iteration_requirement":
+		return []string{"iteration_id", "requirement_id", "position"},
+			[]any{uuid.New(), uuid.New(), 0}
+	case "release":
+		return []string{"number", "name", "kind", "parent_id", "main_branch", "target_branch", "must_merge", "state", "merge_back_status", "source_version", "sync_status"},
+			[]any{"rel-" + key, "", "major", nil, "main", "release/" + key, false, "plan", "pending", int64(1), "pending"}
+	case "release_content":
+		return []string{"release_id", "kind", "ref_id", "position"},
+			[]any{uuid.New(), "baseline", uuid.New(), 0}
 	default:
 		panic("unknown table " + table)
 	}
