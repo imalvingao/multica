@@ -129,6 +129,14 @@ func (s *stubReleaseContent) LoadReleaseContent(_ context.Context, kind string, 
 	return info, nil
 }
 
+// LoadReleaseContentTx models a transaction-aware in-memory release content
+// reader for planning PostgreSQL tests whose external content domains are
+// stubs. Production readers must lock their target row in the supplied
+// transaction.
+func (s *stubReleaseContent) LoadReleaseContentTx(ctx context.Context, _ RequirementQueryer, kind string, id uuid.UUID) (ReleaseContentInfo, *Error) {
+	return s.LoadReleaseContent(ctx, kind, id)
+}
+
 func (s *stubReleaseContent) callCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

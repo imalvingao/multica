@@ -61,6 +61,15 @@ type PlanningTx interface {
 // target row is locked. Returning an error rolls back the whole mutation.
 type PlanningValidateFunc func(PlanningTx) *Error
 
+// planningTxLocalReads marks an in-process planning transaction whose store
+// mutex serializes local reference reads with the mutation. Durable stores
+// such as PostgreSQL deliberately do not implement it, so write validators
+// must use transaction-aware readers that lock target rows; falling back to a
+// pool read would let targets change between validation and commit.
+type planningTxLocalReads interface {
+	AllowsLocalReferenceReads() bool
+}
+
 // PlanningStore persists planning master records (iterations and releases)
 // and appends their immutable planning events and outbox rows in the same
 // transaction as each master mutation. Implementations enforce revision CAS,
@@ -223,6 +232,10 @@ func (s *MemoryPlanningStore) appendEventLocked(record planningEventRecord) {
 type memoryPlanningTx struct {
 	store *MemoryPlanningStore
 }
+
+// AllowsLocalReferenceReads marks the memory store transaction as an
+// in-process lock domain, preserving the in-memory simulation path.
+func (memoryPlanningTx) AllowsLocalReferenceReads() bool { return true }
 
 func (t memoryPlanningTx) LoadIteration(_ context.Context, id uuid.UUID) (Iteration, *Error) {
 	iter, ok := t.store.iterations[id]

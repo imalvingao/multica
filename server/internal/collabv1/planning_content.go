@@ -30,7 +30,9 @@ type ReleaseContentReader interface {
 }
 
 // ReleaseContentTxReader is optionally implemented by a ReleaseContentReader
-// that can re-query references through the active planning transaction.
+// that can lock and re-read references through the active planning transaction.
+// Implementations must acquire a row lock (for example SELECT ... FOR SHARE)
+// in the supplied transaction until commit.
 type ReleaseContentTxReader interface {
 	LoadReleaseContentTx(ctx context.Context, q RequirementQueryer, kind string, id uuid.UUID) (ReleaseContentInfo, *Error)
 }
@@ -146,14 +148,18 @@ func (s *PlanningService) loadReleaseContentTarget(ctx context.Context, ref Rele
 		aerr *Error
 	)
 	if tx != nil {
-		if txReader, ok := s.content.(ReleaseContentTxReader); ok {
-			if q, ok := tx.(RequirementQueryer); ok {
-				info, aerr = txReader.LoadReleaseContentTx(ctx, q, ref.Kind, ref.ID)
-			} else {
-				info, aerr = s.content.LoadReleaseContent(ctx, ref.Kind, ref.ID)
-			}
-		} else {
+		if local, ok := tx.(planningTxLocalReads); ok && local.AllowsLocalReferenceReads() {
 			info, aerr = s.content.LoadReleaseContent(ctx, ref.Kind, ref.ID)
+		} else {
+			txReader, ok := s.content.(ReleaseContentTxReader)
+			if !ok {
+				return ReleaseContentInfo{}, true, ErrInternal()
+			}
+			q, ok := tx.(RequirementQueryer)
+			if !ok {
+				return ReleaseContentInfo{}, true, ErrInternal()
+			}
+			info, aerr = txReader.LoadReleaseContentTx(ctx, q, ref.Kind, ref.ID)
 		}
 	} else {
 		info, aerr = s.content.LoadReleaseContent(ctx, ref.Kind, ref.ID)

@@ -519,3 +519,137 @@ func TestPlanningRemediationPolicyScopeCoverageMemory(t *testing.T) {
 		t.Errorf("widened update success audit missing: %#v", h.audit.Records())
 	}
 }
+
+func TestPlanningRemediationScopeChangeOldEdgesAndArchivedRefs(t *testing.T) {
+	h, svc, store, _ := newPlanningServiceForTest(t)
+	ctx := context.Background()
+	admin := planningUser(h.tenantA, h.adminA)
+	wsA1 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+	wsA2 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA2}
+	projA := h.projAScope()
+	start := time.Date(2027, 4, 1, 0, 0, 0, 0, time.UTC)
+
+	iter, aerr := svc.CreateIteration(ctx, admin, wsA1, IterationCreateRequest{
+		Scope:          &wsA1,
+		Name:           planningRawJSON(t, "Old requirement edge"),
+		RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		StartAt:        planningRawJSON(t, start.Format(time.RFC3339)),
+	})
+	if aerr != nil {
+		t.Fatalf("create iteration: %+v", aerr)
+	}
+	iterID := mustUUID(t, iter.ID)
+	eventsBefore, outboxBefore := len(store.Events()), len(store.Outbox())
+	_, aerr = svc.PatchIteration(ctx, admin, wsA1, iterID, IterationPatchRequest{
+		Scope:          planningRawJSON(t, wsA2),
+		RequirementIDs: json.RawMessage(`[]`),
+	}, 1)
+	if aerr == nil || aerr.Code != CodeScopeMismatch {
+		t.Fatalf("iteration scope change with out-of-scope old requirement and empty replacement = %+v, want 422 SCOPE_MISMATCH", aerr)
+	}
+	storedIter, _ := store.GetIteration(ctx, iterID)
+	if storedIter.Rev != 1 || storedIter.ScopeKey != mustUUID(t, h.wsA1) || len(storedIter.RequirementIDs) != 1 || storedIter.RequirementIDs[0] != mustUUID(t, h.reqA) {
+		t.Errorf("rejected iteration scope+replace mutated stored row: %#v", storedIter)
+	}
+	if len(store.Events()) != eventsBefore || len(store.Outbox()) != outboxBefore {
+		t.Errorf("rejected iteration scope+replace emitted events/outbox: %d/%d want %d/%d", len(store.Events()), len(store.Outbox()), eventsBefore, outboxBefore)
+	}
+
+	rel, aerr := svc.CreateRelease(ctx, admin, wsA1, ReleaseCreateRequest{
+		Scope:   &wsA1,
+		Number:  planningRawJSON(t, "5.0.0"),
+		Kind:    planningRawJSON(t, "major"),
+		Main:    planningRawJSON(t, "main"),
+		Target:  planningRawJSON(t, "release/5.0.0"),
+		Content: planningRawJSON(t, []map[string]any{{"kind": "change", "id": h.reqA}}),
+	})
+	if aerr != nil {
+		t.Fatalf("create release: %+v", aerr)
+	}
+	relID := mustUUID(t, rel.ID)
+	eventsBefore, outboxBefore = len(store.Events()), len(store.Outbox())
+	_, aerr = svc.PatchRelease(ctx, admin, wsA1, relID, ReleasePatchRequest{
+		Scope:   planningRawJSON(t, wsA2),
+		Content: json.RawMessage(`[]`),
+	}, 1)
+	if aerr == nil || aerr.Code != CodeScopeMismatch {
+		t.Fatalf("release scope change with out-of-scope old content and empty replacement = %+v, want 422 SCOPE_MISMATCH", aerr)
+	}
+	storedRel, _ := store.GetRelease(ctx, relID)
+	if storedRel.Rev != 1 || storedRel.ScopeKey != mustUUID(t, h.wsA1) || len(storedRel.Content) != 1 || storedRel.Content[0].ID != mustUUID(t, h.reqA) {
+		t.Errorf("rejected release scope+replace mutated stored row: %#v", storedRel)
+	}
+	if len(store.Events()) != eventsBefore || len(store.Outbox()) != outboxBefore {
+		t.Errorf("rejected release scope+replace emitted events/outbox: %d/%d want %d/%d", len(store.Events()), len(store.Outbox()), eventsBefore, outboxBefore)
+	}
+
+	// An old parent edge outside the new scope rejects even when the request
+	// replaces it with a parent inside the new scope and clears content.
+	oldParent, aerr := svc.CreateRelease(ctx, admin, projA, ReleaseCreateRequest{
+		Scope: &projA, Number: planningRawJSON(t, "6.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/6.0.0"), Content: json.RawMessage(`[]`),
+	})
+	if aerr != nil {
+		t.Fatalf("create old parent: %+v", aerr)
+	}
+	newParent, aerr := svc.CreateRelease(ctx, admin, wsA2, ReleaseCreateRequest{
+		Scope: &wsA2, Number: planningRawJSON(t, "7.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/7.0.0"), Content: json.RawMessage(`[]`),
+	})
+	if aerr != nil {
+		t.Fatalf("create new parent: %+v", aerr)
+	}
+	child, aerr := svc.CreateRelease(ctx, admin, wsA1, ReleaseCreateRequest{
+		Scope: &wsA1, Number: planningRawJSON(t, "6.0.1"), Kind: planningRawJSON(t, "patch"),
+		Parent: planningRawJSON(t, oldParent.ID), Main: planningRawJSON(t, "main"),
+		Target: planningRawJSON(t, "release/6.0.1"), Content: json.RawMessage(`[]`),
+	})
+	if aerr != nil {
+		t.Fatalf("create child release: %+v", aerr)
+	}
+	childID := mustUUID(t, child.ID)
+	eventsBefore, outboxBefore = len(store.Events()), len(store.Outbox())
+	_, aerr = svc.PatchRelease(ctx, admin, wsA1, childID, ReleasePatchRequest{
+		Scope:   planningRawJSON(t, wsA2),
+		Parent:  planningRawJSON(t, newParent.ID),
+		Content: json.RawMessage(`[]`),
+	}, 1)
+	if aerr == nil || aerr.Code != CodeScopeMismatch {
+		t.Fatalf("release scope change with out-of-scope old parent = %+v, want 422 SCOPE_MISMATCH", aerr)
+	}
+	storedChild, _ := store.GetRelease(ctx, childID)
+	if storedChild.Rev != 1 || storedChild.ScopeKey != mustUUID(t, h.wsA1) || storedChild.ParentID == nil || *storedChild.ParentID != mustUUID(t, oldParent.ID) || len(storedChild.Content) != 0 {
+		t.Errorf("rejected release parent scope change mutated stored row: %#v", storedChild)
+	}
+	if len(store.Events()) != eventsBefore || len(store.Outbox()) != outboxBefore {
+		t.Errorf("rejected release parent scope change emitted events/outbox: %d/%d want %d/%d", len(store.Events()), len(store.Outbox()), eventsBefore, outboxBefore)
+	}
+
+	// Archived requirements cannot be newly associated or replace an existing
+	// set; the stored iteration and event stream stay unchanged.
+	archivedReqID := mustUUID(t, testUUID(t, 88051))
+	h.reqs.add(archivedReqID, projA, "draft", 1, false)
+	eventsBefore, outboxBefore = len(store.Events()), len(store.Outbox())
+	_, aerr = svc.CreateIteration(ctx, admin, projA, IterationCreateRequest{
+		Scope:          &projA,
+		Name:           planningRawJSON(t, "Archived requirement create"),
+		RequirementIDs: planningRawJSON(t, []string{archivedReqID.String()}),
+		StartAt:        planningRawJSON(t, start.Format(time.RFC3339)),
+	})
+	if aerr == nil || aerr.Code != CodeInvalidEdge {
+		t.Fatalf("create with archived requirement = %+v, want 422 INVALID_EDGE", aerr)
+	}
+	_, aerr = svc.PatchIteration(ctx, admin, wsA1, iterID, IterationPatchRequest{
+		RequirementIDs: planningRawJSON(t, []string{archivedReqID.String()}),
+	}, 1)
+	if aerr == nil || aerr.Code != CodeInvalidEdge {
+		t.Fatalf("replace with archived requirement = %+v, want 422 INVALID_EDGE", aerr)
+	}
+	storedIter, _ = store.GetIteration(ctx, iterID)
+	if storedIter.Rev != 1 || len(storedIter.RequirementIDs) != 1 || storedIter.RequirementIDs[0] != mustUUID(t, h.reqA) {
+		t.Errorf("rejected archived replacement mutated stored iteration: %#v", storedIter)
+	}
+	if len(store.Events()) != eventsBefore || len(store.Outbox()) != outboxBefore {
+		t.Errorf("rejected archived references emitted events/outbox: %d/%d want %d/%d", len(store.Events()), len(store.Outbox()), eventsBefore, outboxBefore)
+	}
+}

@@ -2,6 +2,8 @@ package collabv1
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/collab/shared"
 )
@@ -1003,4 +1006,498 @@ func TestPlanningIntegrationPGPolicyScopeCoverage(t *testing.T) {
 	if !widenAudit {
 		t.Errorf("PG widen success audit missing: %#v", h.audit.Records())
 	}
+}
+
+// blockingRequirementReader wraps the real PG requirement reader and pauses
+// inside LoadRequirementTx after the row lock is acquired. Tests use it to
+// run competing requirement updates against the held transaction.
+type blockingRequirementReader struct {
+	base    *PGRequirementReader
+	target  uuid.UUID
+	loaded  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *blockingRequirementReader) LoadRequirement(ctx context.Context, id uuid.UUID) (RequirementInfo, *Error) {
+	return r.base.LoadRequirement(ctx, id)
+}
+
+func (r *blockingRequirementReader) LoadRequirementTx(ctx context.Context, q RequirementQueryer, id uuid.UUID) (RequirementInfo, *Error) {
+	info, aerr := r.base.LoadRequirementTx(ctx, q, id)
+	if aerr != nil || id != r.target {
+		return info, aerr
+	}
+	r.once.Do(func() { close(r.loaded) })
+	select {
+	case <-r.release:
+		return info, nil
+	case <-ctx.Done():
+		return RequirementInfo{}, ErrInternal()
+	}
+}
+
+// requirementReaderWithoutTx exposes only RequirementReader, modelling a
+// reader without transaction locking capability.
+type requirementReaderWithoutTx struct {
+	RequirementReader
+}
+
+// releaseContentReaderWithoutTx exposes only ReleaseContentReader, modelling
+// an external content adapter without transaction locking capability.
+type releaseContentReaderWithoutTx struct {
+	ReleaseContentReader
+}
+
+func pgIsLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
+func pgTryRequirementMutation(pool *pgxpool.Pool, ctx context.Context, tenant, id, actor string, moveScope *Scope) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '300ms'`); err != nil {
+		return err
+	}
+	if moveScope == nil {
+		_, err = tx.Exec(ctx, `UPDATE collab.requirement
+			SET archived_at = now(), archived_by = $1::uuid, rev = rev + 1, updated_by = $1::uuid, updated_at = now()
+			WHERE tenant_id = $2::uuid AND id = $3::uuid AND archived_at IS NULL`, actor, tenant, id)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE collab.requirement
+			SET scope_kind = $1, workspace_id = $2::uuid, project_id = $3::uuid, scope_key = $4::uuid,
+			    rev = rev + 1, updated_by = $5::uuid, updated_at = now()
+			WHERE tenant_id = $6::uuid AND id = $7::uuid`,
+			string(moveScope.Kind), nullableUUIDArg(moveScope.WorkspaceID), nullableUUIDArg(moveScope.ProjectID),
+			moveScope.ScopeKey(), actor, tenant, id)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func pgRequirementArchived(t *testing.T, pool *pgxpool.Pool, tenant, id string) bool {
+	t.Helper()
+	return pgCount(t, pool, `SELECT count(*) FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid AND archived_at IS NOT NULL`, tenant, id) == 1
+}
+
+func pgRequirementScope(t *testing.T, pool *pgxpool.Pool, tenant, id string) Scope {
+	t.Helper()
+	var kind, ws, proj string
+	if err := pool.QueryRow(context.Background(), `SELECT scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, '') FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid`, tenant, id).Scan(&kind, &ws, &proj); err != nil {
+		t.Fatalf("read requirement scope: %v", err)
+	}
+	return Scope{Kind: ScopeKind(kind), TenantID: tenant, WorkspaceID: ws, ProjectID: proj}
+}
+
+func pgWaitBlocked(t *testing.T, ctx context.Context, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for %s: %v", label, ctx.Err())
+	}
+}
+
+type planningWriteResult struct {
+	iter IterationView
+	err  *Error
+}
+
+func TestPlanningIntegrationPGScopeChangeReplacementOldEdges(t *testing.T) {
+	h, pool, store, _ := newPlanningPGHarness(t)
+	ctx := context.Background()
+	admin := planningUser(h.tenantA, h.adminA)
+	wsA1 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+	wsA2 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA2}
+	projA := h.projAScope()
+	svc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+	start := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	iter, aerr := svc.CreateIteration(ctx, admin, wsA1, IterationCreateRequest{
+		Scope:          &wsA1,
+		Name:           planningRawJSON(t, "PG old requirement edge"),
+		RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		StartAt:        planningRawJSON(t, start.Format(time.RFC3339)),
+	})
+	requireNoServiceError(t, aerr)
+	iterID := iter.ID
+	eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+	_, aerr = svc.PatchIteration(ctx, admin, wsA1, mustUUID(t, iterID), IterationPatchRequest{
+		Scope:          planningRawJSON(t, wsA2),
+		RequirementIDs: json.RawMessage(`[]`),
+	}, 1)
+	requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE id = $1::uuid AND rev = 1 AND scope_key = $2::uuid AND name = 'PG old requirement edge'`, iterID, h.wsA1); got != 1 {
+		t.Fatalf("PG iteration changed after rejected old requirement edge, matching rows=%d", got)
+	}
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement WHERE iteration_id = $1::uuid AND requirement_id = $2::uuid`, iterID, h.reqA); got != 1 {
+		t.Fatalf("PG iteration association count=%d, want 1", got)
+	}
+	if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+		t.Fatalf("PG rejected iteration old edge emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+	}
+
+	rel, aerr := svc.CreateRelease(ctx, admin, wsA1, ReleaseCreateRequest{
+		Scope: &wsA1, Number: planningRawJSON(t, "8.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/8.0.0"),
+		Content: planningRawJSON(t, []map[string]any{{"kind": "change", "id": h.reqA}}),
+	})
+	requireNoServiceError(t, aerr)
+	relID := rel.ID
+	eventsBefore, outboxBefore = pgTenantEventCount(t, pool, h.tenantA)
+	_, aerr = svc.PatchRelease(ctx, admin, wsA1, mustUUID(t, relID), ReleasePatchRequest{
+		Scope:   planningRawJSON(t, wsA2),
+		Content: json.RawMessage(`[]`),
+	}, 1)
+	requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.release WHERE id = $1::uuid AND rev = 1 AND scope_key = $2::uuid AND number = '8.0.0'`, relID, h.wsA1); got != 1 {
+		t.Fatalf("PG release changed after rejected old content edge, matching rows=%d", got)
+	}
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.release_content WHERE release_id = $1::uuid AND kind = 'change' AND ref_id = $2::uuid`, relID, h.reqA); got != 1 {
+		t.Fatalf("PG release content count=%d, want 1", got)
+	}
+	if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+		t.Fatalf("PG rejected release old edge emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+	}
+
+	oldParent, aerr := svc.CreateRelease(ctx, admin, projA, ReleaseCreateRequest{
+		Scope: &projA, Number: planningRawJSON(t, "9.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/9.0.0"), Content: json.RawMessage(`[]`),
+	})
+	requireNoServiceError(t, aerr)
+	newParent, aerr := svc.CreateRelease(ctx, admin, wsA2, ReleaseCreateRequest{
+		Scope: &wsA2, Number: planningRawJSON(t, "10.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/10.0.0"), Content: json.RawMessage(`[]`),
+	})
+	requireNoServiceError(t, aerr)
+	child, aerr := svc.CreateRelease(ctx, admin, wsA1, ReleaseCreateRequest{
+		Scope: &wsA1, Number: planningRawJSON(t, "9.0.1"), Kind: planningRawJSON(t, "patch"),
+		Parent: planningRawJSON(t, oldParent.ID), Main: planningRawJSON(t, "main"),
+		Target: planningRawJSON(t, "release/9.0.1"), Content: json.RawMessage(`[]`),
+	})
+	requireNoServiceError(t, aerr)
+	childID := child.ID
+	eventsBefore, outboxBefore = pgTenantEventCount(t, pool, h.tenantA)
+	_, aerr = svc.PatchRelease(ctx, admin, wsA1, mustUUID(t, childID), ReleasePatchRequest{
+		Scope: planningRawJSON(t, wsA2), Parent: planningRawJSON(t, newParent.ID), Content: json.RawMessage(`[]`),
+	}, 1)
+	requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.release WHERE id = $1::uuid AND rev = 1 AND scope_key = $2::uuid AND parent_id = $3::uuid`, childID, h.wsA1, oldParent.ID); got != 1 {
+		t.Fatalf("PG child release changed after rejected old parent edge, matching rows=%d", got)
+	}
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.release_content WHERE release_id = $1::uuid`, childID); got != 0 {
+		t.Fatalf("PG child release content rows=%d, want 0", got)
+	}
+	if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+		t.Fatalf("PG rejected old parent emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+	}
+}
+
+func TestPlanningIntegrationPGFailClosedReferenceReaders(t *testing.T) {
+	h, pool, store, _ := newPlanningPGHarness(t)
+	ctx := context.Background()
+	admin := planningUser(h.tenantA, h.adminA)
+	projA := h.projAScope()
+	start := "2027-06-01T00:00:00Z"
+
+	// A durable transaction requires the requirement reader to implement the
+	// transaction locking contract; otherwise the write fails closed instead of
+	// silently reading from the pool.
+	reqReaderOnly := requirementReaderWithoutTx{RequirementReader: NewPGRequirementReader(pool)}
+	svcReq := NewPlanningService(h.rt.Authorizer(), store, reqReaderOnly, h.contents, func() time.Time { return time.Now().UTC() })
+	eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+	_, aerr := svcReq.CreateIteration(ctx, admin, projA, IterationCreateRequest{
+		Scope: &projA, Name: planningRawJSON(t, "No tx requirement reader"), StartAt: planningRawJSON(t, start),
+		RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+	})
+	requireServiceError(t, aerr, http.StatusInternalServerError, CodeInternal)
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE tenant_id = $1::uuid`, h.tenantA); got != 0 {
+		t.Fatalf("non-transaction requirement reader left iterations=%d", got)
+	}
+	if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+		t.Fatalf("non-transaction requirement reader emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+	}
+
+	// The same fail-closed rule applies to external release content readers
+	// without transaction locking capability.
+	contentReaderOnly := releaseContentReaderWithoutTx{ReleaseContentReader: h.contents}
+	svcContent := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), contentReaderOnly, func() time.Time { return time.Now().UTC() })
+	eventsBefore, outboxBefore = pgTenantEventCount(t, pool, h.tenantA)
+	_, aerr = svcContent.CreateRelease(ctx, admin, projA, ReleaseCreateRequest{
+		Scope: &projA, Number: planningRawJSON(t, "11.0.0"), Kind: planningRawJSON(t, "major"),
+		Main: planningRawJSON(t, "main"), Target: planningRawJSON(t, "release/11.0.0"),
+		Content: planningRawJSON(t, []map[string]any{{"kind": "change", "id": h.reqA}}),
+	})
+	requireServiceError(t, aerr, http.StatusInternalServerError, CodeInternal)
+	if got := pgCount(t, pool, `SELECT count(*) FROM collab.release WHERE tenant_id = $1::uuid`, h.tenantA); got != 0 {
+		t.Fatalf("non-transaction content reader left releases=%d", got)
+	}
+	if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+		t.Fatalf("non-transaction content reader emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+	}
+}
+
+func TestPlanningIntegrationPGRequirementArchiveBeforeWriteRejected(t *testing.T) {
+	ctx := context.Background()
+	start := "2027-07-01T00:00:00Z"
+
+	t.Run("create_archive_committed_first", func(t *testing.T) {
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		projA := h.projAScope()
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA, h.adminA, nil); err != nil {
+			t.Fatalf("archive requirement first: %v", err)
+		}
+		svc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+		eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+		_, aerr := svc.CreateIteration(ctx, admin, projA, IterationCreateRequest{
+			Scope: &projA, Name: planningRawJSON(t, "Archived create"), StartAt: planningRawJSON(t, start),
+			RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		})
+		requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE tenant_id = $1::uuid`, h.tenantA); got != 0 {
+			t.Fatalf("archived create left iterations=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement cr JOIN collab.iteration i ON i.id = cr.iteration_id WHERE i.tenant_id = $1::uuid`, h.tenantA); got != 0 {
+			t.Fatalf("archived create left associations=%d", got)
+		}
+		if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+			t.Fatalf("archived create emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+		}
+	})
+
+	t.Run("create_scope_committed_first", func(t *testing.T) {
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		projA := h.projAScope()
+		projA2 := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA, h.adminA, &projA2); err != nil {
+			t.Fatalf("move requirement first: %v", err)
+		}
+		svc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+		eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+		_, aerr := svc.CreateIteration(ctx, admin, projA, IterationCreateRequest{
+			Scope: &projA, Name: planningRawJSON(t, "Moved create"), StartAt: planningRawJSON(t, start),
+			RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		})
+		requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeScopeMismatch)
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE tenant_id = $1::uuid`, h.tenantA); got != 0 {
+			t.Fatalf("moved create left iterations=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement cr JOIN collab.iteration i ON i.id = cr.iteration_id WHERE i.tenant_id = $1::uuid`, h.tenantA); got != 0 {
+			t.Fatalf("moved create left associations=%d", got)
+		}
+		if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+			t.Fatalf("moved create emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+		}
+	})
+
+	t.Run("replace_archive_committed_first", func(t *testing.T) {
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		wsA1 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+		svc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+		iter, aerr := svc.CreateIteration(ctx, admin, wsA1, IterationCreateRequest{
+			Scope: &wsA1, Name: planningRawJSON(t, "Archived replace"), StartAt: planningRawJSON(t, start),
+			RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		})
+		requireNoServiceError(t, aerr)
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA2, h.adminA, nil); err != nil {
+			t.Fatalf("archive replacement requirement first: %v", err)
+		}
+		eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+		_, aerr = svc.PatchIteration(ctx, admin, wsA1, mustUUID(t, iter.ID), IterationPatchRequest{
+			RequirementIDs: planningRawJSON(t, []string{h.reqA2}),
+		}, 1)
+		requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE id = $1::uuid AND rev = 1`, iter.ID); got != 1 {
+			t.Fatalf("archived replace mutated iteration=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement WHERE iteration_id = $1::uuid AND requirement_id = $2::uuid`, iter.ID, h.reqA); got != 1 {
+			t.Fatalf("archived replace lost old association=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement WHERE iteration_id = $1::uuid AND requirement_id = $2::uuid`, iter.ID, h.reqA2); got != 0 {
+			t.Fatalf("archived replace added new association=%d", got)
+		}
+		if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+			t.Fatalf("archived replace emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+		}
+	})
+
+	t.Run("replace_scope_committed_first", func(t *testing.T) {
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		wsA1 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+		wsA2 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA2}
+		svc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+		iter, aerr := svc.CreateIteration(ctx, admin, wsA1, IterationCreateRequest{
+			Scope: &wsA1, Name: planningRawJSON(t, "Moved replace"), StartAt: planningRawJSON(t, start),
+			RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		})
+		requireNoServiceError(t, aerr)
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA2, h.adminA, &wsA2); err != nil {
+			t.Fatalf("move replacement requirement first: %v", err)
+		}
+		eventsBefore, outboxBefore := pgTenantEventCount(t, pool, h.tenantA)
+		_, aerr = svc.PatchIteration(ctx, admin, wsA1, mustUUID(t, iter.ID), IterationPatchRequest{
+			RequirementIDs: planningRawJSON(t, []string{h.reqA2}),
+		}, 1)
+		requireServiceError(t, aerr, http.StatusUnprocessableEntity, CodeScopeMismatch)
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration WHERE id = $1::uuid AND rev = 1`, iter.ID); got != 1 {
+			t.Fatalf("moved replace mutated iteration=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement WHERE iteration_id = $1::uuid AND requirement_id = $2::uuid`, iter.ID, h.reqA); got != 1 {
+			t.Fatalf("moved replace lost old association=%d", got)
+		}
+		if got := pgCount(t, pool, `SELECT count(*) FROM collab.iteration_requirement WHERE iteration_id = $1::uuid AND requirement_id = $2::uuid`, iter.ID, h.reqA2); got != 0 {
+			t.Fatalf("moved replace added new association=%d", got)
+		}
+		if events, outbox := pgTenantEventCount(t, pool, h.tenantA); events != eventsBefore || outbox != outboxBefore {
+			t.Fatalf("moved replace emitted events/outbox: %d/%d want %d/%d", events, outbox, eventsBefore, outboxBefore)
+		}
+	})
+}
+
+func TestPlanningIntegrationPGRequirementLockWaitsOrConflicts(t *testing.T) {
+	start := "2027-08-01T00:00:00Z"
+
+	runCreateDuring := func(t *testing.T, moveScope *Scope) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		projA := h.projAScope()
+		targetID := mustUUID(t, h.reqA)
+		reader := &blockingRequirementReader{
+			base: NewPGRequirementReader(pool), target: targetID,
+			loaded: make(chan struct{}), release: make(chan struct{}),
+		}
+		releaseOnce := sync.Once{}
+		release := func() { releaseOnce.Do(func() { close(reader.release) }) }
+		defer release()
+		svc := NewPlanningService(h.rt.Authorizer(), store, reader, h.contents, func() time.Time { return time.Now().UTC() })
+		done := make(chan planningWriteResult, 1)
+		go func() {
+			view, aerr := svc.CreateIteration(ctx, admin, projA, IterationCreateRequest{
+				Scope: &projA, Name: planningRawJSON(t, "Held create"), StartAt: planningRawJSON(t, start),
+				RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+			})
+			done <- planningWriteResult{iter: view, err: aerr}
+		}()
+		pgWaitBlocked(t, ctx, reader.loaded, "create requirement lock")
+		mutateErr := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA, h.adminA, moveScope)
+		if !pgIsLockTimeout(mutateErr) {
+			release()
+			t.Fatalf("competing requirement mutation during create validation error = %v, want lock timeout", mutateErr)
+		}
+		release()
+		res := <-done
+		requireNoServiceError(t, res.err)
+		if res.iter.ID == "" {
+			t.Fatal("create during lock returned empty iteration ID")
+		}
+		if moveScope == nil {
+			if pgRequirementArchived(t, pool, h.tenantA, h.reqA) {
+				t.Fatal("requirement was archived during create transaction")
+			}
+		} else if got := pgRequirementScope(t, pool, h.tenantA, h.reqA); !sameContractScope(got, projA) {
+			t.Fatalf("requirement scope changed during create transaction: %#v", got)
+		}
+		// After commit, the competing mutation can proceed normally.
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA, h.adminA, moveScope); err != nil {
+			t.Fatalf("post-commit requirement mutation failed: %v", err)
+		}
+		if moveScope == nil {
+			if !pgRequirementArchived(t, pool, h.tenantA, h.reqA) {
+				t.Fatal("post-commit archive did not persist")
+			}
+		} else if got := pgRequirementScope(t, pool, h.tenantA, h.reqA); !sameContractScope(got, *moveScope) {
+			t.Fatalf("post-commit requirement scope = %#v, want %#v", got, *moveScope)
+		}
+	}
+
+	t.Run("create_archive_during", func(t *testing.T) { runCreateDuring(t, nil) })
+	t.Run("create_scope_during", func(t *testing.T) {
+		projA2 := Scope{Kind: ScopeKindProject, TenantID: testUUID(t, 1), WorkspaceID: testUUID(t, 10), ProjectID: testUUID(t, 21)}
+		runCreateDuring(t, &projA2)
+	})
+
+	runReplaceDuring := func(t *testing.T, moveScope *Scope) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h, pool, store, _ := newPlanningPGHarness(t)
+		admin := planningUser(h.tenantA, h.adminA)
+		wsA1 := Scope{Kind: ScopeKindWorkspace, TenantID: h.tenantA, WorkspaceID: h.wsA1}
+		projA2 := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
+		baseSvc := NewPlanningService(h.rt.Authorizer(), store, NewPGRequirementReader(pool), h.contents, func() time.Time { return time.Now().UTC() })
+		iter, aerr := baseSvc.CreateIteration(ctx, admin, wsA1, IterationCreateRequest{
+			Scope: &wsA1, Name: planningRawJSON(t, "Held replace"), StartAt: planningRawJSON(t, start),
+			RequirementIDs: planningRawJSON(t, []string{h.reqA}),
+		})
+		requireNoServiceError(t, aerr)
+		targetID := mustUUID(t, h.reqA2)
+		reader := &blockingRequirementReader{
+			base: NewPGRequirementReader(pool), target: targetID,
+			loaded: make(chan struct{}), release: make(chan struct{}),
+		}
+		releaseOnce := sync.Once{}
+		release := func() { releaseOnce.Do(func() { close(reader.release) }) }
+		defer release()
+		svc := NewPlanningService(h.rt.Authorizer(), store, reader, h.contents, func() time.Time { return time.Now().UTC() })
+		done := make(chan planningWriteResult, 1)
+		go func() {
+			view, aerr := svc.PatchIteration(ctx, admin, wsA1, mustUUID(t, iter.ID), IterationPatchRequest{
+				RequirementIDs: planningRawJSON(t, []string{h.reqA2}),
+			}, 1)
+			done <- planningWriteResult{iter: view, err: aerr}
+		}()
+		pgWaitBlocked(t, ctx, reader.loaded, "replace requirement lock")
+		mutateErr := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA2, h.adminA, moveScope)
+		if !pgIsLockTimeout(mutateErr) {
+			release()
+			t.Fatalf("competing requirement mutation during replace validation error = %v, want lock timeout", mutateErr)
+		}
+		release()
+		res := <-done
+		requireNoServiceError(t, res.err)
+		if res.iter.Rev != 2 || len(res.iter.RequirementIDs) != 1 || res.iter.RequirementIDs[0] != h.reqA2 {
+			t.Fatalf("replace during lock result = %#v", res.iter)
+		}
+		if moveScope == nil {
+			if pgRequirementArchived(t, pool, h.tenantA, h.reqA2) {
+				t.Fatal("replacement requirement was archived during replace transaction")
+			}
+		} else if got := pgRequirementScope(t, pool, h.tenantA, h.reqA2); !sameContractScope(got, projA2) {
+			t.Fatalf("replacement requirement scope changed during replace transaction: %#v", got)
+		}
+		if err := pgTryRequirementMutation(pool, ctx, h.tenantA, h.reqA2, h.adminA, moveScope); err != nil {
+			t.Fatalf("post-commit replacement requirement mutation failed: %v", err)
+		}
+		if moveScope == nil {
+			if !pgRequirementArchived(t, pool, h.tenantA, h.reqA2) {
+				t.Fatal("post-commit replacement archive did not persist")
+			}
+		} else if got := pgRequirementScope(t, pool, h.tenantA, h.reqA2); !sameContractScope(got, *moveScope) {
+			t.Fatalf("post-commit replacement requirement scope = %#v, want %#v", got, *moveScope)
+		}
+	}
+
+	t.Run("replace_archive_during", func(t *testing.T) { runReplaceDuring(t, nil) })
+	t.Run("replace_scope_during", func(t *testing.T) {
+		wsA2 := Scope{Kind: ScopeKindWorkspace, TenantID: testUUID(t, 1), WorkspaceID: testUUID(t, 11)}
+		runReplaceDuring(t, &wsA2)
+	})
 }

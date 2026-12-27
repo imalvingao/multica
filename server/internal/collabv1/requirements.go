@@ -33,7 +33,10 @@ type RequirementQueryer interface {
 }
 
 // RequirementTxReader is optionally implemented by a RequirementReader that
-// can read through the active planning transaction.
+// can lock and re-read a requirement through the active planning transaction.
+// Implementations must acquire a row lock (for example SELECT ... FOR SHARE)
+// in the supplied transaction so the target cannot be archived or re-scoped
+// between validation and commit.
 type RequirementTxReader interface {
 	LoadRequirementTx(ctx context.Context, q RequirementQueryer, id uuid.UUID) (RequirementInfo, *Error)
 }

@@ -66,12 +66,14 @@ func (r *PGRequirementReader) LoadRequirement(ctx context.Context, id uuid.UUID)
 	return scanRequirementReaderRow(row, id)
 }
 
-// LoadRequirementTx reads one requirement through the active planning
-// transaction so the association check shares the mutation snapshot.
+// LoadRequirementTx locks and reads one requirement through the active
+// planning transaction so association validation shares the mutation snapshot
+// and holds the row FOR SHARE until commit; a concurrent archive or ownership
+// change must wait for the planning transaction to finish.
 func (r *PGRequirementReader) LoadRequirementTx(ctx context.Context, q RequirementQueryer, id uuid.UUID) (RequirementInfo, *Error) {
 	if r == nil || q == nil {
 		return RequirementInfo{}, ErrInternal()
 	}
-	row := q.QueryRow(ctx, `SELECT `+requirementReaderSelect+` FROM collab.requirement WHERE id = $1::uuid`, uuidArg(id))
+	row := q.QueryRow(ctx, `SELECT `+requirementReaderSelect+` FROM collab.requirement WHERE id = $1::uuid FOR SHARE`, uuidArg(id))
 	return scanRequirementReaderRow(row, id)
 }

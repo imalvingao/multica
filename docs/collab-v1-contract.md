@@ -780,7 +780,7 @@ Iteration create (`POST /iterations`, body scope):
 | `scope` | request | `Scope` | yes | Must be valid and covered by the caller's authorized create scope. |
 | `name` | request | string | yes | 1–200 characters. |
 | `goal` | request | string | no | 0–2000 characters; defaults to `""`. An explicit `null` is rejected with `400 INVALID_FIELD` (`field=goal`). |
-| `requirement_ids` | request | uuid[] | no | Defaults to `[]`; explicit `null` and duplicate IDs are rejected (`400 INVALID_FIELD`, `field=requirement_ids`). Each reference is re-queried inside the create transaction (`RequirementTxReader` under the active planning transaction) for same tenant, scope containment, shared authorization, and requirement readability; a missing reader fails closed with `500 INTERNAL`, and any failure rolls back the whole transaction. |
+| `requirement_ids` | request | uuid[] | no | Defaults to `[]`; explicit `null` and duplicate IDs are rejected (`400 INVALID_FIELD`, `field=requirement_ids`). Each reference is re-queried inside the create transaction (`RequirementTxReader` through the active transaction, locking the target row `FOR SHARE` until commit) for same tenant, scope containment, shared authorization, and requirement readability; archived requirements return `422 INVALID_EDGE`. A missing reader or missing transaction-locking capability fails closed with `500 INTERNAL` (no silent fallback to pool reads), and any failure rolls back the whole transaction. |
 | `start_at` | request | date-time | yes | Iteration start. |
 | `end_at` | request | date-time | no | Defaults to `start_at` plus three weeks (21 days); when present must be later than `start_at` and must not be `null`. |
 | `id`, `scope`, `rev`, `name`, `goal`, `requirement_ids`, `start_at`, `end_at`, `state`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`. `source` is `demand`. `source_version` starts at 1 and increases by 1 on each accepted master mutation. `sync_status` is a `SyncStatus` value: it returns to `pending` when a mutation emits a new sync event, while the first `synced_at` value is preserved permanently once execution succeeds and is never cleared by later edits or transitions. `sync_event_id` is the latest emitted planning event UUID. `synced_at` is `null` until execution succeeds. List, detail and write responses uniformly filter `requirement_ids` to references the caller can read and that still satisfy tenant and scope containment; a missing requirement reader fails closed with `500 INTERNAL` when a non-empty stored set must be filtered. |
@@ -797,13 +797,24 @@ Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
   associations. Duplicate IDs are rejected. Inside the update transaction
   (after the iteration lock and ownership/authorization recheck) the stored
   association set is re-read for readability and the replacement references are
-  re-queried through the transaction for same tenant, scope containment, shared
-  authorization, and requirement readability; a missing or failing reader fails
-  closed, and any failure rolls back the whole transaction. Replacement is
-  rejected with `403 DENIED` when the stored association set is hidden or not
-  fully readable by the caller, preventing accidental deletion of hidden
-  references. List, detail and write responses filter out references the caller
-  cannot read.
+  re-queried through the transaction, locking each target requirement row
+  `FOR SHARE` until commit, for same tenant, scope containment, shared
+  authorization, and requirement readability; archived requirements return
+  `422 INVALID_EDGE`. A missing reader or missing transaction-locking
+  capability fails closed (`500 INTERNAL`, never a silent pool fallback), and
+  any failure rolls back the whole transaction. Replacement is rejected with
+  `403 DENIED` when the stored association set is hidden or not fully readable
+  by the caller, preventing accidental deletion of hidden references. List,
+  detail and write responses filter out references the caller cannot read.
+- When one PATCH changes `scope` and replaces `requirement_ids` in the same
+  request, the in-transaction validator first checks that the new scope covers
+  all stored edges, including requirement associations being removed and
+  reverse release-content edges (new scope must cover every referenced
+  requirement and every release referencing this iteration); only after that
+  does it validate the replacement set. An old edge outside the new scope
+  returns `422 SCOPE_MISMATCH` even when the replacement array is empty, and the
+  entire transaction rolls back with no master, association, revision, event or
+  outbox change.
 - `scope` may only be changed before sync. Once `synced_at` is set (first
   successful sync) the public guard and the in-transaction recheck both reject
   the request with `400 INVALID_FIELD` (`field=scope`, reason "scope change is
@@ -823,10 +834,12 @@ Iteration PATCH (`PATCH /iterations/{id}`, resource write, requires
   cover every associated edge scope (otherwise `422 SCOPE_MISMATCH`). The
   in-transaction validator rechecks the row lock, revision CAS, old/new scope
   authorization, stored/replacement readability, reverse release content
-  edges, and records the impact (requirements, content, parent, children). It
-  audits authorization (`phase: "authorized"`) and, after a 2xx handler, the
-  applied outcome (`phase: "applied"`) with the old/new scope keys and the
-  number of checked edges. A cross-tenant new scope or locked change is
+  edges, and records the impact (requirements, content, parent, children);
+  requirement rows read or replaced in the transaction are locked `FOR SHARE`
+  until commit so a concurrent archive or ownership change must wait or
+  conflict. It audits authorization (`phase: "authorized"`) and, after a 2xx
+  handler, the applied outcome (`phase: "applied"`) with the old/new scope keys
+  and the number of checked edges. A cross-tenant new scope or locked change is
   audited with desensitized metadata. On success the master increments `rev`
   and `source_version` and emits a new sync event.
 
@@ -924,7 +937,7 @@ Release create (`POST /releases`, body scope):
 | `main` | request | string | yes | Main branch name, 1–255 characters. |
 | `target` | request | string | yes | Target branch name, 1–255 characters. |
 | `must_merge` | request | bool | no | Defaults to `true` for `patch` and `temp`, and `false` for `major`. |
-| `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). Every item of kind `baseline`, `change`, `story`, `fix`, or `iteration` is re-queried inside the create transaction for same tenant, scope containment and caller readability against its owning domain; a missing or failing owning-domain reader fails closed (`500 INTERNAL`), and any failure rolls back the whole transaction. |
+| `content` | request | `ReleaseContentRef[]` | yes | Array of content references; `[]` is allowed for an empty plan. Duplicate `(kind, id)` items are rejected (`400 INVALID_FIELD`, `field=content`). Every item of kind `baseline`, `change`, `story`, `fix`, or `iteration` is re-queried inside the create transaction for same tenant, scope containment and caller readability against its owning domain; transaction-aware domain readers must lock the target row (for example `FOR SHARE`) until commit, and a missing reader or missing transaction-locking capability fails closed (`500 INTERNAL`, no silent pool fallback). Any failure rolls back the whole transaction. |
 | `id`, `scope`, `rev`, `number`, `name`, `kind`, `parent`, `main`, `target`, `must_merge`, `content`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `sync_event_id`, `synced_at`, `source`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `state` defaults to `plan`; `published_at` and `closed_at` are `null` until the corresponding transition; `source_version` starts at 1; `source` is `demand`; response `parent` is nullable and `name` is always a string (including `""`). `sync_status` returns to `pending` on each mutation; `synced_at` is set once by the first successful sync and preserved across later updates, transitions and archive. List, detail and write responses uniformly filter `parent` and `content` references by tenant/scope validity and caller readability. |
 
 Release PATCH (`PATCH /releases/{id}`, resource write):
@@ -945,7 +958,16 @@ Release PATCH (`PATCH /releases/{id}`, resource write):
   the checked edge count. The in-transaction validator rechecks the row lock,
   revision CAS, old/new authorization, parent/child cycles, reverse content
   edges (including releases referencing an iteration) and records the impact
-  (content, parent, children). Cross-tenant and locked attempts are audited
+  (content, parent, children). When one PATCH changes `scope` and replaces
+  `content` and/or `parent` in the same request, the new scope must first cover
+  every stored edge: the stored parent release (the old parent, even when it is
+  being replaced), the full stored content set (including entries being
+  removed) and all child releases. Only after those old edges pass are the
+  replacement content references and new parent validated. An old edge outside
+  the new scope returns `422 SCOPE_MISMATCH` even when the replacement content
+  array is empty, and the entire transaction rolls back with no master, content,
+  revision, event or outbox change. Stored content must remain fully readable
+  before replacement. Cross-tenant and locked attempts are audited
   with desensitized metadata. Release transitions keep `release.update`, never
   clear an existing `synced_at`, and set `sync_status=pending`. There is no
   exception entry point for post-sync scope changes.
@@ -961,15 +983,18 @@ Release PATCH (`PATCH /releases/{id}`, resource write):
 - `content` is replaced as a whole array; `[]` clears it. Every content item
   (`baseline`, `change`, `story`, `fix`, `iteration`) is resolved inside the
   update transaction through its authoritative owning-domain reader (iteration
-  targets are locked and read in the same transaction) and must exist in the
-  same tenant, be covered by the release scope, and be readable by the caller;
-  foreign-tenant or missing targets are hidden as `404 NOT_FOUND`, uncovered
-  scopes return `422 SCOPE_MISMATCH`, unreadable targets return `403 DENIED`,
-  and a missing/failing owning-domain reader fails closed (`500 INTERNAL`).
-  Replacement is rejected with `403 DENIED` when any stored content reference
-  is hidden or can no longer be verified as readable, preventing accidental
-  deletion of hidden references; all list, detail and write responses filter
-  unreadable or unverifiable content while stored rows stay intact.
+  targets are locked and read in the same transaction with `FOR SHARE`;
+  external transaction-aware readers must lock target rows until commit) and
+  must exist in the same tenant, be covered by the release scope, and be
+  readable by the caller; foreign-tenant or missing targets are hidden as `404
+  NOT_FOUND`, uncovered scopes return `422 SCOPE_MISMATCH`, unreadable targets
+  return `403 DENIED`, and a missing/failing owning-domain reader or missing
+  transaction-locking capability fails closed (`500 INTERNAL`, no silent pool
+  fallback). Replacement is rejected with `403 DENIED` when any stored content
+  reference is hidden or can no longer be verified as readable, preventing
+  accidental deletion of hidden references; all list, detail and write
+  responses filter unreadable or unverifiable content while stored rows stay
+  intact.
 
 Release transition (`POST /releases/{id}/transition`, resource write):
 
@@ -2257,12 +2282,20 @@ Envelope and baseline event sample:
   transaction-scoped advisory lock and `MAX(seq)+1`, writes the request
   `trace_id`, and rolls back master, child rows, event and outbox together if
   any write fails (`withTx` fails closed without a transaction beginner). The
-  service re-validates inside the store transaction callback (using the
-  transaction queryer for requirement and release-content readers) all
-  association/content references for tenant, scope containment, shared
-  authorization and readability, stored-set readability on replacement, and
-  bidirectional parent/child/content edges and impact on scope change; missing
-  readers fail closed (`500 INTERNAL`) for unverified writes, and every list,
+  service re-validates inside the store transaction callback through
+  transaction-aware requirement and release-content readers that lock target
+  rows (for example `SELECT ... FOR SHARE`) until commit, so concurrent archive
+  or ownership changes wait or conflict and an unarchived target cannot change
+  between validation and commit. Missing transaction-locking capability or a
+  missing reader fails closed (`500 INTERNAL`) with no silent fallback to pool
+  reads for durable stores (the in-memory store keeps its local mutex-backed
+  simulation path). All association/content references are checked for tenant,
+  scope containment, shared authorization and readability; archived
+  requirements are rejected with `422 INVALID_EDGE`; stored-set readability is
+  required before replacement; and bidirectional parent/child/content edges,
+  including old edges being replaced, are covered by a new scope before new
+  replacement sets or parents are validated, with any old edge outside the new
+  scope rejecting as `422 SCOPE_MISMATCH` even when the new set is empty. Every list,
   detail and write response filters unreadable/unverifiable parent and content
   references while preserving stored relationships. Post-sync scope changes are
   rejected (`400 INVALID_FIELD`, `field=scope`) by both the guard and the
@@ -2447,12 +2480,15 @@ tests for the people slice:
   parent/content filtering on list/detail/write responses, stored hidden or
   unverifiable set replacement denied without deleting rows, unchanged hidden
   parent preservation, reverse-edge scope checks, trace propagation into
-  planning events, and policy scope coverage (workspace→project narrowing and
+  planning events, policy scope coverage (workspace→project narrowing and
   cross-workspace rejected `422 SCOPE_MISMATCH` with no mutation/success audit
-  plus denied audit, same-scope and project→workspace expansion success)
-  (`TestPlanningRemediation*`).
+  plus denied audit, same-scope and project→workspace expansion success), and
+  simultaneous scope-change plus association/content/parent replacement with
+  out-of-scope old edges (including old parent and empty replacement) rejected
+  `422 SCOPE_MISMATCH` with full rollback plus archived requirement rejection
+  (`422 INVALID_EDGE`) (`TestPlanningRemediation*`).
 - `planning_remediation_pg_integration_test.go`: PostgreSQL integration
-  coverage with real translations and rows — sync→rename/transition→scope
+  coverage with real transactions and rows — sync→rename/transition→scope
   change rejected `400 INVALID_FIELD(field=scope)` with no master/edge/rev/
   event/outbox changes and concurrent sync-vs-PATCH checks; real
   `PGRequirementReader` non-empty associations inside the write transaction,
@@ -2460,8 +2496,15 @@ tests for the people slice:
   replacement; all content kinds isolation across list/detail/write and
   hidden-parent filtering; per-`(tenant, source, stream)` sequences for two
   sources each contiguous from 1, concurrent allocation without duplicates,
-  persisted `trace_id`, full rollback on outbox failure, and PG policy scope
-  coverage with row/rev/audit assertions (`TestPlanningIntegrationPG*`).
+  persisted `trace_id`, full rollback on outbox failure; PG policy scope
+  coverage with row/rev/audit assertions; simultaneous scope-change
+  replacement old-edge rejection for iteration requirements, release content
+  and release parent; fail-closed durable readers without transaction support;
+  requirement archive/scope-change committed before create/replace rejected
+  with zero side effects; and double-connection tests proving `LoadRequirementTx`
+  holds `FOR SHARE` so competing archive or ownership changes conflict while
+  validation runs and succeed only after commit
+  (`TestPlanningIntegrationPG*`).
 - `planning_migration_integration_test.go`: isolated-DB migration verification
   — policy TEXT widening with UUID round trip, downgrade preflight blocking
   role-policy rows before any table is dropped and recovery drill, 0039 event

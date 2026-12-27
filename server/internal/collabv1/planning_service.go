@@ -61,14 +61,18 @@ func (s *PlanningService) requirementInfo(ctx context.Context, tx PlanningTx, re
 		aerr *Error
 	)
 	if tx != nil {
-		if txReader, ok := s.requirements.(RequirementTxReader); ok {
-			if q, ok := tx.(RequirementQueryer); ok {
-				info, aerr = txReader.LoadRequirementTx(ctx, q, reqID)
-			} else {
-				info, aerr = s.requirements.LoadRequirement(ctx, reqID)
-			}
-		} else {
+		if local, ok := tx.(planningTxLocalReads); ok && local.AllowsLocalReferenceReads() {
 			info, aerr = s.requirements.LoadRequirement(ctx, reqID)
+		} else {
+			txReader, ok := s.requirements.(RequirementTxReader)
+			if !ok {
+				return RequirementInfo{}, ErrInternal()
+			}
+			q, ok := tx.(RequirementQueryer)
+			if !ok {
+				return RequirementInfo{}, ErrInternal()
+			}
+			info, aerr = txReader.LoadRequirementTx(ctx, q, reqID)
 		}
 	} else {
 		info, aerr = s.requirements.LoadRequirement(ctx, reqID)
@@ -111,6 +115,9 @@ func (s *PlanningService) validateRequirementRefs(ctx context.Context, id Identi
 			if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqScope, requirementMeta(info)); aerr != nil {
 				return aerr
 			}
+		}
+		if !info.Editable {
+			return ErrInvalidEdge("requirement is archived")
 		}
 	}
 	return nil
@@ -633,6 +640,32 @@ func (s *PlanningService) validateIterationUpdateTx(ctx context.Context, id Iden
 		if aerr := s.authoriseIterationUpdateTx(ctx, id, currentScope, newScope, scopeChanged); aerr != nil {
 			return aerr
 		}
+		// When scope and associations change in the same request, the new scope
+		// must cover every stored edge first, including requirements being
+		// removed and reverse release edges. An old edge outside the new scope
+		// rejects the request even when the replacement set is empty.
+		if scopeChanged {
+			if aerr := s.validateRequirementCoverage(ctx, newScope, current.RequirementIDs, tx); aerr != nil {
+				return aerr
+			}
+			releases, aerr := tx.ListReleasesReferencing(ctx, current.TenantID, "iteration", iterID)
+			if aerr != nil {
+				return aerr
+			}
+			for _, rel := range releases {
+				if rel.TenantID != current.TenantID {
+					return ErrInternal()
+				}
+				relShared, aerr := releaseSharedScope(rel)
+				if aerr != nil {
+					return ErrInternal()
+				}
+				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(relShared)); aerr != nil {
+					return aerr
+				}
+			}
+			impact.Content = len(releases)
+		}
 		if replaceRequirements {
 			if aerr := s.ensureExistingRequirementsReadable(ctx, id, currentScope, current.RequirementIDs, tx); aerr != nil {
 				return aerr
@@ -644,31 +677,11 @@ func (s *PlanningService) validateIterationUpdateTx(ctx context.Context, id Iden
 		if !scopeChanged {
 			return nil
 		}
-		if !replaceRequirements {
-			if aerr := s.validateRequirementCoverage(ctx, newScope, current.RequirementIDs, tx); aerr != nil {
-				return aerr
-			}
-			impact.Requirements = len(current.RequirementIDs)
-		} else {
+		if replaceRequirements {
 			impact.Requirements = len(newReqIDs)
+		} else {
+			impact.Requirements = len(current.RequirementIDs)
 		}
-		releases, aerr := tx.ListReleasesReferencing(ctx, current.TenantID, "iteration", iterID)
-		if aerr != nil {
-			return aerr
-		}
-		for _, rel := range releases {
-			if rel.TenantID != current.TenantID {
-				return ErrInternal()
-			}
-			relShared, aerr := releaseSharedScope(rel)
-			if aerr != nil {
-				return ErrInternal()
-			}
-			if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(relShared)); aerr != nil {
-				return aerr
-			}
-		}
-		impact.Content = len(releases)
 		return nil
 	}, impact
 }
@@ -772,6 +785,50 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 		if aerr := s.authoriseReleaseUpdateTx(ctx, id, currentScope, newScope, scopeChanged); aerr != nil {
 			return aerr
 		}
+		// When scope and content/parent change in the same request, the new
+		// scope must cover every stored edge first: old parent, old content
+		// (including items being removed) and child releases.
+		var children []Release
+		if scopeChanged {
+			if oldParentID != nil {
+				oldParent, aerr := tx.LockReleaseForShare(ctx, *oldParentID)
+				if aerr != nil {
+					if aerr.Code == CodeNotFound {
+						return ErrInternal()
+					}
+					return aerr
+				}
+				if oldParent.TenantID != current.TenantID {
+					return ErrInternal()
+				}
+				oldParentShared, aerr := releaseSharedScope(oldParent)
+				if aerr != nil {
+					return ErrInternal()
+				}
+				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(oldParentShared)); aerr != nil {
+					return aerr
+				}
+			}
+			if _, aerr := s.validateReleaseContentCoverageTx(ctx, id, current.TenantID, newScope, current.Content, tx); aerr != nil {
+				return aerr
+			}
+			children, aerr = tx.ListChildReleases(ctx, current.TenantID, relID)
+			if aerr != nil {
+				return aerr
+			}
+			for _, child := range children {
+				if child.TenantID != current.TenantID {
+					return ErrInternal()
+				}
+				childShared, aerr := releaseSharedScope(child)
+				if aerr != nil {
+					return ErrInternal()
+				}
+				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(childShared)); aerr != nil {
+					return aerr
+				}
+			}
+		}
 		if replaceContent {
 			if aerr := s.ensureExistingReleaseContentReadable(ctx, id, current.TenantID, currentScope, current.Content, tx); aerr != nil {
 				return aerr
@@ -792,36 +849,15 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 		if _, aerr := s.validateReleaseParentTx(ctx, id, current.TenantID, relID, newScope, parentID, parentReplacement || parentChanged(oldParentID, parentID), tx); aerr != nil {
 			return aerr
 		}
-		effectiveContent := current.Content
-		if replaceContent {
-			effectiveContent = newContent
-		}
 		if !scopeChanged {
 			return nil
 		}
-		if !replaceContent {
-			if _, aerr := s.validateReleaseContentCoverageTx(ctx, id, current.TenantID, newScope, effectiveContent, tx); aerr != nil {
-				return aerr
-			}
-		}
-		children, aerr := tx.ListChildReleases(ctx, current.TenantID, relID)
-		if aerr != nil {
-			return aerr
-		}
-		for _, child := range children {
-			if child.TenantID != current.TenantID {
-				return ErrInternal()
-			}
-			childShared, aerr := releaseSharedScope(child)
-			if aerr != nil {
-				return ErrInternal()
-			}
-			if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(childShared)); aerr != nil {
-				return aerr
-			}
-		}
 		if parentID != nil {
 			impact.Parent = 1
+		}
+		effectiveContent := current.Content
+		if replaceContent {
+			effectiveContent = newContent
 		}
 		impact.Content = len(effectiveContent)
 		impact.Children = len(children)
