@@ -69,7 +69,12 @@
     "handover_target": "Handover target",
     "roles_placeholder": "One per line, e.g. owner: user-1",
     "handover_project": "Target project ID",
-    "handover_scope": "Target scope"
+    "handover_scope": "Target scope",
+    "title": "Título",
+    "goal": "Objetivo",
+    "target": "Estado alvo",
+    "dependency_risks": "Dependências e riscos",
+    "acceptance_refs": "Referências de aceitação"
   },
   "baseline_status": {
     "draft": "Draft",
@@ -84,12 +89,14 @@
     "rejected": "Rejected",
     "merged": "Merged",
     "suspended": "Suspended",
-    "closed": "Closed"
+    "closed": "Closed",
+    "pending_confirm": "Aguardando confirmação"
   },
   "review_result": {
     "passed": "Passed",
     "changes_requested": "Changes requested",
-    "rejected": "Rejected"
+    "rejected": "Rejected",
+    "returned": "Devolvido"
   },
   "sync_status": {
     "pending": "Sync pending",
@@ -172,7 +179,8 @@
     "reviewer": "Reviewer",
     "passed_hint": "The review passed. The baseline can now be confirmed.",
     "changes_hint": "Changes were requested. Update the baseline draft or open a change request after confirmation.",
-    "rejected_hint": "The review was rejected. The baseline and requirement are unchanged."
+    "rejected_hint": "The review was rejected. The baseline and requirement are unchanged.",
+    "returned_hint": "A revisão devolveu o requisito. Atualize e reenvie."
   },
   "baselines": {
     "title": "Baselines",
@@ -212,7 +220,9 @@
     "filter_requirement": "Requirement",
     "all_requirements": "All requirements",
     "start_change_request": "Start change request",
-    "change_request_required": "A confirmed baseline already exists. Start a change request instead of creating another baseline directly."
+    "change_request_required": "A confirmed baseline already exists. Start a change request instead of creating another baseline directly.",
+    "draft_unversioned": "Rascunho sem versão",
+    "confirm_dialog_title_draft": "Confirmar linha de base {{title}}"
   },
   "changes": {
     "title": "Changes",
@@ -280,7 +290,15 @@
     "edit_unavailable": "Only unconfirmed change requests can be edited.",
     "archive_unavailable": "Only unconfirmed change requests can be closed.",
     "history_title": "Change history",
-    "no_fields_changed": "No fields changed"
+    "no_fields_changed": "No fields changed",
+    "advance": "Avançar status",
+    "advance_dialog_title": "Avançar solicitação de mudança",
+    "advance_dialog_description": "Mover esta solicitação de mudança para {{state}}.",
+    "affected_acceptance_criteria": "Critérios de aceitação afetados",
+    "affected_versions": "Versões afetadas",
+    "affected_duration": "Duração afetada",
+    "affected_duration_placeholder": "ex.: 3 dias",
+    "affected_duration_required": "A duração afetada é obrigatória"
   },
   "compare": {
     "title": "Baseline comparison",
@@ -354,7 +372,9 @@
     "schedule_none": "None",
     "days": "{{count}} days",
     "notes": "Notes",
-    "none": "None"
+    "none": "None",
+    "versions": "Versões",
+    "duration": "Duração"
   },
   "home": {
     "lookup_title": "Open a requirement workbench",

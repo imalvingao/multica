@@ -28,13 +28,14 @@ import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import {
   CollabApiError,
+  describeDelta,
   deltaFieldLabelKey,
   emptyImpact,
   errorKind,
   errorMessageKey,
-  formatDeltaDisplay,
   snapshotFormValue,
   type BaselineFieldKey,
+  type BaselineRole,
   type BaselineSnapshot,
   type ChangeDelta,
   type ChangeImpactAssessment,
@@ -58,7 +59,7 @@ function translateDynamic(
   return typeof value === "string" && value.length > 0 && value !== key ? value : "";
 }
 
-/** Resolve a dynamic enum label (`states.reviewing`, `fields.objective`, ...). */
+/** Resolve a dynamic enum label (`states.reviewing`, `fields.goal`, ...). */
 export function useCollabLabel() {
   const { i18n } = useT("collab");
   return useCallback(
@@ -98,14 +99,17 @@ const STATE_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
   done: "success",
   closed: "neutral",
   cancelled: "neutral",
+  canceled: "neutral",
   suspended: "warning",
   confirmed: "success",
   superseded: "neutral",
   pending: "warning",
+  pending_confirm: "warning",
   assessing: "info",
   rejected: "destructive",
   merged: "success",
   passed: "success",
+  returned: "warning",
   changes_requested: "warning",
   synced: "success",
   failed: "destructive",
@@ -224,28 +228,26 @@ export function DiscardChangesDialog({
 
 export function isSameSnapshotForm(a: SnapshotFormState, b: SnapshotFormState): boolean {
   return (
-    a.objective === b.objective &&
+    a.goal === b.goal &&
+    a.target === b.target &&
     a.scope_boundary === b.scope_boundary &&
     a.acceptance_criteria === b.acceptance_criteria &&
     a.priority === b.priority &&
     a.constraints === b.constraints &&
     a.roles === b.roles &&
-    a.dependencies_risks === b.dependencies_risks &&
-    a.expected_at === b.expected_at &&
-    a.handover_project === b.handover_project &&
-    a.handover_scope === b.handover_scope
+    a.dependency_risks === b.dependency_risks &&
+    a.expected_at === b.expected_at
   );
 }
 
 export function isSameImpactForm(a: ImpactFormState, b: ImpactFormState): boolean {
   return (
-    a.affected_criteria === b.affected_criteria &&
+    a.affected_acceptance_criteria === b.affected_acceptance_criteria &&
     a.affected_epics === b.affected_epics &&
     a.affected_stories === b.affected_stories &&
     a.affected_iterations === b.affected_iterations &&
-    a.affected_releases === b.affected_releases &&
-    a.schedule_days === b.schedule_days &&
-    a.notes === b.notes
+    a.affected_versions === b.affected_versions &&
+    a.affected_duration === b.affected_duration
   );
 }
 
@@ -386,47 +388,50 @@ export function ProofFields({
 // --- Baseline snapshot form / view -----------------------------------------
 
 export interface SnapshotFormState {
-  objective: string;
+  goal: string;
+  target: string;
   scope_boundary: string;
   acceptance_criteria: string;
   priority: string;
   constraints: string;
   roles: string;
-  dependencies_risks: string;
+  dependency_risks: string;
   expected_at: string;
-  handover_project: string;
-  handover_scope: string;
 }
 
-export type SnapshotFormField = Exclude<BaselineFieldKey, "handover_target"> | "handover_target";
+export type SnapshotFormField = BaselineFieldKey;
+
+function roleToLine(role: BaselineRole): string {
+  if (typeof role === "string") return role;
+  const users = role.users ?? [];
+  return users.length > 0 ? `${role.role}: ${users.join(", ")}` : role.role;
+}
 
 export function snapshotToForm(snapshot: BaselineSnapshot): SnapshotFormState {
   return {
-    objective: snapshot.objective,
+    goal: snapshot.goal,
+    target: snapshot.target,
     scope_boundary: snapshot.scope_boundary,
     acceptance_criteria: snapshot.acceptance_criteria.join("\n"),
     priority: snapshot.priority,
     constraints: snapshot.constraints.join("\n"),
-    roles: snapshot.roles.map((role) => `${role.role}: ${role.assignee}`).join("\n"),
-    dependencies_risks: snapshot.dependencies_risks.join("\n"),
+    roles: snapshot.roles.map(roleToLine).join("\n"),
+    dependency_risks: snapshot.dependency_risks.join("\n"),
     expected_at: snapshot.expected_at,
-    handover_project: snapshot.handover_target.project_id ?? "",
-    handover_scope: snapshot.handover_target.scope ?? "",
   };
 }
 
 export function emptyFormState(): SnapshotFormState {
   return {
-    objective: "",
+    goal: "",
+    target: "",
     scope_boundary: "",
     acceptance_criteria: "",
     priority: "",
     constraints: "",
     roles: "",
-    dependencies_risks: "",
+    dependency_risks: "",
     expected_at: "",
-    handover_project: "",
-    handover_scope: "",
   };
 }
 
@@ -437,48 +442,53 @@ function splitLines(value: string): string[] {
     .filter(Boolean);
 }
 
-export function parseRolesInput(value: string): { role: string; assignee: string }[] {
-  return splitLines(value)
-    .map((line) => {
-      const idx = line.search(/[:=：]/);
-      if (idx <= 0) return null;
-      const role = line.slice(0, idx).trim();
-      const assignee = line.slice(idx + 1).trim();
-      return role && assignee ? { role, assignee } : null;
-    })
-    .filter((item): item is { role: string; assignee: string } => item !== null);
+export function parseRolesInput(value: string): BaselineRole[] {
+  const roles: BaselineRole[] = [];
+  for (const line of splitLines(value)) {
+    const idx = line.search(/[:=：]/);
+    if (idx <= 0) {
+      roles.push(line);
+      continue;
+    }
+    const role = line.slice(0, idx).trim();
+    const users = line
+      .slice(idx + 1)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!role) continue;
+    roles.push(users.length > 0 ? { role, users } : role);
+  }
+  return roles;
 }
 
 export function formStateToSnapshot(state: SnapshotFormState, title: string): BaselineSnapshot {
   return {
-    title,
-    objective: state.objective.trim(),
+    title: title.trim(),
+    goal: state.goal.trim(),
+    target: state.target.trim(),
     scope_boundary: state.scope_boundary.trim(),
     acceptance_criteria: splitLines(state.acceptance_criteria),
     priority: state.priority.trim(),
     constraints: splitLines(state.constraints),
     roles: parseRolesInput(state.roles),
-    dependencies_risks: splitLines(state.dependencies_risks),
+    dependency_risks: splitLines(state.dependency_risks),
     expected_at: state.expected_at.trim(),
-    handover_target: {
-      ...(state.handover_project.trim() ? { project_id: state.handover_project.trim() } : {}),
-      ...(state.handover_scope.trim() ? { scope: state.handover_scope.trim() } : {}),
-    },
   };
 }
 
 /** Returns the missing/invalid baseline fields for client-side validation. */
 export function validateSnapshotForm(state: SnapshotFormState): SnapshotFormField[] {
   const missing: SnapshotFormField[] = [];
-  if (!state.objective.trim()) missing.push("objective");
+  if (!state.goal.trim()) missing.push("goal");
+  if (!state.target.trim()) missing.push("target");
   if (!state.scope_boundary.trim()) missing.push("scope_boundary");
   if (splitLines(state.acceptance_criteria).length === 0) missing.push("acceptance_criteria");
   if (!state.priority.trim()) missing.push("priority");
   if (splitLines(state.constraints).length === 0) missing.push("constraints");
   if (parseRolesInput(state.roles).length === 0) missing.push("roles");
-  if (splitLines(state.dependencies_risks).length === 0) missing.push("dependencies_risks");
+  if (splitLines(state.dependency_risks).length === 0) missing.push("dependency_risks");
   if (!state.expected_at.trim()) missing.push("expected_at");
-  if (!state.handover_project.trim() && !state.handover_scope.trim()) missing.push("handover_target");
   return missing;
 }
 
@@ -506,12 +516,12 @@ export function SnapshotForm({
   const textareaField = (
     key: keyof SnapshotFormState,
     field: SnapshotFormField,
-    label: string,
+    labelText: string,
     placeholder: string | undefined,
     rows: number,
   ) => (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={`${idPrefix}-${key}`}>{label}</Label>
+      <Label htmlFor={`${idPrefix}-${key}`}>{labelText}</Label>
       <Textarea
         id={`${idPrefix}-${key}`}
         value={value[key]}
@@ -523,9 +533,22 @@ export function SnapshotForm({
       {fieldError(field)}
     </div>
   );
+  const inputField = (key: keyof SnapshotFormState, field: SnapshotFormField, labelText: string) => (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={`${idPrefix}-${key}`}>{labelText}</Label>
+      <Input
+        id={`${idPrefix}-${key}`}
+        value={value[key]}
+        onChange={(event) => set(key, event.target.value)}
+        aria-invalid={missing.has(field) ? true : undefined}
+      />
+      {fieldError(field)}
+    </div>
+  );
   return (
     <div className="flex flex-col gap-4">
-      {textareaField("objective", "objective", t(($) => $.fields.objective), undefined, 3)}
+      {textareaField("goal", "goal", t(($) => $.fields.goal), undefined, 3)}
+      {inputField("target", "target", t(($) => $.fields.target))}
       {textareaField("scope_boundary", "scope_boundary", t(($) => $.fields.scope_boundary), undefined, 3)}
       {textareaField(
         "acceptance_criteria",
@@ -534,78 +557,29 @@ export function SnapshotForm({
         t(($) => $.common.one_per_line),
         3,
       )}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-priority`}>{t(($) => $.fields.priority)}</Label>
-        <Input
-          id={`${idPrefix}-priority`}
-          value={value.priority}
-          onChange={(event) => set("priority", event.target.value)}
-          aria-invalid={missing.has("priority") ? true : undefined}
-        />
-        {fieldError("priority")}
-      </div>
+      {inputField("priority", "priority", t(($) => $.fields.priority))}
       {textareaField("constraints", "constraints", t(($) => $.fields.constraints), t(($) => $.common.one_per_line), 2)}
       {textareaField("roles", "roles", t(($) => $.fields.roles), t(($) => $.fields.roles_placeholder), 2)}
       {textareaField(
-        "dependencies_risks",
-        "dependencies_risks",
-        t(($) => $.fields.dependencies_risks),
+        "dependency_risks",
+        "dependency_risks",
+        t(($) => $.fields.dependency_risks),
         t(($) => $.common.one_per_line),
         2,
       )}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-expected_at`}>{t(($) => $.fields.expected_at)}</Label>
-        <Input
-          id={`${idPrefix}-expected_at`}
-          value={value.expected_at}
-          onChange={(event) => set("expected_at", event.target.value)}
-          aria-invalid={missing.has("expected_at") ? true : undefined}
-        />
-        {fieldError("expected_at")}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label>{t(($) => $.fields.handover_target)}</Label>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${idPrefix}-handover_project`} className="text-caption text-muted-foreground">
-              {t(($) => $.fields.handover_project)}
-            </Label>
-            <Input
-              id={`${idPrefix}-handover_project`}
-              value={value.handover_project}
-              onChange={(event) => set("handover_project", event.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${idPrefix}-handover_scope`} className="text-caption text-muted-foreground">
-              {t(($) => $.fields.handover_scope)}
-            </Label>
-            <Input
-              id={`${idPrefix}-handover_scope`}
-              value={value.handover_scope}
-              onChange={(event) => set("handover_scope", event.target.value)}
-            />
-          </div>
-        </div>
-        {fieldError("handover_target")}
-      </div>
+      {inputField("expected_at", "expected_at", t(($) => $.fields.expected_at))}
     </div>
   );
 }
 
 /** Read-only rendering of a baseline snapshot's fixed fields. */
 export function SnapshotView({ snapshot }: { snapshot: BaselineSnapshot }) {
-  const { t } = useT("collab");
   const label = useCollabLabel();
   const rows: { field: BaselineFieldKey; node: ReactNode }[] = [
-    {
-      field: "objective",
-      node: <p className="whitespace-pre-wrap">{snapshot.objective}</p>,
-    },
-    {
-      field: "scope_boundary",
-      node: <p className="whitespace-pre-wrap">{snapshot.scope_boundary}</p>,
-    },
+    { field: "title", node: <p>{snapshot.title}</p> },
+    { field: "goal", node: <p className="whitespace-pre-wrap">{snapshot.goal}</p> },
+    { field: "target", node: <p>{snapshot.target}</p> },
+    { field: "scope_boundary", node: <p className="whitespace-pre-wrap">{snapshot.scope_boundary}</p> },
     {
       field: "acceptance_criteria",
       node: (
@@ -632,39 +606,22 @@ export function SnapshotView({ snapshot }: { snapshot: BaselineSnapshot }) {
       node: (
         <ul className="list-disc pl-4">
           {snapshot.roles.map((role, index) => (
-            <li key={`${role.role}-${index}`}>{`${role.role}: ${role.assignee}`}</li>
+            <li key={`${index}-${roleToLine(role)}`}>{roleToLine(role)}</li>
           ))}
         </ul>
       ),
     },
     {
-      field: "dependencies_risks",
+      field: "dependency_risks",
       node: (
         <ul className="list-disc pl-4">
-          {snapshot.dependencies_risks.map((item, index) => (
+          {snapshot.dependency_risks.map((item, index) => (
             <li key={`${item}-${index}`}>{item}</li>
           ))}
         </ul>
       ),
     },
     { field: "expected_at", node: <p>{snapshot.expected_at}</p> },
-    {
-      field: "handover_target",
-      node: (
-        <p>
-          {[
-            snapshot.handover_target.project_id
-              ? `${t(($) => $.fields.handover_project)}: ${snapshot.handover_target.project_id}`
-              : "",
-            snapshot.handover_target.scope
-              ? `${t(($) => $.fields.handover_scope)}: ${snapshot.handover_target.scope}`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" / ")}
-        </p>
-      ),
-    },
   ];
   return (
     <dl className="grid gap-4 sm:grid-cols-2">
@@ -682,42 +639,53 @@ export function SnapshotView({ snapshot }: { snapshot: BaselineSnapshot }) {
 
 // --- Delta / impact --------------------------------------------------------
 
-export function DeltaView({ delta }: { delta: ChangeDelta }) {
+export function DeltaView({
+  delta,
+  sourceSnapshot,
+}: {
+  delta: ChangeDelta;
+  sourceSnapshot?: BaselineSnapshot | null;
+}) {
   const { t } = useT("collab");
   const label = useCollabLabel();
-  if (delta.fields.length === 0) {
-    return (
-      <div className="flex flex-col gap-1">
-        {delta.summary ? <p className="text-body">{delta.summary}</p> : null}
-        <p className="text-caption text-muted-foreground">{t(($) => $.changes.no_fields_changed)}</p>
-      </div>
-    );
+  const rows = describeDelta(sourceSnapshot ?? null, delta);
+  if (rows.length === 0 && delta.acceptance_refs === undefined) {
+    return <p className="text-caption text-muted-foreground">{t(($) => $.changes.no_fields_changed)}</p>;
   }
   return (
     <div className="flex flex-col gap-3">
-      {delta.summary ? <p className="text-body">{delta.summary}</p> : null}
       <div className="flex flex-col gap-2">
-        {delta.fields.map((field, index) => (
-          <div key={`${field.field}-${index}`} className="rounded-md border p-2">
-            <p className="text-caption font-medium">{label(deltaFieldLabelKey(field.field))}</p>
+        {rows.map((row) => (
+          <div key={row.field} className="rounded-md border p-2" data-delta-field={row.field}>
+            <p className="text-caption font-medium">{label(deltaFieldLabelKey(row.field))}</p>
             <div className="mt-1 grid gap-2 sm:grid-cols-2">
               <div>
                 <p className="text-caption text-muted-foreground">{t(($) => $.compare.before)}</p>
                 <p className="whitespace-pre-wrap text-body">
-                  {(field.before ? formatDeltaDisplay(field.field, field.before) : "") ||
-                    t(($) => $.common.not_set)}
+                  {row.before || t(($) => $.common.not_set)}
                 </p>
               </div>
               <div>
                 <p className="text-caption text-muted-foreground">{t(($) => $.compare.after)}</p>
                 <p className="whitespace-pre-wrap text-body">
-                  {(field.after ? formatDeltaDisplay(field.field, field.after) : "") ||
-                    t(($) => $.common.not_set)}
+                  {row.after || t(($) => $.common.not_set)}
                 </p>
               </div>
             </div>
           </div>
         ))}
+        {delta.acceptance_refs !== undefined ? (
+          <div className="rounded-md border p-2" data-delta-field="acceptance_refs">
+            <p className="text-caption font-medium">{t(($) => $.fields.acceptance_refs)}</p>
+            <ul className="mt-1 list-disc pl-4 text-body">
+              {delta.acceptance_refs.map((ref, index) => (
+                <li key={`${ref.kind}-${index}`}>
+                  {ref.kind} · {ref.criteria} · {ref.assignee}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -741,7 +709,7 @@ export function ImpactView({ impact }: { impact: ChangeImpactAssessment }) {
     {
       key: "criteria",
       label: t(($) => $.impact_view.criteria),
-      node: <ImpactList items={impact.affected_criteria} emptyLabel={none} />,
+      node: <ImpactList items={impact.affected_acceptance_criteria} emptyLabel={none} />,
     },
     {
       key: "epics",
@@ -759,25 +727,18 @@ export function ImpactView({ impact }: { impact: ChangeImpactAssessment }) {
       node: <ImpactList items={impact.affected_iterations} emptyLabel={none} />,
     },
     {
-      key: "releases",
-      label: t(($) => $.impact_view.releases),
-      node: <ImpactList items={impact.affected_releases} emptyLabel={none} />,
+      key: "versions",
+      label: t(($) => $.impact_view.versions),
+      node: <ImpactList items={impact.affected_versions} emptyLabel={none} />,
     },
     {
-      key: "schedule",
-      label: t(($) => $.impact_view.schedule_days),
+      key: "duration",
+      label: t(($) => $.impact_view.duration),
       node: (
         <span>
-          {impact.schedule_days === null
-            ? t(($) => $.impact_view.schedule_none)
-            : t(($) => $.impact_view.days, { count: impact.schedule_days })}
+          {impact.affected_duration ? impact.affected_duration : none}
         </span>
       ),
-    },
-    {
-      key: "notes",
-      label: t(($) => $.impact_view.notes),
-      node: <p className="whitespace-pre-wrap">{impact.notes || none}</p>,
     },
   ];
   return (
@@ -793,43 +754,37 @@ export function ImpactView({ impact }: { impact: ChangeImpactAssessment }) {
 }
 
 export interface ImpactFormState {
-  affected_criteria: string;
+  affected_acceptance_criteria: string;
   affected_epics: string;
   affected_stories: string;
   affected_iterations: string;
-  affected_releases: string;
-  schedule_days: string;
-  notes: string;
+  affected_versions: string;
+  affected_duration: string;
 }
 
 export function impactToForm(impact: ChangeImpactAssessment): ImpactFormState {
   return {
-    affected_criteria: impact.affected_criteria.join("\n"),
+    affected_acceptance_criteria: impact.affected_acceptance_criteria.join("\n"),
     affected_epics: impact.affected_epics.join("\n"),
     affected_stories: impact.affected_stories.join("\n"),
     affected_iterations: impact.affected_iterations.join("\n"),
-    affected_releases: impact.affected_releases.join("\n"),
-    schedule_days: impact.schedule_days === null ? "" : String(impact.schedule_days),
-    notes: impact.notes,
+    affected_versions: impact.affected_versions.join("\n"),
+    affected_duration: impact.affected_duration,
   };
 }
 
 export function emptyImpactForm(): ImpactFormState {
-  const base = impactToForm(emptyImpact());
-  return base;
+  return impactToForm(emptyImpact());
 }
 
 export function impactFormToValue(state: ImpactFormState): ChangeImpactAssessment {
-  const parsedDays = state.schedule_days.trim() === "" ? null : Number(state.schedule_days);
   return {
-    affected_criteria: splitLines(state.affected_criteria),
+    affected_acceptance_criteria: splitLines(state.affected_acceptance_criteria),
     affected_epics: splitLines(state.affected_epics),
     affected_stories: splitLines(state.affected_stories),
     affected_iterations: splitLines(state.affected_iterations),
-    affected_releases: splitLines(state.affected_releases),
-    schedule_days:
-      parsedDays !== null && Number.isFinite(parsedDays) ? parsedDays : null,
-    notes: state.notes.trim(),
+    affected_versions: splitLines(state.affected_versions),
+    affected_duration: state.affected_duration.trim(),
   };
 }
 
@@ -844,12 +799,12 @@ export function ImpactForm({
 }) {
   const { t } = useT("collab");
   const set = (key: keyof ImpactFormState, next: string) => onChange({ ...value, [key]: next });
-  const listFields: { key: Exclude<keyof ImpactFormState, "schedule_days" | "notes">; label: string }[] = [
-    { key: "affected_criteria", label: t(($) => $.changes.affected_criteria) },
+  const listFields: { key: Exclude<keyof ImpactFormState, "affected_duration">; label: string }[] = [
+    { key: "affected_acceptance_criteria", label: t(($) => $.changes.affected_acceptance_criteria) },
     { key: "affected_epics", label: t(($) => $.changes.affected_epics) },
     { key: "affected_stories", label: t(($) => $.changes.affected_stories) },
     { key: "affected_iterations", label: t(($) => $.changes.affected_iterations) },
-    { key: "affected_releases", label: t(($) => $.changes.affected_releases) },
+    { key: "affected_versions", label: t(($) => $.changes.affected_versions) },
   ];
   return (
     <div className="flex flex-col gap-3">
@@ -866,22 +821,12 @@ export function ImpactForm({
         </div>
       ))}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-schedule_days`}>{t(($) => $.changes.schedule_days)}</Label>
+        <Label htmlFor={`${idPrefix}-affected_duration`}>{t(($) => $.changes.affected_duration)}</Label>
         <Input
-          id={`${idPrefix}-schedule_days`}
-          type="number"
-          value={value.schedule_days}
-          onChange={(event) => set("schedule_days", event.target.value)}
-        />
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${idPrefix}-notes`}>{t(($) => $.changes.notes)}</Label>
-        <Textarea
-          id={`${idPrefix}-notes`}
-          value={value.notes}
-          onChange={(event) => set("notes", event.target.value)}
-          placeholder={t(($) => $.changes.impact_notes_placeholder)}
-          rows={2}
+          id={`${idPrefix}-affected_duration`}
+          value={value.affected_duration}
+          onChange={(event) => set("affected_duration", event.target.value)}
+          placeholder={t(($) => $.changes.affected_duration_placeholder)}
         />
       </div>
     </div>

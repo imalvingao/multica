@@ -4,7 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { History } from "@multica/ui/icons";
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
-import { collabBaselinesOptions, collabEventsOptions, type CollabEvent } from "@multica/core/collab";
+import {
+  collabBaselinesOptions,
+  collabEventsOptions,
+  type CollabEvent,
+  type CollabScope,
+} from "@multica/core/collab";
 import { AppLink } from "../navigation";
 import { useT } from "../i18n";
 import { useCollabClient, useCollabPaths, useCollabQueryContext } from "./context";
@@ -135,15 +140,17 @@ export function EventsPanel({
   requirementId,
   showRequirement,
   title,
+  scope,
 }: {
   requirementId?: string;
   showRequirement?: boolean;
   title?: string;
+  scope?: CollabScope;
 }) {
   const { t } = useT("collab");
   const client = useCollabClient();
   const ctx = useCollabQueryContext();
-  const query = useQuery(collabEventsOptions(client, ctx, requirementId));
+  const query = useQuery(collabEventsOptions(client, ctx, requirementId, scope));
   const events = query.data ?? [];
 
   return (
@@ -170,15 +177,17 @@ export function EventsPanel({
 export function HistoryPanel({
   requirementId,
   showRequirement,
+  scope,
 }: {
   requirementId?: string;
   showRequirement?: boolean;
+  scope?: CollabScope;
 }) {
   const { t } = useT("collab");
   const client = useCollabClient();
   const ctx = useCollabQueryContext();
   const baselinesQuery = useQuery({
-    ...collabBaselinesOptions(client, ctx, requirementId ?? ""),
+    ...collabBaselinesOptions(client, ctx, requirementId ?? "", scope),
     enabled: Boolean(requirementId),
   });
   const baselines = baselinesQuery.data ?? [];
@@ -199,7 +208,7 @@ export function HistoryPanel({
           )}
         </section>
       ) : null}
-      <EventsPanel requirementId={requirementId} showRequirement={showRequirement} />
+      <EventsPanel requirementId={requirementId} showRequirement={showRequirement} scope={scope} />
     </div>
   );
 }

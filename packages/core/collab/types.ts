@@ -1,7 +1,7 @@
 // Shared types for the collaboration (demand management) API v0.1 frontend
-// module. Shapes follow the contract in docs/collab-v1-contract.md. Schemas in
-// ./schema.ts are deliberately lenient so a newer backend cannot white-screen
-// the UI.
+// module. Shapes follow the authoritative contract in
+// docs/collab-v1-contract.md (merged at 8922311d). Schemas in ./schema.ts are
+// deliberately lenient so a newer backend cannot white-screen the UI.
 
 export type CollabScopeKind = "tenant" | "workspace" | "project";
 
@@ -41,58 +41,58 @@ export type CollabErrorCode =
   | "SYNC_UNAVAILABLE"
   | "INTERNAL";
 
-export interface RoleAssignment {
-  role: string;
+/** A baseline snapshot role: either a plain role name or `{role, users[]}`. */
+export type BaselineRole = string | { role: string; users?: string[] };
+
+export type AcceptanceRefKind = "stage_acceptance" | "final_acceptance" | "user_final" | string;
+
+export interface AcceptanceRef {
+  kind: AcceptanceRefKind;
+  criteria: string;
   assignee: string;
 }
 
-export interface HandoverTarget {
-  project_id?: string;
-  scope?: string;
-}
-
 /**
- * Frozen baseline snapshot. The contract (§6/§10) fixes the required content:
- * objective, scope boundary, acceptance criteria, priority, constraints,
- * related roles, dependencies and risks, expected time and handover target.
+ * Canonical frozen baseline snapshot fields (§6.8/§10). The server normalizes
+ * accepted aliases on write; the UI always emits these canonical keys.
  */
 export interface BaselineSnapshot {
   title: string;
-  objective: string;
+  goal: string;
+  target: string;
   scope_boundary: string;
   acceptance_criteria: string[];
   priority: string;
   constraints: string[];
-  roles: RoleAssignment[];
-  dependencies_risks: string[];
+  roles: BaselineRole[];
+  dependency_risks: string[];
   expected_at: string;
-  handover_target: HandoverTarget;
 }
 
-export type BaselineStatus = "draft" | "confirmed" | "superseded";
+export type BaselineState = "draft" | "confirmed" | "superseded";
 
 export interface Baseline {
   id: string;
   requirement_id: string;
   requirement_title?: string;
   no: number;
-  status: BaselineStatus;
+  state: BaselineState;
+  title: string;
   snapshot: BaselineSnapshot;
-  /** Handover target state recorded in the baseline. */
+  /** Target requirement state recorded in the baseline. */
   target: string;
   proof?: Proof | null;
+  acceptance_refs: AcceptanceRef[];
   confirmed_by?: string | null;
   confirmed_by_name?: string | null;
   confirmed_at?: string | null;
   source_change_id?: string | null;
-  supersedes_baseline_id?: string | null;
-  superseded_by_baseline_id?: string | null;
-  event_id?: string | null;
-  sync_status?: string | null;
+  source_baseline_id?: string | null;
   scope?: CollabScope;
   rev: number;
   created_by?: string;
   created_by_name?: string;
+  updated_by?: string;
   created_at: string;
   updated_at: string;
   allowed_actions?: string[];
@@ -108,7 +108,8 @@ export interface BaselineConfirmResult {
   allowed_actions?: string[];
 }
 
-export type ReviewResultInput = "passed" | "changes_requested" | "rejected";
+/** Authoritative review result enum (§6.7). */
+export type ReviewResultInput = "passed" | "returned" | "rejected";
 /** Read-side result: tolerate historical or template-defined values. */
 export type ReviewResult = ReviewResultInput | string;
 
@@ -118,6 +119,7 @@ export interface ReviewRecord {
   result: ReviewResult;
   opinion: string;
   reviewer_id?: string;
+  reviewer_type?: "user" | "agent" | string;
   reviewer_name?: string;
   created_at: string;
   rev?: number;
@@ -125,91 +127,103 @@ export interface ReviewRecord {
   allowed_actions?: string[];
 }
 
-export type ChangeStatus =
+export type ChangeState =
   | "draft"
   | "assessing"
-  | "pending"
+  | "pending_confirm"
   | "confirmed"
   | "rejected"
   | "merged"
-  | "suspended"
-  | "closed"
   | string;
 
 export type BaselineFieldKey =
-  | "objective"
+  | "title"
+  | "goal"
+  | "target"
   | "scope_boundary"
   | "acceptance_criteria"
   | "priority"
   | "constraints"
   | "roles"
-  | "dependencies_risks"
-  | "expected_at"
-  | "handover_target";
+  | "dependency_risks"
+  | "expected_at";
 
-export interface ChangeDeltaField {
-  field: BaselineFieldKey;
-  before?: string;
-  after: string;
+/** Partial canonical baseline fields; omitted fields keep the source value. */
+export interface ChangeDelta extends Partial<BaselineSnapshot> {
+  acceptance_refs?: AcceptanceRef[];
 }
 
-/**
- * Change content. The contract names the request field `delta` but does not
- * pin its inner shape yet; the UI sends `{summary, fields}` so the impact can
- * be shown against the source baseline and rendered in the compare view.
- */
-export interface ChangeDelta {
-  summary: string;
-  fields: ChangeDeltaField[];
-}
-
+/** Canonical impact assessment keys (§6.8). */
 export interface ChangeImpactAssessment {
-  affected_criteria: string[];
+  affected_acceptance_criteria: string[];
   affected_epics: string[];
   affected_stories: string[];
   affected_iterations: string[];
-  affected_releases: string[];
-  schedule_days: number | null;
-  notes: string;
+  affected_versions: string[];
+  affected_duration: string;
 }
 
 export interface ChangeRequest {
   id: string;
   requirement_id: string;
-  /** Source baseline version (`from_id` in the contract). */
+  /** Source baseline version (`from_id`). */
   from_id: string;
-  from_no?: number | null;
   /** New baseline generated when the change is approved. */
-  to_baseline_id?: string | null;
-  to_baseline_no?: number | null;
+  to_id?: string | null;
+  kind: string;
   reason: string;
   delta: ChangeDelta;
   impact: ChangeImpactAssessment;
-  status: ChangeStatus;
-  proposed_by?: string | null;
-  proposed_by_name?: string | null;
+  state: ChangeState;
   decided_by?: string | null;
   decided_by_name?: string | null;
   decided_at?: string | null;
-  proof?: Proof | null;
-  event_id?: string | null;
+  decision_proof?: Proof | null;
+  archived: boolean;
   scope?: CollabScope;
   rev: number;
+  created_by?: string;
+  created_by_name?: string;
+  updated_by?: string;
   created_at: string;
   updated_at: string;
   allowed_actions?: string[];
 }
 
-export type ChangeDecision = "approved" | "rejected";
+export type ChangeDecision = "approve" | "reject";
 
-export interface ChangeDecideResult {
-  change_id: string;
-  status: ChangeStatus;
+export type ChangeDecideResult = ChangeRequest & {
   baseline_id?: string | null;
-  baseline_no?: number | null;
   event_id?: string | null;
-  decided_by?: string | null;
-  decided_at: string;
+  no?: number | null;
+};
+
+export interface CollabTemplateState {
+  code: string;
+  name?: string;
+  initial?: boolean;
+  terminal?: boolean;
+  baseline_confirmed?: boolean;
+}
+
+export interface CollabTemplateEdge {
+  from: string;
+  to: string;
+  label?: string;
+  comment_required?: boolean;
+  handover_required?: boolean;
+}
+
+export interface CollabTemplate {
+  id: string;
+  scope?: CollabScope;
+  type: string;
+  name?: string;
+  version: number;
+  state: string;
+  states: CollabTemplateState[];
+  edges: CollabTemplateEdge[];
+  rev: number;
 }
 
 export interface CollabRequirement {
@@ -218,16 +232,20 @@ export interface CollabRequirement {
   state: string;
   rev: number;
   scope?: CollabScope;
+  type?: string;
+  template_id?: string;
+  template_version?: number;
+  template_rev?: number;
   priority?: string;
   owner?: string;
-  current_baseline_id?: string | null;
-  current_baseline_no?: number | null;
-  baseline_confirmed?: boolean;
+  values?: Record<string, unknown>;
+  roles?: { role: string; users: string[] }[];
+  current_baseline?: string | null;
+  handover_locked?: boolean;
+  archived?: boolean;
   allowed_actions?: string[];
-  /** Target states the pinned template currently allows (lenient, optional). */
-  allowed_transitions?: string[];
-  /** Transitions the pinned template designates as reopens (lenient, optional). */
-  reopen_transitions?: string[];
+  created_by?: string;
+  updated_by?: string;
   created_at?: string;
   updated_at?: string;
 }

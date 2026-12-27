@@ -69,7 +69,12 @@
     "handover_target": "交接目标",
     "roles_placeholder": "每行一项，例如 owner: user-1",
     "handover_project": "目标项目 ID",
-    "handover_scope": "目标范围"
+    "handover_scope": "目标范围",
+    "title": "标题",
+    "goal": "目标",
+    "target": "目标状态",
+    "dependency_risks": "依赖与风险",
+    "acceptance_refs": "验收引用"
   },
   "baseline_status": {
     "draft": "草稿",
@@ -84,12 +89,14 @@
     "rejected": "已拒绝",
     "merged": "已合并",
     "suspended": "已暂停",
-    "closed": "已关闭"
+    "closed": "已关闭",
+    "pending_confirm": "待确认"
   },
   "review_result": {
     "passed": "通过",
     "changes_requested": "要求修改",
-    "rejected": "拒绝"
+    "rejected": "拒绝",
+    "returned": "已退回"
   },
   "sync_status": {
     "pending": "同步待处理",
@@ -172,7 +179,8 @@
     "reviewer": "评审人",
     "passed_hint": "评审通过，可以确认基线。",
     "changes_hint": "评审要求修改。请更新基线草稿，或在基线确认后发起变更请求。",
-    "rejected_hint": "评审被拒绝，基线与需求保持不变。"
+    "rejected_hint": "评审被拒绝，基线与需求保持不变。",
+    "returned_hint": "评审已退回该需求。请更新后重新提交。"
   },
   "baselines": {
     "title": "基线",
@@ -212,7 +220,9 @@
     "filter_requirement": "需求",
     "all_requirements": "全部需求",
     "start_change_request": "发起变更请求",
-    "change_request_required": "已有已确认基线，请发起变更请求，不要直接新建基线。"
+    "change_request_required": "已有已确认基线，请发起变更请求，不要直接新建基线。",
+    "draft_unversioned": "未编号草稿",
+    "confirm_dialog_title_draft": "确认基线 {{title}}"
   },
   "changes": {
     "title": "变更",
@@ -280,7 +290,15 @@
     "edit_unavailable": "只有未确认的变更请求可以编辑。",
     "archive_unavailable": "只有未确认的变更请求可以关闭。",
     "history_title": "变更历史",
-    "no_fields_changed": "没有字段变更"
+    "no_fields_changed": "没有字段变更",
+    "advance": "推进状态",
+    "advance_dialog_title": "推进变更申请",
+    "advance_dialog_description": "将该变更申请推进到 {{state}}。",
+    "affected_acceptance_criteria": "受影响的验收标准",
+    "affected_versions": "受影响版本",
+    "affected_duration": "影响时长",
+    "affected_duration_placeholder": "例如 3 天",
+    "affected_duration_required": "影响时长为必填项"
   },
   "compare": {
     "title": "基线对比",
@@ -354,7 +372,9 @@
     "schedule_none": "无",
     "days": "{{count}} 天",
     "notes": "备注",
-    "none": "无"
+    "none": "无",
+    "versions": "版本",
+    "duration": "时长"
   },
   "home": {
     "lookup_title": "打开需求工作台",

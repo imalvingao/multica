@@ -1,6 +1,8 @@
 import type {
+  AcceptanceRef,
   Baseline,
   BaselineConfirmResult,
+  BaselineRole,
   BaselineSnapshot,
   ChangeDecideResult,
   ChangeDelta,
@@ -9,26 +11,22 @@ import type {
   CollabEvent,
   CollabRequirement,
   CollabScope,
+  CollabTemplate,
   Proof,
   ReviewRecord,
-  RoleAssignment,
 } from "./types";
 import type { CollabRawResponse, CollabRequest, CollabTransport } from "./client";
 import { CollabClient } from "./client";
 import type { CollabErrorCode } from "./types";
-import {
-  applyDeltaToSnapshot,
-  encodeSnapshotFieldValue,
-  normalizeDeltaEncodedValue,
-} from "./baseline-diff";
+import { applyDeltaToSnapshot } from "./baseline-diff";
+import { isRequirementClosedState } from "./requirement-state";
 
 /**
  * In-memory contract simulator for `/api/collab/v1` slices 03 (reviews,
- * baselines and change requests). It is the "contract simulation" test rail:
- * the UI and client run against it without a live server, exercising the
- * response envelopes, If-Match/rev checks, Idempotency-Key replay, human-only
- * actions, baseline immutability/new-version semantics, the baseline gate and
- * the sync event emitted only on confirmation.
+ * baselines and change requests). It is a unit-test rail only: UI and client
+ * tests run against it without a live server. Shapes and state names follow
+ * the authoritative v0.1 contract (8922311d); real integration evidence is
+ * produced against the Go server, never this simulator.
  */
 
 export interface SimulatorActor {
@@ -49,11 +47,6 @@ export interface SimulatorOptions {
   projectId?: string;
 }
 
-interface RequirementRecord extends CollabRequirement {
-  allowed_transitions: string[];
-  reopen_transitions: string[];
-}
-
 interface IdempotencyEntry {
   fingerprint: string;
   response: CollabRawResponse;
@@ -70,47 +63,38 @@ export interface AuditEntry {
 
 const HUMAN_ONLY = new Set(["baseline.confirm", "change.decide"]);
 const SYNC_EVENT_TYPES = new Set(["demand.baseline.confirmed"]);
-const MATERIALIZED_STATES = new Set(["baselined", "handing_over", "in_development", "accepting", "done"]);
+const DEFAULT_TEMPLATE_ID = "00000000-0000-4000-8000-000000000101";
+const CHANGE_STATES = new Set(["draft", "assessing", "pending_confirm", "confirmed", "rejected", "merged"]);
 
 const SNAPSHOT_KEYS = new Set([
   "title",
-  "objective",
   "goal",
+  "value",
+  "objective",
   "target",
+  "handover_target",
   "scope_boundary",
   "acceptance_criteria",
   "priority",
   "constraints",
   "roles",
+  "dependency_risks",
   "dependencies_risks",
   "expected_at",
-  "handover_target",
+  "expected_time",
+  "acceptance_refs",
 ]);
-const HANDOVER_TARGET_KEYS = new Set(["project_id", "scope"]);
 const PROOF_KEYS = new Set(["type", "ref", "note"]);
-const DELTA_KEYS = new Set(["summary", "fields"]);
-const DELTA_FIELD_KEYS = new Set(["field", "before", "after"]);
 const IMPACT_KEYS = new Set([
-  "affected_criteria",
+  "affected_acceptance_criteria",
   "affected_epics",
   "affected_stories",
   "affected_iterations",
-  "affected_releases",
-  "schedule_days",
-  "notes",
+  "affected_versions",
+  "affected_duration",
 ]);
 const TRANSITION_KEYS = new Set(["to", "comment", "receivers", "values"]);
-const BASELINE_FIELD_KEYS = new Set([
-  "objective",
-  "scope_boundary",
-  "acceptance_criteria",
-  "priority",
-  "constraints",
-  "roles",
-  "dependencies_risks",
-  "expected_at",
-  "handover_target",
-]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -127,172 +111,225 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function asStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
-  if (typeof value === "string") {
-    return value
-      .split(/\r?\n|,/)
-      .map((item) => item.trim())
-      .filter(Boolean);
+function asStringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !item.trim()) return null;
+    out.push(item.trim());
   }
-  return [];
+  return out;
 }
 
-function parseRoles(value: unknown): RoleAssignment[] {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => {
-        if (typeof item === "string") return parseRole(item);
-        if (isPlainObject(item)) {
-          const role = asString(item.role);
-          const assignee = asString(item.assignee) || asString(item.user) || asString(item.id);
-          return role && assignee ? { role, assignee } : null;
-        }
-        return null;
-      })
-      .filter((item): item is RoleAssignment => item !== null);
-  }
-  if (typeof value === "string") {
-    return value
-      .split(/\r?\n/)
-      .map(parseRole)
-      .filter((item): item is RoleAssignment => item !== null);
-  }
-  return [];
-}
-
-function parseRole(line: string): RoleAssignment | null {
-  const trimmed = line.trim();
-  const idx = trimmed.search(/[:=：]/);
-  if (idx <= 0) return null;
-  const role = trimmed.slice(0, idx).trim();
-  const assignee = trimmed.slice(idx + 1).trim();
-  return role && assignee ? { role, assignee } : null;
-}
-
-function normalizeSnapshot(raw: unknown): { snapshot: BaselineSnapshot | null; error?: string } {
-  if (!isPlainObject(raw)) return { snapshot: null, error: "snapshot" };
-  const bad = unknownField(raw, SNAPSHOT_KEYS);
-  if (bad) return { snapshot: null, error: `snapshot.${bad}` };
-  const handoverRaw = isPlainObject(raw.handover_target) ? raw.handover_target : {};
-  const handoverBad = unknownField(handoverRaw, HANDOVER_TARGET_KEYS);
-  if (handoverBad) return { snapshot: null, error: `snapshot.handover_target.${handoverBad}` };
-  if (Array.isArray(raw.roles)) {
-    for (const item of raw.roles) {
-      if (isPlainObject(item)) {
-        const badRole = unknownField(item, new Set(["role", "assignee"]));
-        if (badRole) return { snapshot: null, error: `snapshot.roles.${badRole}` };
-      }
+function parseRoles(value: unknown): BaselineRole[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const out: BaselineRole[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      if (!item.trim()) return null;
+      out.push(item.trim());
+      continue;
+    }
+    if (!isPlainObject(item)) return null;
+    const role = asString(item.role).trim();
+    if (!role) return null;
+    if ("users" in item) {
+      const users = asStringArray(item.users);
+      if (!users || users.length === 0) return null;
+      if (users.some((user) => !UUID_RE.test(user) || user !== user.toLowerCase())) return null;
+      out.push({ role, users });
+    } else {
+      out.push({ role });
     }
   }
-  const snapshot: BaselineSnapshot = {
-    title: asString(raw.title),
-    objective: asString(raw.objective) || asString(raw.goal) || asString(raw.target),
-    scope_boundary: asString(raw.scope_boundary),
-    acceptance_criteria: asStringArray(raw.acceptance_criteria),
-    priority: asString(raw.priority),
-    constraints: asStringArray(raw.constraints),
-    roles: parseRoles(raw.roles),
-    dependencies_risks: asStringArray(raw.dependencies_risks),
-    expected_at: asString(raw.expected_at),
-    handover_target: {
-      ...(asString(handoverRaw.project_id) ? { project_id: asString(handoverRaw.project_id) } : {}),
-      ...(asString(handoverRaw.scope) ? { scope: asString(handoverRaw.scope) } : {}),
-    },
-  };
-  return { snapshot };
+  return out;
 }
 
-function snapshotMissingField(snapshot: BaselineSnapshot): string | null {
-  if (!snapshot.objective.trim()) return "objective";
+function normalizeSnapshot(raw: unknown, prefix = "snapshot", partial = false): { snapshot: BaselineSnapshot | null; error?: string } {
+  if (!isPlainObject(raw)) return { snapshot: null, error: prefix };
+  const bad = unknownField(raw, SNAPSHOT_KEYS);
+  if (bad) return { snapshot: null, error: `${prefix}.${bad}` };
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === null) return { snapshot: null, error: `${prefix}.${key}` };
+  }
+  for (const key of ["goal", "value", "objective", "target", "handover_target", "scope_boundary", "priority", "expected_at", "expected_time"]) {
+    if (key in raw && (typeof raw[key] !== "string" || !(raw[key] as string).trim())) {
+      return { snapshot: null, error: `${prefix}.${key}` };
+    }
+  }
+  const stringField = (keys: string[], required = true): string | null | undefined => {
+    let found: string | undefined;
+    for (const key of keys) {
+      if (!(key in raw)) continue;
+      if (typeof raw[key] !== "string") return null;
+      const trimmed = (raw[key] as string).trim();
+      if (!trimmed) return null;
+      found = trimmed;
+      break;
+    }
+    if (found === undefined && required && !partial) return null;
+    return found ?? "";
+  };
+  const goal = stringField(["goal", "value", "objective"]);
+  const target = stringField(["target", "handover_target"]);
+  const scopeBoundary = stringField(["scope_boundary"], false);
+  const priority = stringField(["priority"], false);
+  const expectedAt = stringField(["expected_at", "expected_time"], false);
+  if (goal === null || target === null || scopeBoundary === null || priority === null || expectedAt === null) {
+    return { snapshot: null, error: `${prefix}.field` };
+  }
+  const title = "title" in raw ? asString(raw.title).trim() : "";
+  let acceptanceCriteria: string[] = [];
+  if ("acceptance_criteria" in raw) {
+    if (typeof raw.acceptance_criteria === "string" && raw.acceptance_criteria.trim()) {
+      acceptanceCriteria = [raw.acceptance_criteria.trim()];
+    } else {
+      const parsed = asStringArray(raw.acceptance_criteria);
+      if (!parsed || parsed.length === 0) return { snapshot: null, error: `${prefix}.acceptance_criteria` };
+      acceptanceCriteria = parsed;
+    }
+  }
+  let constraints: string[] = [];
+  if ("constraints" in raw) {
+    const parsed = asStringArray(raw.constraints);
+    if (!parsed || parsed.length === 0) return { snapshot: null, error: `${prefix}.constraints` };
+    constraints = parsed;
+  }
+  let roles: BaselineRole[] = [];
+  if ("roles" in raw) {
+    const parsed = parseRoles(raw.roles);
+    if (!parsed) return { snapshot: null, error: `${prefix}.roles` };
+    roles = parsed;
+  }
+  let dependencyRisks: string[] = [];
+  if ("dependency_risks" in raw || "dependencies_risks" in raw) {
+    const val = "dependency_risks" in raw ? raw.dependency_risks : raw.dependencies_risks;
+    const parsed = asStringArray(val);
+    if (!parsed || parsed.length === 0) return { snapshot: null, error: `${prefix}.dependency_risks` };
+    dependencyRisks = parsed;
+  }
+  return {
+    snapshot: {
+      title,
+      goal: goal ?? "",
+      target: target ?? "",
+      scope_boundary: scopeBoundary ?? "",
+      acceptance_criteria: acceptanceCriteria,
+      priority: priority ?? "",
+      constraints,
+      roles,
+      dependency_risks: dependencyRisks,
+      expected_at: expectedAt ?? "",
+    },
+  };
+}
+
+function missingFinalSnapshotField(snapshot: BaselineSnapshot): string | null {
+  if (!snapshot.title.trim()) return "title";
+  if (!snapshot.goal.trim()) return "goal";
+  if (!snapshot.target.trim()) return "target";
   if (!snapshot.scope_boundary.trim()) return "scope_boundary";
   if (snapshot.acceptance_criteria.length === 0) return "acceptance_criteria";
   if (!snapshot.priority.trim()) return "priority";
   if (snapshot.constraints.length === 0) return "constraints";
   if (snapshot.roles.length === 0) return "roles";
-  if (snapshot.dependencies_risks.length === 0) return "dependencies_risks";
+  if (snapshot.dependency_risks.length === 0) return "dependency_risks";
   if (!snapshot.expected_at.trim()) return "expected_at";
-  if (!snapshot.handover_target.project_id && !snapshot.handover_target.scope) return "handover_target";
   return null;
 }
 
-function normalizeImpact(raw: unknown): ChangeImpactAssessment | null {
-  if (!isPlainObject(raw)) return null;
-  if (unknownField(raw, IMPACT_KEYS)) return null;
-  const arrayKeys = [
-    "affected_criteria",
+function normalizeImpact(raw: unknown): { impact: ChangeImpactAssessment | null; error?: string } {
+  if (raw === undefined) {
+    return {
+      impact: {
+        affected_acceptance_criteria: [],
+        affected_epics: [],
+        affected_stories: [],
+        affected_iterations: [],
+        affected_versions: [],
+        affected_duration: "",
+      },
+    };
+  }
+  if (!isPlainObject(raw)) return { impact: null, error: "impact" };
+  const bad = unknownField(raw, IMPACT_KEYS);
+  if (bad) return { impact: null, error: `impact.${bad}` };
+  const impact: ChangeImpactAssessment = {
+    affected_acceptance_criteria: [],
+    affected_epics: [],
+    affected_stories: [],
+    affected_iterations: [],
+    affected_versions: [],
+    affected_duration: "",
+  };
+  for (const key of [
+    "affected_acceptance_criteria",
     "affected_epics",
     "affected_stories",
     "affected_iterations",
-    "affected_releases",
-  ] as const;
-  for (const key of arrayKeys) {
-    if (!Array.isArray(raw[key]) || raw[key].some((item) => typeof item !== "string")) return null;
+    "affected_versions",
+  ] as const) {
+    if (!(key in raw)) continue;
+    if (raw[key] === null) return { impact: null, error: `impact.${key}` };
+    const parsed = asStringArray(raw[key]);
+    if (!parsed) return { impact: null, error: `impact.${key}` };
+    impact[key] = parsed;
   }
-  if (!("schedule_days" in raw)) return null;
-  if (raw.schedule_days !== null && (typeof raw.schedule_days !== "number" || !Number.isFinite(raw.schedule_days))) {
-    return null;
+  if ("affected_duration" in raw) {
+    if (raw.affected_duration === null || typeof raw.affected_duration !== "string" || !raw.affected_duration.trim()) {
+      return { impact: null, error: "impact.affected_duration" };
+    }
+    impact.affected_duration = raw.affected_duration.trim();
   }
-  if (typeof raw.notes !== "string") return null;
-  return {
-    affected_criteria: [...(raw.affected_criteria as string[])],
-    affected_epics: [...(raw.affected_epics as string[])],
-    affected_stories: [...(raw.affected_stories as string[])],
-    affected_iterations: [...(raw.affected_iterations as string[])],
-    affected_releases: [...(raw.affected_releases as string[])],
-    schedule_days: raw.schedule_days as number | null,
-    notes: raw.notes,
-  };
+  return { impact };
 }
 
-function normalizeDelta(
-  raw: unknown,
-  source: BaselineSnapshot,
-): { delta: ChangeDelta | null; error?: string } {
-  if (!isPlainObject(raw)) return { delta: null, error: "delta" };
-  const bad = unknownField(raw, DELTA_KEYS);
-  if (bad) return { delta: null, error: `delta.${bad}` };
-  if (raw.fields !== undefined && !Array.isArray(raw.fields)) return { delta: null, error: "delta.fields" };
-  const fieldsRaw = Array.isArray(raw.fields) ? raw.fields : [];
-  const fields: ChangeDelta["fields"] = [];
-  const seen = new Set<string>();
-  for (const item of fieldsRaw) {
-    if (!isPlainObject(item)) return { delta: null, error: "delta.fields" };
-    const badField = unknownField(item, DELTA_FIELD_KEYS);
-    if (badField) return { delta: null, error: `delta.fields.${badField}` };
-    const field = asString(item.field);
-    if (!BASELINE_FIELD_KEYS.has(field)) return { delta: null, error: "delta.fields.field" };
-    if (seen.has(field)) return { delta: null, error: "delta.fields.field" };
-    seen.add(field);
-    if (!("after" in item) || typeof item.after !== "string") {
-      return { delta: null, error: "delta.fields.after" };
-    }
-    const after = normalizeDeltaEncodedValue(
-      field as ChangeDelta["fields"][number]["field"],
-      item.after,
-    );
-    if (after === null) return { delta: null, error: "delta.fields.after" };
-    const authoritativeBefore = encodeSnapshotFieldValue(
-      source,
-      field as ChangeDelta["fields"][number]["field"],
-    );
-    if (item.before !== undefined) {
-      if (typeof item.before !== "string") return { delta: null, error: "delta.fields.before" };
-      if (item.before !== authoritativeBefore) return { delta: null, error: "delta.fields.before" };
-    }
-    fields.push({
-      field: field as ChangeDelta["fields"][number]["field"],
-      before: authoritativeBefore,
-      after,
-    });
+function normalizeAcceptanceRefs(raw: unknown): AcceptanceRef[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) return null;
+  const refs: AcceptanceRef[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) return null;
+    const bad = unknownField(item, new Set(["kind", "criteria", "assignee"]));
+    if (bad) return null;
+    const kind = asString(item.kind).trim();
+    const criteria = asString(item.criteria).trim();
+    const assignee = asString(item.assignee).trim();
+    if (!kind || !criteria || !assignee) return null;
+    refs.push({ kind, criteria, assignee });
   }
-  return { delta: { summary: asString(raw.summary), fields } };
+  return refs;
+}
+
+function normalizeDelta(raw: unknown): { delta: ChangeDelta | null; error?: string } {
+  if (raw === undefined) return { delta: {} };
+  if (!isPlainObject(raw)) return { delta: null, error: "delta" };
+  const bad = unknownField(raw, SNAPSHOT_KEYS);
+  if (bad) return { delta: null, error: `delta.${bad}` };
+  const delta: ChangeDelta = {};
+  const parsed = normalizeSnapshot(raw, "delta", true);
+  if (!parsed.snapshot) return { delta: null, error: parsed.error };
+  const s = parsed.snapshot;
+  if ("title" in raw) delta.title = s.title;
+  if ("goal" in raw || "value" in raw || "objective" in raw) delta.goal = s.goal;
+  if ("target" in raw || "handover_target" in raw) delta.target = s.target;
+  if ("scope_boundary" in raw) delta.scope_boundary = s.scope_boundary;
+  if ("acceptance_criteria" in raw) delta.acceptance_criteria = s.acceptance_criteria;
+  if ("priority" in raw) delta.priority = s.priority;
+  if ("constraints" in raw) delta.constraints = s.constraints;
+  if ("roles" in raw) delta.roles = s.roles;
+  if ("dependency_risks" in raw || "dependencies_risks" in raw) delta.dependency_risks = s.dependency_risks;
+  if ("expected_at" in raw || "expected_time" in raw) delta.expected_at = s.expected_at;
+  if ("acceptance_refs" in raw) {
+    const refs = normalizeAcceptanceRefs(raw.acceptance_refs);
+    if (!refs) return { delta: null, error: "delta.acceptance_refs" };
+    delta.acceptance_refs = refs;
+  }
+  return { delta };
 }
 
 function normalizeProof(raw: unknown, required: boolean): { proof: Proof | null; error?: string } {
-  if (raw == null) {
-    return required ? { proof: null, error: "proof" } : { proof: null };
-  }
+  if (raw == null) return required ? { proof: null, error: "proof" } : { proof: null };
   if (!isPlainObject(raw)) return { proof: null, error: "proof" };
   const bad = unknownField(raw, PROOF_KEYS);
   if (bad) return { proof: null, error: `proof.${bad}` };
@@ -304,18 +341,56 @@ function normalizeProof(raw: unknown, required: boolean): { proof: Proof | null;
   return {
     proof: {
       type: type as Proof["type"],
-      ref,
+      ref: ref.trim(),
       ...(asString(raw.note) ? { note: asString(raw.note) } : {}),
     },
   };
 }
+
+function templateEdges(state: string): string[] {
+  if (state === "closed") return ["reviewing", "suspended"];
+  if (state === "suspended") return ["reviewing", "closed"];
+  if (state === "rejected" || state === "cancelled") return ["clarifying", "reviewing"];
+  if (state === "done") return ["reviewing", "closed"];
+  if (state === "reviewing" || state === "to_baseline_confirm" || state === "draft" || state === "clarifying") {
+    return ["to_baseline_confirm", "suspended", "closed"];
+  }
+  return ["suspended", "closed"];
+}
+
+const TEMPLATE_STATES = [
+  { code: "draft", name: "Draft", initial: true, terminal: false, baseline_confirmed: false },
+  { code: "clarifying", name: "Clarifying", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "reviewing", name: "Reviewing", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "to_baseline_confirm", name: "Baseline confirmation", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "baselined", name: "Baselined", initial: false, terminal: false, baseline_confirmed: true },
+  { code: "handing_over", name: "Handing over", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "in_development", name: "In development", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "accepting", name: "Accepting", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "done", name: "Done", initial: false, terminal: true, baseline_confirmed: false },
+  { code: "closed", name: "Closed", initial: false, terminal: true, baseline_confirmed: false },
+  { code: "suspended", name: "Suspended", initial: false, terminal: false, baseline_confirmed: false },
+  { code: "rejected", name: "Rejected", initial: false, terminal: true, baseline_confirmed: false },
+  { code: "cancelled", name: "Cancelled", initial: false, terminal: true, baseline_confirmed: false },
+];
+
+const TEMPLATE_EDGES = Array.from(
+  new Set(
+    TEMPLATE_STATES.flatMap((state) =>
+      templateEdges(state.code).map((to) => `${state.code}->${to}`),
+    ),
+  ),
+).map((pair) => {
+  const [from, to] = pair.split("->") as [string, string];
+  return { from, to };
+});
 
 export class CollabContractSimulator {
   actor: SimulatorActor | null;
   tenantId: string;
   workspaceId: string;
   projectId: string;
-  requirements = new Map<string, RequirementRecord>();
+  requirements = new Map<string, CollabRequirement>();
   reviews: ReviewRecord[] = [];
   baselines: Baseline[] = [];
   changes: ChangeRequest[] = [];
@@ -353,96 +428,130 @@ export class CollabContractSimulator {
     };
   }
 
+  private defaultTemplate(): CollabTemplate {
+    return {
+      id: DEFAULT_TEMPLATE_ID,
+      scope: this.defaultScope(),
+      type: "requirement",
+      name: "Requirement workflow",
+      version: 1,
+      state: "active",
+      states: TEMPLATE_STATES,
+      edges: TEMPLATE_EDGES,
+      rev: 1,
+    };
+  }
+
   seedRequirement(input: Partial<CollabRequirement> & { id?: string } = {}): CollabRequirement {
     const id = input.id ?? this.uuid();
-    const state = input.state ?? "reviewing";
-    const transitions = input.allowed_transitions ?? allowedTransitions(state);
-    const record: RequirementRecord = {
+    const record: CollabRequirement = {
       id,
       title: input.title ?? "Add audit export",
-      state,
+      state: input.state ?? "reviewing",
       rev: input.rev ?? 1,
       scope: input.scope ?? this.defaultScope(),
+      type: input.type ?? "requirement",
+      template_id: input.template_id ?? DEFAULT_TEMPLATE_ID,
+      template_version: input.template_version ?? 1,
+      template_rev: input.template_rev ?? 1,
       ...(input.priority ? { priority: input.priority } : { priority: "high" }),
-      current_baseline_id: input.current_baseline_id ?? null,
-      current_baseline_no: input.current_baseline_no ?? null,
-      baseline_confirmed: input.baseline_confirmed ?? false,
-      allowed_actions: [],
-      allowed_transitions: transitions,
-      reopen_transitions: input.reopen_transitions ?? reopenTransitionsFor(state, transitions),
-      created_at: this.now(),
-      updated_at: this.now(),
+      ...(input.owner !== undefined ? { owner: input.owner } : {}),
+      ...(input.values ? { values: input.values } : {}),
+      roles: input.roles ?? [],
+      current_baseline: input.current_baseline ?? null,
+      handover_locked: input.handover_locked ?? false,
+      archived: input.archived ?? false,
+      created_by: input.created_by ?? this.actor?.id ?? this.uuid(),
+      updated_by: input.updated_by ?? this.actor?.id ?? this.uuid(),
+      created_at: input.created_at ?? this.now(),
+      updated_at: input.updated_at ?? this.now(),
     };
     this.requirements.set(id, record);
     return record;
   }
 
+  seedReview(input: {
+    requirementId: string;
+    result?: ReviewRecord["result"];
+    opinion?: string;
+    reviewerId?: string;
+  }): ReviewRecord {
+    const requirement = this.requirements.get(input.requirementId);
+    const review: ReviewRecord = {
+      id: this.uuid(),
+      requirement_id: input.requirementId,
+      result: input.result ?? "passed",
+      opinion: input.opinion ?? "Reviewed",
+      reviewer_id: input.reviewerId ?? this.actor?.id ?? this.uuid(),
+      reviewer_type: this.actor?.type ?? "user",
+      created_at: this.now(),
+      rev: 1,
+      ...(requirement?.scope ? { scope: requirement.scope } : {}),
+    };
+    this.reviews.push(review);
+    return review;
+  }
+
   seedBaseline(input: {
     requirementId: string;
-    status?: Baseline["status"];
+    state?: Baseline["state"];
+    status?: Baseline["state"];
     no?: number;
     snapshot?: Partial<BaselineSnapshot>;
     target?: string;
     proof?: Proof;
     confirmed_at?: string;
-    restoreRequirement?: boolean;
+    acceptance_refs?: AcceptanceRef[];
   }): Baseline {
     const existing = this.baselines.filter((b) => b.requirement_id === input.requirementId);
-    const no = input.no ?? existing.length + 1;
-    const status = input.status ?? "draft";
+    const state = input.state ?? input.status ?? "draft";
+    const no = input.no ?? (state === "draft" ? 0 : existing.reduce((m, b) => Math.max(m, b.no), 0) + 1);
     const base = input.snapshot ?? {};
     const snapshot: BaselineSnapshot = {
       title: base.title ?? "Add audit export",
-      objective: base.objective ?? "Provide audited export for compliance",
+      goal: base.goal ?? "Provide audited export for compliance",
+      target: base.target ?? input.target ?? "baseline_confirmed",
       scope_boundary: base.scope_boundary ?? "Workspace audit log export only",
       acceptance_criteria: base.acceptance_criteria ?? ["Export completes within 5 minutes", "All rows are authorized"],
       priority: base.priority ?? "high",
       constraints: base.constraints ?? ["No external credentials"],
-      roles: base.roles ?? [{ role: "owner", assignee: "user-1" }],
-      dependencies_risks: base.dependencies_risks ?? ["Depends on audit storage retention"],
+      roles: base.roles ?? [{ role: "owner", users: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"] }],
+      dependency_risks: base.dependency_risks ?? ["Depends on audit storage retention"],
       expected_at: base.expected_at ?? "2027-01-15T00:00:00Z",
-      handover_target: base.handover_target ?? { project_id: this.projectId, scope: "workspace" },
     };
     const baseline: Baseline = {
       id: this.uuid(),
       requirement_id: input.requirementId,
       requirement_title: this.requirements.get(input.requirementId)?.title ?? "Add audit export",
       no,
-      status,
+      state,
+      title: snapshot.title,
       snapshot,
-      target: input.target ?? "handing_over",
+      target: input.target ?? snapshot.target,
       proof: input.proof ?? null,
-      confirmed_by: status === "confirmed" ? this.actor?.id ?? null : null,
-      confirmed_at: status === "confirmed" ? input.confirmed_at ?? this.now() : null,
+      acceptance_refs: input.acceptance_refs ?? [],
+      confirmed_by: state === "confirmed" ? this.actor?.id ?? null : null,
+      confirmed_by_name: state === "confirmed" ? this.actor?.name ?? null : null,
+      confirmed_at: state === "confirmed" ? input.confirmed_at ?? this.now() : null,
       source_change_id: null,
-      supersedes_baseline_id: null,
-      superseded_by_baseline_id: null,
-      event_id: status === "confirmed" ? this.uuid() : null,
-      sync_status: status === "confirmed" ? "pending" : null,
+      source_baseline_id: null,
       scope: this.requirements.get(input.requirementId)?.scope ?? this.defaultScope(),
       rev: 1,
       created_by: this.actor?.id ?? this.uuid(),
       created_by_name: this.actor?.name ?? "Reviewer",
       created_at: this.now(),
       updated_at: this.now(),
-      allowed_actions: [],
     };
     this.baselines.push(baseline);
     const requirement = this.requirements.get(input.requirementId);
-    if (requirement && status === "confirmed" && input.restoreRequirement !== false) {
+    if (requirement && state === "confirmed") {
       for (const other of this.baselines) {
-        if (other.id !== baseline.id && other.requirement_id === requirement.id && other.status === "confirmed") {
-          other.status = "superseded";
-          other.superseded_by_baseline_id = baseline.id;
+        if (other.id !== baseline.id && other.requirement_id === requirement.id && other.state === "confirmed") {
+          other.state = "superseded";
           other.rev += 1;
         }
       }
-      requirement.current_baseline_id = baseline.id;
-      requirement.current_baseline_no = no;
-      requirement.baseline_confirmed = true;
-      requirement.state = "baselined";
-      requirement.allowed_transitions = allowedTransitions("baselined");
-      requirement.reopen_transitions = reopenTransitionsFor("baselined");
+      requirement.current_baseline = baseline.id;
       requirement.rev += 1;
     }
     return baseline;
@@ -453,7 +562,8 @@ export class CollabContractSimulator {
     reason?: string;
     delta?: ChangeDelta;
     impact?: ChangeImpactAssessment;
-    status?: ChangeRequest["status"];
+    state?: ChangeRequest["state"];
+    status?: ChangeRequest["state"];
     rev?: number;
   }): ChangeRequest {
     const source = this.baselines.find((b) => b.id === input.fromBaselineId);
@@ -462,42 +572,32 @@ export class CollabContractSimulator {
       id: this.uuid(),
       requirement_id: requirementId,
       from_id: input.fromBaselineId,
-      from_no: source?.no ?? null,
-      to_baseline_id: null,
-      to_baseline_no: null,
+      to_id: null,
+      kind: "standard",
       reason: input.reason ?? "Clarify acceptance criteria",
       delta: input.delta ?? {
-        summary: "Update acceptance criteria",
-        fields: [
-          {
-            field: "acceptance_criteria",
-            before: JSON.stringify(["Export completes within 5 minutes", "All rows are authorized"]),
-            after: JSON.stringify(["Export completes within 3 minutes", "All rows are authorized"]),
-          },
-        ],
+        acceptance_criteria: ["Export completes within 3 minutes", "All rows are authorized"],
       },
       impact: input.impact ?? {
-        affected_criteria: ["Export completes within 5 minutes"],
+        affected_acceptance_criteria: ["Export completes within 5 minutes"],
         affected_epics: ["Epic A"],
         affected_stories: [],
         affected_iterations: [],
-        affected_releases: [],
-        schedule_days: 2,
-        notes: "No scope impact",
+        affected_versions: [],
+        affected_duration: "2 days",
       },
-      status: input.status ?? "pending",
-      proposed_by: this.actor?.id ?? null,
-      proposed_by_name: this.actor?.name ?? "Reviewer",
+      state: input.state ?? input.status ?? "pending_confirm",
       decided_by: null,
       decided_by_name: null,
       decided_at: null,
-      proof: null,
-      event_id: null,
+      decision_proof: null,
+      archived: false,
       scope: source?.scope ?? this.defaultScope(),
       rev: input.rev ?? 1,
+      created_by: this.actor?.id,
+      created_by_name: this.actor?.name ?? "Reviewer",
       created_at: this.now(),
       updated_at: this.now(),
-      allowed_actions: [],
     };
     this.changes.push(change);
     return change;
@@ -512,10 +612,8 @@ export class CollabContractSimulator {
   }
 
   currentBaseline(requirementId: string): Baseline | undefined {
-    return this.baselines.find((b) => b.requirement_id === requirementId && b.status === "confirmed");
+    return this.baselines.find((b) => b.requirement_id === requirementId && b.state === "confirmed");
   }
-
-  // --- transport ---------------------------------------------------------
 
   handle(request: CollabRequest): Promise<CollabRawResponse> {
     return Promise.resolve(this.dispatch(request));
@@ -543,61 +641,51 @@ export class CollabContractSimulator {
         return this.error(400, "INVALID_FIELD", "Idempotency-Key is required on writes", "Idempotency-Key", traceId);
       }
     }
-
     if (!this.actor) {
       return this.error(401, "UNAUTHENTICATED", "Authentication required", undefined, traceId);
     }
-
     const body = request.body;
     const requiresJsonBody = method === "POST" || method === "PATCH" || method === "PUT";
     if (requiresJsonBody && !isPlainObject(body)) {
       return this.error(400, "INVALID_FIELD", "Request body must be a JSON object", undefined, traceId);
     }
 
-    const route = `${method} ${pathname}`;
-
-    // Requirements -------------------------------------------------------
-    let match = /^\/requirements\/([^/]+)$/.exec(pathname);
+    let match = /^\/templates\/([^/]+)$/.exec(pathname);
     if (method === "GET" && match) {
-      return this.getRequirement(decodeURIComponent(match[1]!), traceId);
+      return this.getTemplate(decodeURIComponent(match[1]!), traceId);
     }
+    if (method === "GET" && pathname === "/templates") {
+      const visibility = this.authorizeRead("template.read", "GET", "/templates", traceId);
+      if (visibility) return visibility;
+      return this.list([this.defaultTemplate()], traceId);
+    }
+
+    match = /^\/requirements\/([^/]+)$/.exec(pathname);
+    if (method === "GET" && match) return this.getRequirement(decodeURIComponent(match[1]!), traceId);
     match = /^\/requirements\/([^/]+)\/transition$/.exec(pathname);
     if (method === "POST" && match) {
       return this.transitionRequirement(decodeURIComponent(match[1]!), body as Record<string, unknown>, request, traceId);
     }
     match = /^\/requirements\/([^/]+)\/reviews$/.exec(pathname);
-    if (method === "GET" && match) {
-      return this.listReviews(decodeURIComponent(match[1]!), traceId);
-    }
+    if (method === "GET" && match) return this.listReviews(decodeURIComponent(match[1]!), traceId);
     if (method === "POST" && match) {
       return this.createReview(decodeURIComponent(match[1]!), body as Record<string, unknown>, request, traceId);
     }
-
     match = /^\/reviews\/([^/]+)$/.exec(pathname);
-    if (method === "GET" && match) {
-      return this.getReview(decodeURIComponent(match[1]!), traceId);
-    }
+    if (method === "GET" && match) return this.getReview(decodeURIComponent(match[1]!), traceId);
 
-    // Baselines ----------------------------------------------------------
-    if (method === "GET" && pathname === "/baselines") {
-      return this.listBaselines(query, traceId);
-    }
+    if (method === "GET" && pathname === "/baselines") return this.listBaselines(query, traceId);
     if (method === "POST" && pathname === "/baselines") {
       return this.createBaseline(body as Record<string, unknown>, request, traceId);
     }
     match = /^\/baselines\/([^/]+)$/.exec(pathname);
-    if (method === "GET" && match) {
-      return this.getBaseline(decodeURIComponent(match[1]!), traceId);
-    }
+    if (method === "GET" && match) return this.getBaseline(decodeURIComponent(match[1]!), traceId);
     match = /^\/baselines\/([^/]+)\/confirm$/.exec(pathname);
     if (method === "POST" && match) {
       return this.confirmBaseline(decodeURIComponent(match[1]!), body as Record<string, unknown>, request, traceId);
     }
 
-    // Changes ------------------------------------------------------------
-    if (method === "GET" && pathname === "/changes") {
-      return this.listChanges(query, traceId);
-    }
+    if (method === "GET" && pathname === "/changes") return this.listChanges(query, traceId);
     if (method === "POST" && pathname === "/changes") {
       return this.createChange(body as Record<string, unknown>, request, traceId);
     }
@@ -612,16 +700,9 @@ export class CollabContractSimulator {
     if (method === "POST" && match) {
       return this.decideChange(decodeURIComponent(match[1]!), body as Record<string, unknown>, request, traceId);
     }
-
-    // Events -------------------------------------------------------------
-    if (method === "GET" && pathname === "/events") {
-      return this.listEvents(query, traceId);
-    }
-
-    return this.error(404, "NOT_FOUND", `Unknown route ${route}`, undefined, traceId);
+    if (method === "GET" && pathname === "/events") return this.listEvents(query, traceId);
+    return this.error(404, "NOT_FOUND", `Unknown route ${method} ${pathname}`, undefined, traceId);
   }
-
-  // --- response helpers --------------------------------------------------
 
   private ok(data: unknown, allowed_actions: string[] = [], traceId: string, status = 200): CollabRawResponse {
     return { status, body: { data, allowed_actions, trace_id: traceId } };
@@ -641,25 +722,12 @@ export class CollabContractSimulator {
   ): CollabRawResponse {
     return {
       status,
-      body: {
-        code,
-        message,
-        ...(field ? { field } : {}),
-        trace_id: traceId,
-        retryable,
-      },
+      body: { code, message, ...(field ? { field } : {}), trace_id: traceId, retryable },
     };
   }
 
   private deny(action: string, method: string, path: string, reason: string, traceId: string, status = 403, code: CollabErrorCode = "DENIED", field?: string) {
-    this.audit.push({
-      action,
-      result: "denied",
-      reason,
-      actor_type: this.actor?.type ?? "unknown",
-      path,
-      method,
-    });
+    this.audit.push({ action, result: "denied", reason, actor_type: this.actor?.type ?? "unknown", path, method });
     return this.error(status, code, reason, field, traceId);
   }
 
@@ -677,9 +745,7 @@ export class CollabContractSimulator {
   }
 
   private authorizeRead(permission: string, method: string, path: string, traceId: string): CollabRawResponse | null {
-    if (!this.has(permission)) {
-      return this.deny(permission, method, path, "Not found", traceId, 404, "NOT_FOUND");
-    }
+    if (!this.has(permission)) return this.deny(permission, method, path, "Not found", traceId, 404, "NOT_FOUND");
     return null;
   }
 
@@ -699,10 +765,7 @@ export class CollabContractSimulator {
     return null;
   }
 
-  private replay<T extends CollabRawResponse>(
-    request: CollabRequest,
-    handler: () => T,
-  ): T | CollabRawResponse {
+  private replay<T extends CollabRawResponse>(request: CollabRequest, handler: () => T): T | CollabRawResponse {
     const key = request.headers?.["Idempotency-Key"];
     if (!key) return handler();
     const fingerprint = JSON.stringify({ method: request.method, path: request.path, body: request.body ?? null });
@@ -714,9 +777,7 @@ export class CollabContractSimulator {
       return existing.response;
     }
     const response = handler();
-    if (response.status < 400) {
-      this.idempotency.set(key, { fingerprint, response });
-    }
+    if (response.status < 400) this.idempotency.set(key, { fingerprint, response });
     return response;
   }
 
@@ -755,52 +816,66 @@ export class CollabContractSimulator {
     return "ok";
   }
 
-  private requirementAllowedActions(_requirement: RequirementRecord): string[] {
+  private requirementAllowedActions(_requirement: CollabRequirement): string[] {
     const actions = ["view"];
     if (this.has("requirement.transition")) actions.push("transition");
     return actions;
   }
 
   private baselineAllowedActions(baseline: Baseline): string[] {
-    const actions = ["view", "history", "compare"];
-    if (baseline.status === "draft" && this.has("baseline.confirm") && this.isHuman()) {
+    const actions = ["view"];
+    if (
+      baseline.state === "draft" &&
+      this.has("baseline.confirm") &&
+      this.isHuman() &&
+      !this.currentBaseline(baseline.requirement_id)
+    ) {
       actions.push("confirm");
     }
+    if (baseline.state === "confirmed") actions.push("history");
     return actions;
   }
 
   private changeAllowedActions(change: ChangeRequest): string[] {
     const actions = ["view"];
-    if (["draft", "assessing", "pending"].includes(change.status)) {
+    if (change.archived) return actions;
+    if (["draft", "assessing", "pending_confirm"].includes(change.state)) {
       if (this.has("change.update")) actions.push("update");
       if (this.has("change.archive")) actions.push("archive");
-      if (this.has("change.decide") && this.isHuman()) actions.push("decide");
+    }
+    if (change.state === "pending_confirm" && this.has("change.decide") && this.isHuman()) {
+      actions.push("decide");
     }
     return actions;
   }
 
-  private presentRequirement(requirement: RequirementRecord): CollabRequirement {
-    const canTransition = this.has("requirement.transition");
-    return {
-      ...requirement,
-      allowed_actions: this.requirementAllowedActions(requirement),
-      allowed_transitions: canTransition ? requirement.allowed_transitions : [],
-      reopen_transitions: canTransition
-        ? requirement.reopen_transitions.filter((to) => requirement.allowed_transitions.includes(to))
-        : [],
-    };
+  private presentRequirement(requirement: CollabRequirement): CollabRequirement {
+    const copy = { ...requirement };
+    delete copy.allowed_actions;
+    return copy;
   }
 
-  private presentBaseline(baseline: Baseline): Baseline {
-    return {
-      ...baseline,
-      requirement_title: this.requirements.get(baseline.requirement_id)?.title ?? baseline.requirement_title,
-      allowed_actions: this.baselineAllowedActions(baseline),
-    };
+  private presentBaseline(baseline: Baseline, requirementTitle?: string): Baseline {
+    const copy = { ...baseline };
+    delete copy.allowed_actions;
+    if (requirementTitle) copy.requirement_title = requirementTitle;
+    return copy;
   }
 
   private presentChange(change: ChangeRequest): ChangeRequest {
-    return { ...change, allowed_actions: this.changeAllowedActions(change) };
+    const copy = { ...change };
+    delete copy.allowed_actions;
+    return copy;
+  }
+
+  // --- templates ---------------------------------------------------------
+
+  private getTemplate(id: string, traceId: string): CollabRawResponse {
+    const visibility = this.authorizeRead("template.read", "GET", `/templates/${id}`, traceId);
+    if (visibility) return visibility;
+    const template = this.defaultTemplate();
+    if (id !== template.id) return this.error(404, "NOT_FOUND", "Template not found", undefined, traceId);
+    return this.ok(template, ["view"], traceId);
   }
 
   // --- requirements ------------------------------------------------------
@@ -827,15 +902,13 @@ export class CollabContractSimulator {
     if (actionError) return actionError;
     const bad = unknownField(body, TRANSITION_KEYS);
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
-    const to = asString(body.to);
+    const to = asString(body.to).trim();
     if (!to) return this.error(400, "INVALID_FIELD", "to is required", "to", traceId);
-    if (!requirement.allowed_transitions.includes(to)) {
+    const allowed = templateEdges(requirement.state);
+    if (!allowed.includes(to)) {
       return this.error(422, "INVALID_EDGE", `Transition ${requirement.state} -> ${to} is not allowed`, "to", traceId);
     }
-    const reopen = requirement.reopen_transitions.includes(to);
-    if (MATERIALIZED_STATES.has(to) && !this.requirementsHaveConfirmedBaseline(requirement)) {
-      return this.error(409, "BASELINE_REQUIRED", "Operation requires a confirmed baseline", undefined, traceId);
-    }
+    const reopen = isRequirementClosedState(requirement.state);
     return this.replay(request, () => {
       const ifMatch = this.checkIfMatch(requirement.rev, request, traceId);
       if (ifMatch) return ifMatch;
@@ -843,8 +916,6 @@ export class CollabContractSimulator {
       requirement.state = to;
       requirement.rev += 1;
       requirement.updated_at = this.now();
-      requirement.allowed_transitions = allowedTransitions(to);
-      requirement.reopen_transitions = reopenTransitionsFor(to);
       this.emit({
         type: "demand.requirement.transitioned",
         requirementId: requirement.id,
@@ -856,10 +927,6 @@ export class CollabContractSimulator {
     });
   }
 
-  private requirementsHaveConfirmedBaseline(requirement: RequirementRecord): boolean {
-    return this.baselines.some((b) => b.requirement_id === requirement.id && b.status === "confirmed");
-  }
-
   // --- reviews -----------------------------------------------------------
 
   private listReviews(requirementId: string, traceId: string): CollabRawResponse {
@@ -868,10 +935,7 @@ export class CollabContractSimulator {
     if (!this.requirements.has(requirementId)) {
       return this.error(404, "NOT_FOUND", "Requirement not found", undefined, traceId);
     }
-    const items = this.reviews
-      .filter((review) => review.requirement_id === requirementId)
-      .map((review) => ({ ...review, allowed_actions: ["view"] }));
-    return this.list(items, traceId);
+    return this.list(this.reviews.filter((review) => review.requirement_id === requirementId), traceId);
   }
 
   private getReview(id: string, traceId: string): CollabRawResponse {
@@ -879,7 +943,7 @@ export class CollabContractSimulator {
     if (visibility) return visibility;
     const review = this.reviews.find((item) => item.id === id);
     if (!review) return this.error(404, "NOT_FOUND", "Review not found", undefined, traceId);
-    return this.ok({ ...review, allowed_actions: ["view"] }, ["view"], traceId);
+    return this.ok(review, ["view"], traceId);
   }
 
   private createReview(
@@ -898,8 +962,8 @@ export class CollabContractSimulator {
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
     const result = asString(body.result);
     const opinion = asString(body.opinion);
-    if (!["passed", "changes_requested", "rejected"].includes(result)) {
-      return this.error(400, "INVALID_FIELD", "result must be passed, changes_requested or rejected", "result", traceId);
+    if (!["passed", "returned", "rejected"].includes(result)) {
+      return this.error(400, "INVALID_FIELD", "result must be passed, returned or rejected", "result", traceId);
     }
     if (!opinion.trim()) return this.error(400, "INVALID_FIELD", "opinion is required", "opinion", traceId);
     return this.replay(request, () => {
@@ -911,11 +975,10 @@ export class CollabContractSimulator {
         result,
         opinion: opinion.trim(),
         reviewer_id: this.actor?.id,
-        reviewer_name: this.actor?.name,
+        reviewer_type: this.actor?.type ?? "user",
         created_at: this.now(),
         rev: 1,
-        scope: requirement.scope,
-        allowed_actions: ["view"],
+        ...(requirement.scope ? { scope: requirement.scope } : {}),
       };
       this.reviews.push(review);
       requirement.updated_at = this.now();
@@ -939,7 +1002,9 @@ export class CollabContractSimulator {
     const requirementId = query.get("requirement_id");
     const items = this.baselines
       .filter((baseline) => !requirementId || baseline.requirement_id === requirementId)
-      .map((baseline) => this.presentBaseline(baseline));
+      .map((baseline) =>
+        this.presentBaseline(baseline, this.requirements.get(baseline.requirement_id)?.title),
+      );
     return this.list(items, traceId);
   }
 
@@ -948,17 +1013,14 @@ export class CollabContractSimulator {
     if (visibility) return visibility;
     const baseline = this.baselines.find((b) => b.id === id);
     if (!baseline) return this.error(404, "NOT_FOUND", "Baseline not found", undefined, traceId);
-    return this.ok(this.presentBaseline(baseline), this.baselineAllowedActions(baseline), traceId);
+    const title = this.requirements.get(baseline.requirement_id)?.title;
+    return this.ok(this.presentBaseline(baseline, title), this.baselineAllowedActions(baseline), traceId);
   }
 
-  private createBaseline(
-    body: Record<string, unknown>,
-    request: CollabRequest,
-    traceId: string,
-  ): CollabRawResponse {
+  private createBaseline(body: Record<string, unknown>, request: CollabRequest, traceId: string): CollabRawResponse {
     const actionError = this.authorizeAction("baseline.create", "POST", "/baselines", traceId);
     if (actionError) return actionError;
-    const bad = unknownField(body, new Set(["scope", "requirement_id", "snapshot", "target", "proof"]));
+    const bad = unknownField(body, new Set(["scope", "requirement_id", "snapshot", "target", "proof", "title", "acceptance_refs"]));
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
     const scopeResult = this.validateScope(body.scope);
     if (scopeResult !== "ok") return this.error(400, "INVALID_FIELD", "Invalid scope", scopeResult, traceId);
@@ -966,56 +1028,44 @@ export class CollabContractSimulator {
     if (!requirementId) return this.error(400, "INVALID_FIELD", "requirement_id is required", "requirement_id", traceId);
     const requirement = this.requirements.get(requirementId);
     if (!requirement) return this.error(404, "NOT_FOUND", "Requirement not found", undefined, traceId);
-    if (this.currentBaseline(requirementId)) {
-      return this.error(
-        409,
-        "INVALID_EDGE",
-        "A confirmed baseline already exists; create a change request instead",
-        "requirement_id",
-        traceId,
-      );
-    }
-    const normalized = normalizeSnapshot(body.snapshot);
+    const normalized = normalizeSnapshot(body.snapshot ?? {});
     if (!normalized.snapshot) {
       return this.error(400, "INVALID_FIELD", "Invalid snapshot", normalized.error, traceId);
     }
-    const missing = snapshotMissingField(normalized.snapshot);
-    if (missing) {
-      return this.error(400, "INVALID_FIELD", `${missing} is required in the baseline snapshot`, `snapshot.${missing}`, traceId);
-    }
-    const target = asString(body.target);
-    if (!target) return this.error(400, "INVALID_FIELD", "target is required", "target", traceId);
+    const snapshot = { ...normalized.snapshot };
+    snapshot.title = asString(body.title).trim() || snapshot.title || requirement.title;
+    snapshot.target = asString(body.target).trim() || snapshot.target || "baseline_confirmed";
+    if (!snapshot.title) return this.error(400, "INVALID_FIELD", "title is required", "title", traceId);
+    if (!snapshot.target) return this.error(400, "INVALID_FIELD", "target is required", "target", traceId);
     const proofResult = normalizeProof(body.proof, false);
     if (proofResult.error) return this.error(400, "INVALID_FIELD", "Invalid proof", proofResult.error, traceId);
+    const refs = normalizeAcceptanceRefs(body.acceptance_refs);
+    if (!refs) return this.error(400, "INVALID_FIELD", "Invalid acceptance_refs", "acceptance_refs", traceId);
     return this.replay(request, () => {
-      const existing = this.baselinesFor(requirementId);
-      const no = existing.reduce((max, baseline) => Math.max(max, baseline.no), 0) + 1;
       const baseline: Baseline = {
         id: this.uuid(),
         requirement_id: requirementId,
         requirement_title: requirement.title,
-        no,
-        status: "draft",
-        snapshot: { ...normalized.snapshot!, title: normalized.snapshot!.title || requirement.title },
-        target,
+        no: 0,
+        state: "draft",
+        title: snapshot.title,
+        snapshot,
+        target: snapshot.target,
         proof: proofResult.proof,
+        acceptance_refs: refs,
         confirmed_by: null,
         confirmed_at: null,
         source_change_id: null,
-        supersedes_baseline_id: null,
-        superseded_by_baseline_id: null,
-        event_id: null,
-        sync_status: null,
+        source_baseline_id: null,
         scope: requirement.scope,
         rev: 1,
         created_by: this.actor?.id,
         created_by_name: this.actor?.name,
         created_at: this.now(),
         updated_at: this.now(),
-        allowed_actions: [],
       };
       this.baselines.push(baseline);
-      return this.ok(this.presentBaseline(baseline), this.baselineAllowedActions(baseline), traceId);
+      return this.ok(this.presentBaseline(baseline, requirement.title), this.baselineAllowedActions(baseline), traceId, 201);
     });
   }
 
@@ -1027,34 +1077,33 @@ export class CollabContractSimulator {
   ): CollabRawResponse {
     const visibility = this.authorizeRead("baseline.read", "POST", `/baselines/${id}/confirm`, traceId);
     if (visibility) return visibility;
-    const actionError = this.authorizeAction("baseline.confirm", "POST", `/baselines/${id}/confirm`, traceId, {
-      humanOnly: true,
-    });
+    const actionError = this.authorizeAction("baseline.confirm", "POST", `/baselines/${id}/confirm`, traceId, { humanOnly: true });
     if (actionError) return actionError;
     const baseline = this.baselines.find((b) => b.id === id);
     if (!baseline) return this.error(404, "NOT_FOUND", "Baseline not found", undefined, traceId);
     const bad = unknownField(body, new Set(["proof"]));
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
     const proofResult = normalizeProof(body.proof, true);
-    if (!proofResult.proof) {
-      return this.error(400, "INVALID_FIELD", "proof is required", proofResult.error, traceId);
-    }
+    if (!proofResult.proof) return this.error(400, "INVALID_FIELD", "proof is required", proofResult.error, traceId);
     return this.replay(request, () => {
-      if (baseline.status !== "draft") {
-        return this.error(409, "INVALID_FIELD", "Baseline is immutable after confirmation; create a change request", undefined, traceId);
-      }
-      if (!baseline.source_change_id && this.currentBaseline(baseline.requirement_id)) {
-        return this.error(
-          409,
-          "INVALID_EDGE",
-          "A confirmed baseline already exists; create a change request instead",
-          "requirement_id",
-          traceId,
-        );
-      }
       const ifMatch = this.checkIfMatch(baseline.rev, request, traceId);
       if (ifMatch) return ifMatch;
+      if (baseline.state !== "draft") {
+        return this.error(422, "INVALID_EDGE", "Only draft baselines can be confirmed", "state", traceId);
+      }
+      if (this.currentBaseline(baseline.requirement_id)) {
+        return this.error(422, "INVALID_EDGE", "A confirmed baseline already exists; create a change request instead", "requirement_id", traceId);
+      }
       const requirement = this.requirements.get(baseline.requirement_id);
+      const reviews = this.reviews.filter((review) => review.requirement_id === baseline.requirement_id);
+      const latest = reviews.at(-1);
+      if (!latest || latest.result !== "passed") {
+        return this.error(422, "EVIDENCE_REQUIRED", "baseline confirmation requires a passed review", undefined, traceId);
+      }
+      const missing = missingFinalSnapshotField(baseline.snapshot);
+      if (missing) {
+        return this.error(400, "INVALID_FIELD", `${missing} is required`, `snapshot.${missing}`, traceId);
+      }
       const result = this.confirmBaselineRecord(baseline, requirement, proofResult.proof!, traceId);
       return this.ok(result, ["view", "history"], traceId);
     });
@@ -1062,28 +1111,28 @@ export class CollabContractSimulator {
 
   private confirmBaselineRecord(
     baseline: Baseline,
-    requirement: RequirementRecord | undefined,
+    requirement: CollabRequirement | undefined,
     proof: Proof,
     traceId: string,
+    opts: { sourceBaselineId?: string; sourceChangeId?: string } = {},
   ): BaselineConfirmResult {
+    const confirmedAt = this.now();
+    const nextNo = this.baselinesFor(baseline.requirement_id).reduce((max, b) => Math.max(max, b.no), 0) + 1;
     for (const other of this.baselines) {
-      if (
-        other.id !== baseline.id &&
-        other.requirement_id === baseline.requirement_id &&
-        other.status === "confirmed"
-      ) {
-        other.status = "superseded";
-        other.superseded_by_baseline_id = baseline.id;
+      if (other.id !== baseline.id && other.requirement_id === baseline.requirement_id && other.state === "confirmed") {
+        other.state = "superseded";
         other.rev += 1;
-        other.updated_at = this.now();
+        other.updated_at = confirmedAt;
       }
     }
-    const confirmedAt = this.now();
-    baseline.status = "confirmed";
+    baseline.no = nextNo;
+    baseline.state = "confirmed";
     baseline.proof = proof;
     baseline.confirmed_by = this.actor?.id ?? null;
     baseline.confirmed_by_name = this.actor?.name ?? null;
     baseline.confirmed_at = confirmedAt;
+    baseline.source_baseline_id = opts.sourceBaselineId ?? baseline.source_baseline_id ?? null;
+    baseline.source_change_id = opts.sourceChangeId ?? baseline.source_change_id ?? null;
     baseline.rev += 1;
     baseline.updated_at = confirmedAt;
     const event = this.emit({
@@ -1091,31 +1140,24 @@ export class CollabContractSimulator {
       requirementId: baseline.requirement_id,
       scope: baseline.scope ?? requirement?.scope,
       traceId,
-      refs: { requirement_id: baseline.requirement_id, baseline_id: baseline.id, ...(baseline.source_change_id ? { change_id: baseline.source_change_id } : {}) },
+      refs: {
+        requirement_id: baseline.requirement_id,
+        baseline_id: baseline.id,
+        ...(baseline.source_change_id ? { change_id: baseline.source_change_id } : {}),
+      },
       payload: {
         baseline_id: baseline.id,
         requirement_id: baseline.requirement_id,
         no: baseline.no,
-        source_version: this.nextSourceVersion(baseline.requirement_id),
+        source_version: Math.max(1, nextNo - 1),
         snapshot: baseline.snapshot,
         target: baseline.target,
-        acceptance_refs: [],
+        acceptance_refs: baseline.acceptance_refs,
         proof,
       },
     });
-    baseline.event_id = event.event_id;
-    baseline.sync_status = "pending";
     if (requirement) {
-      requirement.current_baseline_id = baseline.id;
-      requirement.current_baseline_no = baseline.no;
-      requirement.baseline_confirmed = true;
-      if (!MATERIALIZED_STATES.has(requirement.state) || requirement.state === "baselined") {
-        if (["reviewing", "to_baseline_confirm", "clarifying", "draft"].includes(requirement.state)) {
-          requirement.state = "baselined";
-          requirement.allowed_transitions = allowedTransitions("baselined");
-          requirement.reopen_transitions = reopenTransitionsFor("baselined");
-        }
-      }
+      requirement.current_baseline = baseline.id;
       requirement.rev += 1;
       requirement.updated_at = confirmedAt;
     }
@@ -1129,26 +1171,14 @@ export class CollabContractSimulator {
     };
   }
 
-  private nextSourceVersion(requirementId: string): number {
-    const confirmed = this.baselines.filter(
-      (b) => b.requirement_id === requirementId && b.status === "confirmed",
-    );
-    const maxNo = confirmed.reduce((max, b) => Math.max(max, b.no), 0);
-    return Math.max(1, maxNo);
-  }
-
   // --- changes -----------------------------------------------------------
-
-  private changeRequirementId(change: ChangeRequest): string {
-    return change.requirement_id;
-  }
 
   private listChanges(query: URLSearchParams, traceId: string): CollabRawResponse {
     const visibility = this.authorizeRead("change.read", "GET", "/changes", traceId);
     if (visibility) return visibility;
     const requirementId = query.get("requirement_id");
     const items = this.changes
-      .filter((change) => !requirementId || this.changeRequirementId(change) === requirementId)
+      .filter((change) => !requirementId || change.requirement_id === requirementId)
       .map((change) => this.presentChange(change));
     return this.list(items, traceId);
   }
@@ -1164,7 +1194,7 @@ export class CollabContractSimulator {
   private createChange(body: Record<string, unknown>, request: CollabRequest, traceId: string): CollabRawResponse {
     const actionError = this.authorizeAction("change.create", "POST", "/changes", traceId);
     if (actionError) return actionError;
-    const bad = unknownField(body, new Set(["scope", "from_id", "reason", "delta", "impact"]));
+    const bad = unknownField(body, new Set(["scope", "requirement_id", "from_id", "reason", "delta", "impact", "kind"]));
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
     const scopeResult = this.validateScope(body.scope);
     if (scopeResult !== "ok") return this.error(400, "INVALID_FIELD", "Invalid scope", scopeResult, traceId);
@@ -1174,56 +1204,50 @@ export class CollabContractSimulator {
     if (!reason.trim()) return this.error(400, "INVALID_FIELD", "reason is required", "reason", traceId);
     const source = this.baselines.find((b) => b.id === fromId);
     if (!source) return this.error(404, "NOT_FOUND", "Source baseline not found", undefined, traceId);
+    if (source.state !== "confirmed") {
+      return this.error(422, "INVALID_EDGE", "change requests must start from a confirmed baseline", "from_id", traceId);
+    }
     const requirement = this.requirements.get(source.requirement_id);
     if (!requirement) return this.error(404, "NOT_FOUND", "Requirement not found", undefined, traceId);
-    const current = this.currentBaseline(requirement.id);
-    if (!current) {
-      return this.error(409, "BASELINE_REQUIRED", "Operation requires a confirmed baseline", undefined, traceId);
+    if (body.requirement_id !== undefined && asString(body.requirement_id) !== source.requirement_id) {
+      return this.error(422, "SCOPE_MISMATCH", "requirement_id does not match the source baseline", "requirement_id", traceId);
     }
-    if (current.id !== source.id) {
-      return this.error(409, "REV_CONFLICT", "Source baseline is not the current confirmed baseline", "from_id", traceId);
+    if (requirement.current_baseline !== source.id) {
+      return this.error(422, "INVALID_EDGE", "change requests must start from the current confirmed baseline", "from_id", traceId);
     }
-    const deltaResult = normalizeDelta(body.delta, source.snapshot);
-    if (!deltaResult.delta) {
-      return this.error(400, "INVALID_FIELD", "Invalid delta", deltaResult.error, traceId);
+    const deltaResult = normalizeDelta(body.delta);
+    if (!deltaResult.delta) return this.error(400, "INVALID_FIELD", "Invalid delta", deltaResult.error, traceId);
+    const impactResult = normalizeImpact(body.impact);
+    if (!impactResult.impact) return this.error(400, "INVALID_FIELD", "Invalid impact", impactResult.error, traceId);
+    const kind = asString(body.kind) || "standard";
+    if (!["standard", "temporary_insertion", "production_hotfix"].includes(kind)) {
+      return this.error(400, "INVALID_FIELD", "kind must be standard, temporary_insertion, or production_hotfix", "kind", traceId);
     }
-    const impact = normalizeImpact(body.impact);
-    if (!impact) return this.error(400, "INVALID_FIELD", "impact is required", "impact", traceId);
     return this.replay(request, () => {
       const change: ChangeRequest = {
         id: this.uuid(),
         requirement_id: requirement.id,
         from_id: source.id,
-        from_no: source.no,
-        to_baseline_id: null,
-        to_baseline_no: null,
+        to_id: null,
+        kind,
         reason: reason.trim(),
         delta: deltaResult.delta!,
-        impact,
-        status: "pending",
-        proposed_by: this.actor?.id ?? null,
-        proposed_by_name: this.actor?.name ?? null,
+        impact: impactResult.impact!,
+        state: "draft",
         decided_by: null,
         decided_by_name: null,
         decided_at: null,
-        proof: null,
-        event_id: null,
+        decision_proof: null,
+        archived: false,
         scope: requirement.scope,
         rev: 1,
+        created_by: this.actor?.id,
+        created_by_name: this.actor?.name,
         created_at: this.now(),
         updated_at: this.now(),
-        allowed_actions: [],
       };
       this.changes.push(change);
-      this.emit({
-        type: "demand.change.created",
-        requirementId: requirement.id,
-        scope: requirement.scope,
-        traceId,
-        refs: { requirement_id: requirement.id, change_id: change.id, baseline_id: source.id },
-        payload: { change_id: change.id, requirement_id: requirement.id, from_id: source.id },
-      });
-      return this.ok(this.presentChange(change), this.changeAllowedActions(change), traceId);
+      return this.ok(this.presentChange(change), this.changeAllowedActions(change), traceId, 201);
     });
   }
 
@@ -1239,33 +1263,52 @@ export class CollabContractSimulator {
     if (actionError) return actionError;
     const change = this.changes.find((c) => c.id === id);
     if (!change) return this.error(404, "NOT_FOUND", "Change request not found", undefined, traceId);
-    const bad = unknownField(body, new Set(["reason", "delta", "impact"]));
+    const bad = unknownField(body, new Set(["reason", "delta", "impact", "state"]));
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
+    if (body.reason === undefined && body.delta === undefined && body.impact === undefined && body.state === undefined) {
+      return this.error(400, "INVALID_FIELD", "at least one editable field is required", undefined, traceId);
+    }
+    if (change.archived) return this.error(422, "INVALID_EDGE", "archived change requests cannot be modified", undefined, traceId);
+    if (["confirmed", "rejected", "merged"].includes(change.state)) {
+      return this.error(422, "INVALID_EDGE", "decided change requests cannot be modified", undefined, traceId);
+    }
     const reason = body.reason === undefined ? change.reason : asString(body.reason);
     if (!reason.trim()) return this.error(400, "INVALID_FIELD", "reason is required", "reason", traceId);
     let delta = change.delta;
     if (body.delta !== undefined) {
-      const source = this.baselines.find((b) => b.id === change.from_id);
-      if (!source) return this.error(409, "REV_CONFLICT", "Source baseline is no longer available", "from_id", traceId);
-      const parsed = normalizeDelta(body.delta, source.snapshot);
+      const parsed = normalizeDelta(body.delta);
       if (!parsed.delta) return this.error(400, "INVALID_FIELD", "Invalid delta", parsed.error, traceId);
       delta = parsed.delta;
     }
     let impact = change.impact;
     if (body.impact !== undefined) {
       const parsed = normalizeImpact(body.impact);
-      if (!parsed) return this.error(400, "INVALID_FIELD", "Invalid impact", "impact", traceId);
-      impact = parsed;
+      if (!parsed.impact) return this.error(400, "INVALID_FIELD", "Invalid impact", parsed.error, traceId);
+      impact = parsed.impact;
+    }
+    let nextState = change.state;
+    if (body.state !== undefined) {
+      const to = asString(body.state).trim();
+      if (!CHANGE_STATES.has(to) || ["confirmed", "rejected", "merged"].includes(to)) {
+        return this.error(400, "INVALID_FIELD", "state must be draft, assessing, or pending_confirm", "state", traceId);
+      }
+      if (to !== change.state) {
+        const ok =
+          (change.state === "draft" && to === "assessing") ||
+          (change.state === "assessing" && to === "pending_confirm");
+        if (!ok) {
+          return this.error(422, "INVALID_EDGE", `change state transition from ${change.state} to ${to} is not allowed`, "state", traceId);
+        }
+      }
+      nextState = to;
     }
     return this.replay(request, () => {
-      if (!["draft", "assessing", "pending"].includes(change.status)) {
-        return this.error(409, "INVALID_FIELD", "Only unconfirmed change requests can be edited", undefined, traceId);
-      }
       const ifMatch = this.checkIfMatch(change.rev, request, traceId);
       if (ifMatch) return ifMatch;
       change.reason = reason.trim();
       change.delta = delta;
       change.impact = impact;
+      change.state = nextState;
       change.rev += 1;
       change.updated_at = this.now();
       return this.ok(this.presentChange(change), this.changeAllowedActions(change), traceId);
@@ -1279,13 +1322,14 @@ export class CollabContractSimulator {
     if (actionError) return actionError;
     const change = this.changes.find((c) => c.id === id);
     if (!change) return this.error(404, "NOT_FOUND", "Change request not found", undefined, traceId);
+    if (change.archived) return this.error(422, "INVALID_EDGE", "change request is already archived", undefined, traceId);
+    if (["confirmed", "rejected", "merged"].includes(change.state)) {
+      return this.error(422, "INVALID_EDGE", "only unconfirmed change requests can be archived", undefined, traceId);
+    }
     return this.replay(request, () => {
-      if (!["draft", "assessing", "pending"].includes(change.status)) {
-        return this.error(409, "INVALID_FIELD", "Only unconfirmed change drafts can be archived", undefined, traceId);
-      }
       const ifMatch = this.checkIfMatch(change.rev, request, traceId);
       if (ifMatch) return ifMatch;
-      change.status = "closed";
+      change.archived = true;
       change.rev += 1;
       change.updated_at = this.now();
       return this.ok(this.presentChange(change), this.changeAllowedActions(change), traceId);
@@ -1300,93 +1344,86 @@ export class CollabContractSimulator {
   ): CollabRawResponse {
     const visibility = this.authorizeRead("change.read", "POST", `/changes/${id}/decide`, traceId);
     if (visibility) return visibility;
-    const actionError = this.authorizeAction("change.decide", "POST", `/changes/${id}/decide`, traceId, {
-      humanOnly: true,
-    });
+    const actionError = this.authorizeAction("change.decide", "POST", `/changes/${id}/decide`, traceId, { humanOnly: true });
     if (actionError) return actionError;
     const change = this.changes.find((c) => c.id === id);
     if (!change) return this.error(404, "NOT_FOUND", "Change request not found", undefined, traceId);
     const bad = unknownField(body, new Set(["result", "proof"]));
     if (bad) return this.error(400, "INVALID_FIELD", `Unknown field ${bad}`, bad, traceId);
-    const result = asString(body.result);
-    if (result !== "approved" && result !== "rejected") {
-      return this.error(400, "INVALID_FIELD", "result must be approved or rejected", "result", traceId);
+    const rawResult = asString(body.result).toLowerCase();
+    const result = ["approve", "approved", "confirm", "confirmed"].includes(rawResult)
+      ? "confirmed"
+      : ["reject", "rejected"].includes(rawResult)
+        ? "rejected"
+        : null;
+    if (!result) {
+      return this.error(400, "INVALID_FIELD", "result must be approve or reject", "result", traceId);
     }
     const proofResult = normalizeProof(body.proof, true);
     if (!proofResult.proof) return this.error(400, "INVALID_FIELD", "proof is required", proofResult.error, traceId);
+    if (change.archived) return this.error(422, "INVALID_EDGE", "archived change requests cannot be decided", undefined, traceId);
+    if (change.state !== "pending_confirm") {
+      return this.error(422, "INVALID_EDGE", "only pending_confirm change requests can be decided", "state", traceId);
+    }
     return this.replay(request, () => {
-      if (!["draft", "assessing", "pending"].includes(change.status)) {
-        return this.error(409, "INVALID_EDGE", `Change request is already ${change.status}`, undefined, traceId);
-      }
       const ifMatch = this.checkIfMatch(change.rev, request, traceId);
       if (ifMatch) return ifMatch;
       const requirement = this.requirements.get(change.requirement_id);
       if (result === "rejected") {
-        change.status = "rejected";
+        change.state = "rejected";
         change.decided_by = this.actor?.id ?? null;
         change.decided_by_name = this.actor?.name ?? null;
         change.decided_at = this.now();
-        change.proof = proofResult.proof!;
+        change.decision_proof = proofResult.proof!;
         change.rev += 1;
         change.updated_at = change.decided_at;
-        this.emit({
-          type: "demand.change.rejected",
-          requirementId: change.requirement_id,
-          scope: change.scope,
-          traceId,
-          refs: { requirement_id: change.requirement_id, change_id: change.id, baseline_id: change.from_id },
-          payload: { change_id: change.id, from_id: change.from_id, result: "rejected" },
-        });
-        const decision: ChangeDecideResult = {
-          change_id: change.id,
-          status: "rejected",
-          baseline_id: null,
-          baseline_no: null,
-          event_id: null,
-          decided_by: change.decided_by,
-          decided_at: change.decided_at,
-        };
-        return this.ok(decision, ["view"], traceId);
+        return this.ok(this.presentChange(change), this.changeAllowedActions(change), traceId);
       }
       const source = this.baselines.find((b) => b.id === change.from_id);
-      if (!source || source.status !== "confirmed") {
+      if (!source || source.state !== "confirmed" || source.id !== requirement?.current_baseline) {
         return this.error(409, "REV_CONFLICT", "Source baseline is no longer current", "from_id", traceId);
       }
-      const nextNo = this.baselinesFor(change.requirement_id).reduce((max, b) => Math.max(max, b.no), 0) + 1;
+      const snapshot = applyDeltaToSnapshot(source.snapshot, change.delta);
+      if (change.delta.acceptance_refs === undefined) {
+        // source acceptance refs are preserved
+      }
+      const missing = missingFinalSnapshotField(snapshot);
+      if (missing) {
+        return this.error(400, "INVALID_FIELD", `${missing} is required`, `snapshot.${missing}`, traceId);
+      }
       const nextBaseline: Baseline = {
         id: this.uuid(),
         requirement_id: change.requirement_id,
         requirement_title: requirement?.title ?? source.requirement_title,
-        no: nextNo,
-        status: "draft",
-        snapshot: { ...applyDeltaToSnapshot(source.snapshot, change.delta), title: source.snapshot.title || requirement?.title || "" },
-        target: source.target,
+        no: 0,
+        state: "draft",
+        title: snapshot.title || requirement?.title || "",
+        snapshot,
+        target: snapshot.target || source.target,
         proof: proofResult.proof!,
+        acceptance_refs: change.delta.acceptance_refs ?? [...source.acceptance_refs],
         confirmed_by: null,
         confirmed_at: null,
         source_change_id: change.id,
-        supersedes_baseline_id: source.id,
-        superseded_by_baseline_id: null,
-        event_id: null,
-        sync_status: null,
+        source_baseline_id: source.id,
         scope: source.scope,
         rev: 1,
         created_by: this.actor?.id,
         created_by_name: this.actor?.name,
         created_at: this.now(),
         updated_at: this.now(),
-        allowed_actions: [],
       };
       this.baselines.push(nextBaseline);
-      const confirmed = this.confirmBaselineRecord(nextBaseline, requirement, proofResult.proof!, traceId);
-      change.status = "confirmed";
-      change.to_baseline_id = nextBaseline.id;
-      change.to_baseline_no = nextNo;
-      change.event_id = confirmed.event_id;
+      const confirmed = this.confirmBaselineRecord(nextBaseline, requirement, proofResult.proof!, traceId, {
+        sourceBaselineId: source.id,
+        sourceChangeId: change.id,
+      });
+      change.state = "confirmed";
+      change.to_id = nextBaseline.id;
       change.decided_by = this.actor?.id ?? null;
       change.decided_by_name = this.actor?.name ?? null;
       change.decided_at = confirmed.confirmed_at;
-      change.proof = proofResult.proof!;
+      change.decision_proof = proofResult.proof!;
       change.rev += 1;
       change.updated_at = confirmed.confirmed_at;
       this.emit({
@@ -1395,18 +1432,15 @@ export class CollabContractSimulator {
         scope: change.scope,
         traceId,
         refs: { requirement_id: change.requirement_id, change_id: change.id, baseline_id: nextBaseline.id },
-        payload: { change_id: change.id, baseline_id: nextBaseline.id, no: nextNo },
+        payload: { change_id: change.id, baseline_id: nextBaseline.id, no: confirmed.no },
       });
       const decision: ChangeDecideResult = {
-        change_id: change.id,
-        status: "confirmed",
+        ...this.presentChange(change),
         baseline_id: nextBaseline.id,
-        baseline_no: nextNo,
         event_id: confirmed.event_id,
-        decided_by: change.decided_by,
-        decided_at: confirmed.confirmed_at,
+        no: confirmed.no,
       };
-      return this.ok(decision, ["view", "compare", "history"], traceId);
+      return this.ok(decision, ["view", "history"], traceId);
     });
   }
 
@@ -1432,11 +1466,7 @@ export class CollabContractSimulator {
       schema_version: "v0.1",
       type: input.type,
       actor: this.actor
-        ? {
-            type: this.actor.type,
-            id: this.actor.id,
-            ...(this.actor.name ? { name: this.actor.name } : {}),
-          }
+        ? { type: this.actor.type, id: this.actor.id, ...(this.actor.name ? { name: this.actor.name } : {}) }
         : { type: "system", id: null },
       occurred_at: this.now(),
       trace_id: input.traceId,
@@ -1468,24 +1498,6 @@ export class CollabContractSimulator {
 function parseClock(value: string): number {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : Date.parse("2026-12-27T10:00:00Z");
-}
-
-const REOPEN_SOURCE_STATES = new Set(["rejected", "cancelled", "closed", "suspended", "done"]);
-
-function reopenTransitionsFor(state: string, transitions: string[] = allowedTransitions(state)): string[] {
-  if (!REOPEN_SOURCE_STATES.has(state)) return [];
-  return transitions.filter((to) => !REOPEN_SOURCE_STATES.has(to));
-}
-
-function allowedTransitions(state: string): string[] {
-  if (state === "closed") return ["reviewing", "suspended"];
-  if (state === "suspended") return ["reviewing", "closed"];
-  if (state === "rejected" || state === "cancelled") return ["clarifying", "reviewing"];
-  if (state === "done") return ["reviewing", "closed"];
-  if (state === "reviewing" || state === "to_baseline_confirm" || state === "draft" || state === "clarifying") {
-    return ["to_baseline_confirm", "suspended", "closed"];
-  }
-  return ["suspended", "closed"];
 }
 
 export function createSimulatedCollabClient(options: SimulatorOptions = {}): {

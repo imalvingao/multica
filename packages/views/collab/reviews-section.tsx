@@ -36,7 +36,7 @@ import {
   formatDateTime,
 } from "./shared";
 
-const REVIEW_RESULTS = ["passed", "changes_requested", "rejected"] as const;
+const REVIEW_RESULTS = ["passed", "returned", "rejected"] as const;
 
 export function CreateReviewDialog({
   requirementId,
@@ -196,8 +196,8 @@ export function ReviewsPanel({
   const hintKey =
     latest?.result === "passed"
       ? "passed_hint"
-      : latest?.result === "changes_requested"
-        ? "changes_hint"
+      : latest?.result === "returned"
+        ? "returned_hint"
         : latest?.result === "rejected"
           ? "rejected_hint"
           : null;
@@ -220,8 +220,8 @@ export function ReviewsPanel({
           <AlertDescription>
             {hintKey === "passed_hint"
               ? t(($) => $.reviews.passed_hint)
-              : hintKey === "changes_hint"
-                ? t(($) => $.reviews.changes_hint)
+              : hintKey === "returned_hint"
+                ? t(($) => $.reviews.returned_hint)
                 : t(($) => $.reviews.rejected_hint)}
           </AlertDescription>
         </Alert>

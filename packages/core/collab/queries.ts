@@ -6,6 +6,7 @@ import type {
   CollabEvent,
   CollabRequirement,
   CollabScope,
+  CollabTemplate,
   ReviewRecord,
 } from "./types";
 
@@ -36,6 +37,8 @@ export const collabKeys = {
     [...collabKeys.all(ctx), "change", changeId] as const,
   events: (ctx: CollabQueryContext, requirementId?: string) =>
     [...collabKeys.all(ctx), "events", requirementId ?? "__all__"] as const,
+  template: (ctx: CollabQueryContext, templateId: string) =>
+    [...collabKeys.all(ctx), "template", templateId] as const,
 };
 
 export function collabRequirementOptions(client: CollabClient, ctx: CollabQueryContext, requirementId: string) {
@@ -43,6 +46,14 @@ export function collabRequirementOptions(client: CollabClient, ctx: CollabQueryC
     queryKey: collabKeys.requirement(ctx, requirementId),
     queryFn: async (): Promise<CollabRequirement> => (await client.getRequirement(requirementId)).data,
     enabled: !!requirementId,
+  });
+}
+
+export function collabTemplateOptions(client: CollabClient, ctx: CollabQueryContext, templateId: string) {
+  return queryOptions({
+    queryKey: collabKeys.template(ctx, templateId),
+    queryFn: async (): Promise<CollabTemplate> => (await client.getTemplate(templateId)).data,
+    enabled: !!templateId,
   });
 }
 
@@ -58,11 +69,13 @@ export function collabBaselinesOptions(
   client: CollabClient,
   ctx: CollabQueryContext,
   requirementId?: string,
+  scopeOverride?: CollabScope,
 ) {
+  const scopedCtx = scopeOverride ? { ...ctx, scope: scopeOverride } : ctx;
   return queryOptions({
-    queryKey: collabKeys.baselines(ctx, requirementId),
+    queryKey: collabKeys.baselines(scopedCtx, requirementId),
     queryFn: async (): Promise<Baseline[]> =>
-      (await client.listBaselines({ requirementId, scope: ctx.scope })).items,
+      (await client.listBaselines({ requirementId, scope: scopedCtx.scope })).items,
   });
 }
 
@@ -74,11 +87,17 @@ export function collabBaselineOptions(client: CollabClient, ctx: CollabQueryCont
   });
 }
 
-export function collabChangesOptions(client: CollabClient, ctx: CollabQueryContext, requirementId?: string) {
+export function collabChangesOptions(
+  client: CollabClient,
+  ctx: CollabQueryContext,
+  requirementId?: string,
+  scopeOverride?: CollabScope,
+) {
+  const scopedCtx = scopeOverride ? { ...ctx, scope: scopeOverride } : ctx;
   return queryOptions({
-    queryKey: collabKeys.changes(ctx, requirementId),
+    queryKey: collabKeys.changes(scopedCtx, requirementId),
     queryFn: async (): Promise<ChangeRequest[]> =>
-      (await client.listChanges({ requirementId, scope: ctx.scope })).items,
+      (await client.listChanges({ requirementId, scope: scopedCtx.scope })).items,
   });
 }
 
@@ -90,11 +109,17 @@ export function collabChangeOptions(client: CollabClient, ctx: CollabQueryContex
   });
 }
 
-export function collabEventsOptions(client: CollabClient, ctx: CollabQueryContext, requirementId?: string) {
+export function collabEventsOptions(
+  client: CollabClient,
+  ctx: CollabQueryContext,
+  requirementId?: string,
+  scopeOverride?: CollabScope,
+) {
+  const scopedCtx = scopeOverride ? { ...ctx, scope: scopeOverride } : ctx;
   return queryOptions({
-    queryKey: collabKeys.events(ctx, requirementId),
+    queryKey: collabKeys.events(scopedCtx, requirementId),
     queryFn: async (): Promise<CollabEvent[]> =>
-      (await client.listEvents({ requirementId, scope: ctx.scope })).items,
+      (await client.listEvents({ requirementId, scope: scopedCtx.scope })).items,
   });
 }
 
@@ -112,10 +137,10 @@ export interface BaselineGate {
  */
 export function deriveBaselineGate(baselines: Baseline[]): BaselineGate {
   const confirmed = baselines
-    .filter((baseline) => baseline.status === "confirmed")
+    .filter((baseline) => baseline.state === "confirmed")
     .sort((a, b) => b.no - a.no);
   const current = confirmed[0] ?? null;
-  const drafts = baselines.filter((baseline) => baseline.status === "draft").sort((a, b) => b.no - a.no);
+  const drafts = baselines.filter((baseline) => baseline.state === "draft").sort((a, b) => a.no - b.no);
   return {
     blocked: !current,
     current,

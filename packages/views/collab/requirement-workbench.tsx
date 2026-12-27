@@ -21,10 +21,13 @@ import {
   canAct,
   collabBaselinesOptions,
   collabRequirementOptions,
+  collabTemplateOptions,
   deriveBaselineGate,
   isRequirementReopenTarget,
+  requirementAllowedTransitions,
   requirementReopenTargets,
   type CollabRequirement,
+  type CollabTemplate,
 } from "@multica/core/collab";
 import { AppLink } from "../navigation";
 import { useT } from "../i18n";
@@ -45,11 +48,13 @@ import {
 
 function TransitionDialog({
   requirement,
+  allowedTransitions,
   to,
   open,
   onOpenChange,
 }: {
   requirement: CollabRequirement;
+  allowedTransitions: string[];
   to: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -71,9 +76,9 @@ function TransitionDialog({
       ),
   });
 
-  const reopen = isRequirementReopenTarget(current, to);
+  const reopen = isRequirementReopenTarget(current, allowedTransitions, to);
   const transitionAllowed =
-    canAct(current.allowed_actions, "transition") && (current.allowed_transitions ?? []).includes(to);
+    canAct(current.allowed_actions, "transition") && allowedTransitions.includes(to);
 
   const handleReload = async () => {
     setError(null);
@@ -160,19 +165,23 @@ function TransitionDialog({
 
 export function RequirementLifecycle({
   requirement,
+  template,
 }: {
   requirement: CollabRequirement;
+  template?: CollabTemplate | null;
 }) {
   const { t } = useT("collab");
   const label = useCollabLabel();
   const [pendingTo, setPendingTo] = useState<string | null>(null);
-  const transitions = requirement.allowed_transitions ?? [];
+  const transitions = requirementAllowedTransitions(requirement, template);
   const canTransition = canAct(requirement.allowed_actions, "transition");
   const visible = canTransition ? transitions : [];
-  const reopenTargets = canTransition ? requirementReopenTargets(requirement) : [];
+  const reopenTargets = canTransition ? requirementReopenTargets(requirement, transitions) : [];
 
   const buttonLabel = (to: string) => {
-    if (reopenTargets.includes(to)) return t(($) => $.workbench.transition_reopen);
+    if (reopenTargets.includes(to) && (to === "reviewing" || reopenTargets.length === 1)) {
+      return t(($) => $.workbench.transition_reopen);
+    }
     if (to === "closed") return t(($) => $.workbench.transition_close);
     if (to === "suspended") return t(($) => $.workbench.transition_suspend);
     const stateLabel = label(`states.${to}`) === `states.${to}` ? to : label(`states.${to}`);
@@ -212,6 +221,7 @@ export function RequirementLifecycle({
       {pendingTo ? (
         <TransitionDialog
           requirement={requirement}
+          allowedTransitions={transitions}
           to={pendingTo}
           open
           onOpenChange={(open) => {
@@ -236,9 +246,15 @@ export function RequirementWorkbench({
   const wsPaths = useCollabPaths();
   const [tab, setTab] = useState(initialTab);
   const requirementQuery = useQuery(collabRequirementOptions(client, ctx, requirementId));
-  const baselinesQuery = useQuery(collabBaselinesOptions(client, ctx, requirementId));
-
   const requirement = requirementQuery.data;
+  const baselinesQuery = useQuery({
+    ...collabBaselinesOptions(client, ctx, requirementId, requirement?.scope),
+    enabled: Boolean(requirement),
+  });
+  const templateQuery = useQuery({
+    ...collabTemplateOptions(client, ctx, requirement?.template_id ?? ""),
+    enabled: !!requirement?.template_id,
+  });
   const baselines = useMemo(() => baselinesQuery.data ?? [], [baselinesQuery.data]);
   const gate = deriveBaselineGate(baselines);
 
@@ -309,7 +325,7 @@ export function RequirementWorkbench({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <RequirementLifecycle requirement={requirement} />
+        <RequirementLifecycle requirement={requirement} template={templateQuery.data} />
         <div className="flex flex-col gap-2">
           {baselinesQuery.error ? (
             <CollabErrorAlert error={baselinesQuery.error} onReload={() => void baselinesQuery.refetch()} />
@@ -332,13 +348,21 @@ export function RequirementWorkbench({
           <ReviewsPanel requirementId={requirement.id} requirementRev={requirement.rev} />
         </TabsContent>
         <TabsContent value="baselines" className="mt-4">
-          <BaselinesPanel requirementId={requirement.id} requirementTitle={requirement.title} />
+          <BaselinesPanel
+            requirementId={requirement.id}
+            requirementTitle={requirement.title}
+            requirementScope={requirement.scope}
+          />
         </TabsContent>
         <TabsContent value="changes" className="mt-4">
-          <ChangesPanel requirementId={requirement.id} requirementTitle={requirement.title} />
+          <ChangesPanel
+            requirementId={requirement.id}
+            requirementTitle={requirement.title}
+            requirementScope={requirement.scope}
+          />
         </TabsContent>
         <TabsContent value="history" className="mt-4">
-          <HistoryPanel requirementId={requirement.id} />
+          <HistoryPanel requirementId={requirement.id} scope={requirement.scope} />
         </TabsContent>
       </Tabs>
     </div>

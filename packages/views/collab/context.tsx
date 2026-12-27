@@ -4,7 +4,6 @@ import { createContext, use, useCallback, useMemo, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query";
 import {
   collabClient,
-  collabKeys,
   makeScope,
   type CollabClient,
   type CollabQueryContext,
@@ -70,7 +69,11 @@ export function useInvalidateCollab() {
   const queryClient = useQueryClient();
   const ctx = useCollabQueryContext();
   return useCallback(
-    () => queryClient.invalidateQueries({ queryKey: collabKeys.all(ctx) }),
-    [queryClient, ctx],
+    () =>
+      // List queries may be keyed by the requirement's project scope rather
+      // than the workspace-scoped query context, so invalidate the workspace
+      // prefix to cover every collab scope.
+      queryClient.invalidateQueries({ queryKey: ["collab", ctx.workspaceId] }),
+    [queryClient, ctx.workspaceId],
   );
 }

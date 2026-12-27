@@ -1,22 +1,22 @@
 import { z } from "zod";
 import type {
+  AcceptanceRef,
   Baseline,
   BaselineConfirmResult,
   BaselineFieldKey,
+  BaselineRole,
   BaselineSnapshot,
   ChangeDecideResult,
   ChangeDelta,
-  ChangeDeltaField,
   ChangeImpactAssessment,
   ChangeRequest,
   CollabActor,
   CollabEvent,
   CollabRequirement,
   CollabScope,
-  HandoverTarget,
+  CollabTemplate,
   Proof,
   ReviewRecord,
-  RoleAssignment,
 } from "./types";
 
 const optionalString = z.preprocess(
@@ -38,11 +38,6 @@ const numberWithDefault = (fallback: number) =>
     z.number().default(fallback),
   );
 
-const nullableNumber = z.preprocess(
-  (value) => (typeof value === "number" && Number.isFinite(value) ? value : null),
-  z.number().nullable().default(null),
-);
-
 const stringList = z.preprocess((value) => {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
   if (typeof value === "string") {
@@ -59,61 +54,62 @@ const optionalStringList = z.preprocess((value) => {
   return undefined;
 }, z.array(z.string()).optional());
 
-const rolesSchema = z.preprocess((value) => {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => {
-        if (typeof item === "string") return parseRoleLine(item);
-        if (item && typeof item === "object") {
-          const rec = item as Record<string, unknown>;
-          const role = typeof rec.role === "string" ? rec.role : "";
-          const assignee =
-            typeof rec.assignee === "string"
-              ? rec.assignee
-              : typeof rec.user === "string"
-                ? rec.user
-                : typeof rec.id === "string"
-                  ? rec.id
-                  : "";
-          return role && assignee ? { role, assignee } : null;
-        }
-        return null;
-      })
-      .filter((item): item is RoleAssignment => item !== null);
-  }
-  if (typeof value === "string") return parseRoleLines(value);
-  return [];
-}, z.array(z.object({ role: z.string(), assignee: z.string() })).default([]));
-
-function parseRoleLine(line: string): RoleAssignment | null {
+function parseRoleLine(line: string): { role: string; users: string[] } | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
   const idx = trimmed.search(/[:=：]/);
-  if (idx <= 0) return null;
+  if (idx <= 0) {
+    return { role: trimmed, users: [] };
+  }
   const role = trimmed.slice(0, idx).trim();
-  const assignee = trimmed.slice(idx + 1).trim();
-  return role && assignee ? { role, assignee } : null;
+  const users = trimmed
+    .slice(idx + 1)
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return role ? { role, users } : null;
 }
 
-function parseRoleLines(value: string): RoleAssignment[] {
-  return value
-    .split(/\r?\n/)
-    .map(parseRoleLine)
-    .filter((item): item is RoleAssignment => item !== null);
-}
+const roleListSchema = z.preprocess((value) => {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/\r?\n/)
+      : [];
+  const out: { role: string; users: string[] }[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const parsed = parseRoleLine(item);
+      if (parsed) out.push(parsed);
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const role = typeof rec.role === "string" ? rec.role.trim() : "";
+      if (!role) continue;
+      let users: string[] = [];
+      if (Array.isArray(rec.users)) {
+        users = rec.users.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "");
+      } else if (typeof rec.assignee === "string" && rec.assignee.trim()) {
+        users = rec.assignee.split(",").map((entry) => entry.trim()).filter(Boolean);
+      } else if (typeof rec.user === "string" && rec.user.trim()) {
+        users = [rec.user.trim()];
+      }
+      out.push({ role, users });
+    }
+  }
+  return out;
+}, z.array(z.object({ role: z.string(), users: z.array(z.string()) })).default([]));
 
-const handoverTargetSchema = z.preprocess(
-  (value) => (value && typeof value === "object" ? value : {}),
-  z
-    .object({
-      project_id: optionalString,
-      scope: optionalString,
-    })
-    .default({})
-    .transform((value): HandoverTarget => ({
-      ...(value.project_id ? { project_id: value.project_id } : {}),
-      ...(value.scope ? { scope: value.scope } : {}),
-    })),
+const acceptanceRefSchema = z.object({
+  kind: stringWithDefault("stage_acceptance"),
+  criteria: stringWithDefault(""),
+  assignee: stringWithDefault(""),
+});
+
+const acceptanceRefsSchema = z.preprocess(
+  (value) => (Array.isArray(value) ? value : []),
+  z.array(acceptanceRefSchema).default([]),
 );
 
 export const CollabScopeSchema = z.object({
@@ -138,33 +134,41 @@ export const ProofSchema = z.object({
 export const BaselineSnapshotSchema = z
   .object({
     title: stringWithDefault(""),
-    objective: optionalString,
     goal: optionalString,
+    value: optionalString,
+    objective: optionalString,
     target: optionalString,
-    scope_boundary: stringWithDefault(""),
+    handover_target: optionalString,
+    scope_boundary: optionalString,
     acceptance_criteria: stringList,
     priority: stringWithDefault(""),
     constraints: stringList,
-    roles: rolesSchema,
+    roles: roleListSchema,
+    dependency_risks: stringList,
     dependencies_risks: stringList,
-    expected_at: stringWithDefault(""),
-    handover_target: handoverTargetSchema,
+    expected_at: optionalString,
+    expected_time: optionalString,
   })
   .transform((value): BaselineSnapshot => ({
     title: value.title,
-    objective: value.objective || value.goal || value.target || "",
-    scope_boundary: value.scope_boundary,
+    goal: value.goal || value.value || value.objective || "",
+    target: value.target || value.handover_target || "",
+    scope_boundary: value.scope_boundary ?? "",
     acceptance_criteria: value.acceptance_criteria,
     priority: value.priority,
     constraints: value.constraints,
     roles: value.roles,
-    dependencies_risks: value.dependencies_risks,
-    expected_at: value.expected_at,
-    handover_target: value.handover_target,
+    dependency_risks: value.dependency_risks.length > 0 ? value.dependency_risks : value.dependencies_risks,
+    expected_at: value.expected_at || value.expected_time || "",
   }));
 
 const nullableProof = z.preprocess(
-  (value) => (value && typeof value === "object" ? value : null),
+  (value) => {
+    if (!value || typeof value !== "object") return null;
+    const rec = value as Record<string, unknown>;
+    if (!rec.ref && !rec.type) return null;
+    return value;
+  },
   ProofSchema.nullable(),
 );
 
@@ -173,24 +177,24 @@ export const BaselineSchema = z
     id: z.string().min(1),
     requirement_id: stringWithDefault(""),
     requirement_title: optionalString,
-    no: numberWithDefault(1),
-    status: optionalString,
+    no: numberWithDefault(0),
     state: optionalString,
+    status: optionalString,
+    title: optionalString,
     snapshot: BaselineSnapshotSchema,
     target: stringWithDefault(""),
     proof: nullableProof,
+    acceptance_refs: acceptanceRefsSchema,
     confirmed_by: nullableString,
     confirmed_by_name: nullableString,
     confirmed_at: nullableString,
     source_change_id: nullableString,
-    supersedes_baseline_id: nullableString,
-    superseded_by_baseline_id: nullableString,
-    event_id: nullableString,
-    sync_status: nullableString,
+    source_baseline_id: nullableString,
     scope: z.preprocess((value) => (value && typeof value === "object" ? value : undefined), CollabScopeSchema.optional()),
     rev: numberWithDefault(1),
     created_by: optionalString,
     created_by_name: optionalString,
+    updated_by: optionalString,
     created_at: stringWithDefault(""),
     updated_at: stringWithDefault(""),
     allowed_actions: optionalStringList,
@@ -200,28 +204,28 @@ export const BaselineSchema = z
     requirement_id: value.requirement_id,
     ...(value.requirement_title ? { requirement_title: value.requirement_title } : {}),
     no: value.no,
-    status: normalizeBaselineStatus(value.status ?? value.state),
+    state: normalizeBaselineState(value.state ?? value.status),
+    title: value.title || value.snapshot.title,
     snapshot: value.snapshot,
-    target: value.target,
+    target: value.target || value.snapshot.target,
     proof: value.proof,
+    acceptance_refs: value.acceptance_refs as AcceptanceRef[],
     confirmed_by: value.confirmed_by,
     confirmed_by_name: value.confirmed_by_name,
     confirmed_at: value.confirmed_at,
     source_change_id: value.source_change_id,
-    supersedes_baseline_id: value.supersedes_baseline_id,
-    superseded_by_baseline_id: value.superseded_by_baseline_id,
-    event_id: value.event_id,
-    sync_status: value.sync_status,
+    source_baseline_id: value.source_baseline_id,
     ...(value.scope ? { scope: value.scope } : {}),
     rev: value.rev,
     ...(value.created_by ? { created_by: value.created_by } : {}),
     ...(value.created_by_name ? { created_by_name: value.created_by_name } : {}),
+    ...(value.updated_by ? { updated_by: value.updated_by } : {}),
     created_at: value.created_at,
     updated_at: value.updated_at,
     ...(value.allowed_actions ? { allowed_actions: value.allowed_actions } : {}),
   }));
 
-function normalizeBaselineStatus(value: string | undefined): Baseline["status"] {
+function normalizeBaselineState(value: string | undefined): Baseline["state"] {
   if (value === "confirmed" || value === "active") return "confirmed";
   if (value === "superseded" || value === "replaced" || value === "archived") return "superseded";
   return "draft";
@@ -231,7 +235,7 @@ export const BaselineConfirmResultSchema = z
   .object({
     baseline_id: stringWithDefault(""),
     requirement_id: stringWithDefault(""),
-    no: numberWithDefault(1),
+    no: numberWithDefault(0),
     target: stringWithDefault(""),
     event_id: stringWithDefault(""),
     confirmed_at: stringWithDefault(""),
@@ -245,9 +249,11 @@ export const ReviewRecordSchema = z
     result: stringWithDefault("passed"),
     opinion: stringWithDefault(""),
     reviewer_id: optionalString,
+    reviewer_type: optionalString,
     reviewer_name: optionalString,
     created_at: stringWithDefault(""),
     rev: optionalString,
+    scope: z.preprocess((value) => (value && typeof value === "object" ? value : undefined), CollabScopeSchema.optional()),
     allowed_actions: optionalStringList,
   })
   .transform((value): ReviewRecord => ({
@@ -256,64 +262,57 @@ export const ReviewRecordSchema = z
     result: value.result,
     opinion: value.opinion,
     ...(value.reviewer_id ? { reviewer_id: value.reviewer_id } : {}),
+    ...(value.reviewer_type ? { reviewer_type: value.reviewer_type } : {}),
     ...(value.reviewer_name ? { reviewer_name: value.reviewer_name } : {}),
     created_at: value.created_at,
+    ...(value.scope ? { scope: value.scope } : {}),
     ...(value.allowed_actions ? { allowed_actions: value.allowed_actions } : {}),
   }));
 
 export const BASELINE_FIELD_KEYS: BaselineFieldKey[] = [
-  "objective",
+  "title",
+  "goal",
+  "target",
   "scope_boundary",
   "acceptance_criteria",
   "priority",
   "constraints",
   "roles",
-  "dependencies_risks",
+  "dependency_risks",
   "expected_at",
-  "handover_target",
 ];
 
-function isBaselineFieldKey(value: unknown): value is BaselineFieldKey {
-  return typeof value === "string" && (BASELINE_FIELD_KEYS as string[]).includes(value);
-}
-
-const changeDeltaFieldSchema = z
-  .object({
-    field: z.preprocess((value) => (isBaselineFieldKey(value) ? value : "objective"), z.string()),
-    before: optionalString,
-    after: z.preprocess((value) => (typeof value === "string" ? value : value == null ? "" : String(value)), z.string()),
-  })
-  .transform((value): ChangeDeltaField => ({
-    field: value.field as BaselineFieldKey,
-    ...(value.before ? { before: value.before } : {}),
-    after: value.after,
-  }));
-
+/** Partial canonical baseline field object. Unknown keys are ignored on read. */
 export const ChangeDeltaSchema = z.preprocess(
-  (value) => {
-    if (typeof value === "string") return { summary: value, fields: [] };
-    if (value && typeof value === "object") return value;
-    return {};
-  },
+  (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}),
   z
-    .object({
-      summary: stringWithDefault(""),
-      fields: z.preprocess((value) => (Array.isArray(value) ? value : []), z.array(changeDeltaFieldSchema).default([])),
-    })
-    .transform((value): ChangeDelta => ({ summary: value.summary, fields: value.fields })),
+    .record(z.string(), z.unknown())
+    .transform((raw): ChangeDelta => {
+      const delta: ChangeDelta = {};
+      for (const key of BASELINE_FIELD_KEYS) {
+        if (!(key in raw)) continue;
+        const parsed = BaselineSnapshotSchema.safeParse({ ...raw, title: raw.title ?? "" });
+        if (!parsed.success) continue;
+        (delta as Record<string, unknown>)[key] = parsed.data[key];
+      }
+      if ("acceptance_refs" in raw) {
+        const refs = acceptanceRefsSchema.safeParse(raw.acceptance_refs);
+        if (refs.success) delta.acceptance_refs = refs.data as AcceptanceRef[];
+      }
+      return delta;
+    }),
 );
 
 export const ChangeImpactSchema = z.preprocess(
   (value) => (value && typeof value === "object" ? value : {}),
   z
     .object({
-      affected_criteria: stringList,
+      affected_acceptance_criteria: stringList,
       affected_epics: stringList,
       affected_stories: stringList,
       affected_iterations: stringList,
-      affected_releases: stringList,
-      schedule_days: nullableNumber,
-      notes: stringWithDefault(""),
+      affected_versions: stringList,
+      affected_duration: stringWithDefault(""),
     })
     .transform((value): ChangeImpactAssessment => ({ ...value })),
 );
@@ -324,22 +323,23 @@ export const ChangeRequestSchema = z
     requirement_id: stringWithDefault(""),
     from_id: stringWithDefault(""),
     from_baseline_id: optionalString,
-    from_no: nullableNumber,
-    to_baseline_id: nullableString,
-    to_baseline_no: nullableNumber,
+    to_id: nullableString,
+    kind: stringWithDefault("standard"),
     reason: stringWithDefault(""),
     delta: ChangeDeltaSchema,
     impact: ChangeImpactSchema,
-    status: stringWithDefault("draft"),
-    proposed_by: nullableString,
-    proposed_by_name: nullableString,
+    state: stringWithDefault("draft"),
+    status: optionalString,
     decided_by: nullableString,
     decided_by_name: nullableString,
     decided_at: nullableString,
-    proof: nullableProof,
-    event_id: nullableString,
+    decision_proof: nullableProof,
+    archived: z.preprocess((value) => (typeof value === "boolean" ? value : false), z.boolean().default(false)),
     scope: z.preprocess((value) => (value && typeof value === "object" ? value : undefined), CollabScopeSchema.optional()),
     rev: numberWithDefault(1),
+    created_by: optionalString,
+    created_by_name: optionalString,
+    updated_by: optionalString,
     created_at: stringWithDefault(""),
     updated_at: stringWithDefault(""),
     allowed_actions: optionalStringList,
@@ -348,45 +348,86 @@ export const ChangeRequestSchema = z
     id: value.id,
     requirement_id: value.requirement_id,
     from_id: value.from_id || value.from_baseline_id || "",
-    from_no: value.from_no,
-    to_baseline_id: value.to_baseline_id,
-    to_baseline_no: value.to_baseline_no,
+    to_id: value.to_id,
+    kind: value.kind,
     reason: value.reason,
     delta: value.delta,
     impact: value.impact,
-    status: value.status,
-    proposed_by: value.proposed_by,
-    proposed_by_name: value.proposed_by_name,
+    state: value.state || value.status || "draft",
     decided_by: value.decided_by,
     decided_by_name: value.decided_by_name,
     decided_at: value.decided_at,
-    proof: value.proof,
-    event_id: value.event_id,
+    decision_proof: value.decision_proof,
+    archived: value.archived,
     ...(value.scope ? { scope: value.scope } : {}),
     rev: value.rev,
+    ...(value.created_by ? { created_by: value.created_by } : {}),
+    ...(value.created_by_name ? { created_by_name: value.created_by_name } : {}),
+    ...(value.updated_by ? { updated_by: value.updated_by } : {}),
     created_at: value.created_at,
     updated_at: value.updated_at,
     ...(value.allowed_actions ? { allowed_actions: value.allowed_actions } : {}),
   }));
 
-export const ChangeDecideResultSchema = z
+export const ChangeDecideResultSchema = z.any().transform((raw): ChangeDecideResult => {
+  const change = ChangeRequestSchema.parse(raw);
+  const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    ...change,
+    ...(typeof rec.baseline_id === "string" ? { baseline_id: rec.baseline_id } : {}),
+    ...(typeof rec.event_id === "string" ? { event_id: rec.event_id } : {}),
+    ...(typeof rec.no === "number" && Number.isFinite(rec.no) ? { no: rec.no } : {}),
+  };
+});
+
+export const TemplateSchema = z
   .object({
-    change_id: stringWithDefault(""),
-    status: stringWithDefault(""),
-    baseline_id: nullableString,
-    baseline_no: nullableNumber,
-    event_id: nullableString,
-    decided_by: nullableString,
-    decided_at: stringWithDefault(""),
+    id: stringWithDefault(""),
+    scope: z.preprocess((value) => (value && typeof value === "object" ? value : undefined), CollabScopeSchema.optional()),
+    type: stringWithDefault("requirement"),
+    name: optionalString,
+    version: numberWithDefault(1),
+    state: stringWithDefault(""),
+    states: z.preprocess(
+      (value) => (Array.isArray(value) ? value : []),
+      z
+        .array(
+          z.object({
+            code: stringWithDefault(""),
+            name: optionalString,
+            initial: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+            terminal: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+            baseline_confirmed: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+          }),
+        )
+        .default([]),
+    ),
+    edges: z.preprocess(
+      (value) => (Array.isArray(value) ? value : []),
+      z
+        .array(
+          z.object({
+            from: stringWithDefault(""),
+            to: stringWithDefault(""),
+            label: optionalString,
+            comment_required: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+            handover_required: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+          }),
+        )
+        .default([]),
+    ),
+    rev: numberWithDefault(1),
   })
-  .transform((value): ChangeDecideResult => ({
-    change_id: value.change_id,
-    status: value.status,
-    baseline_id: value.baseline_id,
-    baseline_no: value.baseline_no,
-    event_id: value.event_id,
-    decided_by: value.decided_by,
-    decided_at: value.decided_at,
+  .transform((value): CollabTemplate => ({
+    id: value.id,
+    ...(value.scope ? { scope: value.scope } : {}),
+    type: value.type,
+    ...(value.name ? { name: value.name } : {}),
+    version: value.version,
+    state: value.state,
+    states: value.states,
+    edges: value.edges,
+    rev: value.rev,
   }));
 
 export const RequirementSchema = z
@@ -396,14 +437,36 @@ export const RequirementSchema = z
     state: stringWithDefault(""),
     rev: numberWithDefault(1),
     scope: z.preprocess((value) => (value && typeof value === "object" ? value : undefined), CollabScopeSchema.optional()),
+    type: optionalString,
+    template_id: optionalString,
+    template_version: z.preprocess((v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined), z.number().optional()),
+    template_rev: z.preprocess((v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined), z.number().optional()),
     priority: optionalString,
     owner: optionalString,
-    current_baseline_id: nullableString,
-    current_baseline_no: nullableNumber,
-    baseline_confirmed: z.preprocess((value) => (typeof value === "boolean" ? value : undefined), z.boolean().optional()),
+    values: z.preprocess(
+      (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : undefined),
+      z.record(z.string(), z.unknown()).optional(),
+    ),
+    roles: z.preprocess(
+      (value) => (Array.isArray(value) ? value : []),
+      z
+        .array(
+          z.object({
+            role: stringWithDefault(""),
+            users: z.preprocess(
+              (v) => (Array.isArray(v) ? v.filter((item): item is string => typeof item === "string") : []),
+              z.array(z.string()).default([]),
+            ),
+          }),
+        )
+        .default([]),
+    ),
+    current_baseline: nullableString,
+    handover_locked: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
+    archived: z.preprocess((v) => (typeof v === "boolean" ? v : false), z.boolean().default(false)),
     allowed_actions: optionalStringList,
-    allowed_transitions: optionalStringList,
-    reopen_transitions: optionalStringList,
+    created_by: optionalString,
+    updated_by: optionalString,
     created_at: optionalString,
     updated_at: optionalString,
   })
@@ -413,14 +476,20 @@ export const RequirementSchema = z
     state: value.state,
     rev: value.rev,
     ...(value.scope ? { scope: value.scope } : {}),
+    ...(value.type ? { type: value.type } : {}),
+    ...(value.template_id ? { template_id: value.template_id } : {}),
+    ...(value.template_version !== undefined ? { template_version: value.template_version } : {}),
+    ...(value.template_rev !== undefined ? { template_rev: value.template_rev } : {}),
     ...(value.priority ? { priority: value.priority } : {}),
     ...(value.owner ? { owner: value.owner } : {}),
-    current_baseline_id: value.current_baseline_id,
-    current_baseline_no: value.current_baseline_no,
-    ...(value.baseline_confirmed !== undefined ? { baseline_confirmed: value.baseline_confirmed } : {}),
+    ...(value.values ? { values: value.values } : {}),
+    roles: value.roles,
+    current_baseline: value.current_baseline,
+    handover_locked: value.handover_locked,
+    archived: value.archived,
     ...(value.allowed_actions ? { allowed_actions: value.allowed_actions } : {}),
-    allowed_transitions: value.allowed_transitions ?? [],
-    ...(value.reopen_transitions !== undefined ? { reopen_transitions: value.reopen_transitions } : {}),
+    ...(value.created_by ? { created_by: value.created_by } : {}),
+    ...(value.updated_by ? { updated_by: value.updated_by } : {}),
     ...(value.created_at ? { created_at: value.created_at } : {}),
     ...(value.updated_at ? { updated_at: value.updated_at } : {}),
   }));
@@ -495,27 +564,26 @@ export const CollabErrorSchema = z.object({
 export function emptySnapshot(): BaselineSnapshot {
   return {
     title: "",
-    objective: "",
+    goal: "",
+    target: "",
     scope_boundary: "",
     acceptance_criteria: [],
     priority: "",
     constraints: [],
     roles: [],
-    dependencies_risks: [],
+    dependency_risks: [],
     expected_at: "",
-    handover_target: {},
   };
 }
 
 export function emptyImpact(): ChangeImpactAssessment {
   return {
-    affected_criteria: [],
+    affected_acceptance_criteria: [],
     affected_epics: [],
     affected_stories: [],
     affected_iterations: [],
-    affected_releases: [],
-    schedule_days: null,
-    notes: "",
+    affected_versions: [],
+    affected_duration: "",
   };
 }
 
@@ -544,4 +612,12 @@ export function makeScope(input: {
   return { kind: "tenant", tenant_id: input.tenantId ?? "" };
 }
 
-export type { Proof };
+/** Serialize canonical role items, omitting an empty users array (server rejects it). */
+export function serializeRole(role: BaselineRole): BaselineRole {
+  if (typeof role === "string") return role;
+  const name = role.role.trim();
+  const users = (role.users ?? []).map((user) => user.trim()).filter(Boolean);
+  return users.length > 0 ? { role: name, users } : { role: name };
+}
+
+export type { Proof, BaselineFieldKey };

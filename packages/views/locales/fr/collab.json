@@ -69,7 +69,12 @@
     "handover_target": "Handover target",
     "roles_placeholder": "One per line, e.g. owner: user-1",
     "handover_project": "Target project ID",
-    "handover_scope": "Target scope"
+    "handover_scope": "Target scope",
+    "title": "Titre",
+    "goal": "Objectif",
+    "target": "État cible",
+    "dependency_risks": "Dépendances et risques",
+    "acceptance_refs": "Références d’acceptation"
   },
   "baseline_status": {
     "draft": "Draft",
@@ -84,12 +89,14 @@
     "rejected": "Rejected",
     "merged": "Merged",
     "suspended": "Suspended",
-    "closed": "Closed"
+    "closed": "Closed",
+    "pending_confirm": "En attente de confirmation"
   },
   "review_result": {
     "passed": "Passed",
     "changes_requested": "Changes requested",
-    "rejected": "Rejected"
+    "rejected": "Rejected",
+    "returned": "Renvoyé"
   },
   "sync_status": {
     "pending": "Sync pending",
@@ -172,7 +179,8 @@
     "reviewer": "Reviewer",
     "passed_hint": "The review passed. The baseline can now be confirmed.",
     "changes_hint": "Changes were requested. Update the baseline draft or open a change request after confirmation.",
-    "rejected_hint": "The review was rejected. The baseline and requirement are unchanged."
+    "rejected_hint": "The review was rejected. The baseline and requirement are unchanged.",
+    "returned_hint": "La revue a renvoyé l’exigence. Mettez-la à jour et soumettez-la à nouveau."
   },
   "baselines": {
     "title": "Baselines",
@@ -212,7 +220,9 @@
     "filter_requirement": "Requirement",
     "all_requirements": "All requirements",
     "start_change_request": "Start change request",
-    "change_request_required": "A confirmed baseline already exists. Start a change request instead of creating another baseline directly."
+    "change_request_required": "A confirmed baseline already exists. Start a change request instead of creating another baseline directly.",
+    "draft_unversioned": "Brouillon non versionné",
+    "confirm_dialog_title_draft": "Confirmer la base {{title}}"
   },
   "changes": {
     "title": "Changes",
@@ -280,7 +290,15 @@
     "edit_unavailable": "Only unconfirmed change requests can be edited.",
     "archive_unavailable": "Only unconfirmed change requests can be closed.",
     "history_title": "Change history",
-    "no_fields_changed": "No fields changed"
+    "no_fields_changed": "No fields changed",
+    "advance": "Avancer le statut",
+    "advance_dialog_title": "Avancer la demande de changement",
+    "advance_dialog_description": "Passer cette demande de changement à {{state}}.",
+    "affected_acceptance_criteria": "Critères d’acceptation concernés",
+    "affected_versions": "Versions concernées",
+    "affected_duration": "Durée concernée",
+    "affected_duration_placeholder": "p. ex. 3 jours",
+    "affected_duration_required": "La durée concernée est obligatoire"
   },
   "compare": {
     "title": "Baseline comparison",
@@ -354,7 +372,9 @@
     "schedule_none": "None",
     "days": "{{count}} days",
     "notes": "Notes",
-    "none": "None"
+    "none": "None",
+    "versions": "Versions",
+    "duration": "Durée"
   },
   "home": {
     "lookup_title": "Open a requirement workbench",

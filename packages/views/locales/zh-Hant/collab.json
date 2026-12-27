@@ -69,7 +69,12 @@
     "handover_target": "交接目標",
     "roles_placeholder": "每行一項，例如 owner: user-1",
     "handover_project": "目標項目 ID",
-    "handover_scope": "目標范围"
+    "handover_scope": "目標范围",
+    "title": "標題",
+    "goal": "目標",
+    "target": "目標狀態",
+    "dependency_risks": "依賴與風險",
+    "acceptance_refs": "驗收參照"
   },
   "baseline_status": {
     "draft": "草稿",
@@ -84,12 +89,14 @@
     "rejected": "已拒絕",
     "merged": "已合並",
     "suspended": "已暫停",
-    "closed": "已關閉"
+    "closed": "已關閉",
+    "pending_confirm": "待確認"
   },
   "review_result": {
     "passed": "通過",
     "changes_requested": "要求修改",
-    "rejected": "拒絕"
+    "rejected": "拒絕",
+    "returned": "已退回"
   },
   "sync_status": {
     "pending": "同步待處理",
@@ -172,7 +179,8 @@
     "reviewer": "評審人",
     "passed_hint": "評審通過，可以確認基線。",
     "changes_hint": "評審要求修改。請更新基線草稿，或在基線確認後發起變更請求。",
-    "rejected_hint": "評審被拒絕，基線與需求保持不變。"
+    "rejected_hint": "評審被拒絕，基線與需求保持不變。",
+    "returned_hint": "評審已退回此需求。請更新後重新提交。"
   },
   "baselines": {
     "title": "基線",
@@ -212,7 +220,9 @@
     "filter_requirement": "需求",
     "all_requirements": "全部需求",
     "start_change_request": "發起變更請求",
-    "change_request_required": "已有已確認基線，請發起變更請求，不要直接新建基線。"
+    "change_request_required": "已有已確認基線，請發起變更請求，不要直接新建基線。",
+    "draft_unversioned": "未編號草稿",
+    "confirm_dialog_title_draft": "確認基線 {{title}}"
   },
   "changes": {
     "title": "變更",
@@ -280,7 +290,15 @@
     "edit_unavailable": "只有未確認的變更請求可以編輯。",
     "archive_unavailable": "只有未確認的變更請求可以關閉。",
     "history_title": "變更歷史",
-    "no_fields_changed": "沒有字段變更"
+    "no_fields_changed": "沒有字段變更",
+    "advance": "推進狀態",
+    "advance_dialog_title": "推進變更申請",
+    "advance_dialog_description": "將此變更申請推進到 {{state}}。",
+    "affected_acceptance_criteria": "受影響的驗收標準",
+    "affected_versions": "受影響版本",
+    "affected_duration": "影響時長",
+    "affected_duration_placeholder": "例如 3 天",
+    "affected_duration_required": "影響時長為必填項"
   },
   "compare": {
     "title": "基線對比",
@@ -354,7 +372,9 @@
     "schedule_none": "無",
     "days": "{{count}} 天",
     "notes": "備註",
-    "none": "無"
+    "none": "無",
+    "versions": "版本",
+    "duration": "時長"
   },
   "home": {
     "lookup_title": "打開需求工作台",

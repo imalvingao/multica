@@ -1,6 +1,7 @@
 import { api } from "../api";
 import { ApiError } from "../api/errors";
 import type {
+  AcceptanceRef,
   BaselineSnapshot,
   ChangeDecision,
   ChangeDelta,
@@ -22,6 +23,7 @@ import {
   CollabListEnvelopeSchema,
   RequirementSchema,
   ReviewRecordSchema,
+  TemplateSchema,
 } from "./schema";
 import type { CollabErrorCode } from "./types";
 
@@ -129,21 +131,26 @@ export interface CreateBaselineInput {
   requirement_id: string;
   snapshot: BaselineSnapshot;
   target: string;
+  title?: string;
   proof?: Proof;
+  acceptance_refs?: AcceptanceRef[];
 }
 
 export interface CreateChangeInput {
   scope: CollabScope;
+  requirement_id?: string;
   from_id: string;
   reason: string;
   delta: ChangeDelta;
   impact: ChangeImpactAssessment;
+  kind?: string;
 }
 
 export interface UpdateChangeInput {
   reason?: string;
   delta?: ChangeDelta;
   impact?: ChangeImpactAssessment;
+  state?: string;
 }
 
 export interface CreateReviewInput {
@@ -276,6 +283,45 @@ export class CollabClient {
     );
   }
 
+  async listTemplates(params: CollabListParams & { type?: string } = {}) {
+    const response = await this.transport({
+      method: "GET",
+      path: `/templates${buildQuery({
+        ...scopeQuery(params.scope),
+        type: params.type,
+        limit: params.limit,
+        cursor: params.cursor,
+      })}`,
+    });
+    if (response.status >= 400) {
+      const parsed = CollabErrorSchema.safeParse(response.body);
+      const error = parsed.success
+        ? parsed.data
+        : { code: "INTERNAL", message: `Request failed (${response.status})`, retryable: false, field: undefined, trace_id: undefined };
+      throw new CollabApiError({
+        code: error.code,
+        message: error.message,
+        status: response.status,
+        field: error.field,
+        traceId: error.trace_id,
+        retryable: error.retryable,
+        body: response.body,
+      });
+    }
+    const envelope = CollabListEnvelopeSchema.parse(response.body);
+    return {
+      items: envelope.items.map((item) => TemplateSchema.parse(item)),
+      next_cursor: envelope.next_cursor,
+      trace_id: envelope.trace_id,
+    };
+  }
+
+  async getTemplate(templateId: string) {
+    return this.request("GET", `/templates/${encodeURIComponent(templateId)}`, (data) =>
+      TemplateSchema.parse(data),
+    );
+  }
+
   async transitionRequirement(requirementId: string, input: TransitionInput, options: CollabWriteOptions = {}) {
     return this.request(
       "POST",
@@ -339,7 +385,9 @@ export class CollabClient {
         requirement_id: input.requirement_id,
         snapshot: input.snapshot,
         target: input.target,
+        ...(input.title ? { title: input.title } : {}),
         ...(input.proof ? { proof: input.proof } : {}),
+        ...(input.acceptance_refs !== undefined ? { acceptance_refs: input.acceptance_refs } : {}),
       },
       write: true,
       idempotencyKey: options.idempotencyKey,
@@ -374,7 +422,15 @@ export class CollabClient {
 
   async createChange(input: CreateChangeInput, options: CollabWriteOptions = {}) {
     return this.request("POST", "/changes", (data) => ChangeRequestSchema.parse(data), {
-      body: input,
+      body: {
+        scope: input.scope,
+        from_id: input.from_id,
+        reason: input.reason,
+        delta: input.delta,
+        impact: input.impact,
+        ...(input.requirement_id ? { requirement_id: input.requirement_id } : {}),
+        ...(input.kind ? { kind: input.kind } : {}),
+      },
       write: true,
       idempotencyKey: options.idempotencyKey,
     });

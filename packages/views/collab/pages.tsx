@@ -40,10 +40,12 @@ import {
   ConfirmBaselineDialog,
 } from "./baseline-section";
 import {
+  AdvanceChangeDialog,
   ArchiveChangeDialog,
   ChangesPanel,
   DecideChangeDialog,
   EditChangeDialog,
+  baselineNoLabel,
 } from "./change-section";
 import { HistoryEventList, HistoryPanel } from "./history-section";
 import { ReviewsPanel } from "./reviews-section";
@@ -310,6 +312,7 @@ export function BaselinesPage({ requirementId }: { requirementId?: string }) {
           <BaselinesPanel
             requirementId={id}
             requirementTitle={requirementQuery.data?.title}
+            requirementScope={requirementQuery.data?.scope}
           />
         </>
       ) : (
@@ -352,11 +355,11 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
   const baselineQuery = useQuery(collabBaselineOptions(client, ctx, baselineId));
   const baseline = baselineQuery.data;
   const versionsQuery = useQuery({
-    ...collabBaselinesOptions(client, ctx, baseline?.requirement_id ?? ""),
+    ...collabBaselinesOptions(client, ctx, baseline?.requirement_id ?? "", baseline?.scope),
     enabled: !!baseline?.requirement_id,
   });
   const versions = versionsQuery.data ?? [];
-  const current = versions.find((item) => item.status === "confirmed");
+  const current = versions.find((item) => item.state === "confirmed");
 
   if (baselineQuery.isLoading) {
     return <LoadingBlock />;
@@ -371,12 +374,10 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
   }
 
   const confirmAllowed = canAct(baseline.allowed_actions, "confirm");
-  const isDraft = baseline.status === "draft";
-  const supersededBy = baseline.superseded_by_baseline_id
-    ? versions.find((item) => item.id === baseline.superseded_by_baseline_id)
-    : undefined;
-  const supersedes = baseline.supersedes_baseline_id
-    ? versions.find((item) => item.id === baseline.supersedes_baseline_id)
+  const isDraft = baseline.state === "draft";
+  const supersededBy = versions.find((item) => item.source_baseline_id === baseline.id);
+  const supersedes = baseline.source_baseline_id
+    ? versions.find((item) => item.id === baseline.source_baseline_id)
     : undefined;
 
   return (
@@ -420,7 +421,7 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
               {t(($) => $.baselines.confirm)}
             </Button>
           ) : null}
-          {(baseline.status === "confirmed" || baseline.status === "superseded") &&
+          {(baseline.state === "confirmed" || baseline.state === "superseded") &&
           current &&
           current.id !== baseline.id &&
           wsPaths ? (
@@ -434,12 +435,12 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
               {t(($) => $.baselines.compare_with_current)}
             </Button>
           ) : null}
-          {baseline.status === "superseded" && baseline.superseded_by_baseline_id && wsPaths ? (
+          {baseline.state === "superseded" && supersededBy && wsPaths ? (
             <Button
               variant="outline"
               size="sm"
               nativeButton={false}
-              render={<AppLink href={wsPaths.collabBaseline(baseline.superseded_by_baseline_id)} />}
+              render={<AppLink href={wsPaths.collabBaseline(supersededBy.id)} />}
             >
               {supersededBy
                 ? t(($) => $.baselines.superseded_by, { no: supersededBy.no })
@@ -454,13 +455,13 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
           <AlertDescription>{t(($) => $.baselines.confirm_requires_action)}</AlertDescription>
         </Alert>
       ) : null}
-      {baseline.supersedes_baseline_id && wsPaths ? (
+      {baseline.source_baseline_id && wsPaths ? (
         <p className="text-caption text-muted-foreground">
           {supersedes
             ? t(($) => $.baselines.supersedes, { no: supersedes.no })
             : t(($) => $.baselines.supersedes, { no: "" })}{" "}
           <AppLink
-            href={wsPaths.collabBaseline(baseline.supersedes_baseline_id)}
+            href={wsPaths.collabBaseline(baseline.source_baseline_id)}
             className="underline underline-offset-4"
           >
             {t(($) => $.common.open_baseline)}
@@ -531,7 +532,6 @@ export function BaselineComparePage({
   const from = fromId ?? searchParams.get("from") ?? "";
   const to = toId ?? searchParams.get("to") ?? "";
 
-  const listQuery = useQuery(collabBaselinesOptions(client, ctx));
   const fromQuery = useQuery({
     ...collabBaselineOptions(client, ctx, from),
     enabled: !!from,
@@ -540,6 +540,11 @@ export function BaselineComparePage({
     ...collabBaselineOptions(client, ctx, to),
     enabled: !!to,
   });
+  const fromBaseline = fromQuery.data;
+  const toBaseline = toQuery.data;
+  const listQuery = useQuery(
+    collabBaselinesOptions(client, ctx, undefined, fromBaseline?.scope ?? toBaseline?.scope),
+  );
 
   const baselines = listQuery.data ?? [];
 
@@ -547,8 +552,6 @@ export function BaselineComparePage({
     if (wsPaths) replace(wsPaths.collabBaselineCompare(nextFrom || undefined, nextTo || undefined));
   };
 
-  const fromBaseline = fromQuery.data;
-  const toBaseline = toQuery.data;
   const comparison =
     fromBaseline && toBaseline ? compareBaselines(fromBaseline, toBaseline) : null;
   const bothMissing = !!fromQuery.error || !!toQuery.error;
@@ -709,7 +712,11 @@ export function ChangesPage({ requirementId }: { requirementId?: string }) {
             requirementId={id}
             clearHref={wsPaths?.collabChanges()}
           />
-          <ChangesPanel requirementId={id} requirementTitle={requirementQuery.data?.title} />
+          <ChangesPanel
+            requirementId={id}
+            requirementTitle={requirementQuery.data?.title}
+            requirementScope={requirementQuery.data?.scope}
+          />
         </>
       ) : (
         <>
@@ -736,6 +743,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
   const ctx = useCollabQueryContext();
   const wsPaths = useCollabPaths();
   const [editOpen, setEditOpen] = useState(false);
+  const [advanceOpen, setAdvanceOpen] = useState(false);
   const [decideOpen, setDecideOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
 
@@ -745,12 +753,21 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
     ...collabBaselineOptions(client, ctx, change?.from_id ?? ""),
     enabled: !!change?.from_id,
   });
-  const eventsQuery = useQuery({
-    ...collabEventsOptions(client, ctx, change?.requirement_id ?? ""),
+  const sourceBaseline = sourceQuery.data;
+  const requirementQuery = useQuery({
+    ...collabRequirementOptions(client, ctx, change?.requirement_id ?? ""),
+    enabled: !!change?.requirement_id && !change?.scope,
+  });
+  const listScope = change?.scope ?? sourceBaseline?.scope ?? requirementQuery.data?.scope;
+  const versionsQuery = useQuery({
+    ...collabBaselinesOptions(client, ctx, change?.requirement_id ?? "", listScope),
     enabled: !!change?.requirement_id,
   });
-
-  const sourceBaseline = sourceQuery.data;
+  const eventsQuery = useQuery({
+    ...collabEventsOptions(client, ctx, change?.requirement_id ?? "", listScope),
+    enabled: !!change?.requirement_id,
+  });
+  const versions = versionsQuery.data ?? [];
   const proposedSnapshot: BaselineSnapshot | null = useMemo(() => {
     if (!sourceBaseline || !change) return null;
     return applyDeltaToSnapshot(sourceBaseline.snapshot, change.delta);
@@ -765,7 +782,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
       return (
         refs.change_id === change.id ||
         payload.change_id === change.id ||
-        (!!change.to_baseline_id && refs.baseline_id === change.to_baseline_id)
+        (!!change.to_id && refs.baseline_id === change.to_id)
       );
     });
   }, [eventsQuery.data, change]);
@@ -782,10 +799,13 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
     );
   }
 
-  const editable = ["draft", "assessing", "pending"].includes(change.status);
+  const editable = ["draft", "assessing", "pending_confirm"].includes(change.state);
+  const canAdvance = change.state === "draft" || change.state === "assessing";
   const canUpdate = canAct(change.allowed_actions, "update");
-  const canDecide = canAct(change.allowed_actions, "decide");
+  const canDecide = canAct(change.allowed_actions, "decide") && change.state === "pending_confirm";
   const canArchive = canAct(change.allowed_actions, "archive");
+  const fromNo = sourceBaseline?.no ?? versions.find((item) => item.id === change.from_id)?.no ?? 0;
+  const targetBaseline = change.to_id ? versions.find((item) => item.id === change.to_id) : undefined;
 
   return (
     <div className="flex flex-col gap-6">
@@ -794,7 +814,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
         <header className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-title-lg font-medium">{change.reason || change.id}</h1>
-            <ChangeStatusBadge status={change.status} />
+            <ChangeStatusBadge status={change.state} />
           </div>
           <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
             {wsPaths ? (
@@ -815,10 +835,10 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
                 {t(($) => $.changes.title)}
               </AppLink>
             ) : null}
-            {change.proposed_by_name || change.proposed_by ? (
+            {change.created_by_name || change.created_by ? (
               <span>
                 {t(($) => $.changes.proposed_by)}:{" "}
-                {actorName(change.proposed_by_name, change.proposed_by, t(($) => $.common.unknown_actor))}
+                {actorName(change.created_by_name, change.created_by, t(($) => $.common.unknown_actor))}
               </span>
             ) : null}
             {change.created_at ? <span>{formatDateTime(change.created_at)}</span> : null}
@@ -828,6 +848,18 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
         <div className="flex flex-wrap items-center gap-2">
           {editable ? (
             <>
+              {canAdvance ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!canUpdate}
+                  title={!canUpdate ? t(($) => $.common.read_only) : undefined}
+                  onClick={() => setAdvanceOpen(true)}
+                >
+                  {t(($) => $.changes.advance)}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -848,40 +880,42 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
               >
                 {t(($) => $.changes.archive)}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={!canDecide}
-                title={!canDecide ? t(($) => $.changes.decide_requires_action) : undefined}
-                onClick={() => setDecideOpen(true)}
-              >
-                {t(($) => $.changes.decide)}
-              </Button>
+              {change.state === "pending_confirm" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!canDecide}
+                  title={!canDecide ? t(($) => $.changes.decide_requires_action) : undefined}
+                  onClick={() => setDecideOpen(true)}
+                >
+                  {t(($) => $.changes.decide)}
+                </Button>
+              ) : null}
             </>
           ) : null}
         </div>
       </div>
 
-      {change.status === "pending" || change.status === "draft" || change.status === "assessing" ? (
+      {change.state === "pending_confirm" || change.state === "draft" || change.state === "assessing" ? (
         <Alert>
           <AlertDescription>{t(($) => $.changes.pending_note)}</AlertDescription>
         </Alert>
       ) : null}
-      {change.status === "rejected" ? (
+      {change.state === "rejected" ? (
         <Alert variant="destructive">
           <AlertDescription>{t(($) => $.changes.rejected_note)}</AlertDescription>
         </Alert>
       ) : null}
-      {change.status === "confirmed" ? (
+      {change.state === "confirmed" ? (
         <Alert>
           <AlertDescription>
-            {change.to_baseline_no != null
-              ? t(($) => $.changes.confirmed_note, { no: change.to_baseline_no })
+            {targetBaseline?.no != null
+              ? t(($) => $.changes.confirmed_note, { no: targetBaseline.no })
               : t(($) => $.changes.confirmed_note, { no: "" })}
           </AlertDescription>
         </Alert>
       ) : null}
-      {editable && !canDecide ? (
+      {change.state === "pending_confirm" && !canDecide ? (
         <Alert>
           <AlertDescription>{t(($) => $.changes.decide_requires_action)}</AlertDescription>
         </Alert>
@@ -892,8 +926,8 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
           <span className="text-caption text-muted-foreground">{t(($) => $.changes.from_baseline)}</span>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-body font-medium">
-              {change.from_no != null
-                ? t(($) => $.common.baseline_version, { no: change.from_no })
+              {fromNo > 0
+                ? t(($) => $.common.baseline_version, { no: fromNo })
                 : change.from_id}
             </span>
             {wsPaths ? (
@@ -909,23 +943,23 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
         <div className="flex flex-col gap-1">
           <span className="text-caption text-muted-foreground">{t(($) => $.changes.to_baseline)}</span>
           <div className="flex flex-wrap items-center gap-2">
-            {change.to_baseline_id ? (
+            {change.to_id ? (
               <>
                 <span className="text-body font-medium" data-testid="generated-baseline">
-                  {change.to_baseline_no != null
-                    ? t(($) => $.common.baseline_version, { no: change.to_baseline_no })
-                    : change.to_baseline_id}
+                  {targetBaseline && targetBaseline.no > 0
+                    ? t(($) => $.common.baseline_version, { no: targetBaseline.no })
+                    : baselineNoLabel(versions, change.to_id)}
                 </span>
                 {wsPaths ? (
                   <>
                     <AppLink
-                      href={wsPaths.collabBaseline(change.to_baseline_id)}
+                      href={wsPaths.collabBaseline(change.to_id)}
                       className="text-caption underline underline-offset-4"
                     >
                       {t(($) => $.changes.view_generated)}
                     </AppLink>
                     <AppLink
-                      href={wsPaths.collabBaselineCompare(change.from_id, change.to_baseline_id)}
+                      href={wsPaths.collabBaselineCompare(change.from_id, change.to_id)}
                       className="text-caption underline underline-offset-4"
                     >
                       {t(($) => $.changes.compare_with_source)}
@@ -940,7 +974,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
             )}
           </div>
         </div>
-        {change.decided_by || change.decided_at || change.proof ? (
+        {change.decided_by || change.decided_at || change.decision_proof ? (
           <div className="sm:col-span-2">
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
               {change.decided_by || change.decided_by_name ? (
@@ -954,9 +988,9 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
                   {t(($) => $.changes.decided_at)}: {formatDateTime(change.decided_at)}
                 </span>
               ) : null}
-              {change.proof?.ref ? (
+              {change.decision_proof?.ref ? (
                 <span>
-                  {t(($) => $.proof.title)}: {change.proof.ref}
+                  {t(($) => $.proof.title)}: {change.decision_proof.ref}
                 </span>
               ) : null}
             </div>
@@ -966,7 +1000,7 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
 
       <section className="flex flex-col gap-2">
         <h2 className="text-title-sm font-medium">{t(($) => $.changes.delta)}</h2>
-        <DeltaView delta={change.delta} />
+        <DeltaView delta={change.delta} sourceSnapshot={sourceBaseline?.snapshot} />
       </section>
 
       <section className="flex flex-col gap-2">
@@ -996,6 +1030,16 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
         )}
       </section>
 
+      {advanceOpen ? (
+        <AdvanceChangeDialog
+          change={change}
+          open
+          onOpenChange={(open) => {
+            if (!open) setAdvanceOpen(false);
+          }}
+          onAdvanced={() => setAdvanceOpen(false)}
+        />
+      ) : null}
       {editOpen && proposedSnapshot ? (
         <EditChangeDialog
           change={change}
@@ -1033,9 +1077,15 @@ export function ChangeDetailPage({ changeId }: { changeId: string }) {
 
 export function HistoryPage({ requirementId }: { requirementId?: string }) {
   const { t } = useT("collab");
+  const client = useCollabClient();
+  const ctx = useCollabQueryContext();
   const wsPaths = useCollabPaths();
   const { push, searchParams } = useNavigation();
   const id = requirementId ?? searchParams.get("requirement_id") ?? "";
+  const requirementQuery = useQuery({
+    ...collabRequirementOptions(client, ctx, id),
+    enabled: !!id,
+  });
 
   return (
     <div className="flex flex-col gap-4">
@@ -1050,7 +1100,7 @@ export function HistoryPage({ requirementId }: { requirementId?: string }) {
             requirementId={id}
             clearHref={wsPaths?.collabHistory()}
           />
-          <HistoryPanel requirementId={id} />
+          <HistoryPanel requirementId={id} scope={requirementQuery.data?.scope} />
         </>
       ) : (
         <>
