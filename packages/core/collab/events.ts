@@ -632,12 +632,25 @@ export interface CollabHistoryServerFilters {
   until?: string;
 }
 
+/** Split the comma-separated server `type` filter into trimmed event types. */
+export function eventTypeList(value: string | null | undefined): string[] {
+  return [...new Set(
+    (value ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean),
+  )];
+}
+
 export function historyServerFilters(filters: CollabHistoryFilters): CollabHistoryServerFilters {
-  const eventType = filters.eventType.trim();
+  const selectedTypes = eventTypeList(filters.eventType);
   // `failures only` maps to the four documented failure event types so the
   // timeline query and CSV export stay consistent with the visible filter.
-  const type =
-    eventType || (filters.failuresOnly ? [...COLLAB_FAILURE_EVENT_TYPES].join(",") : undefined);
+  const type = selectedTypes.length
+    ? selectedTypes.join(",")
+    : filters.failuresOnly
+      ? [...COLLAB_FAILURE_EVENT_TYPES].join(",")
+      : undefined;
   return {
     entity: entityFilterValue(filters),
     type,
@@ -667,12 +680,8 @@ export function historyExportBlocker(filters: CollabHistoryFilters): HistoryExpo
   const actorId = filters.actorId.trim();
   if (actorId && !isUuid(actorId)) return "invalid_actor_id";
 
-  const eventType = filters.eventType.trim();
-  if (filters.failuresOnly && eventType) {
-    const types = eventType
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
+  const types = eventTypeList(filters.eventType);
+  if (filters.failuresOnly && types.length > 0) {
     const allFailures = types.every((type) =>
       COLLAB_FAILURE_EVENT_TYPES.some((failureType) => failureType === type),
     );
@@ -717,6 +726,7 @@ export function filterCollabEvents(events: CollabEvent[], filters: CollabHistory
   const entityType = filters.entityType.trim();
   const entityId = filters.entityId.trim();
   const actorId = filters.actorId.trim();
+  const eventTypes = new Set(eventTypeList(filters.eventType));
 
   return events.filter((event) => {
     if (entityType || entityId) {
@@ -732,7 +742,7 @@ export function filterCollabEvents(events: CollabEvent[], filters: CollabHistory
     if (filters.source && event.source !== filters.source) return false;
     if (filters.actorType && event.actor?.type !== filters.actorType) return false;
     if (actorId && event.actor?.id !== actorId) return false;
-    if (filters.eventType && event.type !== filters.eventType) return false;
+    if (eventTypes.size > 0 && !eventTypes.has(event.type)) return false;
     if (filters.failuresOnly && !isFailureEvent(event)) return false;
     if (sinceMs !== null || untilMs !== null) {
       const occurred = Date.parse(event.occurred_at);

@@ -59,6 +59,7 @@ import {
   formatValue,
   hasActiveHistoryFilters,
   activeHistoryFilterCount,
+  eventTypeList,
   historyExportBlocker,
   historyServerFilters,
   isFailureEvent,
@@ -602,6 +603,41 @@ describe("history filters (T-13-C02)", () => {
     ).toBe(COLLAB_FAILURE_EVENT_TYPES.join(","));
   });
 
+  it("handles comma-separated event type lists consistently across filtering and export", () => {
+    expect(eventTypeList(" sync.failed, agent.failed ,, sync.failed ")).toEqual([
+      "sync.failed",
+      "agent.failed",
+    ]);
+    const multi = {
+      ...EMPTY_HISTORY_FILTERS,
+      eventType: "sync.failed, agent.failed",
+    };
+    expect(historyServerFilters(multi).type).toBe("sync.failed,agent.failed");
+    expect(historyExportBlocker({ ...multi, failuresOnly: true })).toBeNull();
+    expect(
+      historyExportBlocker({
+        ...EMPTY_HISTORY_FILTERS,
+        eventType: "sync.failed, delivery.merge.changed",
+        failuresOnly: true,
+      }),
+    ).toBe("empty_failure_intersection");
+
+    const all = [...CONTRACT_EVENT_SAMPLES, ...CONTRACT_FAILURE_EVENT_SAMPLES];
+    expect(
+      filterCollabEvents(all, {
+        ...EMPTY_HISTORY_FILTERS,
+        eventType: "handover.accepted,sync.failed",
+      }).map((event) => event.type),
+    ).toEqual(["handover.accepted", "sync.failed"]);
+    expect(
+      filterCollabEvents(all, {
+        ...EMPTY_HISTORY_FILTERS,
+        eventType: "handover.accepted,sync.failed",
+        failuresOnly: true,
+      }).map((event) => event.type),
+    ).toEqual(["sync.failed"]);
+  });
+
   it("filters events by entity, source, actor, type, date range and failure flag", () => {
     const all = [...CONTRACT_EVENT_SAMPLES, ...CONTRACT_FAILURE_EVENT_SAMPLES];
     expect(filterCollabEvents(all, EMPTY_HISTORY_FILTERS)).toHaveLength(all.length);
@@ -790,6 +826,12 @@ describe("context pack helpers (T-13-C03)", () => {
     expect(asOfIso("2027-01-08T09:00:00Z")).toBe("2027-01-08T09:00:00.000Z");
     expect(asOfIso("2027-01-08T17:00:00Z")).toBe("2027-01-08T17:00:00.000Z");
     expect(asOfIso("2027-01-08T17:00:00+08:00")).toBe("2027-01-08T09:00:00.000Z");
+    // Sub-millisecond precision is preserved (RFC3339Nano).
+    expect(asOfIso("2027-01-08T09:00:00.123100Z")).toBe("2027-01-08T09:00:00.123100Z");
+    expect(asOfIso("2027-01-08T09:00:00.123900Z")).toBe("2027-01-08T09:00:00.123900Z");
+    expect(asOfIso("2027-01-08T17:00:00.123100+08:00")).toBe(
+      "2027-01-08T09:00:00.123100Z",
+    );
     expect(asOfIso("not-a-date")).toBe("not-a-date");
   });
 });

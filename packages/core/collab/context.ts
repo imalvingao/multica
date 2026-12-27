@@ -282,15 +282,75 @@ export const CONTEXT_REF_SECTIONS: ContextSectionKey[] = [
   "other",
 ];
 
+const RFC3339_WITH_ZONE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:?\d{2})$/;
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function normalizeRfc3339Instant(trimmed: string): string | null {
+  const match = RFC3339_WITH_ZONE_RE.exec(trimmed);
+  if (!match) return null;
+  const [
+    ,
+    yearText = "",
+    monthText = "",
+    dayText = "",
+    hourText = "",
+    minuteText = "",
+    secondText = "",
+    fraction = "",
+    zone = "Z",
+  ] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const baseMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (!Number.isFinite(baseMs)) return null;
+  const base = new Date(baseMs);
+  // Reject calendar values that Date.UTC would silently roll over.
+  if (
+    base.getUTCFullYear() !== year ||
+    base.getUTCMonth() !== month - 1 ||
+    base.getUTCDate() !== day ||
+    base.getUTCHours() !== hour ||
+    base.getUTCMinutes() !== minute ||
+    base.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  let epochSeconds = baseMs / 1000;
+  if (zone !== "Z" && zone !== "z") {
+    const sign = zone[0] === "-" ? -1 : 1;
+    const digits = zone.slice(1).replace(":", "");
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMinutes = Number(digits.slice(2, 4));
+    if (offsetHours > 23 || offsetMinutes > 59) return null;
+    epochSeconds -= sign * (offsetHours * 3600 + offsetMinutes * 60);
+  }
+  const utc = new Date(epochSeconds * 1000);
+  // Preserve sub-millisecond precision; only pad short fractions to ms so
+  // timestamp comparisons stay at least millisecond precision.
+  const fractional = fraction ? fraction.padEnd(3, "0") : "000";
+  return `${utc.getUTCFullYear()}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())}T${pad2(utc.getUTCHours())}:${pad2(utc.getUTCMinutes())}:${pad2(utc.getUTCSeconds())}.${fractional}Z`;
+}
+
 /**
  * Normalize a date or date-time input to the RFC3339 UTC timestamp expected by
  * `GET /context?as_of=`. A date-only value means the end of that UTC day so a
- * reviewer picking a day sees everything valid through it.
+ * reviewer picking a day sees everything valid through it. RFC3339 inputs keep
+ * their sub-millisecond fractional precision (the server accepts RFC3339Nano).
  */
 export function asOfIso(value: string | null | undefined): string | undefined {
   const trimmed = (value ?? "").trim();
   if (!trimmed) return undefined;
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return `${trimmed}T23:59:59.999Z`;
+  const normalized = normalizeRfc3339Instant(trimmed);
+  if (normalized) return normalized;
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return trimmed;
   return parsed.toISOString();

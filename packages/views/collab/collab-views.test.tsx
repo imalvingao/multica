@@ -12,6 +12,7 @@ import {
   CONTRACT_EVENT_SAMPLES,
   CONTRACT_FAILURE_EVENT_LIST_WIRE,
   CONTRACT_HANDOVER_ID,
+  CONTRACT_ITERATION_ID,
   CONTRACT_PROJECT_ID,
   CONTRACT_RELEASE_ID,
   CONTRACT_REQUIREMENT_ID,
@@ -24,6 +25,7 @@ import {
   type CollabEvent,
 } from "@multica/core/collab";
 import { setCurrentTenantId } from "@multica/core/tenant/store";
+import { NavigationProvider } from "../navigation";
 import { renderWithI18n } from "../test/i18n";
 
 const api = vi.hoisted(() => ({
@@ -57,6 +59,59 @@ const TENANT = CONTRACT_TENANT_ID;
 function renderView(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderWithI18n(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
+}
+
+function renderViewWithSearch(ui: React.ReactElement, search: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const adapter = {
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    pathname: "/t13b-demo/collab",
+    searchParams: new URLSearchParams(search),
+    hash: "",
+    getShareableUrl: (path: string) => path,
+  };
+  return renderWithI18n(
+    <NavigationProvider value={adapter}>
+      <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+    </NavigationProvider>,
+  );
+}
+
+function failureTypeEvents() {
+  const timestamp = "2027-01-05T10:00:00Z";
+  return {
+    syncFailed: {
+      ...CONTRACT_EVENT_SAMPLES[0]!,
+      event_id: "66666666-6666-4666-8666-666666666701",
+      stream_id: `iteration:${CONTRACT_ITERATION_ID}`,
+      seq: 21,
+      type: "sync.failed",
+      actor: { type: "system" as const, id: null, task_id: null },
+      occurred_at: timestamp,
+      payload: { sync_status: "failed", failure_reason: "execution projection unavailable" },
+    },
+    agentFailed: {
+      ...CONTRACT_EVENT_SAMPLES[0]!,
+      event_id: "66666666-6666-4666-8666-666666666702",
+      stream_id: `story:${CONTRACT_STORY_ID}`,
+      seq: 22,
+      type: "agent.failed",
+      actor: { type: "agent" as const, id: CONTRACT_AGENT_ID, task_id: CONTRACT_TASK_ID },
+      occurred_at: "2027-01-05T11:00:00Z",
+      payload: { failure_kind: "agent_failed", reason: "agent run failed", retryable: false },
+    },
+    mergeChanged: {
+      ...CONTRACT_EVENT_SAMPLES[0]!,
+      event_id: "66666666-6666-4666-8666-666666666703",
+      stream_id: `release:${CONTRACT_RELEASE_ID}`,
+      seq: 23,
+      type: "delivery.merge.changed",
+      occurred_at: "2027-01-05T12:00:00Z",
+      payload: { status: "merged" },
+    },
+  };
 }
 
 function apiError(status: number, code: string, traceId = "trace-err-1", retryable = false) {
@@ -443,6 +498,63 @@ describe("T-13-C02@13b-M change history filters, audit query and CSV export", ()
     });
   });
 
+  it("supports comma-separated URL event types with failures-only off", async () => {
+    const events = failureTypeEvents();
+    api.listEvents.mockResolvedValue(
+      eventList([events.syncFailed, events.agentFailed, events.mergeChanged]),
+    );
+    renderViewWithSearch(
+      <CollabHistoryView workspaceId={WS} projectId={PROJECT} />,
+      "event_type=sync.failed,agent.failed",
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
+    expect(screen.getByTestId("collab-history-count")).toHaveTextContent("2 of 3 loaded events");
+    expect(screen.queryByText("Merge status changed")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(api.exportEventsCsv).toHaveBeenCalledTimes(1));
+    expect(api.exportEventsCsv.mock.calls[0]?.[0]).toMatchObject({
+      type: "sync.failed,agent.failed",
+    });
+    expect(saveBlobMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports comma-separated URL failure types with failures-only on", async () => {
+    const events = failureTypeEvents();
+    api.listEvents.mockResolvedValue(
+      eventList([events.syncFailed, events.agentFailed, events.mergeChanged]),
+    );
+    renderViewWithSearch(
+      <CollabHistoryView workspaceId={WS} projectId={PROJECT} />,
+      "event_type=sync.failed,agent.failed&failures=1",
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(2));
+    expect(screen.queryByTestId("collab-export-blocked")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(api.exportEventsCsv).toHaveBeenCalledTimes(1));
+    expect(api.exportEventsCsv.mock.calls[0]?.[0]).toMatchObject({
+      type: "sync.failed,agent.failed",
+    });
+  });
+
+  it("blocks export when a mixed URL type list is combined with failures-only", async () => {
+    const events = failureTypeEvents();
+    api.listEvents.mockResolvedValue(
+      eventList([events.syncFailed, events.agentFailed, events.mergeChanged]),
+    );
+    renderViewWithSearch(
+      <CollabHistoryView workspaceId={WS} projectId={PROJECT} />,
+      "event_type=sync.failed,delivery.merge.changed&failures=1",
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(1));
+    expect(screen.getByTestId("collab-export-blocked")).toHaveTextContent(/not a failure event/);
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+    // Failed intersections cannot be represented by CSV export; the page only shows sync.failed.
+    expect(screen.getByTestId("collab-history-count")).toHaveTextContent("1 of 3 loaded events");
+    expect(api.exportEventsCsv).not.toHaveBeenCalled();
+  });
+
   it("shows the server truncation notice when an event export sets X-Export-Truncated", async () => {
     api.exportEventsCsv.mockResolvedValueOnce({
       blob: new Blob(["event_id,type\n"], { type: "text/csv" }),
@@ -679,6 +791,30 @@ describe("T-13-C03@13b-M task context pack and permission-prefiltered display", 
     expect(api.getContext.mock.calls[1]?.[0]).toMatchObject({
       taskId: CONTRACT_TASK_ID,
       asOf: "2027-01-08T17:00:00.000Z",
+    });
+  });
+
+  it("preserves sub-millisecond RFC3339 as-of instants in the context request", async () => {
+    renderView(
+      <CollabContextView
+        workspaceId={WS}
+        projectId={PROJECT}
+        initialTaskId={CONTRACT_TASK_ID}
+        initialAsOf="2027-01-08T09:00:00.123100Z"
+      />,
+    );
+    await waitFor(() => expect(api.getContext).toHaveBeenCalledTimes(1));
+    expect(api.getContext.mock.calls[0]?.[0]).toMatchObject({
+      asOf: "2027-01-08T09:00:00.123100Z",
+    });
+    const asOfInput = screen.getByLabelText("Valid at");
+    expect(asOfInput).toHaveValue("2027-01-08T09:00:00.123100Z");
+
+    fireEvent.change(asOfInput, { target: { value: "2027-01-08T09:00:00.123900Z" } });
+    fireEvent.click(screen.getByRole("button", { name: "Load context" }));
+    await waitFor(() => expect(api.getContext).toHaveBeenCalledTimes(2));
+    expect(api.getContext.mock.calls[1]?.[0]).toMatchObject({
+      asOf: "2027-01-08T09:00:00.123900Z",
     });
   });
 
