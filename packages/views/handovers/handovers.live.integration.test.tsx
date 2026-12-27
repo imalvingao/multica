@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  configure,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiClient, setApiInstance } from "@multica/core/api";
 import { createIdempotencyKey } from "@multica/core/collab";
+
+configure({ asyncUtilTimeout: 5000 });
 
 interface LiveConfig {
   baseUrl: string;
@@ -452,6 +460,12 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
   }
 
+  async function waitForDialogClosed(): Promise<void> {
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  }
+
   beforeEach(async () => {
     state.actorId = cfg.leadId;
     state.tenantId = cfg.tenantId;
@@ -608,9 +622,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    await waitForDialogClosed();
 
     for (const name of ["Change state", "Edit baseline", "Delete receivers"]) {
       const button = screen.getByRole("button", { name });
@@ -673,7 +685,9 @@ describeLive("live UI + API integration against running collaboration API", () =
       return el as HTMLElement;
     });
     expect(notice).toHaveAttribute("data-handover-id", external.id);
-    expect(screen.getByRole("button", { name: "Change state" })).toBeDisabled();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Change state" })).toBeDisabled();
+    });
   });
 
   it("T-10-C02 UI: detail page surfaces REV_CONFLICT from real server and refreshes", async () => {
@@ -807,6 +821,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    await waitForDialogClosed();
 
     const detail = await handoverData(String(handoverId));
     expect(detail.to_state).toBe("returned");
@@ -882,6 +897,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    await waitForDialogClosed();
 
     const detail = await handoverData(String(handoverId));
     expect(detail.to_state).toBe("closed");
@@ -940,6 +956,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    await waitForDialogClosed();
     const detail = await handoverData(String(handoverId));
     expect(detail.to_state).toBe("closed");
     expect(detail.created_by).toBe(cfg.leadId);
@@ -1040,7 +1057,7 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitForDialogClosed();
 
     const panel = document.querySelector(
       '[data-slot="subject-handover-panel"]',
