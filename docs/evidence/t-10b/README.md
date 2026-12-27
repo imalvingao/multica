@@ -50,6 +50,44 @@ rebuilt before the run).
 | `core-collab-tests.log` | `pnpm --filter @multica/core exec vitest run collab` (5 files / 51 tests passed, live suite skipped without env) |
 | `views-handovers-tests.log` | `pnpm --filter @multica/views exec vitest run handovers` (3 files / 22 tests passed, live suite skipped without env) |
 
+## Round 2 rectification live joint integration (`@10b-J`, 2026-12-27)
+
+Re-executed after fixing the two architecture review blockers: receiver candidates are
+computed per selected target edge (roles ∩ user_ids, agents disallowed on restricted
+edges, empty intersection stays empty), and restricted receiver kinds expose a
+canonical UUID entry path while the server remains authoritative. The harness was
+restarted against a freshly dropped/remigrated isolated `collab_t10b_test` database;
+the first-round `live-*` evidence is retained unchanged.
+
+- Build commit under test: `ba65d23656982fc98469a9a9b85beefda22e3a2d` (`build_dirty: "0"`).
+- Harness health recorded in `round2-harness-health.json` and in the report
+  (`health` block): isolated simulated-identity mode, database `collab_t10b_test`.
+- Core live suite: `packages/core/collab/handover.live.integration.test.ts` — 6 tests passed.
+- UI live suite: `packages/views/handovers/handovers.live.integration.test.tsx` — 7 tests passed.
+- Database before the run: all collab tables and `public.audit_event` empty (`round2-live-db-before.json`).
+- Database after the run: 17 handovers, 19 recipients, 16 requirements, 32 events,
+  32 outbox rows, 35 notices, 9 templates, 99 audit events (`round2-live-db-after.json`).
+- HTTP request/response log: 222 redacted entries, 0 occurrences of `Bearer`, `sim:`,
+  `password` or `authorization`.
+
+| File | Content |
+|---|---|
+| `round2-harness-health.json` | Harness `/__health` response captured before the run (build SHA, dirty flag, database, mode) |
+| `round2-live-joint-test-report.json` | Round 2 core step report including the new `edges_*` per-edge scenario (closed edge owner ∩ user_ids → member only; returned edge reviewer → guest only; rejected out-of-scope/agent attempts) |
+| `round2-live-joint-http.jsonl` | Redacted harness request/response log for both the core and UI live suites, including the UI-created handovers |
+| `round2-live-db-before.json` | Row counts before the round 2 run (all zero) |
+| `round2-live-db-after.json` | Detailed row counts and IDs/actions captured after the round 2 run |
+| `round2-live-core-joint-tests.txt` | Vitest output for the core live suite (6 passed) |
+| `round2-live-ui-joint-tests.txt` | Vitest output for the UI live suite (7 passed) |
+| `round2-core-collab-unit-tests.txt` | `pnpm --filter @multica/core exec vitest run collab` (5 files / 58 tests passed; live file 6 skipped) |
+| `round2-views-handover-unit-tests.txt` | `pnpm --filter @multica/views exec vitest run handovers` (3 files / 31 tests passed; live file 7 skipped) |
+| `round2-core-full-tests.txt` | Full core suite (352 files / 4883 tests passed, 1 file / 7 tests skipped) |
+| `round2-views-full-tests.txt` | Full views suite (914 files / 13128 tests passed; 4 unrelated pre-existing failures listed in the root fixture log) |
+| `round2-typecheck.txt` | Root typecheck (pre-existing desktop main-process errors only) |
+| `round2-core-typecheck.txt`, `round2-views-typecheck.txt` | Package typechecks for core and views (passed) |
+| `round2-lint.txt` | Root lint (passed; 0 errors, 20 existing warnings) |
+| `round2-ui-tokens.txt`, `round2-ui-motion.txt` | UI visual/motion token checks (clean, 1742 source files) |
+
 ### How to rerun
 
 Start the isolated harness (or any environment exposing the same routes and mock

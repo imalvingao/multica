@@ -589,6 +589,9 @@ describeLive("live UI + API integration against running collaboration API", () =
     });
     const handoverId = notice.getAttribute("data-handover-id");
     expect(handoverId).toMatch(/^[0-9a-f-]{36}$/);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
 
     for (const name of ["Change state", "Edit baseline", "Delete receivers"]) {
       const button = screen.getByRole("button", { name });
@@ -623,7 +626,9 @@ describeLive("live UI + API integration against running collaboration API", () =
       />,
     );
     await screen.findByText("Handover required");
-    await user.click(screen.getByRole("button", { name: "Start handover" }));
+    const start = screen.getByRole("button", { name: "Start handover" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("checkbox", { name: /Mina Member/ }));
 
@@ -823,7 +828,7 @@ describeLive("live UI + API integration against running collaboration API", () =
       ),
     ).toBeNull();
 
-    await user.type(agentInput, cfg.agentId.toUpperCase());
+    await user.type(agentInput, cfg.agentId.replace("4000", "400A"));
     await user.click(
       within(dialog).getByRole("button", { name: "Add receiver" }),
     );
@@ -840,6 +845,10 @@ describeLive("live UI + API integration against running collaboration API", () =
         `[data-receiver-kind="agent"][data-receiver-id="${cfg.agentId}"]`,
       ),
     ).not.toBeNull();
+    await user.type(
+      within(dialog).getByLabelText("Comment (optional)"),
+      "agent-only live",
+    );
 
     await user.click(
       within(dialog).getByRole("button", { name: "Create handover" }),
@@ -895,6 +904,10 @@ describeLive("live UI + API integration against running collaboration API", () =
         `[data-receiver-kind="user"][data-receiver-id="${cfg.memberId}"]`,
       ),
     ).not.toBeNull();
+    await user.type(
+      within(dialog).getByLabelText("Comment (optional)"),
+      "user-only live",
+    );
     await user.click(
       within(dialog).getByRole("button", { name: "Create handover" }),
     );

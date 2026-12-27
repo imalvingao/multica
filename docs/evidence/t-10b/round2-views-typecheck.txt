@@ -1,0 +1,4 @@
+
+> @multica/views@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+> tsc --noEmit
+

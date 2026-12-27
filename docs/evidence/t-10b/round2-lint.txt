@@ -1,0 +1,119 @@
+
+> multica@0.2.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> turbo lint --filter=!@multica/mobile
+
+• turbo 2.9.5
+
+   • Packages in scope: @multica/collab, @multica/core, @multica/desktop, @multica/docs, @multica/ee, @multica/eslint-config, @multica/plugin-sdk, @multica/storybook, @multica/tsconfig, @multica/ui, @multica/views, @multica/vitest-setup, @multica/web
+   • Running lint in 13 packages
+   • Remote caching disabled, using shared worktree cache
+
+@multica/web:lint: cache hit, replaying logs 6a4cf74ec453f876
+@multica/views:lint: cache miss, executing a956af2fd0f9ffe5
+@multica/web:lint: 
+@multica/web:lint: > @multica/web@0.17.4 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:lint: > eslint .
+@multica/web:lint: 
+@multica/storybook:lint: cache hit, replaying logs 6702c26a0a8d0078
+@multica/storybook:lint: 
+@multica/storybook:lint: > @multica/storybook@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/apps/storybook
+@multica/storybook:lint: > eslint .
+@multica/storybook:lint: 
+@multica/plugin-sdk:lint: cache hit, replaying logs e2ba20faa09919ab
+@multica/plugin-sdk:lint: 
+@multica/plugin-sdk:lint: > @multica/plugin-sdk@0.1.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/plugin-sdk
+@multica/plugin-sdk:lint: > eslint .
+@multica/plugin-sdk:lint: 
+@multica/ee:lint: cache hit, replaying logs e10c7b7c20441466
+@multica/ui:lint: cache hit, replaying logs ed5c4c93e9a80b3d
+@multica/ee:lint: 
+@multica/ee:lint: > @multica/ee@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/ee
+@multica/ee:lint: > eslint .
+@multica/ee:lint: 
+@multica/ui:lint: 
+@multica/ui:lint: > @multica/ui@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/ui
+@multica/ui:lint: > eslint .
+@multica/ui:lint: 
+@multica/ui:lint: 
+@multica/ui:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/ui/components/ui/stepper.tsx
+@multica/ui:lint:   144:5  warning  React Hook useMemo has missing dependencies: 'focusFirst', 'focusLast', 'focusNext', 'focusPrev', and 'indicators'. Either include them or remove the dependency array                                                                      react-hooks/exhaustive-deps
+@multica/ui:lint:   249:6  warning  React Hook useEffect has a missing dependency: 'registerTrigger'. Either include it or remove the dependency array. Mutable values like 'btnRef.current' aren't valid dependencies because mutating them doesn't re-render the component    react-hooks/exhaustive-deps
+@multica/ui:lint:   255:5  warning  React Hook useMemo has an unnecessary dependency: 'btnRef.current'. Either exclude it or remove the dependency array. Mutable values like 'btnRef.current' aren't valid dependencies because mutating them doesn't re-render the component  react-hooks/exhaustive-deps
+@multica/ui:lint: 
+@multica/ui:lint: ✖ 3 problems (0 errors, 3 warnings)
+@multica/ui:lint: 
+@multica/desktop:lint: cache hit, replaying logs 675105065cc1b2fc
+@multica/core:lint: cache miss, executing 97aa77864a4a0657
+@multica/desktop:lint: 
+@multica/desktop:lint: > @multica/desktop@0.17.4.01 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:lint: > eslint .
+@multica/desktop:lint: 
+@multica/views:lint: 
+@multica/views:lint: > @multica/views@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+@multica/views:lint: > eslint .
+@multica/views:lint: 
+@multica/core:lint: 
+@multica/core:lint: > @multica/core@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+@multica/core:lint: > eslint .
+@multica/core:lint: 
+@multica/core:lint: 
+@multica/core:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core/platform/core-provider.tsx
+@multica/core:lint:   162:3  warning  Unused eslint-disable directive (no problems were reported from 'react-hooks/exhaustive-deps')
+@multica/core:lint:   174:5  warning  React Hook useMemo has missing dependencies: 'apiBaseUrl', 'cookieAuth', 'identity', 'onLogin', 'onLogout', 'onSessionExpired', and 'storage'. Either include them or remove the dependency array  react-hooks/exhaustive-deps
+@multica/core:lint: 
+@multica/core:lint: ✖ 2 problems (0 errors, 2 warnings)
+@multica/core:lint:   0 errors and 1 warning potentially fixable with the `--fix` option.
+@multica/core:lint: 
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/agents/components/tabs/mcp-config-tab.tsx
+@multica/views:lint:   117:9  warning  The 'assignedServers' logical expression could make the dependencies of useMemo Hook (at line 120) change on every render. To fix this, wrap the initialization of 'assignedServers' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint:   117:9  warning  The 'assignedServers' logical expression could make the dependencies of useMemo Hook (at line 137) change on every render. To fix this, wrap the initialization of 'assignedServers' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/attachments/use-html-preview-scroll-restore.ts
+@multica/views:lint:   187:5  warning  React Hook useCallback has an unnecessary dependency: 'sendRequestSync'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/common/single-row-fit.ts
+@multica/views:lint:   73:3  warning  Unused eslint-disable directive (no problems were reported from 'react-hooks/exhaustive-deps')
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/editor/zoom-canvas.tsx
+@multica/views:lint:   168:5  warning  React Hook useCallback has a missing dependency: 'canvas'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/inbox/components/inbox-page.tsx
+@multica/views:lint:   362:9  warning  The 'presenceItems' conditional could make the dependencies of useMemo Hook (at line 416) change on every render. To fix this, wrap the initialization of 'presenceItems' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/issues/components/table-view.tsx
+@multica/views:lint:   1904:5  warning  React Hook useCallback has a missing dependency: 'resolveStatusLabel'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/issues/surface/use-issue-group-branches.ts
+@multica/views:lint:   332:6  warning  React Hook useMemo has a missing dependency: 'secondaryIsCategory'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/onboarding/onboarding-flow.tsx
+@multica/views:lint:   253:6  warning  React Hook useCallback has a missing dependency: 't'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/projects/components/project-detail.tsx
+@multica/views:lint:   273:6  warning  React Hook useEffect has a missing dependency: 'project'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/components/charts/activity-heatmap.tsx
+@multica/views:lint:   204:6  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/components/usage-section.tsx
+@multica/views:lint:   276:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   286:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   599:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   603:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/utils.test.ts
+@multica/views:lint:   1777:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1787:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1799:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1821:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1831:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint: 
+@multica/views:lint: ✖ 20 problems (0 errors, 20 warnings)
+@multica/views:lint:   0 errors and 6 warnings potentially fixable with the `--fix` option.
+@multica/views:lint: 
+
+ Tasks:    8 successful, 8 total
+Cached:    6 cached, 8 total
+  Time:    16.496s 
+

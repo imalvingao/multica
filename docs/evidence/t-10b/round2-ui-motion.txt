@@ -1,0 +1,5 @@
+
+> multica@0.2.0 check:ui-motion /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> node scripts/check-ui-motion-tokens.mjs
+
+UI motion tokens clean (1742 source files checked).

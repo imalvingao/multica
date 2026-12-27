@@ -1,0 +1,107 @@
+
+> multica@0.2.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> turbo typecheck --filter=!@multica/mobile
+
+• turbo 2.9.5
+
+   • Packages in scope: @multica/collab, @multica/core, @multica/desktop, @multica/docs, @multica/ee, @multica/eslint-config, @multica/plugin-sdk, @multica/storybook, @multica/tsconfig, @multica/ui, @multica/views, @multica/vitest-setup, @multica/web
+   • Running typecheck in 13 packages
+   • Remote caching disabled, using shared worktree cache
+
+@multica/web:mdx: cache hit, replaying logs 0b58a93cc6c2b770
+@multica/web:mdx: 
+@multica/web:mdx: > @multica/web@0.17.4 mdx /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:mdx: > fumadocs-mdx
+@multica/web:mdx: 
+@multica/web:mdx: [MDX] generated files in 45.641000000000005ms
+@multica/docs:mdx: cache hit, replaying logs 28ae64b77edb0c61
+@multica/docs:mdx: 
+@multica/docs:mdx: > @multica/docs@0.2.0 mdx /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-270-d2e3cda04b33/workdir/multica/apps/docs
+@multica/docs:mdx: > fumadocs-mdx
+@multica/docs:mdx: 
+@multica/docs:mdx: [MDX] generated files in 11.245625000000004ms
+@multica/web:typegen: cache hit, replaying logs bd4b003a6c639552
+@multica/web:typegen: 
+@multica/web:typegen: > @multica/web@0.17.4 typegen /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:typegen: > next typegen
+@multica/web:typegen: 
+@multica/web:typegen: ◇ injected env (0) from ../../.env // tip: ⌁ auth for agents [www.vestauth.com]
+@multica/web:typegen: [MDX] generated files in 4.450917000000004ms
+@multica/web:typegen: Generating route types...
+@multica/web:typegen: ✓ Types generated successfully
+@multica/docs:typegen: cache hit, replaying logs 384d62f35ba3761b
+@multica/core:typecheck: cache miss, executing 0218c342281016ac
+@multica/docs:typegen: 
+@multica/docs:typegen: > @multica/docs@0.2.0 typegen /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-270-d2e3cda04b33/workdir/multica/apps/docs
+@multica/docs:typegen: > next typegen
+@multica/docs:typegen: 
+@multica/docs:typegen: [MDX] generated files in 12.707583999999997ms
+@multica/docs:typegen: Generating route types...
+@multica/docs:typegen: ✓ Types generated successfully
+@multica/plugin-sdk:typecheck: cache hit, replaying logs 00b4057e1a53ef5d
+@multica/plugin-sdk:typecheck: 
+@multica/plugin-sdk:typecheck: > @multica/plugin-sdk@0.1.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-252-9d7ba1c8cf40/workdir/multica/packages/plugin-sdk
+@multica/plugin-sdk:typecheck: > tsc --noEmit
+@multica/plugin-sdk:typecheck: 
+@multica/ui:typecheck: cache hit, replaying logs f8f89cd19718efb1
+@multica/ui:typecheck: 
+@multica/ui:typecheck: > @multica/ui@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-252-9d7ba1c8cf40/workdir/multica/packages/ui
+@multica/ui:typecheck: > tsc --noEmit
+@multica/ui:typecheck: 
+@multica/storybook:typecheck: cache hit, replaying logs 98278c3772b877b7
+@multica/storybook:typecheck: 
+@multica/storybook:typecheck: > @multica/storybook@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-260-875960b28ffe/workdir/multica/apps/storybook
+@multica/storybook:typecheck: > tsc --noEmit
+@multica/storybook:typecheck: 
+@multica/core:typecheck: 
+@multica/core:typecheck: > @multica/core@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+@multica/core:typecheck: > tsc --noEmit
+@multica/core:typecheck: 
+@multica/views:typecheck: cache miss, executing 21814260893a20e2
+@multica/docs:typecheck: cache miss, executing b4a44c717c4e851a
+@multica/views:typecheck: 
+@multica/views:typecheck: > @multica/views@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+@multica/views:typecheck: > tsc --noEmit
+@multica/views:typecheck: 
+@multica/docs:typecheck: 
+@multica/docs:typecheck: > @multica/docs@0.2.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/docs
+@multica/docs:typecheck: > tsc --noEmit
+@multica/docs:typecheck: 
+@multica/ee:typecheck: cache miss, executing 7b242ac358e7373b
+@multica/collab:typecheck: cache miss, executing 119fe647cd5211b8
+@multica/ee:typecheck: 
+@multica/ee:typecheck: > @multica/ee@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ee
+@multica/ee:typecheck: > tsc --noEmit
+@multica/ee:typecheck: 
+@multica/collab:typecheck: 
+@multica/collab:typecheck: > @multica/collab@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/collab
+@multica/collab:typecheck: > tsc --noEmit
+@multica/collab:typecheck: 
+@multica/web:typecheck: cache miss, executing a7e02b8a04000ceb
+@multica/desktop:typecheck: cache miss, executing 910f6c6b25428b5a
+@multica/web:typecheck: 
+@multica/web:typecheck: > @multica/web@0.17.4 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:typecheck: > tsc --noEmit
+@multica/web:typecheck: 
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: > @multica/desktop@0.17.4.01 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:typecheck: > pnpm run typecheck:node && pnpm run typecheck:web
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: > @multica/desktop@0.17.4.01 typecheck:node /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:typecheck: > tsc --noEmit -p tsconfig.node.json --composite false
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: src/main/cli-bootstrap.ts(125,50): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+@multica/desktop:typecheck:   Type 'undefined' is not assignable to type 'string'.
+@multica/desktop:typecheck: src/main/updater.ts(256,3): error TS2739: Type '{ checkForUpdates: () => Promise<{ ok: false; error: string; reason: "unavailable"; }>; installUpdate: () => Promise<never>; getDownloadState: () => { status: "idle"; }; }' is missing the following properties from type 'AutoUpdaterController': quitUpdate, quitAfterConfirmation
+@multica/desktop:typecheck:  ELIFECYCLE  Command failed with exit code 1.
+@multica/desktop:typecheck:  ELIFECYCLE  Command failed with exit code 1.
+ ERROR  @multica/desktop#typecheck: command (/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop) /Users/alvin.ai/.local/bin/pnpm run typecheck exited (1)
+
+ Tasks:    12 successful, 14 total
+Cached:    7 cached, 14 total
+  Time:    8.705s 
+Failed:    @multica/desktop#typecheck
+
+ ERROR  run failed: command  exited (1)
+ ELIFECYCLE  Command failed with exit code 1.

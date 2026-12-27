@@ -627,6 +627,8 @@ describeLive("live joint integration T-10-C01..C03", () => {
     expect(config.roles).toEqual(["owner"]);
 
     actAs("lead");
+    const requirementRoles = await getRequirementRoles(req.id);
+    const resolvedConfig = mergeRoleUsersIntoConfig(config, requirementRoles);
     const draftErrors = validateHandoverDraft(
       {
         to_state: "closed",
@@ -636,7 +638,7 @@ describeLive("live joint integration T-10-C01..C03", () => {
         ],
         comment: "handover 1",
       },
-      config,
+      resolvedConfig,
     );
     expect(draftErrors).toEqual({});
 
