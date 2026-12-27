@@ -13,15 +13,38 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 27 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 27 (base + 23 shared indexes + template table + template index + trace_id increment)", len(plan))
+	if len(plan) != 28 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 28 (base + 23 shared indexes + template table + template index + trace_id increment + per-source sequence constraint)", len(plan))
 	}
-	traceMigration := plan[len(plan)-1]
+	traceMigration := plan[len(plan)-2]
 	if traceMigration.Version != "v01.0027_event_trace_id" || traceMigration.ConcurrentIndex != nil {
-		t.Fatalf("last migration = %+v, want non-index v01.0027_event_trace_id", traceMigration)
+		t.Fatalf("trace migration = %+v, want non-index v01.0027_event_trace_id", traceMigration)
 	}
 	if !strings.Contains(traceMigration.UpSQL, "ADD COLUMN trace_id") || !strings.Contains(traceMigration.DownSQL, "DROP COLUMN trace_id") {
 		t.Errorf("trace_id migration must add on up and drop on down")
+	}
+	seqMigration := plan[len(plan)-1]
+	if seqMigration.Version != "v01.0028_event_source_stream_seq_unique" || seqMigration.ConcurrentIndex != nil {
+		t.Fatalf("last migration = %+v, want non-index v01.0028_event_source_stream_seq_unique", seqMigration)
+	}
+	for _, fragment := range []string{
+		"DROP CONSTRAINT event_stream_seq_unique",
+		"ADD CONSTRAINT event_source_stream_seq_unique UNIQUE (tenant_id, source, stream, seq)",
+		"per-source sequence gap",
+	} {
+		if !strings.Contains(seqMigration.UpSQL, fragment) {
+			t.Errorf("sequence constraint up SQL missing %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"cannot restore event_stream_seq_unique",
+		"backup",
+		"DROP CONSTRAINT event_source_stream_seq_unique",
+		"ADD CONSTRAINT event_stream_seq_unique UNIQUE (tenant_id, stream, seq)",
+	} {
+		if !strings.Contains(seqMigration.DownSQL, fragment) {
+			t.Errorf("sequence constraint down SQL missing %q", fragment)
+		}
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -52,7 +75,7 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
-		if migration.Version == "v01.0025_template_config" || migration.Version == traceMigration.Version {
+		if migration.Version == "v01.0025_template_config" || migration.Version == traceMigration.Version || migration.Version == seqMigration.Version {
 			// Incremental domain migration: transactional table migration, not
 			// a concurrent index migration.
 			if migration.ConcurrentIndex != nil {

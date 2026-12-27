@@ -57,6 +57,7 @@ type traceFixture struct {
 	epicA        string
 	storyA       string
 	evidenceA    string
+	releaseA     string
 	idAdminA     collabv1.Identity
 	idMemberA    collabv1.Identity
 	idGuestA     collabv1.Identity
@@ -103,6 +104,7 @@ func newTraceFixture(t *testing.T) *traceFixture {
 		epicA:        traceUUID(115),
 		storyA:       traceUUID(116),
 		evidenceA:    traceUUID(117),
+		releaseA:     traceUUID(118),
 	}
 	f.audit.Now = func() time.Time { return f.now }
 	f.dir.SetClock(func() time.Time { return f.now })

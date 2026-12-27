@@ -148,9 +148,18 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 		t.Errorf("default jsonb columns = %q / %q, want array:[]", defaultFields, defaultGates)
 	}
 
-	// Roll back only the index increment, then only the table increment, and
-	// re-apply each increment in isolation.
-	res, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
+	// Roll back later increments first, then roll back only the index
+	// increment and only the table increment, and re-apply each in isolation.
+	res, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0026_template_scope_list_idx"})
+	if err != nil {
+		t.Fatalf("down to v01.0026 error = %v", err)
+	}
+	if len(res.RolledBack) != 2 ||
+		res.RolledBack[0] != "v01.0028_event_source_stream_seq_unique" ||
+		res.RolledBack[1] != "v01.0027_event_trace_id" {
+		t.Fatalf("down to v01.0026 rolled back = %v", res.RolledBack)
+	}
+	res, err = Run(ctx, pool, Options{Direction: Down, TargetVersion: "v01.0025_template_config"})
 	if err != nil {
 		t.Fatalf("down to v01.0025 error = %v", err)
 	}
@@ -194,11 +203,20 @@ func TestV01TemplateSchemaConstraintsAndIncrements(t *testing.T) {
 	if relationExists(t, ctx, pool, "collab.template_scope_list_idx", "i") {
 		t.Error("template_scope_list_idx should not exist before v01.0026")
 	}
+	res, err = Run(ctx, pool, Options{Direction: Up, TargetVersion: "v01.0026_template_scope_list_idx"})
+	if err != nil {
+		t.Fatalf("up to v01.0026 error = %v", err)
+	}
+	if len(res.Applied) != 1 || res.Applied[0] != "v01.0026_template_scope_list_idx" {
+		t.Fatalf("up to v01.0026 applied = %v", res.Applied)
+	}
 	res, err = Run(ctx, pool, Options{Direction: Up})
 	if err != nil {
 		t.Fatalf("up to latest error = %v", err)
 	}
-	if len(res.Applied) != 1 || res.Applied[0] != "v01.0026_template_scope_list_idx" {
+	if len(res.Applied) != 2 ||
+		res.Applied[0] != "v01.0027_event_trace_id" ||
+		res.Applied[1] != "v01.0028_event_source_stream_seq_unique" {
 		t.Fatalf("up to latest applied = %v", res.Applied)
 	}
 	var indexDef string

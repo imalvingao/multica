@@ -300,12 +300,78 @@ func TestMemoryEventStoreValidationFailureDoesNotConsumeSeq(t *testing.T) {
 	}
 }
 
+func TestMemoryEventStoreMixedSourceSequencesAreContiguous(t *testing.T) {
+	f := newTraceFixture(t)
+	ctx := context.Background()
+	stream := func(source, typ string, at time.Time) EventEnvelope {
+		t.Helper()
+		ev, err := f.events.Append(ctx, EventInput{
+			TenantID:   f.tenantA,
+			Scope:      f.scopeProjectA(),
+			Source:     source,
+			EntityType: "release",
+			EntityID:   f.releaseA,
+			Type:       typ,
+			Actor:      SystemActor(),
+			OccurredAt: at,
+		})
+		if err != nil {
+			t.Fatalf("Append(%s) error = %v", source, err)
+		}
+		return ev
+	}
+	d1 := stream(SourceDemand, "planning.release.changed", traceBaseTime)
+	x1 := stream(SourceExecution, "delivery.progress.changed", traceBaseTime.Add(time.Minute))
+	d2 := stream(SourceDemand, "planning.release.changed", traceBaseTime.Add(2*time.Minute))
+	x2 := stream(SourceExecution, "delivery.progress.changed", traceBaseTime.Add(3*time.Minute))
+	if d1.Seq != 1 || x1.Seq != 1 || d2.Seq != 2 || x2.Seq != 2 {
+		t.Fatalf("mixed-source seqs = demand %d,%d execution %d,%d; want demand 1,2 execution 1,2",
+			d1.Seq, d2.Seq, x1.Seq, x2.Seq)
+	}
+	for _, tc := range []struct {
+		source string
+		events []EventEnvelope
+	}{
+		{SourceDemand, []EventEnvelope{d1, d2}},
+		{SourceExecution, []EventEnvelope{x1, x2}},
+	} {
+		listed, _, err := f.events.ListEvents(ctx, EventFilter{
+			TenantID: f.tenantA, Scope: ptrScope(f.scopeProjectA()), Source: tc.source,
+		}, "", "", 10)
+		if err != nil {
+			t.Fatalf("ListEvents(%s) error = %v", tc.source, err)
+		}
+		if len(listed) != len(tc.events) {
+			t.Fatalf("%s events = %d, want %d", tc.source, len(listed), len(tc.events))
+		}
+		for i, ev := range listed {
+			if ev.Seq != int64(i+1) {
+				t.Errorf("%s consumer seq[%d] = %d, want %d (no cross-source gap)", tc.source, i, ev.Seq, i+1)
+			}
+		}
+	}
+	// Retrying the same event_id returns the stored sequence unchanged.
+	retry, err := f.events.Append(ctx, EventInput{
+		EventID: d1.EventID, TenantID: f.tenantA, Scope: f.scopeProjectA(), Source: SourceDemand,
+		EntityType: "release", EntityID: f.releaseA, Type: "planning.release.changed",
+		Actor: SystemActor(), OccurredAt: traceBaseTime,
+	})
+	if err != nil || retry.Seq != d1.Seq {
+		t.Fatalf("idempotent mixed-source retry = %+v, %v", retry, err)
+	}
+}
+
 func TestMemoryEventStoreSeqMonotonicAndConcurrent(t *testing.T) {
 	f := newTraceFixture(t)
 	ctx := context.Background()
 	const total = 24
+	const perSource = total / 2
 	var wg sync.WaitGroup
-	seqs := make(chan int64, total)
+	type seqResult struct {
+		source string
+		seq    int64
+	}
+	seqs := make(chan seqResult, total)
 	errs := make(chan error, total)
 	for i := 0; i < total; i++ {
 		wg.Add(1)
@@ -330,7 +396,7 @@ func TestMemoryEventStoreSeqMonotonicAndConcurrent(t *testing.T) {
 				errs <- err
 				return
 			}
-			seqs <- ev.Seq
+			seqs <- seqResult{source: source, seq: ev.Seq}
 		}(i)
 	}
 	wg.Wait()
@@ -339,16 +405,18 @@ func TestMemoryEventStoreSeqMonotonicAndConcurrent(t *testing.T) {
 	for err := range errs {
 		t.Fatalf("concurrent Append() error = %v", err)
 	}
-	seen := map[int64]bool{}
-	for seq := range seqs {
-		if seen[seq] {
-			t.Fatalf("duplicate seq %d", seq)
+	seen := map[string]map[int64]bool{SourceDemand: {}, SourceExecution: {}}
+	for result := range seqs {
+		if seen[result.source][result.seq] {
+			t.Fatalf("duplicate %s seq %d", result.source, result.seq)
 		}
-		seen[seq] = true
+		seen[result.source][result.seq] = true
 	}
-	for i := int64(1); i <= total; i++ {
-		if !seen[i] {
-			t.Errorf("missing seq %d in %v", i, seen)
+	for _, source := range []string{SourceDemand, SourceExecution} {
+		for i := int64(1); i <= perSource; i++ {
+			if !seen[source][i] {
+				t.Errorf("missing %s seq %d in %v", source, i, seen[source])
+			}
 		}
 	}
 }

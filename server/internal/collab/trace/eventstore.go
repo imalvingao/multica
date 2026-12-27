@@ -59,7 +59,8 @@ func (s *MemoryEventStore) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Append validates and stores a new event, allocating the next per-stream seq.
+// Append validates and stores a new event, allocating the next seq per
+// (tenant, source, stream).
 func (s *MemoryEventStore) Append(_ context.Context, input EventInput) (EventEnvelope, error) {
 	eventID := strings.TrimSpace(input.EventID)
 	if eventID == "" {
@@ -69,50 +70,36 @@ func (s *MemoryEventStore) Append(_ context.Context, input EventInput) (EventEnv
 		return EventEnvelope{}, fmt.Errorf("event_id must be a canonical UUID")
 	}
 	now := s.now()
-	stream := strings.TrimSpace(input.StreamID)
-	if stream == "" {
-		if input.EntityType == "" || input.EntityID == "" {
-			return EventEnvelope{}, fmt.Errorf("stream_id or entity_type and entity_id are required")
-		}
-		stream = input.EntityType + ":" + input.EntityID
+	ev, err := BuildEventEnvelope(input, eventID, 1, now)
+	if err != nil {
+		return EventEnvelope{}, err
 	}
-	tenantID := strings.TrimSpace(input.TenantID)
-	if tenantID == "" {
-		tenantID = strings.TrimSpace(input.Scope.TenantID)
-	}
-	// Sequences are monotonic per (tenant, stream), which also satisfies the
-	// contract rule of strictly increasing seq per (tenant, source, stream) and
-	// matches the collab.event (tenant_id, stream, seq) unique constraint.
-	key := streamSeqKey(tenantID, stream)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.events {
-		if existing.EventID != eventID {
+		if existing.EventID != ev.EventID {
 			continue
 		}
-		if existing.TenantID == tenantID {
+		if existing.TenantID == ev.TenantID {
 			// Retrying the same event ID is idempotent and returns the stored
 			// immutable event unchanged.
 			return cloneEnvelope(existing), nil
 		}
-		return EventEnvelope{}, fmt.Errorf("event %s already exists; events are append-only", eventID)
+		return EventEnvelope{}, fmt.Errorf("event %s already exists; events are append-only", ev.EventID)
 	}
+	// Sequences are allocated per (tenant, source, stream) so each source
+	// observes a contiguous sequence for a stream regardless of other sources.
+	key := streamSeqKey(ev.TenantID, ev.Source, ev.StreamID)
 	seq := s.seq[key] + 1
-	ev, err := BuildEventEnvelope(input, eventID, seq, now)
-	if err != nil {
-		return EventEnvelope{}, err
-	}
-	key = streamSeqKey(ev.TenantID, ev.StreamID)
-	seq = s.seq[key] + 1
 	ev.Seq = seq
 	s.seq[key] = seq
 	s.events = append(s.events, cloneEnvelope(ev))
 	return cloneEnvelope(ev), nil
 }
 
-func streamSeqKey(tenantID, stream string) string {
-	return tenantID + "\x00" + stream
+func streamSeqKey(tenantID, source, stream string) string {
+	return tenantID + "\x00" + source + "\x00" + stream
 }
 
 // ListEvents applies filters, per-item cursor pagination and stable ordering.
@@ -267,8 +254,8 @@ func (s *PGEventStore) now() time.Time {
 
 // Append writes one immutable event in a transaction. Sequence allocation uses
 // a transaction-scoped advisory lock on (tenant, source, stream) so concurrent
-// writers obtain strictly increasing per-stream sequence numbers without gaps
-// visible to committed readers.
+// writers obtain strictly increasing per-source-stream sequence numbers without
+// gaps visible to committed readers.
 func (s *PGEventStore) Append(ctx context.Context, input EventInput) (EventEnvelope, error) {
 	if s == nil || s.DB == nil {
 		return EventEnvelope{}, fmt.Errorf("event store database is required")
@@ -331,10 +318,10 @@ func (s *PGEventStore) appendInTx(ctx context.Context, tx pgx.Tx, input EventInp
 	}
 	tenantID := built.TenantID
 	stream = built.StreamID
-	// Sequences are monotonic per (tenant, stream), which also satisfies the
-	// contract rule of strictly increasing seq per (tenant, source, stream) and
-	// matches the collab.event (tenant_id, stream, seq) unique constraint.
-	lockKey := tenantID + "|" + stream
+	// Sequences are allocated per (tenant, source, stream) so demand and
+	// execution consumers each observe a contiguous sequence for the same
+	// stream, matching the event_source_stream_seq_unique constraint.
+	lockKey := tenantID + "|" + built.Source + "|" + stream
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 		return EventEnvelope{}, fmt.Errorf("lock event stream: %w", err)
 	}
@@ -342,8 +329,8 @@ func (s *PGEventStore) appendInTx(ctx context.Context, tx pgx.Tx, input EventInp
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(MAX(seq), 0) + 1
 		  FROM collab.event
-		 WHERE tenant_id = $1::uuid AND stream = $2
-	`, tenantID, stream).Scan(&nextSeq); err != nil {
+		 WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3
+	`, tenantID, built.Source, stream).Scan(&nextSeq); err != nil {
 		return EventEnvelope{}, fmt.Errorf("allocate event seq: %w", err)
 	}
 	now := s.now()

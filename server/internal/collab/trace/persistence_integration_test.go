@@ -416,6 +416,147 @@ func TestPGEventStoreConcurrentSequenceAllocation(t *testing.T) {
 	}
 }
 
+func TestPGEventStoreMixedSourceSequencesAreContiguous(t *testing.T) {
+	pg := newPGTraceFixture(t)
+	ctx := context.Background()
+	base := traceBaseTime
+
+	appendEv := func(n int, source string, at time.Time) EventEnvelope {
+		t.Helper()
+		ev, err := pg.events.Append(ctx, EventInput{
+			EventID:    traceUUID(2250 + n),
+			TenantID:   pg.tenantA,
+			Scope:      pg.scopeProjectA(),
+			Source:     source,
+			EntityType: "release",
+			EntityID:   pg.releaseA,
+			Type:       "planning.release.changed",
+			Actor:      SystemActor(),
+			OccurredAt: at,
+			TraceID:    traceUUID(2350 + n),
+			Refs:       map[string]any{},
+			Payload:    map[string]any{"n": n},
+		})
+		if err != nil {
+			t.Fatalf("Append(%s) error = %v", source, err)
+		}
+		return ev
+	}
+
+	d1 := appendEv(1, SourceDemand, base)
+	x1 := appendEv(2, SourceExecution, base)
+	d2 := appendEv(3, SourceDemand, base)
+	x2 := appendEv(4, SourceExecution, base)
+	if d1.Seq != 1 || x1.Seq != 1 || d2.Seq != 2 || x2.Seq != 2 {
+		t.Fatalf("mixed-source seqs = demand %d,%d execution %d,%d; want demand 1,2 execution 1,2",
+			d1.Seq, d2.Seq, x1.Seq, x2.Seq)
+	}
+	// Each source consumer sees a contiguous sequence with no cross-source gaps.
+	for _, tc := range []struct {
+		source string
+		want   []string
+	}{
+		{SourceDemand, []string{d1.EventID, d2.EventID}},
+		{SourceExecution, []string{x1.EventID, x2.EventID}},
+	} {
+		listed, more, err := pg.events.ListEvents(ctx, EventFilter{
+			TenantID: pg.tenantA, Scope: ptrScope(pg.scopeProjectA()), Source: tc.source,
+		}, "", "", 10)
+		if err != nil {
+			t.Fatalf("ListEvents(%s) error = %v", tc.source, err)
+		}
+		if more {
+			t.Errorf("ListEvents(%s) hasMore = true", tc.source)
+		}
+		assertEventIDs(t, tc.source, listed, tc.want...)
+		for i, ev := range listed {
+			if ev.Seq != int64(i+1) {
+				t.Errorf("%s consumer seq[%d] = %d, want %d", tc.source, i, ev.Seq, i+1)
+			}
+		}
+	}
+
+	// Re-delivering the same event_id returns the stored sequence and does not
+	// advance either source's sequence.
+	retry, err := pg.events.Append(ctx, EventInput{
+		EventID: d1.EventID, TenantID: pg.tenantA, Scope: pg.scopeProjectA(), Source: SourceDemand,
+		EntityType: "release", EntityID: pg.releaseA, Type: "planning.release.changed",
+		Actor: SystemActor(), OccurredAt: base, Payload: map[string]any{"n": 99},
+	})
+	if err != nil {
+		t.Fatalf("idempotent Append error = %v", err)
+	}
+	if retry.Seq != d1.Seq || retry.Payload["n"] != float64(1) {
+		t.Fatalf("idempotent retry = %+v, want original seq %d payload", retry, d1.Seq)
+	}
+
+	// A rolled-back transaction on a source stream does not consume its seq.
+	tx, err := pg.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin rollback tx: %v", err)
+	}
+	if _, err := pg.events.AppendTx(ctx, tx, EventInput{
+		EventID: traceUUID(2260), TenantID: pg.tenantA, Scope: pg.scopeProjectA(), Source: SourceDemand,
+		EntityType: "release", EntityID: pg.releaseA, Type: "planning.release.changed",
+		Actor: SystemActor(), OccurredAt: base, Refs: map[string]any{}, Payload: map[string]any{},
+	}); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("AppendTx(rollback) error = %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback tx: %v", err)
+	}
+	d3 := appendEv(5, SourceDemand, base)
+	if d3.Seq != 3 {
+		t.Errorf("demand seq after rollback = %d, want 3 (no consumed gap)", d3.Seq)
+	}
+
+	// Concurrent mixed-source writers still allocate unique contiguous per-source
+	// sequences on the same stream.
+	const perSource = 8
+	var wg sync.WaitGroup
+	type result struct {
+		source string
+		seq    int64
+	}
+	results := make(chan result, perSource*2)
+	errs := make(chan error, perSource*2)
+	for i := 0; i < perSource*2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			source := SourceDemand
+			if i%2 == 1 {
+				source = SourceExecution
+			}
+			ev, err := pg.events.Append(ctx, EventInput{
+				EventID: traceUUID(2270 + i), TenantID: pg.tenantA, Scope: pg.scopeProjectA(),
+				Source: source, EntityType: "story", EntityID: pg.storyA,
+				Type: "delivery.progress.changed", Actor: SystemActor(), OccurredAt: base,
+				Refs: map[string]any{}, Payload: map[string]any{"i": i},
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- result{source: source, seq: ev.Seq}
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent mixed-source Append error = %v", err)
+	}
+	seen := map[string]map[int64]bool{SourceDemand: {}, SourceExecution: {}}
+	for res := range results {
+		if res.seq < 1 || res.seq > perSource || seen[res.source][res.seq] {
+			t.Fatalf("concurrent %s seq = %d, want unique 1..%d", res.source, res.seq, perSource)
+		}
+		seen[res.source][res.seq] = true
+	}
+}
+
 func TestPGEventStoreFiltersPaginationAndServicePrefilter(t *testing.T) {
 	pg := newPGTraceFixture(t)
 	ctx := context.Background()
@@ -739,6 +880,154 @@ func TestPGEventStoreContextPackWithExplicitRelations(t *testing.T) {
 	if len(pack.Relations) != 1 || pack.Relations[0].SrcID != pg.reqA ||
 		pack.Relations[0].DstID != pg.solutionA || pack.Relations[0].Kind != "implemented_by" {
 		t.Errorf("pack relations = %+v", pack.Relations)
+	}
+}
+
+func TestPGHTTPContextPackAsOfExcludesFutureRefsAndRelations(t *testing.T) {
+	pg := newPGTraceFixture(t)
+	ctx := context.Background()
+	base := traceBaseTime
+	t1 := base.Add(5 * time.Minute)
+	t2 := base.Add(15 * time.Minute)
+	ev1Ref := traceUUID(2905)
+	ev2Ref := traceUUID(2906)
+
+	router := chi.NewRouter()
+	rt := collabv1.Mount(router, collabv1.Deps{
+		Directory: pg.dir,
+		Policies:  pg.policies,
+		Audit:     pg.auditSink,
+		Now:       func() time.Time { return pg.now },
+	})
+	pg.svc.Authorizer = rt.Authorizer()
+	RegisterHandlers(rt, pg.svc)
+	h := &httpHarness{traceFixture: pg.traceFixture, router: router, rt: rt}
+
+	taskActor := UserActor(pg.memberA)
+	taskActor.TaskID = pg.taskA
+	e1 := traceUUID(2901)
+	pg.appendEvent(EventInput{
+		EventID: e1, TenantID: pg.tenantA, Scope: pg.scopeProjectA(), Source: SourceDemand,
+		EntityType: "requirement", EntityID: pg.reqA, Type: "demand.requirement.updated",
+		Actor: taskActor, OccurredAt: base.Add(time.Minute),
+		Refs: map[string]any{
+			"task_id": pg.taskA, "requirement_id": pg.reqA, "evidence": []any{ev1Ref},
+		},
+		Payload: map[string]any{},
+	})
+	e2 := traceUUID(2902)
+	pg.appendEvent(EventInput{
+		EventID: e2, TenantID: pg.tenantA, Scope: pg.scopeProjectA(), Source: SourceExecution,
+		EntityType: "solution", EntityID: pg.solutionA, Type: "execution.solution.activated",
+		Actor: AgentActor(pg.agentA, pg.taskA), OccurredAt: base.Add(10 * time.Minute),
+		Refs: map[string]any{
+			"task_id": pg.taskA, "solution_id": pg.solutionA, "evidence": []any{ev2Ref},
+		},
+		Payload: map[string]any{},
+	})
+	hiddenActor := UserActor(pg.memberA)
+	hiddenActor.TaskID = pg.taskA
+	pg.appendEvent(EventInput{
+		EventID: traceUUID(2903), TenantID: pg.tenantA, Scope: pg.scopeProjectPriv(), Source: SourceDemand,
+		EntityType: "requirement", EntityID: pg.reqPriv, Type: "demand.requirement.updated",
+		Actor: hiddenActor, OccurredAt: base.Add(2 * time.Minute),
+		Refs: map[string]any{"task_id": pg.taskA, "requirement_id": pg.reqPriv}, Payload: map[string]any{},
+	})
+
+	// Relation valid only from base+8m: hidden at t1, visible at t2.
+	if _, err := pg.relations.Add(ctx, RelationInput{
+		TenantID: pg.tenantA, Scope: pg.scopeProjectA(), ActorID: pg.adminA,
+		SrcKind: "requirement", SrcID: pg.reqA, DstKind: "solution", DstID: pg.solutionA,
+		Kind: "implemented_by", ValidFrom: base.Add(8 * time.Minute),
+	}); err != nil {
+		t.Fatalf("add future-valid relation: %v", err)
+	}
+	// Expired relation: never visible at t1 or t2 even once both endpoints exist.
+	expiredTo := base.Add(2 * time.Minute)
+	if _, err := pg.relations.Add(ctx, RelationInput{
+		TenantID: pg.tenantA, Scope: pg.scopeProjectA(), ActorID: pg.adminA,
+		SrcKind: "requirement", SrcID: pg.reqA, DstKind: "solution", DstID: pg.solutionA,
+		Kind: "expired_edge", ValidFrom: base.Add(-time.Hour), ValidTo: &expiredTo,
+	}); err != nil {
+		t.Fatalf("add expired relation: %v", err)
+	}
+	// Unauthorized relation scope: endpoints are visible at t2 but the relation
+	// scope is the private project the caller cannot read.
+	if _, err := pg.relations.Add(ctx, RelationInput{
+		TenantID: pg.tenantA, Scope: pg.scopeProjectPriv(), ActorID: pg.adminA,
+		SrcKind: "requirement", SrcID: pg.reqA, DstKind: "solution", DstID: pg.solutionA,
+		Kind: "hidden_scope_edge", ValidFrom: base.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("add hidden-scope relation: %v", err)
+	}
+
+	fetch := func(asOf time.Time) ContextPack {
+		t.Helper()
+		path := "/api/collab/v1/context?task_id=" + pg.taskA + "&as_of=" + url.QueryEscape(formatTime(asOf))
+		rec := h.do(http.MethodGet, path, httpHuman(pg.memberA), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("context status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var env dataEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode context envelope: %v body=%s", err, rec.Body.String())
+		}
+		var pack ContextPack
+		if err := json.Unmarshal(env.Data, &pack); err != nil {
+			t.Fatalf("decode context pack: %v body=%s", err, string(env.Data))
+		}
+		return pack
+	}
+	refKinds := func(pack ContextPack) map[string]bool {
+		out := map[string]bool{}
+		for _, ref := range pack.Refs {
+			out[ref.ID+"|"+ref.Kind] = true
+		}
+		return out
+	}
+
+	early := fetch(t1)
+	if early.ValidAt != formatTime(t1) {
+		t.Errorf("t1 valid_at = %q, want %q", early.ValidAt, formatTime(t1))
+	}
+	earlyRefs := refKinds(early)
+	if !earlyRefs[pg.reqA+"|"+ContextKindRequirementBackground] || !earlyRefs[ev1Ref+"|"+ContextKindEvidence] {
+		t.Errorf("t1 missing first evidence refs: %+v", early.Refs)
+	}
+	for id := range map[string]bool{pg.solutionA: true, ev2Ref: true, pg.reqPriv: true} {
+		for key := range earlyRefs {
+			if strings.HasPrefix(key, id+"|") {
+				t.Errorf("t1 leaked future or hidden ref %s: %+v", key, early.Refs)
+			}
+		}
+	}
+	if len(early.Relations) != 0 {
+		t.Errorf("t1 relations = %+v, want none (future/expired/unauthorized)", early.Relations)
+	}
+
+	late := fetch(t2)
+	if late.ValidAt != formatTime(t2) {
+		t.Errorf("t2 valid_at = %q, want %q", late.ValidAt, formatTime(t2))
+	}
+	lateRefs := refKinds(late)
+	for _, key := range []string{
+		pg.reqA + "|" + ContextKindRequirementBackground,
+		pg.solutionA + "|" + ContextKindSolutionVersion,
+		ev1Ref + "|" + ContextKindEvidence,
+		ev2Ref + "|" + ContextKindEvidence,
+	} {
+		if !lateRefs[key] {
+			t.Errorf("t2 missing ref %s: %+v", key, late.Refs)
+		}
+	}
+	for key := range lateRefs {
+		if strings.HasPrefix(key, pg.reqPriv+"|") || strings.HasPrefix(key, ev2Ref+"|"+ContextKindRequirementBackground) {
+			t.Errorf("t2 leaked hidden ref %s: %+v", key, late.Refs)
+		}
+	}
+	if len(late.Relations) != 1 || late.Relations[0].Kind != "implemented_by" ||
+		late.Relations[0].SrcID != pg.reqA || late.Relations[0].DstID != pg.solutionA {
+		t.Errorf("t2 relations = %+v, want only implemented_by", late.Relations)
 	}
 }
 

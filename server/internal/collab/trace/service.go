@@ -38,10 +38,11 @@ type ContextRef struct {
 
 // ContextSource supplies candidate business-object references for a task (for
 // example requirement background, solution version, acceptance criteria,
-// historical decisions, handovers and evidence). The service still filters
-// every candidate by caller permission and scope before returning it.
+// historical decisions, handovers and evidence). The source must return only
+// candidates effective at asOf. The service still filters every candidate by
+// caller permission and scope before returning it.
 type ContextSource interface {
-	ListContextRefs(ctx context.Context, tenantID, taskID string) ([]ContextRef, error)
+	ListContextRefs(ctx context.Context, tenantID, taskID string, asOf time.Time) ([]ContextRef, error)
 }
 
 // ContextPrincipal is the server-derived principal summary in a context pack.
@@ -287,9 +288,10 @@ func (s *Service) ContextPack(ctx context.Context, id collabv1.Identity, scope c
 	if s.Authorizer == nil {
 		return ContextPack{}, collabv1.ErrInternal()
 	}
-	// Collect candidate refs from events correlated to the task.
+	// Collect candidate refs from events correlated to the task and effective
+	// at as_of; events recorded after the cutoff are excluded.
 	candidates := map[string]ContextRef{}
-	filter := EventFilter{TenantID: scope.TenantID, Scope: &scope, TaskID: taskID}
+	filter := EventFilter{TenantID: scope.TenantID, Scope: &scope, TaskID: taskID, Until: asOf}
 	scanKey, scanID := "", ""
 	for {
 		batch, more, err := s.Events.ListEvents(ctx, filter, scanKey, scanID, collabv1.MaxPageSize)
@@ -305,7 +307,7 @@ func (s *Service) ContextPack(ctx context.Context, id collabv1.Identity, scope c
 		}
 	}
 	if s.ContextSource != nil {
-		sourceRefs, err := s.ContextSource.ListContextRefs(ctx, scope.TenantID, taskID)
+		sourceRefs, err := s.ContextSource.ListContextRefs(ctx, scope.TenantID, taskID, asOf)
 		if err != nil {
 			return ContextPack{}, collabv1.ErrInternal()
 		}

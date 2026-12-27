@@ -11,9 +11,11 @@ import (
 type staticContextSource struct {
 	refs []ContextRef
 	err  error
+	asOf time.Time
 }
 
-func (s staticContextSource) ListContextRefs(context.Context, string, string) ([]ContextRef, error) {
+func (s *staticContextSource) ListContextRefs(_ context.Context, _, _ string, asOf time.Time) ([]ContextRef, error) {
+	s.asOf = asOf
 	return s.refs, s.err
 }
 
@@ -77,8 +79,9 @@ func TestContextPackBuildsPermissionPrefilteredRefsAndRelations(t *testing.T) {
 		Payload:    map[string]any{},
 	})
 
-	f.svc.ContextSource = staticContextSource{refs: []ContextRef{
+	contextSource := &staticContextSource{refs: []ContextRef{
 		{Kind: ContextKindRequirementBackground, ID: f.reqA, Scope: f.scopeProjectA(), Title: "Requirement A", Version: "v1"},
+		{Kind: ContextKindSolutionVersion, ID: f.solutionA, Scope: f.scopeProjectA(), Title: "Solution A", Version: "v2"},
 		{Kind: ContextKindRequirementBackground, ID: f.reqPriv, Scope: f.scopeProjectPriv(), Title: "hidden"},
 		// Explicit permission override is honored for pre-filtering.
 		{Kind: ContextKindEvidence, ID: traceUUID(503), Scope: f.scopeProjectA(), Permission: collabv1.PermAttachmentRead},
@@ -88,8 +91,25 @@ func TestContextPackBuildsPermissionPrefilteredRefsAndRelations(t *testing.T) {
 		{Kind: ContextKindRequirementBackground, ID: "not-a-uuid", Scope: f.scopeProjectA()},
 		{Kind: "", ID: f.reqA, Scope: f.scopeProjectA()},
 	}}
-
+	f.svc.ContextSource = contextSource
 	base := traceBaseTime
+	// Future visible event for the same task must be excluded when as_of is
+	// earlier and only appear when as_of reaches its occurrence time.
+	futureRef := traceUUID(504)
+	futureActor := SystemActor()
+	futureActor.TaskID = f.taskA
+	f.appendEvent(EventInput{
+		TenantID:   f.tenantA,
+		Scope:      f.scopeProjectA(),
+		Source:     SourceDemand,
+		EntityType: "requirement",
+		EntityID:   f.reqA,
+		Type:       "demand.requirement.updated",
+		Actor:      futureActor,
+		OccurredAt: traceBaseTime.Add(3 * time.Minute),
+		Refs:       map[string]any{"task_id": f.taskA, "requirement_id": futureRef},
+		Payload:    map[string]any{},
+	})
 	relVisible, err := f.relations.Add(ctx, RelationInput{
 		TenantID: f.tenantA, Scope: f.scopeProjectA(), ActorID: f.adminA,
 		SrcKind: "requirement", SrcID: f.reqA, DstKind: "solution", DstID: f.solutionA,
@@ -143,6 +163,9 @@ func TestContextPackBuildsPermissionPrefilteredRefsAndRelations(t *testing.T) {
 	if pack.ValidAt != formatTime(base) {
 		t.Errorf("valid_at = %q, want %q", pack.ValidAt, formatTime(base))
 	}
+	if contextSource.asOf != base {
+		t.Errorf("ContextSource asOf = %s, want %s", formatTime(contextSource.asOf), formatTime(base))
+	}
 	if pack.Principal.ActorType != "user" || pack.Principal.ActorID != f.memberA ||
 		pack.Principal.UserID != f.memberA || pack.Principal.EffectiveUserID != f.memberA ||
 		pack.Principal.TenantID != f.tenantA {
@@ -155,8 +178,8 @@ func TestContextPackBuildsPermissionPrefilteredRefsAndRelations(t *testing.T) {
 			kindsByID[ref.ID] = map[string]bool{}
 		}
 		kindsByID[ref.ID][ref.Kind] = true
-		if ref.ID == f.reqPriv || ref.ID == f.reqB || ref.ID == traceUUID(501) || ref.ID == traceUUID(503) {
-			t.Errorf("unauthorized ref leaked: %+v", ref)
+		if ref.ID == f.reqPriv || ref.ID == f.reqB || ref.ID == traceUUID(501) || ref.ID == traceUUID(503) || ref.ID == futureRef {
+			t.Errorf("unauthorized or future ref leaked: %+v", ref)
 		}
 		if ref.Scope.TenantID != f.tenantA {
 			t.Errorf("ref scope tenant = %q, want %q", ref.Scope.TenantID, f.tenantA)
@@ -230,6 +253,23 @@ func TestContextPackBuildsPermissionPrefilteredRefsAndRelations(t *testing.T) {
 			t.Error("expired relation must stay excluded")
 		}
 	}
+	// At as_of >= the future event's occurrence time, its reference appears.
+	atFuture, apiErr := f.svc.ContextPack(ctx, f.idMemberA, f.scopeTenantA(), f.taskA, base.Add(3*time.Minute))
+	if apiErr != nil {
+		t.Fatalf("ContextPack(at future) error = %+v", apiErr)
+	}
+	foundFuture := false
+	for _, ref := range atFuture.Refs {
+		if ref.ID == futureRef && ref.Kind == ContextKindRequirementBackground {
+			foundFuture = true
+		}
+	}
+	if !foundFuture {
+		t.Errorf("future event ref missing at its occurrence time: %+v", atFuture.Refs)
+	}
+	if contextSource.asOf != base.Add(3*time.Minute) {
+		t.Errorf("ContextSource asOf = %s, want %s", formatTime(contextSource.asOf), formatTime(base.Add(3*time.Minute)))
+	}
 
 	f.denyUser(f.memberA, collabv1.PermContextRead, f.scopeProjectA())
 	denied, apiErr := f.svc.ContextPack(ctx, f.idMemberA, f.scopeTenantA(), f.taskA, base)
@@ -272,7 +312,7 @@ func TestContextPackAgentPrincipalAndValidation(t *testing.T) {
 		t.Errorf("invalid task id error = %+v", apiErr)
 	}
 
-	f.svc.ContextSource = staticContextSource{err: context.DeadlineExceeded}
+	f.svc.ContextSource = &staticContextSource{err: context.DeadlineExceeded}
 	if _, apiErr := f.svc.ContextPack(ctx, f.idMemberA, f.scopeTenantA(), f.taskA, traceBaseTime); apiErr == nil || apiErr.Code == "" {
 		t.Errorf("context source failure must map to internal error, got %+v", apiErr)
 	}

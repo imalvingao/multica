@@ -186,7 +186,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"request_key_non_empty_check":            "c",
 		"import_map_source_old_id_unique":        "u",
 		"import_map_non_empty_check":             "c",
-		"event_stream_seq_unique":                "u",
+		"event_source_stream_seq_unique":         "u",
 		"event_seq_positive_check":               "c",
 		"event_actor_object_check":               "c",
 		"event_non_empty_check":                  "c",
@@ -275,7 +275,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"import_map_source_old_id_unique",
 		"import_map_batch_idx",
 		"import_map_new_id_idx",
-		"event_stream_seq_unique",
+		"event_source_stream_seq_unique",
 		"event_at_idx",
 		"event_type_at_idx",
 		"outbox_event_destination_unique",
@@ -571,7 +571,13 @@ func TestV01ScopeConstraintsAndBusinessInvariants(t *testing.T) {
 
 	assertUnique(t, "event", tenantScope.scope,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
-		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_stream_seq_unique")
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}, "event_source_stream_seq_unique")
+	// The same stream and seq from another source is a separate sequence.
+	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
+		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
+		[]any{"stream-1", int64(1), "created", map[string]any{"kind": "agent"}, "other_source", map[string]any{}, testNow, map[string]any{}}); err != nil {
+		t.Errorf("event same seq from another source should be allowed: %v", err)
+	}
 	if err := insertCollabRow(ctx, pool, "event", tenantScope.scope, 1,
 		[]string{"stream", "seq", "type", "actor", "source", "refs", "at", "payload"},
 		[]any{"stream-1", int64(2), "created", map[string]any{"kind": "agent"}, "api", map[string]any{}, testNow, map[string]any{}}); err != nil {

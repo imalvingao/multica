@@ -37,7 +37,7 @@ func TestHTTPContextPackEndpoint(t *testing.T) {
 		Refs:    map[string]any{"task_id": h.taskA, "requirement_id": h.reqPriv},
 		Payload: map[string]any{},
 	})
-	h.svc.ContextSource = staticContextSource{refs: []ContextRef{
+	h.svc.ContextSource = &staticContextSource{refs: []ContextRef{
 		{Kind: ContextKindRequirementBackground, ID: h.reqA, Scope: h.scopeProjectA(), Title: "Requirement A", Version: "v1"},
 	}}
 	rel, err := h.relations.Add(ctx, RelationInput{

@@ -29,12 +29,20 @@ verification steps for the trace slice.
 
 ## Persistence
 
-Migration `v01.0025_event_trace_id` adds `trace_id TEXT NOT NULL DEFAULT ''` to
-`collab.event`.
+Migration `v01.0027_event_trace_id` adds `trace_id TEXT NOT NULL DEFAULT ''` to
+`collab.event`. Migration `v01.0028_event_source_stream_seq_unique` replaces
+the `(tenant_id, stream, seq)` uniqueness with
+`(tenant_id, source, stream, seq)`. Stored events are never renumbered: the up
+migration refuses existing per-source sequence gaps, and the down migration
+refuses to restore the old constraint when different sources share
+`(tenant_id, stream, seq)` (back up and restore a pre-upgrade backup or rebuild
+into a new schema before downgrading).
 
 - `PGEventStore` appends into `collab.event` and allocates the next `seq` per
-  `(tenant_id, stream)` while holding a tenant/stream advisory lock. Sequences
-  are strictly increasing, and concurrent writers never receive the same value.
+  `(tenant_id, source, stream_id)` while holding a tenant/source/stream advisory
+  lock. Sequences are contiguous for each source, so interleaved demand and
+  execution events on the same stream do not create false gaps for either
+  source's consumer, and concurrent writers never receive the same value.
 - Retrying the same `event_id` returns the existing event when tenant, stream,
   and content match (idempotent retry). Reusing an `event_id` for another
   tenant is rejected.
@@ -139,11 +147,14 @@ Response (`data`):
 ```
 
 Refs are derived from process events correlated with `task_id` and optional
-`ContextSource` candidates. Each candidate ref and each relation endpoint must
-pass the caller's permission and scope check and be valid at `as_of`. Evidence
-and historical decision refs are included in `refs` as additional `kind`
-entries; relations only include rows where both endpoints are authorized and
-the row's validity window covers `as_of`.
+`ContextSource` candidates. Only events with `occurred_at <= as_of` are scanned,
+and `ContextSource.ListContextRefs` receives `as_of` so external candidates are
+limited to that point in time. Each candidate ref and each relation endpoint
+must pass the caller's permission and scope check and be valid at `as_of`;
+relations outside their `[valid_from, valid_to)` window and unauthorized
+relations are excluded. Evidence and historical decision refs are included in
+`refs` as additional `kind` entries; relations only include rows where both
+endpoints are authorized and the row's validity window covers `as_of`.
 
 ### `GET /audit`
 
