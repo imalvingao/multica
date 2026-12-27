@@ -102,6 +102,7 @@
     "./docs": "./docs/index.ts",
     "./tenant": "./tenant/index.ts",
     "./apply": "./apply/index.ts",
+    "./collab": "./collab/index.ts",
     "./platform-console": "./platform-console/index.ts"
   },
   "dependencies": {
