@@ -148,11 +148,12 @@ type ExecutionProjectionFilter struct {
 
 // SyncRetryInput carries the authorized retry request for one sync record.
 type SyncRetryInput struct {
-	TenantID uuid.UUID
-	EventID  uuid.UUID
-	Actor    uuid.UUID
-	Reason   string
-	Now      time.Time
+	TenantID    uuid.UUID
+	EventID     uuid.UUID
+	Actor       uuid.UUID
+	Reason      string
+	Now         time.Time
+	ExpectedRev int64
 }
 
 // SyncStore is the persistence contract for sync records and execution
@@ -304,6 +305,9 @@ func (s *MemorySyncStore) RetrySyncEvent(_ context.Context, input SyncRetryInput
 	if !ok || rec.TenantID != input.TenantID {
 		return SyncRecord{}, ErrNotFound()
 	}
+	if input.ExpectedRev > 0 && rec.Rev != input.ExpectedRev {
+		return SyncRecord{}, ErrRevConflict("")
+	}
 	now := input.Now.UTC()
 	newAttempt := rec.Attempt + 1
 	rec.Attempt = newAttempt
@@ -315,6 +319,7 @@ func (s *MemorySyncStore) RetrySyncEvent(_ context.Context, input SyncRetryInput
 	rec.RetriedBy = cloneUUIDPtrValue(&input.Actor)
 	rec.RetriedAt = timePtrValue(now)
 	rec.UpdatedAt = now
+	rec.Rev++
 	s.records[input.EventID] = rec
 	return cloneSyncRecord(rec), nil
 }

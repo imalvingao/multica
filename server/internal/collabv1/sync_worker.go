@@ -21,14 +21,44 @@ type syncWorkItem struct {
 }
 
 type syncProcessOutcome struct {
-	event     *SyncEventRow
-	parsed    *parsedSyncObject
-	reject    *syncReject
-	applied   bool
-	skipped   bool
-	pending   bool
-	auditFail bool
+	event        *SyncEventRow
+	parsed       *parsedSyncObject
+	reject       *syncReject
+	baselineRefs []syncBaselineRef
+	applied      bool
+	skipped      bool
+	pending      bool
+	auditFail    bool
 }
+
+// syncBaselineRef captures the confirmed baseline version reference for an
+// iteration requirement at the time the event is applied.
+type syncBaselineRef struct {
+	RequirementID string `json:"requirement_id"`
+	BaselineID    string `json:"baseline_id"`
+	BaselineNo    int64  `json:"baseline_no"`
+	BaselineRev   int64  `json:"baseline_rev"`
+}
+
+type syncCursorData struct {
+	BaselineRefs []syncBaselineRef `json:"baseline_refs,omitempty"`
+}
+
+type syncProjectionState struct {
+	exists         bool
+	appliedVersion int64
+	appliedSeq     int64
+	observed       int64
+	processedSeq   int64
+	cursorData     []byte
+}
+
+const (
+	syncCursorSourceIteration = "execution.iteration"
+	syncCursorSourceRelease   = "execution.release"
+)
+
+var errSyncClaimLost = errors.New("sync outbox claim lost")
 
 // SyncWorker consumes execution-destination outbox rows, validates each
 // immutable planning event and applies it to the read-only execution
@@ -218,6 +248,9 @@ func (w *SyncWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	}
 	outcome, procErr := w.process(ctx, work, event, now)
 	if procErr != nil {
+		if errors.Is(procErr, errSyncClaimLost) {
+			return true, nil
+		}
 		if failErr := w.recordTransientFailure(ctx, work, &event, now, procErr.Error()); failErr != nil {
 			return true, failErr
 		}
@@ -225,6 +258,9 @@ func (w *SyncWorker) RunOnce(ctx context.Context) (bool, *Error) {
 	}
 	if outcome.auditFail {
 		w.recordRejectionAudit(ctx, *outcome.event, outcome.parsed, outcome.reject)
+	}
+	if outcome.applied && outcome.auditFail == false {
+		w.recordAppliedAudit(ctx, *outcome.event, outcome.parsed, outcome.baselineRefs)
 	}
 	return true, nil
 }
@@ -239,6 +275,15 @@ func (w *SyncWorker) process(ctx context.Context, work syncWorkItem, event SyncE
 		tx, err := beginner.Begin(ctx)
 		if err != nil {
 			return syncProcessOutcome{}, err
+		}
+		held, holdErr := w.claimHeldTx(ctx, tx, work)
+		if holdErr != nil {
+			_ = tx.Rollback(ctx)
+			return syncProcessOutcome{}, holdErr
+		}
+		if !held {
+			_ = tx.Rollback(ctx)
+			return syncProcessOutcome{}, errSyncClaimLost
 		}
 		if err := w.handlePermanentFailureTx(ctx, tx, work, event, nil, reject, now); err != nil {
 			_ = tx.Rollback(ctx)
@@ -271,41 +316,45 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 		return syncProcessOutcome{}, err
 	}
+	// The outbox attempt is a fencing token. Lock the row and verify this
+	// worker still owns the current lease before reading or writing any
+	// projection or delivery state.
+	held, holdErr := w.claimHeldTx(ctx, tx, work)
+	if holdErr != nil {
+		return syncProcessOutcome{}, holdErr
+	}
+	if !held {
+		return syncProcessOutcome{}, errSyncClaimLost
+	}
 	var duplicate bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM collab.inbox_event WHERE tenant_id = $1::uuid AND consumer = $2 AND event_id = $3::uuid)`,
 		uuidArg(event.TenantID), SyncConsumerExecution, uuidArg(event.ID)).Scan(&duplicate); err != nil {
 		return syncProcessOutcome{}, err
 	}
 	if duplicate {
-		if aerr := w.handleSkippedTx(ctx, tx, work, event, now, "duplicate event delivery acknowledged without overwrite"); aerr != nil {
+		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, false, now, "duplicate event delivery acknowledged without overwrite"); aerr != nil {
 			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 		}
 		return syncProcessOutcome{skipped: true}, nil
 	}
 
-	projExists, appliedVersion, appliedSeq, _, err := w.lockProjectionTx(ctx, tx, event.TenantID, parsed)
+	state, err := w.lockProjectionTx(ctx, tx, event.TenantID, parsed)
 	if err != nil {
 		return syncProcessOutcome{}, err
 	}
-	if projExists && (parsed.SourceVersion <= appliedVersion || event.Seq <= appliedSeq) {
-		reason := fmt.Sprintf("stale event skipped: source_version %d (applied %d), seq %d (applied %d)",
-			parsed.SourceVersion, appliedVersion, event.Seq, appliedSeq)
-		if aerr := w.handleSkippedTx(ctx, tx, work, event, now, reason); aerr != nil {
+	// Sequence continuity is tracked independently from the applied master so
+	// an acknowledged stale event still advances the stream cursor and a later
+	// newer event does not wait forever for it.
+	if event.Seq <= state.processedSeq {
+		reason := fmt.Sprintf("stale event skipped: seq %d already processed (cursor %d)",
+			event.Seq, state.processedSeq)
+		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, false, now, reason); aerr != nil {
 			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 		}
 		return syncProcessOutcome{skipped: true}, nil
 	}
-
-	if reject := w.validateReferencesTx(ctx, tx, event, parsed); reject != nil {
-		if aerr := w.handlePermanentFailureTx(ctx, tx, work, event, &parsed, reject, now); aerr != nil {
-			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
-		}
-		return syncProcessOutcome{reject: reject, auditFail: true, parsed: &parsed}, nil
-	}
-
-	// Sequence gap: all lower seq values must be applied first.
-	if event.Seq > appliedSeq+1 {
-		missingSeq := appliedSeq + 1
+	if event.Seq > state.processedSeq+1 {
+		missingSeq := state.processedSeq + 1
 		var blockedOn *uuid.UUID
 		var missingID string
 		err := tx.QueryRow(ctx, `SELECT id::text FROM collab.event WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3 AND seq = $4`,
@@ -318,10 +367,30 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 			return syncProcessOutcome{}, err
 		}
 		reason := fmt.Sprintf("missing event seq %d for stream %s", missingSeq, event.Stream)
-		if aerr := w.handlePendingTx(ctx, tx, work, event, parsed, projExists, appliedVersion, now, SyncStaleMissingEvent, blockedOn, reason); aerr != nil {
+		if aerr := w.handlePendingTx(ctx, tx, work, event, parsed, state.exists, state.appliedVersion, now, SyncStaleMissingEvent, blockedOn, reason); aerr != nil {
 			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 		}
 		return syncProcessOutcome{pending: true}, nil
+	}
+
+	// The event is contiguous. A lower/equal source version or sequence is
+	// acknowledged without overwriting state, but its sequence still advances
+	// the contiguous cursor.
+	if state.exists && (parsed.SourceVersion <= state.appliedVersion || event.Seq <= state.appliedSeq) {
+		reason := fmt.Sprintf("stale event skipped: source_version %d (applied %d), seq %d (applied %d)",
+			parsed.SourceVersion, state.appliedVersion, event.Seq, state.appliedSeq)
+		if aerr := w.handleSkippedTx(ctx, tx, work, event, parsed, true, now, reason); aerr != nil {
+			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
+		}
+		return syncProcessOutcome{skipped: true}, nil
+	}
+
+	baselineRefs, reject := w.validateReferencesTx(ctx, tx, event, parsed)
+	if reject != nil {
+		if aerr := w.handlePermanentFailureTx(ctx, tx, work, event, &parsed, reject, now); aerr != nil {
+			return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
+		}
+		return syncProcessOutcome{reject: reject, auditFail: true, parsed: &parsed}, nil
 	}
 
 	// Parent release dependency: the parent projection must be applied.
@@ -339,7 +408,7 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 		if !parentExists || parentApplied == 0 {
 			blockedOn := parentID
 			reason := fmt.Sprintf("parent release %s is not projected yet", parentID.String())
-			if aerr := w.handlePendingTx(ctx, tx, work, event, parsed, projExists, appliedVersion, now, SyncStaleMissingParent, &blockedOn, reason); aerr != nil {
+			if aerr := w.handlePendingTx(ctx, tx, work, event, parsed, state.exists, state.appliedVersion, now, SyncStaleMissingParent, &blockedOn, reason); aerr != nil {
 				return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 			}
 			return syncProcessOutcome{pending: true}, nil
@@ -351,54 +420,91 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 			return syncProcessOutcome{}, err
 		}
 	}
-	if aerr := w.applyProjectionTx(ctx, tx, work, event, parsed, now); aerr != nil {
+	if aerr := w.applyProjectionTx(ctx, tx, work, event, parsed, baselineRefs, now); aerr != nil {
 		return syncProcessOutcome{}, fmt.Errorf("%s", aerr.Message)
 	}
-	return syncProcessOutcome{applied: true}, nil
+	return syncProcessOutcome{applied: true, baselineRefs: baselineRefs}, nil
 }
 
-func (w *SyncWorker) lockProjectionTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, parsed parsedSyncObject) (bool, int64, int64, int64, error) {
-	if parsed.ObjectType == "iteration" {
-		var appliedVersion, appliedSeq, observed int64
-		err := tx.QueryRow(ctx, `SELECT applied_source_version, applied_seq, observed_source_version FROM collab.execution_iteration_projection WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
-			uuidArg(tenantID), uuidArg(parsed.ObjectID)).Scan(&appliedVersion, &appliedSeq, &observed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, 0, 0, 0, nil
-		}
-		if err != nil {
-			return false, 0, 0, 0, err
-		}
-		return true, appliedVersion, appliedSeq, observed, nil
+func (w *SyncWorker) lockProjectionTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, parsed parsedSyncObject) (syncProjectionState, error) {
+	var state syncProjectionState
+	table := "collab.execution_iteration_projection"
+	if parsed.ObjectType == "release" {
+		table = "collab.execution_release_projection"
 	}
-	var appliedVersion, appliedSeq, observed int64
-	err := tx.QueryRow(ctx, `SELECT applied_source_version, applied_seq, observed_source_version FROM collab.execution_release_projection WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
-		uuidArg(tenantID), uuidArg(parsed.ObjectID)).Scan(&appliedVersion, &appliedSeq, &observed)
+	err := tx.QueryRow(ctx, `SELECT applied_source_version, applied_seq, observed_source_version FROM `+table+` WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+		uuidArg(tenantID), uuidArg(parsed.ObjectID)).Scan(&state.appliedVersion, &state.appliedSeq, &state.observed)
+	if err == nil {
+		state.exists = true
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return syncProjectionState{}, err
+	}
+	var dataRaw string
+	err = tx.QueryRow(ctx, `SELECT last_seq, data::text FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid FOR UPDATE`,
+		uuidArg(tenantID), syncCursorSource(parsed.ObjectType), uuidArg(parsed.ObjectID)).Scan(&state.processedSeq, &dataRaw)
+	if err == nil {
+		state.cursorData = []byte(dataRaw)
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		// Legacy rows created before stream cursors existed start at the last
+		// applied sequence.
+		state.processedSeq = state.appliedSeq
+	} else {
+		return syncProjectionState{}, err
+	}
+	return state, nil
+}
+
+func syncCursorSource(objectType string) string {
+	if objectType == "release" {
+		return syncCursorSourceRelease
+	}
+	return syncCursorSourceIteration
+}
+
+func (w *SyncWorker) claimHeldTx(ctx context.Context, tx pgx.Tx, work syncWorkItem) (bool, error) {
+	var status string
+	var attempt int
+	err := tx.QueryRow(ctx, `SELECT status, attempt FROM collab.outbox WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`,
+		uuidArg(work.outboxID), uuidArg(work.tenantID)).Scan(&status, &attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, 0, 0, 0, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, 0, 0, 0, err
+		return false, err
 	}
-	return true, appliedVersion, appliedSeq, observed, nil
+	return status == "leased" && attempt == work.outboxAttempt, nil
 }
 
-func (w *SyncWorker) validateReferencesTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, parsed parsedSyncObject) *syncReject {
+func (w *SyncWorker) validateReferencesTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, parsed parsedSyncObject) ([]syncBaselineRef, *syncReject) {
 	eventScope := contractScopeFromShared(event.Scope)
+	var baselineRefs []syncBaselineRef
 	if parsed.Iteration != nil {
 		for _, reqID := range parsed.Iteration.RequirementIDs {
-			refTenant, refScope, err := loadReferenceScopeTx(ctx, tx, "collab.requirement", reqID)
+			refTenant, refScope, currentBaseline, baselineID, baselineState, baselineNo, baselineRev, err := loadRequirementReferenceTx(ctx, tx, reqID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					return rejectInvalid("requirement reference not found")
+					return nil, rejectInvalid("requirement reference not found")
 				}
-				return rejectInvalid("requirement reference could not be loaded")
+				return nil, rejectInvalid("requirement reference could not be loaded")
 			}
 			if refTenant != event.TenantID {
-				return &syncReject{Reason: "requirement reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
+				return nil, &syncReject{Reason: "requirement reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
 			}
 			if ValidateAssociationScopes(eventScope, refScope) != nil {
-				return &syncReject{Reason: "requirement reference scope is not covered by iteration scope", ReasonCode: CodeDenied, ScopeMismatch: true}
+				return nil, &syncReject{Reason: "requirement reference scope is not covered by iteration scope", ReasonCode: CodeDenied, ScopeMismatch: true}
 			}
+			if currentBaseline == uuid.Nil || baselineID != currentBaseline || baselineState != "confirmed" || baselineNo < 1 {
+				return nil, &syncReject{
+					Reason:     fmt.Sprintf("requirement %s has no confirmed current baseline", reqID.String()),
+					ReasonCode: CodeBaselineRequired,
+				}
+			}
+			baselineRefs = append(baselineRefs, syncBaselineRef{
+				RequirementID: reqID.String(),
+				BaselineID:    baselineID.String(),
+				BaselineNo:    baselineNo,
+				BaselineRev:   baselineRev,
+			})
 		}
 	}
 	if parsed.Release != nil {
@@ -406,15 +512,15 @@ func (w *SyncWorker) validateReferencesTx(ctx context.Context, tx pgx.Tx, event 
 			refTenant, refScope, err := loadReferenceScopeTx(ctx, tx, "collab.release", *parsed.Release.ParentID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					return rejectInvalid("parent release reference not found")
+					return nil, rejectInvalid("parent release reference not found")
 				}
-				return rejectInvalid("parent release reference could not be loaded")
+				return nil, rejectInvalid("parent release reference could not be loaded")
 			}
 			if refTenant != event.TenantID {
-				return &syncReject{Reason: "parent release reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
+				return nil, &syncReject{Reason: "parent release reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
 			}
 			if ValidateAssociationScopes(eventScope, refScope) != nil {
-				return &syncReject{Reason: "parent release reference scope is not covered by release scope", ReasonCode: CodeDenied, ScopeMismatch: true}
+				return nil, &syncReject{Reason: "parent release reference scope is not covered by release scope", ReasonCode: CodeDenied, ScopeMismatch: true}
 			}
 		}
 		for _, ref := range parsed.Release.Content {
@@ -427,28 +533,64 @@ func (w *SyncWorker) validateReferencesTx(ctx context.Context, tx pgx.Tx, event 
 			case "change":
 				table = "collab.change_req"
 			case "story", "fix":
-				// No phase-1 collab table owns these references; structural
-				// validation above still guarantees UUID shape and uniqueness.
-				continue
+				// Phase-1 has no trusted owning-domain reader/table for these
+				// references. Fail closed instead of persisting an unverified
+				// reference into the read-only projection.
+				return nil, rejectDenied(ref.Kind + " reference ownership cannot be verified by execution sync")
 			default:
-				return rejectInvalid("release content reference kind is unsupported")
+				return nil, rejectInvalid("release content reference kind is unsupported")
 			}
 			refTenant, refScope, err := loadReferenceScopeTx(ctx, tx, table, ref.ID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					return rejectInvalid(ref.Kind + " reference not found")
+					return nil, rejectInvalid(ref.Kind + " reference not found")
 				}
-				return rejectInvalid(ref.Kind + " reference could not be loaded")
+				return nil, rejectInvalid(ref.Kind + " reference could not be loaded")
 			}
 			if refTenant != event.TenantID {
-				return &syncReject{Reason: ref.Kind + " reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
+				return nil, &syncReject{Reason: ref.Kind + " reference tenant mismatch", ReasonCode: CodeDenied, CrossTenant: true, ScopeMismatch: true}
 			}
 			if ValidateAssociationScopes(eventScope, refScope) != nil {
-				return &syncReject{Reason: ref.Kind + " reference scope is not covered by release scope", ReasonCode: CodeDenied, ScopeMismatch: true}
+				return nil, &syncReject{Reason: ref.Kind + " reference scope is not covered by release scope", ReasonCode: CodeDenied, ScopeMismatch: true}
 			}
 		}
 	}
-	return nil
+	return baselineRefs, nil
+}
+
+func loadRequirementReferenceTx(ctx context.Context, tx pgx.Tx, reqID uuid.UUID) (uuid.UUID, Scope, uuid.UUID, uuid.UUID, string, int64, int64, error) {
+	row := tx.QueryRow(ctx, `
+		SELECT r.tenant_id::text, r.scope_kind, COALESCE(r.workspace_id::text, ''), COALESCE(r.project_id::text, ''), r.scope_key::text,
+		       COALESCE(r.current_baseline::text, ''), COALESCE(b.id::text, ''), COALESCE(b.state, ''), COALESCE(b.no, 0), COALESCE(b.rev, 0)
+		FROM collab.requirement r
+		LEFT JOIN collab.baseline b ON b.tenant_id = r.tenant_id AND b.id = r.current_baseline
+		WHERE r.id = $1::uuid
+		FOR SHARE OF r`, uuidArg(reqID))
+	var tenant, scopeKind, ws, proj, sk, currentRaw, baselineRaw, baselineState string
+	var baselineNo, baselineRev int64
+	if err := row.Scan(&tenant, &scopeKind, &ws, &proj, &sk, &currentRaw, &baselineRaw, &baselineState, &baselineNo, &baselineRev); err != nil {
+		return uuid.Nil, Scope{}, uuid.Nil, uuid.Nil, "", 0, 0, err
+	}
+	sharedScope, err := scannedSharedScope(tenant, scopeKind, ws, proj, sk)
+	if err != nil {
+		return uuid.Nil, Scope{}, uuid.Nil, uuid.Nil, "", 0, 0, err
+	}
+	currentBaseline, err := optionalScannedUUID(currentRaw)
+	if err != nil {
+		return uuid.Nil, Scope{}, uuid.Nil, uuid.Nil, "", 0, 0, err
+	}
+	baselineID, err := optionalScannedUUID(baselineRaw)
+	if err != nil {
+		return uuid.Nil, Scope{}, uuid.Nil, uuid.Nil, "", 0, 0, err
+	}
+	cur, bid := uuid.Nil, uuid.Nil
+	if currentBaseline != nil {
+		cur = *currentBaseline
+	}
+	if baselineID != nil {
+		bid = *baselineID
+	}
+	return sharedScope.TenantID, contractScopeFromShared(sharedScope), cur, bid, baselineState, baselineNo, baselineRev, nil
 }
 
 func loadReferenceScopeTx(ctx context.Context, tx pgx.Tx, table string, refID uuid.UUID) (uuid.UUID, Scope, error) {
@@ -464,7 +606,7 @@ func loadReferenceScopeTx(ctx context.Context, tx pgx.Tx, table string, refID uu
 	return sharedScope.TenantID, contractScopeFromShared(sharedScope), nil
 }
 
-func (w *SyncWorker) handleSkippedTx(ctx context.Context, tx pgx.Tx, work syncWorkItem, event SyncEventRow, now time.Time, reason string) *Error {
+func (w *SyncWorker) handleSkippedTx(ctx context.Context, tx pgx.Tx, work syncWorkItem, event SyncEventRow, parsed parsedSyncObject, advanceCursor bool, now time.Time, reason string) *Error {
 	truncated := truncateSyncError(reason)
 	if _, err := tx.Exec(ctx, `
 		UPDATE collab.sync_record
@@ -479,6 +621,14 @@ func (w *SyncWorker) handleSkippedTx(ctx context.Context, tx pgx.Tx, work syncWo
 		WHERE id = $3::uuid`,
 		uuidArg(event.CreatedBy), now, uuidArg(work.outboxID)); err != nil {
 		return mapPeoplePGError(err, nil)
+	}
+	if advanceCursor {
+		if aerr := upsertSyncCursorTx(ctx, tx, event, parsed, event.Seq, nil, false, now); aerr != nil {
+			return aerr
+		}
+		if aerr := requeueBlockedByObjectTx(ctx, tx, event, parsed, now); aerr != nil {
+			return aerr
+		}
 	}
 	return nil
 }
@@ -631,8 +781,45 @@ func (w *SyncWorker) handlePendingTx(ctx context.Context, tx pgx.Tx, work syncWo
 			return mapPeoplePGError(err, nil)
 		}
 	}
+	if aerr := requestMissingDeliveryTx(ctx, tx, event, staleReason, blockedOn, now); aerr != nil {
+		return aerr
+	}
 	if aerr := w.upsertPendingProjectionTx(ctx, tx, event, parsed, projExists, appliedVersion, status, truncateSyncError(fmt.Sprintf("pending: %s", truncated)), staleReason, now); aerr != nil {
 		return aerr
+	}
+	return nil
+}
+
+// requestMissingDeliveryTx pulls an existing pending outbox delivery for the
+// missing predecessor sequence (or missing parent release) forward to now so
+// the worker actively requests the resend instead of waiting for a backoff.
+// It never resurrects dead or leased rows; those remain under manual retry or
+// active lease ownership.
+func requestMissingDeliveryTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, staleReason string, blockedOn *uuid.UUID, now time.Time) *Error {
+	if blockedOn == nil {
+		return nil
+	}
+	switch staleReason {
+	case SyncStaleMissingEvent:
+		if _, err := tx.Exec(ctx, `
+			UPDATE collab.outbox
+			SET status = 'pending', next_at = LEAST(next_at, $1), lease = NULL, updated_at = $1, rev = rev + 1
+			WHERE tenant_id = $2::uuid AND event_id = $3::uuid AND destination = $4 AND status = 'pending'`,
+			now, uuidArg(event.TenantID), uuidArg(*blockedOn), PlanningOutboxDestination); err != nil {
+			return mapPeoplePGError(err, nil)
+		}
+	case SyncStaleMissingParent:
+		if _, err := tx.Exec(ctx, `
+			UPDATE collab.outbox o
+			SET status = 'pending', next_at = LEAST(o.next_at, $1), lease = NULL, updated_at = $1, rev = o.rev + 1
+			FROM collab.event e
+			WHERE e.id = o.event_id AND e.tenant_id = o.tenant_id
+			  AND o.tenant_id = $2::uuid AND o.destination = $3 AND o.status = 'pending'
+			  AND e.source = $4 AND e.stream = $5
+			  AND e.seq = (SELECT MAX(e2.seq) FROM collab.event e2 WHERE e2.tenant_id = $2::uuid AND e2.source = $4 AND e2.stream = $5)`,
+			now, uuidArg(event.TenantID), PlanningOutboxDestination, PlanningSourceDemand, "release:"+blockedOn.String()); err != nil {
+			return mapPeoplePGError(err, nil)
+		}
 	}
 	return nil
 }
@@ -793,7 +980,7 @@ func insertReleasePlaceholderTx(ctx context.Context, tx pgx.Tx, event SyncEventR
 	return nil
 }
 
-func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work syncWorkItem, event SyncEventRow, parsed parsedSyncObject, now time.Time) *Error {
+func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work syncWorkItem, event SyncEventRow, parsed parsedSyncObject, baselineRefs []syncBaselineRef, now time.Time) *Error {
 	if parsed.Iteration != nil {
 		master := parsed.Iteration
 		reqIDs := make([]string, 0, len(master.RequirementIDs))
@@ -818,7 +1005,8 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 				name = EXCLUDED.name, goal = EXCLUDED.goal, requirement_ids = EXCLUDED.requirement_ids,
 				start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, state = EXCLUDED.state,
 				source_version = EXCLUDED.source_version, source_updated_at = EXCLUDED.source_updated_at, archived_at = EXCLUDED.archived_at,
-				sync_status = 'success', applied_source_version = EXCLUDED.applied_source_version, applied_seq = EXCLUDED.applied_seq,
+				sync_status = CASE WHEN GREATEST(collab.execution_iteration_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN 'pending' ELSE 'success' END,
+				applied_source_version = EXCLUDED.applied_source_version, applied_seq = EXCLUDED.applied_seq,
 				observed_source_version = GREATEST(collab.execution_iteration_projection.observed_source_version, EXCLUDED.observed_source_version),
 				stale_reason = CASE WHEN GREATEST(collab.execution_iteration_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN 'missing_event' ELSE NULL END,
 				pending_event_id = CASE WHEN GREATEST(collab.execution_iteration_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN collab.execution_iteration_projection.pending_event_id ELSE NULL END`,
@@ -853,7 +1041,8 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 				main_branch = EXCLUDED.main_branch, target_branch = EXCLUDED.target_branch, must_merge = EXCLUDED.must_merge,
 				content = EXCLUDED.content, state = EXCLUDED.state, published_at = EXCLUDED.published_at, closed_at = EXCLUDED.closed_at,
 				source_version = EXCLUDED.source_version, source_updated_at = EXCLUDED.source_updated_at, archived_at = EXCLUDED.archived_at,
-				sync_status = 'success', applied_source_version = EXCLUDED.applied_source_version, applied_seq = EXCLUDED.applied_seq,
+				sync_status = CASE WHEN GREATEST(collab.execution_release_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN 'pending' ELSE 'success' END,
+				applied_source_version = EXCLUDED.applied_source_version, applied_seq = EXCLUDED.applied_seq,
 				observed_source_version = GREATEST(collab.execution_release_projection.observed_source_version, EXCLUDED.observed_source_version),
 				stale_reason = CASE WHEN GREATEST(collab.execution_release_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN 'missing_event' ELSE NULL END,
 				pending_event_id = CASE WHEN GREATEST(collab.execution_release_projection.observed_source_version, EXCLUDED.observed_source_version) > EXCLUDED.source_version THEN collab.execution_release_projection.pending_event_id ELSE NULL END`,
@@ -902,8 +1091,56 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 		now, uuidArg(event.TenantID), uuidArg(parsed.ObjectID), uuidArg(event.ID)); err != nil {
 		return mapPeoplePGError(err, nil)
 	}
-	// Requeue pending records blocked on the applied object event or its object
-	// ID so dependencies resolve without waiting for the full backoff window.
+	var cursorData []byte
+	if parsed.Iteration != nil {
+		refs := baselineRefs
+		if refs == nil {
+			refs = []syncBaselineRef{}
+		}
+		cursorData, err = json.Marshal(syncCursorData{BaselineRefs: refs})
+		if err != nil {
+			return ErrInternal()
+		}
+	}
+	if aerr := upsertSyncCursorTx(ctx, tx, event, parsed, event.Seq, cursorData, true, now); aerr != nil {
+		return aerr
+	}
+	return requeueBlockedByObjectTx(ctx, tx, event, parsed, now)
+}
+
+func upsertSyncCursorTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, parsed parsedSyncObject, seq int64, data []byte, updateData bool, now time.Time) *Error {
+	if len(data) == 0 {
+		data = []byte("{}")
+	}
+	actor := event.CreatedBy
+	if actor == uuid.Nil {
+		actor = event.TenantID
+	}
+	scopeKey, err := uuid.Parse(contractScopeFromShared(event.Scope).ScopeKey())
+	if err != nil {
+		return ErrInternal()
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO collab.projection (
+			id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+			created_by, updated_by, created_at, updated_at, source, id_ref, last_seq, data)
+		VALUES (gen_random_uuid(), $1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, 1,
+			$6::uuid, $6::uuid, $7, $7, $8, $9::uuid, $10, $11::jsonb)
+		ON CONFLICT (tenant_id, source, id_ref) DO UPDATE SET
+			scope_kind = EXCLUDED.scope_kind, workspace_id = EXCLUDED.workspace_id, project_id = EXCLUDED.project_id, scope_key = EXCLUDED.scope_key,
+			rev = collab.projection.rev + 1, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at,
+			last_seq = GREATEST(collab.projection.last_seq, EXCLUDED.last_seq),
+			data = CASE WHEN $12 THEN EXCLUDED.data ELSE collab.projection.data END`,
+		uuidArg(event.TenantID), string(event.Scope.Kind), uuidPtrArg(event.Scope.WorkspaceID), uuidPtrArg(event.Scope.ProjectID), uuidArg(scopeKey),
+		uuidArg(actor), now, syncCursorSource(parsed.ObjectType), uuidArg(parsed.ObjectID), seq, string(data), updateData); err != nil {
+		return mapPeoplePGError(err, nil)
+	}
+	return nil
+}
+
+func requeueBlockedByObjectTx(ctx context.Context, tx pgx.Tx, event SyncEventRow, parsed parsedSyncObject, now time.Time) *Error {
+	// Requeue pending records blocked on the applied/acknowledged event or its
+	// object ID so dependencies resolve without waiting for the backoff window.
 	if _, err := tx.Exec(ctx, `
 		UPDATE collab.outbox o
 		SET status = 'pending', next_at = LEAST(o.next_at, $1), lease = NULL, updated_at = $1, rev = o.rev + 1
@@ -940,6 +1177,15 @@ func (w *SyncWorker) recordTransientFailure(ctx context.Context, work syncWorkIt
 		}
 	}
 	aerr := pgSyncWithTx(ctx, w.store.db, func(tx pgx.Tx) *Error {
+		held, holdErr := w.claimHeldTx(ctx, tx, work)
+		if holdErr != nil {
+			return mapPeoplePGError(holdErr, nil)
+		}
+		if !held {
+			// A newer worker reclaimed the expired lease; the stale holder must
+			// not rewrite sync state, requeue the outbox, or emit a notice.
+			return nil
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE collab.sync_record
 			SET status = 'failed', last_error = $1, updated_by = $2::uuid, updated_at = $3
@@ -985,6 +1231,58 @@ func (w *SyncWorker) recordTransientFailure(ctx context.Context, work syncWorkIt
 		return nil
 	})
 	return aerr
+}
+
+func (w *SyncWorker) recordAppliedAudit(ctx context.Context, event SyncEventRow, parsed *parsedSyncObject, baselineRefs []syncBaselineRef) {
+	if w.audit == nil {
+		return
+	}
+	scope := contractScopeFromShared(event.Scope)
+	objectType := ""
+	objectID := ""
+	sourceVersion := int64(0)
+	if parsed != nil {
+		objectType = parsed.ObjectType
+		objectID = parsed.ObjectID.String()
+		sourceVersion = parsed.SourceVersion
+	}
+	metadata := map[string]any{
+		"event_id":       event.ID.String(),
+		"object_type":    objectType,
+		"object_id":      objectID,
+		"source_version": sourceVersion,
+	}
+	if len(baselineRefs) > 0 {
+		refs := make([]map[string]any, 0, len(baselineRefs))
+		for _, ref := range baselineRefs {
+			refs = append(refs, map[string]any{
+				"requirement_id": ref.RequirementID,
+				"baseline_id":    ref.BaselineID,
+				"baseline_no":    ref.BaselineNo,
+				"baseline_rev":   ref.BaselineRev,
+			})
+		}
+		metadata["baseline_refs"] = refs
+	}
+	rec := AuditRecord{
+		OccurredAt: w.nowTime(),
+		TenantID:   event.TenantID.String(),
+		Category:   AuditCategoryCollab,
+		Action:     "sync.consume",
+		ActorType:  "system",
+		TargetType: "sync_record",
+		TargetID:   event.ID.String(),
+		Result:     "success",
+		RequestID:  event.TraceID,
+		Metadata:   metadata,
+	}
+	if workspace := scope.WorkspaceID; workspace != "" {
+		rec.WorkspaceID = workspace
+	}
+	if project := scope.ProjectID; project != "" {
+		rec.ProjectID = project
+	}
+	w.audit.Record(ctx, rec)
 }
 
 func (w *SyncWorker) recordRejectionAudit(ctx context.Context, event SyncEventRow, parsed *parsedSyncObject, reject *syncReject) {

@@ -26,7 +26,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	//     Nil means no gate is exempt and resolution evaluates gate.vote.
 	//   - Policies and Planning use the durable collab tables from the slice-05
 	//     migration (collab.policy, collab.iteration, collab.release).
-	//     Idempotency remains the shared-foundation in-memory store.
+	//   - Idempotency uses the durable collab.request_key table so replay is
+	//     shared across server instances.
 	policyStore := collabv1.NewPGPolicyStore(h.DB)
 	requirements := h.CollabV1Requirements
 	if requirements == nil {
@@ -38,7 +39,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Directory:      collabv1.NewPGDirectory(h.DB),
 		Policies:       policyStore,
 		PolicyAdmin:    policyStore,
-		Idempotency:    collabv1.NewMemoryIdempotencyStore(),
+		Idempotency:    collabv1.NewPGIdempotencyStore(h.DB),
 		Audit:          auditSink,
 		People:         collabv1.NewPGPeopleStore(h.DB),
 		Planning:       collabv1.NewPGPlanningStore(h.DB),

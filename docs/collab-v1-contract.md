@@ -1093,8 +1093,9 @@ Release response:
 
 ### 6.4 Sync retry and execution projections
 
-Sync retry (`POST /sync/{event}/retry`, write, requires `Idempotency-Key`; the
-`{event}` path parameter is a UUID):
+Sync retry (`POST /sync/{event}/retry`, write, requires `Idempotency-Key` and
+`If-Match` carrying the sync record's current `rev`; the `{event}` path
+parameter is a UUID):
 
 | Field | Direction | Type | Required | Rule |
 | --- | --- | --- | --- | --- |
@@ -1131,12 +1132,17 @@ Retry response (HTTP 202):
 }
 ```
 
-`GET /sync` returns sync records with `event_id`, `object_type`
+`GET /sync` returns sync records with `event_id`, `rev`, `object_type`
 (`iteration`, `release`, or other synced type), `object_id`, `event_type`,
 `source_version`, `status` (`SyncStatus`), `attempt`, `last_error` (string
 nullable), and `updated_at`. Retrying is idempotent: the same event ID and
 new attempt are recorded without creating a duplicate object on the execution
-side. A denied retry does not auto-retry and is audited.
+side. A successful retry advances the sync record `rev`; a request carrying an
+old `If-Match` value returns `409 REV_CONFLICT` without changing the record.
+Idempotency results are stored in the durable shared request-key store so a
+replay with the same key and body returns the original response across server
+instances, while a different body returns `409 KEY_REUSED`. A denied retry
+does not auto-retry and is audited.
 
 Execution-side projections are read-only over source master data. They are
 returned by `GET /execution/iterations` and `GET /execution/releases` as list
@@ -1166,10 +1172,15 @@ Versioning, ordering, and staleness:
   values and parent dependencies are resolved. A duplicate event ID or an
   equal/lower version is acknowledged without overwriting state and is marked
   `skipped_stale` in the sync record; a lower version never replaces newer
-  master data. A missing sequence or unresolved parent/event reference leaves
-  the projection `pending` and the item `stale: true` with a reason such as
-  `missing_event` or `missing_parent`; the worker requests retry of the
-  missing event and retries use the original event ID.
+  master data. The consumer tracks contiguous processed `seq` independently
+  from the applied master, so acknowledging an old event still advances the
+  sequence cursor without changing master data. A missing sequence or
+  unresolved parent/event reference leaves the projection `pending` and the
+  item `stale: true` with a reason such as `missing_event` or
+  `missing_parent`; the worker actively requests retry of the missing
+  predecessor/parent delivery and retries use the original event ID. A
+  projection whose applied event is still behind an already observed newer
+  sequence/version remains `pending`/stale until the stream catches up.
 - `stale` is `true` when the stored projection is behind the latest observed
   master version or a required reference is unresolved, with the cause in
   `stale_reason`; otherwise `stale` is `false` and `stale_reason` is `null`.
@@ -1183,6 +1194,14 @@ Versioning, ordering, and staleness:
   `content` references grouped by kind.
   Completion, cancellation, and archival are all delivered as changed events
   with a new `source_version`; there is no separate delete event.
+- Iteration requirement references are validated at sync consumption against
+  the requirement's current confirmed baseline. An unconfirmed or missing
+  baseline rejects the event permanently with `BASELINE_REQUIRED`, leaves no
+  projection, and records the reason; retrying the original event after the
+  baseline is confirmed succeeds and records the confirmed baseline version
+  reference. Plans with no requirement references are not subject to this
+  gate. Release content references without a trusted owning-domain resolver
+  fail closed and are audited without writing projection content.
 
 Execution iteration projection:
 

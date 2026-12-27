@@ -172,6 +172,9 @@ func (s *PGSyncStore) RetrySyncEvent(ctx context.Context, input SyncRetryInput) 
 		if err != nil {
 			return mapPeoplePGError(err, nil)
 		}
+		if input.ExpectedRev > 0 && rec.Rev != input.ExpectedRev {
+			return ErrRevConflict("")
+		}
 		newAttempt := rec.Attempt + 1
 		offset := newAttempt - 1
 		if _, err := tx.Exec(ctx, `
@@ -187,7 +190,7 @@ func (s *PGSyncStore) RetrySyncEvent(ctx context.Context, input SyncRetryInput) 
 			UPDATE collab.sync_record
 			SET status = 'pending', attempt = $1, attempt_offset = $2, blocked_on = NULL,
 				retry_reason = $3, retried_by = $4::uuid, retried_at = $5, scheduled_at = $5,
-				updated_by = $4::uuid, updated_at = $5
+				updated_by = $4::uuid, updated_at = $5, rev = rev + 1
 			WHERE tenant_id = $6::uuid AND event_id = $7::uuid`,
 			newAttempt, offset, input.Reason, uuidArg(input.Actor), now, uuidArg(input.TenantID), uuidArg(input.EventID)); err != nil {
 			return mapPeoplePGError(err, nil)
@@ -201,6 +204,7 @@ func (s *PGSyncStore) RetrySyncEvent(ctx context.Context, input SyncRetryInput) 
 		rec.RetriedBy = cloneUUIDPtrValue(&input.Actor)
 		rec.RetriedAt = timePtrValue(now)
 		rec.UpdatedAt = now
+		rec.Rev++
 		updated = rec
 		return nil
 	})

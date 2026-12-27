@@ -657,7 +657,14 @@ These tables are Multica-local sync bookkeeping and read-only projections of
 execution master data; they hold no independent demand-side create entry.
 Foreign keys and cascades are omitted per repository rules; tenant, scope,
 reference and ordering checks are enforced by the transactional sync worker and
-API guards.
+API guards. The worker also stores a per-object contiguous stream checkpoint in
+the shared `collab.projection` table (`source = execution.iteration` or
+`execution.release`, `last_seq` = contiguous processed sequence, `data` holding
+the applied confirmed `baseline_refs`), so acknowledging a stale event can
+advance transport ordering without overwriting the applied master. Manual
+retries compare and advance `sync_record.rev` with `If-Match`; the worker
+fences lease expiry against the outbox claim attempt before committing any
+result.
 
 #### `collab.sync_record`
 

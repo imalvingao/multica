@@ -20,6 +20,7 @@ func newSyncPGHarness(t *testing.T) (*testHarness, *pgxpool.Pool, *PGPlanningSto
 	pool, _ := newPeoplePGPool(t)
 	h := newHarness(t)
 	ensurePlanningRequirementFixture(t, pool, h)
+	seedSyncRequirementBaselines(t, pool, h)
 	policyStore := NewPGPolicyStore(pool)
 	planningStore := NewPGPlanningStore(pool)
 	syncStore := NewPGSyncStore(pool)
@@ -39,6 +40,83 @@ func newSyncPGHarness(t *testing.T) (*testHarness, *pgxpool.Pool, *PGPlanningSto
 	h.rt.RegisterPlanningRoutes()
 	h.rt.RegisterSyncRoutes()
 	return h, pool, planningStore, syncStore
+}
+
+func seedSyncRequirementBaselines(t *testing.T, pool *pgxpool.Pool, h *testHarness) {
+	t.Helper()
+	ctx := context.Background()
+	rows := []struct {
+		id                        string
+		tenantID, wsID, projectID string
+		scopeKind, scopeKey       string
+	}{
+		{h.reqA, h.tenantA, h.wsA1, h.projA, "project", h.projA},
+		{h.reqPriv, h.tenantA, h.wsA1, h.projPriv, "project", h.projPriv},
+		{h.reqB, h.tenantB, h.wsB1, h.projB, "project", h.projB},
+		{h.reqA2, h.tenantA, h.wsA1, h.projA2, "project", h.projA2},
+	}
+	now := time.Now().UTC()
+	for _, row := range rows {
+		baselineID := uuid.NewString()
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO collab.baseline (
+				id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+				created_by, updated_by, created_at, updated_at,
+				requirement_id, no, state, title, snapshot, target, proof, acceptance_refs_json,
+				confirmed_by, confirmed_at
+			) VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6::uuid, 1,
+				$7::uuid, $7::uuid, $8, $8,
+				$9::uuid, 1, 'confirmed', $10, '{}'::jsonb, 'handover', '{}'::jsonb, '[]'::jsonb,
+				$7::uuid, $8)`,
+			baselineID, row.tenantID, row.scopeKind, row.wsID, row.projectID, row.scopeKey,
+			h.adminA, now, row.id, "Baseline "+row.id); err != nil {
+			t.Fatalf("seed confirmed baseline for %s: %v", row.id, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE collab.requirement SET current_baseline = $1::uuid WHERE tenant_id = $2::uuid AND id = $3::uuid`,
+			baselineID, row.tenantID, row.id); err != nil {
+			t.Fatalf("point requirement %s at confirmed baseline: %v", row.id, err)
+		}
+	}
+}
+
+func insertUnbaselinedRequirement(t *testing.T, pool *pgxpool.Pool, h *testHarness) string {
+	t.Helper()
+	reqID := uuid.NewString()
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO collab.requirement (id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+			created_by, updated_by, type, template_id, template_version, template_rev, title, state)
+		VALUES ($1::uuid, $2::uuid, 'project', $3::uuid, $4::uuid, $4::uuid, 1,
+			$5::uuid, $5::uuid, 'requirement', $6::uuid, 1, 1, $7, 'draft')`,
+		reqID, h.tenantA, h.wsA1, h.projA, h.adminA, h.tenantTemplate, "Unbaselined "+reqID); err != nil {
+		t.Fatalf("insert unbaselined requirement: %v", err)
+	}
+	return reqID
+}
+
+func confirmRequirementBaselineForSync(t *testing.T, pool *pgxpool.Pool, h *testHarness, reqID string) string {
+	t.Helper()
+	baselineID := uuid.NewString()
+	now := time.Now().UTC()
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO collab.baseline (
+			id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+			created_by, updated_by, created_at, updated_at,
+			requirement_id, no, state, title, snapshot, target, proof, acceptance_refs_json,
+			confirmed_by, confirmed_at
+		) VALUES ($1::uuid, $2::uuid, 'project', $3::uuid, $4::uuid, $4::uuid, 1,
+			$5::uuid, $5::uuid, $6, $6,
+			$7::uuid, 1, 'confirmed', $8, '{}'::jsonb, 'handover', '{}'::jsonb, '[]'::jsonb,
+			$5::uuid, $6)`,
+		baselineID, h.tenantA, h.wsA1, h.projA, h.adminA, now, reqID, "Baseline "+reqID); err != nil {
+		t.Fatalf("insert confirmed baseline: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), `
+		UPDATE collab.requirement SET current_baseline = $1::uuid, rev = rev + 1, updated_by = $2::uuid, updated_at = $3
+		WHERE tenant_id = $4::uuid AND id = $5::uuid`,
+		baselineID, h.adminA, now, h.tenantA, reqID); err != nil {
+		t.Fatalf("confirm requirement baseline pointer: %v", err)
+	}
+	return baselineID
 }
 
 func syncRecordForEvent(t *testing.T, store *PGSyncStore, eventID string) SyncRecord {
@@ -417,8 +495,8 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(-time.Minute), ooEvent2); err != nil {
 		t.Fatalf("advance seq2 outbox: %v", err)
 	}
-	if n := runSyncIdle(t, worker); n != 1 {
-		t.Fatalf("out-of-order first drain processed %d, want 1", n)
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("out-of-order first RunOnce = (%v, %+v)", did, aerr)
 	}
 	sr2 := syncRecordForEvent(t, syncStore, ooEvent2)
 	if sr2.Status != SyncStatusPending || sr2.LastError == nil || !strings.Contains(*sr2.LastError, "missing event seq 1") || sr2.BlockedOn == nil || sr2.BlockedOn.String() != ooEvent1 {
@@ -427,6 +505,15 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	proj = loadIterationProjection(t, pool, h.tenantA, ooID)
 	if proj.AppliedVersion != 0 || proj.AppliedSeq != 0 || proj.ObservedVersion != 2 || proj.StaleReason != SyncStaleMissingEvent || proj.SyncStatus != SyncStatusPending {
 		t.Fatalf("placeholder projection = %+v", proj)
+	}
+	// The missing predecessor delivery is pulled forward for an active resend
+	// instead of waiting for its previously deferred schedule.
+	var seq1NextAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT next_at FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution'`, ooEvent1).Scan(&seq1NextAt); err != nil {
+		t.Fatalf("load seq1 outbox schedule: %v", err)
+	}
+	if !seq1NextAt.UTC().Equal(now) {
+		t.Fatalf("seq1 outbox next_at = %v, want active requeue at %v", seq1NextAt, now)
 	}
 	rec = h.do(http.MethodGet, APIPrefix+"/execution/iterations?"+projQuery, humanP(h.memberA), "", nil)
 	var staleItem map[string]any
@@ -439,19 +526,30 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	if staleItem == nil || staleItem["stale"] != true || staleItem["stale_reason"] != SyncStaleMissingEvent || staleItem["sync_status"] != SyncStatusPending {
 		t.Fatalf("stale execution item = %#v", staleItem)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(-time.Minute), ooEvent1); err != nil {
-		t.Fatalf("advance seq1 outbox: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(time.Hour), ooEvent2); err != nil {
-		t.Fatalf("defer seq2 outbox: %v", err)
-	}
-	// Applying seq 1 requeues the blocked seq 2 inside the same drain, so the
-	// worker processes both events and converges on v2 without manual retry.
-	if n := runSyncIdle(t, worker); n != 2 {
-		t.Fatalf("seq1 drain processed %d, want 2", n)
+
+	// Apply only seq 1 in the next single step. The projection still lags the
+	// already observed seq 2, so it must remain pending/stale with the
+	// missing_event reason rather than reporting success early.
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("seq1 active catch-up RunOnce = (%v, %+v)", did, aerr)
 	}
 	if sr1 := syncRecordForEvent(t, syncStore, ooEvent1); sr1.Status != SyncStatusSuccess {
 		t.Fatalf("seq1 sync record = %+v", sr1)
+	}
+	proj = loadIterationProjection(t, pool, h.tenantA, ooID)
+	if proj.Name != "Ordered v1" || proj.AppliedVersion != 1 || proj.AppliedSeq != 1 || proj.ObservedVersion != 2 ||
+		proj.StaleReason != SyncStaleMissingEvent || proj.SyncStatus != SyncStatusPending {
+		t.Fatalf("projection after seq1 catch-up = %+v", proj)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/execution/iterations?"+projQuery, humanP(h.memberA), "", nil)
+	for _, raw := range decodeSuccess(t, rec, http.StatusOK)["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["id"] == ooID && (item["stale"] != true || item["stale_reason"] != SyncStaleMissingEvent || item["sync_status"] != SyncStatusPending) {
+			t.Fatalf("execution item after seq1 catch-up = %#v", item)
+		}
+	}
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("seq2 requeue drain processed %d, want 1", n)
 	}
 	proj = loadIterationProjection(t, pool, h.tenantA, ooID)
 	if proj.Name != "Ordered v2" || proj.AppliedVersion != 2 || proj.AppliedSeq != 2 || proj.ObservedVersion != 2 || proj.StaleReason != "" || proj.SyncStatus != SyncStatusSuccess {
@@ -460,9 +558,14 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	if sr2 = syncRecordForEvent(t, syncStore, ooEvent2); sr2.Status != SyncStatusSuccess || sr2.Attempt != 2 || sr2.BlockedOn != nil {
 		t.Fatalf("seq2 sync record after requeue = %+v", sr2)
 	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, ooID); cursor != 2 {
+		t.Fatalf("contiguous cursor after seq2 = %d, want 2", cursor)
+	}
 
 	// A lower source_version on a later sequence is acknowledged as
-	// skipped_stale without overwriting the newer applied master.
+	// skipped_stale without overwriting the newer applied master, while the
+	// independent contiguous cursor advances to 3 so a later version 3 event
+	// can still apply.
 	staleBase := loadPlanningEventRecord(t, pool, ooEvent2)
 	staleRec := staleBase
 	staleRec.ID = uuid.New()
@@ -482,9 +585,38 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	if proj.Name != "Ordered v2" || proj.AppliedVersion != 2 || proj.AppliedSeq != 2 || proj.Rev != beforeRev {
 		t.Fatalf("stale event overwrote projection: %+v", proj)
 	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, ooID); cursor != 3 {
+		t.Fatalf("contiguous cursor after stale seq3 = %d, want 3", cursor)
+	}
 	srStale := syncRecordForEvent(t, syncStore, staleRec.ID.String())
 	if srStale.Status != SyncStatusSkipped || srStale.LastError == nil || !strings.Contains(*srStale.LastError, "stale event skipped") {
 		t.Fatalf("stale sync record = %+v", srStale)
+	}
+
+	// The next newer event after the skipped stale sequence applies normally.
+	newerRec := staleBase
+	newerRec.ID = uuid.New()
+	newerRec.Seq = 4
+	newerRec.SourceVersion = 3
+	newerRec.Payload = mutateEventPayload(t, staleBase.Payload, func(payload map[string]any) {
+		master := payload["master"].(map[string]any)
+		master["source_version"] = int64(3)
+		master["name"] = "Ordered v3"
+	})
+	insertSyncEventRecord(t, pool, newerRec)
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("newer seq4 drain processed %d, want 1", n)
+	}
+	proj = loadIterationProjection(t, pool, h.tenantA, ooID)
+	if proj.Name != "Ordered v3" || proj.AppliedVersion != 3 || proj.AppliedSeq != 4 || proj.ObservedVersion != 3 ||
+		proj.SyncStatus != SyncStatusSuccess || proj.StaleReason != "" {
+		t.Fatalf("projection after seq4 = %+v", proj)
+	}
+	if sr4 := syncRecordForEvent(t, syncStore, newerRec.ID.String()); sr4.Status != SyncStatusSuccess {
+		t.Fatalf("seq4 sync record = %+v", sr4)
+	}
+	if cursor := pgCount(t, pool, `SELECT last_seq FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`, h.tenantA, syncCursorSourceIteration, ooID); cursor != 4 {
+		t.Fatalf("contiguous cursor after seq4 = %d, want 4", cursor)
 	}
 
 	// Duplicate delivery of an already applied event is acknowledged without
@@ -571,6 +703,337 @@ func TestSyncIntegrationPGFlowOutOfOrderAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestSyncIntegrationPGBaselineGateAndReleaseContentOwnership(t *testing.T) {
+	h, pool, _, syncStore := newSyncPGHarness(t)
+	ctx := context.Background()
+	projA := h.projAScope()
+	projQuery := h.scopeQuery(projA)
+	now := time.Now().UTC().Add(time.Minute)
+	worker := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
+
+	// R exists in the same readable project scope but has no confirmed
+	// baseline. The consumer must reject it permanently with a reason and
+	// leave no projection until the baseline is confirmed and the event is
+	// retried with the original event ID.
+	reqID := insertUnbaselinedRequirement(t, pool, h)
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Baseline Gated Sprint", "requirement_ids": []string{reqID},
+		"start_at": "2027-08-01T00:00:00Z",
+	}), writeHeaders("sync-pg-baseline-gate", ""))
+	iterData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	iterID := iterData["id"].(string)
+	eventID := iterData["sync_event_id"].(string)
+	h.audit.Reset()
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("unbaselined drain processed %d, want 1", n)
+	}
+	sr := syncRecordForEvent(t, syncStore, eventID)
+	if sr.Status != SyncStatusFailed || sr.Attempt != 1 || sr.LastError == nil ||
+		!strings.Contains(*sr.LastError, "confirmed current baseline") || !strings.Contains(*sr.LastError, reqID) {
+		t.Fatalf("unbaselined sync record = %+v", sr)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution' AND status = 'dead'`, eventID); n != 1 {
+		t.Fatalf("unbaselined outbox dead count = %d", n)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.execution_iteration_projection WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, iterID); n != 0 {
+		t.Fatalf("unbaselined projection rows = %d, want 0", n)
+	}
+	rejectedAuditFound := false
+	for _, a := range h.audit.Records() {
+		if a.Action == "sync.consume" && a.TargetID == eventID && a.Result == "denied" {
+			rejectedAuditFound = true
+			if a.ReasonCode != CodeBaselineRequired || a.Metadata["reason"] == nil || !strings.Contains(a.Metadata["reason"].(string), "confirmed current baseline") {
+				t.Fatalf("unbaselined rejection audit = %+v", a)
+			}
+		}
+	}
+	if !rejectedAuditFound {
+		t.Fatalf("missing baseline gate rejection audit: %#v", h.audit.Records())
+	}
+
+	// Confirm the baseline, then retry/resend the original event. The applied
+	// projection and success audit record the confirmed baseline version
+	// reference for the requirement.
+	baselineID := confirmRequirementBaselineForSync(t, pool, h, reqID)
+	h.audit.Reset()
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": "baseline confirmed"}), writeHeaders("sync-pg-baseline-retry", "1"))
+	if got := decodeSuccess(t, rec, http.StatusAccepted)["data"].(map[string]any); got["event_id"] != eventID || got["attempt"] != float64(2) {
+		t.Fatalf("baseline retry response = %#v", got)
+	}
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("baseline retry drain processed %d, want 1", n)
+	}
+	sr = syncRecordForEvent(t, syncStore, eventID)
+	if sr.Status != SyncStatusSuccess || sr.Attempt != 2 || sr.LastError != nil {
+		t.Fatalf("baseline retry sync record = %+v", sr)
+	}
+	proj := loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Baseline Gated Sprint" || proj.SyncStatus != SyncStatusSuccess || proj.StaleReason != "" ||
+		!strings.Contains(proj.RequirementIDs, reqID) {
+		t.Fatalf("baseline retry projection = %+v", proj)
+	}
+	var dataRaw string
+	if err := pool.QueryRow(ctx, `SELECT data::text FROM collab.projection WHERE tenant_id = $1::uuid AND source = $2 AND id_ref = $3::uuid`,
+		h.tenantA, syncCursorSourceIteration, iterID).Scan(&dataRaw); err != nil {
+		t.Fatalf("load iteration cursor data: %v", err)
+	}
+	var cursorData syncCursorData
+	if err := json.Unmarshal([]byte(dataRaw), &cursorData); err != nil {
+		t.Fatalf("decode cursor data: %v (%s)", err, dataRaw)
+	}
+	if len(cursorData.BaselineRefs) != 1 || cursorData.BaselineRefs[0].RequirementID != reqID ||
+		cursorData.BaselineRefs[0].BaselineID != baselineID || cursorData.BaselineRefs[0].BaselineNo != 1 || cursorData.BaselineRefs[0].BaselineRev != 1 {
+		t.Fatalf("recorded baseline refs = %+v", cursorData.BaselineRefs)
+	}
+	successAuditFound := false
+	for _, a := range h.audit.Records() {
+		if a.Action == "sync.consume" && a.TargetID == eventID && a.Result == "success" {
+			successAuditFound = true
+			rawRefs, ok := a.Metadata["baseline_refs"].([]map[string]any)
+			if !ok || len(rawRefs) != 1 || rawRefs[0]["requirement_id"] != reqID ||
+				rawRefs[0]["baseline_id"] != baselineID || rawRefs[0]["baseline_no"] != int64(1) {
+				t.Fatalf("success audit baseline refs = %#v", a.Metadata["baseline_refs"])
+			}
+		}
+	}
+	if !successAuditFound {
+		t.Fatalf("missing baseline success audit: %#v", h.audit.Records())
+	}
+
+	// Release content references for kinds without a trusted owning reader or
+	// table (story/fix) fail closed, are audited, and never land in a
+	// projection even when the UUID is syntactically valid.
+	rec = h.do(http.MethodPost, APIPrefix+"/releases", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "number": "2.0.0", "name": "Ownership Base", "kind": "major",
+		"main": "main", "target": "release/2.0.0", "content": []any{},
+	}), writeHeaders("sync-pg-rel-base", ""))
+	baseData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	baseEvent := baseData["sync_event_id"].(string)
+	if n := runSyncIdle(t, worker); n != 1 {
+		t.Fatalf("release base drain processed %d, want 1", n)
+	}
+	rejections := []struct {
+		name  string
+		kind  string
+		refID string
+	}{
+		{name: "story_unverifiable", kind: "story", refID: uuid.NewString()},
+		{name: "fix_cross_tenant_reference", kind: "fix", refID: h.reqB},
+	}
+	for _, tc := range rejections {
+		t.Run(tc.name, func(t *testing.T) {
+			h.audit.Reset()
+			newID := uuid.New()
+			badRec := cloneEventForNewObject(t, pool, baseEvent, newID, 1, 1, func(payload map[string]any) {
+				master := payload["master"].(map[string]any)
+				master["content"] = []map[string]any{{"kind": tc.kind, "id": tc.refID}}
+				master["number"] = "2.0.0-" + tc.name
+			})
+			insertSyncEventRecord(t, pool, badRec)
+			if n := runSyncIdle(t, worker); n != 1 {
+				t.Fatalf("unverifiable content drain processed %d, want 1", n)
+			}
+			badSync := syncRecordForEvent(t, syncStore, badRec.ID.String())
+			if badSync.Status != SyncStatusFailed || badSync.Attempt != 1 || badSync.LastError == nil ||
+				!strings.Contains(*badSync.LastError, "ownership cannot be verified") {
+				t.Fatalf("unverifiable content sync record = %+v", badSync)
+			}
+			if n := pgCount(t, pool, `SELECT count(*) FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution' AND status = 'dead'`, badRec.ID.String()); n != 1 {
+				t.Fatalf("unverifiable content outbox dead count = %d", n)
+			}
+			if n := pgCount(t, pool, `SELECT count(*) FROM collab.execution_release_projection WHERE tenant_id = $1::uuid AND id = $2::uuid`, h.tenantA, newID.String()); n != 0 {
+				t.Fatalf("unverifiable content projection rows = %d, want 0", n)
+			}
+			found := false
+			for _, a := range h.audit.Records() {
+				if a.Action == "sync.consume" && a.TargetID == badRec.ID.String() && a.Result == "denied" {
+					found = true
+					if a.ReasonCode != CodeDenied || a.Metadata["reason"] == nil || !strings.Contains(a.Metadata["reason"].(string), "ownership cannot be verified") {
+						t.Fatalf("unverifiable content audit = %+v", a)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("missing unverifiable content audit: %#v", h.audit.Records())
+			}
+		})
+	}
+}
+
+func newPGSyncRouter(t *testing.T, h *testHarness, pool *pgxpool.Pool, planningStore *PGPlanningStore, syncStore *PGSyncStore) chi.Router {
+	t.Helper()
+	r := chi.NewRouter()
+	policyStore := NewPGPolicyStore(pool)
+	rt := Mount(r, Deps{
+		Directory:      h.dir,
+		Policies:       policyStore,
+		PolicyAdmin:    policyStore,
+		Idempotency:    NewPGIdempotencyStore(pool),
+		Audit:          h.audit,
+		Requirements:   NewPGRequirementReader(pool),
+		ReleaseContent: h.contents,
+		Planning:       planningStore,
+		Sync:           syncStore,
+	})
+	rt.RegisterPolicyRoutes()
+	rt.RegisterPlanningRoutes()
+	rt.RegisterSyncRoutes()
+	return r
+}
+
+func TestSyncIntegrationPGRetryCASAndCrossInstanceIdempotency(t *testing.T) {
+	h, pool, planningStore, syncStore := newSyncPGHarness(t)
+	projA := h.projAScope()
+	projQuery := h.scopeQuery(projA)
+
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "CAS Sprint", "start_at": "2027-09-01T00:00:00Z",
+	}), writeHeaders("sync-pg-cas-create", ""))
+	iterData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	iterID := iterData["id"].(string)
+	eventID := iterData["sync_event_id"].(string)
+
+	// Two independently mounted router instances share PostgreSQL and the
+	// durable request_key idempotency store.
+	h.router = newPGSyncRouter(t, h, pool, planningStore, syncStore)
+	routerTwo := newPGSyncRouter(t, h, pool, planningStore, syncStore)
+	h.audit.Reset()
+	retryReason := "cross instance resend"
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": retryReason}), writeHeaders("sync-pg-cross-idem", "1"))
+	first := decodeSuccess(t, rec, http.StatusAccepted)["data"].(map[string]any)
+	if rec.Header().Get(HeaderReplayed) == "true" {
+		t.Fatalf("first retry must not be marked replayed")
+	}
+	if first["event_id"] != eventID || first["attempt"] != float64(1) || first["scheduled_at"] == nil {
+		t.Fatalf("first cross-instance retry = %#v", first)
+	}
+	if sr := syncRecordForEvent(t, syncStore, eventID); sr.Attempt != 1 || sr.Rev != 2 || sr.Status != SyncStatusPending {
+		t.Fatalf("sync record after first retry = %+v", sr)
+	}
+
+	// Replaying the same key/body on the second instance returns the stored
+	// response without another attempt, audit, or outbox mutation.
+	h.router = routerTwo
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": retryReason}), writeHeaders("sync-pg-cross-idem", "1"))
+	if rec.Code != http.StatusAccepted || rec.Header().Get(HeaderReplayed) != "true" {
+		t.Fatalf("cross-instance replay status=%d replayed=%q body=%s", rec.Code, rec.Header().Get(HeaderReplayed), rec.Body.String())
+	}
+	replayed := decodeSuccess(t, rec, http.StatusAccepted)["data"].(map[string]any)
+	if replayed["event_id"] != first["event_id"] || replayed["attempt"] != first["attempt"] || replayed["scheduled_at"] != first["scheduled_at"] {
+		t.Fatalf("cross-instance replay data = %#v, first = %#v", replayed, first)
+	}
+	if sr := syncRecordForEvent(t, syncStore, eventID); sr.Attempt != 1 || sr.Rev != 2 {
+		t.Fatalf("cross-instance replay mutated sync record: %+v", sr)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.request_key WHERE tenant_id = $1::uuid`, h.tenantA); n != 1 {
+		t.Fatalf("durable request_key rows = %d, want 1", n)
+	}
+	successAudits := 0
+	for _, a := range h.audit.Records() {
+		if a.Action == string(PermSyncRetry) && a.Result == "success" {
+			successAudits++
+		}
+	}
+	if successAudits != 1 {
+		t.Fatalf("cross-instance retry audit count = %d, want 1", successAudits)
+	}
+
+	// Same key with a different fingerprint is rejected as KEY_REUSED.
+	h.router = newPGSyncRouter(t, h, pool, planningStore, syncStore)
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": "different body"}), writeHeaders("sync-pg-cross-idem", "1"))
+	assertError(t, rec, http.StatusConflict, CodeKeyReused)
+
+	// A new key with the old If-Match rev conflicts and cannot requeue again.
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": "stale rev retry"}), writeHeaders("sync-pg-cas-stale", "1"))
+	assertError(t, rec, http.StatusConflict, CodeRevConflict)
+	if sr := syncRecordForEvent(t, syncStore, eventID); sr.Attempt != 1 || sr.Rev != 2 {
+		t.Fatalf("stale rev retry mutated sync record: %+v", sr)
+	}
+	// The store itself enforces the compare-and-swap inside the row lock.
+	if _, aerr := syncStore.RetrySyncEvent(context.Background(), SyncRetryInput{
+		TenantID: mustUUID(t, h.tenantA), EventID: mustUUID(t, eventID), Actor: mustUUID(t, h.adminA),
+		Reason: "direct stale CAS", Now: time.Now().UTC(), ExpectedRev: 1,
+	}); aerr == nil || aerr.Code != CodeRevConflict {
+		t.Fatalf("direct store stale CAS error = %+v, want REV_CONFLICT", aerr)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery+"&object_id="+iterID, humanP(h.memberA), "", nil)
+	items := decodeSuccess(t, rec, http.StatusOK)["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["rev"] != float64(2) || items[0].(map[string]any)["attempt"] != float64(1) {
+		t.Fatalf("sync list after CAS checks = %#v", items)
+	}
+}
+
+func TestSyncIntegrationPGLeaseFencing(t *testing.T) {
+	h, pool, _, syncStore := newSyncPGHarness(t)
+	ctx := context.Background()
+	projA := h.projAScope()
+	now := time.Now().UTC().Add(time.Minute)
+	workerA := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
+	workerB := NewSyncWorker(syncStore, h.audit, func() time.Time { return now })
+
+	rec := h.do(http.MethodPost, APIPrefix+"/iterations", humanP(h.adminA), peopleJSON(t, map[string]any{
+		"scope": projA, "name": "Lease Fencing Sprint", "start_at": "2027-10-01T00:00:00Z",
+	}), writeHeaders("sync-pg-fence-create", ""))
+	iterData := decodeSuccess(t, rec, http.StatusCreated)["data"].(map[string]any)
+	iterID := iterData["id"].(string)
+	eventID := iterData["sync_event_id"].(string)
+
+	// Worker A claims the outbox row, then stalls past its lease.
+	workA, claimed, aerr := workerA.claim(ctx, now)
+	if aerr != nil || !claimed || workA.eventID.String() != eventID {
+		t.Fatalf("worker A claim = (%+v, %v, %+v)", workA, claimed, aerr)
+	}
+	now = now.Add(2 * syncDefaultLease)
+	// Worker B reclaims the expired lease and completes successfully.
+	if did, aerr := workerB.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("worker B reclaim RunOnce = (%v, %+v)", did, aerr)
+	}
+	sr := syncRecordForEvent(t, syncStore, eventID)
+	if sr.Status != SyncStatusSuccess || sr.Attempt != 2 || sr.LastError != nil || sr.SyncedAt == nil {
+		t.Fatalf("sync record after B success = %+v", sr)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution' AND status = 'sent' AND attempt = 2 AND lease IS NULL`, eventID); n != 1 {
+		t.Fatalf("outbox after B success = %d, want 1", n)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND event_id = $2::uuid`, h.tenantA, eventID); n != 0 {
+		t.Fatalf("unexpected notice after B success: %d", n)
+	}
+
+	// The stale holder cannot downgrade success to failed or write a notice.
+	eventRow, aerr := workerA.loadEvent(ctx, workA.eventID)
+	if aerr != nil {
+		t.Fatalf("load event for stale holder: %+v", aerr)
+	}
+	if failErr := workerA.recordTransientFailure(ctx, workA, &eventRow, now, "stale lease transient failure"); failErr != nil {
+		t.Fatalf("stale transient failure commit = %+v", failErr)
+	}
+	if sr = syncRecordForEvent(t, syncStore, eventID); sr.Status != SyncStatusSuccess || sr.Attempt != 2 || sr.LastError != nil {
+		t.Fatalf("stale transient failure rewrote sync record: %+v", sr)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution' AND status = 'sent' AND attempt = 2 AND lease IS NULL`, eventID); n != 1 {
+		t.Fatalf("stale transient failure rewrote outbox = %d, want 1", n)
+	}
+	if n := pgCount(t, pool, `SELECT count(*) FROM collab.notice WHERE tenant_id = $1::uuid AND event_id = $2::uuid`, h.tenantA, eventID); n != 0 {
+		t.Fatalf("stale transient failure emitted notice = %d", n)
+	}
+	// Re-entering processing with the stale work item is fenced out too.
+	if _, procErr := workerA.process(ctx, workA, eventRow, now); !errors.Is(procErr, errSyncClaimLost) {
+		t.Fatalf("stale process error = %v, want errSyncClaimLost", procErr)
+	}
+	if sr = syncRecordForEvent(t, syncStore, eventID); sr.Status != SyncStatusSuccess || sr.Attempt != 2 || sr.LastError != nil {
+		t.Fatalf("stale process rewrote sync record: %+v", sr)
+	}
+	proj := loadIterationProjection(t, pool, h.tenantA, iterID)
+	if proj.Name != "Lease Fencing Sprint" || proj.AppliedVersion != 1 || proj.AppliedSeq != 1 || proj.SyncStatus != SyncStatusSuccess {
+		t.Fatalf("projection after stale holder attempts = %+v", proj)
+	}
+}
+
 func findListItemByID(items []any, id string) map[string]any {
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
@@ -623,9 +1086,10 @@ func TestSyncIntegrationPGReleaseProjectionAndParentOrder(t *testing.T) {
 	patchEvent := patchData["sync_event_id"].(string)
 
 	// Patch arrives before its parent projection: placeholder stays pending and
-	// stale missing_parent until the parent applies.
-	if n := runSyncIdle(t, worker); n != 1 {
-		t.Fatalf("child-only drain processed %d, want 1", n)
+	// stale missing_parent until the parent applies. Handling the child also
+	// actively pulls the deferred parent delivery forward for resend.
+	if did, aerr := worker.RunOnce(ctx); aerr != nil || !did {
+		t.Fatalf("child-only RunOnce = (%v, %+v)", did, aerr)
 	}
 	srPatch := syncRecordForEvent(t, syncStore, patchEvent)
 	if srPatch.Status != SyncStatusPending || srPatch.BlockedOn == nil || srPatch.BlockedOn.String() != majorID ||
@@ -652,12 +1116,14 @@ func TestSyncIntegrationPGReleaseProjectionAndParentOrder(t *testing.T) {
 		t.Fatalf("stale child release item = %#v", staleRelease)
 	}
 
-	// Release the parent event; applying it also requeues and applies the child.
-	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(-time.Minute), majorEvent); err != nil {
-		t.Fatalf("advance major outbox: %v", err)
+	// The missing parent delivery was pulled forward automatically; applying it
+	// also requeues and applies the child without manual scheduling changes.
+	var majorNextAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT next_at FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution'`, majorEvent).Scan(&majorNextAt); err != nil {
+		t.Fatalf("load major outbox schedule: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE collab.outbox SET next_at = $1 WHERE event_id = $2::uuid AND destination = 'execution'`, now.Add(time.Hour), patchEvent); err != nil {
-		t.Fatalf("defer child outbox: %v", err)
+	if !majorNextAt.UTC().Equal(now) {
+		t.Fatalf("major outbox next_at = %v, want active requeue at %v", majorNextAt, now)
 	}
 	if n := runSyncIdle(t, worker); n != 2 {
 		t.Fatalf("parent and child drain processed %d, want 2", n)
@@ -971,7 +1437,7 @@ func TestSyncIntegrationPGFailureRetryAndSecurity(t *testing.T) {
 	}
 	syncItem := syncItems[0].(map[string]any)
 	if syncItem["event_id"] != event1 || syncItem["object_type"] != "iteration" || syncItem["object_id"] != iterID ||
-		syncItem["status"] != SyncStatusFailed || syncItem["attempt"] != float64(6) ||
+		syncItem["rev"] != float64(1) || syncItem["status"] != SyncStatusFailed || syncItem["attempt"] != float64(6) ||
 		syncItem["last_error"] == nil || !strings.Contains(syncItem["last_error"].(string), "quarantined after 6 attempts") {
 		t.Fatalf("sync list failure item = %#v", syncItem)
 	}
@@ -1044,11 +1510,21 @@ func TestSyncIntegrationPGFailureRetryAndSecurity(t *testing.T) {
 	if replayData["event_id"] != event1 || replayData["attempt"] != float64(7) || replayData["scheduled_at"] != retryData["scheduled_at"] {
 		t.Fatalf("retry replay response = %#v, first=%#v", replayData, retryData)
 	}
+	// A different Idempotency-Key reusing the old If-Match rev must conflict
+	// instead of requeueing the same failed event a second time.
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+event1+"/retry?"+projQuery, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"reason": "stale retry version"}), writeHeaders("sync-pg-retry-stale-rev", "1"))
+	assertError(t, rec, http.StatusConflict, CodeRevConflict)
 	sr := syncRecordForEvent(t, syncStore, event1)
-	if sr.Status != SyncStatusPending || sr.Attempt != 7 || sr.AttemptOffset != 6 || sr.BlockedOn != nil ||
+	if sr.Rev != 2 || sr.Status != SyncStatusPending || sr.Attempt != 7 || sr.AttemptOffset != 6 || sr.BlockedOn != nil ||
 		sr.RetryReason == nil || *sr.RetryReason != retryReason || sr.RetriedBy == nil || *sr.RetriedBy != mustUUID(t, h.adminA) ||
 		sr.RetriedAt == nil || sr.ScheduledAt.IsZero() {
 		t.Fatalf("sync record after retry = %+v", sr)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery+"&object_id="+iterID, humanP(h.memberA), "", nil)
+	retryItems := decodeSuccess(t, rec, http.StatusOK)["items"].([]any)
+	if len(retryItems) != 1 || retryItems[0].(map[string]any)["rev"] != float64(2) || retryItems[0].(map[string]any)["attempt"] != float64(7) {
+		t.Fatalf("sync list after retry = %#v", retryItems)
 	}
 	if n := pgCount(t, pool, `SELECT count(*) FROM collab.outbox WHERE event_id = $1::uuid AND destination = 'execution' AND status = 'pending' AND attempt = 0 AND lease IS NULL`, event1); n != 1 {
 		t.Fatalf("retry outbox reset count = %d, want 1", n)

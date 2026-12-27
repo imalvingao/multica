@@ -314,12 +314,12 @@ func TestSyncHTTPContractMemory(t *testing.T) {
 		t.Fatalf("sync list items = %d, want 1", len(items))
 	}
 	item := items[0].(map[string]any)
-	for _, key := range []string{"event_id", "object_type", "object_id", "event_type", "source_version", "status", "attempt", "last_error", "updated_at"} {
+	for _, key := range []string{"event_id", "rev", "object_type", "object_id", "event_type", "source_version", "status", "attempt", "last_error", "updated_at"} {
 		if _, ok := item[key]; !ok {
 			t.Fatalf("sync item missing %q: %#v", key, item)
 		}
 	}
-	if item["event_id"] != eventID || item["status"] != SyncStatusPending || item["source_version"] != float64(1) {
+	if item["event_id"] != eventID || item["rev"] != float64(1) || item["status"] != SyncStatusPending || item["source_version"] != float64(1) {
 		t.Fatalf("sync item = %#v", item)
 	}
 	// Bad filters fail closed.
@@ -351,7 +351,7 @@ func TestSyncHTTPContractMemory(t *testing.T) {
 		t.Fatalf("retry response attempt/scheduled = %#v", retry)
 	}
 	updated, _ := syncStore.GetSyncRecordByEvent(context.Background(), events[0].ID)
-	if updated.Attempt != 1 || updated.Status != SyncStatusPending || updated.RetryReason == nil || *updated.RetryReason != "resend after fix" {
+	if updated.Attempt != 1 || updated.Rev != 2 || updated.Status != SyncStatusPending || updated.RetryReason == nil || *updated.RetryReason != "resend after fix" {
 		t.Fatalf("retried record = %+v", updated)
 	}
 
@@ -362,8 +362,21 @@ func TestSyncHTTPContractMemory(t *testing.T) {
 		t.Fatalf("replayed retry attempt = %#v", replay["attempt"])
 	}
 	updated, _ = syncStore.GetSyncRecordByEvent(context.Background(), events[0].ID)
-	if updated.Attempt != 1 {
-		t.Fatalf("replayed retry advanced attempt to %d", updated.Attempt)
+	if updated.Attempt != 1 || updated.Rev != 2 {
+		t.Fatalf("replayed retry mutated record: %+v", updated)
+	}
+	// Reusing the old If-Match version with a new key conflicts and advances
+	// neither the attempt count nor the record revision.
+	rec = h.do(http.MethodPost, APIPrefix+"/sync/"+eventID+"/retry", humanP(h.adminA), peopleJSON(t, map[string]any{"reason": "stale rev retry"}), writeHeaders("sync-retry-stale-rev", "1"))
+	assertError(t, rec, http.StatusConflict, CodeRevConflict)
+	updated, _ = syncStore.GetSyncRecordByEvent(context.Background(), events[0].ID)
+	if updated.Attempt != 1 || updated.Rev != 2 {
+		t.Fatalf("stale retry mutated record: %+v", updated)
+	}
+	rec = h.do(http.MethodGet, APIPrefix+"/sync?"+projQuery, humanP(h.memberA), "", nil)
+	list = decodeSuccess(t, rec, http.StatusOK)
+	if list["items"].([]any)[0].(map[string]any)["rev"] != float64(2) {
+		t.Fatalf("sync list after retry = %#v", list["items"])
 	}
 
 	// Another tenant cannot retry the event: hidden as 404.

@@ -95,7 +95,12 @@ func (rt *Router) handleSyncRetry(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, aerr)
 		return
 	}
-	view, aerr := rt.sync.RetrySyncEvent(r.Context(), id, scope, eventID, req)
+	expectedRev, aerr := ParseIfMatch(r)
+	if aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	view, aerr := rt.sync.RetrySyncEvent(r.Context(), id, scope, eventID, expectedRev, req)
 	if aerr != nil {
 		WriteError(w, r, aerr)
 		return

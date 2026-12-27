@@ -16,6 +16,7 @@ const syncReasonMaxRunes = 500
 // SyncRecordView is the GET /sync list item.
 type SyncRecordView struct {
 	EventID       string  `json:"event_id"`
+	Rev           int64   `json:"rev"`
 	ObjectType    string  `json:"object_type"`
 	ObjectID      string  `json:"object_id"`
 	EventType     string  `json:"event_type"`
@@ -211,6 +212,7 @@ func ParseSyncListQuery(values url.Values) (SyncListQuery, *Error) {
 func syncRecordView(rec SyncRecord) SyncRecordView {
 	return SyncRecordView{
 		EventID:       rec.EventID.String(),
+		Rev:           rec.Rev,
 		ObjectType:    rec.ObjectType,
 		ObjectID:      rec.ObjectID.String(),
 		EventType:     rec.EventType,
@@ -262,7 +264,7 @@ func (s *SyncService) ListSyncRecords(ctx context.Context, id Identity, scope Sc
 // RetrySyncEvent queues a resend of the original event ID after an explicit
 // authorized retry with a required reason. The attempt counter advances and
 // the outbox item is reset without creating a new event (or object).
-func (s *SyncService) RetrySyncEvent(ctx context.Context, id Identity, scope Scope, eventID uuid.UUID, req SyncRetryRequest) (SyncRetryView, *Error) {
+func (s *SyncService) RetrySyncEvent(ctx context.Context, id Identity, scope Scope, eventID uuid.UUID, expectedRev int64, req SyncRetryRequest) (SyncRetryView, *Error) {
 	reasonRaw, aerr := requiredRawString(req.Reason, "reason")
 	if aerr != nil {
 		return SyncRetryView{}, aerr
@@ -286,11 +288,12 @@ func (s *SyncService) RetrySyncEvent(ctx context.Context, id Identity, scope Sco
 		return SyncRetryView{}, ErrNotFound()
 	}
 	updated, aerr := s.store.RetrySyncEvent(ctx, SyncRetryInput{
-		TenantID: rec.TenantID,
-		EventID:  eventID,
-		Actor:    actor,
-		Reason:   reasonRaw,
-		Now:      s.nowTime(),
+		TenantID:    rec.TenantID,
+		EventID:     eventID,
+		Actor:       actor,
+		Reason:      reasonRaw,
+		Now:         s.nowTime(),
+		ExpectedRev: expectedRev,
 	})
 	if aerr != nil {
 		return SyncRetryView{}, aerr
