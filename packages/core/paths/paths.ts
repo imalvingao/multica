@@ -71,6 +71,9 @@ function workspaceScoped(slug: string) {
     issueDeliverable: (ref: IssueRouteRef, filename: string) =>
       `${ws}/issues/${encode(ref)}/deliverables/${encode(filename)}`,
     projects: () => `${ws}/projects`,
+    collab: () => `${ws}/collab`,
+    collabStories: () => `${ws}/collab/stories`,
+    collabStoryDetail: (id: string) => `${ws}/collab/stories/${encode(id)}`,
     projectDetail: (id: string) => `${ws}/projects/${encode(id)}`,
     autopilots: () => `${ws}/autopilots`,
     autopilotDetail: (id: string) => `${ws}/autopilots/${encode(id)}`,
