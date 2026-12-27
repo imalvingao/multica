@@ -24,4 +24,5 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Audit:        collabv1.NewDBAuditSink(h.DB),
 		TenantModeOn: tenantSaaSEnabled,
 	})
+	collabv1.RegisterTemplateRoutes(h.CollabV1, collabv1.NewPGTemplateStore(h.DB))
 }

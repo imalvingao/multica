@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 24 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 24 (base + 23 concurrent indexes)", len(plan))
+	if len(plan) != 26 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 26 (base + 23 shared indexes + template table + template index)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,11 +40,25 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 23 {
-		t.Errorf("registered concurrent index cleanups = %d, want 23", len(cleanups))
+	if len(cleanups) != 24 {
+		t.Errorf("registered concurrent index cleanups = %d, want 24", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
+		if migration.Version == "v01.0025_template_config" {
+			// Incremental domain migration: transactional table migration, not
+			// a concurrent index migration.
+			if migration.ConcurrentIndex != nil {
+				t.Errorf("%s: table migration must not carry concurrent index metadata", migration.Version)
+			}
+			if len(migration.Checksum) != 64 || migration.Checksum != Checksum(migration.UpSQL, migration.DownSQL) {
+				t.Errorf("%s: invalid checksum", migration.Version)
+			}
+			if _, ok := cleanups[migration.Version]; ok {
+				t.Errorf("%s: table migration must not register a concurrent index cleanup", migration.Version)
+			}
+			continue
+		}
 		if migration.ConcurrentIndex == nil {
 			t.Errorf("%s: missing concurrent index metadata", migration.Version)
 			continue
@@ -404,5 +418,6 @@ func expectedV01IndexNames() []string {
 		"projection_scope_list_idx", "projection_source_idx",
 		"relation_scope_list_idx", "relation_open_edge_idx", "relation_src_idx", "relation_dst_idx",
 		"notice_scope_list_idx", "notice_user_unread_idx",
+		"template_scope_list_idx",
 	}
 }

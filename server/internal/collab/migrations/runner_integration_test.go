@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -202,6 +202,16 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"relation_valid_window_check":            "c",
 		"relation_non_empty_check":               "c",
 		"notice_event_user_unique":               "u",
+		"template_pkey":                          "p",
+		"template_tenant_id_id_key":              "u",
+		"template_scope_check":                   "c",
+		"template_rev_check":                     "c",
+		"template_version_positive_check":        "c",
+		"template_state_check":                   "c",
+		"template_type_format_check":             "c",
+		"template_name_non_empty_check":          "c",
+		"template_type_version_unique":           "u",
+		"template_config_arrays_check":           "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -280,6 +290,10 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"relation_dst_idx",
 		"notice_event_user_unique",
 		"notice_user_unread_idx",
+		"template_pkey",
+		"template_tenant_id_id_key",
+		"template_scope_list_idx",
+		"template_type_version_unique",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1474,9 +1488,20 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"user_id":  {"uuid", "NO"},
 			"read_at":  {"timestamp with time zone", "YES"},
 		},
+		"template": {
+			"type":             {"text", "NO"},
+			"name":             {"text", "NO"},
+			"version":          {"bigint", "NO"},
+			"state":            {"text", "NO"},
+			"fields_json":      {"jsonb", "NO"},
+			"states_json":      {"jsonb", "NO"},
+			"edges_json":       {"jsonb", "NO"},
+			"gates_json":       {"jsonb", "NO"},
+			"acceptances_json": {"jsonb", "NO"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
-	for _, table := range V01TableNamesForTest() {
+	for _, table := range append(V01TableNamesForTest(), "template") {
 		cols := map[string]columnSpec{}
 		for name, spec := range common {
 			cols[name] = spec

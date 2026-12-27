@@ -454,6 +454,21 @@ Audit records:
 | Story type | `user_story`, `enabler_story` | Creation input |
 | Requirement state (default set) | `draft`, `clarifying`, `reviewing`, `to_baseline_confirm`, `baselined`, `handing_over`, `in_development`, `accepting`, `done`, `closed` | Transition input validated by the pinned template and guards |
 | Template default state values | same codes as the requirement state set; templates may override codes but must keep a state equivalent to baseline-confirmed | Template configuration |
+| Template version state | `draft`, `active`, `archived` | System-managed lifecycle. Creation starts in `draft`; `POST /templates/{id}/activate` moves `draft` to `active`; `DELETE /templates/{id}` archives a `draft` version as `archived`. Only `draft` versions may be edited or archived and `active` versions are immutable. |
+| Template field type | `text`, `textarea`, `number`, `date`, `select`, `multiselect`, `user`, `boolean` | Template configuration input |
+| Gate countersign mode | `all`, `any`, `sequential` | Template configuration input; defaults to `all` |
+| Gate return target | `current`, `previous` | Template configuration input; defaults to `current` |
+| Receiver scope kind | `user`, `agent` | Template configuration input; required when an edge requires handover |
+| Acceptance return target | `resubmit` or the `stage` of one of the template's configured gates | Template configuration input; defaults to `resubmit` |
+
+Built-in requirement fields that every template may reference: `title` (`text`),
+`goal` (`textarea`), `scope` (`textarea`), `acceptance_criteria` (`textarea`),
+`constraints` (`textarea`), `priority` (`text`), `owner` (`user`), and
+`expected_at` (`date`). Custom fields cannot redefine these keys. A State
+designates exactly one `initial` state and exactly one `baseline_confirmed`
+state (not `terminal`, and distinct from `initial`); every state must be
+reachable from `initial` through configured edges and every non-terminal state
+must have an outgoing edge.
 
 The default iteration duration is 3 weeks (`DefaultIterationWeeks`).
 
@@ -489,7 +504,7 @@ Shared value shapes:
 
 | Slice | Request fields | Result |
 | --- | --- | --- |
-| 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
+| 01, 02 | `templates(scope, type, fields, states, edges, gates, acceptances)`; `templates/{id}/activate`; `requirements(scope, type, title, owner, priority, values, roles)`; `requirements/{id}/transition(to, comment, receivers, values)`; `notes(kind, body, file_ref)` | Template versions move `draft` → `active` or `archived`; only active versions resolve. `GET /templates` defaults to `view=effective` (project → workspace → tenant inheritance, nearest scope with the highest active version per type) and accepts `view=versions` or `state=draft\|active\|archived` for one exact scope. Template version is pinned; transition validates allowed edges and writable fields. Requirement list accepts `view=all\|participating\|created\|pending\|stale` and authorizes each item. |
 | 03 | `requirements/{id}/reviews(result, opinion)`; `baselines(snapshot, target, proof)`; `baselines/{id}/confirm(proof)`; `changes(from_id, reason, delta, impact)`; `changes/{id}/decide(result, proof)` | Baseline confirmation issues `baseline_id`, `no`, and `event_id`. Rejection keeps the current baseline pointer. |
 | 04 | `orgs(name)`; `orgs/{id}/members(user, role, rank, primary)`; `bindings(scope, org, role, mode)`; `resolve(scope, req, stage, role, executors)` | Resolve returns `{users, source, mode, blocked_reason, policy_rev}`. |
 | 05 | `policies(scope, action, subject_kind, subject_id, effect)`; `iterations(scope, name, start_at, end_at)`; `releases(scope, number, kind, parent, main, target, must_merge, content)`; `iterations/{id}/transition(to, reason)`; `releases/{id}/transition(to, reason)` | Returns master data and sync status. Iteration `end_at` defaults to three weeks after `start_at`. A scope change on PATCH is checked by the independent scope-change key. |
@@ -1201,6 +1216,287 @@ rules described above.
 
 Full event samples for planning and delivery payloads are in section 10.
 
+### 6.6 Template configuration
+
+A template version configures one requirement type's workflow data. Template
+creation requires `template.create` on the requested scope (admin or project
+lead by default, or an explicit grant); reads require `template.read`; edits,
+activation, and archiving require `template.update`, and draft archiving
+requires `template.archive`. Configuration content is validated by the
+handler; invalid configurations are rejected with `400 INVALID_FIELD` (or
+`422 INVALID_EDGE` for lifecycle failures on immutable or non-draft
+versions), never persisted.
+
+Configuration object shapes:
+
+| Object | Fields |
+| --- | --- |
+| `FieldDef` | `key` slug (1–64 chars, custom fields only), `label` string (defaults to key, max 200), `type` from the field-type enum, `required` boolean, `default` optional typed value, `options` array (required non-empty and unique for `select`/`multiselect`, absent for other types) |
+| `StateDef` | `code` slug, `name` string (1–200), `initial` boolean, `terminal` boolean, `baseline_confirmed` boolean, `editable_fields` array of known fields, `visible_fields` array of known fields (when non-empty, `editable_fields` must be a subset) |
+| `ReceiverScope` | `kinds` array of `user`/`agent` (required when the edge requires handover), `roles` optional role codes, `user_ids` optional canonical UUIDs |
+| `EdgeDef` | `from` and `to` state codes (distinct; `from` non-terminal), `label` optional string, `required_fields` and `editable_fields` arrays of known fields (`required_fields` must be a subset of `editable_fields`), `defaults` object of known fields to typed values, `comment_required` boolean, `handover_required` boolean, `receiver_scope` optional object (required when `handover_required` is true; must be absent/empty otherwise) |
+| `GateDef` | `stage` matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` (unique per template), `name` optional string, `enabled` boolean (default true), `roles` array (non-empty when enabled), `countersign_mode` enum (default `all`), `evidence_required` boolean, `allow_exempt` boolean, `separation_of_duties` boolean (default true), `handover_required` boolean, `return_to` enum (default `current`) |
+| `AcceptanceDef` | `key` slug (unique per template), `name` optional string, `kind` from the acceptance-kind enum, `roles` and/or `assignees` arrays (at least one non-empty), `criteria` string (1–4000), `evidence_required` boolean, `return_to` (`resubmit` or a configured gate stage; default `resubmit`) |
+
+The transition matrix is the `edges` set: at least one edge is required, each
+pair `(from, to)` is unique, and only configured edges are allowed when a
+requirement transitions. `fields`, `states`, `edges`, `gates`, and
+`acceptances` are always arrays in responses (never `null`). `PATCH` accepts
+any subset of `name`, `fields`, `states`, `edges`, `gates`, and `acceptances`,
+merges the provided sections with the current configuration, revalidates the
+complete result, and increments `rev`; it never allows a `draft` to become
+`active` without the activation endpoint. `POST /templates/{id}/activate`
+accepts an empty body and moves a `draft` version to `active`; once active,
+the version is immutable. `DELETE /templates/{id}` archives only a `draft`
+version and retains it for version history.
+
+Create request (`POST /templates`, body scope):
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "11111111-1111-4111-8111-111111111111",
+    "workspace_id": "22222222-2222-4222-8222-222222222222",
+    "project_id": "33333333-3333-4333-8333-333333333333"
+  },
+  "type": "requirement",
+  "name": "Default requirement workflow",
+  "fields": [
+    {
+      "key": "estimate",
+      "label": "Estimate",
+      "type": "number",
+      "required": false,
+      "default": 3
+    }
+  ],
+  "states": [
+    {
+      "code": "draft",
+      "name": "Draft",
+      "initial": true,
+      "terminal": false,
+      "baseline_confirmed": false,
+      "editable_fields": ["title", "estimate"],
+      "visible_fields": ["title", "estimate"]
+    },
+    {
+      "code": "baselined",
+      "name": "Baselined",
+      "initial": false,
+      "terminal": false,
+      "baseline_confirmed": true,
+      "editable_fields": ["title"],
+      "visible_fields": ["title", "estimate"]
+    },
+    {
+      "code": "done",
+      "name": "Done",
+      "initial": false,
+      "terminal": true,
+      "baseline_confirmed": false,
+      "editable_fields": [],
+      "visible_fields": ["title", "estimate"]
+    }
+  ],
+  "edges": [
+    {
+      "from": "draft",
+      "to": "baselined",
+      "label": "Confirm baseline",
+      "required_fields": ["title"],
+      "defaults": {"estimate": 5},
+      "editable_fields": ["title"],
+      "comment_required": false,
+      "handover_required": false
+    },
+    {
+      "from": "baselined",
+      "to": "done",
+      "label": "Complete",
+      "required_fields": ["title"],
+      "defaults": {},
+      "editable_fields": ["title"],
+      "comment_required": true,
+      "handover_required": true,
+      "receiver_scope": {
+        "kinds": ["user", "agent"],
+        "roles": ["owner"]
+      }
+    }
+  ],
+  "gates": [
+    {
+      "stage": "baseline_review",
+      "name": "Baseline review",
+      "enabled": true,
+      "roles": ["reviewer"],
+      "countersign_mode": "all",
+      "evidence_required": false,
+      "allow_exempt": true,
+      "separation_of_duties": true,
+      "handover_required": false,
+      "return_to": "current"
+    }
+  ],
+  "acceptances": [
+    {
+      "key": "final",
+      "name": "Final acceptance",
+      "kind": "user_final",
+      "roles": [],
+      "assignees": ["44444444-4444-4444-8444-444444444444"],
+      "criteria": "All acceptance criteria verified with evidence.",
+      "evidence_required": true,
+      "return_to": "baseline_review"
+    }
+  ]
+}
+```
+
+Create/update/activate/archive response (`201 Created` for create, `200 OK`
+otherwise; `allowed_actions` is `["update", "activate", "archive"]` for a
+`draft` and `[]` otherwise; configuration arrays are abbreviated here and echo
+the normalized request values):
+
+```json
+{
+  "data": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": "22222222-2222-4222-8222-222222222222",
+      "project_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "type": "requirement",
+    "name": "Default requirement workflow",
+    "version": 1,
+    "state": "draft",
+    "fields": [
+      {
+        "key": "estimate",
+        "label": "Estimate",
+        "type": "number",
+        "required": false,
+        "default": 3
+      }
+    ],
+    "states": [
+      {
+        "code": "draft",
+        "name": "Draft",
+        "initial": true,
+        "terminal": false,
+        "baseline_confirmed": false,
+        "editable_fields": ["title", "estimate"],
+        "visible_fields": ["title", "estimate"]
+      }
+    ],
+    "edges": [
+      {
+        "from": "draft",
+        "to": "baselined",
+        "required_fields": ["title"],
+        "defaults": {},
+        "editable_fields": ["title"],
+        "comment_required": false,
+        "handover_required": false
+      }
+    ],
+    "gates": [],
+    "acceptances": [],
+    "rev": 1,
+    "created_by": "66666666-6666-4666-8666-666666666666",
+    "updated_by": "66666666-6666-4666-8666-666666666666",
+    "created_at": "2026-12-27T10:00:00Z",
+    "updated_at": "2026-12-27T10:00:00Z"
+  },
+  "allowed_actions": ["update", "activate", "archive"],
+  "trace_id": "trace-template-example"
+}
+```
+
+Version allocation is automatic: each new template in one `(tenant, scope,
+type)` receives the next integer `version` starting at 1; activation never
+changes the version number. `GET /templates/{id}` returns the same `data`
+shape with `allowed_actions` derived from the version state.
+
+Effective list (`GET /templates` with query scope, for example
+`scope_kind=project&tenant_id=...&workspace_id=...&project_id=...`; `view`
+defaults to `effective`; configuration arrays are abbreviated in this
+example):
+
+```json
+{
+  "items": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "scope": {
+        "kind": "project",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": "22222222-2222-4222-8222-222222222222",
+        "project_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "type": "requirement",
+      "name": "Default requirement workflow",
+      "version": 2,
+      "state": "active",
+      "fields": [],
+      "states": [],
+      "edges": [],
+      "gates": [],
+      "acceptances": [],
+      "rev": 3,
+      "created_by": "66666666-6666-4666-8666-666666666666",
+      "updated_by": "66666666-6666-4666-8666-666666666666",
+      "created_at": "2026-12-27T10:00:00Z",
+      "updated_at": "2026-12-27T10:05:00Z",
+      "inherited": false,
+      "source_scope": {
+        "kind": "project",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": "22222222-2222-4222-8222-222222222222",
+        "project_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "shadowed": [
+        {
+          "scope": {
+            "kind": "tenant",
+            "tenant_id": "11111111-1111-4111-8111-111111111111"
+          },
+          "template_id": "77777777-7777-4777-8777-777777777777",
+          "version": 4
+        }
+      ]
+    }
+  ],
+  "next_cursor": "",
+  "trace_id": "trace-template-list-example"
+}
+```
+
+Resolution rules:
+
+- The inheritance chain is project → workspace → tenant; a workspace request
+  resolves workspace → tenant and a tenant request resolves only tenant.
+- For each requirement `type`, the nearest scope with at least one `active`
+  version wins; within that scope the highest active `version` is effective.
+  `draft` and `archived` versions never participate.
+- `inherited` is true when the winner comes from a wider scope than the
+  requested scope; `source_scope` identifies the winning scope; `shadowed`
+  lists the highest active version from each wider scope that the winner
+  overrides (empty array when none).
+- Overrides are confined to their scope: an active version configured on a
+  workspace or project never affects sibling workspaces/projects or another
+  tenant, and unauthorized overrides are rejected by `template.create` /
+  `template.update` on the target scope.
+- `view=versions` lists every version state for the exact requested scope,
+  with optional `type` and `state` filters; `state` is rejected with
+  `view=effective`. Both views paginate with `limit`/`cursor` bound to the
+  query scope and filters.
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -1357,7 +1653,7 @@ project lead. Scope admins receive every permission on default.
 | Create release | `release.create` | `POST /releases` | Primary permission on the requested scope. |
 | Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, it is the target new scope (not a requested visibility scope); the public guard checks the independent `release.scope_change` on the old and new scopes, same tenant, sync lock, and all associated edge scopes; audits distinguish authorized and applied phases. |
 | Decide acceptance | `acceptance.decide` or `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Primary on the target. For a `user_final` acceptance, `acceptance.user_confirm` replaces `acceptance.decide` (section 7). |
-| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `DELETE /templates/{id}` | Primary on the template scope; configuration content is validated by the handler. |
+| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `POST /templates/{id}/activate`, `DELETE /templates/{id}` | Primary on the template scope; configuration content and lifecycle transitions are validated by the handler and audited (`template.create`, `template.update`, `template.activate`, `template.archive`). |
 | Read resources and lists | The resource's `.read` key, for example `requirement.read`, `iteration.read`, `release.read` | Corresponding `GET` endpoints | Primary on scope; object reads check visibility first; list endpoints filter unauthorized items before pagination. |
 | Read or export events | `event.read` | `GET /events` and `GET /events?format=csv` | Primary; returns authorized change/process history only. |
 | Read audit | `audit.read` | `GET /audit` | Primary; audit data only. |
@@ -1440,6 +1736,7 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | GET | `/templates/{id}` | `template.read` | resource | Get template |
 | PATCH | `/templates/{id}` | `template.update` | resource | Update template config (fields, states, transitions, stage gates, acceptance, custom fields) |
 | DELETE | `/templates/{id}` | `template.archive` | resource | Archive an unreferenced template draft |
+| POST | `/templates/{id}/activate` | `template.update` | resource | Activate template draft version (draft → active; active versions are immutable) |
 | GET | `/requirements` | `requirement.read` | query | List requirements (view=all\|participating\|created\|pending\|stale, per-item authorization) |
 | POST | `/requirements` | `requirement.create` | body | Create requirement |
 | GET | `/requirements/{id}` | `requirement.read` | resource | Get requirement |
@@ -2018,6 +2315,22 @@ Envelope and baseline event sample:
 - `If-Match` accepts a non-negative integer, optionally quoted, and rejects
   weak validator prefixes such as `W/"7"` with `400 INVALID_FIELD`
   (`field=If-Match`).
+- Template configuration persistence uses the isolated `collab.template`
+  table introduced by `v01.0025_template_config` plus the
+  `template_scope_list_idx` concurrent index in
+  `v01.0026_template_scope_list_idx`. Rows carry the shared scope metadata
+  columns, `type`, `name`, auto-incremented `version` per `(tenant, scope,
+  type)`, `state` (`draft`/`active`/`archived`), and JSONB configuration
+  arrays (`fields_json`, `states_json`, `edges_json`, `gates_json`,
+  `acceptances_json`) validated by CHECK constraints (scope shape, `rev >= 1`,
+  positive version, state enum, type slug, non-empty name, array JSON shape).
+  `MemoryTemplateStore` mirrors the PostgreSQL store for contract tests.
+  Draft edits and lifecycle transitions increment `rev` and require
+  `If-Match`; concurrent version allocation retries on unique conflict.
+  Template writes record desensitized audit metadata (`scope_kind`, `type`,
+  `version`, `state`, `rev`, and `from_state`/`to_state` for lifecycle
+  transitions) under actions `template.create`, `template.update`,
+  `template.activate`, and `template.archive`.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):
@@ -2048,7 +2361,13 @@ go vet ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go build ./internal/collabv1/ ./internal/handler/ ./cmd/server/
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -v
 go test ./internal/collabv1/ ./internal/authz/ -count=1 -coverprofile=coverage.out
+COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_contract_test?sslmode=disable' \
+  go test ./internal/collabv1/ ./internal/collab/migrations/ -count=1
 ```
+
+`COLLAB_TEST_DATABASE_URL` must point at an isolated test database whose name
+matches `collab_*_test`; migration and PostgreSQL store integration tests skip
+when it is unset and refuse destructive runs against other databases.
 
 The test suite is self-contained and runs against in-memory stores
 (`MemoryDirectory`, `MemoryPolicyStore`, `MemoryIdempotencyStore`,
@@ -2118,6 +2437,18 @@ The test suite is self-contained and runs against in-memory stores
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
+- `template_config_test.go`, `template_http_test.go`,
+  `template_integration_test.go`: template configuration validation
+  (fields, states, edges/transition matrix, stage gates, acceptance stages,
+  built-in fields, handover/receiver scope rules), memory and PostgreSQL
+  template stores, draft/active/archived lifecycle and immutable active
+  versions, automatic version allocation, scope inheritance and override
+  resolution with shadowed versions, effective/version list views and cursor
+  pagination, HTTP authorization/audit/idempotency/If-Match flows, and
+  destructive-migration/DB-constraint checks against an isolated
+  `collab_*_test` database. `internal/collab/migrations` tests cover the
+  26-entry migration plan, static schema rules, template constraints, up/down
+  rollback, and concurrent index cleanup.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -2130,10 +2461,12 @@ The test suite is self-contained and runs against in-memory stores
 
 No fixed numerical coverage threshold is mandated for this contract slice; the
 recorded run reports actual statement coverage and the exercised test names.
-Out of scope for this test suite: database-backed integration of
+Out of scope for this contract harness: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
-policy/idempotency persistence, and domain slice handlers (templates,
-requirements, baselines, changes, handovers, gates, acceptances, sync worker).
-Those are verified by the slices that implement them. The mock stores and
-synthetic examples in this package are the contract test harness, not a
-substitute for those later integration tests.
+policy/idempotency persistence, and the remaining domain slice handlers
+(requirements, baselines, changes, handovers, gates, acceptances, sync
+worker). Template configuration is implemented and verified by its own
+store/HTTP/migration tests in `internal/collabv1` and
+`internal/collab/migrations`; the other slices are verified when implemented.
+The mock stores and synthetic examples in this package are the contract test
+harness, not a substitute for those later integration tests.

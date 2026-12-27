@@ -10,13 +10,18 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 24 versions:
+- The v01 plan has 26 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
   - `v01.0002` through `v01.0024` each create or drop one explicit index as a
     single `CREATE [UNIQUE] INDEX CONCURRENTLY` / `DROP INDEX CONCURRENTLY`
     statement in its own migration version.
+  - `v01.0025_template_config` creates the `collab.template` configuration
+    table in one transactional migration.
+  - `v01.0026_template_scope_list_idx` creates the
+    `template_scope_list_idx` index in its own concurrent single-statement
+    migration.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -29,16 +34,19 @@ database.
 - The existing `server/internal/collab` package is the realtime collaboration
   service and is not changed by v01.
 
-The v01 shared foundation creates nine tables:
+The v01 shared foundation creates nine shared tables, and the template slice
+increment creates one domain table:
 
 | Group | Tables |
 | --- | --- |
 | Shared foundation | `policy`, `request_key`, `import_map` |
 | Events | `event`, `outbox`, `inbox_event`, `projection`, `relation`, `notice` |
+| Template configuration (increment `v01.0025`) | `template` |
 
-Domain/business tables are not part of this migration. Each slice adds its own
-incremental `v01.<version>` migration pair under `v01/`, including its own
-reverse-order `.down.sql`.
+Other domain/business tables are not part of this migration yet. Each later
+slice adds its own incremental `v01.<version>` migration pair under `v01/`,
+including its own reverse-order `.down.sql`; the template slice is the first
+such increment.
 
 ## Columns shared by every table
 
@@ -256,6 +264,39 @@ Indexes (separate concurrent migrations): `notice_scope_list_idx`;
 `notice_user_unread_idx` on
 `(tenant_id, user_id, read_at, created_at DESC, id)`.
 
+### Template configuration
+
+#### `collab.template` (increment `v01.0025_template_config`)
+
+Versioned requirement workflow template configuration. Each row carries the
+shared metadata columns above plus:
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `type` | `TEXT` | Required; requirement type slug matching `^[a-z][a-z0-9_-]{0,63}$`. |
+| `name` | `TEXT` | Required, non-blank (trimmed). |
+| `version` | `BIGINT` | Required, `version >= 1`; auto-incremented per `(tenant_id, scope_kind, scope_key, type)`. |
+| `state` | `TEXT` | Required, default `draft`; one of `draft`, `active`, `archived`. |
+| `fields_json` | `JSONB` | Required, default `[]`; must be a JSON array of field definitions. |
+| `states_json` | `JSONB` | Required, default `[]`; must be a JSON array of state definitions. |
+| `edges_json` | `JSONB` | Required, default `[]`; must be a JSON array of transition edges. |
+| `gates_json` | `JSONB` | Required, default `[]`; must be a JSON array of stage gate definitions. |
+| `acceptances_json` | `JSONB` | Required, default `[]`; must be a JSON array of acceptance stage definitions. |
+
+Constraints: `template_pkey`, `template_tenant_id_id_key`,
+`template_scope_check`, `template_rev_check`,
+`template_version_positive_check`, `template_state_check`,
+`template_type_format_check`, `template_name_non_empty_check`,
+`template_type_version_unique` (`UNIQUE (tenant_id, scope_kind, scope_key,
+type, version)`), and `template_config_arrays_check` (JSONB type `array` for
+each configuration column). Lifecycle and configuration invariants (draft-only
+edits, immutable active versions, validation of states/edges/gates/acceptances)
+are enforced by the `internal/collabv1` service in addition to the table
+constraints.
+
+Indexes: `template_scope_list_idx` on `(tenant_id, scope_kind, scope_key,
+state, updated_at DESC, id)`.
+
 ## Relationship enforcement
 
 The SQL files intentionally declare no `FOREIGN KEY` or `ON DELETE CASCADE`
@@ -326,12 +367,12 @@ stale causes to the same unavailable state, and
 
 Every explicit index in v01 is created and dropped concurrently:
 
-- `v01.0002` through `v01.0024` each contain exactly one
+- `v01.0002` through `v01.0024` and `v01.0026` each contain exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`.
-- The base migration `v01.0001_shared_foundation` contains no explicit index
-  DDL.
+- The base migration `v01.0001_shared_foundation` and the transactional table
+  increment `v01.0025_template_config` contain no explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
   pair targeting the same schema and index name, and that the up statement does
@@ -490,11 +531,11 @@ Future slices extend the registry in `shared/ids.go` as follows:
   migrations; it is separate from the core migration lock. The runner polls a
   non-blocking try-lock while waiting so a blocked contender does not hold an
   open statement snapshot that can deadlock `CREATE INDEX CONCURRENTLY`.
-- Transactional migrations (the base migration) run their SQL and ledger
-  insert/delete in one transaction. Concurrent-index migrations run their
-  single statement outside a transaction and record or delete the ledger row in
-  a short transaction, with invalid-index cleanup before and after as described
-  under "Index strategy".
+- Transactional migrations (the base migration and the template table
+  increment) run their SQL and ledger insert/delete in one transaction.
+  Concurrent-index migrations run their single statement outside a transaction
+  and record or delete the ledger row in a short transaction, with
+  invalid-index cleanup before and after as described under "Index strategy".
 - `up --to <version>` applies through `<version>`; `down --to <version>` rolls
   back versions newer than `<version>`.
 - Rolling back all versions leaves the `collab` schema and an empty
