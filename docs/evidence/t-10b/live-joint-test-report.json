@@ -1,0 +1,817 @@
+{
+  "suite": "T-10-C01-C03@10b-J",
+  "startedAt": "2026-12-27T12:39:01.889Z",
+  "health": {
+    "actor_tenant": "10000000-0000-4000-8000-000000000001",
+    "build_dirty": "0",
+    "build_sha": "7bc5069a4579465e3f48a8b8c881f86efe8efeb2",
+    "database": "collab_t10b_test",
+    "mode": "isolated-simulated-identity",
+    "service": "t10b-collab-harness",
+    "timestamp": "2026-12-27T12:39:01.902159Z"
+  },
+  "templates": {
+    "wf_my5u4kci": {
+      "id": "64452861-2644-484b-8c2a-9691be33f12f",
+      "rev": 2
+    },
+    "scoped_my5u4kci": {
+      "id": "9c591981-8c7f-4b01-b906-d7a046a02806",
+      "rev": 2
+    },
+    "agentok_my5u4kci": {
+      "id": "8de314d3-a1ad-4f4a-9fc0-3445f03cbfde",
+      "rev": 2
+    }
+  },
+  "steps": [
+    {
+      "step": "template.create",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates",
+      "status": 201,
+      "traceId": "2e3549d1-36a1-480c-9b3a-bd8ec117c4da",
+      "details": {
+        "templateId": "64452861-2644-484b-8c2a-9691be33f12f",
+        "type": "wf_my5u4kci"
+      }
+    },
+    {
+      "step": "template.activate",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates/64452861-2644-484b-8c2a-9691be33f12f/activate",
+      "status": 200,
+      "traceId": "f335722f-2a3b-4db4-9fa1-62a0f9a59ed3",
+      "details": {
+        "templateId": "64452861-2644-484b-8c2a-9691be33f12f",
+        "type": "wf_my5u4kci",
+        "rev": 2
+      }
+    },
+    {
+      "step": "template.create",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates",
+      "status": 201,
+      "traceId": "688c27cc-ce1b-44b5-ab71-f4f3ae84a02d",
+      "details": {
+        "templateId": "9c591981-8c7f-4b01-b906-d7a046a02806",
+        "type": "scoped_my5u4kci"
+      }
+    },
+    {
+      "step": "template.activate",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates/9c591981-8c7f-4b01-b906-d7a046a02806/activate",
+      "status": 200,
+      "traceId": "dbc0a433-fa45-4bf4-8fc0-1b51ed7d9724",
+      "details": {
+        "templateId": "9c591981-8c7f-4b01-b906-d7a046a02806",
+        "type": "scoped_my5u4kci",
+        "rev": 2
+      }
+    },
+    {
+      "step": "template.create",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates",
+      "status": 201,
+      "traceId": "649b4813-9de3-41b4-be36-7cef68404575",
+      "details": {
+        "templateId": "8de314d3-a1ad-4f4a-9fc0-3445f03cbfde",
+        "type": "agentok_my5u4kci"
+      }
+    },
+    {
+      "step": "template.activate",
+      "actor": "admin",
+      "method": "POST",
+      "path": "/templates/8de314d3-a1ad-4f4a-9fc0-3445f03cbfde/activate",
+      "status": 200,
+      "traceId": "8969888e-93c2-4f71-b902-21197f637ed1",
+      "details": {
+        "templateId": "8de314d3-a1ad-4f4a-9fc0-3445f03cbfde",
+        "type": "agentok_my5u4kci",
+        "rev": 2
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "ccff54d9-7c01-49e2-a219-df0dcd5cdbe6",
+      "traceId": "c2eeac69-fac8-4b16-b9c5-16c863c741c0",
+      "details": {
+        "type": "wf_my5u4kci",
+        "title": "C01 lifecycle my5u4kci-1"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/ccff54d9-7c01-49e2-a219-df0dcd5cdbe6/transition",
+      "status": 200,
+      "requirementId": "ccff54d9-7c01-49e2-a219-df0dcd5cdbe6",
+      "traceId": "f9782daa-ebf2-4c0c-b86a-b0e66f63a25b",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "config.read",
+      "actor": "member",
+      "method": "GET",
+      "path": "/templates?view=effective",
+      "details": {
+        "subject_kind": "requirement",
+        "requires_handover": true,
+        "to_states": [
+          "closed"
+        ],
+        "allowed_kinds": [
+          "user",
+          "agent"
+        ],
+        "users": [],
+        "agents": [],
+        "roles": [
+          "owner"
+        ],
+        "configured": true
+      }
+    },
+    {
+      "step": "handover.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "requirementId": "ccff54d9-7c01-49e2-a219-df0dcd5cdbe6",
+      "traceId": "1a43bd0b-26dd-4257-b770-ad81f07573d9",
+      "details": {
+        "status": "pending",
+        "rev": 1,
+        "idempotencyKey": "bd42443e-6a9a-468d-bc1e-7f72d2a55fee",
+        "allowedActions": [
+          "remind",
+          "revoke",
+          "accept",
+          "reject"
+        ]
+      }
+    },
+    {
+      "step": "handover.create.replay",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 201,
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "traceId": "1a43bd0b-26dd-4257-b770-ad81f07573d9",
+      "note": "Idempotent-Replayed: true"
+    },
+    {
+      "step": "handover.list.pending",
+      "actor": "member",
+      "method": "GET",
+      "path": "/handovers?view=pending&subject_kind=requirement",
+      "status": 200,
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "requirementId": "ccff54d9-7c01-49e2-a219-df0dcd5cdbe6",
+      "traceId": "eb45aeac-6c3c-44d2-bfe9-b6fe76bfe562",
+      "details": {
+        "count": 1
+      }
+    },
+    {
+      "step": "handover.list.initiated+active",
+      "actor": "lead",
+      "method": "GET",
+      "path": "/handovers?view=initiated",
+      "status": 200,
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "traceId": "8a6797d1-f1db-42fc-87f3-a7fec979a059",
+      "details": {
+        "initiatedCount": 1,
+        "activeForSubject": 1
+      }
+    },
+    {
+      "step": "handover.decide.partial_accept",
+      "actor": "member",
+      "method": "POST",
+      "path": "/handovers/a500eb91-1773-412a-a94f-472b73884f1b/decide",
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "eventId": "c8014bc1-738d-467b-9204-a5a872499c1b",
+      "traceId": "ced2cf98-18a1-488f-8152-8970e13ae28d",
+      "details": {
+        "status": "partially_accepted",
+        "rev": 2,
+        "remaining": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000012"
+          }
+        ]
+      }
+    },
+    {
+      "step": "handover.decide.reject_without_reason",
+      "status": 400,
+      "code": "INVALID_FIELD",
+      "field": "reason",
+      "traceId": "eb3b91ba-4a69-4cbc-a0fb-6d4bf828d03b"
+    },
+    {
+      "step": "handover.decide.reject",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers/a500eb91-1773-412a-a94f-472b73884f1b/decide",
+      "handoverId": "a500eb91-1773-412a-a94f-472b73884f1b",
+      "eventId": "ecd3734a-b12c-47a6-9fd0-e79a6a47c137",
+      "traceId": "9edd790b-7e8a-4eb4-ae9e-e64f1379e55a",
+      "details": {
+        "status": "rejected",
+        "closeReason": "needs rework",
+        "receivers": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000012",
+            "decision": "rejected",
+            "decided_at": "2026-12-27T12:39:02Z",
+            "reason": "needs rework"
+          },
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000013",
+            "decision": "accepted",
+            "decided_at": "2026-12-27T12:39:02Z"
+          }
+        ],
+        "rev": 3
+      }
+    },
+    {
+      "step": "handover.recreate_after_reject",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "handoverId": "1d5563e8-5954-4a1f-8b76-67dd9244aa8f",
+      "requirementId": "ccff54d9-7c01-49e2-a219-df0dcd5cdbe6",
+      "traceId": "dbdb02cd-b6eb-4485-9b6c-30244defe765",
+      "details": {
+        "status": "pending",
+        "rev": 1
+      }
+    },
+    {
+      "step": "handover.decide.accept_member",
+      "actor": "member",
+      "method": "POST",
+      "path": "/handovers/1d5563e8-5954-4a1f-8b76-67dd9244aa8f/decide",
+      "handoverId": "1d5563e8-5954-4a1f-8b76-67dd9244aa8f",
+      "eventId": "0e86c569-05f1-409c-9cbd-c79c4d509e15",
+      "traceId": "ed668ef0-a93d-4167-9cc2-246c643651f1",
+      "details": {
+        "status": "partially_accepted",
+        "rev": 2,
+        "remaining": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000012"
+          }
+        ]
+      }
+    },
+    {
+      "step": "handover.decide.accept_lead",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers/1d5563e8-5954-4a1f-8b76-67dd9244aa8f/decide",
+      "handoverId": "1d5563e8-5954-4a1f-8b76-67dd9244aa8f",
+      "eventId": "c8413fa5-4d72-4ef9-a246-d7ee75ba44f6",
+      "traceId": "463b3ee9-8390-4aa8-ba7c-a5e29e24c6db",
+      "details": {
+        "status": "accepted",
+        "rev": 3,
+        "allowedActions": []
+      }
+    },
+    {
+      "step": "handover.detail.final",
+      "actor": "lead",
+      "method": "GET",
+      "path": "/handovers/1d5563e8-5954-4a1f-8b76-67dd9244aa8f",
+      "handoverId": "1d5563e8-5954-4a1f-8b76-67dd9244aa8f",
+      "traceId": "23d72bf5-72dd-43eb-854b-9ac18a54ad7d",
+      "details": {
+        "status": "accepted",
+        "acceptedAt": "2026-12-27T12:39:02Z",
+        "closedAt": "2026-12-27T12:39:02Z",
+        "receivers": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000012",
+            "decision": "accepted",
+            "decided_at": "2026-12-27T12:39:02Z"
+          },
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000013",
+            "decision": "accepted",
+            "decided_at": "2026-12-27T12:39:02Z"
+          }
+        ]
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "traceId": "38cff61c-c4d1-40ec-b93b-91044ffd51c7",
+      "details": {
+        "type": "wf_my5u4kci",
+        "title": "C02 lock my5u4kci-2"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/f3fd378f-8237-4f52-bc69-4dca15cee8f2/transition",
+      "status": 200,
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "traceId": "dbf43637-1eac-480e-8cb5-316d20abccf4",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "lock.handover.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "handoverId": "3815ac5f-e412-4814-b40f-189b2e65317d",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "traceId": "688665cb-a2ee-4cb8-99f3-41c518270e61"
+    },
+    {
+      "step": "lock.patch_title_rejected",
+      "actor": "lead",
+      "method": "PATCH",
+      "path": "/requirements/f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "status": 409,
+      "code": "HANDOVER_LOCKED",
+      "traceId": "8a0fec9a-53a0-4ff9-82d8-6ef8ded469a0",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2"
+    },
+    {
+      "step": "lock.patch_baseline_value_rejected",
+      "actor": "lead",
+      "method": "PATCH",
+      "path": "/requirements/f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "status": 409,
+      "code": "HANDOVER_LOCKED",
+      "traceId": "c1debec9-153e-4007-81d1-fa04f45950fc",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2"
+    },
+    {
+      "step": "lock.transition_rejected",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/f3fd378f-8237-4f52-bc69-4dca15cee8f2/transition",
+      "status": 409,
+      "code": "HANDOVER_LOCKED",
+      "traceId": "bef48790-e24f-4860-b45c-23ee269bb65f",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2"
+    },
+    {
+      "step": "lock.archive_rejected",
+      "actor": "admin",
+      "method": "DELETE",
+      "path": "/requirements/f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "status": 409,
+      "code": "HANDOVER_LOCKED",
+      "traceId": "22ca0e78-8873-4a75-a656-0052ce172d9f",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2"
+    },
+    {
+      "step": "lock.receiver_change_rejected",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 409,
+      "code": "HANDOVER_LOCKED",
+      "traceId": "5df41c3b-4f83-49a7-b460-84e5efd3b0f4",
+      "requirementId": "f3fd378f-8237-4f52-bc69-4dca15cee8f2",
+      "note": "no in-place receiver-edit endpoint exists in T-10a; new handover for same subject is rejected"
+    },
+    {
+      "step": "lock.in_place_receiver_edit_unsupported",
+      "actor": "lead",
+      "method": "PATCH",
+      "path": "/handovers/3815ac5f-e412-4814-b40f-189b2e65317d",
+      "status": 405,
+      "handoverId": "3815ac5f-e412-4814-b40f-189b2e65317d",
+      "note": "T-10a exposes no handover PATCH / receiver edit route; receivers are frozen at creation"
+    },
+    {
+      "step": "lock.requirement_unchanged",
+      "actor": "lead",
+      "details": {
+        "revBefore": 4,
+        "revAfter": 4,
+        "state": "approved",
+        "handoverLocked": true
+      }
+    },
+    {
+      "step": "lock.stale_if_match_rev_conflict",
+      "actor": "member",
+      "method": "POST",
+      "path": "/handovers/3815ac5f-e412-4814-b40f-189b2e65317d/decide",
+      "status": 409,
+      "code": "REV_CONFLICT",
+      "traceId": "d6f4cce6-3b5d-4ef5-a05a-7b7aaf1632ad",
+      "handoverId": "3815ac5f-e412-4814-b40f-189b2e65317d"
+    },
+    {
+      "step": "scope.template_configs",
+      "actor": "member",
+      "method": "GET",
+      "path": "/templates?view=effective",
+      "details": {
+        "rolesTemplate": {
+          "subject_kind": "requirement",
+          "requires_handover": true,
+          "to_states": [
+            "closed"
+          ],
+          "allowed_kinds": [
+            "user",
+            "agent"
+          ],
+          "users": [],
+          "agents": [],
+          "roles": [
+            "owner"
+          ],
+          "configured": true
+        },
+        "userScopedTemplate": {
+          "subject_kind": "requirement",
+          "requires_handover": true,
+          "to_states": [
+            "closed"
+          ],
+          "allowed_kinds": [
+            "user"
+          ],
+          "users": [
+            {
+              "kind": "user",
+              "id": "10000000-0000-4000-8000-000000000013"
+            }
+          ],
+          "agents": [],
+          "roles": [],
+          "configured": true
+        },
+        "agentTemplate": {
+          "subject_kind": "requirement",
+          "requires_handover": true,
+          "to_states": [
+            "closed"
+          ],
+          "allowed_kinds": [
+            "user",
+            "agent"
+          ],
+          "users": [],
+          "agents": [],
+          "roles": [],
+          "configured": true
+        }
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117",
+      "traceId": "afd081fa-3b0c-4dcf-8855-f288f5bd588f",
+      "details": {
+        "type": "wf_my5u4kci",
+        "title": "C03 roles my5u4kci-3"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/d649f831-4084-4575-8bc6-b0c62dc51117/transition",
+      "status": 200,
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117",
+      "traceId": "8937bded-88cf-4f90-ba0c-c630e0095bc8",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "scope.guest_actor_cannot_create_handover",
+      "actor": "guest",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 403,
+      "code": "DENIED",
+      "traceId": "dc3beeaf-4b7c-4dff-8ec3-76a4b972436f",
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117"
+    },
+    {
+      "step": "scope.guest_receiver_rejected_via_create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 400,
+      "code": "INVALID_FIELD",
+      "field": "receivers",
+      "traceId": "de2090b3-16ac-40c4-830d-42c7ab7fb45d",
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117"
+    },
+    {
+      "step": "scope.guest_rejected_via_transition",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/d649f831-4084-4575-8bc6-b0c62dc51117/transition",
+      "status": 400,
+      "code": "INVALID_FIELD",
+      "field": "receivers",
+      "traceId": "aba5f216-a52e-41da-957c-51baf416a518",
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117"
+    },
+    {
+      "step": "scope.agent_rejected_when_roles_restrict_users",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 400,
+      "code": "INVALID_FIELD",
+      "field": "receivers",
+      "traceId": "53106ac2-9b80-43bc-b664-91d87d202d4f",
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117"
+    },
+    {
+      "step": "scope.rejected_attempts_no_handover_written",
+      "actor": "lead",
+      "method": "GET",
+      "path": "/handovers?subject_kind=requirement&subject_id=...",
+      "status": 200,
+      "requirementId": "d649f831-4084-4575-8bc6-b0c62dc51117",
+      "traceId": "bb9a616a-24b3-42ce-b9a7-c663dd881bb7",
+      "details": {
+        "rev": 3,
+        "handoverLocked": false,
+        "handoverCount": 0
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "5d418cd8-0b9d-432e-aa23-70919321dc95",
+      "traceId": "b28d5abc-d479-451a-b19a-03f8dd96a9ed",
+      "details": {
+        "type": "scoped_my5u4kci",
+        "title": "C03 user_ids my5u4kci-4"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/5d418cd8-0b9d-432e-aa23-70919321dc95/transition",
+      "status": 200,
+      "requirementId": "5d418cd8-0b9d-432e-aa23-70919321dc95",
+      "traceId": "7941eed9-13ff-4c42-bf80-90cb336f07aa",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "scope.lead_rejected_by_user_ids",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "status": 400,
+      "code": "INVALID_FIELD",
+      "field": "receivers",
+      "traceId": "570f6948-bd3f-4b14-a61a-8995abbad868",
+      "requirementId": "5d418cd8-0b9d-432e-aa23-70919321dc95"
+    },
+    {
+      "step": "scope.member_allowed_via_transition",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/5d418cd8-0b9d-432e-aa23-70919321dc95/transition",
+      "status": 200,
+      "handoverId": "f358c6e6-342b-4f72-95a9-dc48949202cc",
+      "requirementId": "5d418cd8-0b9d-432e-aa23-70919321dc95",
+      "traceId": "f739b9e3-1bea-4f3d-930d-81d856f89d26",
+      "details": {
+        "state": "approved",
+        "handoverLocked": true
+      }
+    },
+    {
+      "step": "scope.revoke_cleanup",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers/f358c6e6-342b-4f72-95a9-dc48949202cc/decide",
+      "handoverId": "f358c6e6-342b-4f72-95a9-dc48949202cc",
+      "eventId": "a21fa454-c787-446f-b817-47bc97b7b472",
+      "traceId": "9ff1d65c-b308-45ee-b75f-807a3812f70b",
+      "details": {
+        "status": "revoked",
+        "receivers": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000013",
+            "decision": "invalidated"
+          }
+        ]
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "3d99c67a-10f8-4137-99d5-c7b979c97fb6",
+      "traceId": "dce52708-1c24-44b1-8b83-2e6d6aeb1170",
+      "details": {
+        "type": "agentok_my5u4kci",
+        "title": "C03 agent my5u4kci-5"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/3d99c67a-10f8-4137-99d5-c7b979c97fb6/transition",
+      "status": 200,
+      "requirementId": "3d99c67a-10f8-4137-99d5-c7b979c97fb6",
+      "traceId": "3a61fd8c-1216-4686-95fd-a43a43e59c48",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "scope.agent_receiver_allowed",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers",
+      "handoverId": "112fa264-2991-4eaa-8ca0-b80f570d86be",
+      "requirementId": "3d99c67a-10f8-4137-99d5-c7b979c97fb6",
+      "traceId": "a5e0307e-b2c9-4c83-9352-bf9f9c29752a",
+      "details": {
+        "remaining": [
+          {
+            "kind": "agent",
+            "id": "10000000-0000-4000-8000-000000000021"
+          }
+        ]
+      }
+    },
+    {
+      "step": "scope.agent_accepts",
+      "actor": "agent",
+      "method": "POST",
+      "path": "/handovers/112fa264-2991-4eaa-8ca0-b80f570d86be/decide",
+      "handoverId": "112fa264-2991-4eaa-8ca0-b80f570d86be",
+      "eventId": "c1700c86-f27a-4902-a0ca-ae1d7be1d23b",
+      "traceId": "fc88c832-5392-4144-a6c0-bdf39fc9d12b",
+      "details": {
+        "status": "accepted",
+        "decidedBy": "10000000-0000-4000-8000-000000000021"
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "a22c8446-8dca-4f9b-a360-296a68cccf10",
+      "traceId": "f3f27cba-d678-4c87-b40a-4e00f1d1e81f",
+      "details": {
+        "type": "wf_my5u4kci",
+        "title": "C01 remind revoke my5u4kci-6"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/a22c8446-8dca-4f9b-a360-296a68cccf10/transition",
+      "status": 200,
+      "requirementId": "a22c8446-8dca-4f9b-a360-296a68cccf10",
+      "traceId": "1338964b-01c8-4982-97d6-56291bb1dd87",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "remind.first",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers/e8e25177-c581-432c-87ec-5438723b8721/decide",
+      "handoverId": "e8e25177-c581-432c-87ec-5438723b8721",
+      "eventId": "9a598fdb-c98d-4adc-82a0-5b1d1bcd97fb",
+      "traceId": "982b84f2-e48e-4368-906c-31f17a846732",
+      "details": {
+        "remindCount": 1
+      }
+    },
+    {
+      "step": "remind.cooldown_rate_limit",
+      "status": 429,
+      "code": "RATE_LIMIT",
+      "traceId": "209ea2af-d678-491f-b77e-daa3dcbde725"
+    },
+    {
+      "step": "revoke",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/handovers/e8e25177-c581-432c-87ec-5438723b8721/decide",
+      "handoverId": "e8e25177-c581-432c-87ec-5438723b8721",
+      "eventId": "0952311a-049d-44b3-a676-7fcb29dec7df",
+      "traceId": "fcf3df16-5114-407f-9784-da2a6b368003",
+      "details": {
+        "status": "revoked",
+        "closeReason": "no longer needed",
+        "receivers": [
+          {
+            "kind": "user",
+            "id": "10000000-0000-4000-8000-000000000013",
+            "decision": "invalidated"
+          }
+        ]
+      }
+    },
+    {
+      "step": "requirement.create",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements",
+      "status": 201,
+      "requirementId": "4a1a6410-2146-4009-b9dc-6664d824c09a",
+      "traceId": "41500655-2849-40f9-9298-a3643bbbb5ae",
+      "details": {
+        "type": "wf_my5u4kci",
+        "title": "C01 agent guard my5u4kci-7"
+      }
+    },
+    {
+      "step": "requirement.approve",
+      "actor": "lead",
+      "method": "POST",
+      "path": "/requirements/4a1a6410-2146-4009-b9dc-6664d824c09a/transition",
+      "status": 200,
+      "requirementId": "4a1a6410-2146-4009-b9dc-6664d824c09a",
+      "traceId": "af8b2cbb-f3a1-4533-a0e8-0cf479cd7168",
+      "details": {
+        "state": "approved",
+        "rev": 3
+      }
+    },
+    {
+      "step": "agent.unassigned_decide_denied",
+      "status": 403,
+      "code": "DENIED",
+      "traceId": "b2af31b4-d478-45d9-93a5-aa76694ac2f1"
+    }
+  ],
+  "finishedAt": "2026-12-27T12:39:02.493Z"
+}

@@ -1,0 +1,1 @@
+{"captured_at" : "2026-12-27T12:39:01.332791+00:00", "database" : "collab_t10b_test (isolated)", "counts" : {"handover" : 0, "recipient" : 0, "requirement" : 0, "event" : 0, "outbox" : 0, "notice" : 0, "template" : 0, "audit_event" : 0}}
