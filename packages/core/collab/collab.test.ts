@@ -26,6 +26,7 @@ import {
 } from "./mock";
 import {
   EMPTY_SYNC_RECORD_LIST,
+  normalizeSyncAction,
   SyncRecordListSchema,
   syncRetryActionKind,
   type CollabScope,
@@ -137,7 +138,8 @@ describe("T-06-C02@06b-M contract simulation: stable ID idempotent upsert", () =
     expect(matching[0]).toMatchObject({
       object_type: "iteration",
       object_id: duplicate.object_id,
-      event_type: "create",
+      event_type: "planning.iteration.changed",
+      action: "create",
       source_version: 1,
       status: "failed",
       attempt: 3,
@@ -152,8 +154,9 @@ describe("T-06-C02@06b-M contract simulation: stable ID idempotent upsert", () =
     const newer: MockSyncRecord = {
       ...base,
       event_id: "66666666-6666-4666-8666-666666666690",
-      event_type: "change",
-      source_version: 4,
+      event_type: "planning.iteration.changed",
+      action: "change",
+      source_version: 5,
       status: "success",
       attempt: 1,
       updated_at: "2026-12-27T10:50:00Z",
@@ -162,7 +165,7 @@ describe("T-06-C02@06b-M contract simulation: stable ID idempotent upsert", () =
 
     const list = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE });
     const forObject = list.items.filter((item) => item.object_id === base.object_id);
-    expect(forObject.map((item) => item.source_version).sort()).toEqual([1, 3, 4]);
+    expect(forObject.map((item) => item.source_version).sort()).toEqual([1, 3, 4, 5]);
     expect(new Set(forObject.map((item) => item.object_id)).size).toBe(1);
     expect(forObject.find((item) => item.event_id === newer.event_id)?.status).toBe("success");
   });
@@ -175,7 +178,8 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
     const stale: MockSyncRecord = {
       ...base,
       event_id: "66666666-6666-4666-8666-666666666691",
-      event_type: "change",
+      event_type: "planning.iteration.changed",
+      action: "change",
       source_version: 2,
       status: "success",
       attempt: 1,
@@ -191,13 +195,35 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
     expect(mock.records.find((item) => item.event_id === base.event_id)?.source_version).toBe(3);
   });
 
-  it("shows cancel and archive sync events while retaining history", async () => {
+  it("keeps same-object history with distinct normalized actions and real event types", async () => {
     const mock = new CollabContractMock();
     installMock(mock);
     const list = await collabSyncApi.listSync({ scope: TENANT_A_SCOPE });
-    const eventTypes = list.items.map((item) => item.event_type);
-    expect(eventTypes).toContain("cancel");
-    expect(eventTypes).toContain("archive");
+    expect(new Set(list.items.map((item) => item.event_type))).toEqual(
+      new Set(["planning.iteration.changed", "planning.release.changed"]),
+    );
+    expect(new Set(list.items.map((item) => item.action))).toEqual(
+      new Set(["create", "change", "cancel", "archive"]),
+    );
+
+    const iterationHistory = list.items
+      .filter((item) => item.object_id === "44444444-4444-4444-8444-444444444444")
+      .sort((a, b) => a.source_version - b.source_version);
+    expect(iterationHistory.map((item) => [item.source_version, item.action])).toEqual([
+      [1, "create"],
+      [3, "change"],
+      [4, "cancel"],
+    ]);
+    const releaseHistory = list.items
+      .filter((item) => item.object_id === "55555555-5555-4555-8555-555555555555")
+      .sort((a, b) => a.source_version - b.source_version);
+    expect(releaseHistory.map((item) => [item.source_version, item.action])).toEqual([
+      [1, "create"],
+      [5, "archive"],
+    ]);
+    // Newer lifecycle records do not rewrite earlier history rows.
+    expect(iterationHistory[0]?.action).toBe("create");
+    expect(iterationHistory[1]?.action).toBe("change");
     expect(list.items.some((item) => item.status === "skipped_stale")).toBe(true);
 
     const staleOnly = await collabSyncApi.listSync({
@@ -208,10 +234,23 @@ describe("T-06-C03@06b-M contract simulation: stale ordering and lifecycle event
     expect(staleOnly.items[0]?.last_error).toContain("stale source_version");
   });
 
-  it("maps retryable statuses to the retry/resend entry and leaves success without an action", () => {
+  it("normalizes action labels without guessing from event names or target state alone", () => {
+    expect(normalizeSyncAction("create")).toBe("create");
+    expect(normalizeSyncAction("updated")).toBe("change");
+    expect(normalizeSyncAction("cancel")).toBe("cancel");
+    expect(normalizeSyncAction("archived")).toBe("archive");
+    expect(normalizeSyncAction("state_changed", "cancelled")).toBe("cancel");
+    expect(normalizeSyncAction("state_changed", "completed")).toBe("complete");
+    expect(normalizeSyncAction("state_changed")).toBe("unknown");
+    expect(normalizeSyncAction(undefined, "cancelled")).toBe("unknown");
+    expect(normalizeSyncAction("")).toBe("unknown");
+    expect(normalizeSyncAction("something_else")).toBe("unknown");
+  });
+
+  it("maps retryable statuses to the retry/resend entry and leaves success and stale without an action", () => {
     expect(syncRetryActionKind("failed")).toBe("retry");
     expect(syncRetryActionKind("pending")).toBe("resend");
-    expect(syncRetryActionKind("skipped_stale")).toBe("resend");
+    expect(syncRetryActionKind("skipped_stale")).toBeNull();
     expect(syncRetryActionKind("success")).toBeNull();
   });
 });
@@ -570,7 +609,9 @@ describe("schema, cache keys and error mapping", () => {
           rev: "bad",
           object_type: "iteration",
           object_id: "o1",
-          event_type: "create",
+          event_type: "planning.iteration.changed",
+          action: "cancel",
+          target_state: "cancelled",
           source_version: "bad",
           status: "new-server-status",
           attempt: -3,
@@ -584,6 +625,9 @@ describe("schema, cache keys and error mapping", () => {
     expect(parsed.items).toHaveLength(1);
     expect(parsed.items[0]).toMatchObject({
       rev: 1,
+      event_type: "planning.iteration.changed",
+      action: "cancel",
+      target_state: "cancelled",
       source_version: 0,
       status: "new-server-status",
       attempt: 0,

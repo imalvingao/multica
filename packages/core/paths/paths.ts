@@ -118,6 +118,13 @@ function workspaceScoped(slug: string) {
     appDetail: (toolkitSlug: string) => `${ws}/apps/${encode(toolkitSlug)}`,
     settings: () => `${ws}/settings`,
     attachmentPreview: (id: string) => `${ws}/attachments/${encode(id)}/preview`,
+    // Read-only collab sync records. Project-scoped entry carries project_id
+    // so the route can hand the project context to GET /sync; without it the
+    // page uses the workspace scope.
+    collabSync: (projectId?: string | null) =>
+      projectId
+        ? `${ws}/collab/sync?project_id=${encode(projectId)}`
+        : `${ws}/collab/sync`,
   };
 }
 

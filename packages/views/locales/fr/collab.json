@@ -24,17 +24,17 @@
     "release": "Version",
     "unknown": "Inconnu"
   },
-  "eventType": {
+  "action": {
     "create": "Création",
     "change": "Modification",
-    "complete": "Achèvement",
-    "cancel": "Annulation",
-    "archive": "Archivage",
-    "unknown": "Inconnu"
+    "complete": "Terminer",
+    "cancel": "Annuler",
+    "archive": "Archiver",
+    "unknown": "Action inconnue"
   },
   "columns": {
     "object": "Objet",
-    "eventType": "Type d'événement",
+    "action": "Action",
     "sourceVersion": "Version source",
     "status": "Statut",
     "attempts": "Tentatives",
@@ -55,11 +55,14 @@
     "selectPrompt": "Sélectionnez un enregistrement pour consulter l'erreur, les tentatives et le résultat de la relance.",
     "eventId": "ID d'événement",
     "objectId": "ID stable de l'objet",
+    "action": "Action métier",
+    "eventType": "Type d'événement",
     "sourceVersion": "Version source",
     "attempts": "Tentatives",
     "lastError": "Dernière erreur",
     "updatedAt": "Mis à jour",
     "noError": "Aucune erreur",
+    "skippedStaleNote": "Les événements obsolètes ignorés sont conservés dans l'historique et ne peuvent pas être renvoyés.",
     "retryAccepted": "Relance acceptée",
     "retryAcceptedDesc": "L'événement {{eventId}} a été remis en file pour la tentative {{attempt}} à {{scheduledAt}}."
   },

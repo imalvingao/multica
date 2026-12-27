@@ -24,17 +24,17 @@
     "release": "Versão",
     "unknown": "Desconhecido"
   },
-  "eventType": {
-    "create": "Criar",
-    "change": "Alterar",
+  "action": {
+    "create": "Criação",
+    "change": "Alteração",
     "complete": "Concluir",
     "cancel": "Cancelar",
     "archive": "Arquivar",
-    "unknown": "Desconhecido"
+    "unknown": "Ação desconhecida"
   },
   "columns": {
     "object": "Objeto",
-    "eventType": "Tipo de evento",
+    "action": "Ação",
     "sourceVersion": "Versão de origem",
     "status": "Status",
     "attempts": "Tentativas",
@@ -55,11 +55,14 @@
     "selectPrompt": "Selecione um registro para ver o erro, as tentativas e o resultado da nova tentativa.",
     "eventId": "ID do evento",
     "objectId": "ID estável do objeto",
+    "action": "Ação de negócio",
+    "eventType": "Tipo de evento",
     "sourceVersion": "Versão de origem",
     "attempts": "Tentativas",
     "lastError": "Último erro",
     "updatedAt": "Atualizado",
     "noError": "Sem erros",
+    "skippedStaleNote": "Eventos obsoletos ignorados são mantidos no histórico e não podem ser reenviados.",
     "retryAccepted": "Nova tentativa aceita",
     "retryAcceptedDesc": "O evento {{eventId}} foi recolocado na fila como tentativa {{attempt}} em {{scheduledAt}}."
   },

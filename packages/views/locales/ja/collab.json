@@ -24,17 +24,17 @@
     "release": "リリース",
     "unknown": "不明"
   },
-  "eventType": {
+  "action": {
     "create": "作成",
     "change": "変更",
     "complete": "完了",
-    "cancel": "取消",
+    "cancel": "キャンセル",
     "archive": "アーカイブ",
-    "unknown": "不明"
+    "unknown": "操作不明"
   },
   "columns": {
     "object": "オブジェクト",
-    "eventType": "イベント種別",
+    "action": "アクション",
     "sourceVersion": "ソースバージョン",
     "status": "ステータス",
     "attempts": "試行回数",
@@ -55,11 +55,14 @@
     "selectPrompt": "同期レコードを選択すると、エラー内容・試行回数・再試行結果を確認できます。",
     "eventId": "イベント ID",
     "objectId": "オブジェクトの固定 ID",
+    "action": "業務アクション",
+    "eventType": "イベント種別",
     "sourceVersion": "ソースバージョン",
     "attempts": "試行回数",
     "lastError": "直近のエラー",
     "updatedAt": "更新日時",
     "noError": "エラーなし",
+    "skippedStaleNote": "スキップされた古いイベントは履歴として保持され、再送できません。",
     "retryAccepted": "再試行を受け付けました",
     "retryAcceptedDesc": "イベント {{eventId}} は {{attempt}} 回目の試行として {{scheduledAt}} に再キューされました。"
   },

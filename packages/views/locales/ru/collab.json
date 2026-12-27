@@ -24,17 +24,17 @@
     "release": "Релиз",
     "unknown": "Неизвестно"
   },
-  "eventType": {
+  "action": {
     "create": "Создание",
     "change": "Изменение",
     "complete": "Завершение",
     "cancel": "Отмена",
     "archive": "Архивирование",
-    "unknown": "Неизвестно"
+    "unknown": "Неизвестное действие"
   },
   "columns": {
     "object": "Объект",
-    "eventType": "Тип события",
+    "action": "Действие",
     "sourceVersion": "Версия источника",
     "status": "Статус",
     "attempts": "Попытки",
@@ -55,11 +55,14 @@
     "selectPrompt": "Выберите запись синхронизации, чтобы увидеть ошибку, попытки и результат повтора.",
     "eventId": "ID события",
     "objectId": "Стабильный ID объекта",
+    "action": "Бизнес-действие",
+    "eventType": "Тип события",
     "sourceVersion": "Версия источника",
     "attempts": "Попытки",
     "lastError": "Последняя ошибка",
     "updatedAt": "Обновлено",
     "noError": "Ошибок нет",
+    "skippedStaleNote": "Пропущенные устаревшие события сохраняются в истории и не могут быть отправлены повторно.",
     "retryAccepted": "Повтор принят",
     "retryAcceptedDesc": "Событие {{eventId}} поставлено в очередь на попытку {{attempt}} в {{scheduledAt}}."
   },

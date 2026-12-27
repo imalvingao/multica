@@ -37,6 +37,7 @@ import {
 } from "@multica/core/collab/queries";
 import {
   SYNC_STATUSES,
+  normalizeSyncAction,
   syncRetryActionKind,
   type CollabScope,
   type SyncRecord,
@@ -110,7 +111,8 @@ export function CollabSyncPage({
   const [statusFilter, setStatusFilter] = React.useState("");
   const [objectTypeFilter, setObjectTypeFilter] = React.useState("");
   const [selectedEventId, setSelectedEventId] = React.useState<string | null>(null);
-  const [retryTargetId, setRetryTargetId] = React.useState<string | null>(null);
+  const [selectedSnapshot, setSelectedSnapshot] = React.useState<SyncRecord | null>(null);
+  const [retryTarget, setRetryTarget] = React.useState<SyncRecord | null>(null);
   const [retryDenied, setRetryDenied] = React.useState(false);
   const [retryResults, setRetryResults] = React.useState<Record<string, SyncRetryEnvelope>>({});
 
@@ -132,7 +134,8 @@ export function CollabSyncPage({
     setStatusFilter("");
     setObjectTypeFilter("");
     setSelectedEventId(null);
-    setRetryTargetId(null);
+    setSelectedSnapshot(null);
+    setRetryTarget(null);
     setRetryDenied(false);
     setRetryResults({});
   }
@@ -173,16 +176,18 @@ export function CollabSyncPage({
 
   const records = flattenSyncPages(listQuery.data?.pages);
   const selectedRecord = selectedEventId
-    ? records.find((record) => record.event_id === selectedEventId) ?? null
+    ? records.find((record) => record.event_id === selectedEventId) ??
+      (selectedSnapshot?.event_id === selectedEventId ? selectedSnapshot : null)
     : null;
-  const retryRecord = retryTargetId
-    ? records.find((record) => record.event_id === retryTargetId) ?? null
-    : null;
+  // The retry dialog keeps the record snapshot captured when the user opened
+  // it, so a filtered list refresh cannot unmount the result panel.
+  const retryRecord = retryTarget;
   const canRetry = canRetryFromProps && !retryDenied;
 
   function resetSelectionOnFilterChange() {
     setSelectedEventId(null);
-    setRetryTargetId(null);
+    setSelectedSnapshot(null);
+    setRetryTarget(null);
   }
 
   function handleDenied() {
@@ -195,7 +200,23 @@ export function CollabSyncPage({
   function handleRetryApplied(eventId: string, envelope: SyncRetryEnvelope) {
     if (stateResetKeyRef.current !== stateResetKey) return;
     setRetryResults((current) => ({ ...current, [eventId]: envelope }));
+    const snapshot =
+      retryTarget?.event_id === eventId
+        ? retryTarget
+        : selectedSnapshot?.event_id === eventId
+          ? selectedSnapshot
+          : records.find((record) => record.event_id === eventId) ?? null;
     setSelectedEventId(eventId);
+    if (snapshot) {
+      setSelectedSnapshot({
+        ...snapshot,
+        rev: snapshot.rev + 1,
+        status: envelope.data.status,
+        attempt: envelope.data.attempt,
+        last_error: null,
+        updated_at: envelope.data.scheduled_at,
+      });
+    }
   }
 
   if (!canRead) {
@@ -323,7 +344,7 @@ export function CollabSyncPage({
                   <TableHeader>
                     <TableRow>
                       <TableHead>{t(($) => $.columns.object)}</TableHead>
-                      <TableHead>{t(($) => $.columns.eventType)}</TableHead>
+                      <TableHead>{t(($) => $.columns.action)}</TableHead>
                       <TableHead>{t(($) => $.columns.sourceVersion)}</TableHead>
                       <TableHead>{t(($) => $.columns.status)}</TableHead>
                       <TableHead>{t(($) => $.columns.attempts)}</TableHead>
@@ -339,8 +360,11 @@ export function CollabSyncPage({
                         record={record}
                         selected={record.event_id === selectedEventId}
                         canRetry={canRetry}
-                        onSelect={() => setSelectedEventId(record.event_id)}
-                        onRetry={() => setRetryTargetId(record.event_id)}
+                        onSelect={() => {
+                          setSelectedEventId(record.event_id);
+                          setSelectedSnapshot(record);
+                        }}
+                        onRetry={() => setRetryTarget(record)}
                       />
                     ))}
                   </TableBody>
@@ -383,7 +407,7 @@ export function CollabSyncPage({
         actionKind={retryRecord ? syncRetryActionKind(retryRecord.status) : null}
         cacheCtx={cacheCtx}
         canRetry={canRetry}
-        onClose={() => setRetryTargetId(null)}
+        onClose={() => setRetryTarget(null)}
         onDenied={handleDenied}
         onApplied={handleRetryApplied}
       />
@@ -408,11 +432,17 @@ function SyncRecordRow({
   const label = useCollabLabel();
   const actionKind = syncRetryActionKind(record.status);
   const actionLabel = actionKind === "resend" ? t(($) => $.actions.resend) : t(($) => $.actions.retry);
+  const objectLabel = label(`objectType.${record.object_type}`, record.object_type);
+  const businessAction = normalizeSyncAction(record.action, record.target_state);
+  const businessActionLabel = label(
+    `action.${businessAction}`,
+    businessAction === "unknown" ? t(($) => $.action.unknown) : businessAction,
+  );
   return (
     <TableRow data-testid={`sync-row-${record.event_id}`} data-state={selected ? "selected" : undefined}>
       <TableCell>
         <div className="flex flex-col">
-          <span className="font-medium">{label(`objectType.${record.object_type}`, record.object_type)}</span>
+          <span className="font-medium">{objectLabel}</span>
           <span className="font-mono text-caption text-muted-foreground" title={record.object_id}>
             {shortId(record.object_id)}
           </span>
@@ -421,7 +451,7 @@ function SyncRecordRow({
           </span>
         </div>
       </TableCell>
-      <TableCell>{label(`eventType.${record.event_type}`, record.event_type)}</TableCell>
+      <TableCell>{`${objectLabel} · ${businessActionLabel}`}</TableCell>
       <TableCell>{record.source_version}</TableCell>
       <TableCell>
         <SyncStatusBadge status={record.status} />
@@ -484,6 +514,11 @@ function SyncRecordDetail({
       </Card>
     );
   }
+  const businessAction = normalizeSyncAction(record.action, record.target_state);
+  const businessActionLabel = label(
+    `action.${businessAction}`,
+    businessAction === "unknown" ? t(($) => $.action.unknown) : businessAction,
+  );
   return (
     <Card className="h-fit" data-testid="sync-detail">
       <CardHeader>
@@ -511,9 +546,11 @@ function SyncRecordDetail({
             value={`${label(`objectType.${record.object_type}`, record.object_type)} · ${record.object_id}`}
             mono
           />
+          <DetailField label={t(($) => $.detail.action)} value={businessActionLabel} />
           <DetailField
-            label={t(($) => $.columns.eventType)}
-            value={label(`eventType.${record.event_type}`, record.event_type)}
+            label={t(($) => $.detail.eventType)}
+            value={record.event_type}
+            mono
           />
           <DetailField label={t(($) => $.detail.sourceVersion)} value={String(record.source_version)} />
           <DetailField label={t(($) => $.detail.attempts)} value={String(record.attempt)} />
@@ -523,6 +560,9 @@ function SyncRecordDetail({
           />
           <DetailField label={t(($) => $.detail.updatedAt)} value={formatDateTime(record.updated_at)} />
         </dl>
+        {record.status === "skipped_stale" ? (
+          <p className="text-caption text-muted-foreground">{t(($) => $.detail.skippedStaleNote)}</p>
+        ) : null}
         <p className="text-caption text-muted-foreground">{t(($) => $.readOnly.masterNote)}</p>
         {retryResult ? (
           <Alert data-testid="sync-detail-retry-result">

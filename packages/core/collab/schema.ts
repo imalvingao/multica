@@ -55,24 +55,56 @@ export type SyncStatus = (typeof SYNC_STATUSES)[number];
 export const SYNC_OBJECT_TYPES = ["iteration", "release"] as const;
 export type SyncObjectType = (typeof SYNC_OBJECT_TYPES)[number];
 
-export const SYNC_EVENT_TYPES = ["create", "change", "complete", "cancel", "archive"] as const;
+export const SYNC_EVENT_TYPES = [
+  "planning.iteration.changed",
+  "planning.release.changed",
+] as const;
 export type SyncEventType = (typeof SYNC_EVENT_TYPES)[number];
+
+export const SYNC_ACTIONS = ["create", "change", "complete", "cancel", "archive"] as const;
+export type SyncAction = (typeof SYNC_ACTIONS)[number];
+export type SyncActionLabel = SyncAction | "unknown";
+
+/**
+ * Normalize the server's business action for display. The canonical contract
+ * field is `action` with create/change/complete/cancel/archive; raw event
+ * actions are accepted only when they are unambiguous or paired with the
+ * server-supplied target_state. Never infer an action from event_type or from
+ * the object's latest state.
+ */
+export function normalizeSyncAction(
+  action?: string | null,
+  targetState?: string | null,
+): SyncActionLabel {
+  const raw = (action ?? "").trim().toLowerCase();
+  if (raw === "create" || raw === "created") return "create";
+  if (raw === "change" || raw === "updated" || raw === "scope_changed") return "change";
+  if (raw === "complete" || raw === "completed") return "complete";
+  if (raw === "cancel" || raw === "cancelled" || raw === "canceled") return "cancel";
+  if (raw === "archive" || raw === "archived") return "archive";
+  if (raw === "state_changed") {
+    const target = (targetState ?? "").trim().toLowerCase();
+    if (target === "completed") return "complete";
+    if (target === "cancelled" || target === "canceled") return "cancel";
+  }
+  return "unknown";
+}
 
 export function isSyncStatus(value: string): value is SyncStatus {
   return (SYNC_STATUSES as readonly string[]).includes(value);
 }
 
 /**
- * Which resend action a record offers. `failed` records offer a retry;
- * `pending` (stuck upstream) and `skipped_stale` (ignored stale delivery)
- * records offer a manual resend with the original event ID. Successful
- * records have no action.
+ * Which resend action a record offers. `failed` records offer a retry and
+ * `pending` (stuck upstream) records offer a manual resend with the original
+ * event ID. Successful and `skipped_stale` records are informational only:
+ * re-sending an ignored stale event is skipped again.
  */
 export type SyncRetryActionKind = "retry" | "resend";
 
 export function syncRetryActionKind(status: string): SyncRetryActionKind | null {
   if (status === "failed") return "retry";
-  if (status === "pending" || status === "skipped_stale") return "resend";
+  if (status === "pending") return "resend";
   return null;
 }
 
@@ -82,6 +114,8 @@ export const SyncRecordSchema = z.object({
   object_type: stringWithDefault("unknown"),
   object_id: stringWithDefault(""),
   event_type: stringWithDefault("unknown"),
+  action: optionalString,
+  target_state: optionalString,
   source_version: nonNegativeNumberWithDefault(0),
   status: stringWithDefault("pending"),
   attempt: nonNegativeNumberWithDefault(0),

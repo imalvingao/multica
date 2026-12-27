@@ -24,17 +24,17 @@
     "release": "Release",
     "unknown": "Unknown"
   },
-  "eventType": {
+  "action": {
     "create": "Create",
     "change": "Change",
     "complete": "Complete",
     "cancel": "Cancel",
     "archive": "Archive",
-    "unknown": "Unknown"
+    "unknown": "Unknown action"
   },
   "columns": {
     "object": "Object",
-    "eventType": "Event type",
+    "action": "Action",
     "sourceVersion": "Source version",
     "status": "Status",
     "attempts": "Attempts",
@@ -55,11 +55,14 @@
     "selectPrompt": "Select a sync record to inspect its error, attempts and retry result.",
     "eventId": "Event ID",
     "objectId": "Object stable ID",
+    "action": "Business action",
+    "eventType": "Event type",
     "sourceVersion": "Source version",
     "attempts": "Attempts",
     "lastError": "Last error",
     "updatedAt": "Updated",
     "noError": "No error",
+    "skippedStaleNote": "Skipped stale events are kept for history and cannot be resent.",
     "retryAccepted": "Retry accepted",
     "retryAcceptedDesc": "Event {{eventId}} was re-queued as attempt {{attempt}} at {{scheduledAt}}."
   },

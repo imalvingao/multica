@@ -24,17 +24,17 @@
     "release": "版本",
     "unknown": "未知"
   },
-  "eventType": {
+  "action": {
     "create": "创建",
     "change": "变更",
     "complete": "完成",
     "cancel": "取消",
     "archive": "归档",
-    "unknown": "未知"
+    "unknown": "动作未知"
   },
   "columns": {
     "object": "对象",
-    "eventType": "事件类型",
+    "action": "业务动作",
     "sourceVersion": "源版本",
     "status": "状态",
     "attempts": "尝试次数",
@@ -55,11 +55,14 @@
     "selectPrompt": "选择一条同步记录查看错误原因、尝试次数与重试结果。",
     "eventId": "事件 ID",
     "objectId": "对象稳定 ID",
+    "action": "业务动作",
+    "eventType": "事件类型",
     "sourceVersion": "源版本",
     "attempts": "尝试次数",
     "lastError": "最后错误",
     "updatedAt": "更新时间",
     "noError": "无错误",
+    "skippedStaleNote": "过期跳过的事件仅保留历史记录，不支持重发。",
     "retryAccepted": "重试已受理",
     "retryAcceptedDesc": "事件 {{eventId}} 已重新排队，将于 {{scheduledAt}} 进行第 {{attempt}} 次尝试。"
   },

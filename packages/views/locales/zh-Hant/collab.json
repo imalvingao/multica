@@ -24,17 +24,17 @@
     "release": "版本",
     "unknown": "未知"
   },
-  "eventType": {
+  "action": {
     "create": "建立",
     "change": "變更",
     "complete": "完成",
     "cancel": "取消",
     "archive": "封存",
-    "unknown": "未知"
+    "unknown": "動作未知"
   },
   "columns": {
     "object": "物件",
-    "eventType": "事件類型",
+    "action": "業務動作",
     "sourceVersion": "來源版本",
     "status": "狀態",
     "attempts": "嘗試次數",
@@ -55,11 +55,14 @@
     "selectPrompt": "選擇一筆同步記錄查看錯誤原因、嘗試次數與重試結果。",
     "eventId": "事件 ID",
     "objectId": "物件穩定 ID",
+    "action": "業務動作",
+    "eventType": "事件類型",
     "sourceVersion": "來源版本",
     "attempts": "嘗試次數",
     "lastError": "最後錯誤",
     "updatedAt": "更新時間",
     "noError": "無錯誤",
+    "skippedStaleNote": "過期略過的事件僅保留歷史記錄，不支援補發。",
     "retryAccepted": "重試已受理",
     "retryAcceptedDesc": "事件 {{eventId}} 已重新排隊，將於 {{scheduledAt}} 進行第 {{attempt}} 次嘗試。"
   },

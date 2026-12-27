@@ -24,17 +24,17 @@
     "release": "Versión",
     "unknown": "Desconocido"
   },
-  "eventType": {
-    "create": "Crear",
-    "change": "Cambiar",
+  "action": {
+    "create": "Creación",
+    "change": "Cambio",
     "complete": "Completar",
     "cancel": "Cancelar",
     "archive": "Archivar",
-    "unknown": "Desconocido"
+    "unknown": "Acción desconocida"
   },
   "columns": {
     "object": "Objeto",
-    "eventType": "Tipo de evento",
+    "action": "Acción",
     "sourceVersion": "Versión de origen",
     "status": "Estado",
     "attempts": "Intentos",
@@ -55,11 +55,14 @@
     "selectPrompt": "Selecciona un registro para ver el error, los intentos y el resultado del reintento.",
     "eventId": "ID de evento",
     "objectId": "ID estable del objeto",
+    "action": "Acción de negocio",
+    "eventType": "Tipo de evento",
     "sourceVersion": "Versión de origen",
     "attempts": "Intentos",
     "lastError": "Último error",
     "updatedAt": "Actualizado",
     "noError": "Sin errores",
+    "skippedStaleNote": "Los eventos obsoletos omitidos se conservan en el historial y no se pueden reenviar.",
     "retryAccepted": "Reintento aceptado",
     "retryAcceptedDesc": "El evento {{eventId}} se volvió a encolar como intento {{attempt}} a las {{scheduledAt}}."
   },

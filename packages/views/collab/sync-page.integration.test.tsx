@@ -451,7 +451,7 @@ describe.skipIf(!J_BASE_URL)("T-06-C01@06b-J: no execution-side create entry and
 
     const row = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
     expect(within(row).getByText("Pending")).toBeInTheDocument();
-    expect(within(row).getByText("planning.iteration.changed")).toBeInTheDocument();
+    expect(within(row).getByText("Iteration")).toBeInTheDocument();
     expect(within(row).getByTitle(iter.id)).toBeInTheDocument();
     const buttonNames = screen.getAllByRole("button").map((button) => button.textContent ?? "");
     expect(buttonNames.some((name) => /create|new|add/i.test(name))).toBe(false);
@@ -511,9 +511,9 @@ describe.skipIf(!J_BASE_URL)("T-06-C02@06b-J: demand create -> sync -> read-only
     const iterRow = await screen.findByTestId(`sync-row-${iter.sync_event_id}`);
     const relRow = await screen.findByTestId(`sync-row-${rel.sync_event_id}`);
     expect(within(iterRow).getByText("Pending")).toBeInTheDocument();
-    expect(within(iterRow).getByText("planning.iteration.changed")).toBeInTheDocument();
+    expect(within(iterRow).getByText("Iteration")).toBeInTheDocument();
     expect(within(relRow).getByText("Pending")).toBeInTheDocument();
-    expect(within(relRow).getByText("planning.release.changed")).toBeInTheDocument();
+    expect(within(relRow).getByText("Release")).toBeInTheDocument();
 
     const run1 = await workerRun();
     expect(run1.processed).toBe(2);
@@ -817,6 +817,7 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
     expect(
       within(staleRow).getByText("duplicate event delivery acknowledged without overwrite"),
     ).toBeInTheDocument();
+    expect(within(staleRow).queryByRole("button", { name: /Retry|Resend/ })).not.toBeInTheDocument();
     expect(await screen.findByTestId(`sync-row-${archived.sync_event_id}`)).toBeInTheDocument();
     expect(within(rowFor(archived.sync_event_id)).getByText("Synced")).toBeInTheDocument();
     expect(await screen.findByTestId(`sync-row-${iter.sync_event_id}`)).toBeInTheDocument();
@@ -833,6 +834,11 @@ describe.skipIf(!J_BASE_URL)("T-06-C03@06b-J: stale events are visible while lif
       "duplicate event delivery acknowledged without overwrite",
     );
     expect(within(screen.getByTestId("sync-detail")).getAllByText("Skipped (stale)").length).toBeGreaterThan(0);
+    expect(
+      within(screen.getByTestId("sync-detail")).getByText(
+        "Skipped stale events are kept for history and cannot be resent.",
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.click(within(rowFor(archived.sync_event_id)).getByRole("button", { name: "Details" }));
     await screen.findByTestId("sync-detail");

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiClient } from "@multica/core/api/client";
 import { setApiInstance } from "@multica/core/api";
@@ -126,6 +127,9 @@ describe("T-06-C01@06b-M: no execution-side create entry and read-only source ma
     expect(await screen.findByRole("heading", { name: "同步记录" })).toBeInTheDocument();
     expect((await screen.findAllByText("来源：需求管理侧 · 只读")).length).toBeGreaterThan(0);
     expect(await screen.findByText("重试")).toBeInTheDocument();
+    expect(await screen.findAllByText("迭代 · 创建")).not.toHaveLength(0);
+    expect(screen.getAllByText("迭代 · 取消")).not.toHaveLength(0);
+    expect(screen.getAllByText("版本 · 归档")).not.toHaveLength(0);
   });
 });
 
@@ -138,16 +142,17 @@ describe("T-06-C02@06b-M: stable ID projection, field consistency and read-only 
     const changeRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CHANGE}`);
     expect(within(changeRow).getByText("3")).toBeInTheDocument(); // source_version
     expect(within(changeRow).getByText("Synced")).toBeInTheDocument();
-    expect(within(changeRow).getByText("Change")).toBeInTheDocument();
+    expect(within(changeRow).getByText("Iteration · Change")).toBeInTheDocument();
+    expect(within(changeRow).queryByText("planning.iteration.changed")).not.toBeInTheDocument();
     expect(within(changeRow).getByTitle("44444444-4444-4444-8444-444444444444")).toBeInTheDocument();
 
-    // The same stable object appears in its create and change events only.
+    // The same stable object keeps its create, change and cancel history rows.
     const iterationRows = syncMockFixture().filter(
       (record) =>
         record.tenant_id === MOCK_TENANT_A &&
         record.object_id === "44444444-4444-4444-8444-444444444444",
     );
-    expect(iterationRows).toHaveLength(2);
+    expect(iterationRows.map((record) => record.source_version).sort()).toEqual([1, 3, 4]);
 
     fireEvent.click(within(changeRow).getByRole("button", { name: "Details" }));
     const detail = await screen.findByTestId("sync-detail");
@@ -155,6 +160,10 @@ describe("T-06-C02@06b-M: stable ID projection, field consistency and read-only 
     expect(
       within(detail).getByText("Iteration · 44444444-4444-4444-8444-444444444444"),
     ).toBeInTheDocument();
+    expect(within(detail).getByText("Business action")).toBeInTheDocument();
+    expect(within(detail).getByText("Change")).toBeInTheDocument();
+    expect(within(detail).getByText("Event type")).toBeInTheDocument();
+    expect(within(detail).getByText("planning.iteration.changed")).toBeInTheDocument();
     expect(within(detail).getByText("No error")).toBeInTheDocument();
     expect(
       within(detail).getByText(
@@ -176,16 +185,79 @@ describe("T-06-C03@06b-M: stale events are visible and lifecycle history is reta
     expect(within(staleRow).getByText("stale source_version 2 < applied 5")).toBeInTheDocument();
 
     const cancelRow = rowFor(MOCK_EVENT_ITERATION_CANCEL);
-    expect(within(cancelRow).getByText("Cancel")).toBeInTheDocument();
+    expect(within(cancelRow).getByText("4")).toBeInTheDocument();
+    expect(within(cancelRow).getByText("Iteration · Cancel")).toBeInTheDocument();
+    expect(within(cancelRow).queryByRole("button", { name: /Retry|Resend/ })).not.toBeInTheDocument();
     const archiveRow = rowFor(MOCK_EVENT_RELEASE_ARCHIVE);
-    expect(within(archiveRow).getByText("Archive")).toBeInTheDocument();
+    expect(within(archiveRow).getByText("5")).toBeInTheDocument();
+    expect(within(archiveRow).getByText("Release · Archive")).toBeInTheDocument();
+    expect(within(archiveRow).queryByRole("button", { name: /Retry|Resend/ })).not.toBeInTheDocument();
+    expect(within(staleRow).queryByRole("button", { name: /Retry|Resend/ })).not.toBeInTheDocument();
+
+    // Earlier rows for the same stable objects keep their own action labels and versions.
+    expect(within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByText("Iteration · Create")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByText("1")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_ITERATION_CHANGE)).getByText("Iteration · Change")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_ITERATION_CHANGE)).getByText("3")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByText("Release · Create")).toBeInTheDocument();
+    expect(within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByText("1")).toBeInTheDocument();
 
     fireEvent.click(within(staleRow).getByRole("button", { name: "Details" }));
     const detail = await screen.findByTestId("sync-detail");
     expect(within(detail).getByText("stale source_version 2 < applied 5")).toBeInTheDocument();
     expect(within(detail).getByText("Skipped (stale)")).toBeInTheDocument();
+    expect(within(detail).getByText("planning.release.changed")).toBeInTheDocument();
+    expect(
+      within(detail).getByText("Skipped stale events are kept for history and cannot be resent."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not guess the business action from event_type or target_state without a normalized action", async () => {
+    const fixture = syncMockFixture();
+    const base = fixture[0]!;
+    const legacy = {
+      ...base,
+      event_id: "66666666-6666-4666-8666-666666666701",
+      object_id: "77777777-7777-4777-8777-777777777777",
+      event_type: "planning.iteration.changed",
+      action: "",
+    };
+    const targetOnly = {
+      ...base,
+      event_id: "66666666-6666-4666-8666-666666666702",
+      object_id: "88888888-8888-4888-8888-888888888888",
+      event_type: "planning.iteration.changed",
+      action: "",
+      target_state: "cancelled",
+    };
+    const rawAction = {
+      ...base,
+      event_id: "66666666-6666-4666-8666-666666666703",
+      object_id: "99999999-9999-4999-8999-999999999999",
+      event_type: "planning.iteration.changed",
+      action: "state_changed",
+      target_state: "cancelled",
+    };
+    const mock = new CollabContractMock({ records: [legacy, targetOnly, rawAction] });
+    installMock(mock);
+    renderPage();
+
+    const legacyRow = await screen.findByTestId(`sync-row-${legacy.event_id}`);
+    expect(within(legacyRow).getByText("Iteration · Unknown action")).toBeInTheDocument();
+    expect(
+      within(rowFor(targetOnly.event_id)).getByText("Iteration · Unknown action"),
+    ).toBeInTheDocument();
+    const rawRow = rowFor(rawAction.event_id);
+    expect(within(rawRow).getByText("Iteration · Cancel")).toBeInTheDocument();
+
+    fireEvent.click(within(rawRow).getByRole("button", { name: "Details" }));
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByText("Business action")).toBeInTheDocument();
+    expect(within(detail).getByText("Cancel")).toBeInTheDocument();
+    expect(within(detail).getByText("planning.iteration.changed")).toBeInTheDocument();
   });
 });
+
 
 describe("T-06-C04@06b-M: failed record retry, validation, result display and loading lock", () => {
   it("retries a failed record with a reason, shows the 202 result and refreshes the list", async () => {
@@ -290,7 +362,59 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
     });
   });
 
-  it("offers resend for pending and skipped_stale records, not for successful ones", async () => {
+  it("keeps the retry result and detail snapshot mounted under the failed filter after the record leaves the list", async () => {
+    const user = userEvent.setup();
+    const mock = new CollabContractMock();
+    const calls = installMock(mock);
+    renderPage();
+
+    const failedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`);
+    fireEvent.click(within(failedRow).getByRole("button", { name: "Details" }));
+    await screen.findByTestId("sync-detail");
+
+    await user.click(screen.getByRole("combobox", { name: "Sync status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    await waitFor(() => {
+      expect(calls.some((call) => call.path.includes("status=failed"))).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
+    });
+    expect(rowFor(MOCK_EVENT_ITERATION_CREATE)).toBeInTheDocument();
+
+    fireEvent.click(
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
+    );
+    const dialog = await screen.findByTestId("sync-retry-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Retry while filtered to failed" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByTestId("sync-retry-result");
+
+    // The invalidated failed-only query refetches and drops the now-pending
+    // record from the list, but the dialog, result panel and detail snapshot stay mounted.
+    await waitFor(() => {
+      expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_ITERATION_CREATE}`)).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("sync-retry-dialog")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("sync-retry-result")).toBeInTheDocument();
+    expect(within(dialog).getByText(/was re-queued as attempt 4\./)).toBeInTheDocument();
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByTestId("sync-detail-retry-result")).toBeInTheDocument();
+    expect(within(detail).getByText("Pending")).toBeInTheDocument();
+    expect(within(detail).getByText("4")).toBeInTheDocument();
+    expect(screen.getByText("No sync records")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sync-retry-dialog")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("sync-detail")).toBeInTheDocument();
+    expect(screen.getByTestId("sync-detail-retry-result")).toBeInTheDocument();
+  });
+
+  it("offers resend only for pending and retry only for failed records, never for skipped_stale or successful ones", async () => {
     const mock = new CollabContractMock();
     installMock(mock);
     renderPage();
@@ -300,8 +424,12 @@ describe("T-06-C04@06b-M: failed record retry, validation, result display and lo
       within(rowFor(MOCK_EVENT_RELEASE_CREATE)).getByRole("button", { name: "Resend" }),
     ).toBeInTheDocument();
     expect(
-      within(rowFor(MOCK_EVENT_RELEASE_STALE)).getByRole("button", { name: "Resend" }),
+      within(rowFor(MOCK_EVENT_ITERATION_CREATE)).getByRole("button", { name: "Retry" }),
     ).toBeInTheDocument();
+    // skipped_stale is informational only: resending the same event ID stays stale.
+    expect(
+      within(rowFor(MOCK_EVENT_RELEASE_STALE)).queryByRole("button", { name: /Retry|Resend/ }),
+    ).not.toBeInTheDocument();
     expect(
       within(rowFor(MOCK_EVENT_ITERATION_CHANGE)).queryByRole("button", { name: /Retry|Resend/ }),
     ).not.toBeInTheDocument();
