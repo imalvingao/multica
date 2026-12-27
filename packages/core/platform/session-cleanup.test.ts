@@ -10,6 +10,17 @@ import {
   registerDraftCleanup,
   __clearDraftCleanupRegistryForTest,
 } from "../drafts/cleanup-registry";
+import {
+  __clearSessionCleanupRegistryForTest,
+  getRegisteredSessionCleanupNames,
+} from "./session-cleanup-registry";
+import { registerTenantSessionCleanup } from "../tenant/session-cleanup";
+import {
+  TENANT_CONTEXT_STORAGE_KEY,
+  getCurrentTenantId,
+  resetTenantContextForTests,
+  setCurrentTenantId,
+} from "../tenant/store";
 import { useSessionPromptStore } from "../session-prompt";
 import { useGithubStarLocalStore } from "../star-prompt";
 import type { StorageAdapter, Workspace } from "../types";
@@ -35,6 +46,9 @@ function makeStorage(
 
 beforeEach(() => {
   __clearDraftCleanupRegistryForTest();
+  __clearSessionCleanupRegistryForTest();
+  resetTenantContextForTests();
+  registerTenantSessionCleanup();
   useSessionPromptStore.setState({ prompted: false, deckDealt: false, surveyPending: false, corner: null });
   document.cookie = "last_workspace_slug=acme; path=/";
 });
@@ -88,6 +102,19 @@ describe("clearClientSessionData", () => {
     expect(queryClient.getQueryData(["issues", "ws-1"])).toBeUndefined();
     expect(queryClient.getQueryData(workspaceKeys.list())).toBeUndefined();
     expect(document.cookie).not.toContain("last_workspace_slug=acme");
+  });
+
+  it("clears the active tenant context and persisted tenant id through the registered hook", () => {
+    const storage = makeStorage({ [TENANT_CONTEXT_STORAGE_KEY]: "tenant-old" });
+    setCurrentTenantId("tenant-old");
+    expect(getCurrentTenantId()).toBe("tenant-old");
+    expect(getRegisteredSessionCleanupNames()).toEqual(["tenant"]);
+    const queryClient = new QueryClient();
+
+    clearClientSessionData(queryClient, storage);
+
+    expect(getCurrentTenantId()).toBeNull();
+    expect(storage.snapshot()[TENANT_CONTEXT_STORAGE_KEY]).toBeUndefined();
   });
 
   it("clears every workspace the session had, not just the active one", () => {

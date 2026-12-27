@@ -140,6 +140,43 @@ test.describe("multi-tenant SaaS frontend", () => {
     expect(body.application.company_name).toBe(company);
   });
 
+  test("tenant switcher updates context and drops the previous enterprise cache", async ({
+    page,
+  }) => {
+    const platform = await platformAdmin();
+    const userEmail = email("tenant-switcher");
+    const api = await loginApi(userEmail, "E2E Tenant Switcher");
+    const tenantA = await createTenant(platform, uid("E2E Switch Alpha"), userEmail, true);
+    const tenantB = await createTenant(platform, uid("E2E Switch Beta"), userEmail, true);
+    const workspaceA = uid("E2E Switch Workspace A");
+    const workspaceB = uid("E2E Switch Workspace B");
+
+    await createTenantWorkspace(api, tenantA.id, workspaceA, slug("e2e-switch-a"));
+    await createTenantWorkspace(api, tenantB.id, workspaceB, slug("e2e-switch-b"));
+
+    await openAuthed(page, api.getToken()!, `/tenants/${tenantA.id}/workspaces`);
+    await expect(page.getByText(workspaceA).first()).toBeVisible();
+
+    await page.getByRole("combobox", { name: "Enterprise ID" }).click();
+    const switchedRequest = page.waitForRequest(
+      (request) =>
+        request.url().includes(`/api/tenants/${tenantB.id}`) &&
+        request.headers()["x-tenant-id"] === tenantB.id,
+    );
+    await page.getByRole("option", { name: tenantB.name }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/tenants/${tenantB.id}$`));
+    await switchedRequest;
+    await expect(page.getByText(tenantB.name).first()).toBeVisible();
+    await page.getByRole("link", { name: "Workspaces" }).click();
+    await expect(page).toHaveURL(new RegExp(`/tenants/${tenantB.id}/workspaces$`));
+    await expect(page.getByText(workspaceB).first()).toBeVisible();
+    await expect(page.getByText(workspaceA)).toHaveCount(0);
+    expect(
+      await page.evaluate(() => localStorage.getItem("multica_current_tenant_id")),
+    ).toBe(tenantB.id);
+  });
+
   test("E2E-02 platform admin creates an enterprise, assigns an administrator and activates it", async ({
     page,
   }) => {

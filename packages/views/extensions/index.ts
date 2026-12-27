@@ -11,3 +11,10 @@ export {
   useSecretScanningSettingsLabel,
   type SecretScanningExtension,
 } from "./secret-scanning";
+export {
+  getTenantMenuExtension,
+  registerTenantMenuExtension,
+  type TenantMenuExtension,
+  type TenantWorkspaceGroup,
+  type TenantWorkspaceGrouping,
+} from "./tenant-menu";

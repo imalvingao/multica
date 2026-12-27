@@ -14,3 +14,5 @@ export { TenantMigrationPage } from "./migration-page";
 export { TenantSettingsPage } from "./settings-page";
 export { TenantInvitationsInbox } from "./invitations-inbox";
 export { TenantContextNotice, WorkspaceTenantSync } from "./context-notice";
+export { TenantSurfaceView } from "./surface";
+export { registerTenantViews } from "./register";
