@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 75 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 75 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + baseline/change tables and indexes + planning tables and indexes + sync projection tables and indexes + epic/solution/story tables and indexes)", len(plan))
+	if len(plan) != 88 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 88 (base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + baseline/change tables and indexes + planning tables and indexes + sync projection tables and indexes + epic/solution/story tables and indexes + story delivery tables and indexes)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -40,8 +40,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	}
 
 	cleanups := ConcurrentIndexCleanups(plan)
-	if len(cleanups) != 64 {
-		t.Errorf("registered concurrent index cleanups = %d, want 64", len(cleanups))
+	if len(cleanups) != 76 {
+		t.Errorf("registered concurrent index cleanups = %d, want 76", len(cleanups))
 	}
 	seenIndexes := map[string]bool{}
 	for _, migration := range plan[1:] {
@@ -409,7 +409,7 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 
 func isTableMigrationVersion(version string) bool {
 	switch version {
-	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_baseline_change_core", "v01.0055_planning_master", "v01.0065_sync_projection", "v01.0069_epic_solution_core":
+	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_baseline_change_core", "v01.0055_planning_master", "v01.0065_sync_projection", "v01.0069_epic_solution_core", "v01.0076_story_delivery_core":
 		return true
 	}
 	return false
@@ -446,5 +446,8 @@ func expectedV01IndexNames() []string {
 		"execution_release_projection_scope_list_idx",
 		"epic_scope_list_idx", "solution_scope_list_idx", "solution_epic_list_idx", "solution_active_unique",
 		"story_scope_list_idx", "story_epic_list_idx",
+		"work_link_scope_list_idx", "work_link_story_idx", "work_link_issue_lookup_idx", "work_link_primary_issue_unique",
+		"work_link_iteration_lookup_idx", "work_link_release_lookup_idx", "work_link_story_iteration_unique", "work_link_story_release_unique",
+		"evidence_scope_list_idx", "evidence_story_idx", "evidence_run_lookup_idx", "evidence_issue_lookup_idx",
 	}
 }

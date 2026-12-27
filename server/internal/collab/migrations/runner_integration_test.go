@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -337,6 +337,27 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"story_solution_refs_array_check":                         "c",
 		"story_progress_check":                                    "c",
 		"story_archive_pair_check":                                "c",
+		"story_description_length_check":                          "c",
+		"story_criteria_array_check":                              "c",
+		"story_custom_object_check":                               "c",
+		"story_state_linkage_object_check":                        "c",
+		"story_dispatch_assignee_type_check":                      "c",
+		"story_dispatch_pair_check":                               "c",
+		"story_dispatch_pair_time_check":                          "c",
+		"story_dispatch_stage_format_check":                       "c",
+		"template_story_state_linkage_object_check":               "c",
+		"work_link_story_issue_unique":                            "u",
+		"work_link_scope_check":                                   "c",
+		"work_link_rev_check":                                     "c",
+		"work_link_target_check":                                  "c",
+		"work_link_primary_check":                                 "c",
+		"evidence_tenant_story_dedupe_unique":                     "u",
+		"evidence_scope_check":                                    "c",
+		"evidence_rev_check":                                      "c",
+		"evidence_target_check":                                   "c",
+		"evidence_test_ref_length_check":                          "c",
+		"evidence_delivery_note_length_check":                     "c",
+		"evidence_dedupe_key_non_empty_check":                     "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -475,6 +496,22 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"story_tenant_id_id_key",
 		"story_scope_list_idx",
 		"story_epic_list_idx",
+		"work_link_pkey",
+		"work_link_tenant_id_id_key",
+		"work_link_scope_list_idx",
+		"work_link_story_idx",
+		"work_link_issue_lookup_idx",
+		"work_link_primary_issue_unique",
+		"work_link_iteration_lookup_idx",
+		"work_link_release_lookup_idx",
+		"work_link_story_iteration_unique",
+		"work_link_story_release_unique",
+		"evidence_pkey",
+		"evidence_tenant_id_id_key",
+		"evidence_scope_list_idx",
+		"evidence_story_idx",
+		"evidence_run_lookup_idx",
+		"evidence_issue_lookup_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1683,7 +1720,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -1768,15 +1805,16 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"read_at":  {"timestamp with time zone", "YES"},
 		},
 		"template": {
-			"type":             {"text", "NO"},
-			"name":             {"text", "NO"},
-			"version":          {"bigint", "NO"},
-			"state":            {"text", "NO"},
-			"fields_json":      {"jsonb", "NO"},
-			"states_json":      {"jsonb", "NO"},
-			"edges_json":       {"jsonb", "NO"},
-			"gates_json":       {"jsonb", "NO"},
-			"acceptances_json": {"jsonb", "NO"},
+			"type":                     {"text", "NO"},
+			"name":                     {"text", "NO"},
+			"version":                  {"bigint", "NO"},
+			"state":                    {"text", "NO"},
+			"fields_json":              {"jsonb", "NO"},
+			"states_json":              {"jsonb", "NO"},
+			"edges_json":               {"jsonb", "NO"},
+			"gates_json":               {"jsonb", "NO"},
+			"acceptances_json":         {"jsonb", "NO"},
+			"story_state_linkage_json": {"jsonb", "NO"},
 		},
 		"requirement": {
 			"type":             {"text", "NO"},
@@ -1998,18 +2036,44 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"archived_by":       {"uuid", "YES"},
 		},
 		"story": {
-			"epic_id":            {"uuid", "NO"},
-			"type":               {"text", "NO"},
-			"title":              {"text", "NO"},
-			"state":              {"text", "NO"},
-			"owner_type":         {"text", "YES"},
-			"owner_id":           {"uuid", "YES"},
-			"followers_json":     {"jsonb", "NO"},
-			"solution_refs_json": {"jsonb", "NO"},
-			"baseline_id":        {"uuid", "YES"},
-			"progress":           {"integer", "NO"},
-			"archived_at":        {"timestamp with time zone", "YES"},
-			"archived_by":        {"uuid", "YES"},
+			"epic_id":                {"uuid", "NO"},
+			"type":                   {"text", "NO"},
+			"title":                  {"text", "NO"},
+			"state":                  {"text", "NO"},
+			"owner_type":             {"text", "YES"},
+			"owner_id":               {"uuid", "YES"},
+			"followers_json":         {"jsonb", "NO"},
+			"solution_refs_json":     {"jsonb", "NO"},
+			"baseline_id":            {"uuid", "YES"},
+			"progress":               {"integer", "NO"},
+			"archived_at":            {"timestamp with time zone", "YES"},
+			"archived_by":            {"uuid", "YES"},
+			"description":            {"text", "NO"},
+			"criteria_json":          {"jsonb", "NO"},
+			"custom_json":            {"jsonb", "NO"},
+			"state_linkage_json":     {"jsonb", "NO"},
+			"dispatch_assignee_type": {"text", "YES"},
+			"dispatch_assignee_id":   {"uuid", "YES"},
+			"dispatch_stage":         {"text", "NO"},
+			"dispatched_by":          {"uuid", "YES"},
+			"dispatched_at":          {"timestamp with time zone", "YES"},
+		},
+		"work_link": {
+			"story_id":     {"uuid", "NO"},
+			"issue_id":     {"uuid", "YES"},
+			"iteration_id": {"uuid", "YES"},
+			"release_id":   {"uuid", "YES"},
+			"is_primary":   {"boolean", "NO"},
+		},
+		"evidence": {
+			"story_id":      {"uuid", "NO"},
+			"link_id":       {"uuid", "YES"},
+			"issue_id":      {"uuid", "YES"},
+			"run_id":        {"uuid", "YES"},
+			"pr_id":         {"uuid", "YES"},
+			"test_ref":      {"text", "NO"},
+			"delivery_note": {"text", "NO"},
+			"dedupe_key":    {"text", "NO"},
 		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}

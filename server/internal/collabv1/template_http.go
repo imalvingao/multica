@@ -32,25 +32,27 @@ func (s *TemplateService) now() time.Time {
 }
 
 type templateCreateRequest struct {
-	Scope       *Scope          `json:"scope"`
-	Type        string          `json:"type"`
-	Name        string          `json:"name,omitempty"`
-	Fields      []FieldDef      `json:"fields"`
-	States      []StateDef      `json:"states"`
-	Edges       []EdgeDef       `json:"edges"`
-	Gates       []GateDef       `json:"gates"`
-	Acceptances []AcceptanceDef `json:"acceptances"`
+	Scope             *Scope            `json:"scope"`
+	Type              string            `json:"type"`
+	Name              string            `json:"name,omitempty"`
+	Fields            []FieldDef        `json:"fields"`
+	States            []StateDef        `json:"states"`
+	Edges             []EdgeDef         `json:"edges"`
+	Gates             []GateDef         `json:"gates"`
+	Acceptances       []AcceptanceDef   `json:"acceptances"`
+	StoryStateLinkage map[string]string `json:"story_state_linkage,omitempty"`
 }
 
 func (r *templateCreateRequest) RequestScope() *Scope { return r.Scope }
 
 type templatePatchRequest struct {
-	Name        *string          `json:"name,omitempty"`
-	Fields      *[]FieldDef      `json:"fields,omitempty"`
-	States      *[]StateDef      `json:"states,omitempty"`
-	Edges       *[]EdgeDef       `json:"edges,omitempty"`
-	Gates       *[]GateDef       `json:"gates,omitempty"`
-	Acceptances *[]AcceptanceDef `json:"acceptances,omitempty"`
+	Name              *string            `json:"name,omitempty"`
+	Fields            *[]FieldDef        `json:"fields,omitempty"`
+	States            *[]StateDef        `json:"states,omitempty"`
+	Edges             *[]EdgeDef         `json:"edges,omitempty"`
+	Gates             *[]GateDef         `json:"gates,omitempty"`
+	Acceptances       *[]AcceptanceDef   `json:"acceptances,omitempty"`
+	StoryStateLinkage *map[string]string `json:"story_state_linkage,omitempty"`
 }
 
 // EffectiveTemplateView is one resolved effective template with inheritance
@@ -226,11 +228,12 @@ func (s *TemplateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := TemplateConfig{
-		Fields:      req.Fields,
-		States:      req.States,
-		Edges:       req.Edges,
-		Gates:       req.Gates,
-		Acceptances: req.Acceptances,
+		Fields:            req.Fields,
+		States:            req.States,
+		Edges:             req.Edges,
+		Gates:             req.Gates,
+		Acceptances:       req.Acceptances,
+		StoryStateLinkage: req.StoryStateLinkage,
 	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
@@ -316,6 +319,9 @@ func (s *TemplateService) handlePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Acceptances != nil {
 		cfg.Acceptances = *req.Acceptances
+	}
+	if req.StoryStateLinkage != nil {
+		cfg.StoryStateLinkage = *req.StoryStateLinkage
 	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {

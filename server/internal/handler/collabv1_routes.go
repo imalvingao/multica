@@ -58,7 +58,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	attachmentStore := collabv1.NewPGAttachmentStore(h.DB)
 	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
-	storyStore := collabv1.NewPGStoryStore(h.DB)
+	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
 	collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
 		Requirements: reqStore,
 		Templates:    templateStore,
@@ -87,9 +87,15 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Attachments: attachmentStore,
 		Stories:     storyStore,
 	})
-	collabv1.RegisterStoryQueryRoutes(h.CollabV1, collabv1.StoryQueryDeps{
-		Stories:   storyStore,
-		Solutions: solutionStore,
+	collabv1.RegisterStoryRoutes(h.CollabV1, collabv1.StoryDeps{
+		Stories:      storyStore,
+		Epics:        epicStore,
+		Solutions:    solutionStore,
+		Baselines:    baselineStore,
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Planning:     collabv1.NewPGPlanningStore(h.DB),
+		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()

@@ -51,6 +51,12 @@ func TestCollabV1RoutesWiring(t *testing.T) {
 		http.MethodPatch + " /solutions/{id}",
 		http.MethodDelete + " /solutions/{id}",
 		http.MethodGet + " /stories",
+		http.MethodPost + " /stories",
+		http.MethodGet + " /stories/{id}",
+		http.MethodPatch + " /stories/{id}",
+		http.MethodDelete + " /stories/{id}",
+		http.MethodPost + " /stories/{id}/links",
+		http.MethodPost + " /stories/{id}/dispatch",
 	} {
 		want := route
 		if method, path, ok := strings.Cut(route, " "); ok {

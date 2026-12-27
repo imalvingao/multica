@@ -1480,9 +1480,14 @@ Configuration object shapes:
 
 The transition matrix is the `edges` set: at least one edge is required, each
 pair `(from, to)` is unique, and only configured edges are allowed when a
-requirement transitions. `fields`, `states`, `edges`, `gates`, and
-`acceptances` are always arrays in responses (never `null`). `PATCH` accepts
-any subset of `name`, `fields`, `states`, `edges`, `gates`, and `acceptances`,
+requirement transitions. Template configuration also accepts an optional
+top-level `story_state_linkage` object mapping story state slugs to epic state
+slugs (both matching `^[a-z][a-z0-9_-]{0,63}$`, at most 100 entries, defaults to
+`{}`); it configures story-to-epic state linkage (§6.10). `fields`, `states`,
+`edges`, `gates`, and `acceptances` are always arrays in responses (never
+`null`), and `story_state_linkage` is always an object (never `null`). `PATCH`
+accepts any subset of `name`, `fields`, `states`, `edges`, `gates`,
+`acceptances`, and `story_state_linkage`,
 merges the provided sections with the current configuration, revalidates the
 complete result, and increments `rev`; it never allows a `draft` to become
 `active` without the activation endpoint. `POST /templates/{id}/activate`
@@ -2324,8 +2329,9 @@ and solutions. It accepts filters `epic`/`epic_id`, `type`
 (`user_story`/`enabler_story`), `state`, `solution_ref` (canonical UUID), and
 `include_archived=true` (default excludes archived), returns each story with
 its `solution_refs`, computed `stale`/`stale_reason`, and owner/follower
-references, and paginates by `updated_at DESC, id DESC`. Full story CRUD,
-links, dispatch, and execution evidence remain in the story slice (T-09a).
+references, and paginates by `updated_at DESC, id DESC`. Story CRUD, state
+linkage, execution links, dispatch, evidence, and reverse traceability filters
+extend this endpoint and are specified in §6.10.
 
 Epic create request:
 
@@ -2597,6 +2603,280 @@ Archiving a solution version referenced by a story:
   "field": "",
   "retryable": false,
   "trace_id": "trace-solution-archive-referenced"
+}
+```
+
+### 6.10 Story delivery, state linkage, links, dispatch, and traceability
+
+`POST /stories` (`story.create`, body scope) creates a story under an
+unarchived epic. The parent epic's pinned baseline must be confirmed by a
+readable requirement; unknown, draft/unconfirmed, or missing-association
+baselines return `409 BASELINE_REQUIRED` (`field=baseline`) and no story row is
+written. A missing, malformed, or archived parent epic follows §6.9: unknown
+or cross-tenant epics return `404 NOT_FOUND` (`field=epic`), archived epics
+return `422 INVALID_EDGE`, and scope mismatches return `422 SCOPE_MISMATCH`.
+
+| Request field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `scope` | `Scope` | yes | Requested scope; must cover the parent epic scope (`422 SCOPE_MISMATCH` otherwise). |
+| `epic` | uuid | yes | Canonical UUID of an unarchived epic in the same tenant readable by the caller. Immutable after creation. |
+| `type` | string | no | `user_story` (default) or `enabler_story`. |
+| `title` | string | yes | Non-empty, at most 4000 bytes. |
+| `description` | string | no | At most 20000 bytes; defaults to `""`. |
+| `state` | string | no | Slug matching `^[a-z][a-z0-9_-]{0,63}$`; defaults to `draft`. |
+| `owner` | uuid string, object, or null | no | Canonical UUID string (interpreted as `user`) or `{"type":"user"|"agent","id":<canonical UUID>}`. `null` clears on update. Responses expose `owner_type` and `owner_id`. |
+| `followers` | uuid[] | no | Canonical lowercase UUIDs; duplicates removed preserving order; defaults to `[]`. |
+| `solution_refs` | uuid[] | no | Pinned solution-version IDs; each must exist in the tenant, be readable, unarchived, and belong to the story's epic (`404 NOT_FOUND` when missing/cross-tenant with `field=solution_refs`, `422 INVALID_EDGE` when archived or belonging to another epic). Stale state is computed at read time per §6.9 without rewriting references. |
+| `criteria` | string[] | no | At most 200 non-empty entries, each at most 4000 bytes. |
+| `custom` | object | no | Custom fields; trimmed non-empty keys of at most 128 bytes; serialized JSON at most 64 KB. |
+| `state_linkage` | object | no | Map of story state slug to epic state slug (both matching `^[a-z][a-z0-9_-]{0,63}$`, at most 100 entries). When omitted on create, the story inherits the parent requirement's pinned template `story_state_linkage` (empty when the template is unreadable); an explicit object overrides it and `null` clears it. |
+| `progress` | int | no | Completion percentage `0..100`; defaults to `0`. |
+
+Story creation returns `201` with the detail shape, allocates display code
+`ST-<first 8 characters of the story ID>` in uppercase, starts at `rev: 1`, and
+records `baseline_id` from the parent epic. Template configuration carries an
+optional top-level `story_state_linkage` object accepted by template create and
+patch (§6.6). State linkage is applied atomically: when a story is created
+with a mapped initial state, or a patch changes the story state to a mapped
+state, the parent epic state is set to the mapped epic state and the epic
+revision is incremented when the state actually changes. Changing
+`state_linkage` alone does not retroactively rewrite the epic state.
+
+`PATCH /stories/{id}` (`If-Match`, `story.update`) accepts any non-empty subset
+of the mutable create fields (`type`, `title`, `description`, `state`, `owner`,
+`followers`, `solution_refs`, `criteria`, `custom`, `state_linkage`,
+`progress`); `epic` and `baseline_id` are immutable. `owner: null` and
+`state_linkage: null` clear those fields. Every story mutation requires the
+caller to read the parent epic (`epic.read`), rejects an archived parent epic
+or archived story with `422 INVALID_EDGE`, and rejects a stale `If-Match`
+revision with `409 REV_CONFLICT` without side effects. `DELETE /stories/{id}`
+(`If-Match`, `story.archive`) soft-archives the story at `rev+1` with
+`archived_at`/`archived_by` (`archived_by` is stored and not included in the
+response); archived stories reject patch, link, and dispatch writes with
+`422 INVALID_EDGE`. Archived stories are excluded from list defaults unless
+`include_archived=true`.
+
+`GET /stories/{id}` (`story.read`) returns the detail view: all story fields
+above plus `dispatch`, `archived_at` when archived, `links`, `evidence`,
+`missing_evidence`, and `trace`. `GET /stories` returns the same story fields
+in each list item without the detail-only `links`, `evidence`,
+`missing_evidence`, and `trace` fields, paginates by `updated_at DESC, id
+DESC`, and authorizes each item. List filters are `epic`/`epic_id`,
+`requirement_id`, `baseline_id`, `owner`, `type`, `state`, `solution_ref`,
+`issue`/`issue_id`, `iteration`/`iteration_id`, `release`/`release_id`,
+`run`/`run_id`, `pr`/`pr_id`, and `include_archived`; all IDs must be canonical
+and different filters combine with AND. Reverse filters match stories whose
+issue links or explicit evidence reference the target: `requirement_id`
+resolves the epics pinned to the requirement, `issue` matches issue links or
+evidence, `iteration` and `release` match work links, and `run`/`pr` match
+explicit evidence or, when the upstream port resolves the run/pull request to
+an issue, work links to that issue. Unknown upstream run/pull requests match
+nothing.
+
+`POST /stories/{id}/links` (`If-Match`, `story.update`) maintains execution
+links and explicit evidence in one transaction and bumps the story revision by
+one:
+
+| Request field | Type | Rule |
+| --- | --- | --- |
+| `issue` | uuid or null | Canonical UUID of an upstream issue in the same tenant and within the story scope (`404 NOT_FOUND` field `issue` for missing/cross-tenant, `422 SCOPE_MISMATCH` outside scope). `null` removes all issue links from the story. |
+| `primary` | boolean | Only valid with a non-null `issue` (`400 INVALID_FIELD`, field `primary` otherwise); marks the issue link as the story's main issue and demotes any previous primary issue link. |
+| `iteration` | uuid or null | Canonical UUID of an unarchived iteration in the same tenant and scope; replaces the story's single iteration link (or removes it when `null`/empty). Missing/cross-tenant returns `404 NOT_FOUND` (field `iteration`), archived returns `422 INVALID_EDGE`, scope mismatch returns `422 SCOPE_MISMATCH`. |
+| `release` | uuid or null | Same rules as `iteration` for the single release link (`field=release`). |
+| `evidence` | object | At least one of `issue`, `run`, `pr`, `test` (alias `test_ref`), or `delivery` (alias `delivery_note`). IDs must be canonical UUIDs. `issue` must already be linked to the story; a `run` or `pr` must resolve through the upstream port to an issue linked to the story; otherwise `422 INVALID_EDGE` with the offending `evidence.*` field. Unknown/cross-tenant targets return `404 NOT_FOUND`. Text values are limited to 4000 bytes. |
+
+At least one of `issue`, `iteration`, `release`, or `evidence` must be
+provided. Link writes require the caller to read the parent epic and reject
+archived epics or stories. Issue, run, and pull-request references are
+validated through the upstream port; nonexistent or unreadable
+issues/iterations/releases render as `unavailable: true` in detail links
+instead of failing reads. Evidence rows are deduplicated per story by the
+tuple `(issue, run, pr, test, delivery)`; submitting the same tuple updates the
+existing record, incrementing its own revision, rather than inserting a
+duplicate. Link writes in PostgreSQL lock the parent epic then the story row
+in the same transaction.
+
+`POST /stories/{id}/dispatch` (`If-Match`, `story.dispatch`) binds the main
+issue, execution sub-issues, assignee, and stage. The parent epic baseline must
+still be confirmed (`409 BASELINE_REQUIRED`, `field=baseline`).
+
+| Request field | Type | Rule |
+| --- | --- | --- |
+| `issue` | uuid | Canonical UUID of the main upstream issue, validated for tenant and scope like `links.issue`; creates or updates the link with `primary: true`. Cannot be combined with `generate_issue: true`. |
+| `sub_issues` | uuid[] | Canonical UUIDs of execution sub-issues, each validated for tenant and scope; linked with `primary: false`. |
+| `assignee` | uuid string, object, or null | Same shape as `owner`; omitted retains the current dispatch assignee, `null` clears it. |
+| `stage` | string or null | Stage matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; `null`/empty clears it. |
+| `generate_issue` | boolean | When `true`, requires `title` (and optional `description`) without `issue`, and calls the optional `StoryIssueCreator` port to create an unassigned parent issue, then links it as the primary issue. The default PostgreSQL upstream port is read-only association-only and does not implement the creator, returning `400 INVALID_FIELD` (`field=issue`, association-only mode). |
+
+At least one dispatch field must be provided. Dispatch returns the updated
+detail view with `dispatch` fields (`assignee_type`, `assignee_id`, `stage`,
+`dispatched_by`, `dispatched_at`) and links. Dispatch writes serialize with
+parent epic locking and story row locking in PostgreSQL, using lock order epic
+then story. Archived epics or stories reject dispatch with `422 INVALID_EDGE`.
+
+Evidence and traceability projection:
+
+- `links` lists each work link (`id`, `kind` = `issue`/`iteration`/`release`,
+  target IDs, `primary`, `rev`, `unavailable`, and resolved `target_title`/
+  `target_state`, plus `issue_number` for issues).
+- `evidence` lists explicit evidence records (`source: "explicit"`, `kind`
+  `run`/`pr`/`test`/`delivery` by precedence run, pr, test, delivery; target
+  IDs, `test_ref`, `delivery_note`, timestamps) followed by upstream runs and
+  pull requests discovered through linked issues (`source: "upstream"`, kind
+  `run`/`pr`, including `status`, `title`, `url`), excluding explicit run/PR
+  records already present.
+- `missing_evidence` reports gaps in the fixed order `run`, `pr`, `test`,
+  `delivery`; a category is covered by explicit evidence or upstream evidence
+  for runs/pull requests. All categories present yields `[]`.
+- `trace` links `requirement_id` (and `requirement_title` when readable),
+  `baseline_id`, `epic_id`, `solution_refs`, nullable `iteration`/`release`,
+  `issues`, `runs`, `pull_requests`, and `evidence_ids` (explicit evidence
+  record IDs only). Cross-tenant or unreadable satisfying objects are omitted
+  or hidden with the same desensitized denial rules as §3.
+- `allowed_actions` returns write actions actually permitted for the caller
+  (`update` with `story.update`, `archive` with `story.archive`, `dispatch`
+  with `story.dispatch`) and `[]` for archived stories; `view` is never
+  included. Guest callers are read-only.
+
+Story create request:
+
+```json
+{
+  "scope": {
+    "kind": "project",
+    "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "epic": "13131313-1313-4131-8131-131313131313",
+  "type": "enabler_story",
+  "title": "Persist audit export records",
+  "description": "Store export jobs with retention metadata",
+  "state": "in_progress",
+  "owner": {"type": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
+  "followers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+  "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+  "criteria": ["Export rows include retention metadata"],
+  "custom": {"source": "web"},
+  "state_linkage": {"in_progress": "active", "done": "done"},
+  "progress": 20
+}
+```
+
+Story detail response with links, evidence, missing evidence, and trace:
+
+```json
+{
+  "data": {
+    "id": "15151515-1515-4151-8151-151515151515",
+    "scope": {
+      "kind": "project",
+      "tenant_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "workspace_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "project_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "rev": 4,
+    "code": "ST-15151515",
+    "epic_id": "13131313-1313-4131-8131-131313131313",
+    "epic": "13131313-1313-4131-8131-131313131313",
+    "type": "enabler_story",
+    "title": "Persist audit export records",
+    "description": "Store export jobs with retention metadata",
+    "state": "in_progress",
+    "owner_type": "agent",
+    "owner_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    "followers": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+    "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+    "criteria": ["Export rows include retention metadata"],
+    "custom": {"source": "web"},
+    "state_linkage": {"in_progress": "active", "done": "done"},
+    "baseline_id": "12121212-1212-4121-8121-121212121212",
+    "stale": false,
+    "stale_reason": null,
+    "progress": 20,
+    "dispatch": {
+      "assignee_type": "agent",
+      "assignee_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "stage": "dev",
+      "dispatched_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "dispatched_at": "2026-12-27T12:00:08Z"
+    },
+    "links": [
+      {
+        "id": "16161616-1616-4161-8161-161616161616",
+        "kind": "issue",
+        "issue_id": "17171717-1717-4171-8171-171717171717",
+        "primary": true,
+        "rev": 1,
+        "unavailable": false,
+        "target_title": "Export audit events",
+        "target_state": "in_progress",
+        "issue_number": 42,
+        "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "created_at": "2026-12-27T12:00:07Z",
+        "updated_at": "2026-12-27T12:00:07Z"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "18181818-1818-4181-8181-181818181818",
+        "source": "explicit",
+        "kind": "test",
+        "issue_id": "17171717-1717-4171-8171-171717171717",
+        "test_ref": "TestExportAuditEvents",
+        "delivery_note": "Unit and integration checks passed",
+        "created_at": "2026-12-27T12:00:09Z"
+      }
+    ],
+    "missing_evidence": ["run", "pr"],
+    "trace": {
+      "requirement_id": "11111111-1111-4111-8111-111111111111",
+      "requirement_title": "Audit export",
+      "baseline_id": "12121212-1212-4121-8121-121212121212",
+      "epic_id": "13131313-1313-4131-8131-131313131313",
+      "solution_refs": ["14141414-1414-4141-8141-141414141414"],
+      "iteration": null,
+      "release": null,
+      "issues": ["17171717-1717-4171-8171-171717171717"],
+      "runs": [],
+      "pull_requests": [],
+      "evidence_ids": ["18181818-1818-4181-8181-181818181818"]
+    },
+    "created_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "updated_by": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    "created_at": "2026-12-27T12:00:06Z",
+    "updated_at": "2026-12-27T12:00:09Z"
+  },
+  "allowed_actions": ["update", "archive", "dispatch"],
+  "trace_id": "trace-story-detail"
+}
+```
+
+Link request with issue, iteration, release, and evidence:
+
+```json
+{
+  "issue": "17171717-1717-4171-8171-171717171717",
+  "primary": true,
+  "iteration": "19191919-1919-4191-8191-191919191919",
+  "release": "20202020-2020-4202-8202-202020202020",
+  "evidence": {
+    "issue": "17171717-1717-4171-8171-171717171717",
+    "test": "TestExportAuditEvents",
+    "delivery": "Unit and integration checks passed"
+  }
+}
+```
+
+Dispatch request binding main and execution sub-issues:
+
+```json
+{
+  "issue": "17171717-1717-4171-8171-171717171717",
+  "sub_issues": ["21212121-2121-4212-8212-212121212121"],
+  "assignee": {"type": "agent", "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
+  "stage": "dev"
 }
 ```
 
@@ -2941,13 +3221,13 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | PATCH | `/solutions/{id}` | `solution.update` | resource | Edit solution version |
 | DELETE | `/solutions/{id}` | `solution.archive` | resource | Archive an unreferenced solution version |
 | POST | `/solutions/{id}/activate` | `solution.update` | resource | Activate solution version (only one active) |
-| GET | `/stories` | `story.read` | query | List stories (with linked issue/run lookup) |
-| POST | `/stories` | `story.create` | body | Create story |
-| GET | `/stories/{id}` | `story.read` | resource | Get story |
-| PATCH | `/stories/{id}` | `story.update` | resource | Edit story |
+| GET | `/stories` | `story.read` | query | List stories with related and reverse traceability filters |
+| POST | `/stories` | `story.create` | body | Create story under a confirmed-baseline epic |
+| GET | `/stories/{id}` | `story.read` | resource | Get story detail with links, evidence, gaps, and trace |
+| PATCH | `/stories/{id}` | `story.update` | resource | Edit story fields and state linkage |
 | DELETE | `/stories/{id}` | `story.archive` | resource | Archive story |
-| POST | `/stories/{id}/links` | `story.update` | resource | Link story to issue, iteration, or release (validates scope containment) |
-| POST | `/stories/{id}/dispatch` | `story.dispatch` | resource | Dispatch story (binds main issue, execution sub-issues, assignee, stage) |
+| POST | `/stories/{id}/links` | `story.update` | resource | Link story to issue, iteration, release, or evidence (validates scope containment) |
+| POST | `/stories/{id}/dispatch` | `story.dispatch` | resource | Dispatch story (binds main issue, execution sub-issues, assignee, stage; optional issue-creation port) |
 | GET | `/handovers` | `handover.read` | query | List handovers |
 | POST | `/handovers` | `handover.create` | body | Create handover (locks source object, freezes recipients) |
 | GET | `/handovers/{id}` | `handover.read` | resource | Get handover |
@@ -3734,6 +4014,30 @@ Envelope and baseline event sample:
   related-story and stale checks; story CRUD, links, and dispatch remain in
   T-09a. Epic and solution `allowed_actions` omit `view` and list only
   permitted write actions, matching the template/requirement/change pattern.
+
+- Story delivery, execution links, dispatch, and evidence
+  (`story_delivery.go`, `story_delivery_http.go`, `story_delivery_pg.go`,
+  `story_upstream.go`): `collab.story` delivery columns plus
+  `collab.work_link` and `collab.evidence` are introduced by transactional
+  increment `v01.0076_story_delivery_core` (which also adds
+  `collab.template.story_state_linkage_json`) and twelve single-statement
+  concurrent index migrations (`0077`–`0088`). PostgreSQL story
+  create/update/archive/links/dispatch run in one transaction and lock the
+  parent epic then the story row; creation inherits the pinned template's
+  `story_state_linkage` when omitted and story-to-epic linkage is applied
+  atomically on create and state-changing updates. Parent baseline confirmation
+  gates create and dispatch (`409 BASELINE_REQUIRED`). Upstream issue, run, and
+  pull-request resolution uses a read-only `StoryIssuePort` over the existing
+  workspace/issue/agent_task_queue/github_pull_request/vcs_pull_request tables
+  (`PGStoryUpstreamPort`, cross-tenant hidden as `404 NOT_FOUND`, scope
+  mismatches `422 SCOPE_MISMATCH`); the default port is association-only, and
+  `generate_issue` requires an optional `StoryIssueCreator` port, otherwise
+  returning `400 INVALID_FIELD` (`field=issue`). Evidence gaps report `run`,
+  `pr`, `test`, and `delivery`; upstream runs and pull requests are merged
+  read-only into story evidence views and trace. List reverse filters combine
+  with AND in both the memory and PostgreSQL stores. Memory store and handler
+  unit tests and PostgreSQL integration coverage run against the isolated
+  `collab` schema with migrations `0076`–`0088`.
 
 Dynamic permission mapping whitelist (the only keys not directly bound to an
 endpoint row's static permission column):

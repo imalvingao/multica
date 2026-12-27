@@ -658,17 +658,19 @@ func (s *PGSolutionStore) Activate(ctx context.Context, in SolutionActivateInput
 // ---- story read-core PG store ----
 
 const storyColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
-	epic_id::text, type, title, state, COALESCE(owner_type::text, ''), COALESCE(owner_id::text, ''),
-	followers_json, solution_refs_json, COALESCE(baseline_id::text, ''), progress,
+	epic_id::text, type, title, description, state, COALESCE(owner_type::text, ''), COALESCE(owner_id::text, ''),
+	followers_json, solution_refs_json, criteria_json, custom_json, state_linkage_json, COALESCE(baseline_id::text, ''), progress,
+	COALESCE(dispatch_assignee_type, ''), COALESCE(dispatch_assignee_id::text, ''), dispatch_stage, COALESCE(dispatched_by::text, ''), dispatched_at,
 	rev, created_by::text, updated_by::text, created_at, updated_at, archived_at, COALESCE(archived_by::text, '')`
 
 func scanStory(row interface{ Scan(dest ...any) error }) (StoryRecord, error) {
 	var rec StoryRecord
-	var followersJSON, refsJSON []byte
-	var archivedAt pgtype.Timestamptz
+	var followersJSON, refsJSON, criteriaJSON, customJSON, linkageJSON []byte
+	var archivedAt, dispatchedAt pgtype.Timestamptz
 	err := row.Scan(&rec.ID, &rec.Scope.TenantID, &rec.Scope.Kind, &rec.Scope.WorkspaceID, &rec.Scope.ProjectID, new(string),
-		&rec.EpicID, &rec.Type, &rec.Title, &rec.State, &rec.OwnerType, &rec.OwnerID,
-		&followersJSON, &refsJSON, &rec.BaselineID, &rec.Progress,
+		&rec.EpicID, &rec.Type, &rec.Title, &rec.Description, &rec.State, &rec.OwnerType, &rec.OwnerID,
+		&followersJSON, &refsJSON, &criteriaJSON, &customJSON, &linkageJSON, &rec.BaselineID, &rec.Progress,
+		&rec.DispatchAssigneeType, &rec.DispatchAssigneeID, &rec.DispatchStage, &rec.DispatchedBy, &dispatchedAt,
 		&rec.Rev, &rec.CreatedBy, &rec.UpdatedBy, &rec.CreatedAt, &rec.UpdatedAt, &archivedAt, &rec.ArchivedBy)
 	if err != nil {
 		return StoryRecord{}, err
@@ -681,9 +683,25 @@ func scanStory(row interface{ Scan(dest ...any) error }) (StoryRecord, error) {
 	if rec.SolutionRefs == nil {
 		rec.SolutionRefs = []string{}
 	}
+	_ = json.Unmarshal(criteriaJSON, &rec.Criteria)
+	if rec.Criteria == nil {
+		rec.Criteria = []string{}
+	}
+	_ = json.Unmarshal(customJSON, &rec.Custom)
+	if rec.Custom == nil {
+		rec.Custom = map[string]any{}
+	}
+	_ = json.Unmarshal(linkageJSON, &rec.StateLinkage)
+	if rec.StateLinkage == nil {
+		rec.StateLinkage = map[string]string{}
+	}
 	if archivedAt.Valid {
 		t := archivedAt.Time
 		rec.ArchivedAt = &t
+	}
+	if dispatchedAt.Valid {
+		t := dispatchedAt.Time
+		rec.DispatchedAt = &t
 	}
 	return rec, nil
 }
@@ -696,17 +714,29 @@ func scanStoryRow(row interface{ Scan(dest ...any) error }) (StoryRecord, *Error
 	return StoryRecord{}, mapEpicSolutionPGError(err, nil)
 }
 
-// PGStoryStore persists the story read-core projection in collab.story.
+// PGStoryStore persists stories, links, dispatch, and evidence in the
+// isolated collab schema.
 type PGStoryStore struct {
 	db PGExecutor
+	tx PGTxBeginner
 }
 
-var _ StoryStore = (*PGStoryStore)(nil)
+var _ StoryDeliveryStore = (*PGStoryStore)(nil)
 
-func NewPGStoryStore(db PGExecutor) *PGStoryStore { return &PGStoryStore{db: db} }
+func NewPGStoryStore(db PGExecutor) *PGStoryStore { return NewPGStoryStoreWithTx(db, nil) }
+
+func NewPGStoryStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGStoryStore {
+	db = bindTxDB(db)
+	if tx == nil {
+		if beginner, ok := db.(PGTxBeginner); ok {
+			tx = beginner
+		}
+	}
+	return &PGStoryStore{db: db, tx: bindTxStarter(tx)}
+}
 
 func (s *PGStoryStore) Create(ctx context.Context, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.tx == nil {
 		return StoryRecord{}, ErrInternal()
 	}
 	if rec.ID == "" {
@@ -718,31 +748,85 @@ func (s *PGStoryStore) Create(ctx context.Context, rec StoryRecord, actor string
 	if rec.State == "" {
 		rec.State = EpicStateDraft
 	}
+	if rec.Description != "" && len(rec.Description) > maxStoryDescriptionBytes {
+		return StoryRecord{}, ErrInvalidField("description", "description must be at most 20000 characters")
+	}
+	if rec.Followers == nil {
+		rec.Followers = []string{}
+	}
+	if rec.SolutionRefs == nil {
+		rec.SolutionRefs = []string{}
+	}
+	if rec.Criteria == nil {
+		rec.Criteria = []string{}
+	}
+	if rec.Custom == nil {
+		rec.Custom = map[string]any{}
+	}
+	if rec.StateLinkage == nil {
+		rec.StateLinkage = map[string]string{}
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	followers, _ := json.Marshal(append([]string{}, rec.Followers...))
-	if rec.Followers == nil {
-		followers = []byte("[]")
+	followers, _ := json.Marshal(rec.Followers)
+	refs, _ := json.Marshal(rec.SolutionRefs)
+	criteria, _ := json.Marshal(rec.Criteria)
+	custom, _ := json.Marshal(rec.Custom)
+	linkage, _ := json.Marshal(rec.StateLinkage)
+	tx, txErr := s.tx.Begin(ctx)
+	if txErr != nil {
+		return StoryRecord{}, ErrInternal()
 	}
-	refs, _ := json.Marshal(append([]string{}, rec.SolutionRefs...))
-	if rec.SolutionRefs == nil {
-		refs = []byte("[]")
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Fixed lock order: lock the parent epic before inserting the story so
+	// story creation serializes with epic archive and solution reference checks.
+	var epicTenant string
+	var epicArchivedAt pgtype.Timestamptz
+	if err := tx.QueryRow(ctx, `SELECT tenant_id::text, archived_at FROM collab.epic
+		WHERE id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`, rec.EpicID, rec.Scope.TenantID).Scan(&epicTenant, &epicArchivedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return StoryRecord{}, withEpicNotFoundField(ErrNotFound())
+		}
+		return StoryRecord{}, mapEpicSolutionPGError(err, nil)
 	}
-	row := s.db.QueryRow(ctx, `INSERT INTO collab.story (
+	if epicTenant != rec.Scope.TenantID {
+		return StoryRecord{}, withEpicNotFoundField(ErrNotFound())
+	}
+	if epicArchivedAt.Valid {
+		return StoryRecord{}, epicArchivedError()
+	}
+	row := tx.QueryRow(ctx, `INSERT INTO collab.story (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
-		epic_id, type, title, state, owner_type, owner_id, followers_json, solution_refs_json, baseline_id, progress
+		epic_id, type, title, description, state, owner_type, owner_id, followers_json, solution_refs_json,
+		criteria_json, custom_json, state_linkage_json, baseline_id, progress,
+		dispatch_assignee_type, dispatch_assignee_id, dispatch_stage, dispatched_by, dispatched_at
 	) VALUES (
 		$1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 		$7::uuid, $7::uuid, $8::timestamptz, $8::timestamptz,
-		$9::uuid, $10::text, $11::text, $12::text, NULLIF($13::text, ''), $14::uuid, $15::jsonb, $16::jsonb, $17::uuid, $18
+		$9::uuid, $10::text, $11::text, $12::text, $13::text, NULLIF($14::text, ''), $15::uuid, $16::jsonb, $17::jsonb,
+		$18::jsonb, $19::jsonb, $20::jsonb, $21::uuid, $22,
+		NULLIF($23::text, ''), $24::uuid, $25::text, $26::uuid, $27::timestamptz
 	) RETURNING `+storyColumns,
 		rec.ID, rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
-		actor, now.UTC(), rec.EpicID, rec.Type, rec.Title, rec.State, rec.OwnerType, nullableScopeUUID(rec.OwnerID), followers, refs, nullableScopeUUID(rec.BaselineID), rec.Progress)
+		actor, now.UTC(), rec.EpicID, rec.Type, rec.Title, rec.Description, rec.State, rec.OwnerType, nullableScopeUUID(rec.OwnerID), followers, refs,
+		criteria, custom, linkage, nullableScopeUUID(rec.BaselineID), rec.Progress,
+		rec.DispatchAssigneeType, nullableScopeUUID(rec.DispatchAssigneeID), rec.DispatchStage, nullableScopeUUID(rec.DispatchedBy), rec.DispatchedAt)
 	out, err := scanStory(row)
 	if err != nil {
 		return StoryRecord{}, mapEpicSolutionPGError(err, nil)
+	}
+	if epicState := storyLinkedEpicState(out); epicState != "" {
+		if _, err := tx.Exec(ctx, `UPDATE collab.epic SET state = $3::text, rev = rev + 1,
+			updated_by = $4::uuid, updated_at = $5::timestamptz
+			WHERE id = $1::uuid AND tenant_id = $2::uuid AND archived_at IS NULL AND state <> $3::text`,
+			out.EpicID, out.Scope.TenantID, epicState, actor, now.UTC()); err != nil {
+			return StoryRecord{}, ErrInternal()
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return StoryRecord{}, ErrInternal()
 	}
 	return out, nil
 }
@@ -773,6 +857,16 @@ func (s *PGStoryStore) List(ctx context.Context, tenantID string, scope Scope, f
 		args = append(args, filter.EpicID)
 		next++
 	}
+	if len(filter.EpicIDs) > 0 {
+		sb.WriteString(fmt.Sprintf(` AND epic_id::text = ANY($%d::text[])`, next))
+		args = append(args, filter.EpicIDs)
+		next++
+	}
+	if filter.BaselineID != "" {
+		sb.WriteString(fmt.Sprintf(` AND baseline_id = $%d::uuid`, next))
+		args = append(args, filter.BaselineID)
+		next++
+	}
 	if filter.Type != "" {
 		sb.WriteString(fmt.Sprintf(` AND type = $%d::text`, next))
 		args = append(args, filter.Type)
@@ -783,10 +877,59 @@ func (s *PGStoryStore) List(ctx context.Context, tenantID string, scope Scope, f
 		args = append(args, filter.State)
 		next++
 	}
+	if filter.OwnerID != "" {
+		sb.WriteString(fmt.Sprintf(` AND owner_id = $%d::uuid`, next))
+		args = append(args, filter.OwnerID)
+		next++
+	}
 	if filter.SolutionRef != "" {
 		sb.WriteString(fmt.Sprintf(` AND solution_refs_json ? $%d::text`, next))
 		args = append(args, filter.SolutionRef)
 		next++
+	}
+	if filter.IssueID != "" {
+		sb.WriteString(fmt.Sprintf(` AND (EXISTS (SELECT 1 FROM collab.work_link wl WHERE wl.tenant_id = collab.story.tenant_id AND wl.story_id = collab.story.id AND wl.issue_id = $%d::uuid)
+			OR EXISTS (SELECT 1 FROM collab.evidence ev WHERE ev.tenant_id = collab.story.tenant_id AND ev.story_id = collab.story.id AND ev.issue_id = $%d::uuid))`, next, next))
+		args = append(args, filter.IssueID)
+		next++
+	}
+	if filter.IterationID != "" {
+		sb.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM collab.work_link wl WHERE wl.tenant_id = collab.story.tenant_id AND wl.story_id = collab.story.id AND wl.iteration_id = $%d::uuid)`, next))
+		args = append(args, filter.IterationID)
+		next++
+	}
+	if filter.ReleaseID != "" {
+		sb.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM collab.work_link wl WHERE wl.tenant_id = collab.story.tenant_id AND wl.story_id = collab.story.id AND wl.release_id = $%d::uuid)`, next))
+		args = append(args, filter.ReleaseID)
+		next++
+	}
+	if filter.RunID != "" || filter.RunIssueID != "" {
+		clauses := []string{}
+		if filter.RunID != "" {
+			clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM collab.evidence ev WHERE ev.tenant_id = collab.story.tenant_id AND ev.story_id = collab.story.id AND ev.run_id = $%d::uuid)`, next))
+			args = append(args, filter.RunID)
+			next++
+		}
+		if filter.RunIssueID != "" {
+			clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM collab.work_link wl WHERE wl.tenant_id = collab.story.tenant_id AND wl.story_id = collab.story.id AND wl.issue_id = $%d::uuid)`, next))
+			args = append(args, filter.RunIssueID)
+			next++
+		}
+		sb.WriteString(` AND (` + strings.Join(clauses, " OR ") + `)`)
+	}
+	if filter.PRID != "" || filter.PRIssueID != "" {
+		clauses := []string{}
+		if filter.PRID != "" {
+			clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM collab.evidence ev WHERE ev.tenant_id = collab.story.tenant_id AND ev.story_id = collab.story.id AND ev.pr_id = $%d::uuid)`, next))
+			args = append(args, filter.PRID)
+			next++
+		}
+		if filter.PRIssueID != "" {
+			clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM collab.work_link wl WHERE wl.tenant_id = collab.story.tenant_id AND wl.story_id = collab.story.id AND wl.issue_id = $%d::uuid)`, next))
+			args = append(args, filter.PRIssueID)
+			next++
+		}
+		sb.WriteString(` AND (` + strings.Join(clauses, " OR ") + `)`)
 	}
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)

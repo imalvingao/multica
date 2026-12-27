@@ -319,25 +319,34 @@ type SolutionStore interface {
 // queries and solution stale-reference detection. Full story CRUD, links and
 // evidence are owned by the story slice (T-09a).
 type StoryRecord struct {
-	ID           string
-	Scope        Scope
-	EpicID       string
-	Type         string
-	Title        string
-	State        string
-	OwnerType    string
-	OwnerID      string
-	Followers    []string
-	SolutionRefs []string
-	BaselineID   string
-	Progress     int
-	Rev          int64
-	CreatedBy    string
-	UpdatedBy    string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	ArchivedAt   *time.Time
-	ArchivedBy   string
+	ID                   string
+	Scope                Scope
+	EpicID               string
+	Type                 string
+	Title                string
+	Description          string
+	State                string
+	OwnerType            string
+	OwnerID              string
+	Followers            []string
+	SolutionRefs         []string
+	Criteria             []string
+	Custom               map[string]any
+	StateLinkage         map[string]string
+	BaselineID           string
+	Progress             int
+	DispatchAssigneeType string
+	DispatchAssigneeID   string
+	DispatchStage        string
+	DispatchedBy         string
+	DispatchedAt         *time.Time
+	Rev                  int64
+	CreatedBy            string
+	UpdatedBy            string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	ArchivedAt           *time.Time
+	ArchivedBy           string
 }
 
 func (s StoryRecord) Archived() bool { return s.ArchivedAt != nil }
@@ -346,9 +355,24 @@ func cloneStoryRecord(rec StoryRecord) StoryRecord {
 	out := rec
 	out.Followers = append([]string{}, rec.Followers...)
 	out.SolutionRefs = append([]string{}, rec.SolutionRefs...)
+	out.Criteria = append([]string{}, rec.Criteria...)
+	out.Custom = cloneAnyMap(rec.Custom)
+	out.StateLinkage = cloneStringMap(rec.StateLinkage)
 	if rec.ArchivedAt != nil {
 		t := *rec.ArchivedAt
 		out.ArchivedAt = &t
+	}
+	if rec.DispatchedAt != nil {
+		t := *rec.DispatchedAt
+		out.DispatchedAt = &t
+	}
+	return out
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
 	return out
 }
@@ -356,41 +380,73 @@ func cloneStoryRecord(rec StoryRecord) StoryRecord {
 // StoryView is the HTTP representation returned by the epic related-story
 // query endpoint.
 type StoryView struct {
-	ID           string   `json:"id"`
-	Scope        Scope    `json:"scope"`
-	Rev          int64    `json:"rev"`
-	EpicID       string   `json:"epic_id"`
-	Epic         string   `json:"epic"`
-	Type         string   `json:"type"`
-	Title        string   `json:"title"`
-	State        string   `json:"state"`
-	OwnerType    *string  `json:"owner_type"`
-	OwnerID      *string  `json:"owner_id"`
-	Followers    []string `json:"followers"`
-	SolutionRefs []string `json:"solution_refs"`
-	BaselineID   *string  `json:"baseline_id"`
-	Stale        bool     `json:"stale"`
-	StaleReason  *string  `json:"stale_reason"`
-	Progress     int      `json:"progress"`
-	CreatedBy    string   `json:"created_by"`
-	UpdatedBy    string   `json:"updated_by"`
-	CreatedAt    string   `json:"created_at"`
-	UpdatedAt    string   `json:"updated_at"`
+	ID              string            `json:"id"`
+	Scope           Scope             `json:"scope"`
+	Rev             int64             `json:"rev"`
+	Code            string            `json:"code"`
+	EpicID          string            `json:"epic_id"`
+	Epic            string            `json:"epic"`
+	Type            string            `json:"type"`
+	Title           string            `json:"title"`
+	Description     string            `json:"description"`
+	State           string            `json:"state"`
+	OwnerType       *string           `json:"owner_type"`
+	OwnerID         *string           `json:"owner_id"`
+	Followers       []string          `json:"followers"`
+	SolutionRefs    []string          `json:"solution_refs"`
+	Criteria        []string          `json:"criteria"`
+	Custom          map[string]any    `json:"custom"`
+	StateLinkage    map[string]string `json:"state_linkage"`
+	BaselineID      *string           `json:"baseline_id"`
+	Stale           bool              `json:"stale"`
+	StaleReason     *string           `json:"stale_reason"`
+	Progress        int               `json:"progress"`
+	Dispatch        StoryDispatchView `json:"dispatch"`
+	ArchivedAt      *string           `json:"archived_at,omitempty"`
+	Links           *[]WorkLinkView   `json:"links,omitempty"`
+	Evidence        *[]EvidenceView   `json:"evidence,omitempty"`
+	MissingEvidence *[]string         `json:"missing_evidence,omitempty"`
+	Trace           *StoryTraceView   `json:"trace,omitempty"`
+	CreatedBy       string            `json:"created_by"`
+	UpdatedBy       string            `json:"updated_by"`
+	CreatedAt       string            `json:"created_at"`
+	UpdatedAt       string            `json:"updated_at"`
+}
+
+func storyCodeForID(id string) string {
+	clean := strings.ToUpper(strings.ReplaceAll(id, "-", ""))
+	if len(clean) > 8 {
+		clean = clean[:8]
+	}
+	return "ST-" + clean
 }
 
 func (s StoryRecord) View(stale bool) StoryView {
 	view := StoryView{
-		ID: s.ID, Scope: s.Scope, Rev: s.Rev, EpicID: s.EpicID, Epic: s.EpicID,
-		Type: s.Type, Title: s.Title, State: s.State,
+		ID: s.ID, Scope: s.Scope, Rev: s.Rev, Code: storyCodeForID(s.ID), EpicID: s.EpicID, Epic: s.EpicID,
+		Type: s.Type, Title: s.Title, Description: s.Description, State: s.State,
 		Followers: append([]string{}, s.Followers...), SolutionRefs: append([]string{}, s.SolutionRefs...),
+		Criteria: append([]string{}, s.Criteria...), Custom: cloneAnyMap(s.Custom), StateLinkage: cloneStringMap(s.StateLinkage),
 		Stale: stale, Progress: s.Progress, CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
 		CreatedAt: formatTime(s.CreatedAt), UpdatedAt: formatTime(s.UpdatedAt),
+		Dispatch: StoryDispatchView{
+			Stage: s.DispatchStage,
+		},
 	}
 	if len(view.Followers) == 0 {
 		view.Followers = []string{}
 	}
 	if len(view.SolutionRefs) == 0 {
 		view.SolutionRefs = []string{}
+	}
+	if view.Criteria == nil {
+		view.Criteria = []string{}
+	}
+	if view.Custom == nil {
+		view.Custom = map[string]any{}
+	}
+	if view.StateLinkage == nil {
+		view.StateLinkage = map[string]string{}
 	}
 	if s.OwnerType != "" {
 		t := s.OwnerType
@@ -404,6 +460,26 @@ func (s StoryRecord) View(stale bool) StoryView {
 		id := s.BaselineID
 		view.BaselineID = &id
 	}
+	if s.ArchivedAt != nil {
+		at := formatTime(*s.ArchivedAt)
+		view.ArchivedAt = &at
+	}
+	if s.DispatchAssigneeType != "" {
+		v := s.DispatchAssigneeType
+		view.Dispatch.AssigneeType = &v
+	}
+	if s.DispatchAssigneeID != "" {
+		v := s.DispatchAssigneeID
+		view.Dispatch.AssigneeID = &v
+	}
+	if s.DispatchedBy != "" {
+		v := s.DispatchedBy
+		view.Dispatch.DispatchedBy = &v
+	}
+	if s.DispatchedAt != nil {
+		v := formatTime(*s.DispatchedAt)
+		view.Dispatch.DispatchedAt = &v
+	}
 	if stale {
 		reason := StaleReasonNonCurrentReference
 		view.StaleReason = &reason
@@ -411,12 +487,23 @@ func (s StoryRecord) View(stale bool) StoryView {
 	return view
 }
 
-// StoryFilter narrows related-story queries.
+// StoryFilter narrows story lists used by related queries and reverse lookup.
 type StoryFilter struct {
 	EpicID         string
+	EpicIDs        []string
+	RequirementID  string
+	BaselineID     string
 	SolutionRef    string
 	Type           string
 	State          string
+	OwnerID        string
+	IssueID        string
+	RunID          string
+	RunIssueID     string
+	PRID           string
+	PRIssueID      string
+	IterationID    string
+	ReleaseID      string
 	IncludeArchive bool
 }
 
@@ -944,22 +1031,40 @@ func (s *MemorySolutionStore) Activate(_ context.Context, in SolutionActivateInp
 }
 
 type MemoryStoryStore struct {
-	mu      sync.RWMutex
-	records map[string]StoryRecord
+	mu       sync.RWMutex
+	records  map[string]StoryRecord
+	links    map[string]WorkLinkRecord
+	evidence map[string]EvidenceRecord
+	epics    *MemoryEpicStore
+	clock    func() time.Time
 }
 
 func NewMemoryStoryStore() *MemoryStoryStore {
-	return &MemoryStoryStore{records: map[string]StoryRecord{}}
+	return &MemoryStoryStore{
+		records:  map[string]StoryRecord{},
+		links:    map[string]WorkLinkRecord{},
+		evidence: map[string]EvidenceRecord{},
+	}
+}
+
+// SetEpics wires the parent epic store so in-memory story writes can apply
+// the configured story→epic state projection under the same lock order as
+// PostgreSQL writes.
+func (s *MemoryStoryStore) SetEpics(epics *MemoryEpicStore) {
+	s.mu.Lock()
+	s.epics = epics
+	s.mu.Unlock()
 }
 
 func (s *MemoryStoryStore) Create(_ context.Context, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if rec.Scope.Validate() != nil {
 		return StoryRecord{}, ErrInvalidField("scope", "valid scope is required")
+	}
+	if epicErr := s.checkEpicForStory(rec.Scope.TenantID, rec.EpicID); epicErr != nil {
+		return StoryRecord{}, epicErr
 	}
 	if rec.ID == "" {
 		rec.ID = uuid.NewString()
@@ -976,13 +1081,25 @@ func (s *MemoryStoryStore) Create(_ context.Context, rec StoryRecord, actor stri
 	if rec.SolutionRefs == nil {
 		rec.SolutionRefs = []string{}
 	}
+	if rec.Criteria == nil {
+		rec.Criteria = []string{}
+	}
+	if rec.Custom == nil {
+		rec.Custom = map[string]any{}
+	}
+	if rec.StateLinkage == nil {
+		rec.StateLinkage = map[string]string{}
+	}
 	rec.Rev = 1
 	rec.CreatedBy = actor
 	rec.UpdatedBy = actor
 	rec.CreatedAt = now.UTC()
 	rec.UpdatedAt = now.UTC()
 	rec = cloneStoryRecord(rec)
+	s.mu.Lock()
 	s.records[rec.ID] = rec
+	s.mu.Unlock()
+	s.applyEpicState(rec.EpicID, rec.Scope.TenantID, storyLinkedEpicState(rec), actor, now)
 	return cloneStoryRecord(rec), nil
 }
 
@@ -999,6 +1116,61 @@ func (s *MemoryStoryStore) GetByID(_ context.Context, id string) (StoryRecord, *
 func (s *MemoryStoryStore) List(_ context.Context, tenantID string, scope Scope, filter StoryFilter) ([]StoryRecord, *Error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	epicSet := map[string]bool{}
+	for _, id := range filter.EpicIDs {
+		epicSet[id] = true
+	}
+	hasLink := func(storyID string, match func(WorkLinkRecord) bool) bool {
+		for _, link := range s.links {
+			if link.Scope.TenantID != tenantID || link.StoryID != storyID {
+				continue
+			}
+			if match(link) {
+				return true
+			}
+		}
+		return false
+	}
+	hasEvidence := func(storyID string, match func(EvidenceRecord) bool) bool {
+		for _, ev := range s.evidence {
+			if ev.Scope.TenantID != tenantID || ev.StoryID != storyID {
+				continue
+			}
+			if match(ev) {
+				return true
+			}
+		}
+		return false
+	}
+	matchesRelated := func(storyID string) bool {
+		if filter.IssueID != "" {
+			if !hasLink(storyID, func(l WorkLinkRecord) bool { return l.IssueID == filter.IssueID }) &&
+				!hasEvidence(storyID, func(e EvidenceRecord) bool { return e.IssueID == filter.IssueID }) {
+				return false
+			}
+		}
+		if filter.IterationID != "" && !hasLink(storyID, func(l WorkLinkRecord) bool { return l.IterationID == filter.IterationID }) {
+			return false
+		}
+		if filter.ReleaseID != "" && !hasLink(storyID, func(l WorkLinkRecord) bool { return l.ReleaseID == filter.ReleaseID }) {
+			return false
+		}
+		if filter.RunID != "" || filter.RunIssueID != "" {
+			matched := (filter.RunID != "" && hasEvidence(storyID, func(e EvidenceRecord) bool { return e.RunID == filter.RunID })) ||
+				(filter.RunIssueID != "" && hasLink(storyID, func(l WorkLinkRecord) bool { return l.IssueID == filter.RunIssueID }))
+			if !matched {
+				return false
+			}
+		}
+		if filter.PRID != "" || filter.PRIssueID != "" {
+			matched := (filter.PRID != "" && hasEvidence(storyID, func(e EvidenceRecord) bool { return e.PRID == filter.PRID })) ||
+				(filter.PRIssueID != "" && hasLink(storyID, func(l WorkLinkRecord) bool { return l.IssueID == filter.PRIssueID }))
+			if !matched {
+				return false
+			}
+		}
+		return true
+	}
 	out := make([]StoryRecord, 0)
 	for _, rec := range s.records {
 		if rec.Scope.TenantID != tenantID || !ScopeCovers(scope, rec.Scope) {
@@ -1010,13 +1182,25 @@ func (s *MemoryStoryStore) List(_ context.Context, tenantID string, scope Scope,
 		if filter.EpicID != "" && rec.EpicID != filter.EpicID {
 			continue
 		}
+		if len(epicSet) > 0 && !epicSet[rec.EpicID] {
+			continue
+		}
+		if filter.BaselineID != "" && rec.BaselineID != filter.BaselineID {
+			continue
+		}
 		if filter.Type != "" && rec.Type != filter.Type {
 			continue
 		}
 		if filter.State != "" && rec.State != filter.State {
 			continue
 		}
+		if filter.OwnerID != "" && rec.OwnerID != filter.OwnerID {
+			continue
+		}
 		if filter.SolutionRef != "" && !containsString(rec.SolutionRefs, filter.SolutionRef) {
+			continue
+		}
+		if !matchesRelated(rec.ID) {
 			continue
 		}
 		out = append(out, cloneStoryRecord(rec))
