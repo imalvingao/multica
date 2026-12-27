@@ -222,12 +222,64 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     ]) {
       expect(sanitizeNoticePath(unsafe)).toBeNull();
     }
-    expect(resolveNoticeLink({ ...base, link: "javascript:alert(1)" })).toBe(
-      "/collab/reviews/44444444-4444-4444-8444-444444444401",
-    );
+    expect(resolveNoticeLink({ ...base, link: "javascript:alert(1)" })).toBeNull();
     expect(
       resolveNoticeLink({ kind: "handover_pending", link: "//evil.example", target_kind: "handover", target_id: "" }),
-    ).toBe("/collab/handovers");
+    ).toBeNull();
+    // Explicit invalid links never fall back to a generated internal target.
+    expect(
+      resolveNoticeLink(
+        {
+          kind: "review_pending",
+          link: "https://evil.example/collab",
+          target_kind: "review",
+          target_id: "44444444-4444-4444-8444-444444444401",
+        },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBeNull();
+    expect(
+      resolveNoticeLink(
+        {
+          kind: "review_pending",
+          link: "/other/collab/history",
+          target_kind: "review",
+          target_id: "44444444-4444-4444-8444-444444444401",
+        },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBeNull();
+    expect(
+      resolveNoticeLink(
+        {
+          kind: "review_pending",
+          link: "/acme/collab/history",
+          target_kind: "review",
+          target_id: "44444444-4444-4444-8444-444444444401",
+        },
+        { workspaceSlug: "other" },
+      ),
+    ).toBeNull();
+    expect(
+      resolveNoticeLink(
+        {
+          kind: "review_pending",
+          link: "/other/collab/history",
+          target_kind: "review",
+          target_id: "44444444-4444-4444-8444-444444444401",
+        },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBeNull();
+    expect(
+      resolveNoticeLink({ ...base, link: "/collab/sync?event=123" }, { workspaceSlug: "acme" }),
+    ).toBe("/acme/collab/sync?event=123");
+    expect(
+      resolveNoticeLink({ ...base, link: "/acme/collab/sync?event=123" }, { workspaceSlug: "acme" }),
+    ).toBe("/acme/collab/sync?event=123");
+    expect(
+      resolveNoticeLink({ ...base, link: "/%2e%2e/collab/history" }, { workspaceSlug: "acme" }),
+    ).toBeNull();
     expect(
       resolveNoticeLink({ kind: "sync_failed", link: null, target_kind: "", target_id: "" }),
     ).toBe("/collab/sync");
@@ -466,6 +518,110 @@ describe("T-14-C01@14b-M contract simulation: GET /notices", () => {
       agent_failed: 1,
       role_unmapped: 1,
     });
+  });
+
+  it("walks past the first 10 pages and counts kinds that only appear on the last page", async () => {
+    const pageSize = 500;
+    const pages = 11;
+    const seenCursors: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        const cursor = url.searchParams.get("cursor") ?? "";
+        seenCursors.push(cursor);
+        const pageIndex = cursor ? Number(cursor.slice(1)) : 1;
+        const items =
+          pageIndex < pages
+            ? Array.from({ length: pageSize }, (_, index) => ({
+                id: `notice-${pageIndex}-${index}`,
+                type: "review_pending",
+                state: "unread",
+              }))
+            : [{ id: "notice-last-page", type: "baseline_pending", state: "unread" }];
+        return new Response(
+          JSON.stringify({
+            items,
+            next_cursor: pageIndex < pages ? `c${pageIndex + 1}` : "",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const summary = await fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE, { limit: 500 });
+    expect(seenCursors).toEqual(["", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11"]);
+    expect(summary.total).toBe(5001);
+    expect(summary.byKind).toEqual({ review_pending: 5000, baseline_pending: 1 });
+  });
+
+  it("rejects a repeated cursor instead of returning a truncated summary", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        const cursor = url.searchParams.get("cursor") ?? "";
+        return new Response(
+          JSON.stringify({
+            items: cursor
+              ? [{ id: "notice-2", type: "sync_failed", state: "unread" }]
+              : [{ id: "notice-1", type: "review_pending", state: "unread" }],
+            next_cursor: "loop-cursor",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    await expect(fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).rejects.toThrow(/repeated a cursor/);
+  });
+
+  it("rejects when a later page fails instead of showing partial counts", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        calls += 1;
+        if (url.searchParams.get("cursor")) {
+          return new Response(
+            JSON.stringify({ error: { code: "INTERNAL", message: "page failed" } }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "notice-1", type: "review_pending", state: "unread" }],
+            next_cursor: "c2",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    await expect(fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE)).rejects.toBeInstanceOf(ApiError);
+    expect(calls).toBe(2);
+  });
+
+  it("cancels the unread summary walk when the signal aborts", async () => {
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        controller.abort();
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "notice-1", type: "review_pending", state: "unread" }],
+            next_cursor: "c2",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    await expect(
+      fetchNoticeUnreadSummary(WORKSPACE_A_SCOPE, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 });
 

@@ -78,8 +78,8 @@
       "recipient": "Destinatário",
       "businessObject": "Objeto relacionado",
       "eventId": "ID do evento",
-      "eventType": "Tipo de evento",
-      "source": "Origem",
+      "eventType": "Tipo de evento (técnico)",
+      "source": "Origem (técnico)",
       "occurredAt": "Ocorrido em",
       "receivedAt": "Recebido em",
       "readAt": "Lido em",
@@ -92,7 +92,10 @@
       "label": "Avisos no aplicativo, {{count}} não lidos"
     },
     "summary": {
-      "unreadTotal": "{{count}} não lidos"
+      "unreadTotal": "{{count}} não lidos",
+      "loading": "Contando não lidos...",
+      "unavailable": "Resumo de não lidos indisponível",
+      "unavailableHint": "Atualize para tentar novamente."
     },
     "empty": {
       "title": "Nenhum aviso",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "Não foi possível carregar mais avisos.",
     "markError": "Não foi possível marcar o aviso como lido.",
-    "conflict": "Este aviso mudou no servidor. Recarregue a lista e tente novamente."
+    "conflict": "Este aviso mudou no servidor. Recarregue a lista e tente novamente.",
+    "objectKind": {
+      "requirement": "Requisito",
+      "handover": "Transferência",
+      "gate": "Verificação de etapa",
+      "acceptance": "Aceitação",
+      "review": "Revisão",
+      "baseline": "Linha de base",
+      "change": "Solicitação de alteração",
+      "iteration": "Iteração",
+      "release": "Versão",
+      "story": "História",
+      "epic": "Épico",
+      "task": "Tarefa",
+      "sync": "Sincronização",
+      "sync_record": "Registro de sincronização",
+      "execution": "Execução",
+      "agent": "Agente",
+      "event": "Evento",
+      "unknown": "Objeto"
+    }
   }
 }

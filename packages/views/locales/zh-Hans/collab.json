@@ -78,8 +78,8 @@
       "recipient": "收件人",
       "businessObject": "关联对象",
       "eventId": "事件编号",
-      "eventType": "事件类型",
-      "source": "消息来源",
+      "eventType": "事件类型（技术信息）",
+      "source": "消息来源（技术信息）",
       "occurredAt": "发生时间",
       "receivedAt": "接收时间",
       "readAt": "已读时间",
@@ -92,7 +92,10 @@
       "label": "站内信与通知，{{count}} 条未读"
     },
     "summary": {
-      "unreadTotal": "{{count}} 条未读"
+      "unreadTotal": "{{count}} 条未读",
+      "loading": "正在统计未读...",
+      "unavailable": "未读统计不可用",
+      "unavailableHint": "请点击刷新重试。"
     },
     "empty": {
       "title": "暂无消息",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "加载更多消息失败。",
     "markError": "标记已读失败。",
-    "conflict": "该消息已在服务端变更，请重新加载后重试。"
+    "conflict": "该消息已在服务端变更，请重新加载后重试。",
+    "objectKind": {
+      "requirement": "需求",
+      "handover": "交接单",
+      "gate": "阶段检查",
+      "acceptance": "验收单",
+      "review": "评审",
+      "baseline": "基线",
+      "change": "变更申请",
+      "iteration": "迭代",
+      "release": "版本",
+      "story": "故事",
+      "epic": "史诗",
+      "task": "任务",
+      "sync": "同步",
+      "sync_record": "同步记录",
+      "execution": "执行",
+      "agent": "Agent",
+      "event": "事件",
+      "unknown": "对象"
+    }
   }
 }

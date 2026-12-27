@@ -78,8 +78,8 @@
       "recipient": "수신자",
       "businessObject": "관련 객체",
       "eventId": "이벤트 ID",
-      "eventType": "이벤트 유형",
-      "source": "출처",
+      "eventType": "이벤트 유형(기술 정보)",
+      "source": "알림 출처(기술 정보)",
       "occurredAt": "발생 시간",
       "receivedAt": "수신 시간",
       "readAt": "읽은 시간",
@@ -92,7 +92,10 @@
       "label": "인앱 알림, 읽지 않음 {{count}}개"
     },
     "summary": {
-      "unreadTotal": "읽지 않음 {{count}}개"
+      "unreadTotal": "읽지 않음 {{count}}개",
+      "loading": "읽지 않은 알림 집계 중...",
+      "unavailable": "읽지 않은 알림 요약을 사용할 수 없습니다",
+      "unavailableHint": "새로고침 후 다시 시도하세요."
     },
     "empty": {
       "title": "알림이 없습니다",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "알림을 더 불러오지 못했습니다.",
     "markError": "알림을 읽음으로 표시하지 못했습니다.",
-    "conflict": "이 알림이 서버에서 변경되었습니다. 목록을 다시 불러온 뒤 시도하세요."
+    "conflict": "이 알림이 서버에서 변경되었습니다. 목록을 다시 불러온 뒤 시도하세요.",
+    "objectKind": {
+      "requirement": "요구사항",
+      "handover": "인수인계",
+      "gate": "게이트 점검",
+      "acceptance": "인수",
+      "review": "검토",
+      "baseline": "기준선",
+      "change": "변경 요청",
+      "iteration": "이터레이션",
+      "release": "릴리스",
+      "story": "스토리",
+      "epic": "에픽",
+      "task": "태스크",
+      "sync": "동기화",
+      "sync_record": "동기화 레코드",
+      "execution": "실행",
+      "agent": "Agent",
+      "event": "이벤트",
+      "unknown": "객체"
+    }
   }
 }

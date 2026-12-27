@@ -8,6 +8,12 @@ export interface MarkNoticeReadVariables {
   /** Current notice rev, sent as If-Match. */
   rev: number;
   idempotencyKey: string;
+  /**
+   * Cache context captured when the request started. Settle invalidation must
+   * target the originating context so a late response from a previous user,
+   * tenant, workspace, or permission version cannot refetch the new page.
+   */
+  cacheContext?: CollabNoticesCacheContext;
 }
 
 /** Opaque Idempotency-Key (1–255 chars) for notice contract writes. */
@@ -30,7 +36,9 @@ export function useMarkNoticeReadMutation(ctx: CollabNoticesCacheContext) {
   return useMutation<NoticeReadEnvelope, unknown, MarkNoticeReadVariables>({
     mutationFn: ({ noticeId, rev, idempotencyKey }) =>
       collabNoticesApi.markNoticeRead(noticeId, { rev, idempotencyKey }),
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: collabNoticesKeys.all(ctx) }),
+    onSettled: (_data, _error, variables) =>
+      queryClient.invalidateQueries({
+        queryKey: collabNoticesKeys.all(variables?.cacheContext ?? ctx),
+      }),
   });
 }

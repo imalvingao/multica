@@ -88,7 +88,7 @@ export function noticeUnreadSummaryOptions(
   return queryOptions<NoticeUnreadSummary>({
     queryKey: collabNoticesKeys.unreadSummary(ctx, limit),
     queryFn: ({ signal }) =>
-      fetchNoticeUnreadSummary(input.scope, { limit, maxPages: 10, signal }),
+      fetchNoticeUnreadSummary(input.scope, { limit, signal }),
   });
 }
 

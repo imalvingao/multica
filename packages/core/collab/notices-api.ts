@@ -97,23 +97,28 @@ export interface NoticeUnreadSummary {
 
 /**
  * Derives the unread total and per-kind counts. There is no dedicated unread
- * count endpoint in contract v0.1, so this walks the unread list pages and
- * deduplicates by notice id; a server-provided `unread_count` overrides the
- * walked total when present.
+ * count endpoint in contract v0.1, so this walks every unread list page until
+ * `next_cursor` is empty and deduplicates by notice id. A repeated cursor or a
+ * failed page rejects instead of returning a silently truncated summary; the
+ * caller must not present an incomplete walk as a complete unread count. A
+ * server-provided `unread_count` overrides the walked total when present.
  */
 export async function fetchNoticeUnreadSummary(
   scope: NoticeScope,
-  options?: { limit?: number; maxPages?: number; signal?: AbortSignal },
+  options?: { limit?: number; signal?: AbortSignal },
 ): Promise<NoticeUnreadSummary> {
   const limit = Math.min(500, Math.max(1, options?.limit ?? 500));
-  const maxPages = options?.maxPages ?? 10;
   const seen = new Set<string>();
+  const seenCursors = new Set<string>();
   const byKind: Record<string, number> = {};
   let total: number | undefined;
   let cursor = "";
   let page = 0;
 
-  while (page < maxPages) {
+  while (true) {
+    if (options?.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
     const list = await collabNoticesApi.listNotices(
       { scope, state: "unread", cursor: cursor || undefined, limit },
       { signal: options?.signal },
@@ -128,8 +133,13 @@ export async function fetchNoticeUnreadSummary(
       seen.add(key);
       byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
     }
-    if (!list.next_cursor || list.next_cursor === cursor) break;
-    cursor = list.next_cursor;
+    const nextCursor = list.next_cursor;
+    if (!nextCursor) break;
+    if (nextCursor === cursor || seenCursors.has(nextCursor)) {
+      throw new Error("notice unread summary pagination repeated a cursor");
+    }
+    seenCursors.add(cursor);
+    cursor = nextCursor;
   }
 
   const walked = seen.size;

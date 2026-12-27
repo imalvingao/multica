@@ -99,15 +99,28 @@ export function NoticeStateBadge({ state }: { state: "unread" | "read" }) {
   );
 }
 
-/** Short business object reference for list rows. */
-export function noticeObjectSummary(
-  notice: Pick<Notice, "target_kind" | "target_id">,
-  length = 12,
+/** Localized business object kind (e.g. handover → 交接单 / Handover). */
+export function noticeObjectKindLabel(
+  notice: Pick<Notice, "target_kind">,
+  label: (key: string, fallback?: string) => string,
 ): string {
-  const kind = notice.target_kind.trim();
-  const id = notice.target_id.trim();
-  if (kind && id) return `${kind} · ${shortId(id, length)}`;
-  return kind || (id ? shortId(id, length) : "");
+  const kind = notice.target_kind.trim().toLowerCase();
+  return kind ? label(`notices.objectKind.${kind}`, kind) : "";
+}
+
+/**
+ * Localized primary title for a notice row or detail header. The T-14a wire
+ * carries no title/body, so the title is composed from the localized notice
+ * kind and business object kind; a short object id stays auxiliary metadata.
+ */
+export function noticeDisplayTitle(
+  notice: Pick<Notice, "title" | "kind" | "target_kind">,
+  label: (key: string, fallback?: string) => string,
+): string {
+  if (notice.title) return notice.title;
+  const kindLabel = label(`notices.kind.${notice.kind}`, notice.kind);
+  const objectLabel = noticeObjectKindLabel(notice, label);
+  return objectLabel ? `${kindLabel} · ${objectLabel}` : kindLabel;
 }
 
 export function formatDateTime(value: string | null | undefined): string {

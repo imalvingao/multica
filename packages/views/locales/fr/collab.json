@@ -78,8 +78,8 @@
       "recipient": "Destinataire",
       "businessObject": "Objet concerné",
       "eventId": "ID d'événement",
-      "eventType": "Type d'événement",
-      "source": "Source",
+      "eventType": "Type d'événement (technique)",
+      "source": "Source (technique)",
       "occurredAt": "Survenu le",
       "receivedAt": "Reçu le",
       "readAt": "Lu le",
@@ -92,7 +92,10 @@
       "label": "Notifications internes, {{count}} non lues"
     },
     "summary": {
-      "unreadTotal": "{{count}} non lues"
+      "unreadTotal": "{{count}} non lues",
+      "loading": "Comptage des non lus...",
+      "unavailable": "Résumé des non lus indisponible",
+      "unavailableHint": "Actualisez pour réessayer."
     },
     "empty": {
       "title": "Aucun avis",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "Impossible de charger plus d'avis.",
     "markError": "Impossible de marquer l'avis comme lu.",
-    "conflict": "Cet avis a changé sur le serveur. Rechargez la liste et réessayez."
+    "conflict": "Cet avis a changé sur le serveur. Rechargez la liste et réessayez.",
+    "objectKind": {
+      "requirement": "Exigence",
+      "handover": "Passation",
+      "gate": "Contrôle d'étape",
+      "acceptance": "Acceptation",
+      "review": "Revue",
+      "baseline": "Référence de base",
+      "change": "Demande de modification",
+      "iteration": "Itération",
+      "release": "Version",
+      "story": "Récit",
+      "epic": "Épopée",
+      "task": "Tâche",
+      "sync": "Synchronisation",
+      "sync_record": "Enregistrement de synchronisation",
+      "execution": "Exécution",
+      "agent": "Agent",
+      "event": "Événement",
+      "unknown": "Objet"
+    }
   }
 }

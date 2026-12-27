@@ -78,8 +78,8 @@
       "recipient": "受信者",
       "businessObject": "関連オブジェクト",
       "eventId": "イベント ID",
-      "eventType": "イベント種別",
-      "source": "通知元",
+      "eventType": "イベント種別（技術情報）",
+      "source": "通知元（技術情報）",
       "occurredAt": "発生日時",
       "receivedAt": "受信日時",
       "readAt": "既読日時",
@@ -92,7 +92,10 @@
       "label": "アプリ内通知、未読 {{count}} 件"
     },
     "summary": {
-      "unreadTotal": "未読 {{count}} 件"
+      "unreadTotal": "未読 {{count}} 件",
+      "loading": "未読を集計中...",
+      "unavailable": "未読概要を取得できません",
+      "unavailableHint": "更新して再試行してください。"
     },
     "empty": {
       "title": "通知はありません",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "通知の追加読み込みに失敗しました。",
     "markError": "既読にできませんでした。",
-    "conflict": "この通知はサーバー側で変更されました。再読み込みして再試行してください。"
+    "conflict": "この通知はサーバー側で変更されました。再読み込みして再試行してください。",
+    "objectKind": {
+      "requirement": "要件",
+      "handover": "引き継ぎ",
+      "gate": "ゲートチェック",
+      "acceptance": "受入",
+      "review": "レビュー",
+      "baseline": "ベースライン",
+      "change": "変更申請",
+      "iteration": "イテレーション",
+      "release": "リリース",
+      "story": "ストーリー",
+      "epic": "エピック",
+      "task": "タスク",
+      "sync": "同期",
+      "sync_record": "同期レコード",
+      "execution": "実行",
+      "agent": "Agent",
+      "event": "イベント",
+      "unknown": "オブジェクト"
+    }
   }
 }

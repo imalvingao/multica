@@ -48,7 +48,7 @@ import {
   type Notice,
 } from "@multica/core/collab/notices-schema";
 import { cn } from "@multica/ui/lib/utils";
-import { AppLink } from "../navigation";
+import { AppLink, useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import {
   EmptyBlock,
@@ -59,7 +59,8 @@ import {
   NoticeStateBadge,
   PageHeader,
   formatDateTime,
-  noticeObjectSummary,
+  noticeDisplayTitle,
+  noticeObjectKindLabel,
   shortId,
   useNoticeErrorText,
   useNoticeLabel,
@@ -104,9 +105,23 @@ export function CollabNoticesPage({
   const label = useNoticeLabel();
   const errorText = useNoticeErrorText();
   const queryClient = useQueryClient();
+  const navigation = useNavigation();
 
   const canRead = permissions?.readNotices ?? true;
   const canMarkFromProps = permissions?.markRead ?? canRead;
+  const baseContextKey = JSON.stringify([
+    userId ?? "anonymous",
+    tenantId,
+    workspaceId,
+    projectId ?? "",
+  ]);
+  const contextKey = JSON.stringify([
+    userId ?? "anonymous",
+    tenantId,
+    workspaceId,
+    projectId ?? "",
+    permissionVersion ?? 0,
+  ]);
 
   const cacheCtx = React.useMemo<CollabNoticesCacheContext>(
     () => ({ userId: userId ?? "anonymous", tenantId, workspaceId, projectId, permissionVersion }),
@@ -131,6 +146,11 @@ export function CollabNoticesPage({
   // Reuse one Idempotency-Key for an uncertain attempt of the same notice rev.
   const idempotencyKeysRef = React.useRef(new Map<string, string>());
   const mountedRef = React.useRef(true);
+  const contextKeyRef = React.useRef(contextKey);
+  contextKeyRef.current = contextKey;
+  const onPermissionRefreshRef = React.useRef(onPermissionRefresh);
+  onPermissionRefreshRef.current = onPermissionRefresh;
+  const listRefreshRequestedRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -188,6 +208,16 @@ export function CollabNoticesPage({
 
   const notices = flattenNoticePages(listQuery.data?.pages);
   const summary = summaryQuery.data;
+  // A first-load 403 means the caller cannot read notices in this context.
+  // A later refetch 403 (for example after a denied mark-read) keeps the
+  // loaded page and its denial note instead of blanking the inbox.
+  const listForbidden =
+    listQuery.isError && !listQuery.data && isNoticeForbiddenError(listQuery.error);
+  const summaryForbidden =
+    summaryQuery.isError &&
+    summary === undefined &&
+    isNoticeForbiddenError(summaryQuery.error);
+  const runtimeForbidden = listForbidden || summaryForbidden;
   const selectedNotice = selectedId
     ? notices.find((notice) => notice.id === selectedId) ?? null
     : null;
@@ -197,6 +227,21 @@ export function CollabNoticesPage({
     ? (markReadMutation.variables?.noticeId ?? null)
     : null;
   const canMark = canMarkFromProps && !markDenied;
+
+  // A runtime 403 switches the page to the same forbidden state as
+  // `canRead=false`. Ask the host to refresh permissions once per context so a
+  // still-denied refresh cannot loop; a successful list load re-arms it.
+  React.useEffect(() => {
+    if (listQuery.isSuccess && !summaryQuery.isError) {
+      listRefreshRequestedRef.current = null;
+    }
+  }, [baseContextKey, listQuery.isSuccess, summaryQuery.isError]);
+  React.useEffect(() => {
+    if (!runtimeForbidden) return;
+    if (listRefreshRequestedRef.current === baseContextKey) return;
+    listRefreshRequestedRef.current = baseContextKey;
+    onPermissionRefreshRef.current?.();
+  }, [baseContextKey, runtimeForbidden]);
 
   function resetSelection() {
     setSelectedId(null);
@@ -221,8 +266,12 @@ export function CollabNoticesPage({
     resetSelection();
   }
 
-  function markNoticeRead(notice: Notice) {
-    if (!canMark || notice.state === "read" || markReadMutation.isPending) return;
+  function markNoticeRead(notice: Notice): Promise<boolean> {
+    if (!canMark || notice.state === "read" || markReadMutation.isPending) {
+      return Promise.resolve(false);
+    }
+    const requestContext = contextKey;
+    const requestCacheContext = cacheCtx;
     const keyId = `${notice.id}:${notice.rev}`;
     let idempotencyKey = idempotencyKeysRef.current.get(keyId);
     if (!idempotencyKey) {
@@ -230,37 +279,67 @@ export function CollabNoticesPage({
       idempotencyKeysRef.current.set(keyId, idempotencyKey);
     }
     setMarkError(null);
-    void markReadMutation
-      .mutateAsync({ noticeId: notice.id, rev: notice.rev, idempotencyKey })
+    return markReadMutation
+      .mutateAsync({
+        noticeId: notice.id,
+        rev: notice.rev,
+        idempotencyKey,
+        cacheContext: requestCacheContext,
+      })
       .then(
         () => {
+          if (contextKeyRef.current !== requestContext) return false;
           idempotencyKeysRef.current.delete(keyId);
-          if (!mountedRef.current) return;
+          if (!mountedRef.current) return false;
           setMarkError((current) => (current?.noticeId === notice.id ? null : current));
+          return true;
         },
         (error: unknown) => {
+          // A late rejection from a previous context must not disable or
+          // refresh the page that replaced it.
+          if (contextKeyRef.current !== requestContext) return false;
           if (isNoticeForbiddenError(error)) {
             idempotencyKeysRef.current.delete(keyId);
             if (mountedRef.current) {
               setMarkDenied(true);
               setMarkError(null);
             }
-            onPermissionRefresh?.();
-            return;
+            onPermissionRefreshRef.current?.();
+            return false;
           }
           if (!isNoticeRetryableError(error)) {
             idempotencyKeysRef.current.delete(keyId);
           }
-          if (!mountedRef.current) return;
+          if (!mountedRef.current) return false;
           setMarkError({ noticeId: notice.id, error });
+          return false;
         },
       );
   }
 
-  function handleJump(notice: Notice) {
-    if (notice.state === "unread" && canMark) {
-      markNoticeRead(notice);
+  function handleJump(
+    notice: Notice,
+    href: string,
+    event: React.MouseEvent<HTMLAnchorElement>,
+  ) {
+    if (notice.state !== "unread" || !canMark || markReadMutation.isPending) return;
+    // Modified clicks keep their native new-tab/window behavior.
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return;
     }
+    event.preventDefault();
+    const requestContext = contextKey;
+    void markNoticeRead(notice).then((marked) => {
+      if (!marked) return;
+      if (!mountedRef.current || contextKeyRef.current !== requestContext) return;
+      navigation.push(href);
+    });
   }
 
   function reloadAfterConflict() {
@@ -269,7 +348,7 @@ export function CollabNoticesPage({
     void summaryQuery.refetch();
   }
 
-  if (!canRead) {
+  if (!canRead || runtimeForbidden) {
     return (
       <div className="flex flex-col gap-4" data-testid="collab-notices-page">
         <PageHeader
@@ -284,7 +363,8 @@ export function CollabNoticesPage({
     );
   }
 
-  const unreadTotal = summary?.total ?? 0;
+  const summaryUnavailable = summaryQuery.isError;
+  const summaryReady = summary !== undefined && !summaryUnavailable;
   const markErrorIsConflict = markError ? isNoticeConflictError(markError.error) : false;
   const markErrorMessage = markError
     ? markErrorIsConflict
@@ -301,12 +381,22 @@ export function CollabNoticesPage({
         subtitle={t(($) => $.notices.page.subtitle)}
         actions={
           <>
-            <Badge
-              variant={unreadTotal > 0 ? "default" : "neutral"}
-              data-testid="notices-unread-total"
-            >
-              {t(($) => $.notices.summary.unreadTotal, { count: unreadTotal })}
-            </Badge>
+            {summaryUnavailable ? (
+              <Badge variant="destructive" data-testid="notices-unread-total">
+                {t(($) => $.notices.summary.unavailable)}
+              </Badge>
+            ) : summaryReady ? (
+              <Badge
+                variant={summary.total > 0 ? "default" : "neutral"}
+                data-testid="notices-unread-total"
+              >
+                {t(($) => $.notices.summary.unreadTotal, { count: summary.total })}
+              </Badge>
+            ) : (
+              <Badge variant="neutral" data-testid="notices-unread-total">
+                {t(($) => $.notices.summary.loading)}
+              </Badge>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -349,7 +439,7 @@ export function CollabNoticesPage({
         </div>
         <div className="flex flex-wrap gap-2">
           {COLLAB_NOTICE_KINDS.map((kind) => {
-            const count = summary?.byKind[kind] ?? 0;
+            const count = summaryReady ? (summary.byKind[kind] ?? 0) : null;
             const active = stateFilter === "unread" && kindFilter === kind;
             return (
               <Button
@@ -361,12 +451,27 @@ export function CollabNoticesPage({
                 onClick={() => selectTodoKind(kind)}
               >
                 <span>{label(`notices.kind.${kind}`, kind)}</span>
-                <Badge variant={count > 0 ? "default" : "neutral"} size="sm" count={count} />
+                {count !== null ? (
+                  <Badge variant={count > 0 ? "default" : "neutral"} size="sm" count={count} />
+                ) : (
+                  <Badge variant="neutral" size="sm">
+                    {summaryUnavailable ? "—" : "..."}
+                  </Badge>
+                )}
               </Button>
             );
           })}
         </div>
-        {summary && unreadTotal === 0 ? (
+        {summaryUnavailable ? (
+          <p
+            role="alert"
+            data-testid="notices-summary-error"
+            className="text-caption text-destructive"
+          >
+            {t(($) => $.notices.summary.unavailable)}. {t(($) => $.notices.summary.unavailableHint)}
+          </p>
+        ) : null}
+        {summaryReady && summary.total === 0 ? (
           <p className="text-caption text-muted-foreground" data-testid="notices-todo-empty">
             {t(($) => $.notices.todo.empty)}
           </p>
@@ -490,10 +595,10 @@ export function CollabNoticesPage({
                     {notices.map((notice) => {
                       const pending = pendingNoticeId === notice.id;
                       const selected = notice.id === selectedId;
-                      const kindLabel = label(`notices.kind.${notice.kind}`, notice.kind);
-                      const objectSummary = noticeObjectSummary(notice);
-                      const rowTitle = notice.title || objectSummary || kindLabel;
-                      const rowSummary = notice.body || "";
+                      const rowTitle = noticeDisplayTitle(notice, label);
+                      const rowSummary =
+                        notice.body ||
+                        (notice.target_id ? shortId(notice.target_id, 12) : "");
                       return (
                         <TableRow
                           key={notice.id}
@@ -511,7 +616,11 @@ export function CollabNoticesPage({
                                 {rowTitle}
                               </button>
                               {rowSummary ? (
-                                <span className="line-clamp-2 text-caption text-muted-foreground">
+                                <span
+                                  data-testid={`notice-meta-${notice.id}`}
+                                  title={notice.target_id || undefined}
+                                  className="line-clamp-2 text-caption text-muted-foreground"
+                                >
                                   {rowSummary}
                                 </span>
                               ) : null}
@@ -610,8 +719,12 @@ function NoticeDetail({
   canMark: boolean;
   pending: boolean;
   pendingAny: boolean;
-  onMarkRead: (notice: Notice) => void;
-  onJump: (notice: Notice) => void;
+  onMarkRead: (notice: Notice) => unknown;
+  onJump: (
+    notice: Notice,
+    href: string,
+    event: React.MouseEvent<HTMLAnchorElement>,
+  ) => void;
 }) {
   const { t } = useT("collab");
   const label = useNoticeLabel();
@@ -632,10 +745,12 @@ function NoticeDetail({
   }
 
   const href = resolveNoticeLink(notice, { workspaceSlug });
-  const kindLabel = label(`notices.kind.${notice.kind}`, notice.kind);
+  const objectLabel = noticeObjectKindLabel(notice, label);
   const businessObject = notice.target_id
-    ? `${notice.target_kind || "—"} · ${notice.target_id}`
-    : notice.target_kind || "—";
+    ? objectLabel
+      ? `${objectLabel} · ${notice.target_id}`
+      : notice.target_id
+    : objectLabel || notice.target_kind || "—";
 
   return (
     <Card data-testid="notice-detail">
@@ -644,7 +759,7 @@ function NoticeDetail({
           <NoticeKindBadge kind={notice.kind} />
           <NoticeStateBadge state={notice.state} />
         </div>
-        <CardTitle className="break-words">{notice.title || kindLabel}</CardTitle>
+        <CardTitle className="break-words">{noticeDisplayTitle(notice, label)}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {notice.body ? (
@@ -703,7 +818,7 @@ function NoticeDetail({
               href={href}
               data-testid="notice-jump"
               className={cn(buttonVariants({ variant: "brand", size: "sm" }))}
-              onClick={() => onJump(notice)}
+              onClick={(event) => onJump(notice, href, event)}
             >
               <ExternalLink />
               {t(($) => $.notices.actions.jump)}

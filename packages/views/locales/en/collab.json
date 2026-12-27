@@ -78,8 +78,8 @@
       "recipient": "Recipient",
       "businessObject": "Related object",
       "eventId": "Event ID",
-      "eventType": "Event type",
-      "source": "Source",
+      "eventType": "Event type (technical)",
+      "source": "Source (technical)",
       "occurredAt": "Occurred at",
       "receivedAt": "Received at",
       "readAt": "Read at",
@@ -92,7 +92,10 @@
       "label": "In-app notices, {{count}} unread"
     },
     "summary": {
-      "unreadTotal": "{{count}} unread"
+      "unreadTotal": "{{count}} unread",
+      "loading": "Counting unread...",
+      "unavailable": "Unread summary unavailable",
+      "unavailableHint": "Refresh to retry."
     },
     "empty": {
       "title": "No notices",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "Could not load more notices.",
     "markError": "Could not mark the notice as read.",
-    "conflict": "This notice changed on the server. Reload the list and try again."
+    "conflict": "This notice changed on the server. Reload the list and try again.",
+    "objectKind": {
+      "requirement": "Requirement",
+      "handover": "Handover",
+      "gate": "Gate check",
+      "acceptance": "Acceptance",
+      "review": "Review",
+      "baseline": "Baseline",
+      "change": "Change request",
+      "iteration": "Iteration",
+      "release": "Release",
+      "story": "Story",
+      "epic": "Epic",
+      "task": "Task",
+      "sync": "Sync",
+      "sync_record": "Sync record",
+      "execution": "Execution",
+      "agent": "Agent",
+      "event": "Event",
+      "unknown": "Object"
+    }
   }
 }

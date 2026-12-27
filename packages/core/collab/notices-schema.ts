@@ -409,12 +409,70 @@ export function sanitizeNoticePath(value: string | null | undefined): string | n
   return raw;
 }
 
-function withWorkspacePrefix(path: string, workspaceSlug?: string | null): string {
+/**
+ * Normalizes an in-app notice path to the active workspace's collab route.
+ * Only paths under `/collab/...` (or already scoped to the active workspace as
+ * `/{workspaceSlug}/collab/...`) are accepted; any other path is rejected so a
+ * notice cannot jump into another workspace or surface. Valid query strings are
+ * preserved (for example `/collab/sync?event=123`).
+ */
+function normalizeWorkspaceCollabPath(
+  value: string,
+  workspaceSlug?: string | null,
+): string | null {
+  const safe = sanitizeNoticePath(value);
+  if (!safe) return null;
+  // Validate encoded path segments before the URL parser collapses dot segments.
+  const rawPath = safe.split(/[?#]/, 1)[0] ?? "";
+  let rawDecodedPath: string;
+  try {
+    rawDecodedPath = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (rawDecodedPath.includes("\\") || rawDecodedPath.includes("//")) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(rawDecodedPath)) return null;
+  if (
+    rawDecodedPath
+      .split("/")
+      .some((segment) => segment === "." || segment === "..")
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(safe, "https://collab.invalid");
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== "https://collab.invalid") return null;
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  if (decodedPath.includes("\\") || decodedPath.includes("//")) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(decodedPath)) return null;
+  if (decodedPath.split("/").some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
+
   const slug = workspaceSlug?.trim().replace(/^\/+|\/+$/g, "");
-  if (!slug) return path;
-  if (path === `/${slug}` || path.startsWith(`/${slug}/`)) return path;
-  if (path === "/collab" || path.startsWith("/collab/")) return `/${slug}${path}`;
-  return path;
+  const pathname = parsed.pathname;
+  if (pathname === "/collab" || pathname.startsWith("/collab/")) {
+    const scoped = slug ? `/${slug}${pathname}` : pathname;
+    return `${scoped}${parsed.search}`;
+  }
+  if (
+    slug &&
+    (pathname === `/${slug}/collab` || pathname.startsWith(`/${slug}/collab/`))
+  ) {
+    return `${pathname}${parsed.search}`;
+  }
+  return null;
 }
 
 export interface ResolveNoticeLinkOptions {
@@ -422,31 +480,31 @@ export interface ResolveNoticeLinkOptions {
 }
 
 /**
- * Resolves the jump target for a notice: an explicit safe in-app link wins;
- * otherwise the route is derived from the notice's business object (`target`)
- * or its kind's section. Returns null when nothing valid can be linked.
+ * Resolves the jump target for a notice: an explicit in-app link must point to
+ * a collab route of the active workspace and is returned as-is (or null when
+ * invalid, without falling back to the object). Only when no link is present
+ * does the route fall back to the notice's business object or kind section.
  */
 export function resolveNoticeLink(
   notice: Pick<Notice, "link" | "target_kind" | "target_id" | "kind">,
   options: ResolveNoticeLinkOptions = {},
 ): string | null {
-  const explicit = sanitizeNoticePath(notice.link);
-  if (explicit) return withWorkspacePrefix(explicit, options.workspaceSlug);
+  const explicitRaw = typeof notice.link === "string" ? notice.link.trim() : "";
+  if (explicitRaw) {
+    return normalizeWorkspaceCollabPath(explicitRaw, options.workspaceSlug);
+  }
 
   const targetKind = (notice.target_kind || "").trim().toLowerCase();
   const section = TARGET_SECTION[targetKind];
   const targetId = (notice.target_id || "").trim();
   if (section) {
-    if (targetId) {
-      return withWorkspacePrefix(
-        `/collab/${section}/${encodeURIComponent(targetId)}`,
-        options.workspaceSlug,
-      );
-    }
-    return withWorkspacePrefix(`/collab/${section}`, options.workspaceSlug);
+    const path = targetId
+      ? `/collab/${section}/${encodeURIComponent(targetId)}`
+      : `/collab/${section}`;
+    return normalizeWorkspaceCollabPath(path, options.workspaceSlug);
   }
   if (targetKind === "event" && targetId) {
-    return withWorkspacePrefix(
+    return normalizeWorkspaceCollabPath(
       `/collab/history?event=${encodeURIComponent(targetId)}`,
       options.workspaceSlug,
     );
@@ -455,7 +513,10 @@ export function resolveNoticeLink(
 
   const fallbackSection = KIND_SECTION[notice.kind];
   if (fallbackSection) {
-    return withWorkspacePrefix(`/collab/${fallbackSection}`, options.workspaceSlug);
+    return normalizeWorkspaceCollabPath(
+      `/collab/${fallbackSection}`,
+      options.workspaceSlug,
+    );
   }
   return null;
 }

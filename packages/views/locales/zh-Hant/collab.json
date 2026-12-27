@@ -78,8 +78,8 @@
       "recipient": "收件人",
       "businessObject": "關聯對象",
       "eventId": "事件編號",
-      "eventType": "事件類型",
-      "source": "訊息來源",
+      "eventType": "事件類型（技術資訊）",
+      "source": "訊息來源（技術資訊）",
       "occurredAt": "發生時間",
       "receivedAt": "接收時間",
       "readAt": "已讀時間",
@@ -92,7 +92,10 @@
       "label": "站內信與通知，{{count}} 則未讀"
     },
     "summary": {
-      "unreadTotal": "{{count}} 則未讀"
+      "unreadTotal": "{{count}} 則未讀",
+      "loading": "正在統計未讀...",
+      "unavailable": "未讀統計不可用",
+      "unavailableHint": "請點擊重新整理後重試。"
     },
     "empty": {
       "title": "目前沒有訊息",
@@ -104,6 +107,26 @@
     },
     "loadMoreError": "載入更多訊息失敗。",
     "markError": "標記已讀失敗。",
-    "conflict": "此訊息已在伺服器端變更，請重新載入後重試。"
+    "conflict": "此訊息已在伺服器端變更，請重新載入後重試。",
+    "objectKind": {
+      "requirement": "需求",
+      "handover": "交接單",
+      "gate": "階段檢查",
+      "acceptance": "驗收單",
+      "review": "評審",
+      "baseline": "基線",
+      "change": "變更申請",
+      "iteration": "迭代",
+      "release": "版本",
+      "story": "故事",
+      "epic": "史詩",
+      "task": "任務",
+      "sync": "同步",
+      "sync_record": "同步記錄",
+      "execution": "執行",
+      "agent": "Agent",
+      "event": "事件",
+      "unknown": "對象"
+    }
   }
 }
