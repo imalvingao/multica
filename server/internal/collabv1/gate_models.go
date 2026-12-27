@@ -294,12 +294,15 @@ func gateCountersignSatisfied(roster GateRoster, mode string, votes []GateVoteRe
 	return true
 }
 
+// gateExecutorID returns the recorded actual human executor used for
+// separation of duties. Human submissions persist their submitter in
+// actual_executor_user_id; pure agent submissions without a recorded executor
+// and manual reopens preserving an empty executor have no SoD executor subject.
+// CreatedBy is attribution only and must not be inferred as the executor: on a
+// reopened round it identifies the reopening operator, not the executor.
 func gateExecutorID(rec GateRecord) string {
 	if exec := strings.ToLower(strings.TrimSpace(rec.ActualExecutor)); ValidUUID(exec) {
 		return exec
-	}
-	if rec.CreatedByKind == "user" && ValidUUID(strings.ToLower(strings.TrimSpace(rec.CreatedBy))) {
-		return strings.ToLower(strings.TrimSpace(rec.CreatedBy))
 	}
 	return ""
 }

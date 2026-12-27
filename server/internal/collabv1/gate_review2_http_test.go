@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/multica-ai/multica/server/internal/middleware"
 )
 
 func handoverGateWorkflowConfig(gates ...GateDef) TemplateConfig {
@@ -610,4 +613,510 @@ func TestGateReopenExecutorPreservationTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gateLoaderHookStore fires a deterministic hook after the first GetByID for
+// an armed gate, simulating an interleaving between the route resource loader
+// (which captures ResourceMeta.Rev) and the write handler's own re-read.
+type gateLoaderHookStore struct {
+	GateStore
+	mu      sync.Mutex
+	armedID string
+	hook    func()
+}
+
+func (s *gateLoaderHookStore) arm(id string, hook func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armedID = id
+	s.hook = hook
+}
+
+func (s *gateLoaderHookStore) GetByID(ctx context.Context, id string) (GateRecord, *Error) {
+	rec, err := s.GateStore.GetByID(ctx, id)
+	if err != nil {
+		return rec, err
+	}
+	s.mu.Lock()
+	var hook func()
+	if s.armedID != "" && strings.EqualFold(s.armedID, id) {
+		hook = s.hook
+		s.armedID = ""
+		s.hook = nil
+	}
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return rec, err
+}
+
+func newGateHarnessWithLoaderHook(t *testing.T) (*gateHarness, *gateLoaderHookStore) {
+	t.Helper()
+	base := newReqHarness(t)
+	inner := NewMemoryGateStore()
+	inner.Requirements = base.reqStore
+	h := &gateHarness{reqHarness: base, gates: inner}
+	hooked := &gateLoaderHookStore{GateStore: inner}
+	h.gateSvc = RegisterGateRoutes(base.rt, GateDeps{
+		Gates:        hooked,
+		Requirements: base.reqStore,
+		Templates:    base.store,
+		People:       base.rt.people,
+	})
+	baseTime := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	tick := 0
+	var clockMu sync.Mutex
+	h.gateSvc.Now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		tick++
+		return baseTime.Add(time.Duration(tick) * time.Second)
+	}
+	base.reqSvc.Gates = h.gateSvc
+	base.handoverSvc.Gates = h.gateSvc
+	return h, hooked
+}
+
+func (h *gateHarness) submitGateAsAgentWithExecutor(t *testing.T, p *middleware.Principal, requirementID, stage, proofRef string, executor any) *httptest.ResponseRecorder {
+	t.Helper()
+	payload := map[string]any{
+		"scope":   h.proj1Scope(),
+		"subject": map[string]any{"kind": "requirement", "id": requirementID},
+		"stage":   stage,
+		"proof":   map[string]any{"type": "text", "ref": proofRef},
+	}
+	if executor != nil {
+		payload["actual_executor_user_id"] = executor
+	}
+	return h.doAsPrincipal(http.MethodPost, APIPrefix+"/gates", jsonBody(payload), writeHeaders(h.nextKey("gate-submit-agent-exec"), ""), p)
+}
+
+func memoryGateList(t *testing.T, h *gateHarness, requirementID string) []GateRecord {
+	t.Helper()
+	list, err := h.gates.List(context.Background(), h.tenantA, h.proj1Scope(), GateFilter{SubjectKind: GateSubjectRequirement, SubjectID: requirementID})
+	if err != nil {
+		t.Fatalf("list memory gates: %+v", err)
+	}
+	return list
+}
+
+func TestGateReopenConcurrentPauseIfMatchMemory(t *testing.T) {
+	t.Run("concurrent pause between loader and handler rejects stale if-match", func(t *testing.T) {
+		h, hooked := newGateHarnessWithLoaderHook(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S1", Name: "Paused reopen interleaving", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Memory reopen interleaving", []any{
+			map[string]any{"role": "tech_manager", "users": []string{h.leadA, h.adminA}},
+		})
+		round1 := h.submitGateOK(t, h.memberA, reqID, "S1", map[string]any{"type": "text", "ref": "mem-interleaving-proof"})
+		round1ID := round1["id"].(string)
+		denyID := testUUID(t, 1501)
+		h.policies.Add(Policy{
+			ID: denyID, TenantID: h.tenantA, Scope: h.proj1Scope(), Action: PermGateVote,
+			SubjectKind: SubjectUser, SubjectID: h.adminA, Effect: EffectDeny, Rev: 1,
+		})
+		hooked.arm(round1ID, func() {
+			paused := requirementData(t, decodeSuccess(t, h.getGate(t, h.leadA, round1ID), http.StatusOK))
+			if paused["status"] != GateStatusPaused || paused["rev"] != float64(2) {
+				t.Errorf("interleaved pause = %#v, want paused rev 2", paused)
+			}
+			if _, err := h.policies.DeletePolicy(context.Background(), h.tenantA, denyID, 1); err != nil {
+				t.Errorf("restore checker policy: %+v", err)
+			}
+		})
+
+		rec := h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-interleave-stale"), "1"))
+		assertError(t, rec, http.StatusConflict, CodeRevConflict)
+		if gates := memoryGateList(t, h, reqID); len(gates) != 1 {
+			t.Errorf("gate rows after stale concurrent-pause reopen = %d, want 1", len(gates))
+		}
+		events := h.gates.AllEvents()
+		if len(events) != 2 || events[0].Type != "gate.submitted" || events[1].Type != "gate.paused" {
+			t.Errorf("events after stale concurrent-pause reopen = %+v, want submitted+paused", eventTypes(events))
+		}
+		if len(h.gates.outbox) != 2 {
+			t.Errorf("outbox after stale concurrent-pause reopen = %d, want 2", len(h.gates.outbox))
+		}
+		if len(h.gates.AllNotices()) != 2 {
+			t.Errorf("notices after stale concurrent-pause reopen = %d, want 2", len(h.gates.AllNotices()))
+		}
+		if audits := auditActionsContaining(h, "gate.reopen"); len(audits) != 0 {
+			t.Errorf("stale concurrent-pause reopen emitted audit = %+v", audits)
+		}
+		pausedRow, err := h.gates.GetByID(context.Background(), round1ID)
+		if err != nil || pausedRow.Status != GateStatusPaused || pausedRow.Rev != 2 {
+			t.Fatalf("round1 after stale concurrent-pause reopen = status:%s rev:%d err:%+v", pausedRow.Status, pausedRow.Rev, err)
+		}
+
+		// Retrying against the now-current paused rev succeeds exactly once.
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-interleave-current"), "2"))
+		round2 := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		round2ID := round2["id"].(string)
+		if round2["round"] != float64(2) || round2["previous_gate_id"] != round1ID || round2["status"] != GateStatusPending {
+			t.Fatalf("reopened round2 = %#v", round2)
+		}
+		if gates := memoryGateList(t, h, reqID); len(gates) != 2 {
+			t.Errorf("gate rows after retry = %d, want 2", len(gates))
+		}
+		events = h.gates.AllEvents()
+		if len(events) != 3 || events[2].Type != "gate.resubmitted" {
+			t.Errorf("events after retry = %v, want submitted+paused+resubmitted", eventTypes(events))
+		}
+		if len(h.gates.outbox) != 3 || len(h.gates.AllNotices()) != 4 {
+			t.Errorf("outbox/notices after retry = %d/%d, want 3/4", len(h.gates.outbox), len(h.gates.AllNotices()))
+		}
+		audits := auditActionsContaining(h, "gate.reopen")
+		success := 0
+		for _, a := range audits {
+			if a.Result == "success" {
+				success++
+				if a.Metadata["reopened_from"] != round1ID || a.Metadata["reopened_by"] != h.memberA {
+					t.Errorf("gate.reopen audit metadata = %#v", a.Metadata)
+				}
+			}
+		}
+		if success != 1 {
+			t.Errorf("successful gate.reopen audits after retry = %d, want 1 (%+v)", success, audits)
+		}
+
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-interleave-repeat"), "2"))
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if gates := memoryGateList(t, h, reqID); len(gates) != 2 || len(h.gates.AllEvents()) != 3 || len(h.gates.outbox) != 3 || len(h.gates.AllNotices()) != 4 {
+			t.Errorf("repeated stale-rev reopen mutated state: gates=%d events=%d outbox=%d notices=%d", len(gates), len(h.gates.AllEvents()), len(h.gates.outbox), len(h.gates.AllNotices()))
+		}
+		if r2, err := h.gates.GetByID(context.Background(), round2ID); err != nil || r2.Status != GateStatusPending || r2.Round != 2 {
+			t.Errorf("round2 after repeated stale-rev reopen = status:%s round:%d err:%+v", r2.Status, r2.Round, err)
+		}
+		success = 0
+		for _, a := range auditActionsContaining(h, "gate.reopen") {
+			if a.Result == "success" {
+				success++
+			}
+		}
+		if success != 1 {
+			t.Errorf("successful gate.reopen audits after repeated stale-rev reopen = %d, want 1", success)
+		}
+	})
+
+	t.Run("refresh pause inside reopen rejects stale if-match", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S1", Name: "Refresh paused reopen", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Memory refresh pause reopen", []any{
+			map[string]any{"role": "tech_manager", "users": []string{h.leadA, h.adminA}},
+		})
+		round1 := h.submitGateOK(t, h.memberA, reqID, "S1", map[string]any{"type": "text", "ref": "mem-refresh-proof"})
+		round1ID := round1["id"].(string)
+		denyID := testUUID(t, 1502)
+		h.policies.Add(Policy{
+			ID: denyID, TenantID: h.tenantA, Scope: h.proj1Scope(), Action: PermGateVote,
+			SubjectKind: SubjectUser, SubjectID: h.adminA, Effect: EffectDeny, Rev: 1,
+		})
+
+		// The reopen request itself observes revoked eligibility and pauses the
+		// gate; the handler must reject the now-stale If-Match instead of
+		// reopening with the internally refreshed revision.
+		rec := h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-refresh-stale"), "1"))
+		assertError(t, rec, http.StatusConflict, CodeRevConflict)
+		if gates := memoryGateList(t, h, reqID); len(gates) != 1 {
+			t.Errorf("gate rows after refresh-pause reopen = %d, want 1", len(gates))
+		}
+		events := h.gates.AllEvents()
+		if len(events) != 2 || events[0].Type != "gate.submitted" || events[1].Type != "gate.paused" {
+			t.Errorf("events after refresh-pause reopen = %v, want submitted+paused", eventTypes(events))
+		}
+		if len(h.gates.outbox) != 2 || len(h.gates.AllNotices()) != 2 {
+			t.Errorf("outbox/notices after refresh-pause reopen = %d/%d, want 2/2", len(h.gates.outbox), len(h.gates.AllNotices()))
+		}
+		if audits := auditActionsContaining(h, "gate.reopen"); len(audits) != 0 {
+			t.Errorf("refresh-pause stale reopen emitted audit = %+v", audits)
+		}
+		pausedRow, err := h.gates.GetByID(context.Background(), round1ID)
+		if err != nil || pausedRow.Status != GateStatusPaused || pausedRow.Rev != 2 {
+			t.Fatalf("round1 after refresh-pause reopen = status:%s rev:%d err:%+v", pausedRow.Status, pausedRow.Rev, err)
+		}
+		if _, err := h.policies.DeletePolicy(context.Background(), h.tenantA, denyID, 1); err != nil {
+			t.Fatalf("restore checker policy: %+v", err)
+		}
+
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-refresh-old-rev"), "1"))
+		assertError(t, rec, http.StatusConflict, CodeRevConflict)
+		if len(memoryGateList(t, h, reqID)) != 1 || len(h.gates.AllEvents()) != 2 || len(h.gates.outbox) != 2 || len(h.gates.AllNotices()) != 2 {
+			t.Errorf("old-rev retry after pause mutated state")
+		}
+
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-refresh-current"), "2"))
+		round2 := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		if round2["round"] != float64(2) || round2["previous_gate_id"] != round1ID || round2["status"] != GateStatusPending {
+			t.Fatalf("reopened round2 after refresh pause = %#v", round2)
+		}
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.memberA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-refresh-repeat"), "2"))
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if len(memoryGateList(t, h, reqID)) != 2 || len(h.gates.AllEvents()) != 3 || len(h.gates.outbox) != 3 || len(h.gates.AllNotices()) != 4 {
+			t.Errorf("repeated reopen after refresh pause mutated state")
+		}
+		success := 0
+		for _, a := range auditActionsContaining(h, "gate.reopen") {
+			if a.Result == "success" {
+				success++
+				if a.Metadata["reopened_from"] != round1ID || a.Metadata["reopened_by"] != h.memberA {
+					t.Errorf("refresh gate.reopen audit metadata = %#v", a.Metadata)
+				}
+			}
+		}
+		if success != 1 {
+			t.Errorf("successful refresh gate.reopen audits = %d, want 1", success)
+		}
+	})
+}
+
+func eventTypes(events []GateEvent) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		out = append(out, ev.Type)
+	}
+	return out
+}
+
+func TestGateEmptyExecutorReopenSoDMemory(t *testing.T) {
+	t.Run("pure agent empty executor reopen allows sole checker operator to pass", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S1", Name: "Empty executor reopen", Roles: []string{"tech_manager"}, CountersignMode: GateModeAll, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Memory empty executor reopen", []any{
+			map[string]any{"role": "tech_manager", "users": []string{h.adminA}},
+		})
+		agentP := h.addAgent(t, testUUID(t, 1601), testUUID(t, 1602), h.memberA)
+		round1 := requirementData(t, decodeSuccess(t, h.submitGateAsPrincipal(t, agentP, reqID, "S1", map[string]any{"type": "text", "ref": "mem-empty-agent-proof"}), http.StatusCreated))
+		round1ID := round1["id"].(string)
+		if round1["submitted_by_kind"] != "agent" || round1["submitted_by_user"] != h.memberA {
+			t.Fatalf("pure agent round1 attribution = %#v", round1)
+		}
+		if _, has := round1["actual_executor_user_id"]; has {
+			t.Fatalf("pure agent round1 invented executor: %#v", round1)
+		}
+		denyID := testUUID(t, 1603)
+		h.policies.Add(Policy{
+			ID: denyID, TenantID: h.tenantA, Scope: h.proj1Scope(), Action: PermGateVote,
+			SubjectKind: SubjectUser, SubjectID: h.adminA, Effect: EffectDeny, Rev: 1,
+		})
+		paused := requirementData(t, decodeSuccess(t, h.getGate(t, h.memberA, round1ID), http.StatusOK))
+		if paused["status"] != GateStatusPaused || paused["rev"] != float64(2) {
+			t.Fatalf("paused pure agent round1 = %#v", paused)
+		}
+		if _, err := h.policies.DeletePolicy(context.Background(), h.tenantA, denyID, 1); err != nil {
+			t.Fatalf("restore checker policy: %+v", err)
+		}
+
+		rec := h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.adminA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-empty-reopen"), "2"))
+		round2 := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		round2ID := round2["id"].(string)
+		if round2["round"] != float64(2) || round2["previous_gate_id"] != round1ID || round2["status"] != GateStatusPending {
+			t.Fatalf("reopened empty-executor round2 = %#v", round2)
+		}
+		if round2["created_by"] != h.adminA || round2["submitted_by_kind"] != "user" || round2["submitted_by_user"] != h.adminA {
+			t.Errorf("empty-executor reopen operator attribution = %#v", round2)
+		}
+		if _, has := round2["actual_executor_user_id"]; has {
+			t.Errorf("reopen invented executor from operator: %#v", round2)
+		}
+		stored, err := h.gates.GetByID(context.Background(), round2ID)
+		if err != nil {
+			t.Fatalf("load reopened empty-executor round2: %+v", err)
+		}
+		if stored.ActualExecutor != "" || stored.CreatedBy != h.adminA || stored.CreatedByKind != "user" || stored.SubmittedByUser != h.adminA {
+			t.Errorf("reopened stored attribution = executor:%q created_by:%q kind:%q submitted_by:%q", stored.ActualExecutor, stored.CreatedBy, stored.CreatedByKind, stored.SubmittedByUser)
+		}
+		success := 0
+		for _, a := range auditActionsContaining(h, "gate.reopen") {
+			if a.Result == "success" {
+				success++
+				if a.Metadata["reopened_from"] != round1ID || a.Metadata["reopened_by"] != h.adminA || a.Metadata["actual_executor_user_id"] != "" {
+					t.Errorf("empty-executor gate.reopen audit metadata = %#v", a.Metadata)
+				}
+			}
+		}
+		if success != 1 {
+			t.Errorf("successful gate.reopen audits = %d, want 1", success)
+		}
+
+		// adminA is the sole checker and the reopening operator. The preserved
+		// executor is empty, so SoD must not treat the operator as executor.
+		rec = h.voteGate(t, h.adminA, round2ID, map[string]any{"result": "pass"}, "1")
+		passed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+		if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.adminA {
+			t.Fatalf("sole checker operator vote after empty-executor reopen = %#v", passed)
+		}
+		view := gateViewFromDecision(t, passed)
+		if _, has := view["actual_executor_user_id"]; has {
+			t.Errorf("operator pass invented executor: %#v", view)
+		}
+		afterVote, err := h.gates.GetByID(context.Background(), round2ID)
+		if err != nil {
+			t.Fatalf("load passed round2: %+v", err)
+		}
+		if afterVote.Status != GateStatusPassed || afterVote.ActualExecutor != "" || len(afterVote.Votes) != 1 {
+			t.Fatalf("stored passed round2 = status:%s executor:%q votes:%d", afterVote.Status, afterVote.ActualExecutor, len(afterVote.Votes))
+		}
+		if afterVote.Votes[0].UserID != h.adminA || afterVote.Votes[0].SODOverride || !afterVote.Votes[0].SeparationOfDuties {
+			t.Errorf("operator vote SoD fields = %+v", afterVote.Votes[0])
+		}
+		events := h.gates.AllEvents()
+		if len(events) == 0 || events[len(events)-1].Type != "gate.passed" {
+			t.Errorf("events after operator pass = %v, want trailing gate.passed", eventTypes(events))
+		}
+	})
+
+	t.Run("declared executor preserved and self vote remains denied", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S1", Name: "Declared executor reopen", Roles: []string{"tech_manager"}, CountersignMode: GateModeAny, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Memory declared executor reopen", []any{
+			map[string]any{"role": "tech_manager", "users": []string{h.memberA, h.leadA}},
+		})
+		agentP := h.addAgent(t, testUUID(t, 1611), testUUID(t, 1612), h.memberA)
+		round1 := requirementData(t, decodeSuccess(t, h.submitGateAsAgentWithExecutor(t, agentP, reqID, "S1", "mem-declared-proof", h.memberA), http.StatusCreated))
+		round1ID := round1["id"].(string)
+		if round1["actual_executor_user_id"] != h.memberA {
+			t.Fatalf("declared executor round1 = %#v", round1)
+		}
+		denyID := testUUID(t, 1613)
+		h.policies.Add(Policy{
+			ID: denyID, TenantID: h.tenantA, Scope: h.proj1Scope(), Action: PermGateVote,
+			SubjectKind: SubjectUser, SubjectID: h.leadA, Effect: EffectDeny, Rev: 1,
+		})
+		paused := requirementData(t, decodeSuccess(t, h.getGate(t, h.memberA, round1ID), http.StatusOK))
+		if paused["status"] != GateStatusPaused || paused["rev"] != float64(2) {
+			t.Fatalf("paused declared executor round1 = %#v", paused)
+		}
+		if _, err := h.policies.DeletePolicy(context.Background(), h.tenantA, denyID, 1); err != nil {
+			t.Fatalf("restore checker policy: %+v", err)
+		}
+		rec := h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.adminA, jsonBody(map[string]any{"actual_executor_user_id": h.adminA}), writeHeaders(h.nextKey("mem-declared-conflict"), "2"))
+		assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		rec = h.do(http.MethodPost, APIPrefix+"/gates/"+round1ID+"/reopen", h.adminA, jsonBody(map[string]any{}), writeHeaders(h.nextKey("mem-declared-reopen"), "2"))
+		round2 := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+		round2ID := round2["id"].(string)
+		if round2["actual_executor_user_id"] != h.memberA || round2["created_by"] != h.adminA || round2["submitted_by_user"] != h.adminA {
+			t.Fatalf("reopened declared executor round2 = %#v", round2)
+		}
+		eventsBefore := len(h.gates.AllEvents())
+		rec = h.voteGate(t, h.memberA, round2ID, map[string]any{"result": "pass"}, "1")
+		assertError(t, rec, http.StatusForbidden, CodeDenied)
+		if len(h.gates.AllEvents()) != eventsBefore {
+			t.Errorf("denied declared executor self-vote emitted events")
+		}
+		if stored, err := h.gates.GetByID(context.Background(), round2ID); err != nil || len(stored.Votes) != 0 {
+			t.Errorf("denied declared executor self-vote persisted votes: %+v err=%+v", stored.Votes, err)
+		}
+		passed := requirementData(t, decodeSuccess(t, h.voteGate(t, h.leadA, round2ID, map[string]any{"result": "pass"}, "1"), http.StatusOK))
+		if passed["status"] != GateStatusPassed || gateViewFromDecision(t, passed)["actual_executor_user_id"] != h.memberA || passed["actual_checker"] != h.leadA {
+			t.Fatalf("declared executor independent checker pass = %#v", passed)
+		}
+	})
+
+	t.Run("manual human submission executor empty and rejection boundaries", func(t *testing.T) {
+		h := newGateHarness(t)
+		h.createGateTemplate(t,
+			GateDef{Stage: "S1", Name: "Human executor boundaries", Roles: []string{"tech_manager"}, CountersignMode: GateModeAny, SeparationOfDuties: boolRef(true), ReturnTo: GateReturnCurrent},
+		)
+
+		// Empty body executor defaults to the human submitter as actual executor.
+		for _, tc := range []struct {
+			name     string
+			executor any
+		}{
+			{name: "omitted"},
+			{name: "empty_string", executor: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reqID := h.createRequirementWithRoles(t, h.memberA, "Human executor boundary "+tc.name, []any{
+					map[string]any{"role": "tech_manager", "users": []string{h.memberA, h.leadA}},
+				})
+				payload := map[string]any{
+					"scope":   h.proj1Scope(),
+					"subject": map[string]any{"kind": "requirement", "id": reqID},
+					"stage":   "S1",
+					"proof":   map[string]any{"type": "text", "ref": "mem-human-boundary-proof"},
+				}
+				if tc.executor != nil {
+					payload["actual_executor_user_id"] = tc.executor
+				}
+				rec := h.do(http.MethodPost, APIPrefix+"/gates", h.memberA, jsonBody(payload), writeHeaders(h.nextKey("mem-human-boundary-"+tc.name), ""))
+				round := requirementData(t, decodeSuccess(t, rec, http.StatusCreated))
+				roundID := round["id"].(string)
+				if round["actual_executor_user_id"] != h.memberA || round["submitted_by_kind"] != "user" || round["created_by"] != h.memberA {
+					t.Fatalf("human %s executor attribution = %#v", tc.name, round)
+				}
+				eventsBefore := len(h.gates.AllEvents())
+				rec = h.voteGate(t, h.memberA, roundID, map[string]any{"result": "pass"}, "1")
+				assertError(t, rec, http.StatusForbidden, CodeDenied)
+				if len(h.gates.AllEvents()) != eventsBefore {
+					t.Errorf("human %s self-vote emitted events", tc.name)
+				}
+				if stored, err := h.gates.GetByID(context.Background(), roundID); err != nil || len(stored.Votes) != 0 {
+					t.Errorf("human %s self-vote persisted votes: %+v err=%+v", tc.name, stored.Votes, err)
+				}
+				passed := requirementData(t, decodeSuccess(t, h.voteGate(t, h.leadA, roundID, map[string]any{"result": "pass"}, "1"), http.StatusOK))
+				if passed["status"] != GateStatusPassed || passed["actual_checker"] != h.leadA || gateViewFromDecision(t, passed)["actual_executor_user_id"] != h.memberA {
+					t.Fatalf("human %s independent checker pass = %#v", tc.name, passed)
+				}
+			})
+		}
+
+		// Explicit conflicting or malformed human executors remain rejected.
+		for _, tc := range []struct {
+			name     string
+			executor string
+		}{
+			{name: "conflicting_other_user", executor: h.adminA},
+			{name: "malformed_uuid", executor: "not-a-uuid"},
+		} {
+			t.Run("rejected_"+tc.name, func(t *testing.T) {
+				reqID := h.createRequirementWithRoles(t, h.memberA, "Human executor rejected "+tc.name, []any{
+					map[string]any{"role": "tech_manager", "users": []string{h.memberA, h.leadA}},
+				})
+				payload := map[string]any{
+					"scope":                   h.proj1Scope(),
+					"subject":                 map[string]any{"kind": "requirement", "id": reqID},
+					"stage":                   "S1",
+					"proof":                   map[string]any{"type": "text", "ref": "mem-human-reject-proof"},
+					"actual_executor_user_id": tc.executor,
+				}
+				eventsBefore := len(h.gates.AllEvents())
+				noticesBefore := len(h.gates.AllNotices())
+				outboxBefore := len(h.gates.outbox)
+				rec := h.do(http.MethodPost, APIPrefix+"/gates", h.memberA, jsonBody(payload), writeHeaders(h.nextKey("mem-human-reject-"+tc.name), ""))
+				e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+				if e.Field != "actual_executor_user_id" {
+					t.Errorf("rejected human executor field = %q", e.Field)
+				}
+				if len(memoryGateList(t, h, reqID)) != 0 || len(h.gates.AllEvents()) != eventsBefore || len(h.gates.AllNotices()) != noticesBefore || len(h.gates.outbox) != outboxBefore {
+					t.Errorf("rejected human executor %s mutated state", tc.name)
+				}
+			})
+		}
+
+		// A human submitter who is the only configured checker leaves the SoD
+		// satisfiability impossible and is rejected rather than treated as empty.
+		reqID := h.createRequirementWithRoles(t, h.memberA, "Human sole checker rejected", []any{
+			map[string]any{"role": "tech_manager", "users": []string{h.memberA}},
+		})
+		eventsBefore := len(h.gates.AllEvents())
+		noticesBefore := len(h.gates.AllNotices())
+		outboxBefore := len(h.gates.outbox)
+		rec := h.submitGate(t, h.memberA, reqID, "S1", map[string]any{"type": "text", "ref": "mem-human-sole-proof"})
+		e := assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidEdge)
+		if !strings.Contains(e.Message, "职责分离") {
+			t.Errorf("human sole checker SoD rejection message = %q", e.Message)
+		}
+		if len(memoryGateList(t, h, reqID)) != 0 || len(h.gates.AllEvents()) != eventsBefore || len(h.gates.AllNotices()) != noticesBefore || len(h.gates.outbox) != outboxBefore {
+			t.Errorf("human sole checker rejection mutated state")
+		}
+	})
 }

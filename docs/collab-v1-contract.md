@@ -3072,15 +3072,23 @@ non-active gate returns `422 INVALID_EDGE`. If a frozen checker's human
 it to `paused` (emitting `gate.paused` and `gate.pause` audit) and an explicit
 `POST /gates/{id}/reopen` (requiring `If-Match` on the paused rev and
 `gate.create`) opens a fresh round with a re-resolved roster while preserving
-all old rounds and votes immutable. The reopen is bound to the requested round
-inside the requirement row lock: that round must still be the latest round for
-its stage, remain `paused`, and match its revision; a historical paused round
-that is no longer latest is rejected (`422 INVALID_EDGE`, stale revision
-`409 REV_CONFLICT`) with no gate/event/notice/audit write, and `gate.reopen`
-audit `reopened_from` equals the actual predecessor. The new round preserves
-the paused round's `actual_executor_user_id` (including empty); the reopening
-actor is recorded separately as creator/submitter and audit `reopened_by`, and
-a reopen request cannot replace the preserved executor.
+all old rounds and votes immutable. The reopen is bound to both the requested
+round and the client-validated `If-Match` revision: after refreshing checker
+eligibility, if the current round revision differs from `If-Match` (for
+example because a concurrent pause advanced it), the request is rejected with
+`409 REV_CONFLICT` and no gate/event/notice/audit write. Inside the
+requirement row lock the store binds that `If-Match` revision and revalidates
+that the requested round is still the latest round for its stage, remains
+`paused`, and matches the bound revision; a historical paused round that is no
+longer latest is rejected (`422 INVALID_EDGE`, stale revision
+`409 REV_CONFLICT`) with no writes, and `gate.reopen` audit `reopened_from`
+equals the actual predecessor. The new round preserves the paused round's
+`actual_executor_user_id` (including empty); the reopening actor is recorded
+separately as creator/submitter and audit `reopened_by`, and a reopen request
+cannot replace the preserved executor. The reopening actor is never inferred
+as the actual executor for SoD: the reopened round's executor subject is
+exactly the preserved value, so when that value is empty the operator remains
+eligible to vote even as the sole checker.
 
 Separation of duties compares the actual human executor. When
 `separation_of_duties` is true (default), the actual executor cannot check the
@@ -3100,7 +3108,14 @@ reason is required and the vote and gate truthfully record
 in the vote view, decision response, event, success audit, and persisted vote
 (`sod_override_basis`). A pure agent submission without a recorded human
 executor has no executor subject to SoD, so an eligible authorized human
-checker is not blocked by proxy attribution.
+checker is not blocked by proxy attribution; a manual reopen of such an
+empty-executor round preserves that empty executor and does not attribute the
+reopening operator as executor. Human submissions always persist their
+submitter as `actual_executor_user_id` (an explicit non-empty value must equal
+the canonical submitter UUID; invalid or differing values are rejected
+`400 INVALID_FIELD`), so SoD continues to block the human submitter.
+Creator/submitter attribution, including a reopening operator, is never used
+as a fallback executor.
 
 The architecture-design node is executed through the same stage-gate engine:
 a template configures its stage (for example `S2`) with the required role
@@ -3164,13 +3179,14 @@ closed or archived early; in-flight handovers continue to return
 `409 HANDOVER_LOCKED`. The guard and gate open share the requirement row lock
 (and in-memory subject lock) and revalidate inside the write transaction so a
 closed requirement can never end with an active gate under concurrency. The
-same guard is also revalidated inside the handover create/transition
-transaction after taking the requirement row lock and inside final handover
-acceptance, so a handover and an active stage gate cannot coexist: when the
-gate wins, handover creation/transition returns `409 GATE_PENDING` with no
-handover lock; when the handover wins, gate submission returns
-`409 HANDOVER_LOCKED` (or `422 INVALID_EDGE` if an acceptance already closed the
-requirement) with no gate row. The same guard is reusable by later
+same guard is also revalidated inside close-class handover create/transition
+transactions after taking the requirement row lock and inside final handover
+acceptance, so a close-class handover and an active stage gate cannot coexist:
+when the gate wins, close-class handover creation/transition returns
+`409 GATE_PENDING` with no handover lock; when the handover wins, gate
+submission returns `409 HANDOVER_LOCKED` (or `422 INVALID_EDGE` if an acceptance
+already closed the requirement) with no gate row. Non-terminal handover paths
+do not attach this guard. The same guard is reusable by later
 acceptance/release close flows.
 
 Create response (`201 Created`):
@@ -4816,7 +4832,8 @@ tests for the people slice:
   `TestHTTPPolicyStoreFailureStopsAuthorization`,
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
-- `gate_http_test.go`, `gate_integration_test.go`: pinned stage-gate config
+- `gate_http_test.go`, `gate_integration_test.go`,
+  `gate_review2_http_test.go`, `gate_review2_integration_test.go`: pinned stage-gate config
   snapshot and role-group roster freezing (multi-role countersign where one
   role group cannot pass the whole gate, cross-role duplicate members, and
   `all`/`any`/`sequential` within each group), evidence-before-exemption and
@@ -4832,6 +4849,11 @@ tests for the people slice:
   joint sequential cycle rejection with SoD enabled and disabled, stale paused
   round reopen rejection and latest-paused concurrent reopen single winner,
   reopen preserving the original actual executor and blocked self-vote,
+  reopen `If-Match` binding across concurrent-pause interleavings (stale rev
+  rejected with no writes, refresh retry bound to current paused rev succeeds
+  once), empty-executor reopen keeping the reopening operator eligible as sole
+  checker while declared-executor self-vote remains blocked, manual human
+  submission executor attribution and rejection boundaries,
   handover create/transition/final-accept concurrent exclusion with stage gate
   open, architecture-design stage role checks/approvals, agent submission boundary and
   `403 HUMAN_REQUIRED`/`403 DENIED` vote rejection, list views/filters/pagination

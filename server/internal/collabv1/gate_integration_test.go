@@ -49,6 +49,11 @@ func newPGGateHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context, gat
 
 func newPGGateHarnessWithConfig(t *testing.T, pool *pgxpool.Pool, ctx context.Context, cfg TemplateConfig) *pgGateHarness {
 	t.Helper()
+	return newPGGateHarnessWithConfigAndStore(t, pool, ctx, cfg, nil)
+}
+
+func newPGGateHarnessWithConfigAndStore(t *testing.T, pool *pgxpool.Pool, ctx context.Context, cfg TemplateConfig, wrapGateStore func(GateStore) GateStore) *pgGateHarness {
+	t.Helper()
 	h := &pgGateHarness{
 		reqHarness:  &reqHarness{templateHarness: newTemplateHarness(t)},
 		pgTemplates: NewPGTemplateStore(pool),
@@ -58,8 +63,12 @@ func newPGGateHarnessWithConfig(t *testing.T, pool *pgxpool.Pool, ctx context.Co
 		pgHandover:  NewPGHandoverStoreWithTx(pool, pool),
 		nowBase:     time.Date(2026, 12, 27, 9, 20, 0, 0, time.UTC),
 	}
+	var gateStore GateStore = h.pgGate
+	if wrapGateStore != nil {
+		gateStore = wrapGateStore(gateStore)
+	}
 	h.gateSvc = RegisterGateRoutes(h.rt, GateDeps{
-		Gates:        h.pgGate,
+		Gates:        gateStore,
 		Requirements: h.pgReq,
 		Templates:    h.pgTemplates,
 		People:       h.rt.people,

@@ -657,6 +657,10 @@ func (s *GateService) handleReopen(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, err)
 		return
 	}
+	if previous.Rev != meta.Rev {
+		WriteError(w, r, ErrRevConflict(""))
+		return
+	}
 	if previous.Status != GateStatusPaused {
 		WriteError(w, r, ErrInvalidEdge("only a paused stage gate can be reopened as a new round"))
 		return
@@ -702,7 +706,7 @@ func (s *GateService) handleReopen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec.ReopenFromID = previous.ID
-	rec.ReopenFromRev = previous.Rev
+	rec.ReopenFromRev = meta.Rev
 	result, createErr := s.Gates.Create(r.Context(), rec, identityActorKind(ident), ident.ActorID(), s.now())
 	if createErr != nil {
 		WriteError(w, r, createErr)
