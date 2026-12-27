@@ -2,10 +2,11 @@
 
 This document describes the tenant-aware query extension layer added for
 T-16q: the extension package layout, the query mapping to the legacy workspace
-queries, the workspace task-scope predicate, the HTTP fields added for fork task
-columns, and the verification steps. It matches the implementation in
-`server/internal/tenantquery`, `server/internal/handler/tenant_query.go`, and
-the handler hooks in `server/internal/handler/{agent.go,agent_access.go,handler.go}`.
+queries, the task-ownership predicate, the mode gating and preflight checks,
+the HTTP fields added for fork task columns, and the verification steps. It
+matches the implementation in `server/internal/tenantquery`,
+`server/internal/handler/tenant_query.go`, and the handler hooks in
+`server/internal/handler/{agent.go,agent_access.go,handler.go}`.
 
 It is based on REQ-MUL-002 v1.0 and ARCH-MUL-002 v1.0 §3.1/§3.2 (P2-TECH-04,
 T-16q, T-16-C01). No upstream query files, table structures, or historical
@@ -22,84 +23,131 @@ do not hand-edit `tenantdb`.
 
 | Extension query | Legacy counterpart | Difference |
 | --- | --- | --- |
-| `ListAgentsForWorkspace` | `agent.sql` | Same query; runtime path now reads from the extension. |
+| `ListAgentsForWorkspace` | `agent.sql` | Same query; runtime path reads from the extension. |
 | `ListAllAgentsForWorkspace` | `agent.sql` | Same query; used by list (`include_archived`) and `accessibleAgentIDs`. |
 | `ListAllAgentsAnyKind` | `agent.sql` | Tenant-aware; used by `restrictedAgentIDs`. |
 | `GetAgentForWorkspace` | `agent.sql` | Same query; used by `loadAgentForUserWithTenant`. |
-| `GetWorkspaceAgentRunCounts` | `agent.sql` | Agent predicate widened from home workspace to tenant; task rows scoped to the request workspace. |
-| `GetWorkspaceAgentActivity30d` | `agent.sql` | Same widening and task scope. |
-| `ListWorkspaceAgentTaskSnapshot` | `agent.sql` | Same widening and task scope; `SELECT atq.*` / `latest.*` keeps all columns. |
-| `ListWorkspaceWorkingAgents` | `agent.sql` | Same widening and task scope; issue/mine/parent/project predicates compare against the request workspace (`$1`) instead of the agent's home workspace. |
+| `GetWorkspaceAgentRunCounts` | `agent.sql` | Agent visibility widened to tenant-scoped agents; tasks selected by the strict workspace ownership predicate below. |
+| `GetWorkspaceAgentActivity30d` | `agent.sql` | Same agent visibility and strict task ownership. |
+| `ListWorkspaceAgentTaskSnapshot` | `agent.sql` | Same agent visibility and strict task ownership; the latest completed/failed outcome is filtered before `ORDER BY ... LIMIT 1`; `SELECT atq.*` / `latest.*` keeps all columns. |
+| `ListWorkspaceWorkingAgents` | `agent.sql` | Same agent visibility and strict task ownership; issue/mine/parent/project predicates compare against the request workspace (`$1`). |
+| `ListAgentTasksInWorkspace` | `ListAgentTasks` | New strict workspace-scoped history query with the same full column projection and cursor semantics. |
 
-Handlers use the extension queries when `Handler.DB` is available. Handlers
-constructed with only `*db.Queries` (light unit tests) fall back to the legacy
-queries. Authorization, redaction, hydration, and response shaping stay in the
-handlers and are shared by both paths.
+## 2. Mode gating and fail-closed behavior
 
-## 2. Agent predicate and task scope
+`tenantQueries()` returns the extension handle when `Handler.DB` is set in
+`dual`/`tenant` mode. In `legacy` mode (or when tenant checks are disabled) it
+returns nil and the handler uses the upstream queries, preserving the legacy
+behavior. If tenant checks are enabled and `Handler.DB` is nil, the query
+helpers return an error and the request fails with 500 instead of silently
+falling back to the legacy agent-only queries. There is no fallback path in a
+real tenant request that could bypass task isolation.
 
-The widened agent predicate is identical in every extension query:
+Before running a workspace aggregate or working-agent query in `dual`/`tenant`
+mode, `preflightWorkspaceAgentAggregate` validates the effective viewer
+(`agentReadViewerForRequest`), resolves the request workspace's hidden projects
+(`requestHiddenProjects`), and computes the accessible agent set
+(`accessibleAgentIDsForViewer`). Invalid or unauthenticated viewers get 403,
+hidden-project lookup errors are propagated, and access-resolution failures
+return 500 before any workspace-wide task query executes. `ListAgentTasks`
+explicitly checks workspace membership (`workspaceMember`) and hidden projects
+(`requestHiddenProjects`) before reading history.
+
+## 3. Agent visibility versus task ownership
+
+The two concerns are independent in every extension query.
+
+**Agent visibility** decides which agents may be listed or aggregated:
 
 ```sql
 (a.workspace_id = $1 OR
- (a.scope_type = 'tenant' AND
-  a.tenant_id = (SELECT w.tenant_id FROM workspace w WHERE w.id = $1)))
+ (a.scope_type = 'tenant' AND a.tenant_id = w.tenant_id))
 ```
 
-It matches the visible-agent set used by `ListAgents` and `GetAgent`, so the
-workspace aggregates can only return agents the viewer can list and open
-(after the existing `accessibleAgentIDs`/`restrictedAgentIDs` filters).
+It matches `ListAgents`, `GetAgent`, and the agent loaders and never grants
+access to a task. Run history (`ListAgentTasks`) remains bound to the agent's
+home workspace (`loadAgentForUser`), so a sibling-workspace member cannot enter
+another workspace's agent history.
 
-Task rows for tenant agents are scoped to the request workspace so a workspace
-does not receive another workspace's task data. Every aggregate query keeps:
+**Task ownership** decides whether a task row belongs to the request workspace.
+It is identical in run counts, activity, snapshot active/deferred/outcome
+branches, working agents, and `ListAgentTasksInWorkspace`:
 
-```sql
-AND (
-  a.workspace_id = $1
-  OR atq.execution_namespace LIKE '%/w:' || $1::text || '/%'
-  OR (
-    atq.execution_namespace = ''
-    AND (
-      EXISTS (SELECT 1 FROM issue ws_issue
-              WHERE ws_issue.id = atq.issue_id AND ws_issue.workspace_id = $1)
-      OR EXISTS (SELECT 1 FROM chat_session ws_chat
-                 WHERE ws_chat.id = atq.chat_session_id AND ws_chat.workspace_id = $1)
-    )
-  )
-)
-```
+- An explicit `execution_namespace` must be well formed for this tenant and
+  workspace: `t:<tenant>/w:<workspace>/p:<uuid|none>/a:<agent>/s:<scope>:<id>/u:<uuid|shared>`
+  with exactly six segments. The tenant and workspace segments must equal the
+  request tenant and workspace; when the project segment names a project, that
+  project must belong to the request workspace. The agent's home workspace
+  does not override the namespace.
+- An empty `execution_namespace` requires an issue or chat session belonging
+  to the request workspace. A task with no namespace, issue, or chat evidence
+  belongs to no workspace, including the agent's home workspace.
+- The row's `tenant_id`, `project_id`, `issue_id`, and `chat_session_id` are
+  also checked against the request tenant/workspace so inconsistent references
+  fail closed.
 
-Home-workspace agents keep their full task history (the `a.workspace_id = $1`
-branch), including legacy rows created before execution namespaces existed.
-Existing predicates are preserved verbatim: the visible-history cleanup
+The legacy predicates are preserved verbatim: visible-history cleanup
 (`NOT (escalation_for_task_id IS NOT NULL AND started_at IS NULL AND status IN
-('deferred','cancelled'))`), the 30-day windows, `kind = 'user'`,
-`archived_at IS NULL`, and all working-agent work/mine/parent/project filters.
-Agent run history (`ListAgentTasks`) remains bound to the agent's home
-workspace.
+('deferred','cancelled'))`), `kind = 'user'`, `archived_at IS NULL`, the
+30-day windows, and all working-agent work/mine/parent/project filters.
 
-## 3. Task columns and API fields
+In `ListWorkspaceAgentTaskSnapshot`, the completed/failed outcome is selected
+inside a `LATERAL` subquery whose ownership predicate is applied before
+`ORDER BY atq.completed_at DESC NULLS LAST, atq.created_at DESC, atq.id DESC
+LIMIT 1`. A newer outcome in another workspace therefore cannot displace this
+workspace's latest outcome.
+
+## 4. Task columns and API fields
 
 - `ListWorkspaceAgentTaskSnapshot` selects `atq.*` (and `latest.*`); the
   generated row converts directly to `db.AgentTaskQueue`. A missing task column
   fails compilation in `convertTenantTaskQueueRows`.
-- The legacy `ListAgentTasks` projection is unchanged and already names the
-  fork columns; the handler conversion to `db.AgentTaskQueue` remains a
-  compile-time completeness check.
+- `ListAgentTasksInWorkspace` names every fork column in its projection;
+  `null::jsonb` for `result` matches upstream `ListAgentTasks`, and the handler
+  converts the generated row to `db.AgentTaskQueue` by value so a new column
+  cannot silently go missing.
 - `taskToResponse` now carries the fork columns on `AgentTaskResponse`:
   `tenant_id`, `project_id`, `execution_namespace`, and `stopped_reason`
   (all `omitempty`; no existing fields changed). This applies to run history,
   the task snapshot, and other task-response surfaces.
 
-## 4. Dashboard rollups
+## 5. Dashboard rollups
 
 `task_usage.sql` dashboard rollups are not part of the T-16q §3.1 anchor row.
 They continue to aggregate per-agent usage from the agent's home workspace and
 fold restricted agents through `restrictedAgentIDs` (now tenant-aware). A
 cross-workspace tenant-agent usage split for dashboard rollups is left for the
-joint regression slice (T-16u) / follow-up if required.
+joint regression slice (T-16u) / follow-up if required. If a dashboard value is
+returned from a T-16q endpoint, it is computed from the ownership-scoped task
+set above.
 
-## 5. Verification
+## 6. Legacy/extension differences
+
+The extension intentionally closes cross-workspace leaks in the legacy
+queries. The tests assert and log these differences explicitly:
+
+- **Run counts/activity/snapshot/working, home workspace**: legacy selects all
+  tasks of the home-workspace agent across workspaces; the extension returns
+  only tasks owned by the request workspace. A task explicitly namespaced to a
+  sibling workspace is excluded from the home workspace and appears only in the
+  sibling workspace.
+- **Run counts/activity/snapshot/working, sibling workspace**: legacy returns
+  no tenant agent or tasks (home-workspace-only); the extension returns the
+  tenant agent and only tasks owned by that sibling workspace.
+- **Snapshot outcome**: legacy picks the globally latest outcome before any
+  workspace filter; the extension picks the latest outcome owned by the request
+  workspace.
+- **History**: legacy `ListAgentTasks` is agent-only and returns all
+  workspaces' tasks (and the same result from any workspace entry); the
+  extension `ListAgentTasksInWorkspace` returns only tasks owned by the request
+  workspace. The HTTP handler keeps the home-workspace entry check, so a
+  sibling member receives 404 and the home member sees the workspace-scoped
+  list.
+- **Tasks without namespace/issue/chat evidence**: legacy includes them in the
+  home workspace; the extension excludes them everywhere until reliable
+  ownership evidence exists.
+
+## 7. Verification
 
 Unit test (no database):
 
@@ -108,34 +156,50 @@ cd server
 go test ./internal/handler -run TestTaskToResponseCarriesForkScopeColumns -count=1
 ```
 
-Integration / replay comparison test (requires the migrated test database):
+Integration / isolation tests (require a disposable migrated PostgreSQL):
 
 ```bash
 cd server
 DATABASE_URL='<disposable migrated postgres DSN>' \
   go test ./internal/handler -run \
-  'TestTenantQueryScopeConsistencyAndTaskColumns|TestTaskToResponseCarriesForkScopeColumns' -count=1 -v
+  'TestTenantQueryScopeIsolationAndTaskColumns|TestTenantQuerySnapshotOutcomeIsolationInterleaved|TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed|TestTenantQueryPrivateProjectAggregateAccess|TestTenantQueryModeFailClosedAndPreflightOrdering|TestTenantTaskTokenRealBindingAndRevocation|TestTaskToResponseCarriesForkScopeColumns' \
+  -count=1 -v
 ```
 
-`TestTenantQueryScopeConsistencyAndTaskColumns` seeds two workspaces of one
-tenant plus a tenant-scoped agent, a home-workspace agent, and tasks whose
-execution namespaces bind them to each workspace, then checks:
+Coverage:
 
-1. **Replay parity in the home workspace**: legacy vs extension returns the
-   same agent ID sets, run-count per-agent totals, snapshot task IDs, and
-   working-agent rows/counts.
-2. **Sibling workspace scope**: the extension returns the tenant agent only,
-   counts only tasks bound to that workspace, and excludes home-workspace-only
-   agents and tasks.
-3. **HTTP authorization set consistency**: `ListAgents`, `GetAgent`,
-   `GetWorkspaceAgentRunCounts`, `GetWorkspaceAgentActivity30d`,
-   `ListWorkspaceAgentTaskSnapshot`, and `ListWorkspaceWorkingAgents` agree for
-   a same-tenant member, with fork task columns present in responses.
-4. **Home run history columns**: `ListAgentTasks` returns `tenant_id`,
-   `execution_namespace`, `project_id`, and `stopped_reason` (revocation
-   cancellation).
-5. **Revocation**: after removing the viewer's tenant membership, the tenant
-   agent disappears from list and aggregate responses.
+1. **Bidirectional isolation and old/new differences
+   (`TestTenantQueryScopeIsolationAndTaskColumns`)**: W1/W2 fixtures with a
+   tenant agent home W1 and a W1-only agent; asserts direct extension and HTTP
+   counts, activity, snapshot active/deferred/outcome, working counts and issue
+   IDs, and direct/HTTP history in both workspaces. Legacy outputs are logged
+   and asserted for the documented differences (home cross-workspace leak,
+   sibling empty).
+2. **Interleaved snapshot outcomes
+   (`TestTenantQuerySnapshotOutcomeIsolationInterleaved`)**: interleaves
+   completed/failed/running/deferred tasks across W1 and W2 for one agent and
+   asserts each workspace always returns its own latest outcome and its own
+   active/deferred set after every write.
+3. **Ownership evidence and fail-closed rows
+   (`TestTenantQueryTaskOwnershipEvidenceAndMismatchFailClosed`)**: malformed
+   namespaces, no-evidence tasks, mismatched tenant/workspace/project/issue/chat
+   references are excluded from every workspace and endpoint.
+4. **Project access and preflight
+   (`TestTenantQueryPrivateProjectAggregateAccess`,
+   `TestTenantQueryModeFailClosedAndPreflightOrdering`)**: private project
+   filtering/redaction; non-member 404, invalid viewer 403 before DB access,
+   and tenant/dual DB-nil requests fail with 500 while legacy mode keeps its
+   existing path.
+5. **Token binding and revocation
+   (`TestTenantTaskTokenRealBindingAndRevocation`)**: real `Auth` +
+   `RequireWorkspaceMember` middleware; valid token, forged identity headers
+   overridden, cross-workspace header 403, task/agent mismatch 403, effective
+   user mismatch 403/404, token revocation and epoch bump 401, and membership
+   removal refusing the old token on history, detail, snapshot, activity, and
+   working agents.
+6. **Fork columns**: `ListAgentTasks` responses carry `tenant_id`,
+   `execution_namespace`, `project_id`, and `stopped_reason`; `result` remains
+   null in history.
 
 Related regressions run before delivery: `TestTenantScopedAgentSharedAcrossTenantWorkspaces`,
 `TestTenantRectification*`, `TestWorkingAgentsReadFromReplica`,
@@ -143,17 +207,19 @@ Related regressions run before delivery: `TestTenantScopedAgentSharedAcrossTenan
 `TestListWorkspaceAgentTaskSnapshot*`, `TestListWorkspaceWorkingAgents*`,
 `TestAgentActivity*`, and `TestAgentTaskPagination*`.
 
-## 6. Known limitations
+## 8. Known limitations
 
 - The extension package uses its own generated types; conversion to
   `db.Agent`/`db.AgentTaskQueue` is by value and compile-checked.
 - `ListWorkspaceWorkingAgents` still uses the read replica when configured via
   `dbreader.ReadRaw`; the primary fallback happens on replica failure, as
-  before.
-- A tenant agent task with an empty execution namespace and no issue or chat
-  session (for example an unclaimed quick-create run from another workspace)
-  cannot be attributed to a workspace and is omitted from sibling-workspace
-  aggregates until claimed.
+  before. The extension query itself runs on whichever handle the read selector
+  provides.
+- A task with an empty execution namespace and no issue or chat session (for
+  example an unclaimed quick-create run from another workspace) cannot be
+  attributed to a workspace and is omitted from all workspaces until claimed.
+- `ListAgentTasks` remains home-workspace bound; sibling-workspace history
+  access is intentionally rejected with 404 rather than widening the entry
+  point.
 - Existing D-07 tenant-aware queries remain in `pkg/db/queries/agent.sql` as
-  the fallback path for handlers without a direct DB handle; runtime handlers
-  read the extension copies.
+  the legacy-mode path; runtime tenant requests use the extension queries.

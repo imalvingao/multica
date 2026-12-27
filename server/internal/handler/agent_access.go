@@ -749,12 +749,7 @@ func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, boo
 // fails closed to an empty set. Returns nil and false on database errors.
 func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
 	ctx := r.Context()
-	wsUUID, err := util.ParseUUID(workspaceID)
-	if err != nil {
-		return nil, false
-	}
-	agents, err := h.listAllAgentsForWorkspaceIn(ctx, wsUUID)
-	if err != nil {
+	if _, err := util.ParseUUID(workspaceID); err != nil {
 		return nil, false
 	}
 	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, role)
@@ -762,6 +757,22 @@ func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, ac
 		if actorType == "agent" {
 			return map[string]struct{}{}, true
 		}
+		return nil, false
+	}
+	return h.accessibleAgentIDsForViewer(ctx, workspaceID, viewer)
+}
+
+// accessibleAgentIDsForViewer applies the already-resolved effective viewer to
+// the workspace's visible agent set. Aggregation handlers preflight the viewer
+// before querying and reuse this so no workspace-wide read runs ahead of the
+// effective-user check.
+func (h *Handler) accessibleAgentIDsForViewer(ctx context.Context, workspaceID string, viewer agentReadViewer) (map[string]struct{}, bool) {
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		return nil, false
+	}
+	agents, err := h.listAllAgentsForWorkspaceIn(ctx, wsUUID)
+	if err != nil {
 		return nil, false
 	}
 	targetsByAgent, ok := h.loadInvocationTargetsByAgent(ctx, agents)
@@ -776,6 +787,29 @@ func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, ac
 		allowed[uuidToString(a.ID)] = struct{}{}
 	}
 	return allowed, true
+}
+
+// preflightWorkspaceAgentAggregate validates the effective user, workspace
+// membership and project access, and resolves the visible agent set before any
+// workspace-wide aggregation query runs. Any unresolvable identity or project
+// access fails closed instead of returning data through a fallback path.
+func (h *Handler) preflightWorkspaceAgentAggregate(w http.ResponseWriter, r *http.Request, workspaceID string, member db.Member) (map[string]struct{}, projectaccess.Hidden, bool) {
+	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
+	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, member.Role)
+	if !ok {
+		writeError(w, http.StatusForbidden, "you do not have access to this agent list")
+		return nil, projectaccess.Hidden{}, false
+	}
+	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
+	if !ok {
+		return nil, projectaccess.Hidden{}, false
+	}
+	allowed, ok := h.accessibleAgentIDsForViewer(r.Context(), workspaceID, viewer)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
+		return nil, projectaccess.Hidden{}, false
+	}
+	return allowed, hidden, true
 }
 
 // restrictedAgentIDs returns the ids of agents that EXIST in the workspace but

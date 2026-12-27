@@ -24,7 +24,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/authz"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -3445,9 +3444,17 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	// Run history is part of the private-agent gate ("查看历史会话"). Same
 	// 403 semantics as GetAgent.
 	workspaceID := uuidToString(agent.WorkspaceID)
+	if _, ok := h.workspaceMember(w, r, workspaceID); !ok {
+		return
+	}
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
 	if !h.canAccessPrivateAgent(r, agent, actorType, actorID, workspaceID) {
 		writeError(w, http.StatusForbidden, "you do not have access to this agent")
+		return
+	}
+	// Validate project visibility before issuing the history query so a project
+	// access failure cannot return rows through a fallback read.
+	if _, ok := h.requestHiddenProjects(w, r, workspaceID); !ok {
 		return
 	}
 
@@ -3482,16 +3489,11 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Run history is a display read the client refetches after task events, so
-	// it reads the replica when one is configured; the access checks above and
-	// the redaction below still read primary. A lagging replica can show a run's
-	// previous state until the next task event refetches it.
-	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessAgentTasks, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListAgentTasksRow, error) {
-			return q.ListAgentTasks(ctx, db.ListAgentTasksParams{
-				AgentID: agent.ID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
-				PageLimit: int32(limit + 1),
-			})
-		})
+	// it prefers the replica when one is configured; the access checks above and
+	// the redaction below still read primary. Tenant/dual mode uses the
+	// workspace-scoped extension query; a handler without a direct DB handle
+	// fails closed rather than falling back to the legacy home-workspace query.
+	tasks, err := h.listAgentTasksInWorkspaceIn(r.Context(), agent.ID, parseUUID(workspaceID), beforeCreatedAt, beforeID, int32(limit+1))
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -3501,20 +3503,14 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nextCursor := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		last := rows[len(rows)-1]
+	if len(tasks) > limit {
+		tasks = tasks[:limit]
+		last := tasks[len(tasks)-1]
 		nextCursor = transcriptCursor(last.CreatedAt.Time, last.ID)
 	}
 	// Run history does not return a run's final output: the query leaves result
 	// unread, so every row answers "result": null. One issue's runs, read
 	// through ListTasksByIssue, still carry it.
-	tasks := make([]db.AgentTaskQueue, len(rows))
-	for i, row := range rows {
-		// The conversion compiles only while the query names every column of
-		// the table, so a new column cannot silently go missing from history.
-		tasks[i] = db.AgentTaskQueue(row)
-	}
 	resp := make([]AgentTaskResponse, len(tasks))
 	var taskIDs []pgtype.UUID
 	if includeUsage {
@@ -3708,10 +3704,12 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// A project, or a parent issue's project, that is private and that the
-	// caller cannot see (MUL-8472) is answered like one with nobody working,
-	// so its agents and run count stay hidden.
-	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
+	// Validate the effective viewer and project access, and resolve agent
+	// visibility before the workspace-wide query runs. A project, or a parent
+	// issue's project, that is private and that the caller cannot see (MUL-8472)
+	// is answered like one with nobody working, so its agents and run count stay
+	// hidden.
+	allowed, hidden, ok := h.preflightWorkspaceAgentAggregate(w, r, workspaceID, member)
 	if !ok {
 		return
 	}
@@ -3747,13 +3745,6 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
-		return
-	}
-
-	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
 	}
 
@@ -3806,17 +3797,14 @@ func (h *Handler) GetWorkspaceAgentRunCounts(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	allowed, _, ok := h.preflightWorkspaceAgentAggregate(w, r, workspaceID, member)
+	if !ok {
+		return
+	}
 
 	rows, err := h.listWorkspaceAgentRunCountsIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to get agent run counts")
-		return
-	}
-
-	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
 	}
 
@@ -3847,17 +3835,14 @@ func (h *Handler) GetWorkspaceAgentActivity30d(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
+	allowed, _, ok := h.preflightWorkspaceAgentAggregate(w, r, workspaceID, member)
+	if !ok {
+		return
+	}
 
 	rows, err := h.listWorkspaceAgentActivity30dIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to get agent activity")
-		return
-	}
-
-	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
 	}
 
@@ -3900,6 +3885,10 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
+	allowed, _, ok := h.preflightWorkspaceAgentAggregate(w, r, workspaceID, member)
+	if !ok {
+		return
+	}
 
 	// Stays on primary: the rows carry each agent's latest run output, which a
 	// lagging replica could still return after an admin purged that run's log,
@@ -3907,13 +3896,6 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 	tasks, err := h.listWorkspaceAgentTaskSnapshotIn(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
-		return
-	}
-
-	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
 	}
 

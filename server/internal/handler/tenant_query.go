@@ -2,9 +2,11 @@ package handler
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dbreader"
+	"github.com/multica-ai/multica/server/internal/tenantctx"
 	tenantdb "github.com/multica-ai/multica/server/internal/tenantquery/tenantdb"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -12,17 +14,31 @@ import (
 // T-16q query extension adapters.
 //
 // Tenant-aware reads are implemented in internal/tenantquery/queries.sql and
-// generated into internal/tenantquery/tenantdb. Runtime handlers with a direct
-// DB handle use the extension queries; handlers constructed with only
-// *db.Queries (light unit tests) keep using the legacy queries. Both paths
-// share the exact same authorization / redaction logic in the handlers, and the
-// extension queries are the source of truth for the tenant-aware agent set.
+// generated into internal/tenantquery/tenantdb. They run only when tenant
+// checks are enabled (dual/tenant mode) and the handler has a direct DB handle.
+// In tenant/dual mode a handler without a direct DB handle fails closed instead
+// of falling back to the legacy queries, which scope tasks by agent home
+// workspace and therefore do not provide equivalent isolation. Legacy mode
+// keeps the upstream queries unchanged so pre-migration behavior is preserved.
+//
+// Both paths share the same authorization / redaction logic in the handlers,
+// and the extension queries are the source of truth for the tenant-aware agent
+// set and task ownership.
 
-func (h *Handler) tenantQueries() *tenantdb.Queries {
-	if h.DB == nil {
-		return nil
+var errTenantQueryRequiresDB = errors.New("tenant-aware query requires a direct database handle")
+
+func tenantExtensionEnabled() bool {
+	return tenantctx.ModeFromEnv().TenantChecksEnabled()
+}
+
+func (h *Handler) tenantQueries() (*tenantdb.Queries, error) {
+	if !tenantExtensionEnabled() {
+		return nil, nil
 	}
-	return tenantdb.New(h.DB)
+	if h.DB == nil {
+		return nil, errTenantQueryRequiresDB
+	}
+	return tenantdb.New(h.DB), nil
 }
 
 func convertTenantAgents(in []tenantdb.Agent) []db.Agent {
@@ -46,7 +62,11 @@ func convertTenantTaskQueueRows(in []tenantdb.AgentTaskQueue) []db.AgentTaskQueu
 }
 
 func (h *Handler) listAgentsForWorkspaceIn(ctx context.Context, workspaceID pgtype.UUID, includeArchived bool) ([]db.Agent, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		if includeArchived {
 			rows, err := q.ListAllAgentsForWorkspace(ctx, workspaceID)
 			return convertTenantAgents(rows), err
@@ -61,7 +81,11 @@ func (h *Handler) listAgentsForWorkspaceIn(ctx context.Context, workspaceID pgty
 }
 
 func (h *Handler) listAllAgentsForWorkspaceIn(ctx context.Context, workspaceID pgtype.UUID) ([]db.Agent, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		rows, err := q.ListAllAgentsForWorkspace(ctx, workspaceID)
 		return convertTenantAgents(rows), err
 	}
@@ -69,7 +93,11 @@ func (h *Handler) listAllAgentsForWorkspaceIn(ctx context.Context, workspaceID p
 }
 
 func (h *Handler) listAllAgentsAnyKindForWorkspaceIn(ctx context.Context, workspaceID pgtype.UUID) ([]db.Agent, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		rows, err := q.ListAllAgentsAnyKind(ctx, workspaceID)
 		return convertTenantAgents(rows), err
 	}
@@ -77,7 +105,11 @@ func (h *Handler) listAllAgentsAnyKindForWorkspaceIn(ctx context.Context, worksp
 }
 
 func (h *Handler) getAgentForWorkspaceIn(ctx context.Context, agentID, workspaceID pgtype.UUID) (db.Agent, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return db.Agent{}, err
+	}
+	if q != nil {
 		row, err := q.GetAgentForWorkspace(ctx, tenantdb.GetAgentForWorkspaceParams{ID: agentID, WorkspaceID: workspaceID})
 		return db.Agent(row), err
 	}
@@ -90,7 +122,11 @@ type workspaceAgentRunCountRow struct {
 }
 
 func (h *Handler) listWorkspaceAgentRunCountsIn(ctx context.Context, workspaceID pgtype.UUID) ([]workspaceAgentRunCountRow, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		rows, err := q.GetWorkspaceAgentRunCounts(ctx, workspaceID)
 		if err != nil {
 			return nil, err
@@ -124,7 +160,11 @@ type workspaceAgentActivityRow struct {
 }
 
 func (h *Handler) listWorkspaceAgentActivity30dIn(ctx context.Context, workspaceID pgtype.UUID) ([]workspaceAgentActivityRow, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		rows, err := q.GetWorkspaceAgentActivity30d(ctx, workspaceID)
 		if err != nil {
 			return nil, err
@@ -157,11 +197,76 @@ func (h *Handler) listWorkspaceAgentActivity30dIn(ctx context.Context, workspace
 }
 
 func (h *Handler) listWorkspaceAgentTaskSnapshotIn(ctx context.Context, workspaceID pgtype.UUID) ([]db.AgentTaskQueue, error) {
-	if q := h.tenantQueries(); q != nil {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
 		rows, err := q.ListWorkspaceAgentTaskSnapshot(ctx, workspaceID)
 		return convertTenantTaskQueueRows(rows), err
 	}
 	return h.Queries.ListWorkspaceAgentTaskSnapshot(ctx, workspaceID)
+}
+
+// listAgentTasksInWorkspaceIn returns agent run history scoped to the request
+// workspace. In tenant/dual mode it uses the extension query so another
+// workspace's tasks can never appear in this workspace's history; a handler
+// without a direct DB handle fails closed instead of using the legacy query.
+func (h *Handler) listAgentTasksInWorkspaceIn(
+	ctx context.Context,
+	agentID, workspaceID pgtype.UUID,
+	beforeCreatedAt pgtype.Timestamptz,
+	beforeID pgtype.UUID,
+	pageLimit int32,
+) ([]db.AgentTaskQueue, error) {
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
+		arg := tenantdb.ListAgentTasksInWorkspaceParams{
+			WorkspaceID: workspaceID, AgentID: agentID,
+			BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID, PageLimit: pageLimit,
+		}
+		query := func(ctx context.Context, dbtx db.DBTX) ([]db.AgentTaskQueue, error) {
+			rows, err := tenantdb.New(dbtx).ListAgentTasksInWorkspace(ctx, arg)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]db.AgentTaskQueue, len(rows))
+			for i := range rows {
+				// Compiles only while the extension row names every task column.
+				out[i] = db.AgentTaskQueue(rows[i])
+			}
+			return out, nil
+		}
+		if h.ReadSelector == nil {
+			return query(ctx, h.DB)
+		}
+		return dbreader.ReadRaw(ctx, h.ReadSelector, dbreader.BusinessAgentTasks, dbreader.EventualConsistency, h.DB, query)
+	}
+
+	legacy := func(ctx context.Context, queries *db.Queries) ([]db.AgentTaskQueue, error) {
+		rows, err := queries.ListAgentTasks(ctx, db.ListAgentTasksParams{
+			AgentID: agentID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
+			PageLimit: pageLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]db.AgentTaskQueue, len(rows))
+		for i, row := range rows {
+			// The conversion compiles only while the query names every column
+			// of the table, so a new column cannot silently go missing from
+			// history.
+			out[i] = db.AgentTaskQueue(row)
+		}
+		return out, nil
+	}
+	if h.ReadSelector == nil {
+		return legacy(ctx, h.Queries)
+	}
+	return dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessAgentTasks, dbreader.EventualConsistency, legacy)
 }
 
 type workingAgentQueryRow struct {
@@ -173,38 +278,48 @@ type workingAgentQueryRow struct {
 }
 
 func (h *Handler) listWorkspaceWorkingAgentsIn(ctx context.Context, arg db.ListWorkspaceWorkingAgentsParams) ([]workingAgentQueryRow, error) {
-	if h.DB == nil {
-		rows, err := dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
-				return q.ListWorkspaceWorkingAgents(ctx, arg)
-			})
-		if err != nil {
-			return nil, err
+	q, err := h.tenantQueries()
+	if err != nil {
+		return nil, err
+	}
+	if q != nil {
+		extArg := tenantdb.ListWorkspaceWorkingAgentsParams{
+			ID: arg.WorkspaceID, WorkType: arg.WorkType, MineRelation: arg.MineRelation,
+			MemberID: arg.MemberID, ParentIssueID: arg.ParentIssueID, ProjectID: arg.ProjectID,
 		}
-		out := make([]workingAgentQueryRow, len(rows))
-		for i, row := range rows {
-			out[i] = workingAgentQueryRow{ID: row.ID, Name: row.Name, AvatarURL: row.AvatarUrl, RunningTaskCount: row.RunningTaskCount, IssueIDs: row.IssueIds}
+		query := func(ctx context.Context, dbtx db.DBTX) ([]workingAgentQueryRow, error) {
+			rows, err := tenantdb.New(dbtx).ListWorkspaceWorkingAgents(ctx, extArg)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]workingAgentQueryRow, len(rows))
+			for i, row := range rows {
+				out[i] = workingAgentQueryRow{ID: row.ID, Name: row.Name, AvatarURL: row.AvatarUrl, RunningTaskCount: row.RunningTaskCount, IssueIDs: row.IssueIds}
+			}
+			return out, nil
 		}
-		return out, nil
+		if h.ReadSelector == nil {
+			return query(ctx, h.DB)
+		}
+		return dbreader.ReadRaw(ctx, h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency, h.DB, query)
 	}
 
-	extArg := tenantdb.ListWorkspaceWorkingAgentsParams{
-		WorkspaceID: arg.WorkspaceID, WorkType: arg.WorkType, MineRelation: arg.MineRelation,
-		MemberID: arg.MemberID, ParentIssueID: arg.ParentIssueID, ProjectID: arg.ProjectID,
+	legacy := func(ctx context.Context, queries *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
+		return queries.ListWorkspaceWorkingAgents(ctx, arg)
 	}
-	query := func(ctx context.Context, dbtx db.DBTX) ([]workingAgentQueryRow, error) {
-		rows, err := tenantdb.New(dbtx).ListWorkspaceWorkingAgents(ctx, extArg)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]workingAgentQueryRow, len(rows))
-		for i, row := range rows {
-			out[i] = workingAgentQueryRow{ID: row.ID, Name: row.Name, AvatarURL: row.AvatarUrl, RunningTaskCount: row.RunningTaskCount, IssueIDs: row.IssueIds}
-		}
-		return out, nil
-	}
+	var rows []db.ListWorkspaceWorkingAgentsRow
+	var legacyErr error
 	if h.ReadSelector == nil {
-		return query(ctx, h.DB)
+		rows, legacyErr = legacy(ctx, h.Queries)
+	} else {
+		rows, legacyErr = dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency, legacy)
 	}
-	return dbreader.ReadRaw(ctx, h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency, h.DB, query)
+	if legacyErr != nil {
+		return nil, legacyErr
+	}
+	out := make([]workingAgentQueryRow, len(rows))
+	for i, row := range rows {
+		out[i] = workingAgentQueryRow{ID: row.ID, Name: row.Name, AvatarURL: row.AvatarUrl, RunningTaskCount: row.RunningTaskCount, IssueIDs: row.IssueIds}
+	}
+	return out, nil
 }
