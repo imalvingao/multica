@@ -1029,10 +1029,12 @@ Release transition (`POST /releases/{id}/transition`, resource write):
 | `reason` | request | string | no | Optional transition comment. |
 | `id`, `scope`, `rev`, `state`, `published_at`, `closed_at`, `source_version`, `sync_status`, `updated_at` | response | mixed | yes | Updated release master data. `published_at` is set when entering `published`; `closed_at` is set when entering `closed`. |
 
-Closing a release configured with `must_merge=true` checks the merge-back state
-(`MERGE_REQUIRED` if merge-back is not `merged` or `verified`) and required
-gates (`GATE_PENDING`). Release closing does not automatically close related
-requirements or acceptances.
+Closing a release configured with `must_merge=true` checks complete merge-back
+evidence for the release `main` branch (status `merged` or `verified`, matching
+target, and commit/PR/proof present; otherwise `MERGE_REQUIRED`) and required
+gates (`GATE_PENDING`). A stale execution projection also blocks close with
+`MERGE_REQUIRED` until resynchronized. Release closing does not automatically
+close related requirements or acceptances.
 
 Release create request (a patch release with a parent and pinned content):
 
@@ -1342,7 +1344,7 @@ requires `If-Match` and `Idempotency-Key`):
 | `pr` | request | uuid | conditional | PR ID; required when `status` is `merged` or `verified`. |
 | `status` | request | `MergeBackStatus` | yes | `pending`, `merged`, or `verified`. |
 | `proof` | request | `Proof` | conditional | Required when `status` is `merged` or `verified`. |
-| `release_id`, `merge_back`, `missing_gate_items`, `required_merge_satisfied` | response | mixed | yes | `merge_back` is the updated local object; `missing_gate_items` is an array (never null) of `{gate_id: uuid, stage: string, status: string, reason: string}`; `required_merge_satisfied` is true when `must_merge` is false or the merge status is `merged`/`verified`. |
+| `release_id`, `merge_back`, `missing_gate_items`, `required_merge_satisfied` | response | mixed | yes | `merge_back` is the updated local object; `missing_gate_items` is an array (never null) of `{gate_id: uuid, stage: string, status: string, reason: string}`; `required_merge_satisfied` is a status-level hint true when `must_merge` is false or the merge status is `merged`/`verified`; close and acceptance checks additionally require `target == main` and complete evidence and must not rely on this hint alone. |
 
 Merge request:
 

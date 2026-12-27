@@ -1332,3 +1332,65 @@ func TestExecutionLocalStoryBindingsConcurrencyPostgresIntegration(t *testing.T)
 		t.Fatalf("concurrent unlink progress = %d/%d, want 0/0", done, total)
 	}
 }
+
+func TestExecutionLocalProjectionStaleCloseAndScopeMismatchPostgresIntegration(t *testing.T) {
+	h := newExecLocalPGHarness(t)
+	_, baselineID := h.seedRequirementBaseline(t, "PG stale close feature")
+	_ = h.createEpic(t, baselineID)
+	major := h.createRelease(t, map[string]any{"number": "8.0.0", "kind": "major", "target": "release/8.0.0"})
+	majorID := major["id"].(string)
+	patch := h.createRelease(t, map[string]any{"number": "8.0.1", "kind": "patch", "parent": majorID, "target": "release/8.0.1"})
+	patchID := patch["id"].(string)
+	scopePatch := h.createRelease(t, map[string]any{"number": "8.0.2", "kind": "patch", "parent": majorID, "target": "release/8.0.2"})
+	scopePatchID := scopePatch["id"].(string)
+	h.syncAll(t)
+
+	h.transitionRelease(t, patchID, ReleaseStatusInDevelopment, "1", "pg-stale-close-dev")
+	h.transitionRelease(t, patchID, ReleaseStatusPendingPublish, "2", "pg-stale-close-pending")
+	h.transitionRelease(t, patchID, ReleaseStatusPublished, "3", "pg-stale-close-publish")
+	rec := h.do(http.MethodPost, APIPrefix+"/execution/releases/"+patchID+"/merge", humanP(h.memberA),
+		jsonBody(mergeBody("feature/8.0.1", "main", MergeBackStatusVerified)), writeHeaders(h.nextKey("pg-stale-close-merge"), "4"))
+	decodeSuccess(t, rec, http.StatusOK)
+
+	// Rename the release master without syncing: merge evidence is complete, but
+	// the stale execution projection blocks close until the worker catches up.
+	rec = h.do(http.MethodPatch, APIPrefix+"/releases/"+patchID, humanP(h.adminA),
+		peopleJSON(t, map[string]any{"name": "PG stale close renamed"}), writeHeaders(h.nextKey("pg-stale-close-rename"), "4"))
+	decodeSuccess(t, rec, http.StatusOK)
+	gateCheck, aerr := h.rt.CheckReleaseAcceptanceGate(h.ctx, h.identity(h.memberA), h.scope(), mustUUID(t, patchID))
+	if aerr != nil || gateCheck.Allowed || !gateCheck.ProjectionStale || gateCheck.BlockedReason != "projection_stale" || !gateCheck.RequiredMergeSatisfied {
+		t.Fatalf("stale phase gate pre-check = %+v err=%+v", gateCheck, aerr)
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/releases/"+patchID+"/transition", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"to": ReleaseStatusClosed}), writeHeaders(h.nextKey("pg-stale-close-blocked"), "5"))
+	assertError(t, rec, http.StatusConflict, CodeMergeRequired)
+	if got := h.releaseDetail(t, patchID)["state"]; got != ReleaseStatusPublished {
+		t.Fatalf("stale projection close changed release state to %#v", got)
+	}
+
+	h.syncAll(t)
+	gateCheck, aerr = h.rt.CheckReleaseAcceptanceGate(h.ctx, h.identity(h.memberA), h.scope(), mustUUID(t, patchID))
+	if aerr != nil || !gateCheck.Allowed || gateCheck.ProjectionStale || gateCheck.BlockedReason != "" {
+		t.Fatalf("resynced phase gate pre-check = %+v err=%+v", gateCheck, aerr)
+	}
+	rec = h.do(http.MethodPost, APIPrefix+"/releases/"+patchID+"/transition", humanP(h.adminA),
+		peopleJSON(t, map[string]any{"to": ReleaseStatusClosed}), writeHeaders(h.nextKey("pg-stale-close-ok"), "5"))
+	closed := requirementData(t, decodeSuccess(t, rec, http.StatusOK))
+	if closed["state"] != ReleaseStatusClosed {
+		t.Fatalf("resynced release close = %#v", closed)
+	}
+
+	// A merge request whose scope does not cover the release fails with 422
+	// SCOPE_MISMATCH before writing merge evidence or appending an event.
+	badScope := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
+	eventsBefore := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+scopePatchID)
+	rec = h.do(http.MethodPost, APIPrefix+"/execution/releases/"+scopePatchID+"/merge?"+h.scopeQuery(badScope), humanP(h.memberA),
+		jsonBody(mergeBody("feature/8.0.2", "main", MergeBackStatusPending)), writeHeaders(h.nextKey("pg-scope-merge"), "1"))
+	assertError(t, rec, http.StatusUnprocessableEntity, CodeScopeMismatch)
+	if _, found := h.mergeBackRow(t, scopePatchID); found {
+		t.Fatalf("scope-mismatched merge wrote merge_back row")
+	}
+	if got := h.countQuery(t, `SELECT count(*) FROM collab.event WHERE tenant_id = $1::uuid AND source = 'execution' AND stream = $2`, h.tenantA, "release:"+scopePatchID); got != eventsBefore {
+		t.Fatalf("scope-mismatched merge emitted events: %d -> %d", eventsBefore, got)
+	}
+}
