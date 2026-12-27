@@ -5,11 +5,13 @@ import {
   HandoverDecisionEnvelopeSchema,
   HandoverEnvelopeSchema,
   HandoverListEnvelopeSchema,
+  RequirementRolesEnvelopeSchema,
   type Handover,
   type HandoverAction,
   type HandoverConfig,
   type HandoverDecision,
   type ReceiverKind,
+  type RequirementRoleAssignment,
   type SubjectKind,
   type SubjectRef,
 } from "./schema";
@@ -59,9 +61,18 @@ export interface HandoverDecisionEnvelope {
   trace_id: string;
 }
 
+export type HandoverListView = "all" | "pending" | "initiated";
+
 export interface HandoverListParams {
   cursor?: string;
   limit?: number;
+  /** Server-side view filter (`pending`: waiting on me, `initiated`: created by me). */
+  view?: HandoverListView;
+  status?: string;
+  subjectKind?: SubjectRef["kind"];
+  subjectId?: string;
+  requirementId?: string;
+  active?: boolean;
   signal?: AbortSignal;
 }
 
@@ -113,6 +124,12 @@ export function buildListPath(
 ): string {
   const search = new URLSearchParams();
   appendScopeQuery(search, scope);
+  if (params.view) search.set("view", params.view);
+  if (params.status) search.set("status", params.status);
+  if (params.subjectKind) search.set("subject_kind", params.subjectKind);
+  if (params.subjectId) search.set("subject_id", params.subjectId);
+  if (params.requirementId) search.set("requirement_id", params.requirementId);
+  if (params.active !== undefined) search.set("active", String(params.active));
   if (params.limit !== undefined) search.set("limit", String(params.limit));
   if (params.cursor) search.set("cursor", params.cursor);
   return `${COLLAB_API_BASE}/handovers?${search.toString()}`;
@@ -269,17 +286,52 @@ export async function decideHandover(
   };
 }
 
+export interface HandoverConfigOptions {
+  signal?: AbortSignal;
+  /** Workflow template type/slug (template `type` may differ from subject kind). */
+  templateType?: string | null;
+  /** Current workflow state, used to select the handover edge in effect. */
+  currentState?: string | null;
+}
+
 export async function getHandoverConfig(
   scope: HandoverScope,
   subjectKind: SubjectKind,
-  options: { signal?: AbortSignal } = {},
+  options: HandoverConfigOptions = {},
 ): Promise<HandoverConfig> {
   const search = new URLSearchParams();
   appendScopeQuery(search, scope);
+  search.set("view", "effective");
+  if (options.templateType) search.set("type", options.templateType);
   const raw = await api.request(
     `${COLLAB_API_BASE}/templates?${search.toString()}`,
     { signal: options.signal },
   );
-  const config = readHandoverConfigFromTemplate(raw, subjectKind);
+  const config = readHandoverConfigFromTemplate(raw, subjectKind, {
+    templateType: options.templateType,
+    currentState: options.currentState,
+  });
   return config ?? defaultHandoverConfig(subjectKind);
+}
+
+/**
+ * Read the role -> user assignments of a requirement so role-scoped receiver
+ * rules (`receiver_scope.roles`) can be resolved into selectable receivers.
+ * Effective templates intentionally expose only role names.
+ */
+export async function getRequirementRoles(
+  id: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<RequirementRoleAssignment[]> {
+  const raw = await api.request(
+    `${COLLAB_API_BASE}/requirements/${encodeURIComponent(id)}`,
+    { signal: options.signal },
+  );
+  const parsed = parseWithFallback(
+    raw,
+    RequirementRolesEnvelopeSchema,
+    { data: { roles: [] } },
+    { endpoint: "GET /api/collab/v1/requirements/{id}" },
+  );
+  return parsed.data.roles;
 }

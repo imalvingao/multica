@@ -28,7 +28,8 @@
     "accepted": "수락됨",
     "rejected": "거부됨",
     "revoked": "취소됨",
-    "unknown": "알 수 없음"
+    "unknown": "알 수 없음",
+    "invalidated": "무효화됨"
   },
   "action": {
     "accept": "수락",
@@ -134,7 +135,9 @@
     "remind_summary": "수신자 {{count}}명에게 재촉함",
     "conflict_title": "다른 곳에서 인수인계가 업데이트되었습니다",
     "conflict_description": "최신 리비전을 새로고침한 뒤 다시 시도하세요.",
-    "conflict_refresh": "새로고침"
+    "conflict_refresh": "새로고침",
+    "remind_count": "알림 {{count}}회 전송됨",
+    "last_reminded": "마지막 알림 {{time}}"
   },
   "create": {
     "title": "인수인계 시작",

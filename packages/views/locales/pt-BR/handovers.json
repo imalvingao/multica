@@ -28,7 +28,8 @@
     "accepted": "Aceita",
     "rejected": "Rejeitada",
     "revoked": "Revogada",
-    "unknown": "Desconhecido"
+    "unknown": "Desconhecido",
+    "invalidated": "Invalidado"
   },
   "action": {
     "accept": "Aceitar",
@@ -134,7 +135,9 @@
     "remind_summary": "lembrou {{count}} destinatários",
     "conflict_title": "Esta transferência foi atualizada em outro lugar",
     "conflict_description": "Atualize para carregar a revisão mais recente e tente novamente.",
-    "conflict_refresh": "Atualizar"
+    "conflict_refresh": "Atualizar",
+    "remind_count": "Lembretes enviados: {{count}}",
+    "last_reminded": "Último lembrete {{time}}"
   },
   "create": {
     "title": "Iniciar transferência",

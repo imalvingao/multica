@@ -2,12 +2,14 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   getHandover,
   getHandoverConfig,
+  getRequirementRoles,
   listHandovers,
+  type HandoverConfigOptions,
   type HandoverEnvelope,
+  type HandoverListParams,
   type HandoverListResult,
   type HandoverScope,
 } from "./api";
-import { partitionHandovers } from "./logic";
 import { EMPTY_HANDOVER_LIST, type SubjectKind } from "./schema";
 
 export const handoverKeys = {
@@ -25,29 +27,46 @@ export const handoverKeys = {
   listPrefix: (scope: HandoverScope) => [...handoverKeys.all(scope), "list"] as const,
   list: (
     scope: HandoverScope,
-    params: { limit?: number; cursor?: string } = {},
+    params: HandoverListParams = {},
   ) =>
     [
       ...handoverKeys.listPrefix(scope),
+      params.view ?? "all",
+      params.status ?? "",
+      params.subjectKind ?? "",
+      params.subjectId ?? "",
+      params.requirementId ?? "",
+      params.active === undefined ? "" : String(params.active),
       params.limit ?? 50,
       params.cursor ?? "",
     ] as const,
   detail: (scope: HandoverScope, id: string) =>
     [...handoverKeys.all(scope), "detail", id] as const,
-  config: (scope: HandoverScope, subjectKind: SubjectKind) =>
-    [...handoverKeys.all(scope), "config", subjectKind] as const,
+  config: (
+    scope: HandoverScope,
+    subjectKind: SubjectKind,
+    options: { templateType?: string | null; currentState?: string | null } = {},
+  ) =>
+    [
+      ...handoverKeys.all(scope),
+      "config",
+      subjectKind,
+      options.templateType ?? "",
+      options.currentState ?? "",
+    ] as const,
+  requirementRoles: (scope: HandoverScope, requirementId: string) =>
+    [...handoverKeys.all(scope), "requirement-roles", requirementId] as const,
 };
 
 export function handoverListQueryOptions(
   scope: HandoverScope,
-  params: { limit?: number; cursor?: string } = {},
+  params: HandoverListParams = {},
 ) {
   return queryOptions({
     queryKey: handoverKeys.list(scope, params),
     queryFn: ({ signal }) =>
       listHandovers(scope, {
-        limit: params.limit,
-        cursor: params.cursor,
+        ...params,
         signal,
       }),
   });
@@ -66,17 +85,31 @@ export function handoverDetailQueryOptions(
 export function handoverConfigQueryOptions(
   scope: HandoverScope,
   subjectKind: SubjectKind,
+  options: HandoverConfigOptions = {},
 ) {
   return queryOptions({
-    queryKey: handoverKeys.config(scope, subjectKind),
-    queryFn: ({ signal }) => getHandoverConfig(scope, subjectKind, { signal }),
+    queryKey: handoverKeys.config(scope, subjectKind, options),
+    queryFn: ({ signal }) =>
+      getHandoverConfig(scope, subjectKind, { ...options, signal }),
+  });
+}
+
+export function handoverRequirementRolesQueryOptions(
+  scope: HandoverScope,
+  requirementId: string,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: handoverKeys.requirementRoles(scope, requirementId),
+    queryFn: ({ signal }) => getRequirementRoles(requirementId, { signal }),
+    enabled: enabled && requirementId.length > 0,
   });
 }
 
 /**
- * Pending-for-me count for the navigation badge. Contract v0.1 has no
- * server-side pending view filter, so the count is derived from the first page
- * (up to 100 records — the contract's `limit` maximum is 500).
+ * Pending-for-me count for the navigation badge. Uses the server-side
+ * `view=pending` filter (matching the caller's actor kind and ID) and reports
+ * the count from the first page (limit 100; the contract's maximum is 500).
  */
 export function usePendingHandoverCount(
   scope: HandoverScope | null | undefined,
@@ -91,11 +124,14 @@ export function usePendingHandoverCount(
     kind: scope?.kind ?? "workspace",
   };
   const { data } = useQuery({
-    ...handoverListQueryOptions(scope ?? fallbackScope, { limit: 100 }),
+    ...handoverListQueryOptions(scope ?? fallbackScope, {
+      limit: 100,
+      view: "pending",
+    }),
     enabled,
   });
   if (!scope || !actorId) return 0;
-  return partitionHandovers(data?.items ?? [], actorId).pendingForMe.length;
+  return data?.items.length ?? 0;
 }
 
 export type { HandoverEnvelope, HandoverListResult };

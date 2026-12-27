@@ -28,7 +28,8 @@
     "accepted": "Принята",
     "rejected": "Отклонена",
     "revoked": "Отозвана",
-    "unknown": "Неизвестно"
+    "unknown": "Неизвестно",
+    "invalidated": "Аннулировано"
   },
   "action": {
     "accept": "Принять",
@@ -134,7 +135,9 @@
     "remind_summary": "напомнил(а) получателям: {{count}}",
     "conflict_title": "Передача была изменена в другом месте",
     "conflict_description": "Обновите, чтобы загрузить последнюю ревизию, и повторите попытку.",
-    "conflict_refresh": "Обновить"
+    "conflict_refresh": "Обновить",
+    "remind_count": "Напоминаний отправлено: {{count}}",
+    "last_reminded": "Последнее напоминание {{time}}"
   },
   "create": {
     "title": "Начать передачу",

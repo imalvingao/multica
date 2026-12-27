@@ -9,6 +9,7 @@ const VARIANT: Record<string, BadgeProps["variant"]> = {
   accepted: "success",
   rejected: "destructive",
   revoked: "neutral",
+  invalidated: "neutral",
   unknown: "neutral",
 };
 
@@ -60,9 +61,11 @@ export function ReceiverStatusBadge({
         ? t(($) => $.receiver_status.accepted)
         : status === "rejected"
           ? t(($) => $.receiver_status.rejected)
-          : status === "revoked"
-            ? t(($) => $.receiver_status.revoked)
-            : t(($) => $.receiver_status.unknown);
+          : status === "invalidated"
+            ? t(($) => $.receiver_status.invalidated)
+            : status === "revoked"
+              ? t(($) => $.receiver_status.revoked)
+              : t(($) => $.receiver_status.unknown);
   return (
     <Badge
       variant={VARIANT[status] ?? "neutral"}

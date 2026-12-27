@@ -319,13 +319,13 @@ export function HandoverDetailPage({ handoverId }: { handoverId: string }) {
                         </dd>
                       </div>
                     ) : null}
-                    {handover.closed_reason ? (
+                    {handover.close_reason ? (
                       <div className="min-w-0 space-y-0.5 sm:col-span-2">
                         <dt className="text-caption text-muted-foreground">
                           {t(($) => $.detail.fields.closed_reason)}
                         </dt>
                         <dd className="text-body" data-slot="handover-closed-reason">
-                          {handover.closed_reason}
+                          {handover.close_reason}
                         </dd>
                       </div>
                     ) : null}
@@ -405,6 +405,21 @@ export function HandoverDetailPage({ handoverId }: { handoverId: string }) {
                         </li>
                       ))}
                     </ul>
+                  ) : (handover.remind_count ?? 0) > 0 ? (
+                    <div className="space-y-1 text-label" data-slot="handover-remind-summary">
+                      <p className="font-medium">
+                        {t(($) => $.detail.remind_count, {
+                          count: handover.remind_count ?? 0,
+                        })}
+                      </p>
+                      {handover.last_reminded_at ? (
+                        <p className="text-caption text-muted-foreground">
+                          {t(($) => $.detail.last_reminded, {
+                            time: formatHandoverTime(handover.last_reminded_at),
+                          })}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : (
                     <p className="text-label text-muted-foreground" data-slot="handover-reminds-empty">
                       {t(($) => $.detail.reminds_empty)}

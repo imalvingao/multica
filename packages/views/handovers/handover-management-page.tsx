@@ -14,7 +14,6 @@ import {
   handoverKeys,
   listHandovers,
   matchesHandoverSearch,
-  partitionHandovers,
   sortHandoverRows,
   type Handover,
   type HandoverAction,
@@ -50,15 +49,20 @@ const STATUS_FILTER_OPTIONS: readonly StatusFilter[] = [
   ...HANDOVER_STATUSES,
 ];
 
-function useHandoverListInfinite(scope: HandoverScope | null, enabled: boolean) {
+function useHandoverListInfinite(
+  scope: HandoverScope | null,
+  enabled: boolean,
+  view: HandoverTab,
+) {
   return useInfiniteQuery({
     queryKey: scope
-      ? [...handoverKeys.listPrefix(scope), "infinite", PAGE_SIZE]
-      : ["collab", "handovers", "__none__", "infinite", PAGE_SIZE],
+      ? [...handoverKeys.listPrefix(scope), "infinite", view, PAGE_SIZE]
+      : ["collab", "handovers", "__none__", "infinite", view, PAGE_SIZE],
     enabled: Boolean(scope && enabled),
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) =>
       listHandovers(scope ?? { workspaceId: "__none__" }, {
+        view,
         limit: PAGE_SIZE,
         cursor: pageParam || undefined,
         signal,
@@ -66,6 +70,21 @@ function useHandoverListInfinite(scope: HandoverScope | null, enabled: boolean) 
     getNextPageParam: (lastPage) =>
       lastPage.next_cursor ? lastPage.next_cursor : undefined,
   });
+}
+
+function flattenPages(
+  pages: readonly { items: Handover[] }[] | undefined,
+): Handover[] {
+  const seen = new Set<string>();
+  const combined: Handover[] = [];
+  for (const page of pages ?? []) {
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      combined.push(item);
+    }
+  }
+  return combined;
 }
 
 function HandoverRow({
@@ -176,29 +195,21 @@ export function HandoverManagementPage() {
     action: HandoverAction;
   } | null>(null);
 
-  const listQuery = useHandoverListInfinite(scope, Boolean(actorId));
+  const pendingQuery = useHandoverListInfinite(scope, Boolean(actorId), "pending");
+  const initiatedQuery = useHandoverListInfinite(scope, Boolean(actorId), "initiated");
+  const listQuery = tab === "pending" ? pendingQuery : initiatedQuery;
 
-  const items = useMemo(() => {
-    const seen = new Set<string>();
-    const combined: Handover[] = [];
-    for (const page of listQuery.data?.pages ?? []) {
-      for (const item of page.items) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        combined.push(item);
-      }
-    }
-    return combined;
-  }, [listQuery.data]);
-
-  const partitioned = useMemo(
-    () => partitionHandovers(items, actorId ?? ""),
-    [items, actorId],
+  const pendingItems = useMemo(
+    () => flattenPages(pendingQuery.data?.pages),
+    [pendingQuery.data],
   );
+  const initiatedItems = useMemo(
+    () => flattenPages(initiatedQuery.data?.pages),
+    [initiatedQuery.data],
+  );
+  const source = tab === "pending" ? pendingItems : initiatedItems;
 
   const filtered = useMemo(() => {
-    const source =
-      tab === "pending" ? partitioned.pendingForMe : partitioned.initiatedByMe;
     const byStatus =
       statusFilter === "all"
         ? source
@@ -207,7 +218,7 @@ export function HandoverManagementPage() {
       matchesHandoverSearch(item, search),
     );
     return sortHandoverRows(bySearch, sortOrder);
-  }, [tab, partitioned, statusFilter, search, sortOrder]);
+  }, [source, statusFilter, search, sortOrder]);
 
   const refresh = () => {
     if (scope) {
@@ -302,13 +313,13 @@ export function HandoverManagementPage() {
               <TabsTrigger value="pending" data-slot="handover-tab-pending">
                 {t(($) => $.tabs.pending_for_me)}
                 <span className="tabular-nums text-muted-foreground">
-                  {partitioned.pendingForMe.length}
+                  {pendingItems.length}
                 </span>
               </TabsTrigger>
               <TabsTrigger value="initiated" data-slot="handover-tab-initiated">
                 {t(($) => $.tabs.initiated)}
                 <span className="tabular-nums text-muted-foreground">
-                  {partitioned.initiatedByMe.length}
+                  {initiatedItems.length}
                 </span>
               </TabsTrigger>
             </TabsList>
@@ -352,7 +363,7 @@ export function HandoverManagementPage() {
               }
             />
           )
-        ) : items.length === 0 && !listQuery.hasNextPage ? (
+        ) : source.length === 0 && !listQuery.hasNextPage ? (
           <CollectionPageState
             icon={ArrowLeftRight}
             title={

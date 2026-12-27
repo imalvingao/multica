@@ -33,6 +33,7 @@ export const RECEIVER_DECISION_STATUSES = [
   "pending",
   "accepted",
   "rejected",
+  "invalidated",
   "revoked",
 ] as const;
 export type ReceiverDecisionStatus = (typeof RECEIVER_DECISION_STATUSES)[number];
@@ -122,6 +123,23 @@ export type ParsedReceiverDecisionStatus = z.infer<
 
 export const HandoverActionSchema = z.enum(HANDOVER_ACTIONS);
 
+/**
+ * Receiver row as returned by the T-10a handover read model. The flat
+ * `decision` field is authoritative; the legacy nested `receiver_decisions`
+ * extension below is still parsed for compatibility with older fixtures.
+ */
+export const HandoverRecipientSchema = z
+  .object({
+    kind: z.enum(RECEIVER_KINDS),
+    id: UuidSchema,
+    decision: ReceiverDecisionStatusSchema.optional(),
+    decided_at: z.string().nullable().optional(),
+    reason: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export type HandoverRecipient = z.infer<typeof HandoverRecipientSchema>;
+
 export const ReceiverDecisionSchema = z
   .object({
     receiver: ReceiverSchema,
@@ -161,14 +179,18 @@ export const HandoverSchema = z
     updated_at: z.string(),
     // Optional read-model extensions (REQ-MUL-002 §6.2).
     subject: SubjectRefSchema.optional(),
+    from_state: z.string().optional(),
     to_state: z.string().optional(),
-    receivers: z.array(ReceiverSchema).optional(),
+    created_by_kind: z.string().optional(),
+    receivers: z.array(HandoverRecipientSchema).optional(),
     receiver_decisions: z.array(ReceiverDecisionSchema).optional(),
     comment: z.string().optional(),
     reminds: z.array(RemindRecordSchema).optional(),
+    remind_count: z.number().int().nonnegative().optional(),
+    last_reminded_at: z.string().nullable().optional(),
     accepted_at: z.string().nullable().optional(),
     closed_at: z.string().nullable().optional(),
-    closed_reason: z.string().nullable().optional(),
+    close_reason: z.string().nullable().optional(),
   })
   .passthrough();
 
@@ -203,6 +225,11 @@ export const HandoverDecisionSchema = z
     decided_by: UuidSchema,
     decided_at: z.string(),
     event_id: UuidSchema,
+    rev: z.number().int().nonnegative().optional(),
+    scope: ScopeSchema.optional(),
+    receivers: z.array(HandoverRecipientSchema).optional(),
+    close_reason: z.string().nullable().optional(),
+    remind_count: z.number().int().nonnegative().optional(),
   })
   .passthrough();
 
@@ -213,6 +240,28 @@ export const HandoverDecisionEnvelopeSchema = z
     data: HandoverDecisionSchema,
     allowed_actions: z.array(z.string()),
     trace_id: z.string(),
+  })
+  .passthrough();
+
+export const RequirementRoleAssignmentSchema = z
+  .object({
+    role: z.string().min(1),
+    users: z.array(UuidSchema).default([]),
+  })
+  .passthrough();
+
+export type RequirementRoleAssignment = z.infer<
+  typeof RequirementRoleAssignmentSchema
+>;
+
+/** Lenient subset of `GET /requirements/{id}` used to resolve role receivers. */
+export const RequirementRolesEnvelopeSchema = z
+  .object({
+    data: z
+      .object({
+        roles: z.array(RequirementRoleAssignmentSchema).default([]),
+      })
+      .passthrough(),
   })
   .passthrough();
 
@@ -248,9 +297,22 @@ export type HandoverReceiverCandidate = z.infer<
 
 export const HandoverReceiverScopeSchema = z
   .object({
+    kinds: z.array(z.enum(RECEIVER_KINDS)).optional(),
+    roles: z.array(z.string()).optional(),
+    user_ids: z.array(UuidSchema).optional(),
+    // Legacy normalized names used by the pre-T-10a fixtures.
     allowed_kinds: z.array(z.enum(RECEIVER_KINDS)).default(["user", "agent"]),
     users: z.array(HandoverReceiverCandidateSchema).default([]),
     agents: z.array(HandoverReceiverCandidateSchema).default([]),
+  })
+  .passthrough();
+
+export const HandoverTemplateEdgeSchema = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    handover_required: z.boolean().optional(),
+    receiver_scope: HandoverReceiverScopeSchema.optional(),
   })
   .passthrough();
 
@@ -259,6 +321,7 @@ export const HandoverTemplateConfigSchema = z
     require_handover: z.boolean().default(false),
     to_states: z.array(z.string()).default([]),
     receiver_scope: HandoverReceiverScopeSchema.optional(),
+    edges: z.array(HandoverTemplateEdgeSchema).optional(),
   })
   .passthrough();
 
@@ -272,6 +335,8 @@ export interface HandoverConfig {
   allowed_kinds: ReceiverKind[];
   users: HandoverReceiverCandidate[];
   agents: HandoverReceiverCandidate[];
+  /** Role names allowed by receiver_scope; resolved server-side. */
+  roles?: string[];
   /** True when the template came from the server; false for the fallback. */
   configured: boolean;
 }

@@ -28,7 +28,8 @@
     "accepted": "已接受",
     "rejected": "已拒绝",
     "revoked": "已撤销",
-    "unknown": "未知"
+    "unknown": "未知",
+    "invalidated": "已失效"
   },
   "action": {
     "accept": "接受",
@@ -134,7 +135,9 @@
     "remind_summary": "催办了 {{count}} 位接收人",
     "conflict_title": "该交接单已在别处更新",
     "conflict_description": "请刷新以获取最新修订版本后重试。",
-    "conflict_refresh": "刷新"
+    "conflict_refresh": "刷新",
+    "remind_count": "已发送 {{count}} 次提醒",
+    "last_reminded": "最近一次提醒 {{time}}"
   },
   "create": {
     "title": "发起交接",

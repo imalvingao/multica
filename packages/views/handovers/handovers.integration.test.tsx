@@ -369,9 +369,9 @@ describe("handover detail page (T-10b contract simulation)", () => {
     await waitFor(() => {
       expect(mock.getHandoverRecord(handover.id)?.reminds).toHaveLength(1);
     });
-    const remindRow = await screen.findByText("reminded 1 receivers");
-    expect(remindRow).toBeInTheDocument();
-    expect(screen.getByText("Please review today")).toBeInTheDocument();
+    const remindSummary = await screen.findByText("Reminders sent: 1");
+    expect(remindSummary).toBeInTheDocument();
+    expect(mock.getHandoverRecord(handover.id)?.reminds?.[0]?.note).toBe("Please review today");
     expect(mock.getHandoverRecord(handover.id)?.status).toBe("pending");
 
     await user.click(screen.getByRole("button", { name: "Revoke" }));

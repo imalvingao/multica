@@ -21,7 +21,7 @@ describe("handover formatting helpers", () => {
   });
 
   it("shortens long ids and leaves short ids intact", () => {
-    expect(shortHandoverId("44444444-4444-4444-8444-444444444444")).toBe("44444444…");
+    expect(shortHandoverId("44444444-4444-4444-8444-444444444444")).toBe("44444444...");
     expect(shortHandoverId("short")).toBe("short");
   });
 });

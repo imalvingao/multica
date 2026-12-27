@@ -28,7 +28,8 @@
     "accepted": "承認済み",
     "rejected": "却下",
     "revoked": "取り下げ",
-    "unknown": "不明"
+    "unknown": "不明",
+    "invalidated": "無効化済み"
   },
   "action": {
     "accept": "承認",
@@ -134,7 +135,9 @@
     "remind_summary": "{{count}} 名にリマインド",
     "conflict_title": "このハンドオーバーは別の場所で更新されました",
     "conflict_description": "最新のリビジョンを読み込んでから再試行してください。",
-    "conflict_refresh": "更新"
+    "conflict_refresh": "更新",
+    "remind_count": "リマインダー送信済み: {{count}} 回",
+    "last_reminded": "最後のリマインダー {{time}}"
   },
   "create": {
     "title": "ハンドオーバーを開始",

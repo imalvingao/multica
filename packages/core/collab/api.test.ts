@@ -5,6 +5,7 @@ import {
   buildHandoverScopeObject,
   buildListPath,
   getHandover,
+  getRequirementRoles,
   listHandovers,
 } from "./api";
 
@@ -75,6 +76,52 @@ describe("collab API adapter helpers", () => {
     await expect(getHandover("11111111-1111-4111-8111-111111111111")).rejects.toThrow(
       /Malformed response/,
     );
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("getRequirementRoles", () => {
+  it("requests the requirement and returns parsed role assignments", async () => {
+    const client = new ApiClient("http://127.0.0.1:9999");
+    setApiInstance(client);
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              id: "11111111-1111-4111-8111-111111111111",
+              roles: [
+                {
+                  role: "owner",
+                  users: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const roles = await getRequirementRoles("11111111-1111-4111-8111-111111111111");
+    expect(roles).toEqual([
+      { role: "owner", users: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] },
+    ]);
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain(
+      "/api/collab/v1/requirements/11111111-1111-4111-8111-111111111111",
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to an empty role list for malformed responses", async () => {
+    const client = new ApiClient("");
+    setApiInstance(client);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ unexpected: true }), { status: 200 })),
+    );
+    await expect(
+      getRequirementRoles("11111111-1111-4111-8111-111111111111"),
+    ).resolves.toEqual([]);
     vi.unstubAllGlobals();
   });
 });

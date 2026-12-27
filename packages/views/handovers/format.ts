@@ -13,5 +13,5 @@ export function formatHandoverTime(value: string | null | undefined): string {
 }
 
 export function shortHandoverId(id: string): string {
-  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
+  return id.length > 8 ? `${id.slice(0, 8)}...` : id;
 }

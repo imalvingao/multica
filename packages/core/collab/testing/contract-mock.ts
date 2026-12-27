@@ -59,6 +59,7 @@ export interface TemplateHandoverConfigInput {
   to_states?: string[];
   receiver_scope?: {
     allowed_kinds?: ReceiverKind[];
+    roles?: string[];
     users?: { kind?: "user"; id: string; name?: string }[];
     agents?: { kind?: "agent"; id: string; name?: string }[];
   };
@@ -417,6 +418,23 @@ export function createHandoverContractMock(
     );
   };
 
+  const wireReceivers = (handover: Handover) => {
+    if (handover.receiver_decisions && handover.receiver_decisions.length > 0) {
+      return handover.receiver_decisions.map((row) => ({
+        kind: row.receiver.kind,
+        id: row.receiver.id,
+        decision: row.status,
+        ...(row.reason ? { reason: row.reason } : {}),
+        ...(row.decided_at ? { decided_at: row.decided_at } : {}),
+      }));
+    }
+    return (handover.receivers ?? handover.remaining_receivers).map((receiver) => ({
+      kind: receiver.kind,
+      id: receiver.id,
+      decision: "pending",
+    }));
+  };
+
   const toWireHandover = (handover: Handover): Record<string, unknown> => {
     // Fields the T-00b contract documents for a handover resource.
     const base: Record<string, unknown> = {
@@ -432,40 +450,25 @@ export function createHandoverContractMock(
     };
     if (readModel === "contract-only") return base;
     assignNonEmpty(base, "subject", handover.subject);
+    assignNonEmpty(base, "from_state", handover.source_state);
     assignNonEmpty(base, "to_state", handover.to_state);
-    assignNonEmpty(base, "receivers", handover.receivers);
-    assignNonEmpty(base, "receiver_decisions", handover.receiver_decisions);
-    assignNonEmpty(base, "comment", handover.comment);
-    assignNonEmpty(base, "reminds", handover.reminds);
+    base.created_by_kind = handover.created_by_kind ?? "user";
+    base.updated_by = handover.updated_by ?? handover.created_by;
+    base.comment = handover.comment ?? "";
+    base.receivers = wireReceivers(handover);
+    base.remind_count = handover.remind_count ?? 0;
+    if (handover.last_reminded_at !== undefined) {
+      base.last_reminded_at = handover.last_reminded_at;
+    }
     if (handover.accepted_at !== undefined) base.accepted_at = handover.accepted_at;
     if (handover.closed_at !== undefined) base.closed_at = handover.closed_at;
-    if (handover.closed_reason !== undefined) {
-      base.closed_reason = handover.closed_reason;
+    if (handover.close_reason) {
+      base.close_reason = handover.close_reason;
     }
     return base;
   };
 
-  const toWireDecision = (input: {
-    id: string;
-    status: string;
-    source_state: string;
-    to_state: string;
-    remaining_receivers: { kind: ReceiverKind; id: string }[];
-    action: HandoverAction;
-    decided_by: string;
-    decided_at: string;
-    event_id: string;
-  }) => ({
-    id: input.id,
-    status: input.status,
-    source_state: input.source_state,
-    to_state: input.to_state,
-    remaining_receivers: input.remaining_receivers,
-    action: input.action,
-    decided_by: input.decided_by,
-    decided_at: input.decided_at,
-    event_id: input.event_id,
-  });
+  const toWireDecision = (input: Record<string, unknown>) => input;
 
   const parseJsonBody = (raw: unknown): Record<string, unknown> => {
     if (typeof raw !== "string") {
@@ -673,9 +676,11 @@ export function createHandoverContractMock(
       receiver_decisions: decisions,
       comment: input.comment,
       reminds: [],
+      remind_count: 0,
+      last_reminded_at: null,
       accepted_at: null,
       closed_at: null,
-      closed_reason: null,
+      close_reason: null,
     };
     handovers.set(id, handover);
     subjectStates.set(subjectKey(input.subject), handover.source_state);
@@ -810,30 +815,93 @@ export function createHandoverContractMock(
           epic: "10000000-0000-4000-8000-000000000002",
           story: "10000000-0000-4000-8000-000000000003",
         };
-        const items = (["requirement", "epic", "story"] as SubjectKind[]).map(
-          (type) => ({
-            id: templateIds[type],
-            type,
-            name: `${type} template`,
-            ...(templateConfig
-              ? {
-                  handover: {
-                    require_handover: templateConfig.require_handover ?? false,
-                    to_states: templateConfig.to_states ?? [],
-                    receiver_scope: {
-                      allowed_kinds:
-                        templateConfig.receiver_scope?.allowed_kinds ?? [
-                          "user",
-                          "agent",
-                        ],
-                      users: templateConfig.receiver_scope?.users ?? [],
-                      agents: templateConfig.receiver_scope?.agents ?? [],
-                    },
-                  },
-                }
-              : {}),
-          }),
-        );
+        const filterType = query.type?.trim() ?? "";
+        const items = (["requirement", "epic", "story"] as SubjectKind[])
+          .filter((type) => !filterType || type === filterType)
+          .map((type) => {
+            const toStates = templateConfig?.to_states ?? [];
+            const kinds =
+              templateConfig?.receiver_scope?.allowed_kinds ?? [
+                "user",
+                "agent",
+              ];
+            const roles = templateConfig?.receiver_scope?.roles ?? [];
+            const userIds = (templateConfig?.receiver_scope?.users ?? []).map(
+              (user) => user.id,
+            );
+            const requires = templateConfig?.require_handover ?? false;
+            const edges =
+              templateConfig && toStates.length > 0
+                ? toStates.map((to) => ({
+                    from: "draft",
+                    to,
+                    label: to,
+                    required_fields: [],
+                    defaults: {},
+                    editable_fields: [],
+                    comment_required: false,
+                    handover_required: requires,
+                    ...(requires
+                      ? {
+                          receiver_scope: {
+                            kinds,
+                            ...(roles.length > 0 ? { roles } : {}),
+                            ...(userIds.length > 0 ? { user_ids: userIds } : {}),
+                          },
+                        }
+                      : {}),
+                  }))
+                : [];
+            return {
+              id: templateIds[type],
+              scope: {
+                kind: scopeKind,
+                tenant_id: effectiveTenant,
+                ...(scopeKind !== "tenant" && query.workspace_id
+                  ? { workspace_id: query.workspace_id }
+                  : {}),
+                ...(scopeKind === "project" && query.project_id
+                  ? { project_id: query.project_id }
+                  : {}),
+              },
+              type,
+              name: `${type} template`,
+              version: 1,
+              state: "active",
+              fields: [],
+              states: [
+                {
+                  code: "draft",
+                  name: "Draft",
+                  initial: true,
+                  terminal: false,
+                  baseline_confirmed: false,
+                  editable_fields: [],
+                  visible_fields: [],
+                },
+              ],
+              edges,
+              gates: [],
+              acceptances: [],
+              rev: 1,
+              created_by: actorId,
+              updated_by: actorId,
+              created_at: now(),
+              updated_at: now(),
+              inherited: false,
+              source_scope: {
+                kind: scopeKind,
+                tenant_id: effectiveTenant,
+                ...(scopeKind !== "tenant" && query.workspace_id
+                  ? { workspace_id: query.workspace_id }
+                  : {}),
+                ...(scopeKind === "project" && query.project_id
+                  ? { project_id: query.project_id }
+                  : {}),
+              },
+              shadowed: [],
+            };
+          });
         return respondSuccess(200, {
           items,
           next_cursor: "",
@@ -917,6 +985,44 @@ export function createHandoverContractMock(
           }
           offset = decoded.o;
         }
+        const view = query.view ?? "all";
+        if (view !== "all" && view !== "pending" && view !== "initiated") {
+          throw new MockHttpError(
+            400,
+            "INVALID_FIELD",
+            "view must be all, pending or initiated",
+            "view",
+          );
+        }
+        const activeFilter =
+          query.active === undefined ? undefined : query.active === "true";
+        if (
+          query.active !== undefined &&
+          query.active !== "true" &&
+          query.active !== "false"
+        ) {
+          throw new MockHttpError(
+            400,
+            "INVALID_FIELD",
+            "active must be true or false",
+            "active",
+          );
+        }
+        const subjectKindFilter = query.subject_kind;
+        if (
+          subjectKindFilter !== undefined &&
+          subjectKindFilter !== "requirement" &&
+          subjectKindFilter !== "epic" &&
+          subjectKindFilter !== "story"
+        ) {
+          throw new MockHttpError(
+            400,
+            "INVALID_FIELD",
+            "subject_kind must be requirement, epic or story",
+            "subject_kind",
+          );
+        }
+        const subjectIdFilter = query.subject_id ?? query.requirement_id;
         const filtered = [...handovers.values()]
           .filter((item) => {
             if (item.scope.tenant_id !== queryTenant) return false;
@@ -929,6 +1035,36 @@ export function createHandoverContractMock(
             if (
               scopeKind === "project" &&
               item.scope.project_id !== project
+            ) {
+              return false;
+            }
+            if (view === "pending") {
+              if (!isInFlight(item.status)) return false;
+              if (
+                !item.remaining_receivers.some(
+                  (receiver) =>
+                    receiver.kind === "user" && receiver.id === actorId,
+                )
+              ) {
+                return false;
+              }
+            }
+            if (view === "initiated" && item.created_by !== actorId) {
+              return false;
+            }
+            if (query.status && item.status !== query.status) return false;
+            if (activeFilter !== undefined && isInFlight(item.status) !== activeFilter) {
+              return false;
+            }
+            if (
+              subjectKindFilter &&
+              (!item.subject || item.subject.kind !== subjectKindFilter)
+            ) {
+              return false;
+            }
+            if (
+              subjectIdFilter &&
+              (!item.subject || item.subject.id !== subjectIdFilter)
             ) {
               return false;
             }
@@ -1091,9 +1227,11 @@ export function createHandoverContractMock(
           receiver_decisions: decisions,
           comment,
           reminds: [],
+          remind_count: 0,
+          last_reminded_at: null,
           accepted_at: null,
           closed_at: null,
-          closed_reason: null,
+          close_reason: null,
         };
         handovers.set(id, handover);
         if (!subjectStates.has(subjectKey(subject))) {
@@ -1281,7 +1419,7 @@ export function createHandoverContractMock(
         let reminds: RemindRecord[] = [...(handover.reminds ?? [])];
         let acceptedAt = handover.accepted_at ?? null;
         let closedAt = handover.closed_at ?? null;
-        let closedReason = handover.closed_reason ?? null;
+        let closedReason = handover.close_reason ?? null;
 
         if (action === "accept") {
           remaining = remaining.filter(
@@ -1325,7 +1463,7 @@ export function createHandoverContractMock(
             if (row.status === "pending") {
               return {
                 ...row,
-                status: "revoked",
+                status: "invalidated",
                 decided_by: actorId,
                 decided_at: at,
                 reason: null,
@@ -1342,7 +1480,7 @@ export function createHandoverContractMock(
             row.status === "pending"
               ? {
                   ...row,
-                  status: "revoked",
+                  status: "invalidated",
                   decided_by: actorId,
                   decided_at: at,
                   reason: null,
@@ -1366,6 +1504,8 @@ export function createHandoverContractMock(
           ];
         }
 
+        const remindCount =
+          (handover.remind_count ?? 0) + (action === "remind" ? 1 : 0);
         const updated: Handover = {
           ...handover,
           rev: handover.rev + 1,
@@ -1375,9 +1515,11 @@ export function createHandoverContractMock(
           remaining_receivers: remaining,
           receiver_decisions: receiverDecisions,
           reminds,
+          remind_count: remindCount,
+          last_reminded_at: action === "remind" ? at : handover.last_reminded_at,
           accepted_at: acceptedAt,
           closed_at: closedAt,
-          closed_reason: closedReason,
+          close_reason: closedReason,
           updated_at: at,
         };
         handovers.set(id, updated);
@@ -1450,6 +1592,11 @@ export function createHandoverContractMock(
             decided_by: actorId,
             decided_at: at,
             event_id,
+            rev: updated.rev,
+            scope: updated.scope,
+            receivers: wireReceivers(updated),
+            close_reason: updated.close_reason,
+            remind_count: updated.remind_count,
           }),
           allowed_actions: allowedActionsFor(updated),
           trace_id: traceId,

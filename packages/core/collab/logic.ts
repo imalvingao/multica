@@ -149,8 +149,18 @@ export function deriveReceiverRows(handover: Handover): ReceiverRow[] {
     const remaining = new Set(handover.remaining_receivers.map(receiverKey));
     for (const receiver of handover.receivers) {
       const key = receiverKey(receiver);
+      if (receiver.decision) {
+        push({
+          receiver: { kind: receiver.kind, id: receiver.id },
+          status: receiver.decision,
+          decided_by: null,
+          decided_at: receiver.decided_at ?? null,
+          reason: receiver.reason ?? null,
+        });
+        continue;
+      }
       push({
-        receiver,
+        receiver: { kind: receiver.kind, id: receiver.id },
         status: remaining.has(key)
           ? "pending"
           : handover.status === "accepted"
@@ -330,46 +340,173 @@ export function isContractHandoverStatus(value: string): boolean {
 }
 
 /**
- * Read the handover configuration out of a template payload without trusting
- * a shape the T-00b contract has not pinned. Looks for a `handover` or
- * `handover_config` block on the template item (or nested under `config`),
- * then normalizes it. Returns null when no template configuration was found so
- * the caller can fall back explicitly.
+ * Read the handover configuration out of a template payload.
+ *
+ * T-10a effective templates carry the handover rule on each workflow edge
+ * (`edges[].handover_required` + `edges[].receiver_scope`). Older fixtures
+ * exposed a synthetic `handover` block; both shapes are normalized here.
+ * `templateType` selects among multiple effective templates and `currentState`
+ * narrows the edges to the subject's current workflow state.
  */
 export function readHandoverConfigFromTemplate(
   raw: unknown,
   subjectKind: SubjectKind,
+  options: { templateType?: string | null; currentState?: string | null } = {},
 ): HandoverConfig | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const items = Array.isArray((raw as { items?: unknown }).items)
     ? ((raw as { items: unknown[] }).items)
     : [raw];
-  for (const item of items) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const record = item as Record<string, unknown>;
-    const type = record.type;
-    if (typeof type === "string" && type !== subjectKind && type !== "all") {
-      continue;
-    }
+  const records = items.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === "object" && !Array.isArray(item),
+  );
+  const templateType = options.templateType?.trim() ?? "";
+  const hasConfig = (record: Record<string, unknown>) => {
+    if (record.handover && typeof record.handover === "object") return true;
+    if (record.handover_config && typeof record.handover_config === "object") return true;
     const nested = record.config;
-    const rawConfig =
-      (record.handover && typeof record.handover === "object"
-        ? record.handover
-        : undefined) ??
-      (record.handover_config && typeof record.handover_config === "object"
-        ? record.handover_config
-        : undefined) ??
-      (nested &&
+    if (
+      nested &&
       typeof nested === "object" &&
       !Array.isArray(nested) &&
       (nested as Record<string, unknown>).handover &&
       typeof (nested as Record<string, unknown>).handover === "object"
-        ? (nested as Record<string, unknown>).handover
-        : undefined);
-    if (!rawConfig) continue;
-    return normalizeHandoverConfig(rawConfig, subjectKind);
+    ) {
+      return true;
+    }
+    return (
+      Array.isArray(record.edges) &&
+      record.edges.some(
+        (edge) =>
+          edge &&
+          typeof edge === "object" &&
+          !Array.isArray(edge) &&
+          (edge as Record<string, unknown>).handover_required === true,
+      )
+    );
+  };
+  let selected: Record<string, unknown> | null = null;
+  if (templateType) {
+    const typed = records.find(
+      (record) => record.type === templateType && hasConfig(record),
+    );
+    if (!typed) return null;
+    selected = typed;
   }
-  return null;
+  if (!selected) {
+    const matching = records.filter(
+      (record) => record.type === subjectKind && hasConfig(record),
+    );
+    if (matching.length > 0) selected = matching[0] ?? null;
+  }
+  if (!selected) {
+    const configured = records.filter(hasConfig);
+    if (configured.length === 1) selected = configured[0] ?? null;
+    else if (configured.length > 1) {
+      selected =
+        configured.find(
+          (record) => record.type === subjectKind || record.type === "requirement",
+        ) ?? null;
+    }
+  }
+  if (!selected) return null;
+
+  if (Array.isArray(selected.edges)) {
+    const edges = selected.edges.filter(
+      (edge): edge is Record<string, unknown> =>
+        Boolean(edge) &&
+        typeof edge === "object" &&
+        !Array.isArray(edge) &&
+        (edge as Record<string, unknown>).handover_required === true,
+    );
+    const currentState = options.currentState?.trim() ?? "";
+    const applicable = currentState
+      ? edges.filter((edge) => edge.from === currentState)
+      : edges;
+    if (edges.length > 0) {
+      const toStates: string[] = [];
+      const allowedKinds = new Set<ReceiverKind>();
+      const roles = new Set<string>();
+      const userIDs = new Set<string>();
+      let sawScope = false;
+      let unrestricted = false;
+      for (const edge of applicable) {
+        if (typeof edge.to === "string" && !toStates.includes(edge.to)) {
+          toStates.push(edge.to);
+        }
+        const scope = edge.receiver_scope;
+        if (scope && typeof scope === "object" && !Array.isArray(scope)) {
+          sawScope = true;
+          const row = scope as Record<string, unknown>;
+          const kinds = Array.isArray(row.kinds)
+            ? row.kinds
+            : Array.isArray(row.allowed_kinds)
+              ? row.allowed_kinds
+              : [];
+          for (const kind of kinds) {
+            if (kind === "user" || kind === "agent") allowedKinds.add(kind);
+          }
+          if (Array.isArray(row.roles)) {
+            for (const role of row.roles) {
+              if (typeof role === "string" && role.length > 0) roles.add(role);
+            }
+          }
+          if (Array.isArray(row.user_ids)) {
+            for (const id of row.user_ids) {
+              if (typeof id === "string" && id.length > 0) userIDs.add(id);
+            }
+          }
+        } else {
+          unrestricted = true;
+        }
+      }
+      const users: HandoverReceiverCandidate[] = [];
+      for (const id of userIDs) users.push({ kind: "user", id });
+      // Preserve legacy explicit candidate lists when a fixture still carries them.
+      const legacy = normalizeHandoverConfig(
+        selected.handover ?? selected.handover_config ?? {},
+        subjectKind,
+      );
+      const mergedUsers = [...users];
+      for (const candidate of legacy.users) {
+        if (!mergedUsers.some((item) => item.id === candidate.id)) {
+          mergedUsers.push(candidate);
+        }
+      }
+      return {
+        subject_kind: subjectKind,
+        requires_handover: (currentState ? applicable.length : edges.length) > 0,
+        to_states: toStates,
+        allowed_kinds:
+          sawScope && !unrestricted
+            ? [...allowedKinds]
+            : (["user", "agent"] as ReceiverKind[]),
+        users: mergedUsers,
+        agents: legacy.agents,
+        roles: roles.size > 0 ? [...roles] : legacy.roles,
+        configured: true,
+      };
+    }
+  }
+
+  const nested = selected.config;
+  const rawConfig =
+    (selected.handover && typeof selected.handover === "object"
+      ? selected.handover
+      : undefined) ??
+    (selected.handover_config && typeof selected.handover_config === "object"
+      ? selected.handover_config
+      : undefined) ??
+    (nested &&
+    typeof nested === "object" &&
+    !Array.isArray(nested) &&
+    (nested as Record<string, unknown>).handover &&
+    typeof (nested as Record<string, unknown>).handover === "object"
+      ? (nested as Record<string, unknown>).handover
+      : undefined);
+  if (!rawConfig) return null;
+  return normalizeHandoverConfig(rawConfig, subjectKind);
 }
 
 export function normalizeHandoverConfig(
@@ -390,11 +527,19 @@ export function normalizeHandoverConfig(
     !Array.isArray(record.receiver_scope)
       ? (record.receiver_scope as Record<string, unknown>)
       : {};
-  const allowedKinds = Array.isArray(scope.allowed_kinds)
-    ? scope.allowed_kinds.filter(
+  const rawKinds = Array.isArray(scope.kinds)
+    ? scope.kinds
+    : Array.isArray(scope.allowed_kinds)
+      ? scope.allowed_kinds
+      : null;
+  const allowedKinds = rawKinds
+    ? rawKinds.filter(
         (value): value is ReceiverKind => value === "user" || value === "agent",
       )
     : (["user", "agent"] as ReceiverKind[]);
+  const roles = Array.isArray(scope.roles)
+    ? scope.roles.filter((value): value is string => typeof value === "string")
+    : [];
   const readCandidates = (value: unknown, kind: ReceiverKind) => {
     if (!Array.isArray(value)) return [];
     const result: HandoverReceiverCandidate[] = [];
@@ -413,15 +558,48 @@ export function normalizeHandoverConfig(
     }
     return result;
   };
+  const users = readCandidates(scope.users, "user");
+  if (Array.isArray(scope.user_ids)) {
+    for (const id of scope.user_ids) {
+      if (typeof id === "string" && id.length > 0 && !users.some((u) => u.id === id)) {
+        users.push({ kind: "user", id });
+      }
+    }
+  }
   return {
     subject_kind: subjectKind,
     requires_handover: record.require_handover === true,
     to_states: toStates,
     allowed_kinds: allowedKinds,
-    users: readCandidates(scope.users, "user"),
+    users,
     agents: readCandidates(scope.agents, "agent"),
+    roles,
     configured,
   };
+}
+
+/**
+ * Merge users assigned to allowed roles (from the requirement's role
+ * assignments) into a template-derived config. The template only names roles;
+ * the requirement carries the concrete user IDs.
+ */
+export function mergeRoleUsersIntoConfig(
+  config: HandoverConfig,
+  roles: readonly { role: string; users: readonly string[] }[],
+): HandoverConfig {
+  const allowedRoles = new Set(config.roles ?? []);
+  if (allowedRoles.size === 0 || roles.length === 0) return config;
+  const users = [...config.users];
+  for (const assignment of roles) {
+    if (!allowedRoles.has(assignment.role)) continue;
+    for (const userId of assignment.users) {
+      if (users.some((user) => user.kind === "user" && user.id === userId)) {
+        continue;
+      }
+      users.push({ kind: "user", id: userId });
+    }
+  }
+  return { ...config, users };
 }
 
 export function defaultHandoverConfig(
@@ -464,8 +642,15 @@ export function applyDecisionToHandover(
   handover: Handover,
   decision: Pick<
     HandoverDecision,
-    "status" | "source_state" | "to_state" | "remaining_receivers" | "action" | "decided_by" | "decided_at"
-  >,
+    | "status"
+    | "source_state"
+    | "to_state"
+    | "remaining_receivers"
+    | "action"
+    | "decided_by"
+    | "decided_at"
+  > &
+    Partial<Pick<HandoverDecision, "rev" | "receivers" | "close_reason" | "remind_count">>,
   reason?: string,
 ): Handover {
   const terminal = !isInFlightStatus(decision.status);
@@ -496,10 +681,44 @@ export function applyDecisionToHandover(
       if (decision.action === "reject" || decision.action === "revoke") {
         return {
           ...row,
-          status: "revoked" as const,
+          status: "invalidated" as const,
           decided_by: decision.decided_by,
           decided_at: decision.decided_at,
           reason: trimmedReason ?? row.reason ?? null,
+        };
+      }
+      return row;
+    });
+  }
+  let receivers = handover.receivers;
+  if (decision.receivers) {
+    receivers = decision.receivers;
+  } else if (receivers) {
+    receivers = receivers.map((row) => {
+      const isActor = row.id === decision.decided_by;
+      if (decision.action === "remind" || row.decision !== "pending") return row;
+      if (decision.action === "accept" && isActor) {
+        return {
+          ...row,
+          decision: "accepted" as const,
+          decided_at: decision.decided_at,
+          reason: trimmedReason ?? row.reason,
+        };
+      }
+      if (decision.action === "reject" && isActor) {
+        return {
+          ...row,
+          decision: "rejected" as const,
+          decided_at: decision.decided_at,
+          reason: trimmedReason ?? row.reason,
+        };
+      }
+      if (decision.action === "reject" || decision.action === "revoke") {
+        return {
+          ...row,
+          decision: "invalidated" as const,
+          decided_at: decision.decided_at,
+          reason: trimmedReason ?? row.reason,
         };
       }
       return row;
@@ -517,23 +736,32 @@ export function applyDecisionToHandover(
           },
         ]
       : handover.reminds;
+  const remindCount =
+    decision.remind_count ??
+    (handover.remind_count ?? 0) + (decision.action === "remind" ? 1 : 0);
   return {
     ...handover,
     status: decision.status,
     source_state: decision.source_state,
     to_state: decision.to_state,
     remaining_receivers: decision.remaining_receivers,
-    rev: handover.rev + 1,
+    rev: decision.rev ?? handover.rev + 1,
     updated_at: decision.decided_at,
+    receivers,
     receiver_decisions,
     reminds,
+    remind_count: remindCount,
+    last_reminded_at:
+      decision.action === "remind"
+        ? decision.decided_at
+        : handover.last_reminded_at,
     accepted_at:
       decision.status === "accepted"
         ? (handover.accepted_at ?? decision.decided_at)
         : handover.accepted_at,
     closed_at: terminal ? (handover.closed_at ?? decision.decided_at) : handover.closed_at,
-    closed_reason: terminal
-      ? (trimmedReason ?? handover.closed_reason ?? null)
-      : handover.closed_reason,
+    close_reason: terminal
+      ? (decision.close_reason ?? trimmedReason ?? handover.close_reason ?? null)
+      : handover.close_reason,
   };
 }

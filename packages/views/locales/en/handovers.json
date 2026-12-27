@@ -28,7 +28,8 @@
     "accepted": "Accepted",
     "rejected": "Rejected",
     "revoked": "Revoked",
-    "unknown": "Unknown"
+    "unknown": "Unknown",
+    "invalidated": "Invalidated"
   },
   "action": {
     "accept": "Accept",
@@ -134,7 +135,9 @@
     "remind_summary": "reminded {{count}} receivers",
     "conflict_title": "This handover was updated elsewhere",
     "conflict_description": "Refresh to load the latest revision, then try again.",
-    "conflict_refresh": "Refresh"
+    "conflict_refresh": "Refresh",
+    "remind_count": "Reminders sent: {{count}}",
+    "last_reminded": "Last reminded {{time}}"
   },
   "create": {
     "title": "Start handover",

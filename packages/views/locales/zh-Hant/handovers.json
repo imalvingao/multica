@@ -28,7 +28,8 @@
     "accepted": "已接受",
     "rejected": "已拒絕",
     "revoked": "已撤銷",
-    "unknown": "未知"
+    "unknown": "未知",
+    "invalidated": "已失效"
   },
   "action": {
     "accept": "接受",
@@ -134,7 +135,9 @@
     "remind_summary": "催辦了 {{count}} 位接收人",
     "conflict_title": "該交接單已在別處更新",
     "conflict_description": "請重新整理以取得最新修訂版本後重試。",
-    "conflict_refresh": "重新整理"
+    "conflict_refresh": "重新整理",
+    "remind_count": "已發送 {{count}} 次提醒",
+    "last_reminded": "最近一次提醒 {{time}}"
   },
   "create": {
     "title": "發起交接",

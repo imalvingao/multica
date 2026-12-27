@@ -28,7 +28,8 @@
     "accepted": "Aceptado",
     "rejected": "Rechazado",
     "revoked": "Revocado",
-    "unknown": "Desconocido"
+    "unknown": "Desconocido",
+    "invalidated": "Invalidado"
   },
   "action": {
     "accept": "Aceptar",
@@ -134,7 +135,9 @@
     "remind_summary": "recordó a {{count}} receptores",
     "conflict_title": "Este traspaso se actualizó en otro lugar",
     "conflict_description": "Actualiza para cargar la última revisión y vuelve a intentarlo.",
-    "conflict_refresh": "Actualizar"
+    "conflict_refresh": "Actualizar",
+    "remind_count": "Recordatorios enviados: {{count}}",
+    "last_reminded": "Último recordatorio {{time}}"
   },
   "create": {
     "title": "Iniciar traspaso",

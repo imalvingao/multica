@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/errors";
-import { applyDecisionToHandover, allowedActionsForHandover, deriveReceiverRows, findInFlightHandoverForSubject, matchesHandoverSearch, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
+import { applyDecisionToHandover, allowedActionsForHandover, deriveReceiverRows, findInFlightHandoverForSubject, matchesHandoverSearch, mergeRoleUsersIntoConfig, normalizeHandoverConfig, partitionHandovers, readHandoverConfigFromTemplate, sortHandoverRows, validateHandoverDraft, validateReceiverScope } from "./logic";
 import type { Handover, HandoverConfig } from "./schema";
 
 const ACTOR = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -29,7 +29,7 @@ function makeHandover(overrides: Partial<Handover> = {}): Handover {
     reminds: [],
     accepted_at: null,
     closed_at: null,
-    closed_reason: null,
+    close_reason: null,
     ...overrides,
   };
 }
@@ -130,6 +130,41 @@ describe("handover partitioning and actions", () => {
       { receiver: { kind: "agent", id: ACTOR }, status: "pending", decided_by: null, decided_at: null, reason: null },
     ]);
   });
+
+  it("reads receiver rows from the flat T-10a receivers read model", () => {
+    const rows = deriveReceiverRows(
+      makeHandover({
+        receiver_decisions: undefined,
+        remaining_receivers: [{ kind: "user", id: RECEIVER }],
+        receivers: [
+          {
+            kind: "user",
+            id: ACTOR,
+            decision: "accepted",
+            decided_at: "2026-01-01T00:01:00.000Z",
+          },
+          {
+            kind: "user",
+            id: RECEIVER,
+            decision: "pending",
+          },
+          {
+            kind: "agent",
+            id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            decision: "invalidated",
+            reason: "order revoked",
+          },
+        ],
+      }),
+    );
+    expect(rows.map((row) => [row.receiver.kind, row.receiver.id, row.status])).toEqual([
+      ["user", ACTOR, "accepted"],
+      ["user", RECEIVER, "pending"],
+      ["agent", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", "invalidated"],
+    ]);
+    expect(rows[0]?.decided_at).toBe("2026-01-01T00:01:00.000Z");
+    expect(rows[2]?.reason).toBe("order revoked");
+  });
 });
 
 describe("handover draft and receiver scope validation", () => {
@@ -227,6 +262,59 @@ describe("handover search, sort and config reading", () => {
       older.id,
       newer.id,
     ]);
+  });
+
+
+  it("reads T-10a effective template edges, current state and receiver_scope", () => {
+    const raw = {
+      items: [
+        {
+          type: "workflow",
+          edges: [
+            { from: "draft", to: "review", handover_required: false },
+            {
+              from: "approved",
+              to: "closed",
+              handover_required: true,
+              receiver_scope: {
+                kinds: ["user"],
+                roles: ["owner"],
+                user_ids: [ACTOR],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const fromDraft = readHandoverConfigFromTemplate(raw, "requirement", {
+      currentState: "draft",
+    });
+    expect(fromDraft?.configured).toBe(true);
+    expect(fromDraft?.requires_handover).toBe(false);
+    expect(fromDraft?.to_states).toEqual([]);
+
+    const fromApproved = readHandoverConfigFromTemplate(raw, "requirement", {
+      currentState: "approved",
+    });
+    expect(fromApproved).toMatchObject({
+      configured: true,
+      requires_handover: true,
+      to_states: ["closed"],
+      allowed_kinds: ["user"],
+      roles: ["owner"],
+    });
+    expect(fromApproved?.users).toEqual([{ kind: "user", id: ACTOR }]);
+
+    const typed = readHandoverConfigFromTemplate(raw, "requirement", {
+      templateType: "workflow",
+      currentState: "approved",
+    });
+    expect(typed?.to_states).toEqual(["closed"]);
+    expect(
+      readHandoverConfigFromTemplate(raw, "requirement", {
+        templateType: "other",
+      }),
+    ).toBeNull();
   });
 
   it("reads the handover block from template payloads and normalizes it", () => {
@@ -362,7 +450,7 @@ describe("handover cache folding helpers", () => {
       "  not ready ",
     );
     expect(rejected.status).toBe("rejected");
-    expect(rejected.closed_reason).toBe("not ready");
+    expect(rejected.close_reason).toBe("not ready");
     expect(rejected.receiver_decisions?.[0]?.status).toBe("rejected");
 
     const revoked = applyDecisionToHandover(
@@ -379,7 +467,7 @@ describe("handover cache folding helpers", () => {
       "withdrawn",
     );
     expect(revoked.status).toBe("revoked");
-    expect(revoked.receiver_decisions?.[0]?.status).toBe("revoked");
+    expect(revoked.receiver_decisions?.[0]?.status).toBe("invalidated");
 
     const reminded = applyDecisionToHandover(
       handover,
@@ -397,5 +485,46 @@ describe("handover cache folding helpers", () => {
     expect(reminded.reminds).toHaveLength(1);
     expect(reminded.reminds?.[0]?.note).toBe("please look");
     expect(reminded.status).toBe("pending");
+  });
+});
+
+describe("mergeRoleUsersIntoConfig", () => {
+  const base: HandoverConfig = {
+    subject_kind: "requirement",
+    requires_handover: true,
+    to_states: ["closed"],
+    allowed_kinds: ["user", "agent"],
+    users: [{ kind: "user", id: RECEIVER, name: "Receiver" }],
+    agents: [],
+    roles: ["owner"],
+    configured: true,
+  };
+
+  it("adds users from allowed role assignments without duplicates", () => {
+    const merged = mergeRoleUsersIntoConfig(base, [
+      { role: "owner", users: [RECEIVER, ACTOR] },
+      { role: "reviewer", users: [CREATOR] },
+    ]);
+    expect(merged.users.map((u) => u.id)).toEqual([RECEIVER, ACTOR]);
+    expect(merged.roles).toEqual(["owner"]);
+    expect(base.users).toHaveLength(1);
+  });
+
+  it("returns the same config when there are no role constraints or no assignments", () => {
+    const withoutRoles = { ...base, roles: undefined };
+    expect(
+      mergeRoleUsersIntoConfig(withoutRoles, [{ role: "owner", users: [ACTOR] }]),
+    ).toBe(withoutRoles);
+    expect(mergeRoleUsersIntoConfig(base, [])).toBe(base);
+  });
+
+  it("skips empty role assignments and handles configs without roles", () => {
+    expect(
+      mergeRoleUsersIntoConfig(base, [{ role: "owner", users: [] }]).users,
+    ).toEqual([{ kind: "user", id: RECEIVER, name: "Receiver" }]);
+    const noRoles = { ...base, roles: [] };
+    expect(mergeRoleUsersIntoConfig(noRoles, [{ role: "owner", users: [ACTOR] }])).toBe(
+      noRoles,
+    );
   });
 });

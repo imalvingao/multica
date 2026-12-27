@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ArrowLeftRight, Lock, Plus } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
@@ -11,6 +11,8 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import {
   handoverConfigQueryOptions,
   handoverKeys,
+  handoverRequirementRolesQueryOptions,
+  mergeRoleUsersIntoConfig,
   type HandoverScope,
   type SubjectRef,
 } from "@multica/core/collab";
@@ -26,6 +28,8 @@ export interface SubjectHandoverPanelProps {
   subject: SubjectRef;
   /** When set, handovers and the receiver config are read in project scope. */
   projectId?: string | null;
+  /** Workflow template type/slug when it differs from `subject.kind`. */
+  subjectType?: string | null;
   /** Current workflow state, shown in the template requirement notice. */
   currentState?: string;
   onChangeState?: () => void;
@@ -40,6 +44,7 @@ function fallbackScope(): HandoverScope {
 export function SubjectHandoverPanel({
   subject,
   projectId,
+  subjectType,
   currentState,
   onChangeState,
   onEditBaseline,
@@ -55,12 +60,32 @@ export function SubjectHandoverPanel({
   const resolvedScope = scope ?? fallbackScope();
 
   const configQuery = useQuery({
-    ...handoverConfigQueryOptions(resolvedScope, subject.kind),
+    ...handoverConfigQueryOptions(resolvedScope, subject.kind, {
+      templateType: subjectType,
+      currentState,
+    }),
     enabled: Boolean(scope),
   });
   const lock = useSubjectHandoverLock(scope, subject);
 
   const config = configQuery.data;
+  const needsRequirementRoles = Boolean(
+    config &&
+      (config.roles?.length ?? 0) > 0 &&
+      subject.kind === "requirement",
+  );
+  const requirementRolesQuery = useQuery({
+    ...handoverRequirementRolesQueryOptions(
+      resolvedScope,
+      subject.id,
+      Boolean(scope) && needsRequirementRoles,
+    ),
+  });
+  const effectiveConfig = useMemo(() => {
+    if (!config) return undefined;
+    if (!needsRequirementRoles) return config;
+    return mergeRoleUsersIntoConfig(config, requirementRolesQuery.data ?? []);
+  }, [config, needsRequirementRoles, requirementRolesQuery.data]);
   const refreshAll = () => {
     if (scope) {
       void queryClient.invalidateQueries({ queryKey: handoverKeys.all(scope) });
@@ -284,13 +309,13 @@ export function SubjectHandoverPanel({
         </section>
       </CardContent>
 
-      {scope && config ? (
+      {scope && effectiveConfig ? (
         <CreateHandoverDialog
           open={createOpen}
           onOpenChange={setCreateOpen}
           scope={scope}
           subject={subject}
-          config={config}
+          config={effectiveConfig}
           onCreated={refreshAll}
           onRefresh={refreshAll}
         />

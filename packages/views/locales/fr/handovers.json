@@ -28,7 +28,8 @@
     "accepted": "Accepté",
     "rejected": "Rejeté",
     "revoked": "Révoqué",
-    "unknown": "Inconnu"
+    "unknown": "Inconnu",
+    "invalidated": "Invalidé"
   },
   "action": {
     "accept": "Accepter",
@@ -134,7 +135,9 @@
     "remind_summary": "a relancé {{count}} destinataires",
     "conflict_title": "Ce transfert a été mis à jour ailleurs",
     "conflict_description": "Actualisez pour charger la dernière révision, puis réessayez.",
-    "conflict_refresh": "Actualiser"
+    "conflict_refresh": "Actualiser",
+    "remind_count": "Rappels envoyés : {{count}}",
+    "last_reminded": "Dernier rappel {{time}}"
   },
   "create": {
     "title": "Lancer un transfert",

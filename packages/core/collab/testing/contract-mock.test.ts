@@ -451,7 +451,8 @@ describe("contract mock + API adapter: list, detail, templates and resilience", 
       configured: true,
     });
     expect(config.users.map((u) => u.id)).toContain(CONTRACT_MOCK_IDS.receiverId);
-    expect(config.agents.map((a) => a.id)).toContain(CONTRACT_MOCK_IDS.agentId);
+    expect(config.agents).toEqual([]);
+    expect(config.allowed_kinds).toEqual(["user", "agent"]);
     expect(mock.requests[0]?.query.scope_kind).toBe("workspace");
   });
 

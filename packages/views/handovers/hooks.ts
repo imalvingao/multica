@@ -52,11 +52,9 @@ export interface SubjectHandoverLock {
 }
 
 /**
- * Reads the first handover list page and finds an in-flight handover for the
- * subject. Contract v0.1 has no server-side subject filter, so this scans the
- * loaded page (up to 100 records) and documents the limit in the delivery
- * report. Host pages use `isLocked` to disable state transitions, baseline
- * edits and receiver removal (P2-HO-02).
+ * Reads handovers for the subject via the contract's subject filters, then
+ * exposes the in-flight order that locks state transitions, baseline edits and
+ * receiver changes (P2-HO-02).
  */
 export function useSubjectHandoverLock(
   scope: HandoverScope | null,
@@ -71,7 +69,16 @@ export function useSubjectHandoverLock(
     kind: scope?.kind ?? "workspace",
   };
   const query = useQuery({
-    ...handoverListQueryOptions(scope ?? fallbackScope, { limit: 100 }),
+    ...handoverListQueryOptions(
+      scope ?? fallbackScope,
+      subject
+        ? {
+            limit: 20,
+            subjectKind: subject.kind,
+            subjectId: subject.id,
+          }
+        : { limit: 20 },
+    ),
     enabled,
   });
   const handovers = useMemo(() => {
