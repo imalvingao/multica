@@ -21,7 +21,8 @@
     "commit": "Commit",
     "pr": "Pull request",
     "test": "Prueba",
-    "run": "Ejecución"
+    "run": "Ejecución",
+    "delivery": "Entrega"
   },
   "state": {
     "draft": "Borrador",
@@ -45,11 +46,11 @@
     "type": "Tipo",
     "allTypes": "Todos los tipos",
     "owner": "Responsable",
-    "allOwners": "Todos los responsables",
     "state": "Estado",
     "statePlaceholder": "Clave de estado",
     "apply": "Aplicar",
-    "clear": "Limpiar"
+    "clear": "Limpiar",
+    "ownerPlaceholder": "UUID del responsable"
   },
   "table": {
     "story": "Historia",
@@ -57,10 +58,9 @@
     "state": "Estado",
     "owner": "Responsable",
     "epic": "Épica",
-    "iteration": "Iteración",
-    "release": "Versión",
-    "linkedIssue": "Issue vinculado",
-    "evidence": "Evidencia"
+    "progress": "Progreso",
+    "stale": "Desactualizada",
+    "updated": "Actualizada"
   },
   "pagination": {
     "page": "Página {{page}}",
@@ -74,7 +74,6 @@
     "followers": "Seguidores",
     "epic": "Épica",
     "state": "Estado",
-    "epicState": "Estado de la épica",
     "stateLink": "Vínculo de estado",
     "iteration": "Iteración",
     "release": "Versión",
@@ -84,7 +83,11 @@
     "criteria": "Criterios de aceptación",
     "noCriteria": "Sin criterios de aceptación",
     "custom": "Campos personalizados",
-    "noCustom": "Sin campos personalizados"
+    "noCustom": "Sin campos personalizados",
+    "progress": "Progreso",
+    "staleReason": "Motivo de desactualización",
+    "requirement": "Requisito",
+    "baseline": "Línea base"
   },
   "links": {
     "title": "Vínculos de entrega",
@@ -102,13 +105,17 @@
     "openIssue": "Abrir issue",
     "open": "Abrir",
     "openRun": "Abrir ejecución",
-    "editLinks": "Editar vínculos"
+    "editLinks": "Editar vínculos",
+    "unavailable": "No disponible"
   },
   "evidence": {
     "title": "Evidencia",
     "none": "Sin evidencia registrada",
-    "checkRecords": "Registros de verificación",
-    "noCheckRecords": "Sin registros de verificación"
+    "missing": "Evidencia faltante",
+    "missingNone": "Evidencia requerida registrada",
+    "sourceExplicit": "Explícita",
+    "sourceUpstream": "Origen",
+    "unavailable": "No disponible"
   },
   "actions": {
     "edit": "Editar",
@@ -135,44 +142,53 @@
     "descriptionPlaceholder": "¿Qué problema resuelve esta historia?",
     "type": "Tipo",
     "epic": "Épica",
-    "epicPlaceholder": "ID de épica",
+    "epicPlaceholder": "UUID de la épica",
     "ownerKind": "Tipo de responsable",
     "ownerId": "Responsable",
-    "ownerIdPlaceholder": "ID de persona o agente",
+    "ownerIdPlaceholder": "UUID de persona o agente",
     "state": "Estado",
     "statePlaceholder": "Clave de estado",
     "solutionRefs": "Referencias de solución",
-    "solutionRefsHint": "Una referencia por línea: ID de versión de solución, tipo y marca de desactualizada opcionales (id | type | stale).",
+    "solutionRefsHint": "Un UUID de versión de solución por línea.",
     "criteria": "Criterios de aceptación",
     "criteriaHint": "Un criterio por línea.",
     "custom": "Campos personalizados (JSON)",
     "customHint": "Objeto JSON opcional con valores de campos personalizados.",
     "required": "Título, épica y responsable son obligatorios.",
     "invalidCustom": "Los campos personalizados deben ser un objeto JSON.",
-    "solutionRefsPlaceholder": "sol-1 | product | 1 | v1.0",
-    "customPlaceholder": "{\"priority\": \"high\"}"
+    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "customPlaceholder": "{\"priority\": \"high\"}",
+    "requiredEdit": "El título y el responsable son obligatorios.",
+    "invalidProgress": "El progreso debe ser un número entero entre 0 y 100.",
+    "progress": "Progreso (%)",
+    "epicImmutable": "La épica no se puede cambiar después de crear la historia."
   },
   "linkForm": {
     "title": "Editar vínculos de entrega",
-    "desc": "Adjunta un issue principal, una iteración o una versión a esta historia.",
+    "desc": "Vincula un issue principal, una iteración o una versión por UUID. Vacía un campo para quitar ese vínculo.",
     "issue": "Issue principal",
-    "issuePlaceholder": "ID o identificador del issue",
+    "issuePlaceholder": "UUID del issue",
     "iteration": "Iteración",
-    "iterationPlaceholder": "ID de iteración",
+    "iterationPlaceholder": "UUID de iteración",
     "release": "Versión",
-    "releasePlaceholder": "ID de versión",
+    "releasePlaceholder": "UUID de versión",
     "primary": "Establecer como vínculo principal",
-    "required": "Introduce al menos un vínculo."
+    "required": "Cambia al menos un vínculo o introduce un issue principal para marcarlo como primario."
   },
   "dispatchForm": {
     "title": "Asignar historia",
-    "desc": "Asigna la historia a una persona o agente y define una etapa.",
+    "desc": "Asigna la historia y define una etapa. Opcionalmente vincula un issue principal o sub-issues por UUID.",
     "assignee": "Asignado",
     "assigneeType": "Tipo de asignado",
     "assigneeId": "ID del asignado",
     "stage": "Etapa",
     "stagePlaceholder": "Clave de etapa",
-    "required": "El asignado y la etapa son obligatorios."
+    "required": "El asignado y la etapa son obligatorios.",
+    "mainIssue": "Issue principal",
+    "mainIssuePlaceholder": "UUID del issue (opcional)",
+    "subIssues": "Sub-issues",
+    "subIssuesPlaceholder": "Un UUID de issue por línea",
+    "subIssuesHint": "Un UUID de issue por línea. Los issues nuevos se vinculan como sub-issues no principales."
   },
   "toast": {
     "created": "Historia creada",

@@ -1,47 +1,244 @@
 # Collab v1 Story Slice (T-09b) Integration Record
 
-- Task: I74-260 (T-09b, frontend story list/detail, evidence display, contract mock).
-- Execution basis: REQ-MUL-002 v1.0 (platform history 3), ARCH-MUL-002 v1.0 (platform history 2), contract `docs/collab-v1-contract.md` v0.1 from branch `agent/mini/1ec4e3f9e55f` (not merged into the task branch).
-- Date: 2026-12-27.
-- Environment: local isolated worktree; no production database, no real credentials, no live backend.
+- Task: I74-260 (T-09b, frontend story list/detail, evidence display, contract mock, real integration).
+- Execution basis: REQ-MUL-002 v1.0 (platform history 3), ARCH-MUL-002 v1.0 (platform history 2), and `docs/collab-v1-contract.md` v0.1.1 from T-09a commit `79b3a094b` (merged locally into this task branch by merge commit `929f0ebda`).
+- Execution date: 2026-12-27 (UTC). Report updated: 2026-12-28.
+- Environment: isolated local worktree with Docker PostgreSQL 16 (`collab_t09b_test`) and a Go server built from T-09a, plus the Next.js web app proxying `/api` to the isolated server. Synthetic user, workspace, issues, run, and pull-request fixtures only; no production database, no real credentials, no live GitHub or agent runtime.
 
 ## Implemented pages
 
-- `/collab` and `/collab/stories` (web app and desktop route): story list with type/owner/state filters, cursor pagination, allowed-action gating, create dialog, story and main-issue links.
-- `/collab/stories/:id` (web app and desktop route): story detail with type/state/owner/followers/epic/state linkage, iteration/release, solution references (including stale marker), acceptance criteria, custom fields, main issue / sub-issues / runs / dispatch / evidence / check records, edit/link/dispatch/archive flows with conflict and permission error handling.
+- `/collab` and `/collab/stories` (web app and desktop route): story list with type/owner/state filters, cursor pagination, create dialog gated by list load with server-authoritative create denial surfaced in the dialog, and story links.
+- `/collab/stories/:id` (web app and desktop route): story detail with type/state/owner/followers/epic/state linkage/progress, iteration/release, requirement/baseline/solution references (including stale marker), acceptance criteria, custom fields, main issue / sub-issues / runs / dispatch / evidence / missing evidence / trace navigation, edit/link/dispatch/archive flows, and conflict/permission error handling.
 - Shared modules: `packages/core/collab/*` (lenient schemas, API client, TanStack Query options/mutations, contract mock server), `packages/views/collab/*` (pages, form, shared badges/error text), 9-locale `collab` namespace and `layout.nav.collab`.
+- Ownership cells and detail owner/follower values truncate long UUIDs instead of overlapping adjacent columns (found during real browser verification and fixed).
 
 ## Contract mock
 
 - Implementation: `packages/core/collab/mock.ts` (`createCollabMockServer`).
-- Enforces: response envelopes (`data`, `allowed_actions`, `trace_id`), list envelope (`items`, `next_cursor`, `trace_id`), `Idempotency-Key` requirement/replay/`KEY_REUSED`, `If-Match` parsing and `REV_CONFLICT`, cursor bound to filters/scope (`INVALID_FIELD field=cursor`), `401 UNAUTHENTICATED`, `403 DENIED` permission checks, `404 NOT_FOUND`, 204 archive, link/dispatch mutations, and request logging for evidence.
-- Simulated scope: in-memory stories only (no PostgreSQL, no identity provider, no handover/gate/acceptance/event/audit slices). This is a contract mock, not a substitute for real backend integration.
+- Mirrors contract v0.1.1: flat story fields; detail envelope `{data, allowed_actions, trace_id}` with verb `allowed_actions`; list envelope `{items, next_cursor, trace_id}` with `next_cursor: ""` and no detail-only fields or permission metadata; strict create/PATCH decoding with `epic` on create; wire `owner`/`assignee` as `{type, id}` and flat response `owner_type`/`owner_id`; cursor bound to filters/scope (`INVALID_FIELD field=cursor`); `Idempotency-Key` required/replayed and `KEY_REUSED`; `If-Match` and `REV_CONFLICT`; `401 UNAUTHENTICATED`; `403 DENIED`; `404 NOT_FOUND`; `422 INVALID_EDGE` including `evidence.issue` must already be linked; archive returning a 200 detail envelope with `archived_at` and `allowed_actions: []`; link/dispatch mutations and request logging.
+- Simulated scope: in-memory stories only (no PostgreSQL, no identity provider, no handover/gate/acceptance/event/audit slices). The contract mock is **not** counted as real integration.
+
+## Contract alignment and deviations
+
+The first T-09b delivery used v0.1 field assumptions. Those were reconciled against the final v0.1.1 contract and then verified against the running T-09a server:
+
+| Area | v0.1 assumption | v0.1.1 contract and real server | Frontend adaptation / verification |
+| --- | --- | --- | --- |
+| Story shape | Nested `links{issue,sub_issues,iteration,release}`, `runs[]`, `check_records[]`, label/option fields | Flat story fields; detail adds `dispatch`, optional `archived_at`, `links[]`, `evidence[]`, `missing_evidence[]`, `trace`; list omits detail-only fields; no `check_records` | Schemas and pages read the flat shape and render links/evidence/trace sections; list strips detail-only fields in the mock; verified by live list/detail |
+| Create/PATCH body | `epic_id`, nested receiver | `epic` on create (immutable); `epic_id`/`epic` both in responses; wire `owner`/`assignee` are `{type, id}`; optional `state_linkage`, `progress`, `followers`; strict unknown-field rejection | `wireCreate` sends `epic` and `wireReceiver`; `wirePatch` sends mutable subset; live UI create/PATCH returned 201/200 |
+| List filters | `owner_kind` + `owner_id` | `epic`/`epic_id`, `requirement_id`, `baseline_id`, single `owner` UUID, `type`, `state`, `solution_ref`, issue/iteration/release/run/pr filters, `include_archived`; no `owner_kind`/`owner_id` | Filter UI and query builder use single `owner` UUID and the contract filter set; mock rejects malformed/unknown filters |
+| Permissions | `allowed_actions` on list and detail; UI pre-disabled create | List exposes no permission metadata; create permission is server-authoritative (`403 DENIED`); detail `allowed_actions` are verbs (`update`, `archive`, `dispatch`), archived stories return `[]` | New story is enabled once the list loads and relies on the dialog's server error; edit/link/dispatch/archive gating uses detail verb actions; covered by mock tests |
+| Archive | `DELETE` expected 204 | Real `DELETE /stories/{id}` returns HTTP 200 detail envelope with `archived_at` and `allowed_actions: []`; archived rows are excluded from default list | API client accepts both 200 envelope and empty 204; live UI archive returned 200 and removed the story from the active list |
+| Link + evidence | One link call may include evidence with a new issue | `evidence.issue` must already be linked to the story, otherwise `422 INVALID_EDGE` field `evidence.issue`; evidence dedupe tuple; link bumps story `rev` by one | UI work-link dialog edits issue/iteration/release only; evidence API path verified by separate real call after issue link; mock enforces the same edge rule |
+| Dispatch | `assignee` and `stage` required; generate issue assumed | `generate_issue: true` is rejected `400 INVALID_FIELD` in association-only mode; dispatch returns detail with `dispatch` and links; `rev` increments | UI dispatch dialog supports association-only assignee/stage/issue/sub-issue fields; live UI dispatch returned 200 and rendered stage/assignee |
+| Trace fields | `trace.iteration`/`trace.release` described only as nullable | Real server returns scalar UUID strings (or null) for `trace.iteration`/`trace.release`; arrays are UUID strings | Lenient `StoryTraceSchema` accepts nullable strings; live detail rendered requirement title, baseline, solution refs, issues, runs, PRs, evidence IDs |
+| Status codes / trace | Unspecified | Create 201; GET/PATCH/link/dispatch/DELETE 200; `X-Trace-ID` matches `trace_id`; writes require `Idempotency-Key` and resource writes require `If-Match` | API client sends both headers; captured trace IDs below |
+
+Review notes for the system architect (implemented compatibly, no blocking divergence found):
+
+- `DELETE /stories/{id}` returns a 200 detail envelope instead of 204; the client accepts both and the mock mirrors the 200 envelope.
+- `GET /stories` carries no permission metadata, so the UI cannot pre-disable create for callers lacking `story.create`; the server-authoritative denial is displayed in the create dialog.
+- Story writes did not produce `collab.event` rows in this T-09a build; the only collab events observed were the baseline confirmation, iteration change, and release change listed below. If story-level audit events are expected, the architect should confirm the intended event contract; T-09b UI display does not depend on them.
 
 ## Automated verification executed
 
-- `pnpm --filter @multica/core exec vitest run collab/collab.contract.test.ts paths/route-icons.test.ts paths/spaces.test.ts` — 3 files, 41 tests passed (contract mock/API suite: 17 tests).
-- `pnpm --filter @multica/views exec vitest run collab/collab-pages.test.tsx locales/parity.test.ts locales/copy-hygiene.test.ts` — 3 files, 500 tests passed (page integration suite: 16 tests; locale parity/hygiene: 484 tests).
-- `pnpm --filter @multica/views exec vitest run search/search-command.test.tsx search/search-command.visibility.test.tsx` — 2 files, 140 tests passed.
-- `pnpm --filter @multica/views exec vitest run layout/panels/work-panel.test.tsx layout/global-shortcuts.chat.test.tsx` — 2 files, 65 tests passed.
-- `pnpm --filter @multica/desktop exec vitest run src/renderer/src/routes.test.ts` — 1 file, 40 tests passed.
-- `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck`, `pnpm --filter @multica/web typecheck`, `pnpm --filter @multica/desktop exec tsc --noEmit` — passed.
-- `pnpm lint` — passed (0 errors; pre-existing warnings only).
-- `pnpm check:ui-tokens`, `pnpm check:ui-motion` — passed.
-- Full `pnpm typecheck` failed only in `@multica/desktop` main-process files (`src/main/cli-bootstrap.ts:125`, `src/main/updater.ts:256`), outside this change set.
+- `pnpm --filter @multica/core exec vitest run collab/collab.contract.test.ts paths/route-icons.test.ts paths/spaces.test.ts --reporter=dot` — 3 files, 43 tests passed (contract mock/API suite: 21 tests).
+- `pnpm --filter @multica/views exec vitest run collab/collab-pages.test.tsx locales/parity.test.ts locales/copy-hygiene.test.ts --reporter=dot` — 3 files, 502 tests passed (page integration suite: 18 tests; locale parity/hygiene: 484 tests).
+- `pnpm --filter @multica/views exec vitest run search/search-command.test.tsx search/search-command.visibility.test.tsx --reporter=dot` — 2 files, 140 tests passed.
+- `pnpm --filter @multica/views exec vitest run layout/panels/work-panel.test.tsx layout/global-shortcuts.chat.test.tsx --reporter=dot` — 2 files, 65 tests passed.
+- `pnpm --filter @multica/desktop exec vitest run src/renderer/src/routes.test.ts --reporter=dot` — 1 file, 40 tests passed.
+- `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck`, `pnpm --filter @multica/web typecheck` — passed.
+- `pnpm lint` — passed (0 errors; 20 pre-existing warnings, none in the collab change set).
+- `pnpm check:ui-tokens` — clean (1735 source files); `pnpm check:ui-motion` — clean (1735 source files).
+- Full `pnpm typecheck` failed only in pre-existing `@multica/desktop` main-process files (`src/main/cli-bootstrap.ts:125`, `src/main/updater.ts:256`), outside this change set.
+- Coverage percentage was not collected (no coverage provider configured in this repository); test scope and case names are listed in the test files above. No test was skipped.
 
-## Contract field assumptions requiring architect confirmation
+## Real integration executed
 
-The v0.1 contract summarizes story payloads at field-name level, so the implementation uses lenient Zod schemas (`packages/core/collab/schema.ts`) and reports these assumptions:
+### Joint T-09a + T-09b scenario
 
-- Story response fields: `id`, `rev`, `code`, `title`, `description`, `type`, `state`, `state_label`, `epic_state`, `state_options[]`, `epic_id`/`epic`, `owner`, `followers`, `iteration_id`, `release_id`, `solution_refs[]`, `criteria[]`, `custom`, `links{issue,sub_issues,iteration,release}`, `runs[]`, `evidence[]`, `check_records[]`, `dispatch`, `allowed_actions`.
-- List filters: `epic_id`, `type`, `owner_kind`, `owner_id`, `state`, `iteration_id`, `release_id`, plus list scope params; `limit` 1–500 default 50.
-- Create body fields sent: `title`, `description`, `type`, `epic_id`, `owner`, `solution_refs`, `criteria`, `custom`, and body `scope` when a tenant/workspace context exists.
-- PATCH story includes changed fields and optional `state`; archive uses `DELETE /stories/{id}` with `If-Match` and expects 204.
-- Link body: `issue`, `iteration`, `release`, `primary`; dispatch body: `assignee`, `stage` (both treated as required).
-- `allowed_actions` is read from the envelope, falling back to `story.allowed_actions` / `data.allowed_actions`; list allowed actions are read from top-level `allowed_actions` when present.
+The isolated server was built from T-09a commit `79b3a094b`; the database is `collab_t09b_test` in an isolated PostgreSQL 16 container. All identifiers below are synthetic fixture values.
 
-## Real backend integration status
+| Step | Real action | Result / evidence |
+| --- | --- | --- |
+| 1 | Create and activate template, create requirement, pass review, create and confirm baseline | Requirement `d4dbe380-5b94-4ca5-8b01-135cba4c277e`; baseline `49984934-1dd6-496b-a402-80e92a46a910` confirmed; event `c181272c-ae08-4e34-a055-959b7688ff9a` (`demand.baseline.confirmed`) |
+| 2 | Create epic under confirmed baseline, create/activate solution `v1`, create iteration and release | Epic `e37425d8-0021-4f9b-aada-14f6e24ce2c8`; solution `9e03d03e-290d-497b-a87a-c8c676324d64` active; iteration `ae4f67a2-8af3-41b7-b918-a67a822d6afa` (`Sprint 12`), event `85d5718b-897f-408a-9e13-aef69fad6900` (`planning.iteration.changed`); release `3c2b620e-a579-4d48-8028-909235e017f3` (`v1.0 Synthetic release v1.0`), event `e393ed33-8521-404a-a3fd-76402a1f9a29` (`planning.release.changed`) |
+| 3 | Create upstream issues through `/api/issues` | Main issue `01a2b894-d7ea-78d7-a787-e4ef24e93d2f` (`COLL-1`), sub-issue `01a2b894-d7f0-7789-9e9f-9d39a411b815` (`COLL-2`); workspace prefix `COLL` |
+| 4 | Create story through `POST /api/collab/v1/stories` | 201; story `4ccb5bb8-cb05-482d-8558-d7b8458a4291`, code `ST-4CCB5BB8`, `rev: 1`, `trace_id: ea9940dd6372/ejCn1OoctF-000031` |
+| 5 | Link main issue + iteration + release | 200 at `rev: 2`; links for `COLL-1` (primary), `COLL-2`, `Sprint 12`, `v1.0 Synthetic release v1.0` |
+| 6 | Add explicit test + delivery evidence after issue link | 200 at `rev: 3`; evidence `b4470dd8-7cd7-4c09-a2ec-7a84e617e92e` with `test_ref: go test ./internal/collabv1` and synthetic delivery note |
+| 7 | Dispatch main/sub issue to synthetic agent stage `dev` | 200 at `rev: 4`; dispatch assignee `bbbbbbbb-cccc-4ddd-8eee-ffffffffffff` |
+| 8 | PATCH title/description/state/criteria/custom/progress | 200 at `rev: 5`; title `Export tenant audit log as CSV (verified)`, state `review`, progress `55` |
+| 9 | Read list and detail through real API and browser | List 200 (`next_cursor: ""`, item without detail-only fields); detail 200 with 4 links, explicit test evidence plus upstream run/PR evidence, `missing_evidence: []`, full `trace`, `allowed_actions: ["update","archive","dispatch"]`, `trace_id: ea9940dd6372/ejCn1OoctF-000038` |
+| 10 | Browser list/detail and cross-page navigation | Real list rendered `ST-4CCB5BB8`; detail rendered all fields, links, dispatch, runs, evidence, trace; all `COLL-1` links resolved to `/collab-t09b/issues/COLL-1`; clicking Open issue opened the real issue page with title `Synthetic main issue for audit export story` |
+| 11 | Browser UI lifecycle against real API using a temporary synthetic story | Create 201 `c9e777c1-aca5-4bc2-aeaf-e90d2f5647ee` `rev 1`; PATCH 200 `rev 2`; links 200 `rev 3`; dispatch 200 `rev 4`; DELETE/archive 200 `rev 5` with `archived_at: 2026-12-27T17:53:24Z`; archived story hidden from active list; 0 page errors / 0 console errors |
 
-- T-09a (I74-259, server agent) was still `todo` during this run; no real endpoint was available for integration.
-- **Not yet verified**: real PostgreSQL/Go handler behavior, real identity/member/agent lookup data, real issue/run URL mapping, real event IDs, and the joint T-09a + T-09b scenario.
-- Resume condition: T-09a implementation available and deployed in an isolated test environment; run the same list/detail/create/link/dispatch/archive flows against `/api/collab/v1`, capture desensitized request/response, and execute the joint scenario; then run QA re-verification.
+Synthetic upstream data note: to exercise upstream run/PR evidence without real external services, isolated DB fixture rows were inserted for run `11111111-2222-4333-8444-555555555555` on `COLL-1` and pull request `66666666-7777-4888-8999-aaaaaaaaaaaa` (`https://example.test/synthetic-org/synthetic-repo/pull/42`, title `Add CSV audit export evidence`). The collab backend resolved them through its upstream port and returned them as `source: "upstream"` evidence and in `trace.runs` / `trace.pull_requests`; no live GitHub or agent runtime was exercised.
+
+### Sanitized request/response excerpts
+
+Auth headers and tokens are omitted; `Authorization` was a synthetic admin session token redacted in this record. All IDs and text are synthetic fixture data.
+
+List request (real browser HTTP call):
+
+```http
+GET /api/collab/v1/stories?scope_kind=workspace&tenant_id=5358b588-94f4-470a-bfe0-1148a070dc49&workspace_id=b864295a-6296-41c2-b17a-5ec8b323d099&limit=20
+X-Tenant-ID: 5358b588-94f4-470a-bfe0-1148a070dc49
+X-Workspace-ID: b864295a-6296-41c2-b17a-5ec8b323d099
+```
+
+List response excerpt (200):
+
+```json
+{
+  "items": [{
+    "id": "4ccb5bb8-cb05-482d-8558-d7b8458a4291",
+    "code": "ST-4CCB5BB8",
+    "title": "Export tenant audit log as CSV (verified)",
+    "state": "review",
+    "owner_type": "user",
+    "owner_id": "6b3b43e0-f8ef-41c8-84d2-4d7b83e35c43",
+    "epic_id": "e37425d8-0021-4f9b-aada-14f6e24ce2c8",
+    "progress": 55,
+    "stale": false,
+    "updated_at": "2026-12-27T17:38:31Z"
+  }],
+  "next_cursor": "",
+  "trace_id": "ea9940dd6372/ejCn1OoctF-000229"
+}
+```
+
+Create request from the real UI lifecycle (headers: synthetic bearer token, tenant/workspace headers, `Idempotency-Key`, `Content-Type: application/json`):
+
+```json
+{
+  "scope": {
+    "kind": "workspace",
+    "tenant_id": "5358b588-94f4-470a-bfe0-1148a070dc49",
+    "workspace_id": "b864295a-6296-41c2-b17a-5ec8b323d099"
+  },
+  "title": "Synthetic UI lifecycle story",
+  "description": "Created through the real UI to verify create, edit, link, dispatch, and archive.",
+  "type": "user_story",
+  "epic": "e37425d8-0021-4f9b-aada-14f6e24ce2c8",
+  "solution_refs": [],
+  "criteria": [],
+  "custom": {"priority": "low", "synthetic": true},
+  "state": "in_progress",
+  "progress": 10,
+  "owner": {"type": "user", "id": "6b3b43e0-f8ef-41c8-84d2-4d7b83e35c43"}
+}
+```
+
+Create response fragment (201):
+
+```json
+{
+  "data": {
+    "id": "c9e777c1-aca5-4bc2-aeaf-e90d2f5647ee",
+    "rev": 1,
+    "code": "ST-C9E777C1",
+    "title": "Synthetic UI lifecycle story",
+    "state": "in_progress",
+    "progress": 10,
+    "owner_type": "user",
+    "owner_id": "6b3b43e0-f8ef-41c8-84d2-4d7b83e35c43"
+  },
+  "allowed_actions": ["update", "archive", "dispatch"],
+  "trace_id": "ea9940dd6372/ejCn1OoctF-000313"
+}
+```
+
+Detail response excerpt (200; full payload also contains flat story fields, four links, three evidence items, empty `missing_evidence`, and `dispatch`):
+
+```json
+{
+  "data": {
+    "id": "4ccb5bb8-cb05-482d-8558-d7b8458a4291",
+    "rev": 5,
+    "code": "ST-4CCB5BB8",
+    "title": "Export tenant audit log as CSV (verified)",
+    "state": "review",
+    "progress": 55,
+    "stale": false,
+    "dispatch": {
+      "assignee_type": "agent",
+      "assignee_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+      "stage": "dev",
+      "dispatched_by": "6b3b43e0-f8ef-41c8-84d2-4d7b83e35c43",
+      "dispatched_at": "2026-12-27T17:38:31Z"
+    },
+    "links": [
+      {"id": "4de84b60-1de9-41fb-a17a-874059c09f91", "kind": "issue", "issue_id": "01a2b894-d7ea-78d7-a787-e4ef24e93d2f", "primary": true, "rev": 2, "unavailable": false, "target_title": "Synthetic main issue for audit export story", "target_state": "in_progress", "issue_number": 1},
+      {"id": "98a824af-be90-4760-a63c-dba6b35a89f8", "kind": "release", "release_id": "3c2b620e-a579-4d48-8028-909235e017f3", "primary": false, "target_title": "v1.0 Synthetic release v1.0", "target_state": "plan", "unavailable": false},
+      {"id": "fee861d9-8e54-47a0-9cf2-40c89e076b36", "kind": "iteration", "iteration_id": "ae4f67a2-8af3-41b7-b918-a67a822d6afa", "primary": false, "target_title": "Sprint 12", "target_state": "plan", "unavailable": false},
+      {"id": "5cd16f8b-8b19-48dd-b696-6d370f69de79", "kind": "issue", "issue_id": "01a2b894-d7f0-7789-9e9f-9d39a411b815", "primary": false, "target_title": "Synthetic execution sub-issue for audit export story", "target_state": "todo", "issue_number": 2, "unavailable": false}
+    ],
+    "evidence": [
+      {"id": "b4470dd8-7cd7-4c09-a2ec-7a84e617e92e", "source": "explicit", "kind": "test", "issue_id": "01a2b894-d7ea-78d7-a787-e4ef24e93d2f", "test_ref": "go test ./internal/collabv1", "delivery_note": "Synthetic delivery note for evidence trace", "created_at": "2026-12-27T17:38:31Z"},
+      {"id": "11111111-2222-4333-8444-555555555555", "source": "upstream", "kind": "run", "issue_id": "01a2b894-d7ea-78d7-a787-e4ef24e93d2f", "run_id": "11111111-2222-4333-8444-555555555555", "status": "completed", "title": "run completed", "created_at": "2026-12-27T17:27:31Z"},
+      {"id": "66666666-7777-4888-8999-aaaaaaaaaaaa", "source": "upstream", "kind": "pr", "issue_id": "01a2b894-d7ea-78d7-a787-e4ef24e93d2f", "pr_id": "66666666-7777-4888-8999-aaaaaaaaaaaa", "status": "open", "title": "Add CSV audit export evidence", "url": "https://example.test/synthetic-org/synthetic-repo/pull/42", "created_at": "2026-12-27T17:36:31Z"}
+    ],
+    "missing_evidence": [],
+    "trace": {
+      "requirement_id": "d4dbe380-5b94-4ca5-8b01-135cba4c277e",
+      "requirement_title": "Synthetic baseline requirement for story delivery",
+      "baseline_id": "49984934-1dd6-496b-a402-80e92a46a910",
+      "epic_id": "e37425d8-0021-4f9b-aada-14f6e24ce2c8",
+      "solution_refs": ["9e03d03e-290d-497b-a87a-c8c676324d64"],
+      "iteration": "ae4f67a2-8af3-41b7-b918-a67a822d6afa",
+      "release": "3c2b620e-a579-4d48-8028-909235e017f3",
+      "issues": ["01a2b894-d7ea-78d7-a787-e4ef24e93d2f", "01a2b894-d7f0-7789-9e9f-9d39a411b815"],
+      "runs": ["11111111-2222-4333-8444-555555555555"],
+      "pull_requests": ["66666666-7777-4888-8999-aaaaaaaaaaaa"],
+      "evidence_ids": ["b4470dd8-7cd7-4c09-a2ec-7a84e617e92e"]
+    }
+  },
+  "allowed_actions": ["update", "archive", "dispatch"],
+  "trace_id": "ea9940dd6372/ejCn1OoctF-000038"
+}
+```
+
+Real UI lifecycle mutation sequence (temporary story `c9e777c1-aca5-4bc2-aeaf-e90d2f5647ee`):
+
+| Call | Request body excerpt | Status | Rev | Trace ID |
+| --- | --- | --- | --- | --- |
+| `POST /api/collab/v1/stories` | `scope`, `epic`, `owner`, `title`, `description`, `type`, `state`, `progress`, `custom` | 201 | 1 | `ea9940dd6372/ejCn1OoctF-000313` |
+| `PATCH /api/collab/v1/stories/{id}` | `title: "... (edited)"`, `state: "review"`, `progress: 45`, `custom: {"priority":"medium","synthetic":true,"ui":true}` | 200 | 2 | `ea9940dd6372/ejCn1OoctF-000318` |
+| `POST /api/collab/v1/stories/{id}/links` | `issue: 01a2b894-d7f0-7789-9e9f-9d39a411b815`, `primary: true`, `iteration: ae4f67a2-8af3-41b7-b918-a67a822d6afa`, `release: 3c2b620e-a579-4d48-8028-909235e017f3` | 200 | 3 | `ea9940dd6372/ejCn1OoctF-000319` |
+| `POST /api/collab/v1/stories/{id}/dispatch` | `assignee: {"type":"agent","id":"bbbbbbbb-..."}`, `stage: "verify"` | 200 | 4 | `ea9940dd6372/ejCn1OoctF-000320` |
+| `DELETE /api/collab/v1/stories/{id}` | empty body, `If-Match: 4`; response has `archived_at: 2026-12-27T17:53:24Z`, `allowed_actions: []` | 200 | 5 | `ea9940dd6372/ejCn1OoctF-000321` |
+
+### Database before/after snapshots
+
+Snapshots were taken from `collab_t09b_test` immediately before and after the browser lifecycle flow on the temporary story (both snapshots include the existing joint-scenario story).
+
+| Table / metric | Before | After |
+| --- | --- | --- |
+| `collab.story` rows | 1 (main story `4ccb5bb8-...`, `rev 5`, `review`, progress `55`, not archived) | 2 (main story unchanged; new story `c9e777c1-...`, `rev 5`, `review`, progress `45`, `archived_at 2026-12-27T17:53:24+00:00`) |
+| `collab.work_link` rows | 4 (main issue primary, release, iteration, sub-issue) | 7 (main story links unchanged; new story added primary `COLL-2` issue link plus iteration and release links: `48e59eb5-c621-4946-8d20-651bfcbad700`, `ba82818f-d513-4120-af33-1d0e052c9363`, `f18bd216-11e8-425e-9054-0b2565671a48`) |
+| `collab.evidence` rows | 1 (`b4470dd8-7cd7-4c09-a2ec-7a84e617e92e`, explicit test/delivery on main story) | 1 (unchanged) |
+| `collab.request_key` rows | 16 | 21 (five new browser write calls created idempotency records) |
+| `collab.event` rows | 3 | 3 (story writes did not emit collab events; see note above) |
+
+Joint scenario rows confirmed in the same database:
+
+- Requirement `d4dbe380-5b94-4ca5-8b01-135cba4c277e` → baseline `49984934-1dd6-496b-a402-80e92a46a910` (`no 1`, `confirmed`, `confirmed_at 2026-12-27 17:37:57.699381+00`).
+- Epic `e37425d8-0021-4f9b-aada-14f6e24ce2c8` (`EP-E37425D8`) pinned to that baseline; solution `9e03d03e-290d-497b-a87a-c8c676324d64` (`Product v1`, `active = true`); iteration `Sprint 12`; release `v1.0` / `Synthetic release v1.0`.
+- `collab.event` rows: baseline confirmation `c181272c-ae08-4e34-a055-959b7688ff9a`; iteration change `85d5718b-897f-408a-9e13-aef69fad6900` (trace `ea9940dd6372/ejCn1OoctF-000025`); release change `e393ed33-8521-404a-a3fd-76402a1f9a29` (trace `ea9940dd6372/ejCn1OoctF-000028`).
+
+### Screenshots
+
+All screenshots were captured against the isolated environment with synthetic data only and are attached to I74-260:
+
+- `list-stories.png` — real story list after loading from the real API.
+- `detail-story.png` — full real story detail with links, dispatch, runs, evidence, trace, and requirement/baseline data.
+- `issue-jump.png` — real issue page opened by clicking `COLL-1` from the story detail.
+- `detail-ui-lifecycle.png` — temporary story created, edited, linked, and dispatched through the browser UI before archive.
+
+## Cleanup and limits
+
+- Isolated Docker containers, network, dev server, and scratch artifacts were stopped/removed after evidence capture; scratch files and tokens were not committed. The implementation commit contains only frontend/core changes, tests, and this record.
+- Verified flows used an admin caller with full permissions in one isolated workspace. Role-limited UI behavior is covered by mock/unit tests and the live server's server-authoritative `403`/`allowed_actions` contract; a full multi-user role matrix, archived-epic mutation matrix, and live external run/PR services were not part of this run.
+- The isolated template had an empty `story_state_linkage` map, so the live browser detail displayed `State link —`; state-linkage map rendering is covered by the page/contract mock tests, and story-state-to-epic-state linkage is implemented by T-09a on the server.
+- No production data, real credentials, or live third-party services were used. Contract mock results are explicitly separated from the real backend results above.

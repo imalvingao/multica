@@ -1,23 +1,33 @@
 import { ApiError } from "../api/errors";
 import type {
   CollabScope,
-  IssueRef,
   Receiver,
   Story,
+  StoryEvidence,
+  StoryLink,
   StoryListResult,
   StoryType,
+} from "./schema";
+import {
+  COLLAB_MISSING_EVIDENCE_KINDS,
+  STORY_PERMISSION_ACTIONS,
+  EMPTY_DISPATCH,
+  StoryEvidenceSchema,
+  StoryLinkSchema,
+  StorySchema,
 } from "./schema";
 import { COLLAB_BASE } from "./api";
 
 /**
- * In-memory implementation of the collaboration contract v0.1 story slice.
+ * In-memory implementation of the collaboration contract v0.1.1 story slice.
  *
  * It is a contract mock, not a unit test double: it enforces the envelope
- * shape, `Idempotency-Key` replay/`KEY_REUSED`, `If-Match` `REV_CONFLICT`,
- * `DENIED` permission checks, cursor pagination bound to filters, scope
- * validation, and the error catalog. Tests install its `client` through
- * `setApiInstance` so the real API module, Query hooks and pages run against
- * simulated contract responses; no real backend or database is involved.
+ * shape, strict request fields, `Idempotency-Key` replay/`KEY_REUSED`,
+ * `If-Match` `REV_CONFLICT`, `DENIED` permission checks, cursor pagination
+ * bound to filters, scope validation, and the error catalog. Tests install its
+ * `client` through `setApiInstance` so the real API module, Query hooks and
+ * pages run against simulated contract responses; no real backend or database
+ * is involved.
  */
 
 export interface MockCollabServerOptions {
@@ -49,172 +59,389 @@ export interface MockCollabServer {
   archivedIds: Set<string>;
 }
 
-const ALL_STORY_ACTIONS = [
-  "story.read",
-  "story.create",
-  "story.update",
-  "story.archive",
-  "story.dispatch",
-];
+const ALL_STORY_ACTIONS = [...STORY_PERMISSION_ACTIONS];
+
+export const MOCK_COLLAB_IDS = {
+  tenant: "11111111-1111-4111-8111-111111111111",
+  workspace: "22222222-2222-4222-8222-222222222222",
+  epic1: "33333333-3333-4333-8333-333333333333",
+  epic2: "33333333-3333-4333-8333-333333333334",
+  requirement1: "44444444-4444-4444-8444-444444444441",
+  baseline1: "44444444-4444-4444-8444-444444444442",
+  solution1: "55555555-5555-4555-8555-555555555551",
+  solution0: "55555555-5555-4555-8555-555555555550",
+  iteration1: "66666666-6666-4666-8666-666666666661",
+  release1: "77777777-7777-4777-8777-777777777771",
+  release2: "77777777-7777-4777-8777-777777777772",
+  issue101: "88888888-8888-4888-8888-888888888811",
+  issue102: "88888888-8888-4888-8888-888888888812",
+  issue103: "88888888-8888-4888-8888-888888888813",
+  issue201: "88888888-8888-4888-8888-888888888821",
+  run101: "99999999-9999-4999-8999-999999999911",
+  pr101: "99999999-9999-4999-8999-999999999912",
+  user1: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+  user2: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+  agent1: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+  agent2: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+  story101: "cccccccc-cccc-4ccc-8ccc-cccccccccc01",
+  story102: "cccccccc-cccc-4ccc-8ccc-cccccccccc02",
+  story103: "cccccccc-cccc-4ccc-8ccc-cccccccccc03",
+} as const;
+
+const IDS = MOCK_COLLAB_IDS;
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const DEFAULT_SCOPE: CollabScope = {
   kind: "workspace",
-  tenant_id: "11111111-1111-4111-8111-111111111111",
-  workspace_id: "22222222-2222-4222-8222-222222222222",
+  tenant_id: IDS.tenant,
+  workspace_id: IDS.workspace,
   project_id: null,
 };
 
-const STATE_OPTIONS = [
-  { key: "draft", label: "Draft", category: "unstarted" },
-  { key: "in_progress", label: "In progress", category: "started" },
-  { key: "review", label: "In review", category: "started" },
-  { key: "done", label: "Done", category: "completed" },
-];
+function contractActions(permissions: string[]): string[] {
+  const actions: string[] = [];
+  if (permissions.includes("story.update")) actions.push("update");
+  if (permissions.includes("story.archive")) actions.push("archive");
+  if (permissions.includes("story.dispatch")) actions.push("dispatch");
+  return actions;
+}
 
-const EPIC_1_REFS = [
-  { id: "sol-101", type: "product", no: 1, tag: "v1.0", stale: false },
-  { id: "sol-100", type: "tech", no: 2, tag: "v0.9", stale: true },
-];
+const SCOPES = {
+  tenant: "tenant",
+  workspace: "workspace",
+  project: "project",
+} as const;
+
+function parseScope(value: unknown, trace: string): CollabScope {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    fail(400, "INVALID_FIELD", "scope is required", trace, "scope");
+  }
+  const raw = value as Record<string, unknown>;
+  if (raw.kind !== "tenant" && raw.kind !== "workspace" && raw.kind !== "project") {
+    fail(400, "INVALID_FIELD", "scope.kind is invalid", trace, "scope.kind");
+  }
+  if (typeof raw.tenant_id !== "string" || raw.tenant_id.trim().length === 0) {
+    fail(400, "INVALID_FIELD", "scope.tenant_id is required", trace, "scope.tenant_id");
+  }
+  if (raw.kind === "workspace" && (typeof raw.workspace_id !== "string" || raw.workspace_id.trim().length === 0)) {
+    fail(400, "INVALID_FIELD", "scope.workspace_id is required", trace, "scope.workspace_id");
+  }
+  if (raw.kind === "project" && (typeof raw.project_id !== "string" || raw.project_id.trim().length === 0)) {
+    fail(400, "INVALID_FIELD", "scope.project_id is required", trace, "scope.project_id");
+  }
+  return {
+    kind: SCOPES[raw.kind],
+    tenant_id: raw.tenant_id.trim(),
+    workspace_id: typeof raw.workspace_id === "string" ? raw.workspace_id.trim() : null,
+    project_id: typeof raw.project_id === "string" ? raw.project_id.trim() : null,
+  };
+}
+
+const makeLink = (seed: Partial<StoryLink>): StoryLink => StoryLinkSchema.parse(seed);
+const makeEvidence = (seed: Partial<StoryEvidence>): StoryEvidence => StoryEvidenceSchema.parse(seed);
 
 export function createSeedStories(): Story[] {
-  return [
+  const traceBase = {
+    requirement_id: IDS.requirement1,
+    requirement_title: "Synthetic baseline requirement",
+    baseline_id: IDS.baseline1,
+    epic_id: IDS.epic1,
+    solution_refs: [IDS.solution1, IDS.solution0],
+    iteration: IDS.iteration1,
+    release: IDS.release1,
+    issues: [IDS.issue101, IDS.issue102, IDS.issue103],
+    runs: [IDS.run101],
+    pull_requests: [IDS.pr101],
+    evidence_ids: ["ev-test-101", "ev-delivery-101", IDS.run101, IDS.pr101],
+  };
+
+  return StorySchema.array().parse([
     {
-      id: "story-101",
+      id: IDS.story101,
       rev: 3,
       scope: clone(DEFAULT_SCOPE),
-      code: "ST-101",
+      code: "ST-CCCCCC01",
+      epic_id: IDS.epic1,
+      epic: IDS.epic1,
       title: "Export tenant audit log as CSV",
       description: "Auditors can download the filtered audit log as CSV.",
       type: "user_story",
       state: "in_progress",
-      state_label: "In progress",
-      epic_state: "in_progress",
-      state_options: clone(STATE_OPTIONS),
-      epic_id: "epic-1",
-      epic: { id: "epic-1", title: "Tenant console" },
-      owner: { kind: "user", id: "user-1", name: "Ada Lovelace", email: null },
-      followers: [{ kind: "agent", id: "agent-1", name: "Backend agent", email: null }],
-      iteration_id: "iter-1",
-      release_id: "rel-1",
-      solution_refs: clone(EPIC_1_REFS),
+      owner_type: "user",
+      owner_id: IDS.user1,
+      followers: [IDS.agent1],
+      solution_refs: [IDS.solution1, IDS.solution0],
       criteria: ["CSV includes every filtered row", "Download is audited", "Guests cannot export"],
       custom: { priority: "high" },
-      links: {
-        issue: { id: "issue-101", identifier: "MUL-101", title: "Export audit log CSV", status: "in_progress", url: null },
-        sub_issues: [
-          { id: "issue-102", identifier: "MUL-102", title: "Add CSV download endpoint", status: "done", url: null },
-          { id: "issue-103", identifier: "MUL-103", title: "Tenant console export button", status: "in_progress", url: null },
-        ],
-        iteration: { id: "iter-1", title: "Sprint 12" },
-        release: { id: "rel-1", title: "v1.0" },
+      state_linkage: { in_progress: "active", done: "done" },
+      baseline_id: IDS.baseline1,
+      stale: false,
+      stale_reason: null,
+      progress: 65,
+      dispatch: {
+        assignee_type: "agent",
+        assignee_id: IDS.agent1,
+        stage: "execution",
+        dispatched_by: IDS.user1,
+        dispatched_at: "2026-12-01T08:00:00Z",
       },
-      runs: [
+      archived_at: null,
+      links: [
         {
-          id: "run-101",
-          issue_id: "issue-102",
-          issue_identifier: "MUL-102",
-          agent_id: "agent-1",
-          agent_name: "Backend agent",
-          status: "completed",
-          started_at: "2026-12-01T09:00:00Z",
-          completed_at: "2026-12-01T09:40:00Z",
-          url: null,
+          id: "link-101-issue-main",
+          kind: "issue",
+          issue_id: IDS.issue101,
+          primary: true,
+          rev: 2,
+          unavailable: false,
+          target_title: "Export audit log CSV",
+          target_state: "in_progress",
+          issue_number: 101,
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-11-28T08:00:00Z",
+          updated_at: "2026-12-01T08:00:00Z",
+        },
+        {
+          id: "link-101-issue-sub-1",
+          kind: "issue",
+          issue_id: IDS.issue102,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "Add CSV download endpoint",
+          target_state: "done",
+          issue_number: 102,
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-11-29T08:00:00Z",
+          updated_at: "2026-11-29T08:00:00Z",
+        },
+        {
+          id: "link-101-issue-sub-2",
+          kind: "issue",
+          issue_id: IDS.issue103,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "Tenant console export button",
+          target_state: "in_progress",
+          issue_number: 103,
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-11-30T08:00:00Z",
+          updated_at: "2026-11-30T08:00:00Z",
+        },
+        {
+          id: "link-101-iteration",
+          kind: "iteration",
+          iteration_id: IDS.iteration1,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "Sprint 12",
+          target_state: "plan",
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-11-28T08:00:00Z",
+          updated_at: "2026-11-28T08:00:00Z",
+        },
+        {
+          id: "link-101-release",
+          kind: "release",
+          release_id: IDS.release1,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "v1.0",
+          target_state: "plan",
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
+          created_at: "2026-11-28T08:00:00Z",
+          updated_at: "2026-11-28T08:00:00Z",
         },
       ],
       evidence: [
-        { type: "pr", ref: "https://example.test/pr/12", note: "Server export endpoint", url: null },
-        { type: "test", ref: "go test ./internal/tenant/...", note: "All pass", url: null },
-        { type: "run", ref: "run-101", note: "Agent run", url: null },
+        {
+          id: "ev-test-101",
+          source: "explicit",
+          kind: "test",
+          issue_id: IDS.issue101,
+          test_ref: "go test ./internal/tenant/...",
+          delivery_note: "All pass",
+          created_at: "2026-12-01T10:00:00Z",
+        },
+        {
+          id: "ev-delivery-101",
+          source: "explicit",
+          kind: "delivery",
+          issue_id: IDS.issue101,
+          delivery_note: "Synthetic delivery note for the CSV story",
+          created_at: "2026-12-01T10:05:00Z",
+        },
+        {
+          id: IDS.run101,
+          source: "upstream",
+          kind: "run",
+          issue_id: IDS.issue101,
+          run_id: IDS.run101,
+          status: "completed",
+          title: "run completed",
+          created_at: "2026-12-01T09:00:00Z",
+        },
+        {
+          id: IDS.pr101,
+          source: "upstream",
+          kind: "pr",
+          issue_id: IDS.issue101,
+          pr_id: IDS.pr101,
+          status: "open",
+          title: "Add CSV audit export",
+          url: "https://example.test/pr/12",
+          created_at: "2026-12-01T09:30:00Z",
+        },
       ],
-      check_records: [
-        { id: "check-101", name: "Tenant isolation", status: "passed", note: "Cross-tenant rows hidden", at: "2026-12-01T10:00:00Z", proof: null },
-      ],
-      dispatch: {
-        assignee: { kind: "agent", id: "agent-1", name: "Backend agent", email: null },
-        stage: "execution",
-        main_issue: { id: "issue-101", identifier: "MUL-101", title: "Export audit log CSV", status: "in_progress", url: null },
-        sub_issues: [
-          { id: "issue-102", identifier: "MUL-102", title: "Add CSV download endpoint", status: "done", url: null },
-        ],
-        dispatched_at: "2026-12-01T08:00:00Z",
-      },
-      allowed_actions: [...ALL_STORY_ACTIONS],
+      missing_evidence: [],
+      trace: clone(traceBase),
+      created_by: IDS.user1,
+      updated_by: IDS.user1,
       created_at: "2026-11-28T08:00:00Z",
       updated_at: "2026-12-01T10:00:00Z",
+      allowed_actions: [],
     },
     {
-      id: "story-102",
+      id: IDS.story102,
       rev: 1,
       scope: clone(DEFAULT_SCOPE),
-      code: "ST-102",
+      code: "ST-CCCCCC02",
+      epic_id: IDS.epic1,
+      epic: IDS.epic1,
       title: "Add story evidence lookup endpoint",
       description: "Execution-side projection exposes evidence ids for a story.",
       type: "enabler_story",
       state: "draft",
-      state_label: "Draft",
-      epic_state: "in_progress",
-      state_options: clone(STATE_OPTIONS),
-      epic_id: "epic-1",
-      epic: { id: "epic-1", title: "Tenant console" },
-      owner: { kind: "agent", id: "agent-2", name: "Server agent", email: null },
-      followers: [{ kind: "user", id: "user-1", name: "Ada Lovelace", email: null }],
-      iteration_id: null,
-      release_id: null,
-      solution_refs: [{ id: "sol-100", type: "tech", no: 2, tag: "v0.9", stale: true }],
+      owner_type: "agent",
+      owner_id: IDS.agent2,
+      followers: [IDS.user1],
+      solution_refs: [IDS.solution0],
       criteria: ["Projection only carries ids"],
       custom: {},
-      links: {
-        issue: null,
-        sub_issues: [],
+      state_linkage: {},
+      baseline_id: IDS.baseline1,
+      stale: true,
+      stale_reason: "Referenced solution version is not active",
+      progress: 0,
+      dispatch: EMPTY_DISPATCH(),
+      archived_at: null,
+      links: [],
+      evidence: [],
+      missing_evidence: [...COLLAB_MISSING_EVIDENCE_KINDS],
+      trace: {
+        requirement_id: IDS.requirement1,
+        requirement_title: "Synthetic baseline requirement",
+        baseline_id: IDS.baseline1,
+        epic_id: IDS.epic1,
+        solution_refs: [IDS.solution0],
         iteration: null,
         release: null,
+        issues: [],
+        runs: [],
+        pull_requests: [],
+        evidence_ids: [],
       },
-      runs: [],
-      evidence: [],
-      check_records: [],
-      dispatch: null,
-      allowed_actions: [...ALL_STORY_ACTIONS],
+      created_by: IDS.user1,
+      updated_by: IDS.user1,
       created_at: "2026-12-02T08:00:00Z",
       updated_at: "2026-12-02T08:00:00Z",
+      allowed_actions: [],
     },
     {
-      id: "story-103",
+      id: IDS.story103,
       rev: 2,
       scope: clone(DEFAULT_SCOPE),
-      code: "ST-103",
+      code: "ST-CCCCCC03",
+      epic_id: IDS.epic2,
+      epic: IDS.epic2,
       title: "Show stale solution reference marker",
       description: null,
       type: "user_story",
       state: "done",
-      state_label: "Done",
-      epic_state: "done",
-      state_options: clone(STATE_OPTIONS),
-      epic_id: "epic-2",
-      epic: { id: "epic-2", title: "Collaboration stories" },
-      owner: { kind: "user", id: "user-2", name: "Grace Hopper", email: null },
+      owner_type: "user",
+      owner_id: IDS.user2,
       followers: [],
-      iteration_id: null,
-      release_id: "rel-2",
-      solution_refs: [],
+      solution_refs: [IDS.solution0],
       criteria: ["Stale references are visibly marked"],
       custom: { area: "collab" },
-      links: {
-        issue: { id: "issue-201", identifier: "MUL-201", title: "Stale reference marker", status: "done", url: null },
-        sub_issues: [],
+      state_linkage: { done: "done" },
+      baseline_id: IDS.baseline1,
+      stale: true,
+      stale_reason: "Referenced solution version is stale",
+      progress: 100,
+      dispatch: EMPTY_DISPATCH(),
+      archived_at: null,
+      links: [
+        {
+          id: "link-103-issue-main",
+          kind: "issue",
+          issue_id: IDS.issue201,
+          primary: true,
+          rev: 1,
+          unavailable: false,
+          target_title: "Stale reference marker",
+          target_state: "done",
+          issue_number: 201,
+          created_by: IDS.user2,
+          updated_by: IDS.user2,
+          created_at: "2026-11-20T08:00:00Z",
+          updated_at: "2026-11-25T08:00:00Z",
+        },
+        {
+          id: "link-103-release",
+          kind: "release",
+          release_id: IDS.release2,
+          primary: false,
+          rev: 1,
+          unavailable: false,
+          target_title: "v1.1",
+          target_state: "done",
+          created_by: IDS.user2,
+          updated_by: IDS.user2,
+          created_at: "2026-11-20T08:00:00Z",
+          updated_at: "2026-11-25T08:00:00Z",
+        },
+      ],
+      evidence: [
+        {
+          id: "ev-text-103",
+          source: "explicit",
+          kind: "delivery",
+          issue_id: IDS.issue201,
+          delivery_note: "Verified in story detail review",
+          created_at: "2026-11-25T08:00:00Z",
+        },
+      ],
+      missing_evidence: ["run", "pr", "test"],
+      trace: {
+        requirement_id: IDS.requirement1,
+        requirement_title: "Synthetic baseline requirement",
+        baseline_id: IDS.baseline1,
+        epic_id: IDS.epic2,
+        solution_refs: [IDS.solution0],
         iteration: null,
-        release: { id: "rel-2", title: "v1.1" },
+        release: IDS.release2,
+        issues: [IDS.issue201],
+        runs: [],
+        pull_requests: [],
+        evidence_ids: ["ev-text-103"],
       },
-      runs: [],
-      evidence: [{ type: "text", ref: "Verified in story detail review", note: null, url: null }],
-      check_records: [],
-      dispatch: null,
-      allowed_actions: [...ALL_STORY_ACTIONS],
+      created_by: IDS.user2,
+      updated_by: IDS.user2,
       created_at: "2026-11-20T08:00:00Z",
       updated_at: "2026-11-25T08:00:00Z",
+      allowed_actions: [],
     },
-  ];
+  ]);
 }
 
 function traceId(prefix: string): string {
@@ -261,17 +488,54 @@ function isStoryType(value: unknown): value is StoryType {
   return value === "user_story" || value === "enabler_story";
 }
 
-function asReceiver(value: unknown): Receiver | null {
+function rejectUnknown(body: Record<string, unknown>, allowed: string[], trace: string) {
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) {
+      fail(400, "INVALID_FIELD", `unknown field ${key}`, trace, key);
+    }
+  }
+}
+
+/** Parse the wire `{ type, id }` receiver and map it to the UI receiver shape. */
+function asWireReceiver(value: unknown): Receiver | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  if (raw.kind !== "user" && raw.kind !== "agent") return null;
+  if (raw.type !== "user" && raw.type !== "agent") return null;
   if (typeof raw.id !== "string" || raw.id.trim().length === 0) return null;
-  return {
-    kind: raw.kind,
-    id: raw.id,
-    name: typeof raw.name === "string" ? raw.name : null,
-    email: typeof raw.email === "string" ? raw.email : null,
-  };
+  return { kind: raw.type, id: raw.id.trim(), name: null, email: null };
+}
+
+function requireStringArray(value: unknown, field: string, trace: string): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    fail(400, "INVALID_FIELD", `${field} must be an array of strings`, trace, field);
+  }
+  return (value as string[]).map((item) => item.trim()).filter((item) => item.length > 0);
+}
+
+function parseStateLinkage(value: unknown, trace: string): Record<string, string> {
+  if (value === null) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    fail(400, "INVALID_FIELD", "state_linkage must be an object", trace, "state_linkage");
+  }
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw !== "string") {
+      fail(400, "INVALID_FIELD", "state_linkage values must be strings", trace, "state_linkage");
+    }
+    out[key] = raw;
+  }
+  return out;
+}
+
+function parseProgress(value: unknown, trace: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100) {
+    fail(400, "INVALID_FIELD", "progress must be an integer between 0 and 100", trace, "progress");
+  }
+  return value;
+}
+
+function isProvided(body: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined;
 }
 
 function cursorEncode(offset: number, fingerprint: string): string {
@@ -291,6 +555,57 @@ function cursorDecode(cursor: string): { offset: number; f: string } | null {
   }
 }
 
+const CREATE_FIELDS = [
+  "scope",
+  "epic",
+  "title",
+  "description",
+  "type",
+  "state",
+  "owner",
+  "followers",
+  "solution_refs",
+  "criteria",
+  "custom",
+  "state_linkage",
+  "progress",
+];
+
+const PATCH_FIELDS = [
+  "type",
+  "title",
+  "description",
+  "state",
+  "owner",
+  "followers",
+  "solution_refs",
+  "criteria",
+  "custom",
+  "state_linkage",
+  "progress",
+];
+
+const LINK_FIELDS = ["issue", "primary", "iteration", "release", "evidence"];
+const EVIDENCE_FIELDS = ["issue", "run", "pr", "test", "test_ref", "delivery", "delivery_note"];
+const DISPATCH_FIELDS = [
+  "issue",
+  "sub_issues",
+  "assignee",
+  "stage",
+  "generate_issue",
+  "title",
+  "description",
+];
+
+const DETAIL_ONLY_FIELDS = ["links", "evidence", "missing_evidence", "trace"] as const;
+
+function stripDetailFields(story: Story): Record<string, unknown> {
+  const copy = clone(story) as unknown as Record<string, unknown>;
+  for (const key of DETAIL_ONLY_FIELDS) delete copy[key];
+  delete copy.allowed_actions;
+  return copy;
+}
+
 export function createCollabMockServer(options: MockCollabServerOptions = {}): MockCollabServer {
   const stories: Story[] = clone(options.stories ?? createSeedStories());
   const requests: MockCollaboratorRequest[] = [];
@@ -301,9 +616,9 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
   let unauthenticated = options.unauthenticated ?? false;
   let sequence = 200;
 
-  const nextId = (prefix: string) => {
+  const nextId = () => {
     sequence += 1;
-    return `${prefix}-${sequence}`;
+    return `00000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`;
   };
 
   const requireAuth = (trace: string) => {
@@ -329,6 +644,9 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     story: Story | undefined,
     trace: string,
   ): Story => {
+    if (!story || archivedIds.has(story.id)) {
+      fail(404, "NOT_FOUND", "Story not found", trace);
+    }
     const raw = headers["If-Match"];
     if (typeof raw !== "string" || raw.startsWith("W/")) {
       fail(400, "INVALID_FIELD", "If-Match is required", trace, "If-Match");
@@ -337,38 +655,78 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     if (!/^\d+$/.test(unquoted)) {
       fail(400, "INVALID_FIELD", "If-Match must be a revision integer", trace, "If-Match");
     }
-    if (!story || archivedIds.has(story.id)) {
-      fail(404, "NOT_FOUND", "Story not found", trace);
-    }
     if (Number(unquoted) !== story.rev) {
       fail(409, "REV_CONFLICT", "Revision conflict", trace, "If-Match");
     }
     return story;
   };
 
-  const envelope = (story: Story, trace: string) => ({
-    data: clone({ ...story, allowed_actions: allowedActions }),
-    allowed_actions: [...allowedActions],
-    trace_id: trace,
-  });
+  const actionsFor = (story?: Story): string[] => {
+    if (story?.archived_at || (story && archivedIds.has(story.id))) return [];
+    return contractActions(allowedActions);
+  };
+
+  const envelope = (story: Story, trace: string, overrideActions?: string[]) => {
+    const { allowed_actions: _ignored, ...data } = story;
+    return {
+      data: clone(data),
+      allowed_actions: overrideActions ?? actionsFor(story),
+      trace_id: trace,
+    };
+  };
+
+  const recomputeDerived = (story: Story) => {
+    const present = new Set(story.evidence.map((item) => item.kind));
+    story.missing_evidence = COLLAB_MISSING_EVIDENCE_KINDS.filter((kind) => !present.has(kind));
+    const baseTrace = story.trace;
+    story.trace = {
+      requirement_id: baseTrace?.requirement_id ?? "",
+      requirement_title: baseTrace?.requirement_title ?? null,
+      baseline_id: story.baseline_id ?? baseTrace?.baseline_id ?? "",
+      epic_id: story.epic_id,
+      solution_refs: [...story.solution_refs],
+      iteration: story.links.find((link) => link.kind === "iteration")?.iteration_id ?? null,
+      release: story.links.find((link) => link.kind === "release")?.release_id ?? null,
+      issues: story.links
+        .filter((link) => link.kind === "issue" && link.issue_id)
+        .map((link) => link.issue_id as string),
+      runs: story.evidence
+        .filter((item) => item.kind === "run" && item.run_id)
+        .map((item) => item.run_id as string),
+      pull_requests: story.evidence
+        .filter((item) => item.kind === "pr" && item.pr_id)
+        .map((item) => item.pr_id as string),
+      evidence_ids: story.evidence
+        .filter((item) => item.source === "explicit")
+        .map((item) => item.id),
+    };
+  };
+
+  const currentIteration = (story: Story): string | null =>
+    story.links.find((link) => link.kind === "iteration")?.iteration_id ?? null;
+  const currentRelease = (story: Story): string | null =>
+    story.links.find((link) => link.kind === "release")?.release_id ?? null;
 
   const filteredStories = (params: URLSearchParams): Story[] => {
     const type = params.get("type");
-    const ownerKind = params.get("owner_kind");
-    const ownerId = params.get("owner_id");
+    const owner = params.get("owner");
     const state = params.get("state");
-    const epicId = params.get("epic_id");
-    const iterationId = params.get("iteration_id");
-    const releaseId = params.get("release_id");
+    const epic = params.get("epic_id") ?? params.get("epic");
+    const iteration = params.get("iteration_id") ?? params.get("iteration");
+    const release = params.get("release_id") ?? params.get("release");
+    const baseline = params.get("baseline_id");
+    const requirement = params.get("requirement_id");
+    const includeArchived = params.get("include_archived") === "true";
     return stories.filter((story) => {
-      if (archivedIds.has(story.id)) return false;
+      if (!includeArchived && (archivedIds.has(story.id) || story.archived_at)) return false;
       if (type && story.type !== type) return false;
-      if (ownerKind && story.owner.kind !== ownerKind) return false;
-      if (ownerId && story.owner.id !== ownerId) return false;
+      if (owner && story.owner_id !== owner) return false;
       if (state && story.state !== state) return false;
-      if (epicId && story.epic_id !== epicId) return false;
-      if (iterationId && story.iteration_id !== iterationId) return false;
-      if (releaseId && story.release_id !== releaseId) return false;
+      if (epic && story.epic_id !== epic && story.epic !== epic) return false;
+      if (iteration && currentIteration(story) !== iteration) return false;
+      if (release && currentRelease(story) !== release) return false;
+      if (baseline && story.baseline_id !== baseline) return false;
+      if (requirement && story.trace?.requirement_id !== requirement) return false;
       return true;
     });
   };
@@ -377,12 +735,17 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     const params = url.searchParams;
     const fingerprint = [
       "type",
-      "owner_kind",
-      "owner_id",
+      "owner",
       "state",
       "epic_id",
+      "epic",
       "iteration_id",
+      "iteration",
       "release_id",
+      "release",
+      "baseline_id",
+      "requirement_id",
+      "include_archived",
       "scope_kind",
       "tenant_id",
       "workspace_id",
@@ -407,13 +770,25 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
     }
     const all = filteredStories(params);
     const page = all.slice(offset, offset + limit);
-    const next = offset + limit < all.length ? cursorEncode(offset + limit, fingerprint) : null;
+    const next = offset + limit < all.length ? cursorEncode(offset + limit, fingerprint) : "";
     return {
-      items: clone(page.map((story) => ({ ...story, allowed_actions: allowedActions }))),
+      items: clone(page.map(stripDetailFields)) as unknown as Story[],
       next_cursor: next,
-      allowed_actions: [...allowedActions],
       trace_id: trace,
     };
+  };
+
+  const lookupIssue = (issueId: string, storiesList: Story[]): StoryLink | null => {
+    for (const item of storiesList) {
+      const existing = item.links.find((link) => link.kind === "issue" && link.issue_id === issueId);
+      if (existing) return clone(existing);
+    }
+    return null;
+  };
+
+  const saveStory = (index: number, story: Story) => {
+    recomputeDerived(story);
+    stories[index] = story;
   };
 
   const request = async (rawPath: string, init?: RequestInit): Promise<unknown> => {
@@ -453,56 +828,95 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
           record.replayed = true;
           return clone(prior.response);
         }
+        rejectUnknown(body, CREATE_FIELDS, trace);
+        const scope = parseScope(body.scope, trace);
         if (typeof body.title !== "string" || body.title.trim().length === 0) {
           fail(400, "INVALID_FIELD", "title is required", trace, "title");
         }
-        if (typeof body.epic_id !== "string" || body.epic_id.trim().length === 0) {
-          fail(400, "INVALID_FIELD", "epic_id is required", trace, "epic_id");
+        if (typeof body.epic !== "string" || body.epic.trim().length === 0) {
+          fail(400, "INVALID_FIELD", "epic is required", trace, "epic");
         }
         if (!isStoryType(body.type)) {
           fail(400, "INVALID_FIELD", "type is invalid", trace, "type");
         }
-        const owner = asReceiver(body.owner);
-        if (!owner) fail(400, "INVALID_FIELD", "owner is invalid", trace, "owner");
+        let owner: Receiver | null = null;
+        if (body.owner !== undefined && body.owner !== null) {
+          owner = asWireReceiver(body.owner);
+          if (!owner) fail(400, "INVALID_FIELD", "owner is invalid", trace, "owner");
+        }
+        if (body.description !== undefined && body.description !== null && typeof body.description !== "string") {
+          fail(400, "INVALID_FIELD", "description must be a string", trace, "description");
+        }
+        if (body.state !== undefined && (typeof body.state !== "string" || body.state.trim().length === 0)) {
+          fail(400, "INVALID_FIELD", "state must be a non-empty string", trace, "state");
+        }
+        const followers = body.followers === undefined ? [] : requireStringArray(body.followers, "followers", trace);
+        const solutionRefs =
+          body.solution_refs === undefined
+            ? []
+            : requireStringArray(body.solution_refs, "solution_refs", trace);
+        const criteria =
+          body.criteria === undefined
+            ? []
+            : requireStringArray(body.criteria, "criteria", trace);
+        let custom: Record<string, unknown> = {};
+        if (body.custom !== undefined) {
+          if (!body.custom || typeof body.custom !== "object" || Array.isArray(body.custom)) {
+            fail(400, "INVALID_FIELD", "custom must be an object", trace, "custom");
+          }
+          custom = body.custom as Record<string, unknown>;
+        }
+        const stateLinkage = body.state_linkage === undefined ? {} : parseStateLinkage(body.state_linkage, trace);
+        const progress = body.progress === undefined ? 0 : parseProgress(body.progress, trace);
         const now = new Date().toISOString();
-        const id = nextId("story");
+        const id = nextId();
         const story: Story = {
           id,
           rev: 1,
-          scope: (body.scope as CollabScope | undefined) ?? clone(DEFAULT_SCOPE),
+          scope,
           code: `ST-${sequence}`,
+          epic_id: body.epic.trim(),
+          epic: body.epic.trim(),
           title: body.title.trim(),
           description: typeof body.description === "string" ? body.description : null,
           type: body.type,
-          state: "draft",
-          state_label: "Draft",
-          epic_state: "in_progress",
-          state_options: clone(STATE_OPTIONS),
-          epic_id: body.epic_id.trim(),
-          epic: { id: body.epic_id.trim(), title: null },
-          owner,
-          followers: Array.isArray(body.followers) ? (body.followers as Receiver[]) : [],
-          iteration_id: typeof body.iteration_id === "string" ? body.iteration_id : null,
-          release_id: typeof body.release_id === "string" ? body.release_id : null,
-          solution_refs: Array.isArray(body.solution_refs)
-            ? (body.solution_refs as Story["solution_refs"])
-            : [],
-          criteria: Array.isArray(body.criteria)
-            ? body.criteria.filter((item): item is string => typeof item === "string")
-            : [],
-          custom:
-            body.custom && typeof body.custom === "object" && !Array.isArray(body.custom)
-              ? (body.custom as Record<string, unknown>)
-              : {},
-          links: { issue: null, sub_issues: [], iteration: null, release: null },
-          runs: [],
+          state: typeof body.state === "string" ? body.state.trim() : "draft",
+          owner_type: owner?.kind ?? null,
+          owner_id: owner?.id ?? null,
+          followers,
+          solution_refs: solutionRefs,
+          criteria,
+          custom,
+          state_linkage: stateLinkage,
+          baseline_id: IDS.baseline1,
+          stale: false,
+          stale_reason: null,
+          progress,
+          dispatch: EMPTY_DISPATCH(),
+          archived_at: null,
+          links: [],
           evidence: [],
-          check_records: [],
-          dispatch: null,
-          allowed_actions: [...allowedActions],
+          missing_evidence: [...COLLAB_MISSING_EVIDENCE_KINDS],
+          trace: {
+            requirement_id: IDS.requirement1,
+            requirement_title: "Synthetic baseline requirement",
+            baseline_id: IDS.baseline1,
+            epic_id: body.epic.trim(),
+            solution_refs: [...solutionRefs],
+            iteration: null,
+            release: null,
+            issues: [],
+            runs: [],
+            pull_requests: [],
+            evidence_ids: [],
+          },
+          created_by: IDS.user1,
+          updated_by: IDS.user1,
           created_at: now,
           updated_at: now,
+          allowed_actions: [],
         };
+        recomputeDerived(story);
         stories.unshift(story);
         const response = envelope(story, trace);
         idempotency.set(key, { fingerprint, response });
@@ -534,49 +948,68 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
             record.replayed = true;
             return clone(prior.response);
           }
+          rejectUnknown(body, PATCH_FIELDS, trace);
           const target = requireIfMatch(headers, story, trace);
-          if (typeof body.title === "string" && body.title.trim().length === 0) {
+          if (isProvided(body, "title") && (typeof body.title !== "string" || body.title.trim().length === 0)) {
             fail(400, "INVALID_FIELD", "title must not be empty", trace, "title");
           }
-          if (body.type !== undefined && !isStoryType(body.type)) {
+          if (isProvided(body, "type") && !isStoryType(body.type)) {
             fail(400, "INVALID_FIELD", "type is invalid", trace, "type");
           }
-          if (body.owner !== undefined && !asReceiver(body.owner)) {
-            fail(400, "INVALID_FIELD", "owner is invalid", trace, "owner");
+          if (isProvided(body, "description") && typeof body.description !== "string") {
+            fail(400, "INVALID_FIELD", "description must be a string", trace, "description");
           }
+          if (isProvided(body, "state") && (typeof body.state !== "string" || body.state.trim().length === 0)) {
+            fail(400, "INVALID_FIELD", "state must be a non-empty string", trace, "state");
+          }
+          let owner: Receiver | null | undefined;
+          if (isProvided(body, "owner")) {
+            owner = body.owner === null ? null : asWireReceiver(body.owner);
+            if (body.owner !== null && !owner) {
+              fail(400, "INVALID_FIELD", "owner is invalid", trace, "owner");
+            }
+          }
+          const followers =
+            isProvided(body, "followers") ? requireStringArray(body.followers, "followers", trace) : undefined;
+          const solutionRefs =
+            isProvided(body, "solution_refs")
+              ? requireStringArray(body.solution_refs, "solution_refs", trace)
+              : undefined;
+          const criteria =
+            isProvided(body, "criteria") ? requireStringArray(body.criteria, "criteria", trace) : undefined;
+          let custom: Record<string, unknown> | undefined;
+          if (isProvided(body, "custom")) {
+            if (!body.custom || typeof body.custom !== "object" || Array.isArray(body.custom)) {
+              fail(400, "INVALID_FIELD", "custom must be an object", trace, "custom");
+            }
+            custom = body.custom as Record<string, unknown>;
+          }
+          const stateLinkage =
+            isProvided(body, "state_linkage")
+              ? parseStateLinkage(body.state_linkage, trace)
+              : undefined;
+          const progress = isProvided(body, "progress") ? parseProgress(body.progress, trace) : undefined;
           const updated: Story = {
             ...target,
             ...(typeof body.title === "string" ? { title: body.title.trim() } : {}),
-            ...(body.description !== undefined
-              ? { description: typeof body.description === "string" ? body.description : null }
-              : {}),
+            ...(typeof body.description === "string" ? { description: body.description } : {}),
             ...(isStoryType(body.type) ? { type: body.type } : {}),
-            ...(typeof body.epic_id === "string" && body.epic_id.trim().length > 0
-              ? { epic_id: body.epic_id.trim() }
+            ...(typeof body.state === "string" ? { state: body.state.trim() } : {}),
+            ...(owner !== undefined
+              ? { owner_type: owner?.kind ?? null, owner_id: owner?.id ?? null }
               : {}),
-            ...(asReceiver(body.owner) ? { owner: asReceiver(body.owner)! } : {}),
-            ...(Array.isArray(body.followers) ? { followers: body.followers as Receiver[] } : {}),
-            ...(body.iteration_id !== undefined
-              ? { iteration_id: typeof body.iteration_id === "string" ? body.iteration_id : null }
-              : {}),
-            ...(body.release_id !== undefined
-              ? { release_id: typeof body.release_id === "string" ? body.release_id : null }
-              : {}),
-            ...(Array.isArray(body.solution_refs)
-              ? { solution_refs: body.solution_refs as Story["solution_refs"] }
-              : {}),
-            ...(Array.isArray(body.criteria)
-              ? { criteria: body.criteria.filter((item): item is string => typeof item === "string") }
-              : {}),
-            ...(body.custom && typeof body.custom === "object" && !Array.isArray(body.custom)
-              ? { custom: body.custom as Record<string, unknown> }
-              : {}),
-            ...(typeof body.state === "string" ? { state: body.state } : {}),
+            ...(followers !== undefined ? { followers } : {}),
+            ...(solutionRefs !== undefined ? { solution_refs: solutionRefs } : {}),
+            ...(criteria !== undefined ? { criteria } : {}),
+            ...(custom !== undefined ? { custom } : {}),
+            ...(stateLinkage !== undefined ? { state_linkage: stateLinkage } : {}),
+            ...(progress !== undefined ? { progress } : {}),
             rev: target.rev + 1,
+            updated_by: IDS.user1,
             updated_at: new Date().toISOString(),
           };
           const index = stories.findIndex((item) => item.id === id);
-          stories[index] = updated;
+          saveStory(index, updated);
           const response = envelope(updated, trace);
           idempotency.set(key, { fingerprint, response });
           return clone(response);
@@ -585,20 +1018,23 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
         if (method === "DELETE" && !action) {
           requirePermission("story.archive", trace);
           const key = requireIdempotency(headers, trace);
-          const fingerprint = `${method} ${path} `;
+          const fingerprint = `${method} ${path} ${JSON.stringify(body)}`;
           const prior = idempotency.get(key);
           if (prior) {
             if (prior.fingerprint !== fingerprint) {
               fail(409, "KEY_REUSED", "Idempotency key reused with a different request", trace, "Idempotency-Key");
             }
             record.replayed = true;
-            return undefined;
+            return clone(prior.response);
           }
-          requireIfMatch(headers, story, trace);
+          const target = requireIfMatch(headers, story, trace);
+          const now = new Date().toISOString();
           archivedIds.add(id);
-          idempotency.set(key, { fingerprint, response: undefined });
-          record.status = 204;
-          return undefined;
+          target.archived_at = now;
+          target.updated_at = now;
+          const response = envelope(target, trace, []);
+          idempotency.set(key, { fingerprint, response });
+          return clone(response);
         }
 
         if (method === "POST" && action === "links") {
@@ -613,45 +1049,185 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
             record.replayed = true;
             return clone(prior.response);
           }
+          rejectUnknown(body, LINK_FIELDS, trace);
           const target = requireIfMatch(headers, story, trace);
-          const issue = typeof body.issue === "string" ? body.issue.trim() : "";
-          const iteration = typeof body.iteration === "string" ? body.iteration.trim() : "";
-          const release = typeof body.release === "string" ? body.release.trim() : "";
-          if (!issue && !iteration && !release) {
-            fail(400, "INVALID_FIELD", "One of issue, iteration, or release is required", trace, "issue");
+          const hasIssue = isProvided(body, "issue");
+          const hasIteration = isProvided(body, "iteration");
+          const hasRelease = isProvided(body, "release");
+          const hasEvidence = isProvided(body, "evidence");
+          if (!hasIssue && !hasIteration && !hasRelease && !hasEvidence) {
+            fail(400, "INVALID_FIELD", "One of issue, iteration, release, or evidence is required", trace, "issue");
           }
+          if (hasIssue && body.issue !== null && (typeof body.issue !== "string" || body.issue.trim().length === 0)) {
+            fail(400, "INVALID_FIELD", "issue must be a UUID or null", trace, "issue");
+          }
+          if (isProvided(body, "primary") && typeof body.primary !== "boolean") {
+            fail(400, "INVALID_FIELD", "primary must be a boolean", trace, "primary");
+          }
+          if (body.primary === true && (!hasIssue || body.issue === null)) {
+            fail(400, "INVALID_FIELD", "primary requires a non-null issue", trace, "primary");
+          }
+          if (hasIteration && body.iteration !== null && (typeof body.iteration !== "string" || body.iteration.trim().length === 0)) {
+            fail(400, "INVALID_FIELD", "iteration must be a UUID or null", trace, "iteration");
+          }
+          if (hasRelease && body.release !== null && (typeof body.release !== "string" || body.release.trim().length === 0)) {
+            fail(400, "INVALID_FIELD", "release must be a UUID or null", trace, "release");
+          }
+
           const links = clone(target.links);
-          if (issue) {
-            const issueRef: IssueRef = {
-              id: issue,
-              identifier: issue,
-              title: null,
-              status: null,
-              url: null,
+          const now = new Date().toISOString();
+          if (hasIssue) {
+            const issue = typeof body.issue === "string" ? body.issue.trim() : null;
+            if (issue === null) {
+              links.splice(0, links.length, ...links.filter((link) => link.kind !== "issue"));
+            } else {
+              const existing = links.find((link) => link.kind === "issue" && link.issue_id === issue);
+              const seedLink = existing ?? lookupIssue(issue, stories);
+              if (body.primary === true) {
+                for (const link of links) {
+                  if (link.kind === "issue" && link.issue_id !== issue) link.primary = false;
+                }
+              }
+              if (existing) {
+                existing.primary = body.primary === true ? true : existing.primary;
+                existing.rev += 1;
+                existing.updated_at = now;
+              } else {
+                links.push(makeLink({
+                  id: nextId(),
+                  kind: "issue",
+                  issue_id: issue,
+                  primary: body.primary === true,
+                  rev: 1,
+                  unavailable: false,
+                  target_title: seedLink?.target_title ?? null,
+                  target_state: seedLink?.target_state ?? null,
+                  issue_number: seedLink?.issue_number ?? null,
+                  created_by: IDS.user1,
+                  updated_by: IDS.user1,
+                  created_at: now,
+                  updated_at: now,
+                }));
+              }
+            }
+          }
+          if (hasIteration) {
+            const iteration = typeof body.iteration === "string" ? body.iteration.trim() : null;
+            const others = links.filter((link) => link.kind !== "iteration");
+            if (iteration) {
+              others.push(makeLink({
+                id: nextId(),
+                kind: "iteration",
+                iteration_id: iteration,
+                primary: false,
+                rev: 1,
+                unavailable: false,
+                target_title: null,
+                target_state: null,
+                created_by: IDS.user1,
+                updated_by: IDS.user1,
+                created_at: now,
+                updated_at: now,
+              }));
+            }
+            links.splice(0, links.length, ...others);
+          }
+          if (hasRelease) {
+            const release = typeof body.release === "string" ? body.release.trim() : null;
+            const others = links.filter((link) => link.kind !== "release");
+            if (release) {
+              others.push(makeLink({
+                id: nextId(),
+                kind: "release",
+                release_id: release,
+                primary: false,
+                rev: 1,
+                unavailable: false,
+                target_title: null,
+                target_state: null,
+                created_by: IDS.user1,
+                updated_by: IDS.user1,
+                created_at: now,
+                updated_at: now,
+              }));
+            }
+            links.splice(0, links.length, ...others);
+          }
+
+          const evidence = clone(target.evidence);
+          if (hasEvidence) {
+            if (!body.evidence || typeof body.evidence !== "object" || Array.isArray(body.evidence)) {
+              fail(400, "INVALID_FIELD", "evidence must be an object", trace, "evidence");
+            }
+            const raw = body.evidence as Record<string, unknown>;
+            rejectUnknown(raw, EVIDENCE_FIELDS, trace);
+            const evidenceIssue = typeof raw.issue === "string" ? raw.issue.trim() : null;
+            if (raw.issue !== undefined && raw.issue !== null && !evidenceIssue) {
+              fail(400, "INVALID_FIELD", "evidence.issue must be a UUID or null", trace, "evidence.issue");
+            }
+            if (evidenceIssue) {
+              const linked = links.some((link) => link.kind === "issue" && link.issue_id === evidenceIssue);
+              if (!linked) {
+                fail(
+                  422,
+                  "INVALID_EDGE",
+                  "evidence issue must be linked to the story",
+                  trace,
+                  "evidence.issue",
+                );
+              }
+            }
+            const cleanString = (value: unknown): string | null => {
+              if (value === undefined || value === null) return null;
+              if (typeof value !== "string" || value.trim().length === 0) {
+                fail(400, "INVALID_FIELD", "evidence field must be a non-empty string", trace, "evidence");
+              }
+              return value.trim();
             };
-            if (body.primary === true || !links.issue) links.issue = issueRef;
-            else if (!links.sub_issues.some((item) => item.id === issue)) links.sub_issues.push(issueRef);
+            const run = cleanString(raw.run);
+            const pr = cleanString(raw.pr);
+            const test = cleanString(raw.test) ?? cleanString(raw.test_ref);
+            const delivery = cleanString(raw.delivery) ?? cleanString(raw.delivery_note);
+            if (!run && !pr && !test && !delivery) {
+              fail(400, "INVALID_FIELD", "evidence needs run, pr, test, or delivery", trace, "evidence");
+            }
+            const kind = run ? "run" : pr ? "pr" : test ? "test" : "delivery";
+            const record: StoryEvidence = makeEvidence({
+              id: nextId(),
+              source: "explicit",
+              kind,
+              issue_id:
+                evidenceIssue ??
+                links.find((link) => link.kind === "issue" && link.primary)?.issue_id ??
+                null,
+              run_id: run,
+              pr_id: pr,
+              test_ref: test,
+              delivery_note: delivery,
+              created_at: now,
+            });
+            evidence.push(record);
           }
-          let iterationId = target.iteration_id;
-          if (iteration) {
-            iterationId = iteration;
-            links.iteration = { id: iteration, title: null };
-          }
-          let releaseId = target.release_id;
-          if (release) {
-            releaseId = release;
-            links.release = { id: release, title: null };
-          }
+
+          const linkedIssueIds = new Set(
+            links.filter((link) => link.kind === "issue" && link.issue_id).map((link) => link.issue_id),
+          );
+          const retainedEvidence = evidence.filter(
+            (item) =>
+              item.source === "explicit" ||
+              (item.issue_id !== null && linkedIssueIds.has(item.issue_id)),
+          );
+
           const updated: Story = {
             ...target,
             links,
-            iteration_id: iterationId,
-            release_id: releaseId,
+            evidence: retainedEvidence,
             rev: target.rev + 1,
-            updated_at: new Date().toISOString(),
+            updated_by: IDS.user1,
+            updated_at: now,
           };
           const index = stories.findIndex((item) => item.id === id);
-          stories[index] = updated;
+          saveStory(index, updated);
           const response = envelope(updated, trace);
           idempotency.set(key, { fingerprint, response });
           return clone(response);
@@ -669,38 +1245,110 @@ export function createCollabMockServer(options: MockCollabServerOptions = {}): M
             record.replayed = true;
             return clone(prior.response);
           }
+          rejectUnknown(body, DISPATCH_FIELDS, trace);
           const target = requireIfMatch(headers, story, trace);
-          const assignee = asReceiver(body.assignee);
-          if (!assignee) fail(400, "INVALID_FIELD", "assignee is invalid", trace, "assignee");
-          if (typeof body.stage !== "string" || body.stage.trim().length === 0) {
-            fail(400, "INVALID_FIELD", "stage is required", trace, "stage");
+          if (body.generate_issue === true) {
+            fail(400, "INVALID_FIELD", "generate_issue is unsupported in association mode", trace, "generate_issue");
           }
+          if (!DISPATCH_FIELDS.some((field) => isProvided(body, field))) {
+            fail(400, "INVALID_FIELD", "At least one dispatch field is required", trace, "issue");
+          }
+          if (isProvided(body, "issue") && (typeof body.issue !== "string" || body.issue.trim().length === 0)) {
+            fail(400, "INVALID_FIELD", "issue must be a UUID", trace, "issue");
+          }
+          let subIssues: string[] | undefined;
+          if (isProvided(body, "sub_issues")) {
+            subIssues = requireStringArray(body.sub_issues, "sub_issues", trace);
+          }
+          let assignee: Receiver | null | undefined;
+          if (isProvided(body, "assignee")) {
+            assignee = body.assignee === null ? null : asWireReceiver(body.assignee);
+            if (body.assignee !== null && !assignee) {
+              fail(400, "INVALID_FIELD", "assignee is invalid", trace, "assignee");
+            }
+          }
+          let stage: string | null | undefined;
+          if (isProvided(body, "stage")) {
+            if (body.stage === null) stage = null;
+            else if (typeof body.stage === "string") stage = body.stage.trim();
+            else fail(400, "INVALID_FIELD", "stage must be a string or null", trace, "stage");
+          }
+
           const links = clone(target.links);
-          if (!links.issue) {
-            links.issue = {
-              id: nextId("issue"),
-              identifier: `ST-${sequence}`,
-              title: target.title,
-              status: "todo",
-              url: null,
-            };
-          }
           const now = new Date().toISOString();
+          const issue = typeof body.issue === "string" ? body.issue.trim() : null;
+          if (issue) {
+            for (const link of links) {
+              if (link.kind === "issue" && link.issue_id !== issue) link.primary = false;
+            }
+            const existing = links.find((link) => link.kind === "issue" && link.issue_id === issue);
+            if (existing) {
+              existing.primary = true;
+              existing.rev += 1;
+              existing.updated_at = now;
+            } else {
+              const seedLink = lookupIssue(issue, stories);
+              links.push(makeLink({
+                id: nextId(),
+                kind: "issue",
+                issue_id: issue,
+                primary: true,
+                rev: 1,
+                unavailable: false,
+                target_title: seedLink?.target_title ?? null,
+                target_state: seedLink?.target_state ?? null,
+                issue_number: seedLink?.issue_number ?? null,
+                created_by: IDS.user1,
+                updated_by: IDS.user1,
+                created_at: now,
+                updated_at: now,
+              }));
+            }
+          }
+          for (const subIssue of subIssues ?? []) {
+            if (subIssue === issue) continue;
+            const existing = links.find((link) => link.kind === "issue" && link.issue_id === subIssue);
+            if (existing) continue;
+            const seedLink = lookupIssue(subIssue, stories);
+            links.push(makeLink({
+              id: nextId(),
+              kind: "issue",
+              issue_id: subIssue,
+              primary: false,
+              rev: 1,
+              unavailable: false,
+              target_title: seedLink?.target_title ?? null,
+              target_state: seedLink?.target_state ?? null,
+              issue_number: seedLink?.issue_number ?? null,
+              created_by: IDS.user1,
+              updated_by: IDS.user1,
+              created_at: now,
+              updated_at: now,
+            }));
+          }
+
+          const dispatch = {
+            ...target.dispatch,
+            ...(assignee !== undefined
+              ? {
+                  assignee_type: assignee?.kind ?? null,
+                  assignee_id: assignee?.id ?? null,
+                }
+              : {}),
+            ...(stage !== undefined ? { stage: stage ?? "" } : {}),
+            dispatched_by: IDS.user1,
+            dispatched_at: now,
+          };
           const updated: Story = {
             ...target,
             links,
-            dispatch: {
-              assignee,
-              stage: body.stage.trim(),
-              main_issue: links.issue,
-              sub_issues: clone(links.sub_issues),
-              dispatched_at: now,
-            },
+            dispatch,
             rev: target.rev + 1,
+            updated_by: IDS.user1,
             updated_at: now,
           };
           const index = stories.findIndex((item) => item.id === id);
-          stories[index] = updated;
+          saveStory(index, updated);
           const response = envelope(updated, trace);
           idempotency.set(key, { fingerprint, response });
           return clone(response);

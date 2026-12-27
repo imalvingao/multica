@@ -6,6 +6,7 @@ import {
   EMPTY_STORY_LIST_FALLBACK,
   StoryEnvelopeSchema,
   StoryListSchema,
+  type Receiver,
   type StoryDispatchInput,
   type StoryEnvelope,
   type StoryInput,
@@ -76,8 +77,7 @@ function toQuery(params: StoryListParams = {}): Record<string, QueryValue> {
     cursor: params.cursor,
     epic_id: params.epic_id,
     type: params.type,
-    owner_kind: params.owner_kind,
-    owner_id: params.owner_id,
+    owner: params.owner,
     state: params.state,
     iteration_id: params.iteration_id,
     release_id: params.release_id,
@@ -94,6 +94,34 @@ function cleanBody<T extends object>(input: T): Record<string, unknown> {
     if (value !== undefined) out[key] = value;
   }
   return out;
+}
+
+function wireReceiver(receiver: Receiver): Record<string, unknown> {
+  return { type: receiver.kind, id: receiver.id };
+}
+
+function wireCreate(input: StoryInput): Record<string, unknown> {
+  const { owner, ...rest } = input;
+  return cleanBody({
+    ...rest,
+    ...(owner === undefined ? {} : { owner: owner === null ? null : wireReceiver(owner) }),
+  });
+}
+
+function wirePatch(input: StoryPatchInput): Record<string, unknown> {
+  const { owner, ...rest } = input;
+  return cleanBody({
+    ...rest,
+    ...(owner === undefined ? {} : { owner: owner === null ? null : wireReceiver(owner) }),
+  });
+}
+
+function wireDispatch(input: StoryDispatchInput): Record<string, unknown> {
+  const { assignee, ...rest } = input;
+  return cleanBody({
+    ...rest,
+    ...(assignee === undefined ? {} : { assignee: assignee === null ? null : wireReceiver(assignee) }),
+  });
 }
 
 export const collabStoriesApi = {
@@ -121,7 +149,7 @@ export const collabStoriesApi = {
     const raw = await api.request(`${COLLAB_BASE}/stories`, {
       method: "POST",
       headers: writeHeaders(undefined, options?.idempotencyKey ?? newIdempotencyKey()),
-      ...jsonBody(cleanBody(input)),
+      ...jsonBody(wireCreate(input)),
     });
     return parseWrite(raw, StoryEnvelopeSchema, "POST /api/collab/v1/stories");
   },
@@ -135,7 +163,7 @@ export const collabStoriesApi = {
     const raw = await api.request(storyPath(id), {
       method: "PATCH",
       headers: writeHeaders(rev, options?.idempotencyKey ?? newIdempotencyKey()),
-      ...jsonBody(cleanBody(input)),
+      ...jsonBody(wirePatch(input)),
     });
     return parseWrite(raw, StoryEnvelopeSchema, "PATCH /api/collab/v1/stories/{id}");
   },
@@ -176,7 +204,7 @@ export const collabStoriesApi = {
     const raw = await api.request(storyPath(id, "/dispatch"), {
       method: "POST",
       headers: writeHeaders(rev, options?.idempotencyKey ?? newIdempotencyKey()),
-      ...jsonBody(input),
+      ...jsonBody(wireDispatch(input)),
     });
     return parseWrite(raw, StoryEnvelopeSchema, "POST /api/collab/v1/stories/{id}/dispatch");
   },

@@ -21,7 +21,8 @@
     "commit": "提交",
     "pr": "拉取请求",
     "test": "测试",
-    "run": "运行"
+    "run": "运行",
+    "delivery": "交付"
   },
   "state": {
     "draft": "草稿",
@@ -45,11 +46,11 @@
     "type": "类型",
     "allTypes": "全部类型",
     "owner": "负责人",
-    "allOwners": "全部负责人",
     "state": "状态",
     "statePlaceholder": "状态标识",
     "apply": "应用",
-    "clear": "清除"
+    "clear": "清除",
+    "ownerPlaceholder": "负责人 UUID"
   },
   "table": {
     "story": "故事",
@@ -57,10 +58,9 @@
     "state": "状态",
     "owner": "负责人",
     "epic": "史诗",
-    "iteration": "迭代",
-    "release": "发布",
-    "linkedIssue": "关联 issue",
-    "evidence": "证据"
+    "progress": "进度",
+    "stale": "已过时",
+    "updated": "更新时间"
   },
   "pagination": {
     "page": "第 {{page}} 页",
@@ -74,7 +74,6 @@
     "followers": "关注者",
     "epic": "史诗",
     "state": "状态",
-    "epicState": "史诗状态",
     "stateLink": "状态关联",
     "iteration": "迭代",
     "release": "发布",
@@ -84,7 +83,11 @@
     "criteria": "验收标准",
     "noCriteria": "暂无验收标准",
     "custom": "自定义字段",
-    "noCustom": "暂无自定义字段"
+    "noCustom": "暂无自定义字段",
+    "progress": "进度",
+    "staleReason": "过时原因",
+    "requirement": "需求",
+    "baseline": "基线"
   },
   "links": {
     "title": "交付关联",
@@ -102,13 +105,17 @@
     "openIssue": "打开 issue",
     "open": "打开",
     "openRun": "打开运行",
-    "editLinks": "编辑关联"
+    "editLinks": "编辑关联",
+    "unavailable": "不可用"
   },
   "evidence": {
     "title": "证据",
     "none": "暂无证据记录",
-    "checkRecords": "检查记录",
-    "noCheckRecords": "暂无检查记录"
+    "missing": "缺失证据",
+    "missingNone": "必需证据已齐全",
+    "sourceExplicit": "显式",
+    "sourceUpstream": "上游",
+    "unavailable": "不可用"
   },
   "actions": {
     "edit": "编辑",
@@ -135,44 +142,53 @@
     "descriptionPlaceholder": "这个故事要解决什么问题？",
     "type": "类型",
     "epic": "史诗",
-    "epicPlaceholder": "史诗 ID",
+    "epicPlaceholder": "史诗 UUID",
     "ownerKind": "负责人类型",
     "ownerId": "负责人",
-    "ownerIdPlaceholder": "成员或智能体 ID",
+    "ownerIdPlaceholder": "用户或智能体 UUID",
     "state": "状态",
     "statePlaceholder": "状态标识",
     "solutionRefs": "方案版本引用",
-    "solutionRefsHint": "每行一个引用：方案版本 ID，可附带类型和过期标记（id | type | stale）。",
+    "solutionRefsHint": "每行填写一个解决方案版本 UUID。",
     "criteria": "验收标准",
     "criteriaHint": "每行一条验收标准。",
     "custom": "自定义字段（JSON）",
     "customHint": "可选的自定义字段 JSON 对象。",
     "required": "标题、史诗和负责人为必填项。",
     "invalidCustom": "自定义字段必须是 JSON 对象。",
-    "solutionRefsPlaceholder": "sol-1 | product | 1 | v1.0",
-    "customPlaceholder": "{\"priority\": \"high\"}"
+    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "customPlaceholder": "{\"priority\": \"high\"}",
+    "requiredEdit": "标题和负责人为必填项。",
+    "invalidProgress": "进度必须是 0 到 100 的整数。",
+    "progress": "进度（%）",
+    "epicImmutable": "史诗创建后不可修改。"
   },
   "linkForm": {
     "title": "编辑交付关联",
-    "desc": "将此故事关联到主 issue、迭代或发布。",
+    "desc": "按 UUID 关联主 issue、迭代或版本。清空字段可移除对应关联。",
     "issue": "主 issue",
-    "issuePlaceholder": "Issue ID 或标识",
+    "issuePlaceholder": "Issue UUID",
     "iteration": "迭代",
-    "iterationPlaceholder": "迭代 ID",
+    "iterationPlaceholder": "迭代 UUID",
     "release": "发布",
-    "releasePlaceholder": "发布 ID",
+    "releasePlaceholder": "版本 UUID",
     "primary": "设为主要关联",
-    "required": "至少填写一项关联。"
+    "required": "请至少修改一项关联；填写主 issue 时可标记为主关联。"
   },
   "dispatchForm": {
     "title": "分发故事",
-    "desc": "将故事分派给成员或智能体，并设置阶段。",
+    "desc": "为故事指派负责人并设置阶段，也可按 UUID 关联主 issue 或子 issue。",
     "assignee": "负责人",
     "assigneeType": "负责人类型",
     "assigneeId": "负责人 ID",
     "stage": "阶段",
     "stagePlaceholder": "阶段标识",
-    "required": "负责人和阶段为必填项。"
+    "required": "负责人和阶段为必填项。",
+    "mainIssue": "主 issue",
+    "mainIssuePlaceholder": "Issue UUID（可选）",
+    "subIssues": "子 issue",
+    "subIssuesPlaceholder": "每行一个 issue UUID",
+    "subIssuesHint": "每行填写一个 issue UUID，新关联的 issue 作为非主子 issue。"
   },
   "toast": {
     "created": "故事已创建",

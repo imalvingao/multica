@@ -21,7 +21,8 @@
     "commit": "コミット",
     "pr": "プルリクエスト",
     "test": "テスト",
-    "run": "実行"
+    "run": "実行",
+    "delivery": "配信"
   },
   "state": {
     "draft": "下書き",
@@ -45,11 +46,11 @@
     "type": "種類",
     "allTypes": "すべての種類",
     "owner": "担当者",
-    "allOwners": "すべての担当者",
     "state": "状態",
     "statePlaceholder": "状態キー",
     "apply": "適用",
-    "clear": "クリア"
+    "clear": "クリア",
+    "ownerPlaceholder": "担当者 UUID"
   },
   "table": {
     "story": "ストーリー",
@@ -57,10 +58,9 @@
     "state": "状態",
     "owner": "担当者",
     "epic": "エピック",
-    "iteration": "イテレーション",
-    "release": "リリース",
-    "linkedIssue": "関連 issue",
-    "evidence": "エビデンス"
+    "progress": "進捗",
+    "stale": "古い",
+    "updated": "更新日時"
   },
   "pagination": {
     "page": "{{page}} ページ",
@@ -74,7 +74,6 @@
     "followers": "フォロワー",
     "epic": "エピック",
     "state": "状態",
-    "epicState": "エピックの状態",
     "stateLink": "状態の関連",
     "iteration": "イテレーション",
     "release": "リリース",
@@ -84,7 +83,11 @@
     "criteria": "受け入れ基準",
     "noCriteria": "受け入れ基準なし",
     "custom": "カスタムフィールド",
-    "noCustom": "カスタムフィールドなし"
+    "noCustom": "カスタムフィールドなし",
+    "progress": "進捗",
+    "staleReason": "古い理由",
+    "requirement": "要件",
+    "baseline": "ベースライン"
   },
   "links": {
     "title": "配信リンク",
@@ -102,13 +105,17 @@
     "openIssue": "issue を開く",
     "open": "開く",
     "openRun": "実行を開く",
-    "editLinks": "リンクを編集"
+    "editLinks": "リンクを編集",
+    "unavailable": "利用不可"
   },
   "evidence": {
     "title": "エビデンス",
     "none": "記録されたエビデンスはありません",
-    "checkRecords": "チェック記録",
-    "noCheckRecords": "チェック記録なし"
+    "missing": "不足しているエビデンス",
+    "missingNone": "必須エビデンスは揃っています",
+    "sourceExplicit": "明示",
+    "sourceUpstream": "上流",
+    "unavailable": "利用不可"
   },
   "actions": {
     "edit": "編集",
@@ -135,44 +142,53 @@
     "descriptionPlaceholder": "このストーリーはどのような課題を解決しますか？",
     "type": "種類",
     "epic": "エピック",
-    "epicPlaceholder": "エピック ID",
+    "epicPlaceholder": "エピック UUID",
     "ownerKind": "担当者の種類",
     "ownerId": "担当者",
-    "ownerIdPlaceholder": "メンバーまたはエージェント ID",
+    "ownerIdPlaceholder": "メンバーまたはエージェント UUID",
     "state": "状態",
     "statePlaceholder": "状態キー",
     "solutionRefs": "ソリューション参照",
-    "solutionRefsHint": "1 行に 1 件: ソリューション版 ID、任意で種類と古いフラグ（id | type | stale）。",
+    "solutionRefsHint": "1 行にソリューション版 UUID を 1 件入力します。",
     "criteria": "受け入れ基準",
     "criteriaHint": "1 行に 1 件の基準。",
     "custom": "カスタムフィールド（JSON）",
     "customHint": "カスタムフィールド値の任意の JSON オブジェクト。",
     "required": "タイトル、エピック、担当者は必須です。",
     "invalidCustom": "カスタムフィールドは JSON オブジェクトである必要があります。",
-    "solutionRefsPlaceholder": "sol-1 | product | 1 | v1.0",
-    "customPlaceholder": "{\"priority\": \"high\"}"
+    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "customPlaceholder": "{\"priority\": \"high\"}",
+    "requiredEdit": "タイトルと担当者は必須です。",
+    "invalidProgress": "進捗は 0 から 100 の整数で入力してください。",
+    "progress": "進捗（%）",
+    "epicImmutable": "エピックは作成後に変更できません。"
   },
   "linkForm": {
     "title": "配信リンクを編集",
-    "desc": "このストーリーにメイン issue、イテレーション、またはリリースを関連付けます。",
+    "desc": "UUID でメイン issue、イテレーション、またはリリースを関連付けます。空にすると関連を解除します。",
     "issue": "メイン issue",
-    "issuePlaceholder": "Issue ID または識別子",
+    "issuePlaceholder": "Issue UUID",
     "iteration": "イテレーション",
-    "iterationPlaceholder": "イテレーション ID",
+    "iterationPlaceholder": "イテレーション UUID",
     "release": "リリース",
-    "releasePlaceholder": "リリース ID",
+    "releasePlaceholder": "リリース UUID",
     "primary": "プライマリリンクにする",
-    "required": "少なくとも 1 つのリンクを入力してください。"
+    "required": "少なくとも 1 つの関連を変更するか、メイン issue を入力してください。"
   },
   "dispatchForm": {
     "title": "ストーリーを配信",
-    "desc": "ストーリーをメンバーまたはエージェントに割り当て、ステージを設定します。",
+    "desc": "ストーリーを割り当ててステージを設定します。必要に応じて UUID でメイン issue やサブ issue を関連付けできます。",
     "assignee": "担当者",
     "assigneeType": "担当者の種類",
     "assigneeId": "担当者 ID",
     "stage": "ステージ",
     "stagePlaceholder": "ステージキー",
-    "required": "担当者とステージは必須です。"
+    "required": "担当者とステージは必須です。",
+    "mainIssue": "メイン issue",
+    "mainIssuePlaceholder": "Issue UUID（任意）",
+    "subIssues": "サブ issue",
+    "subIssuesPlaceholder": "1 行に 1 つの issue UUID",
+    "subIssuesHint": "1 行に issue UUID を 1 件。新しく関連付けた issue は非プライマリのサブ issue になります。"
   },
   "toast": {
     "created": "ストーリーを作成しました",

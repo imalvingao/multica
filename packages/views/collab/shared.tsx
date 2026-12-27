@@ -6,8 +6,9 @@ import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/a
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { ApiError, errorCode } from "@multica/core/api/errors";
 import { collabErrorKey, isRevisionConflict } from "@multica/core/collab/errors";
-import type { Proof, Receiver, Story, StoryType } from "@multica/core/collab/schema";
-import { getCurrentTenantId } from "@multica/core/tenant/store";
+import type { Receiver, StoryType } from "@multica/core/collab/schema";
+import { useCurrentWorkspace } from "@multica/core/paths";
+import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useT } from "../i18n";
 import { cn } from "@multica/ui/lib/utils";
 
@@ -93,7 +94,9 @@ export function CollabErrorNotice({
 }
 
 export function useCollabContext() {
-  const tenantId = getCurrentTenantId();
+  const tenantIdState = useCurrentTenantId();
+  const workspace = useCurrentWorkspace();
+  const tenantId = tenantIdState ?? workspace?.tenant_id ?? null;
   return React.useMemo(() => ({ tenantId }), [tenantId]);
 }
 
@@ -116,32 +119,30 @@ export function StoryTypeBadge({ type }: { type: string }) {
   );
 }
 
-export function StoryStateBadge({ story }: { story: Pick<Story, "state" | "state_label"> & Partial<Pick<Story, "state_options">> }) {
+export function StoryStateBadge({ state }: { state: string }) {
   const label = useCollabLabel();
-  const option = story.state_options?.find((item) => item.key === story.state);
-  const text = story.state_label || option?.label || (story.state ? label(`state.${story.state}`) : "") || story.state;
+  const text = (state ? label(`state.${state}`) : "") || state;
   if (!text) return <Badge variant="neutral">—</Badge>;
-  const category = option?.category;
   const variant: NonNullable<BadgeProps["variant"]> =
-    story.state === "done" || category === "completed"
+    state === "done"
       ? "success"
-      : story.state === "draft" || category === "unstarted"
+      : state === "draft"
         ? "neutral"
-        : story.state === "review"
+        : state === "review"
           ? "warning"
           : "info";
   return <Badge variant={variant}>{text}</Badge>;
 }
 
-export function OwnerLabel({ owner }: { owner: Receiver }) {
+export function OwnerLabel({ owner }: { owner: Receiver | null }) {
   const { t } = useT("collab");
-  if (!owner.id) return <span className="text-muted-foreground">—</span>;
+  if (!owner || !owner.id) return <span className="text-muted-foreground">—</span>;
   const kindLabel =
     owner.kind === "agent" ? t(($) => $.ownerKind.agent) : t(($) => $.ownerKind.user);
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
       <Badge variant={owner.kind === "agent" ? "category" : "neutral"}>{kindLabel}</Badge>
-      <span className="truncate">{owner.name || owner.id}</span>
+      <span className="min-w-0 truncate">{owner.name || owner.id}</span>
     </span>
   );
 }
@@ -154,12 +155,13 @@ const PROOF_VARIANTS: Record<string, NonNullable<BadgeProps["variant"]>> = {
   pr: "category",
   test: "success",
   run: "warning",
+  delivery: "success",
 };
 
-export function ProofTypeBadge({ type }: { type: Proof["type"] }) {
+export function ProofTypeBadge({ type }: { type: string }) {
   const { t } = useT("collab");
-  const known = ["file", "link", "text", "commit", "pr", "test", "run"].includes(type);
-  const label = known ? t(($) => $.proofType[type as keyof typeof $.proofType]) : type;
+  const known = ["file", "link", "text", "commit", "pr", "test", "run", "delivery"].includes(type);
+  const label = known ? t(($) => $.proofType[type as keyof typeof $.proofType]) : type || "—";
   return <Badge variant={PROOF_VARIANTS[type] ?? "neutral"}>{label}</Badge>;
 }
 

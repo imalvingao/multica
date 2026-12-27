@@ -1,20 +1,13 @@
 import { z } from "zod";
 
 /**
- * Collaboration domain contract v0.1 — story slice (T-09b) schemas.
+ * Collaboration domain contract v0.1.1 — story slice (T-09b) schemas.
  *
- * The contract fixes the envelopes, error codes, pagination, scope, proof and
- * idempotency rules, but only summarizes the story request/response shapes.
- * These schemas are therefore deliberately lenient: every optional field
- * carries a default, unknown enum values degrade to a safe fallback, and the
- * envelope unwraps `data` / `story` aliases so a newer or slightly diverging
- * backend keeps the page alive.
+ * Shapes follow `docs/collab-v1-contract.md` §6.10. Parsing stays lenient:
+ * optional fields carry defaults, unknown enum values degrade safely, and
+ * legacy object aliases collapse onto the canonical contract fields so a
+ * slightly older or newer backend keeps the pages alive.
  */
-
-const optionalString = z.preprocess(
-  (value) => (value == null ? undefined : typeof value === "string" ? value : String(value)),
-  z.string().optional(),
-);
 
 const nullableString = z.preprocess(
   (value) => (value == null ? null : typeof value === "string" ? value : String(value)),
@@ -33,6 +26,15 @@ const numberWithDefault = (fallback: number) =>
     z.number().default(fallback),
   );
 
+const nullableNumber = z.preprocess(
+  (value) => {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value);
+    return null;
+  },
+  z.number().nullable(),
+);
+
 const boolWithDefault = (fallback: boolean) =>
   z.preprocess(
     (value) => (typeof value === "boolean" ? value : undefined),
@@ -45,6 +47,36 @@ export const listOf = <T extends z.ZodTypeAny>(schema: T) =>
     z.array(schema).default([]),
   );
 
+const stringList = z.preprocess(
+  (value) => {
+    if (!Array.isArray(value)) return [];
+    const out: string[] = [];
+    for (const item of value) {
+      if (typeof item === "string") {
+        if (item.length > 0) out.push(item);
+      } else if (item && typeof item === "object" && !Array.isArray(item)) {
+        const raw = item as Record<string, unknown>;
+        const id = raw.id ?? raw.solution_id ?? raw.ref ?? raw.user_id;
+        if (typeof id === "string" && id.length > 0) out.push(id);
+      }
+    }
+    return out;
+  },
+  z.array(z.string()).default([]),
+);
+
+const stringMap = z.preprocess(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof raw === "string") out[key] = raw;
+    }
+    return out;
+  },
+  z.record(z.string(), z.string()).default({}),
+);
+
 export const COLLAB_SCOPE_KINDS = ["tenant", "workspace", "project"] as const;
 export type CollabScopeKind = (typeof COLLAB_SCOPE_KINDS)[number];
 
@@ -54,11 +86,11 @@ export type StoryType = (typeof STORY_TYPES)[number];
 export const RECEIVER_KINDS = ["user", "agent"] as const;
 export type ReceiverKind = (typeof RECEIVER_KINDS)[number];
 
-export const PROOF_TYPES = ["file", "link", "text", "commit", "pr", "test", "run"] as const;
+export const PROOF_TYPES = ["file", "link", "text", "commit", "pr", "test", "run", "delivery"] as const;
 export type ProofType = (typeof PROOF_TYPES)[number];
 
-export const ACCEPTANCE_RESULTS = ["pending", "passed", "returned", "exempt", "rejected"] as const;
-export type AcceptanceResult = (typeof ACCEPTANCE_RESULTS)[number];
+export const COLLAB_MISSING_EVIDENCE_KINDS = ["run", "pr", "test", "delivery"] as const;
+export type MissingEvidenceKind = (typeof COLLAB_MISSING_EVIDENCE_KINDS)[number];
 
 export const STORY_PERMISSION_ACTIONS = [
   "story.read",
@@ -83,171 +115,106 @@ export const CollabScopeSchema = z
   .loose();
 export type CollabScope = z.infer<typeof CollabScopeSchema>;
 
-export const ProofSchema = z
-  .object({
-    type: stringWithDefault("text"),
-    ref: stringWithDefault(""),
-    note: nullableString.default(null),
-    url: nullableString.default(null),
-  })
-  .loose();
-export type Proof = z.infer<typeof ProofSchema>;
+/** UI/request owner or assignee value; serialized as `{type, id}` on the wire. */
+export interface Receiver {
+  kind: ReceiverKind;
+  id: string;
+  name?: string | null;
+  email?: string | null;
+}
 
-export const SolutionRefSchema = z.preprocess(
-  (value) => {
-    if (typeof value === "string") return { id: value };
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const raw = value as Record<string, unknown>;
-    const id = raw.id ?? raw.solution_id ?? raw.ref ?? "";
-    const active = typeof raw.active === "boolean" ? raw.active : undefined;
-    const stale =
-      typeof raw.stale === "boolean"
-        ? raw.stale
-        : typeof raw.is_stale === "boolean"
-          ? raw.is_stale
-          : active === false
-            ? true
-            : undefined;
-    return { ...raw, id, stale };
-  },
-  z
-    .object({
-      id: stringWithDefault(""),
-      type: nullableString.default(null),
-      no: z.preprocess(
-        (value) => (typeof value === "number" || typeof value === "string" ? value : undefined),
-        z.union([z.number(), z.string()]).nullable(),
-      ).default(null),
-      tag: nullableString.default(null),
-      stale: boolWithDefault(false),
-    }),
-);
-export type SolutionRef = z.infer<typeof SolutionRefSchema>;
-
-export const ReceiverSchema = z
-  .object({
-    kind: ReceiverKindSchema.default("user"),
-    id: stringWithDefault(""),
-    name: nullableString.default(null),
-    email: nullableString.default(null),
-  })
-  .loose();
-export type Receiver = z.infer<typeof ReceiverSchema>;
-
-export const IssueRefSchema = z.preprocess(
-  (value) => {
-    if (typeof value === "string") return { id: value, identifier: value };
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const raw = value as Record<string, unknown>;
-    return {
-      ...raw,
-      identifier: raw.identifier ?? raw.key ?? raw.issue_identifier ?? "",
-    };
-  },
-  z
-    .object({
-      id: stringWithDefault(""),
-      identifier: stringWithDefault(""),
-      title: nullableString.default(null),
-      status: nullableString.default(null),
-      url: nullableString.default(null),
-    })
-    .loose(),
-);
-export type IssueRef = z.infer<typeof IssueRefSchema>;
-
-export const RunRefSchema = z.preprocess(
-  (value) => {
-    if (typeof value === "string") return { id: value };
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const raw = value as Record<string, unknown>;
-    return {
-      ...raw,
-      issue_identifier:
-        raw.issue_identifier ??
-        (typeof raw.issue === "object" && raw.issue && !Array.isArray(raw.issue)
-          ? (raw.issue as Record<string, unknown>).identifier ?? null
-          : null),
-    };
-  },
-  z
-    .object({
-      id: stringWithDefault(""),
-      issue_id: nullableString.default(null),
-      issue_identifier: nullableString.default(null),
-      agent_id: nullableString.default(null),
-      agent_name: nullableString.default(null),
-      status: nullableString.default(null),
-      started_at: nullableString.default(null),
-      completed_at: nullableString.default(null),
-      url: nullableString.default(null),
-    })
-    .loose(),
-);
-export type RunRef = z.infer<typeof RunRefSchema>;
-
-export const CheckRecordSchema = z
+export const StoryLinkSchema = z
   .object({
     id: stringWithDefault(""),
-    name: nullableString.default(null),
+    kind: nullableString.default(null),
+    issue_id: nullableString.default(null),
+    iteration_id: nullableString.default(null),
+    release_id: nullableString.default(null),
+    primary: boolWithDefault(false),
+    rev: numberWithDefault(1),
+    unavailable: boolWithDefault(false),
+    target_title: nullableString.default(null),
+    target_state: nullableString.default(null),
+    issue_number: nullableNumber.default(null),
+    created_by: nullableString.default(null),
+    updated_by: nullableString.default(null),
+    created_at: nullableString.default(null),
+    updated_at: nullableString.default(null),
+  })
+  .loose();
+export type StoryLink = z.infer<typeof StoryLinkSchema>;
+
+export const StoryEvidenceSchema = z
+  .object({
+    id: stringWithDefault(""),
+    source: stringWithDefault("explicit"),
+    kind: stringWithDefault(""),
+    issue_id: nullableString.default(null),
+    run_id: nullableString.default(null),
+    pr_id: nullableString.default(null),
+    test_ref: nullableString.default(null),
+    delivery_note: nullableString.default(null),
     status: nullableString.default(null),
-    note: nullableString.default(null),
-    at: nullableString.default(null),
-    proof: ProofSchema.nullable().default(null),
+    title: nullableString.default(null),
+    url: nullableString.default(null),
+    unavailable: boolWithDefault(false),
+    created_at: nullableString.default(null),
   })
   .loose();
-export type CheckRecord = z.infer<typeof CheckRecordSchema>;
-
-export const StateOptionSchema = z
-  .object({
-    key: stringWithDefault(""),
-    label: nullableString.default(null),
-    category: nullableString.default(null),
-  })
-  .loose();
-export type StateOption = z.infer<typeof StateOptionSchema>;
-
-export const StoryLinksSchema = z
-  .object({
-    issue: IssueRefSchema.nullable().default(null),
-    sub_issues: listOf(IssueRefSchema),
-    iteration: z
-      .object({ id: stringWithDefault(""), title: nullableString.default(null) })
-      .loose()
-      .nullable()
-      .default(null),
-    release: z
-      .object({ id: stringWithDefault(""), title: nullableString.default(null) })
-      .loose()
-      .nullable()
-      .default(null),
-  })
-  .loose();
-export type StoryLinks = z.infer<typeof StoryLinksSchema>;
+export type StoryEvidence = z.infer<typeof StoryEvidenceSchema>;
 
 export const StoryDispatchSchema = z
   .object({
-    assignee: ReceiverSchema.nullable().default(null),
-    stage: nullableString.default(null),
-    main_issue: IssueRefSchema.nullable().default(null),
-    sub_issues: listOf(IssueRefSchema),
+    assignee_type: nullableString.default(null),
+    assignee_id: nullableString.default(null),
+    stage: stringWithDefault(""),
+    dispatched_by: nullableString.default(null),
     dispatched_at: nullableString.default(null),
   })
   .loose();
 export type StoryDispatch = z.infer<typeof StoryDispatchSchema>;
 
+export const StoryTraceSchema = z
+  .object({
+    requirement_id: stringWithDefault(""),
+    requirement_title: nullableString.default(null),
+    baseline_id: stringWithDefault(""),
+    epic_id: stringWithDefault(""),
+    solution_refs: stringList,
+    iteration: nullableString.default(null),
+    release: nullableString.default(null),
+    issues: stringList,
+    runs: stringList,
+    pull_requests: stringList,
+    evidence_ids: stringList,
+  })
+  .loose();
+export type StoryTrace = z.infer<typeof StoryTraceSchema>;
+
+const DispatchPreprocess = z.preprocess(
+  (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}),
+  StoryDispatchSchema,
+);
+
+const TracePreprocess = z.preprocess(
+  (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : undefined),
+  StoryTraceSchema.optional(),
+);
+
 const CriteriaSchema = z.preprocess(
   (value) => {
     if (!Array.isArray(value)) return [];
-    return value.map((item) => {
-      if (typeof item === "string") return item;
-      if (item && typeof item === "object" && !Array.isArray(item)) {
-        const raw = item as Record<string, unknown>;
-        const text = raw.text ?? raw.description ?? raw.label ?? raw.title ?? "";
-        return typeof text === "string" ? text : String(text);
-      }
-      return item == null ? "" : String(item);
-    });
+    return value
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const raw = item as Record<string, unknown>;
+          const text = raw.text ?? raw.description ?? raw.label ?? raw.title ?? "";
+          return typeof text === "string" ? text : String(text);
+        }
+        return item == null ? "" : String(item);
+      })
+      .filter((item) => item.length > 0);
   },
   z.array(z.string()).default([]),
 );
@@ -261,34 +228,20 @@ export const StorySchema = z.preprocess(
   (value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     const raw = value as Record<string, unknown>;
-    const linksRaw =
-      raw.links && typeof raw.links === "object" && !Array.isArray(raw.links)
-        ? (raw.links as Record<string, unknown>)
-        : {};
-    const dispatchRaw =
-      raw.dispatch ?? raw.dispatch_result ?? raw.execution ?? null;
-    const mainIssue = linksRaw.issue ?? raw.main_issue ?? raw.issue ?? null;
-    const subIssues = linksRaw.sub_issues ?? linksRaw.subIssues ?? raw.sub_issues ?? undefined;
+    const ownerRaw =
+      raw.owner && typeof raw.owner === "object" && !Array.isArray(raw.owner)
+        ? (raw.owner as Record<string, unknown>)
+        : null;
     return {
       ...raw,
-      epic_id: raw.epic_id ?? raw.epic ?? undefined,
-      iteration_id:
-        raw.iteration_id ??
-        (typeof linksRaw.iteration === "string"
-          ? linksRaw.iteration
-          : (linksRaw.iteration as Record<string, unknown> | null | undefined)?.id) ??
-        undefined,
-      release_id:
-        raw.release_id ??
-        (typeof linksRaw.release === "string"
-          ? linksRaw.release
-          : (linksRaw.release as Record<string, unknown> | null | undefined)?.id) ??
-        undefined,
-      links: { ...linksRaw, issue: mainIssue ?? null, sub_issues: subIssues },
-      dispatch: dispatchRaw,
-      state_label: raw.state_label ?? raw.state_name ?? undefined,
-      epic_state: raw.epic_state ?? undefined,
-      allowed_actions: raw.allowed_actions ?? undefined,
+      owner_type: raw.owner_type ?? ownerRaw?.type ?? ownerRaw?.kind ?? null,
+      owner_id: raw.owner_id ?? ownerRaw?.id ?? null,
+      description: raw.description == null ? null : raw.description,
+      state_linkage: raw.state_linkage ?? {},
+      links: Array.isArray(raw.links) ? raw.links : [],
+      evidence: Array.isArray(raw.evidence) ? raw.evidence : [],
+      missing_evidence: Array.isArray(raw.missing_evidence) ? raw.missing_evidence : [],
+      trace: raw.trace && typeof raw.trace === "object" ? raw.trace : undefined,
     };
   },
   z
@@ -302,39 +255,34 @@ export const StorySchema = z.preprocess(
         project_id: null,
       }),
       code: nullableString.default(null),
+      epic_id: stringWithDefault(""),
+      epic: stringWithDefault(""),
       title: stringWithDefault(""),
       description: nullableString.default(null),
       type: StoryTypeSchema.default("user_story"),
-      state: stringWithDefault(""),
-      state_label: nullableString.default(null),
-      epic_state: nullableString.default(null),
-      state_options: listOf(StateOptionSchema),
-      epic_id: optionalString,
-      epic: z
-        .object({ id: stringWithDefault(""), title: nullableString.default(null) })
-        .loose()
-        .nullable()
-        .default(null),
-      owner: ReceiverSchema.default({ kind: "user", id: "", name: null, email: null }),
-      followers: listOf(ReceiverSchema),
-      iteration_id: nullableString.default(null),
-      release_id: nullableString.default(null),
-      solution_refs: listOf(SolutionRefSchema),
+      state: stringWithDefault("draft"),
+      owner_type: nullableString.default(null),
+      owner_id: nullableString.default(null),
+      followers: stringList,
+      solution_refs: stringList,
       criteria: CriteriaSchema,
       custom: CustomSchema,
-      links: StoryLinksSchema.default({
-        issue: null,
-        sub_issues: [],
-        iteration: null,
-        release: null,
-      }),
-      runs: listOf(RunRefSchema),
-      evidence: listOf(ProofSchema),
-      check_records: listOf(CheckRecordSchema),
-      dispatch: StoryDispatchSchema.nullable().default(null),
-      allowed_actions: listOf(z.string()),
+      state_linkage: stringMap,
+      baseline_id: nullableString.default(null),
+      stale: boolWithDefault(false),
+      stale_reason: nullableString.default(null),
+      progress: numberWithDefault(0),
+      dispatch: DispatchPreprocess,
+      archived_at: nullableString.default(null),
+      links: listOf(StoryLinkSchema),
+      evidence: listOf(StoryEvidenceSchema),
+      missing_evidence: stringList,
+      trace: TracePreprocess,
+      created_by: nullableString.default(null),
+      updated_by: nullableString.default(null),
       created_at: nullableString.default(null),
       updated_at: nullableString.default(null),
+      allowed_actions: listOf(z.string()),
     })
     .loose(),
 );
@@ -360,7 +308,10 @@ export const StoryEnvelopeSchema = z
       }
       const raw = value as Record<string, unknown>;
       const dataRaw = raw.data ?? raw.story ?? raw;
-      const data = dataRaw && typeof dataRaw === "object" && !Array.isArray(dataRaw) ? (dataRaw as Record<string, unknown>) : {};
+      const data =
+        dataRaw && typeof dataRaw === "object" && !Array.isArray(dataRaw)
+          ? (dataRaw as Record<string, unknown>)
+          : {};
       return {
         data,
         allowed_actions: pickAllowedActions(raw, data),
@@ -388,19 +339,17 @@ export const StoryListSchema = z
   .preprocess(
     (value) => {
       if (Array.isArray(value)) {
-        return { items: value, next_cursor: null, allowed_actions: [], trace_id: null };
+        return { items: value, next_cursor: null, trace_id: null };
       }
       if (!value || typeof value !== "object") {
-        return { items: [], next_cursor: null, allowed_actions: [], trace_id: null };
+        return { items: [], next_cursor: null, trace_id: null };
       }
       const raw = value as Record<string, unknown>;
       const items = Array.isArray(raw.items)
         ? raw.items
         : Array.isArray(raw.data)
           ? raw.data
-          : Array.isArray(raw.stories)
-            ? raw.stories
-            : [];
+          : [];
       const nextCursor =
         typeof raw.next_cursor === "string" && raw.next_cursor.length > 0
           ? raw.next_cursor
@@ -408,68 +357,72 @@ export const StoryListSchema = z
       return {
         items,
         next_cursor: nextCursor,
-        allowed_actions: pickAllowedActions(raw, {}),
         trace_id: pickTraceId(raw),
       };
     },
     z.object({
       items: listOf(StorySchema),
       next_cursor: nullableString.default(null),
-      allowed_actions: listOf(z.string()),
       trace_id: nullableString.default(null),
     }),
   )
   .transform((value) => ({
-    items: value.items.map((item) => ({
-      ...item,
-      allowed_actions: item.allowed_actions.length > 0 ? item.allowed_actions : value.allowed_actions,
-    })),
+    items: value.items,
     next_cursor: value.next_cursor,
-    allowed_actions: value.allowed_actions,
     trace_id: value.trace_id,
   }));
 export interface StoryListResult {
   items: Story[];
   next_cursor: string | null;
-  allowed_actions: string[];
   trace_id: string | null;
 }
+
+export const EMPTY_DISPATCH = (): StoryDispatch => ({
+  assignee_type: null,
+  assignee_id: null,
+  stage: "",
+  dispatched_by: null,
+  dispatched_at: null,
+});
 
 export const EMPTY_STORY_FALLBACK = (id = ""): Story => ({
   id,
   rev: 1,
   scope: { kind: "tenant", tenant_id: "", workspace_id: null, project_id: null },
   code: null,
+  epic_id: "",
+  epic: "",
   title: "",
   description: null,
   type: "user_story",
   state: "",
-  state_label: null,
-  epic_state: null,
-  state_options: [],
-  epic_id: undefined,
-  epic: null,
-  owner: { kind: "user", id: "", name: null, email: null },
+  owner_type: null,
+  owner_id: null,
   followers: [],
-  iteration_id: null,
-  release_id: null,
   solution_refs: [],
   criteria: [],
   custom: {},
-  links: { issue: null, sub_issues: [], iteration: null, release: null },
-  runs: [],
+  state_linkage: {},
+  baseline_id: null,
+  stale: false,
+  stale_reason: null,
+  progress: 0,
+  dispatch: EMPTY_DISPATCH(),
+  archived_at: null,
+  links: [],
   evidence: [],
-  check_records: [],
-  dispatch: null,
-  allowed_actions: [],
+  missing_evidence: [],
+  trace: undefined,
+  created_by: null,
+  updated_by: null,
   created_at: null,
   updated_at: null,
+  allowed_actions: [],
 });
 
 export const EMPTY_STORY_LIST_FALLBACK: StoryListResult = {
   items: [],
   next_cursor: null,
-  allowed_actions: [],
   trace_id: null,
 };
 
@@ -489,8 +442,7 @@ export interface StoryListParams extends CollabScopeQuery {
   cursor?: string;
   epic_id?: string;
   type?: StoryType;
-  owner_kind?: ReceiverKind;
-  owner_id?: string;
+  owner?: string;
   state?: string;
   iteration_id?: string;
   release_id?: string;
@@ -505,74 +457,68 @@ export interface StoryScopeInput {
 
 export interface StoryInput {
   scope?: StoryScopeInput;
+  epic: string;
   title: string;
-  description?: string | null;
+  description?: string;
   type: StoryType;
-  epic_id: string;
-  owner: Receiver;
-  followers?: Receiver[];
-  iteration_id?: string | null;
-  release_id?: string | null;
-  solution_refs?: SolutionRef[];
+  state?: string;
+  owner?: Receiver | null;
+  followers?: string[];
+  solution_refs?: string[];
   criteria?: string[];
   custom?: Record<string, unknown>;
+  state_linkage?: Record<string, string> | null;
+  progress?: number;
 }
 
 export interface StoryPatchInput {
   title?: string;
-  description?: string | null;
+  description?: string;
   type?: StoryType;
-  epic_id?: string;
-  owner?: Receiver;
-  followers?: Receiver[];
-  iteration_id?: string | null;
-  release_id?: string | null;
-  solution_refs?: SolutionRef[];
+  state?: string;
+  owner?: Receiver | null;
+  followers?: string[];
+  solution_refs?: string[];
   criteria?: string[];
   custom?: Record<string, unknown>;
-  state?: string;
+  state_linkage?: Record<string, string> | null;
+  progress?: number;
+}
+
+export interface StoryLinkEvidenceInput {
+  issue?: string | null;
+  run?: string | null;
+  pr?: string | null;
+  test?: string | null;
+  test_ref?: string | null;
+  delivery?: string | null;
+  delivery_note?: string | null;
 }
 
 export interface StoryLinkInput {
-  issue?: string;
-  iteration?: string;
-  release?: string;
+  issue?: string | null;
+  iteration?: string | null;
+  release?: string | null;
   primary?: boolean;
+  evidence?: StoryLinkEvidenceInput;
 }
 
 export interface StoryDispatchInput {
-  assignee: Receiver;
-  stage: string;
+  issue?: string;
+  sub_issues?: string[];
+  assignee?: Receiver | null;
+  stage?: string | null;
 }
 
-export function parseSolutionRefLines(text: string): SolutionRef[] {
+export function parseSolutionRefLines(text: string): string[] {
   return text
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [id, type, no, tag] = line.split("|").map((part) => part.trim());
-      const parsed: SolutionRef = {
-        id: id ?? "",
-        type: type || null,
-        no: no ? (/^\d+$/.test(no) ? Number(no) : no) : null,
-        tag: tag || null,
-        stale: false,
-      };
-      return parsed;
-    })
-    .filter((ref) => ref.id.length > 0);
+    .map((line) => line.split("|")[0]?.trim() ?? "")
+    .filter((line) => line.length > 0);
 }
 
-export function formatSolutionRefLines(refs: SolutionRef[]): string {
-  return refs
-    .map((ref) =>
-      [ref.id, ref.type ?? "", ref.no == null ? "" : String(ref.no), ref.tag ?? ""]
-        .join(" | ")
-        .replace(/\s*\|\s*$/, "")
-        .trim(),
-    )
-    .join("\n");
+export function formatSolutionRefLines(refs: string[]): string {
+  return refs.join("\n");
 }
 
 export function parseCustomFields(text: string): { value: Record<string, unknown> } | { error: true } {
@@ -585,4 +531,15 @@ export function parseCustomFields(text: string): { value: Record<string, unknown
   } catch {
     return { error: true };
   }
+}
+
+/** Derive the UI owner receiver from the flat contract response fields. */
+export function storyOwner(story: Pick<Story, "owner_type" | "owner_id">): Receiver | null {
+  if (!story.owner_id) return null;
+  return {
+    kind: story.owner_type === "agent" ? "agent" : "user",
+    id: story.owner_id,
+    name: null,
+    email: null,
+  };
 }

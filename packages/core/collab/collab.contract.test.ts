@@ -4,7 +4,7 @@ import { ApiError, errorCode } from "../api/errors";
 import { setApiInstance } from "../api";
 import { collabStoriesApi } from "./api";
 import { collabErrorKey, isPermissionError, isRevisionConflict } from "./errors";
-import { createCollabMockServer, createSeedStories } from "./mock";
+import { MOCK_COLLAB_IDS, createCollabMockServer, createSeedStories } from "./mock";
 import {
   EMPTY_STORY_FALLBACK,
   StoryEnvelopeSchema,
@@ -12,8 +12,23 @@ import {
   StorySchema,
   parseCustomFields,
   parseSolutionRefLines,
+  storyOwner,
 } from "./schema";
 import type { ApiClient } from "../api/client";
+
+const IDS = MOCK_COLLAB_IDS;
+
+const SCOPE = {
+  kind: "workspace" as const,
+  tenant_id: IDS.tenant,
+  workspace_id: IDS.workspace,
+};
+
+const SCOPE_QUERY = {
+  scope_kind: "workspace" as const,
+  tenant_id: IDS.tenant,
+  workspace_id: IDS.workspace,
+};
 
 function install(server: ReturnType<typeof createCollabMockServer>) {
   setApiInstance(server.client as unknown as ApiClient);
@@ -39,70 +54,100 @@ afterEach(() => {
   } as unknown as ApiClient);
 });
 
-describe("collab story schemas", () => {
-  it("fills defaults and degrades unknown enums", () => {
+describe("collab story schemas (contract v0.1.1 flat shape)", () => {
+  it("fills defaults and degrades malformed or legacy fields", () => {
     const story = StorySchema.parse({
       id: "s1",
       title: "Story",
       type: "unexpected",
-      owner: { kind: "squad", id: "x" },
+      owner_type: "squad",
+      owner_id: "owner-1",
+      progress: "half",
       solution_refs: ["sol-1", { solution_id: "sol-2", active: false }],
       criteria: [{ text: "criterion one" }, "criterion two"],
       custom: "not-an-object",
+      state_linkage: { in_progress: "active", done: 3 },
       links: { issue: { key: "MUL-9" }, sub_issues: "nope" },
-      state_options: [{ key: "draft" }],
+      evidence: [{ kind: "test", test_ref: "go test ./..." }],
+      missing_evidence: ["run", 9, "pr"],
+      trace: "not-an-object",
     });
     expect(story.type).toBe("user_story");
-    expect(story.owner.kind).toBe("user");
-    expect(story.solution_refs).toEqual([
-      { id: "sol-1", type: null, no: null, tag: null, stale: false },
-      { id: "sol-2", type: null, no: null, tag: null, stale: true },
-    ]);
+    expect(story.owner_type).toBe("squad");
+    expect(story.owner_id).toBe("owner-1");
+    expect(storyOwner(story)).toEqual({ kind: "user", id: "owner-1", name: null, email: null });
+    expect(story.solution_refs).toEqual(["sol-1", "sol-2"]);
     expect(story.criteria).toEqual(["criterion one", "criterion two"]);
     expect(story.custom).toEqual({});
-    expect(story.links.issue?.identifier).toBe("MUL-9");
-    expect(story.links.sub_issues).toEqual([]);
+    expect(story.state_linkage).toEqual({ in_progress: "active" });
+    expect(story.links).toEqual([]);
+    expect(story.evidence).toHaveLength(1);
+    expect(story.evidence[0]?.test_ref).toBe("go test ./...");
+    expect(story.missing_evidence).toEqual(["run", "pr"]);
+    expect(story.trace).toBeUndefined();
+    expect(story.progress).toBe(0);
+    expect(story.dispatch).toEqual({
+      assignee_type: null,
+      assignee_id: null,
+      stage: "",
+      dispatched_by: null,
+      dispatched_at: null,
+    });
     expect(story.rev).toBe(1);
     expect(story.allowed_actions).toEqual([]);
   });
 
-  it("unwraps envelopes with data, story, or bare bodies and copies allowed_actions", () => {
+  it("accepts legacy nested owner aliases and caps unknown state", () => {
+    const story = StorySchema.parse({
+      id: "s2",
+      owner: { kind: "agent", id: "agent-1" },
+      state: "custom_state",
+    });
+    expect(story.owner_type).toBe("agent");
+    expect(story.owner_id).toBe("agent-1");
+    expect(storyOwner(story)?.kind).toBe("agent");
+    expect(story.state).toBe("custom_state");
+  });
+
+  it("unwrap envelopes with data, legacy story, or bare bodies and copies verb allowed_actions", () => {
     const wrapped = StoryEnvelopeSchema.parse({
       data: { id: "s1", title: "Wrapped" },
-      allowed_actions: ["story.read"],
+      allowed_actions: ["update", "archive"],
       trace_id: "trace-1",
     });
     expect(wrapped.story.id).toBe("s1");
-    expect(wrapped.story.allowed_actions).toEqual(["story.read"]);
+    expect(wrapped.allowed_actions).toEqual(["update", "archive"]);
+    expect(wrapped.story.allowed_actions).toEqual(["update", "archive"]);
     expect(wrapped.trace_id).toBe("trace-1");
 
     const aliased = StoryEnvelopeSchema.parse({
-      story: { id: "s2", title: "Aliased", allowed_actions: ["story.update"] },
+      story: { id: "s2", title: "Aliased", allowed_actions: ["dispatch"] },
       trace_id: "trace-2",
     });
-    expect(aliased.allowed_actions).toEqual(["story.update"]);
+    expect(aliased.allowed_actions).toEqual(["dispatch"]);
 
     const bare = StoryEnvelopeSchema.parse({ id: "s3", title: "Bare" });
     expect(bare.story.id).toBe("s3");
     expect(bare.allowed_actions).toEqual([]);
   });
 
-  it("normalizes malformed list payloads to an empty page", () => {
+  it("normalizes malformed list payloads and empty next_cursor", () => {
     expect(StoryListSchema.parse(null).items).toEqual([]);
     expect(StoryListSchema.parse({ items: "bad", next_cursor: "" })).toMatchObject({
       items: [],
       next_cursor: null,
-      allowed_actions: [],
+      trace_id: null,
     });
+    expect(StoryListSchema.parse({ items: [{ id: "s1" }], next_cursor: "" }).next_cursor).toBeNull();
     const arrayBody = StoryListSchema.parse([{ id: "s1" }]);
     expect(arrayBody.items).toHaveLength(1);
     expect(EMPTY_STORY_FALLBACK("fallback").id).toBe("fallback");
   });
 
-  it("parses and formats solution reference and custom field form inputs", () => {
-    expect(parseSolutionRefLines("sol-1 | product | 1 | v1.0\n\nsol-2")).toEqual([
-      { id: "sol-1", type: "product", no: 1, tag: "v1.0", stale: false },
-      { id: "sol-2", type: null, no: null, tag: null, stale: false },
+  it("parses solution ref UUID lines and custom field form inputs", () => {
+    expect(parseSolutionRefLines("sol-1 | product | 1 | v1.0\n\n  sol-2  ")).toEqual([
+      "sol-1",
+      "sol-2",
     ]);
     expect(parseCustomFields("")).toEqual({ value: {} });
     expect(parseCustomFields('{"priority":"high"}')).toEqual({ value: { priority: "high" } });
@@ -119,22 +164,24 @@ describe("collab story schemas", () => {
 });
 
 describe("collabStoriesApi against the contract mock server", () => {
-  it("lists stories with scope query params and cursor pagination", async () => {
+  it("lists stories with scope query params, cursor pagination, and no detail-only fields", async () => {
     const server = install(createCollabMockServer());
-    const first = await collabStoriesApi.list({
-      scope_kind: "workspace",
-      workspace_id: "ws-1",
-      limit: 1,
-    });
+    const first = await collabStoriesApi.list({ ...SCOPE_QUERY, limit: 1 });
     expect(first.items).toHaveLength(1);
     expect(first.next_cursor).toBeTruthy();
-    expect(first.allowed_actions).toContain("story.read");
+    expect("allowed_actions" in first).toBe(false);
     expect(server.requests[0]?.path).toBe("/api/collab/v1/stories");
     expect(server.requests.length).toBe(1);
+    const rawList = (await server.client.request(
+      `/api/collab/v1/stories?scope_kind=workspace&tenant_id=${IDS.tenant}&workspace_id=${IDS.workspace}`,
+    )) as { items: Record<string, unknown>[] };
+    for (const field of ["links", "evidence", "missing_evidence", "trace", "allowed_actions"]) {
+      expect(rawList.items[0]).not.toHaveProperty(field);
+    }
+    expect(first.items[0]?.allowed_actions).toEqual([]);
 
     const second = await collabStoriesApi.list({
-      scope_kind: "workspace",
-      workspace_id: "ws-1",
+      ...SCOPE_QUERY,
       limit: 1,
       cursor: first.next_cursor ?? undefined,
     });
@@ -142,8 +189,7 @@ describe("collabStoriesApi against the contract mock server", () => {
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
 
     const last = await collabStoriesApi.list({
-      scope_kind: "workspace",
-      workspace_id: "ws-1",
+      ...SCOPE_QUERY,
       limit: 2,
       cursor: second.next_cursor ?? undefined,
     });
@@ -153,43 +199,71 @@ describe("collabStoriesApi against the contract mock server", () => {
 
   it("rejects a cursor reused with changed filters as INVALID_FIELD", async () => {
     install(createCollabMockServer());
-    const page = await collabStoriesApi.list({ limit: 1 });
+    const page = await collabStoriesApi.list({ ...SCOPE_QUERY, limit: 1 });
     const err = await expectApiError(
-      collabStoriesApi.list({ limit: 1, type: "enabler_story", cursor: page.next_cursor ?? undefined }),
+      collabStoriesApi.list({
+        ...SCOPE_QUERY,
+        limit: 1,
+        type: "enabler_story",
+        cursor: page.next_cursor ?? undefined,
+      }),
       "INVALID_FIELD",
       400,
     );
     expect((err.body as { field?: string }).field).toBe("cursor");
   });
 
-  it("filters stories by type, owner kind, state, and epic", async () => {
+  it("filters stories by type, owner UUID, state, epic, iteration, and release", async () => {
     const server = install(createCollabMockServer());
-    const enablers = await collabStoriesApi.list({ type: "enabler_story" });
-    expect(enablers.items.map((item) => item.id)).toEqual(["story-102"]);
-    const agents = await collabStoriesApi.list({ owner_kind: "agent" });
-    expect(agents.items.map((item) => item.id)).toEqual(["story-102"]);
-    const done = await collabStoriesApi.list({ state: "done" });
-    expect(done.items.map((item) => item.id)).toEqual(["story-103"]);
-    const epic = await collabStoriesApi.list({ epic_id: "epic-1" });
-    expect(epic.items.map((item) => item.id)).toEqual(["story-101", "story-102"]);
+    const enablers = await collabStoriesApi.list({ ...SCOPE_QUERY, type: "enabler_story" });
+    expect(enablers.items.map((item) => item.id)).toEqual([IDS.story102]);
+    const owned = await collabStoriesApi.list({ ...SCOPE_QUERY, owner: IDS.agent2 });
+    expect(owned.items.map((item) => item.id)).toEqual([IDS.story102]);
+    const done = await collabStoriesApi.list({ ...SCOPE_QUERY, state: "done" });
+    expect(done.items.map((item) => item.id)).toEqual([IDS.story103]);
+    const epic = await collabStoriesApi.list({ ...SCOPE_QUERY, epic_id: IDS.epic1 });
+    expect(epic.items.map((item) => item.id)).toEqual([IDS.story101, IDS.story102]);
+    const iteration = await collabStoriesApi.list({
+      ...SCOPE_QUERY,
+      iteration_id: IDS.iteration1,
+    });
+    expect(iteration.items.map((item) => item.id)).toEqual([IDS.story101]);
+    const release = await collabStoriesApi.list({ ...SCOPE_QUERY, release_id: IDS.release2 });
+    expect(release.items.map((item) => item.id)).toEqual([IDS.story103]);
     expect(server.requests.every((req) => req.method === "GET")).toBe(true);
   });
 
-  it("creates a story with Idempotency-Key and replays the same key", async () => {
+  it("creates a story with scope, epic, wire owner and Idempotency-Key replay", async () => {
     const server = install(createCollabMockServer());
     const input = {
+      scope: SCOPE,
+      epic: IDS.epic1,
       title: "New story",
+      description: "Created from contract test",
       type: "user_story" as const,
-      epic_id: "epic-1",
-      owner: { kind: "user" as const, id: "user-1", name: null, email: null },
+      owner: { kind: "user" as const, id: IDS.user1, name: "Synthetic User" },
       criteria: ["Works"],
+      solution_refs: [IDS.solution1],
+      state: "draft",
+      progress: 10,
     };
     const created = await collabStoriesApi.create(input, { idempotencyKey: "key-create-1" });
     expect(created.story.id).toBeTruthy();
     expect(created.story.title).toBe("New story");
     expect(created.story.rev).toBe(1);
     expect(created.story.state).toBe("draft");
+    expect(created.story.progress).toBe(10);
+    expect(created.story.owner_type).toBe("user");
+    expect(created.story.owner_id).toBe(IDS.user1);
+    expect(created.allowed_actions).toEqual(["update", "archive", "dispatch"]);
     expect(server.requests[0]?.idempotencyKey).toBe("key-create-1");
+    expect(server.requests[0]?.body).toMatchObject({
+      scope: SCOPE,
+      epic: IDS.epic1,
+      title: "New story",
+      owner: { type: "user", id: IDS.user1 },
+    });
+    expect(server.requests[0]?.body).not.toHaveProperty("epic_id");
 
     const replay = await collabStoriesApi.create(input, { idempotencyKey: "key-create-1" });
     expect(replay.story.id).toBe(created.story.id);
@@ -207,95 +281,293 @@ describe("collabStoriesApi against the contract mock server", () => {
   it("generates an idempotency key on every write when not provided", async () => {
     const server = install(createCollabMockServer());
     await collabStoriesApi.create({
+      scope: SCOPE,
+      epic: IDS.epic1,
       title: "Auto key",
       type: "user_story",
-      epic_id: "epic-1",
-      owner: { kind: "user", id: "user-1", name: null, email: null },
     });
     expect(server.requests[0]?.idempotencyKey).toBeTruthy();
     expect(server.requests[0]?.idempotencyKey?.length).toBeLessThanOrEqual(255);
   });
 
-  it("validates required create fields as INVALID_FIELD", async () => {
+  it("validates scope, title, epic, strict fields, and progress as INVALID_FIELD", async () => {
     const server = install(createCollabMockServer());
-    const err = await expectApiError(
+    const missingTitle = await expectApiError(
       collabStoriesApi.create({
+        scope: SCOPE,
+        epic: IDS.epic1,
         title: " ",
         type: "user_story",
-        epic_id: "epic-1",
-        owner: { kind: "user", id: "user-1", name: null, email: null },
       }),
       "INVALID_FIELD",
       400,
     );
-    expect((err.body as { field?: string }).field).toBe("title");
+    expect((missingTitle.body as { field?: string }).field).toBe("title");
+
+    const missingEpic = await expectApiError(
+      collabStoriesApi.create({
+        scope: SCOPE,
+        epic: "",
+        title: "No epic",
+        type: "user_story",
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    expect((missingEpic.body as { field?: string }).field).toBe("epic");
+
+    const missingScope = await expectApiError(
+      collabStoriesApi.create({
+        epic: IDS.epic1,
+        title: "No scope",
+        type: "user_story",
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    expect((missingScope.body as { field?: string }).field).toBe("scope");
+
+    const badProgress = await expectApiError(
+      collabStoriesApi.create({
+        scope: SCOPE,
+        epic: IDS.epic1,
+        title: "Bad progress",
+        type: "user_story",
+        progress: 101,
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    expect((badProgress.body as { field?: string }).field).toBe("progress");
+
+    await expectApiError(
+      server.client.request("/api/collab/v1/stories", {
+        method: "POST",
+        headers: { "Idempotency-Key": "raw-key-1" },
+        body: JSON.stringify({
+          scope: SCOPE,
+          epic: IDS.epic1,
+          epic_id: IDS.epic1,
+          title: "Legacy field",
+          type: "user_story",
+        }),
+      }),
+      "INVALID_FIELD",
+      400,
+    );
     expect(server.stories).toHaveLength(createSeedStories().length);
   });
 
-  it("updates with If-Match rev and reports REV_CONFLICT on a stale revision", async () => {
+  it("updates with If-Match rev, reports REV_CONFLICT, and supports null clearing", async () => {
     const server = install(createCollabMockServer());
-    const loaded = await collabStoriesApi.get("story-101");
+    const loaded = await collabStoriesApi.get(IDS.story101);
     expect(loaded.story.rev).toBe(3);
+    expect(loaded.allowed_actions).toEqual(["update", "archive", "dispatch"]);
+    expect(loaded.story.links.length).toBeGreaterThan(0);
+    expect(loaded.story.evidence.length).toBeGreaterThan(0);
+    expect(loaded.story.trace?.requirement_id).toBe(IDS.requirement1);
     const updated = await collabStoriesApi.update(
-      "story-101",
-      { title: "Updated title", criteria: ["One", "Two"], state: "review" },
+      IDS.story101,
+      {
+        title: "Updated title",
+        description: "Updated description",
+        criteria: ["One", "Two"],
+        state: "review",
+        progress: 80,
+        state_linkage: { review: "active" },
+      },
       loaded.story.rev,
       { idempotencyKey: "key-update-1" },
     );
     expect(updated.story.title).toBe("Updated title");
+    expect(updated.story.description).toBe("Updated description");
     expect(updated.story.rev).toBe(4);
+    expect(updated.story.progress).toBe(80);
+    expect(updated.story.state_linkage).toEqual({ review: "active" });
     expect(server.requests.at(-1)?.ifMatch).toBe("3");
+    expect(server.requests.at(-1)?.body).not.toHaveProperty("epic");
 
     const conflict = await expectApiError(
-      collabStoriesApi.update("story-101", { title: "Stale" }, 3, { idempotencyKey: "key-update-2" }),
+      collabStoriesApi.update(IDS.story101, { title: "Stale" }, 3, {
+        idempotencyKey: "key-update-2",
+      }),
       "REV_CONFLICT",
       409,
     );
     expect(isRevisionConflict(conflict)).toBe(true);
+
+    const cleared = await collabStoriesApi.update(
+      IDS.story101,
+      {
+        owner: null,
+        state_linkage: null,
+        description: "",
+      },
+      updated.story.rev,
+      { idempotencyKey: "key-update-3" },
+    );
+    expect(cleared.story.owner_type).toBeNull();
+    expect(cleared.story.owner_id).toBeNull();
+    expect(cleared.story.state_linkage).toEqual({});
+    expect(cleared.story.description).toBe("");
+
+    await expectApiError(
+      collabStoriesApi.update(
+        IDS.story101,
+        { description: null as unknown as string },
+        5,
+        { idempotencyKey: "key-update-4" },
+      ),
+      "INVALID_FIELD",
+      400,
+    );
+    const immutable = await expectApiError(
+      server.client.request(`/api/collab/v1/stories/${IDS.story101}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": "raw-key-2", "If-Match": "5" },
+        body: JSON.stringify({ epic: IDS.epic2 }),
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    expect((immutable.body as { field?: string }).field).toBe("epic");
   });
 
-  it("links issues, iterations, and releases and dispatches with assignee and stage", async () => {
+  it("links issues, iteration, release, and evidence, enforcing evidence edge and clearing", async () => {
     install(createCollabMockServer());
-    const loaded = await collabStoriesApi.get("story-102");
+    const loaded = await collabStoriesApi.get(IDS.story102);
+
     const linked = await collabStoriesApi.link(
-      "story-102",
-      { issue: "MUL-777", iteration: "iter-9", release: "rel-9", primary: true },
+      IDS.story102,
+      { issue: IDS.issue102, iteration: IDS.iteration1, release: IDS.release1, primary: true },
       loaded.story.rev,
       { idempotencyKey: "key-link-1" },
     );
-    expect(linked.story.links.issue?.identifier).toBe("MUL-777");
-    expect(linked.story.links.iteration?.id).toBe("iter-9");
-    expect(linked.story.links.release?.id).toBe("rel-9");
-    expect(linked.story.iteration_id).toBe("iter-9");
-    expect(linked.story.release_id).toBe("rel-9");
-
-    const dispatched = await collabStoriesApi.dispatch(
-      "story-102",
-      { assignee: { kind: "agent", id: "agent-9", name: null, email: null }, stage: "execution" },
-      linked.story.rev,
-      { idempotencyKey: "key-dispatch-1" },
+    const issueLink = linked.story.links.find((link) => link.kind === "issue");
+    expect(issueLink?.issue_id).toBe(IDS.issue102);
+    expect(issueLink?.primary).toBe(true);
+    expect(issueLink?.issue_number).toBe(102);
+    expect(linked.story.links.find((link) => link.kind === "iteration")?.iteration_id).toBe(
+      IDS.iteration1,
     );
-    expect(dispatched.story.dispatch?.assignee?.id).toBe("agent-9");
-    expect(dispatched.story.dispatch?.stage).toBe("execution");
-    expect(dispatched.story.dispatch?.main_issue?.identifier).toBe("MUL-777");
-    expect(dispatched.story.rev).toBe(linked.story.rev + 1);
+    expect(linked.story.links.find((link) => link.kind === "release")?.release_id).toBe(
+      IDS.release1,
+    );
+    expect(linked.story.trace?.iteration).toBe(IDS.iteration1);
+    expect(linked.story.trace?.release).toBe(IDS.release1);
+
+    const evidence = await collabStoriesApi.link(
+      IDS.story102,
+      { evidence: { issue: IDS.issue102, test: "go test ./internal/collabv1" } },
+      linked.story.rev,
+      { idempotencyKey: "key-link-evidence-1" },
+    );
+    expect(evidence.story.evidence.some((item) => item.kind === "test")).toBe(true);
+    expect(evidence.story.missing_evidence).toEqual(["run", "pr", "delivery"]);
+
+    const other = await collabStoriesApi.get(IDS.story103);
+    const edge = await expectApiError(
+      collabStoriesApi.link(
+        IDS.story103,
+        { evidence: { issue: IDS.issue102, delivery: "Unlinked issue" } },
+        other.story.rev,
+        { idempotencyKey: "key-link-evidence-2" },
+      ),
+      "INVALID_EDGE",
+      422,
+    );
+    expect((edge.body as { field?: string }).field).toBe("evidence.issue");
 
     await expectApiError(
-      collabStoriesApi.link("story-102", {}, dispatched.story.rev, { idempotencyKey: "key-link-2" }),
+      collabStoriesApi.link(IDS.story103, {}, other.story.rev, {
+        idempotencyKey: "key-link-empty",
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    await expectApiError(
+      collabStoriesApi.link(IDS.story103, { primary: true }, other.story.rev, {
+        idempotencyKey: "key-link-primary",
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+
+    const cleared = await collabStoriesApi.link(
+      IDS.story102,
+      { issue: null, iteration: null, release: null },
+      evidence.story.rev,
+      { idempotencyKey: "key-link-clear" },
+    );
+    expect(cleared.story.links.some((link) => link.kind === "issue")).toBe(false);
+    expect(cleared.story.links.some((link) => link.kind === "iteration")).toBe(false);
+    expect(cleared.story.links.some((link) => link.kind === "release")).toBe(false);
+    expect(cleared.story.evidence.some((item) => item.source === "upstream")).toBe(false);
+  });
+
+  it("dispatches issue, sub-issues, assignee, and stage with wire receiver fields", async () => {
+    const server = install(createCollabMockServer());
+    const loaded = await collabStoriesApi.get(IDS.story102);
+    const dispatched = await collabStoriesApi.dispatch(
+      IDS.story102,
+      {
+        issue: IDS.issue102,
+        sub_issues: [IDS.issue103],
+        assignee: { kind: "agent", id: IDS.agent1, name: null, email: null },
+        stage: "execution",
+      },
+      loaded.story.rev,
+      { idempotencyKey: "key-dispatch-1" },
+    );
+    expect(dispatched.story.dispatch.assignee_type).toBe("agent");
+    expect(dispatched.story.dispatch.assignee_id).toBe(IDS.agent1);
+    expect(dispatched.story.dispatch.stage).toBe("execution");
+    expect(dispatched.story.dispatch.dispatched_at).toBeTruthy();
+    expect(dispatched.story.links.filter((link) => link.kind === "issue")).toHaveLength(2);
+    expect(dispatched.story.links.find((link) => link.issue_id === IDS.issue102)?.primary).toBe(
+      true,
+    );
+    expect(dispatched.story.rev).toBe(loaded.story.rev + 1);
+    const body = server.requests.at(-1)?.body as Record<string, unknown>;
+    expect(body.assignee).toEqual({ type: "agent", id: IDS.agent1 });
+    expect(body.issue).toBe(IDS.issue102);
+    expect(body.sub_issues).toEqual([IDS.issue103]);
+
+    await expectApiError(
+      collabStoriesApi.dispatch(IDS.story102, {}, dispatched.story.rev, {
+        idempotencyKey: "key-dispatch-2",
+      }),
+      "INVALID_FIELD",
+      400,
+    );
+    await expectApiError(
+      server.client.request(`/api/collab/v1/stories/${IDS.story102}/dispatch`, {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": "raw-key-dispatch",
+          "If-Match": String(dispatched.story.rev),
+        },
+        body: JSON.stringify({ generate_issue: true }),
+      }),
       "INVALID_FIELD",
       400,
     );
   });
 
-  it("archives with If-Match, then hides the story and lists without it", async () => {
+  it("archives with If-Match returning an envelope with empty allowed_actions, then hides the story", async () => {
     install(createCollabMockServer());
-    const result = await collabStoriesApi.archive("story-103", 2, { idempotencyKey: "key-archive-1" });
-    expect(result).toBeNull();
-    await expectApiError(collabStoriesApi.get("story-103"), "NOT_FOUND", 404);
-    const list = await collabStoriesApi.list();
-    expect(list.items.map((item) => item.id)).not.toContain("story-103");
+    const result = await collabStoriesApi.archive(IDS.story103, 2, {
+      idempotencyKey: "key-archive-1",
+    });
+    expect(result).not.toBeNull();
+    expect(result?.story.archived_at).toBeTruthy();
+    expect(result?.allowed_actions).toEqual([]);
+    expect(result?.story.allowed_actions).toEqual([]);
+    await expectApiError(collabStoriesApi.get(IDS.story103), "NOT_FOUND", 404);
+    const list = await collabStoriesApi.list(SCOPE_QUERY);
+    expect(list.items.map((item) => item.id)).not.toContain(IDS.story103);
     await expectApiError(
-      collabStoriesApi.archive("story-103", 2, { idempotencyKey: "key-archive-2" }),
+      collabStoriesApi.archive(IDS.story103, 2, { idempotencyKey: "key-archive-2" }),
       "NOT_FOUND",
       404,
     );
@@ -303,14 +575,16 @@ describe("collabStoriesApi against the contract mock server", () => {
 
   it("returns DENIED when the permission set omits the action and UNAUTHENTICATED without identity", async () => {
     const server = install(createCollabMockServer({ allowedActions: ["story.read"] }));
-    const list = await collabStoriesApi.list();
-    expect(list.allowed_actions).toEqual(["story.read"]);
+    const detail = await collabStoriesApi.get(IDS.story102);
+    expect(detail.allowed_actions).toEqual([]);
+    const list = await collabStoriesApi.list(SCOPE_QUERY);
+    expect("allowed_actions" in list).toBe(false);
     const denied = await expectApiError(
       collabStoriesApi.create({
+        scope: SCOPE,
+        epic: IDS.epic1,
         title: "Nope",
         type: "user_story",
-        epic_id: "epic-1",
-        owner: { kind: "user", id: "user-1", name: null, email: null },
       }),
       "DENIED",
       403,
@@ -318,21 +592,28 @@ describe("collabStoriesApi against the contract mock server", () => {
     expect(isPermissionError(denied)).toBe(true);
 
     server.setUnauthenticated(true);
-    await expectApiError(collabStoriesApi.list(), "UNAUTHENTICATED", 401);
+    await expectApiError(collabStoriesApi.list(SCOPE_QUERY), "UNAUTHENTICATED", 401);
   });
 
   it("serves the execution-side projection from /execution/stories", async () => {
     const server = install(createCollabMockServer());
-    const projection = await collabStoriesApi.listExecution({ type: "enabler_story" });
-    expect(projection.items.map((item) => item.id)).toEqual(["story-102"]);
+    const projection = await collabStoriesApi.listExecution({
+      ...SCOPE_QUERY,
+      type: "enabler_story",
+    });
+    expect(projection.items.map((item) => item.id)).toEqual([IDS.story102]);
     expect(server.requests[0]?.path).toBe("/api/collab/v1/execution/stories");
+    const rawProjection = (await server.client.request(
+      `/api/collab/v1/execution/stories?scope_kind=workspace&tenant_id=${IDS.tenant}&workspace_id=${IDS.workspace}`,
+    )) as { items: Record<string, unknown>[] };
+    expect(rawProjection.items[0]).not.toHaveProperty("trace");
   });
 
   it("falls back to an empty page when the response body is malformed", async () => {
     setApiInstance({
       request: async () => ({ items: "corrupt" }),
     } as unknown as ApiClient);
-    const result = await collabStoriesApi.list();
+    const result = await collabStoriesApi.list(SCOPE_QUERY);
     expect(result.items).toEqual([]);
     expect(result.next_cursor).toBeNull();
   });

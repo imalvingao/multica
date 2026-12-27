@@ -21,7 +21,8 @@
     "commit": "Коммит",
     "pr": "Запрос на слияние",
     "test": "Тест",
-    "run": "Запуск"
+    "run": "Запуск",
+    "delivery": "Поставка"
   },
   "state": {
     "draft": "Черновик",
@@ -45,11 +46,11 @@
     "type": "Тип",
     "allTypes": "Все типы",
     "owner": "Владелец",
-    "allOwners": "Все владельцы",
     "state": "Состояние",
     "statePlaceholder": "Код состояния",
     "apply": "Применить",
-    "clear": "Очистить"
+    "clear": "Очистить",
+    "ownerPlaceholder": "UUID ответственного"
   },
   "table": {
     "story": "История",
@@ -57,10 +58,9 @@
     "state": "Состояние",
     "owner": "Владелец",
     "epic": "Эпик",
-    "iteration": "Итерация",
-    "release": "Релиз",
-    "linkedIssue": "Связанная задача",
-    "evidence": "Доказательства"
+    "progress": "Прогресс",
+    "stale": "Устарела",
+    "updated": "Обновлена"
   },
   "pagination": {
     "page": "Страница {{page}}",
@@ -74,7 +74,6 @@
     "followers": "Подписчики",
     "epic": "Эпик",
     "state": "Состояние",
-    "epicState": "Состояние эпика",
     "stateLink": "Связь состояний",
     "iteration": "Итерация",
     "release": "Релиз",
@@ -84,7 +83,11 @@
     "criteria": "Критерии приёмки",
     "noCriteria": "Нет критериев приёмки",
     "custom": "Пользовательские поля",
-    "noCustom": "Нет пользовательских полей"
+    "noCustom": "Нет пользовательских полей",
+    "progress": "Прогресс",
+    "staleReason": "Причина устаревания",
+    "requirement": "Требование",
+    "baseline": "Базовая линия"
   },
   "links": {
     "title": "Связи поставки",
@@ -102,13 +105,17 @@
     "openIssue": "Открыть задачу",
     "open": "Открыть",
     "openRun": "Открыть запуск",
-    "editLinks": "Изменить связи"
+    "editLinks": "Изменить связи",
+    "unavailable": "Недоступно"
   },
   "evidence": {
     "title": "Доказательства",
     "none": "Доказательства не записаны",
-    "checkRecords": "Записи проверок",
-    "noCheckRecords": "Нет записей проверок"
+    "missing": "Недостающие доказательства",
+    "missingNone": "Обязательные доказательства записаны",
+    "sourceExplicit": "Явное",
+    "sourceUpstream": "Исходное",
+    "unavailable": "Недоступно"
   },
   "actions": {
     "edit": "Изменить",
@@ -135,44 +142,53 @@
     "descriptionPlaceholder": "Какую проблему решает эта история?",
     "type": "Тип",
     "epic": "Эпик",
-    "epicPlaceholder": "ID эпика",
+    "epicPlaceholder": "UUID эпика",
     "ownerKind": "Тип владельца",
     "ownerId": "Владелец",
-    "ownerIdPlaceholder": "ID пользователя или агента",
+    "ownerIdPlaceholder": "UUID пользователя или агента",
     "state": "Состояние",
     "statePlaceholder": "Код состояния",
     "solutionRefs": "Ссылки на решение",
-    "solutionRefsHint": "По одной ссылке на строку: ID версии решения, необязательный тип и признак устаревания (id | type | stale).",
+    "solutionRefsHint": "По одному UUID версии решения на строку.",
     "criteria": "Критерии приёмки",
     "criteriaHint": "По одному критерию на строку.",
     "custom": "Пользовательские поля (JSON)",
     "customHint": "Необязательный JSON-объект значений пользовательских полей.",
     "required": "Заголовок, эпик и владелец обязательны.",
     "invalidCustom": "Пользовательские поля должны быть JSON-объектом.",
-    "solutionRefsPlaceholder": "sol-1 | product | 1 | v1.0",
-    "customPlaceholder": "{\"priority\": \"high\"}"
+    "solutionRefsPlaceholder": "55555555-5555-4555-8555-555555555551",
+    "customPlaceholder": "{\"priority\": \"high\"}",
+    "requiredEdit": "Название и ответственный обязательны.",
+    "invalidProgress": "Прогресс должен быть целым числом от 0 до 100.",
+    "progress": "Прогресс (%)",
+    "epicImmutable": "Эпик нельзя изменить после создания."
   },
   "linkForm": {
     "title": "Изменить связи поставки",
-    "desc": "Привяжите к истории основную задачу, итерацию или релиз.",
+    "desc": "Привяжите основную задачу, итерацию или релиз по UUID. Очистите поле, чтобы удалить связь.",
     "issue": "Основная задача",
-    "issuePlaceholder": "ID или идентификатор задачи",
+    "issuePlaceholder": "UUID задачи",
     "iteration": "Итерация",
-    "iterationPlaceholder": "ID итерации",
+    "iterationPlaceholder": "UUID итерации",
     "release": "Релиз",
-    "releasePlaceholder": "ID релиза",
+    "releasePlaceholder": "UUID релиза",
     "primary": "Сделать основной связью",
-    "required": "Укажите хотя бы одну связь."
+    "required": "Измените хотя бы одну связь или укажите основную задачу, чтобы сделать её основной."
   },
   "dispatchForm": {
     "title": "Назначить историю",
-    "desc": "Назначьте историю человеку или агенту и укажите этап.",
+    "desc": "Назначьте историю и задайте этап. При необходимости привяжите основную задачу или подзадачи по UUID.",
     "assignee": "Исполнитель",
     "assigneeType": "Тип исполнителя",
     "assigneeId": "ID исполнителя",
     "stage": "Этап",
     "stagePlaceholder": "Код этапа",
-    "required": "Исполнитель и этап обязательны."
+    "required": "Исполнитель и этап обязательны.",
+    "mainIssue": "Основная задача",
+    "mainIssuePlaceholder": "UUID задачи (необязательно)",
+    "subIssues": "Подзадачи",
+    "subIssuesPlaceholder": "По одному UUID задачи на строку",
+    "subIssuesHint": "По одному UUID задачи на строку. Новые задачи привязываются как неосновные подзадачи."
   },
   "toast": {
     "created": "История создана",

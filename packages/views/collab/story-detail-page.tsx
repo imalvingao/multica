@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@multica/ui/components/ui/select";
+import { Textarea } from "@multica/ui/components/ui/textarea";
 import { collabStoryOptions } from "@multica/core/collab/queries";
 import {
   useArchiveStory,
@@ -33,13 +34,14 @@ import {
   useUpdateStory,
 } from "@multica/core/collab/mutations";
 import { isNotFoundError } from "@multica/core/collab/errors";
-import type {
-  IssueRef,
-  Proof,
-  ReceiverKind,
-  Story,
-  StoryDispatchInput,
-  StoryLinkInput,
+import {
+  storyOwner,
+  type ReceiverKind,
+  type Story,
+  type StoryDispatchInput,
+  type StoryEvidence,
+  type StoryLink,
+  type StoryLinkInput,
 } from "@multica/core/collab/schema";
 import {
   issueRouteRef,
@@ -66,56 +68,161 @@ function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
 }
 
-function ProofRow({ proof }: { proof: Proof }) {
-  const href = proof.url || (isExternalUrl(proof.ref) ? proof.ref : null);
+function issueIdentifier(
+  issueId: string | null | undefined,
+  issueNumber: number | null | undefined,
+  prefix: string | undefined,
+): string {
+  if (issueNumber != null) return prefix ? `${prefix}-${issueNumber}` : `#${issueNumber}`;
+  return issueId || "";
+}
+
+
+function EvidenceRow({
+  evidence,
+  story,
+  prefix,
+}: {
+  evidence: StoryEvidence;
+  story: Story;
+  prefix: string | undefined;
+}) {
+  const { t } = useT("collab");
+  const slug = useWorkspaceSlug();
+  const p = paths.workspace(slug ?? "");
+  const issueLink = evidence.issue_id
+    ? story.links.find((link) => link.kind === "issue" && link.issue_id === evidence.issue_id)
+    : undefined;
+  const identifier = evidence.issue_id
+    ? issueIdentifier(evidence.issue_id, issueLink?.issue_number, prefix)
+    : "";
+  const headline =
+    evidence.title ||
+    evidence.test_ref ||
+    evidence.delivery_note ||
+    evidence.run_id ||
+    evidence.pr_id ||
+    evidence.id ||
+    "—";
+  const sourceLabel =
+    evidence.source === "upstream"
+      ? t(($) => $.evidence.sourceUpstream)
+      : t(($) => $.evidence.sourceExplicit);
   return (
-    <li className="flex flex-wrap items-center gap-2 rounded-card border border-border p-2">
-      <ProofTypeBadge type={proof.type} />
-      {href ? (
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-w-0 items-center gap-1 text-body underline-offset-4 hover:underline"
-        >
-          <span className="truncate">{proof.ref}</span>
-          <ExternalLink className="size-3.5 shrink-0" />
-        </a>
-      ) : (
-        <span className="min-w-0 truncate text-body">{proof.ref || "—"}</span>
-      )}
-      {proof.note ? (
-        <span className="text-caption text-muted-foreground">{proof.note}</span>
+    <li className="flex flex-col gap-1 rounded-card border border-border p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <ProofTypeBadge type={evidence.kind} />
+        <Badge variant={evidence.source === "upstream" ? "info" : "neutral"}>
+          {sourceLabel}
+        </Badge>
+        {evidence.status ? <Badge variant="neutral">{evidence.status}</Badge> : null}
+        {evidence.unavailable ? (
+          <Badge variant="warning">{t(($) => $.evidence.unavailable)}</Badge>
+        ) : null}
+      </div>
+      <span className="min-w-0 truncate text-body">{headline}</span>
+      {evidence.test_ref && evidence.test_ref !== headline ? (
+        <span className="break-all font-mono text-caption text-muted-foreground">
+          {evidence.test_ref}
+        </span>
       ) : null}
+      {evidence.delivery_note && evidence.delivery_note !== headline ? (
+        <span className="text-caption text-muted-foreground">{evidence.delivery_note}</span>
+      ) : null}
+      {evidence.run_id ? (
+        <span className="truncate font-mono text-caption text-muted-foreground">
+          {evidence.run_id}
+        </span>
+      ) : null}
+      {evidence.pr_id ? (
+        <span className="truncate font-mono text-caption text-muted-foreground">
+          {evidence.pr_id}
+        </span>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {evidence.issue_id && identifier ? (
+          <AppLink
+            href={p.issueDetail(
+              issueRouteRef({
+                id: evidence.issue_id,
+                identifier: identifier || evidence.issue_id,
+              }),
+            )}
+            className="text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            {identifier}
+          </AppLink>
+        ) : null}
+        {isExternalUrl(evidence.url) ? (
+          <a
+            href={evidence.url ?? ""}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-w-0 items-center gap-1 text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            <span className="truncate">{evidence.url}</span>
+            <ExternalLink className="size-3.5 shrink-0" />
+          </a>
+        ) : null}
+        {evidence.created_at ? (
+          <span className="text-caption text-muted-foreground">
+            {formatDateTime(evidence.created_at)}
+          </span>
+        ) : null}
+      </div>
     </li>
   );
 }
 
-function IssueLinkRow({ issue, showOpenLabel }: { issue: IssueRef; showOpenLabel?: boolean }) {
+function IssueLinkRow({
+  link,
+  prefix,
+  showOpenLabel,
+}: {
+  link: StoryLink;
+  prefix: string | undefined;
+  showOpenLabel?: boolean;
+}) {
   const { t } = useT("collab");
   const slug = useWorkspaceSlug();
   const p = paths.workspace(slug ?? "");
+  const identifier =
+    issueIdentifier(link.issue_id, link.issue_number, prefix) || link.id || "—";
+  const openable = !link.unavailable && !!link.issue_id;
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border p-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <AppLink
-          href={p.issueDetail(issueRouteRef(issue))}
-          className="text-body font-medium underline-offset-4 hover:underline"
-        >
-          {issue.identifier || issue.id}
-        </AppLink>
+        {openable ? (
+          <AppLink
+            href={p.issueDetail(
+              issueRouteRef({ id: link.issue_id ?? "", identifier }),
+            )}
+            className="text-body font-medium underline-offset-4 hover:underline"
+          >
+            {identifier}
+          </AppLink>
+        ) : (
+          <span className="text-body font-medium">{identifier}</span>
+        )}
         <span className="min-w-0 truncate text-caption text-muted-foreground">
-          {issue.title || ""}
+          {link.target_title || ""}
         </span>
-        {issue.status ? <Badge variant="neutral">{issue.status}</Badge> : null}
+        {link.target_state ? <Badge variant="neutral">{link.target_state}</Badge> : null}
+        {link.unavailable ? (
+          <Badge variant="warning">{t(($) => $.links.unavailable)}</Badge>
+        ) : null}
       </div>
-      <AppLink
-        href={p.issueDetail(issueRouteRef(issue))}
-        className="inline-flex items-center gap-1 text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-      >
-        {showOpenLabel ? t(($) => $.links.openIssue) : t(($) => $.links.open)}
-        <ExternalLink className="size-3.5" />
-      </AppLink>
+      {openable ? (
+        <AppLink
+          href={p.issueDetail(
+            issueRouteRef({ id: link.issue_id ?? "", identifier }),
+          )}
+          className="inline-flex items-center gap-1 text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        >
+          {showOpenLabel ? t(($) => $.links.openIssue) : t(($) => $.links.open)}
+          <ExternalLink className="size-3.5" />
+        </AppLink>
+      ) : null}
     </li>
   );
 }
@@ -125,6 +232,7 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
   const slug = useWorkspaceSlug();
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id ?? "";
+  const issuePrefix = workspace?.issue_prefix ?? undefined;
   const p = React.useMemo(() => paths.workspace(slug ?? ""), [slug]);
   const baseCtx = useCollabContext();
   const ctx = React.useMemo(
@@ -199,12 +307,33 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
     );
   }
 
-  const canUpdate = hasAction(allowed, "story.update");
-  const canDispatch = hasAction(allowed, "story.dispatch");
-  const canArchive = hasAction(allowed, "story.archive");
-  const mainIssue = story.links.issue;
+  const canUpdate = hasAction(allowed, "update");
+  const canDispatch = hasAction(allowed, "dispatch");
+  const canArchive = hasAction(allowed, "archive");
+  const issueLinks = story.links.filter((link) => link.kind === "issue" && !!link.issue_id);
+  const mainIssue = issueLinks.find((link) => link.primary) ?? issueLinks[0] ?? null;
+  const subIssues = issueLinks.filter((link) => link !== mainIssue);
+  const iterationLink = story.links.find((link) => link.kind === "iteration") ?? null;
+  const releaseLink = story.links.find((link) => link.kind === "release") ?? null;
+  const iterationLabel =
+    iterationLink?.target_title || iterationLink?.iteration_id || "—";
+  const releaseLabel = releaseLink?.target_title || releaseLink?.release_id || "—";
   const dispatch = story.dispatch;
-  const stateSummary = `${story.epic_state ?? "—"} → ${story.state_label || story.state || "—"}`;
+  const hasDispatch = !!(dispatch.assignee_id || dispatch.stage || dispatch.dispatched_at);
+  const dispatchAssignee = dispatch.assignee_id
+    ? {
+        kind: dispatch.assignee_type === "agent" ? ("agent" as const) : ("user" as const),
+        id: dispatch.assignee_id,
+      }
+    : null;
+  const stateLinkageEntries = Object.entries(story.state_linkage ?? {});
+  const stateSummary =
+    stateLinkageEntries.length > 0
+      ? stateLinkageEntries.map(([key, value]) => `${key} → ${value}`).join(", ")
+      : "—";
+  const trace = story.trace;
+  const runEvidence = story.evidence.filter((item) => item.kind === "run");
+  const owner = storyOwner(story);
 
   function handleEditSubmit(payload: StoryFormPayload) {
     if (!story) return;
@@ -216,12 +345,12 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
           title: payload.title,
           description: payload.description,
           type: payload.type,
-          epic_id: payload.epic_id,
           owner: payload.owner,
           solution_refs: payload.solution_refs,
           criteria: payload.criteria,
           custom: payload.custom,
           ...(payload.state ? { state: payload.state } : {}),
+          ...(payload.progress != null ? { progress: payload.progress } : {}),
         },
       },
       {
@@ -339,22 +468,25 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
             <CardContent className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <StoryTypeBadge type={story.type} />
-                <StoryStateBadge story={story} />
+                <StoryStateBadge state={story.state} />
+                {story.stale ? (
+                  <Badge variant="warning">{t(($) => $.reference.stale)}</Badge>
+                ) : null}
               </div>
               <p className="whitespace-pre-wrap text-body">
                 {story.description || t(($) => $.reference.noDescription)}
               </p>
               <dl className="grid gap-2 sm:grid-cols-2">
-                <div className="flex flex-col gap-0.5">
+                <div className="flex min-w-0 flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.owner)}</dt>
-                  <dd><OwnerLabel owner={story.owner} /></dd>
+                  <dd className="min-w-0"><OwnerLabel owner={owner} /></dd>
                 </div>
-                <div className="flex flex-col gap-0.5">
+                <div className="flex min-w-0 flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.followers)}</dt>
-                  <dd className="flex flex-wrap gap-2">
+                  <dd className="flex min-w-0 flex-wrap gap-2">
                     {story.followers.length > 0 ? (
                       story.followers.map((follower) => (
-                        <OwnerLabel key={`${follower.kind}:${follower.id}`} owner={follower} />
+                        <OwnerLabel key={follower} owner={{ kind: "user", id: follower }} />
                       ))
                     ) : (
                       <span className="text-muted-foreground">{t(($) => $.common.none)}</span>
@@ -363,15 +495,15 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.epic)}</dt>
-                  <dd className="truncate text-body">{story.epic?.title || story.epic_id || "—"}</dd>
+                  <dd className="truncate font-mono text-caption">{story.epic || story.epic_id || "—"}</dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.state)}</dt>
-                  <dd className="text-body">{story.state_label || story.state || "—"}</dd>
+                  <dd className="text-body">{story.state || "—"}</dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  <dt className="text-caption text-muted-foreground">{t(($) => $.reference.epicState)}</dt>
-                  <dd className="text-body">{story.epic_state || "—"}</dd>
+                  <dt className="text-caption text-muted-foreground">{t(($) => $.reference.progress)}</dt>
+                  <dd className="text-body">{story.progress}%</dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.stateLink)}</dt>
@@ -379,16 +511,32 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.iteration)}</dt>
-                  <dd className="truncate text-body">
-                    {story.links.iteration?.title || story.links.iteration?.id || story.iteration_id || "—"}
-                  </dd>
+                  <dd className="truncate text-body">{iterationLabel}</dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.release)}</dt>
+                  <dd className="truncate text-body">{releaseLabel}</dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-caption text-muted-foreground">{t(($) => $.reference.requirement)}</dt>
                   <dd className="truncate text-body">
-                    {story.links.release?.title || story.links.release?.id || story.release_id || "—"}
+                    {trace?.requirement_title || trace?.requirement_id || "—"}
                   </dd>
                 </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-caption text-muted-foreground">{t(($) => $.reference.baseline)}</dt>
+                  <dd className="truncate font-mono text-caption">
+                    {trace?.baseline_id || story.baseline_id || "—"}
+                  </dd>
+                </div>
+                {story.stale && story.stale_reason ? (
+                  <div className="flex flex-col gap-0.5 sm:col-span-2">
+                    <dt className="text-caption text-muted-foreground">
+                      {t(($) => $.reference.staleReason)}
+                    </dt>
+                    <dd className="text-body">{story.stale_reason}</dd>
+                  </div>
+                ) : null}
               </dl>
             </CardContent>
           </Card>
@@ -404,16 +552,11 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 <ul className="flex flex-col gap-2">
                   {story.solution_refs.map((ref, index) => (
                     <li
-                      key={`${ref.id}-${index}`}
+                      key={`${ref}-${index}`}
                       className="flex flex-wrap items-center gap-2 rounded-card border border-border p-2"
                     >
-                      <span className="font-mono text-caption">{ref.id}</span>
-                      {ref.type ? <Badge variant="neutral">{ref.type}</Badge> : null}
-                      {ref.no != null ? (
-                        <span className="text-caption text-muted-foreground">#{String(ref.no)}</span>
-                      ) : null}
-                      {ref.tag ? <span className="text-caption">{ref.tag}</span> : null}
-                      {ref.stale ? (
+                      <span className="break-all font-mono text-caption">{ref}</span>
+                      {story.stale ? (
                         <Badge variant="warning">{t(($) => $.reference.stale)}</Badge>
                       ) : null}
                     </li>
@@ -475,7 +618,7 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </span>
                 {mainIssue ? (
                   <ul className="flex flex-col gap-2">
-                    <IssueLinkRow issue={mainIssue} showOpenLabel />
+                    <IssueLinkRow link={mainIssue} prefix={issuePrefix} showOpenLabel />
                   </ul>
                 ) : (
                   <span className="text-caption text-muted-foreground">
@@ -487,11 +630,11 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 <span className="text-caption text-muted-foreground">
                   {t(($) => $.links.dispatch)}
                 </span>
-                {dispatch ? (
+                {hasDispatch ? (
                   <div className="flex flex-col gap-1 rounded-card border border-border p-2">
                     <div className="flex flex-wrap items-center gap-2 text-caption">
                       <span className="text-muted-foreground">{t(($) => $.links.assignee)}</span>
-                      {dispatch.assignee ? <OwnerLabel owner={dispatch.assignee} /> : "—"}
+                      {dispatchAssignee ? <OwnerLabel owner={dispatchAssignee} /> : "—"}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-caption">
                       <span className="text-muted-foreground">{t(($) => $.links.stage)}</span>
@@ -515,10 +658,10 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 <span className="text-caption text-muted-foreground">
                   {t(($) => $.links.subIssues)}
                 </span>
-                {story.links.sub_issues.length > 0 ? (
+                {subIssues.length > 0 ? (
                   <ul className="flex flex-col gap-2">
-                    {story.links.sub_issues.map((issue) => (
-                      <IssueLinkRow key={`${issue.id}-${issue.identifier}`} issue={issue} />
+                    {subIssues.map((link) => (
+                      <IssueLinkRow key={link.id || link.issue_id || ""} link={link} prefix={issuePrefix} />
                     ))}
                   </ul>
                 ) : (
@@ -529,38 +672,51 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
               </div>
               <div className="flex flex-col gap-1">
                 <span className="text-caption text-muted-foreground">{t(($) => $.links.runs)}</span>
-                {story.runs.length > 0 ? (
+                {runEvidence.length > 0 ? (
                   <ul className="flex flex-col gap-2">
-                    {story.runs.map((run) => (
-                      <li
-                        key={run.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border p-2"
-                      >
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <span className="truncate text-body font-medium">
-                            {run.agent_name || run.agent_id || run.id}
-                          </span>
-                          <span className="text-caption text-muted-foreground">
-                            {run.id}
-                            {run.status ? ` · ${run.status}` : ""}
-                          </span>
-                        </div>
-                        {run.issue_identifier ? (
-                          <AppLink
-                            href={p.issueDetail(
-                              issueRouteRef({
-                                id: run.issue_id ?? run.issue_identifier,
-                                identifier: run.issue_identifier,
-                              }),
-                            )}
-                            className="inline-flex items-center gap-1 text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                          >
-                            {t(($) => $.links.openRun)}
-                            <ExternalLink className="size-3.5" />
-                          </AppLink>
-                        ) : null}
-                      </li>
-                    ))}
+                    {runEvidence.map((run) => {
+                      const runIdentifier = run.issue_id
+                        ? issueIdentifier(
+                            run.issue_id,
+                            story.links.find(
+                              (link) =>
+                                link.kind === "issue" && link.issue_id === run.issue_id,
+                            )?.issue_number,
+                            issuePrefix,
+                          )
+                        : "";
+                      const runKey = run.run_id || run.id;
+                      return (
+                        <li
+                          key={runKey}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border p-2"
+                        >
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <span className="truncate text-body font-medium">
+                              {run.title || run.run_id || run.id}
+                            </span>
+                            <span className="truncate text-caption text-muted-foreground">
+                              {run.run_id || run.id}
+                              {run.status ? ` · ${run.status}` : ""}
+                            </span>
+                          </div>
+                          {run.issue_id && runIdentifier ? (
+                            <AppLink
+                              href={p.issueDetail(
+                                issueRouteRef({
+                                  id: run.issue_id,
+                                  identifier: runIdentifier || run.issue_id,
+                                }),
+                              )}
+                              className="inline-flex items-center gap-1 text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                            >
+                              {t(($) => $.links.openRun)}
+                              <ExternalLink className="size-3.5" />
+                            </AppLink>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <span className="text-caption text-muted-foreground">
@@ -576,49 +732,31 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
               <CardTitle>{t(($) => $.evidence.title)}</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
+              {story.missing_evidence.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-caption text-muted-foreground">
+                    {t(($) => $.evidence.missing)}
+                  </span>
+                  {story.missing_evidence.map((kind) => (
+                    <ProofTypeBadge key={kind} type={kind} />
+                  ))}
+                </div>
+              ) : story.evidence.length > 0 ? (
+                <p className="text-caption text-muted-foreground">
+                  {t(($) => $.evidence.missingNone)}
+                </p>
+              ) : null}
               {story.evidence.length === 0 ? (
                 <p className="text-caption text-muted-foreground">{t(($) => $.evidence.none)}</p>
               ) : (
                 <ul className="flex flex-col gap-2">
-                  {story.evidence.map((proof, index) => (
-                    <ProofRow key={`${proof.type}-${proof.ref}-${index}`} proof={proof} />
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t(($) => $.evidence.checkRecords)}</CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2">
-              {story.check_records.length === 0 ? (
-                <p className="text-caption text-muted-foreground">
-                  {t(($) => $.evidence.noCheckRecords)}
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {story.check_records.map((record, index) => (
-                    <li
-                      key={`${record.id}-${index}`}
-                      className="flex flex-col gap-0.5 rounded-card border border-border p-2"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-body font-medium">
-                          {record.name || record.id || "—"}
-                        </span>
-                        {record.status ? <Badge variant="neutral">{record.status}</Badge> : null}
-                      </div>
-                      {record.note ? (
-                        <span className="text-caption text-muted-foreground">{record.note}</span>
-                      ) : null}
-                      {record.at ? (
-                        <span className="text-caption text-muted-foreground">
-                          {formatDateTime(record.at)}
-                        </span>
-                      ) : null}
-                    </li>
+                  {story.evidence.map((evidence, index) => (
+                    <EvidenceRow
+                      key={`${evidence.id}-${index}`}
+                      evidence={evidence}
+                      story={story}
+                      prefix={issuePrefix}
+                    />
                   ))}
                 </ul>
               )}
@@ -645,6 +783,9 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
 
       <LinkStoryDialog
         story={story}
+        mainIssue={mainIssue}
+        iterationLink={iterationLink}
+        releaseLink={releaseLink}
         open={linkOpen}
         onOpenChange={(open) => {
           setLinkOpen(open);
@@ -673,6 +814,8 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
 
       <DispatchStoryDialog
         story={story}
+        mainIssue={mainIssue}
+        subIssues={subIssues}
         open={dispatchOpen}
         onOpenChange={(open) => {
           setDispatchOpen(open);
@@ -730,6 +873,9 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
 
 function LinkStoryDialog({
   story,
+  mainIssue,
+  iterationLink,
+  releaseLink,
   open,
   onOpenChange,
   pending,
@@ -738,6 +884,9 @@ function LinkStoryDialog({
   onSubmit,
 }: {
   story: Story;
+  mainIssue: StoryLink | null;
+  iterationLink: StoryLink | null;
+  releaseLink: StoryLink | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pending: boolean;
@@ -751,28 +900,47 @@ function LinkStoryDialog({
   const [release, setRelease] = React.useState("");
   const [primary, setPrimary] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const initial = React.useRef({ issue: "", iteration: "", release: "", primary: false });
   const fieldId = React.useId();
 
   React.useEffect(() => {
     if (!open) return;
-    setIssue(story.links.issue?.identifier || story.links.issue?.id || "");
-    setIteration(story.iteration_id ?? "");
-    setRelease(story.release_id ?? "");
-    setPrimary(true);
+    const nextIssue = mainIssue?.issue_id ?? "";
+    const nextIteration = iterationLink?.iteration_id ?? "";
+    const nextRelease = releaseLink?.release_id ?? "";
+    const nextPrimary = !!mainIssue?.primary;
+    setIssue(nextIssue);
+    setIteration(nextIteration);
+    setRelease(nextRelease);
+    setPrimary(nextPrimary);
+    initial.current = { issue: nextIssue, iteration: nextIteration, release: nextRelease, primary: nextPrimary };
     setFormError(null);
-  }, [open, story]);
+  }, [open, mainIssue, iterationLink, releaseLink, story]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const input: StoryLinkInput = {};
-    if (issue.trim()) input.issue = issue.trim();
-    if (iteration.trim()) input.iteration = iteration.trim();
-    if (release.trim()) input.release = release.trim();
-    if (!input.issue && !input.iteration && !input.release) {
+    const issueValue = issue.trim();
+    const iterationValue = iteration.trim();
+    const releaseValue = release.trim();
+    if (primary && !issueValue) {
       setFormError(t(($) => $.linkForm.required));
       return;
     }
-    if (input.issue) input.primary = primary;
+    const input: StoryLinkInput = {};
+    const issueChanged = issueValue !== initial.current.issue;
+    const primaryChanged = primary !== initial.current.primary;
+    if (issueChanged) input.issue = issueValue || null;
+    if (issueValue && (issueChanged || primaryChanged)) input.primary = primary;
+    if (iterationValue !== initial.current.iteration) {
+      input.iteration = iterationValue || null;
+    }
+    if (releaseValue !== initial.current.release) {
+      input.release = releaseValue || null;
+    }
+    if (Object.keys(input).length === 0) {
+      setFormError(t(($) => $.linkForm.required));
+      return;
+    }
     setFormError(null);
     onSubmit(input);
   }
@@ -847,6 +1015,8 @@ function LinkStoryDialog({
 
 function DispatchStoryDialog({
   story,
+  mainIssue,
+  subIssues,
   open,
   onOpenChange,
   pending,
@@ -855,6 +1025,8 @@ function DispatchStoryDialog({
   onSubmit,
 }: {
   story: Story;
+  mainIssue: StoryLink | null;
+  subIssues: StoryLink[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pending: boolean;
@@ -866,16 +1038,27 @@ function DispatchStoryDialog({
   const [assigneeKind, setAssigneeKind] = React.useState<ReceiverKind>("agent");
   const [assigneeId, setAssigneeId] = React.useState("");
   const [stage, setStage] = React.useState("");
+  const [issue, setIssue] = React.useState("");
+  const [subIssueLines, setSubIssueLines] = React.useState("");
   const [formError, setFormError] = React.useState<string | null>(null);
+  const initial = React.useRef({ issue: "", subIssues: "" });
   const fieldId = React.useId();
 
   React.useEffect(() => {
     if (!open) return;
-    setAssigneeKind(story.dispatch?.assignee?.kind ?? "agent");
-    setAssigneeId(story.dispatch?.assignee?.id ?? "");
-    setStage(story.dispatch?.stage ?? "");
+    const nextIssue = mainIssue?.issue_id ?? "";
+    const nextSubIssues = subIssues
+      .map((link) => link.issue_id)
+      .filter((id): id is string => !!id)
+      .join("\n");
+    setAssigneeKind(story.dispatch.assignee_type === "user" ? "user" : "agent");
+    setAssigneeId(story.dispatch.assignee_id ?? "");
+    setStage(story.dispatch.stage ?? "");
+    setIssue(nextIssue);
+    setSubIssueLines(nextSubIssues);
+    initial.current = { issue: nextIssue, subIssues: nextSubIssues };
     setFormError(null);
-  }, [open, story]);
+  }, [open, story, mainIssue, subIssues]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -883,21 +1066,29 @@ function DispatchStoryDialog({
       setFormError(t(($) => $.dispatchForm.required));
       return;
     }
-    setFormError(null);
-    onSubmit({
+    const issueValue = issue.trim();
+    const subIssueIds = subIssueLines
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const input: StoryDispatchInput = {
       assignee: {
         kind: assigneeKind,
         id: assigneeId.trim(),
-        name: story.dispatch?.assignee?.id === assigneeId.trim() ? story.dispatch.assignee.name : null,
-        email: story.dispatch?.assignee?.id === assigneeId.trim() ? story.dispatch.assignee.email : null,
       },
       stage: stage.trim(),
-    });
+    };
+    if (issueValue && issueValue !== initial.current.issue) input.issue = issueValue;
+    if (subIssueIds.join("\n") !== initial.current.subIssues && subIssueIds.length > 0) {
+      input.sub_issues = subIssueIds;
+    }
+    setFormError(null);
+    onSubmit(input);
   }
 
   return (
     <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
-      <DialogContent>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t(($) => $.dispatchForm.title)}</DialogTitle>
           <DialogDescription>{t(($) => $.dispatchForm.desc)}</DialogDescription>
@@ -948,6 +1139,30 @@ function DispatchStoryDialog({
               placeholder={t(($) => $.dispatchForm.stagePlaceholder)}
               disabled={pending}
             />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${fieldId}-issue`}>{t(($) => $.dispatchForm.mainIssue)}</Label>
+            <Input
+              id={`${fieldId}-issue`}
+              value={issue}
+              onChange={(event) => setIssue(event.target.value)}
+              placeholder={t(($) => $.dispatchForm.mainIssuePlaceholder)}
+              disabled={pending}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${fieldId}-sub-issues`}>{t(($) => $.dispatchForm.subIssues)}</Label>
+            <Textarea
+              id={`${fieldId}-sub-issues`}
+              value={subIssueLines}
+              onChange={(event) => setSubIssueLines(event.target.value)}
+              placeholder={t(($) => $.dispatchForm.subIssuesPlaceholder)}
+              disabled={pending}
+              rows={2}
+            />
+            <p className="text-caption text-muted-foreground">
+              {t(($) => $.dispatchForm.subIssuesHint)}
+            </p>
           </div>
           <DialogFooter>
             <Button

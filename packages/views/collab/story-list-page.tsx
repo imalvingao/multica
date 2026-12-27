@@ -25,22 +25,16 @@ import {
 } from "@multica/ui/components/ui/table";
 import { collabStoriesOptions } from "@multica/core/collab/queries";
 import { useCreateStory } from "@multica/core/collab/mutations";
-import {
-  issueRouteRef,
-  paths,
-  useCurrentWorkspace,
-  useWorkspaceSlug,
-} from "@multica/core/paths";
-import type { StoryListParams } from "@multica/core/collab/schema";
+import { storyOwner, type StoryListParams } from "@multica/core/collab/schema";
+import { paths, useCurrentWorkspace, useWorkspaceSlug } from "@multica/core/paths";
 import { useNavigation, AppLink } from "../navigation";
 import { useT } from "../i18n";
-import { EmptyBlock, LoadingBlock, PageHeader } from "../tenant/shared";
+import { EmptyBlock, LoadingBlock, PageHeader, formatDateTime } from "../tenant/shared";
 import {
   CollabErrorNotice,
   OwnerLabel,
   StoryStateBadge,
   StoryTypeBadge,
-  hasAction,
   useCollabContext,
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
@@ -48,7 +42,6 @@ import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 const PAGE_SIZE = 20;
 
 type TypeFilter = "all" | "user_story" | "enabler_story";
-type OwnerFilter = "all" | "user" | "agent";
 
 export function StoryListPage() {
   const { t } = useT("collab");
@@ -68,7 +61,8 @@ export function StoryListPage() {
   const { push } = useNavigation();
 
   const [typeFilter, setTypeFilter] = React.useState<TypeFilter>("all");
-  const [ownerFilter, setOwnerFilter] = React.useState<OwnerFilter>("all");
+  const [ownerDraft, setOwnerDraft] = React.useState("");
+  const [ownerFilter, setOwnerFilter] = React.useState("");
   const [stateDraft, setStateDraft] = React.useState("");
   const [stateFilter, setStateFilter] = React.useState("");
   const [cursor, setCursor] = React.useState<string | undefined>(undefined);
@@ -97,7 +91,7 @@ export function StoryListPage() {
       limit: PAGE_SIZE,
       cursor,
       type: typeFilter === "all" ? undefined : typeFilter,
-      owner_kind: ownerFilter === "all" ? undefined : ownerFilter,
+      owner: ownerFilter || undefined,
       state: stateFilter || undefined,
     };
   }, [wsId, baseCtx.tenantId, cursor, typeFilter, ownerFilter, stateFilter]);
@@ -106,40 +100,39 @@ export function StoryListPage() {
   const createStory = useCreateStory(ctx);
 
   const items = stories.data?.items ?? [];
-  const allowed = stories.data?.allowed_actions ?? [];
-  const canCreate = hasAction(allowed, "story.create");
+  const canCreate = stories.isSuccess && !!baseCtx.tenantId && !!wsId;
   const nextCursor = stories.data?.next_cursor ?? null;
-  const filtersActive = typeFilter !== "all" || ownerFilter !== "all" || stateFilter.length > 0;
+  const filtersActive = typeFilter !== "all" || ownerFilter.length > 0 || stateFilter.length > 0;
   const pageNumber = cursorHistory.length + 1;
 
   function handleCreateSubmit(payload: StoryFormPayload) {
     setCreateError(null);
-    const scope = baseCtx.tenantId
-      ? wsId
-        ? { kind: "workspace" as const, tenant_id: baseCtx.tenantId, workspace_id: wsId }
-        : { kind: "tenant" as const, tenant_id: baseCtx.tenantId }
-      : undefined;
-    const input = {
-      title: payload.title,
-      description: payload.description,
-      type: payload.type,
-      epic_id: payload.epic_id,
-      owner: payload.owner,
-      solution_refs: payload.solution_refs,
-      criteria: payload.criteria,
-      custom: payload.custom,
-      ...(scope ? { scope } : {}),
-    };
-    createStory.mutate(input, {
-      onSuccess: (envelope) => {
-        setCreateOpen(false);
-        toast.success(t(($) => $.toast.created));
-        if (envelope.story.id) push(p.collabStoryDetail(envelope.story.id));
+    if (!baseCtx.tenantId || !wsId) return;
+    createStory.mutate(
+      {
+        scope: { kind: "workspace", tenant_id: baseCtx.tenantId, workspace_id: wsId },
+        title: payload.title,
+        description: payload.description,
+        type: payload.type,
+        epic: payload.epic,
+        owner: payload.owner,
+        solution_refs: payload.solution_refs,
+        criteria: payload.criteria,
+        custom: payload.custom,
+        ...(payload.state ? { state: payload.state } : {}),
+        ...(payload.progress != null ? { progress: payload.progress } : {}),
       },
-      onError: (error) => {
-        setCreateError(error);
+      {
+        onSuccess: (envelope) => {
+          setCreateOpen(false);
+          toast.success(t(($) => $.toast.created));
+          if (envelope.story.id) push(p.collabStoryDetail(envelope.story.id));
+        },
+        onError: (error) => {
+          setCreateError(error);
+        },
       },
-    });
+    );
   }
 
   return (
@@ -159,7 +152,7 @@ export function StoryListPage() {
               <RefreshCw className="size-4" />
               {t(($) => $.common.refresh)}
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!canCreate || !stories.data}>
+            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!canCreate}>
               <Plus className="size-4" />
               {t(($) => $.stories.new)}
             </Button>
@@ -197,31 +190,6 @@ export function StoryListPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-caption text-muted-foreground">{t(($) => $.filters.owner)}</span>
-              <Select
-                items={[
-                  { value: "all", label: t(($) => $.filters.allOwners) },
-                  { value: "user", label: t(($) => $.ownerKind.user) },
-                  { value: "agent", label: t(($) => $.ownerKind.agent) },
-                ]}
-                value={ownerFilter}
-                onValueChange={(value) => {
-                  const next = String(value);
-                  setOwnerFilter(next === "user" || next === "agent" ? next : "all");
-                  resetPaging();
-                }}
-              >
-                <SelectTrigger className="w-40" aria-label={t(($) => $.filters.owner)}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t(($) => $.filters.allOwners)}</SelectItem>
-                  <SelectItem value="user">{t(($) => $.ownerKind.user)}</SelectItem>
-                  <SelectItem value="agent">{t(($) => $.ownerKind.agent)}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
             <form
               className="flex items-end gap-2"
               onSubmit={(event) => {
@@ -230,6 +198,21 @@ export function StoryListPage() {
                 resetPaging();
               }}
             >
+              <div className="flex flex-col gap-1">
+                <label
+                  className="text-caption text-muted-foreground"
+                  htmlFor="collab-story-owner-filter"
+                >
+                  {t(($) => $.filters.owner)}
+                </label>
+                <Input
+                  id="collab-story-owner-filter"
+                  className="w-64"
+                  value={ownerDraft}
+                  onChange={(event) => setOwnerDraft(event.target.value)}
+                  placeholder={t(($) => $.filters.ownerPlaceholder)}
+                />
+              </div>
               <div className="flex flex-col gap-1">
                 <label
                   className="text-caption text-muted-foreground"
@@ -245,7 +228,16 @@ export function StoryListPage() {
                   placeholder={t(($) => $.filters.statePlaceholder)}
                 />
               </div>
-              <Button type="submit" variant="outline" size="sm">
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setOwnerFilter(ownerDraft.trim());
+                  setStateFilter(stateDraft.trim());
+                  resetPaging();
+                }}
+              >
                 {t(($) => $.filters.apply)}
               </Button>
             </form>
@@ -256,7 +248,8 @@ export function StoryListPage() {
                 size="sm"
                 onClick={() => {
                   setTypeFilter("all");
-                  setOwnerFilter("all");
+                  setOwnerDraft("");
+                  setOwnerFilter("");
                   setStateDraft("");
                   setStateFilter("");
                   resetPaging();
@@ -296,66 +289,47 @@ export function StoryListPage() {
                 <TableHead>{t(($) => $.table.state)}</TableHead>
                 <TableHead>{t(($) => $.table.owner)}</TableHead>
                 <TableHead>{t(($) => $.table.epic)}</TableHead>
-                <TableHead>{t(($) => $.table.iteration)}</TableHead>
-                <TableHead>{t(($) => $.table.release)}</TableHead>
-                <TableHead>{t(($) => $.table.linkedIssue)}</TableHead>
-                <TableHead>{t(($) => $.table.evidence)}</TableHead>
+                <TableHead>{t(($) => $.table.progress)}</TableHead>
+                <TableHead>{t(($) => $.table.updated)}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {items.map((story) => {
-                const mainIssue = story.links.issue;
-                return (
-                  <TableRow key={story.id}>
-                    <TableCell className="max-w-72">
-                      <AppLink
-                        href={p.collabStoryDetail(story.id)}
-                        className="flex flex-col gap-0.5 rounded-button outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-                      >
+              {items.map((story) => (
+                <TableRow key={story.id}>
+                  <TableCell className="max-w-72">
+                    <AppLink
+                      href={p.collabStoryDetail(story.id)}
+                      className="flex flex-col gap-0.5 rounded-button outline-none hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                    >
+                      <span className="flex items-center gap-2">
                         <span className="truncate font-medium">{story.title || story.id}</span>
-                        <span className="text-caption text-muted-foreground">
-                          {story.code || story.id}
-                        </span>
-                      </AppLink>
-                    </TableCell>
-                    <TableCell>
-                      <StoryTypeBadge type={story.type} />
-                    </TableCell>
-                    <TableCell>
-                      <StoryStateBadge story={story} />
-                    </TableCell>
-                    <TableCell className="max-w-48">
-                      <OwnerLabel owner={story.owner} />
-                    </TableCell>
-                    <TableCell className="max-w-40 truncate text-caption">
-                      {story.epic?.title || story.epic_id || "—"}
-                    </TableCell>
-                    <TableCell className="max-w-40 truncate text-caption">
-                      {story.links.iteration?.title || story.iteration_id || "—"}
-                    </TableCell>
-                    <TableCell className="max-w-40 truncate text-caption">
-                      {story.links.release?.title || story.release_id || "—"}
-                    </TableCell>
-                    <TableCell>
-                      {mainIssue ? (
-                        <AppLink
-                          href={p.issueDetail(issueRouteRef(mainIssue))}
-                          className="text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                        >
-                          {mainIssue.identifier || mainIssue.id}
-                        </AppLink>
-                      ) : (
-                        <span className="text-caption text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={story.evidence.length > 0 ? "info" : "neutral"}>
-                        {story.evidence.length}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+                        {story.stale ? (
+                          <Badge variant="warning">{t(($) => $.table.stale)}</Badge>
+                        ) : null}
+                      </span>
+                      <span className="truncate text-caption text-muted-foreground">
+                        {story.code || story.id}
+                      </span>
+                    </AppLink>
+                  </TableCell>
+                  <TableCell>
+                    <StoryTypeBadge type={story.type} />
+                  </TableCell>
+                  <TableCell>
+                    <StoryStateBadge state={story.state} />
+                  </TableCell>
+                  <TableCell className="max-w-48 overflow-hidden">
+                    <OwnerLabel owner={storyOwner(story)} />
+                  </TableCell>
+                  <TableCell className="max-w-48 truncate font-mono text-caption">
+                    {story.epic || story.epic_id || "—"}
+                  </TableCell>
+                  <TableCell className="text-caption">{story.progress}%</TableCell>
+                  <TableCell className="text-caption text-muted-foreground">
+                    {story.updated_at ? formatDateTime(story.updated_at) : "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
           <div className="flex items-center justify-between gap-2">

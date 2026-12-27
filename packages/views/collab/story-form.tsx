@@ -24,9 +24,9 @@ import {
   formatSolutionRefLines,
   parseCustomFields,
   parseSolutionRefLines,
+  storyOwner,
   type Receiver,
   type ReceiverKind,
-  type SolutionRef,
   type Story,
   type StoryType,
 } from "@multica/core/collab/schema";
@@ -35,14 +35,15 @@ import { CollabErrorNotice, InlineSpinner } from "./shared";
 
 export interface StoryFormPayload {
   title: string;
-  description: string | null;
+  description: string;
   type: StoryType;
-  epic_id: string;
+  epic: string;
   owner: Receiver;
-  solution_refs: SolutionRef[];
+  solution_refs: string[];
   criteria: string[];
   custom: Record<string, unknown>;
   state?: string;
+  progress?: number;
 }
 
 function initialCustom(story: Story | null | undefined): string {
@@ -76,38 +77,54 @@ export function StoryFormDialog({
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [type, setType] = React.useState<StoryType>("user_story");
-  const [epicId, setEpicId] = React.useState("");
+  const [epic, setEpic] = React.useState("");
   const [ownerKind, setOwnerKind] = React.useState<ReceiverKind>("user");
   const [ownerId, setOwnerId] = React.useState("");
   const [solutionRefs, setSolutionRefs] = React.useState("");
   const [criteria, setCriteria] = React.useState("");
   const [custom, setCustom] = React.useState("");
   const [state, setState] = React.useState("");
+  const [progress, setProgress] = React.useState("");
   const [formError, setFormError] = React.useState<string | null>(null);
   const fieldId = React.useId();
 
   React.useEffect(() => {
     if (!open) return;
+    const owner = story ? storyOwner(story) : null;
     setTitle(story?.title ?? "");
     setDescription(story?.description ?? "");
     setType(story?.type === "enabler_story" ? "enabler_story" : "user_story");
-    setEpicId(story?.epic_id ?? story?.epic?.id ?? "");
-    setOwnerKind(story?.owner.kind === "agent" ? "agent" : "user");
-    setOwnerId(story?.owner.id ?? "");
+    setEpic(story?.epic || story?.epic_id || "");
+    setOwnerKind(owner?.kind === "agent" ? "agent" : "user");
+    setOwnerId(owner?.id ?? "");
     setSolutionRefs(story ? formatSolutionRefLines(story.solution_refs) : "");
     setCriteria(story ? story.criteria.join("\n") : "");
     setCustom(initialCustom(story));
     setState(story?.state ?? "");
+    setProgress(story ? String(story.progress ?? 0) : "0");
     setFormError(null);
   }, [open, story]);
 
-  const stateOptions = story?.state_options ?? [];
-
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!title.trim() || !epicId.trim() || !ownerId.trim()) {
+    if (editing) {
+      if (!title.trim() || !ownerId.trim()) {
+        setFormError(t(($) => $.form.requiredEdit));
+        return;
+      }
+    } else if (!title.trim() || !epic.trim() || !ownerId.trim()) {
       setFormError(t(($) => $.form.required));
       return;
+    }
+    const trimmedProgress = progress.trim();
+    let parsedProgress: number | undefined;
+    if (trimmedProgress !== "") {
+      const value = Number(trimmedProgress);
+      if (!Number.isInteger(value) || value < 0 || value > 100) {
+        setFormError(t(($) => $.form.invalidProgress));
+        return;
+      }
+      parsedProgress = value;
     }
     const parsedCustom = parseCustomFields(custom);
     if ("error" in parsedCustom) {
@@ -117,10 +134,10 @@ export function StoryFormDialog({
     setFormError(null);
     const payload: StoryFormPayload = {
       title: title.trim(),
-      description: description.trim() ? description.trim() : null,
+      description: description.trim(),
       type,
-      epic_id: epicId.trim(),
-      owner: { kind: ownerKind, id: ownerId.trim(), name: story?.owner.id === ownerId.trim() ? story.owner.name : null, email: story?.owner.id === ownerId.trim() ? story.owner.email : null },
+      epic: epic.trim(),
+      owner: { kind: ownerKind, id: ownerId.trim() },
       solution_refs: parseSolutionRefLines(solutionRefs),
       criteria: criteria
         .split(/\r?\n/)
@@ -128,7 +145,8 @@ export function StoryFormDialog({
         .filter((line) => line.length > 0),
       custom: parsedCustom.value,
     };
-    if (editing) payload.state = state.trim();
+    if (state.trim()) payload.state = state.trim();
+    if (parsedProgress != null) payload.progress = parsedProgress;
     onSubmit(payload);
   }
 
@@ -195,12 +213,18 @@ export function StoryFormDialog({
               <Label htmlFor={`${fieldId}-epic`}>{t(($) => $.form.epic)}</Label>
               <Input
                 id={`${fieldId}-epic`}
-                value={epicId}
-                onChange={(event) => setEpicId(event.target.value)}
+                value={epic}
+                onChange={(event) => setEpic(event.target.value)}
                 placeholder={t(($) => $.form.epicPlaceholder)}
-                disabled={pending}
+                disabled={pending || editing}
+                readOnly={editing}
                 required
               />
+              {editing ? (
+                <p className="text-caption text-muted-foreground">
+                  {t(($) => $.form.epicImmutable)}
+                </p>
+              ) : null}
             </div>
           </div>
           <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
@@ -238,41 +262,28 @@ export function StoryFormDialog({
               />
             </div>
           </div>
-          {editing ? (
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${fieldId}-state`}>{t(($) => $.form.state)}</Label>
-              {stateOptions.length > 0 ? (
-                <Select
-                  items={stateOptions.map((option) => ({
-                    value: option.key,
-                    label: option.label || option.key,
-                  }))}
-                  value={state || stateOptions[0]?.key || ""}
-                  onValueChange={(value) => setState(String(value))}
-                  disabled={pending}
-                >
-                  <SelectTrigger id={`${fieldId}-state`} className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {stateOptions.map((option) => (
-                      <SelectItem key={option.key} value={option.key}>
-                        {option.label || option.key}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Input
-                  id={`${fieldId}-state`}
-                  value={state}
-                  onChange={(event) => setState(event.target.value)}
-                  placeholder={t(($) => $.form.statePlaceholder)}
-                  disabled={pending}
-                />
-              )}
+              <Input
+                id={`${fieldId}-state`}
+                value={state}
+                onChange={(event) => setState(event.target.value)}
+                placeholder={t(($) => $.form.statePlaceholder)}
+                disabled={pending}
+              />
             </div>
-          ) : null}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${fieldId}-progress`}>{t(($) => $.form.progress)}</Label>
+              <Input
+                id={`${fieldId}-progress`}
+                value={progress}
+                onChange={(event) => setProgress(event.target.value)}
+                inputMode="numeric"
+                disabled={pending}
+              />
+            </div>
+          </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-solution-refs`}>{t(($) => $.form.solutionRefs)}</Label>
             <Textarea
