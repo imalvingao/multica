@@ -5,6 +5,8 @@
   "forbiddenDesc": "Template changes require tenant admin, workspace owner/admin, or project lead permission.",
   "refreshPermissions": "Refresh permissions",
   "scope": "Scope",
+  "projectContext": "Project context",
+  "projectContextWorkspaceOnly": "Workspace only",
   "scopeLabel": {
     "tenant": "Tenant default",
     "workspace": "Workspace",
@@ -33,7 +35,7 @@
     "noneEffective": "No active version",
     "noOwnVersions": "No versions in this scope",
     "activeStack": "Active versions: {{versions}}",
-    "shadowed": "Also active in wider scopes: {{items}}"
+    "shadowed": "Overridden here — active in wider scopes: {{items}}"
   },
   "list": {
     "title": "Templates",
@@ -141,7 +143,7 @@
     "codePlaceholder": "feature",
     "codeHint": "Lowercase letters, digits, hyphens and underscores; starts with a letter.",
     "name": "Display name",
-    "nameHint": "Shown in lists and pickers. Required when updating a draft.",
+    "nameHint": "Shown in lists and pickers. Required.",
     "scope": "Scope"
   },
   "statesTab": {
@@ -156,7 +158,9 @@
     "terminal": "Terminal",
     "editableFields": "Editable fields in this state",
     "visibleFields": "Visible fields in this state",
-    "remove": "Remove state"
+    "remove": "Remove state",
+    "editableFieldsHint": "Empty means no field is editable in this state.",
+    "visibleFieldsHint": "Empty means all fields are visible in this state."
   },
   "transitionsTab": {
     "title": "Transition matrix",
@@ -187,7 +191,8 @@
     "receiverUserIdsHint": "Comma-separated canonical UUIDs; optional narrowing within the selected receiver kinds.",
     "editableFields": "Editable fields",
     "remove": "Remove transition",
-    "removeDefault": "Remove default"
+    "removeDefault": "Remove default",
+    "editableFieldsHint": "Empty means no field is editable on this transition."
   },
   "fieldsTab": {
     "title": "Fields & required",

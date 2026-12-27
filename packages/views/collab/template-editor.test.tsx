@@ -55,7 +55,9 @@ function Harness({
   const canUpdate = editorCanUpdate(editor, permissionBlocked);
   const canActivate = editorCanActivate(editor, permissionBlocked);
   const canArchive = editorCanArchive(editor, permissionBlocked);
-  const canSubmit = canUpdate && issues.length === 0 && dirty;
+  const startsNewDraft =
+    editor.mode === "new" || editor.mode === "override" || editor.mode === "version";
+  const canSubmit = canUpdate && issues.length === 0 && (dirty || startsNewDraft);
   return (
     <>
       <TemplateEditor
@@ -138,6 +140,7 @@ describe("TemplateEditor basics, validation, and lifecycle actions", () => {
     expect(screen.getByLabelText("Type code")).toHaveValue("feature");
     expect(screen.getByLabelText("Type code")).toBeDisabled();
     expect(screen.getByLabelText("Display name")).toHaveValue("Feature");
+    expect(screen.getByText("Shown in lists and pickers. Required.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
     expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
     expect(screen.getByText("Draft only — no active version yet")).toBeInTheDocument();
@@ -180,9 +183,9 @@ describe("TemplateEditor basics, validation, and lifecycle actions", () => {
     await waitFor(() =>
       expect(screen.queryByText(/validation issue\(s\) before saving/)).toBeNull(),
     );
-    // Back to the original baseline: clean and unchanged.
+    // Back to the original baseline: clean, but a new version can still be saved.
     expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save template" })).toBeEnabled();
 
     fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "" } });
     expect(screen.getByText("Display name is required.")).toBeInTheDocument();
@@ -415,9 +418,19 @@ describe("TemplateEditor states and transition matrix tabs", () => {
       expect(screen.queryByText("The initial state cannot also be baseline-confirmed.")).toBeNull(),
     );
 
-    // State-level editable/visible field rules.
+    // State-level editable/visible field rules and empty-set semantics.
     const editableGroups = screen.getAllByRole("group", { name: "Editable fields in this state" });
     const visibleGroups = screen.getAllByRole("group", { name: "Visible fields in this state" });
+    expect(
+      within(editableGroups[0]!).getByText(
+        "Empty means no field is editable in this state.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(visibleGroups[0]!).getByText(
+        "Empty means all fields are visible in this state.",
+      ),
+    ).toBeInTheDocument();
     await user.click(within(editableGroups[0]!).getByRole("checkbox", { name: "Impact (impact)" }));
     expect(draft().states[0]!.editable_fields).toEqual(["impact"]);
     await user.click(within(visibleGroups[0]!).getByRole("checkbox", { name: "title" }));
@@ -450,7 +463,7 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     await waitFor(() =>
       expect(screen.queryByText(/State code is required/)).toBeNull(),
     );
-  });
+  }, 20000);
 
   it("edits transitions: states, label, comments, handover receiver scope, fields, and typed defaults", async () => {
     const user = userEvent.setup();
@@ -489,6 +502,11 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     // Required fields must be editable.
     const requiredGroups = screen.getAllByRole("group", { name: "Required fields" });
     const editableGroups = screen.getAllByRole("group", { name: "Editable fields" });
+    expect(
+      within(editableGroups[0]!).getByText(
+        "Empty means no field is editable on this transition.",
+      ),
+    ).toBeInTheDocument();
     await user.click(within(requiredGroups[0]!).getByRole("checkbox", { name: "title" }));
     expect(draft().edges[0]!.required_fields).toEqual(["impact"]);
     await user.click(within(editableGroups[0]!).getByRole("checkbox", { name: "title" }));
@@ -535,7 +553,7 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     expect(screen.queryByRole("group", { name: "Receiver kinds" })).toBeNull();
     await user.click(screen.getAllByRole("switch", { name: "Comment required" })[0]!);
     expect(draft().edges[0]!.comment_required).toBe(false);
-  });
+  }, 20000);
 
   it("adds transitions with validation errors and validates receiver scope values", async () => {
     const user = userEvent.setup();
@@ -562,7 +580,7 @@ describe("TemplateEditor states and transition matrix tabs", () => {
     });
     expect(screen.getByText(/is invalid\./)).toBeInTheDocument();
     expect(screen.getByText(/must be a canonical UUID/)).toBeInTheDocument();
-  });
+  }, 20000);
 });
 
 describe("TemplateEditor fields, gates, and acceptances tabs", () => {

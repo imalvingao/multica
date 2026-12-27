@@ -63,7 +63,9 @@ import {
 } from "@multica/core/collab";
 import { useCurrentMember } from "@multica/core/permissions";
 import { useCurrentWorkspace } from "@multica/core/paths";
+import { projectListOptions } from "@multica/core/projects/queries";
 import { useCurrentTenantId, tenantQueryKey } from "@multica/core/tenant/store";
+import { myTenantsOptions } from "@multica/core/tenant/queries";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { useT } from "../i18n";
 import { TenantConsoleShell } from "../tenant/shell";
@@ -253,12 +255,14 @@ export function CollabTemplatesPage({
   const canUpdate = editorCanUpdate(editor, permissionBlocked);
   const canActivate = editorCanActivate(editor, permissionBlocked);
   const canArchive = editorCanArchive(editor, permissionBlocked);
+  const startsNewDraft =
+    editor?.mode === "new" || editor?.mode === "override" || editor?.mode === "version";
   const canSubmit =
     !!editor &&
     canUpdate &&
     !pending &&
     issues.length === 0 &&
-    dirty;
+    (dirty || startsNewDraft);
   const isLoading = effectiveQuery.isLoading || versionsQuery.isLoading;
   const loadError = effectiveQuery.error ?? versionsQuery.error;
 
@@ -1081,13 +1085,33 @@ export function TenantCollabTemplatesPage({ tenantId }: { tenantId: string }) {
   );
 }
 
+const WORKSPACE_ONLY_PROJECT = "__workspace_only__";
+
 export function WorkspaceCollabTemplatesPage() {
   const workspace = useCurrentWorkspace();
   const tenantId = useCurrentTenantId();
   const queryClient = useQueryClient();
   const member = useCurrentMember(workspace?.id ?? "");
-  const canEditWorkspace = member.role === "owner" || member.role === "admin";
   const { t } = useT("collab");
+  const [projectId, setProjectId] = React.useState<string | null>(null);
+
+  const projectsQuery = useQuery({
+    ...projectListOptions(workspace?.id ?? ""),
+    enabled: !!workspace?.id,
+  });
+  const tenantsQuery = useQuery({
+    ...myTenantsOptions(),
+    enabled: !!workspace?.id && !!tenantId,
+  });
+  const projects = React.useMemo(
+    () => (projectsQuery.data ?? []).filter((project) => !project.archived_at),
+    [projectsQuery.data],
+  );
+  const selectedProject = projects.find((project) => project.id === projectId) ?? null;
+
+  React.useEffect(() => {
+    setProjectId(null);
+  }, [workspace?.id]);
 
   if (!workspace || !tenantId) {
     return (
@@ -1099,15 +1123,68 @@ export function WorkspaceCollabTemplatesPage() {
     );
   }
 
+  const isTenantAdmin = (tenantsQuery.data ?? []).some(
+    (tenant) =>
+      tenant.id === tenantId &&
+      tenant.role === "admin" &&
+      !tenant.pending &&
+      tenant.workspace_ids.includes(workspace.id),
+  );
+  const canEditWorkspace =
+    isTenantAdmin || member.role === "owner" || member.role === "admin";
+  const canEditProject =
+    !!selectedProject &&
+    (canEditWorkspace ||
+      isTenantAdmin ||
+      (selectedProject.lead_type === "member" &&
+        selectedProject.lead_id === member.userId));
+  const projectItems = [
+    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
+    ...projects.map((project) => ({
+      value: project.id,
+      label: project.title.trim() || project.id,
+    })),
+  ];
+
   return (
     <div className="mx-auto w-full max-w-6xl px-6 py-6">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <span className="text-caption text-muted-foreground">
+          {t(($) => $.projectContext)}
+        </span>
+        <Select
+          items={projectItems}
+          value={selectedProject?.id ?? WORKSPACE_ONLY_PROJECT}
+          onValueChange={(value) => {
+            const next = String(value ?? WORKSPACE_ONLY_PROJECT);
+            setProjectId(next === WORKSPACE_ONLY_PROJECT ? null : next);
+          }}
+        >
+          <SelectTrigger
+            aria-label={t(($) => $.projectContext)}
+            className="w-64"
+            disabled={projectsQuery.isLoading}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {projectItems.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <CollabTemplatesPage
+        key={selectedProject?.id ?? WORKSPACE_ONLY_PROJECT}
         tenantId={tenantId}
         workspaceId={workspace.id}
+        projectId={selectedProject?.id ?? null}
         scopePermissions={{
           tenant: false,
           workspace: canEditWorkspace,
-          project: false,
+          project: canEditProject,
         }}
         onPermissionRefresh={() => {
           void queryClient.invalidateQueries({

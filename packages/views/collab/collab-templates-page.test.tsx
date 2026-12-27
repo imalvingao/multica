@@ -142,6 +142,43 @@ describe("CollabTemplatesPage inheritance, overrides, and scope isolation", () =
     }
   });
 
+  it("saves an override without modifying the inherited configuration", async () => {
+    const user = userEvent.setup();
+    const mock = setMock({
+      templates: [
+        makeFeatureRecord("tpl-tenant", TENANT_SCOPE, { rev: 3, version: 1 }),
+      ],
+    });
+    renderPage({
+      workspaceId: "ws1",
+      scopePermissions: { tenant: false, workspace: true },
+    });
+
+    expect(await screen.findByText("Inherited template preview")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Override in this scope" }));
+    expect(await screen.findByText("Create override from Tenant default")).toBeInTheDocument();
+    expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save template" });
+    expect(save).toBeEnabled();
+
+    await user.click(save);
+    await waitFor(() =>
+      expect(mock.calls.some((call) => call.method === "createTemplate")).toBe(true),
+    );
+    const createCall = mock.calls.find((call) => call.method === "createTemplate");
+    expect(createCall?.config).toMatchObject({
+      scope: {
+        kind: "workspace",
+        tenant_id: "t1",
+        workspace_id: "ws1",
+        project_id: null,
+      },
+      type: "feature",
+      name: "Feature",
+    });
+    expect(createCall?.options?.idempotencyKey).toBeTruthy();
+  });
+
   it("creates an override in the workspace, activates it, and isolates descendants and siblings", async () => {
     const user = userEvent.setup();
     const mock = setMock({
@@ -515,6 +552,56 @@ describe("CollabTemplatesPage lifecycle, version stack, and deactivation preview
     ).toBeGreaterThan(0);
   });
 
+  it("saves and activates an unchanged new version copied from an archived template", async () => {
+    const user = userEvent.setup();
+    const mock = setMock({
+      templates: [
+        makeFeatureRecord("tpl-arch", WORKSPACE_SCOPE, {
+          rev: 2,
+          version: 1,
+          state: "archived",
+        }),
+      ],
+    });
+    renderPage({
+      workspaceId: "ws1",
+      scopePermissions: { tenant: false, workspace: true },
+    });
+
+    await screen.findByText("No active version");
+    await user.click(within(rowFor("Feature")).getByRole("button", { name: "v1 · Archived" }));
+    expect(await screen.findByText("Archived template Feature")).toBeInTheDocument();
+    await user.click(within(rowFor("Feature")).getByRole("button", { name: "New version" }));
+    expect(await screen.findByText("New version of Feature")).toBeInTheDocument();
+    expect(screen.getByText("No unsaved changes")).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save template" });
+    expect(save).toBeEnabled();
+
+    await user.click(save);
+    await waitFor(() =>
+      expect(mock.calls.some((call) => call.method === "createTemplate")).toBe(true),
+    );
+    const createCall = mock.calls.find((call) => call.method === "createTemplate");
+    expect(createCall?.config).toMatchObject({
+      scope: {
+        kind: "workspace",
+        tenant_id: "t1",
+        workspace_id: "ws1",
+        project_id: null,
+      },
+      type: "feature",
+      name: "Feature",
+    });
+    const created = mock.templates.find((record) => record.version === 2);
+    expect(created).toMatchObject({ state: "draft", version: 2, name: "Feature" });
+
+    await user.click(screen.getByRole("button", { name: "Activate" }));
+    expect(await screen.findByText("Active template Feature")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mock.templates.find((record) => record.id === created?.id)?.state).toBe("active"),
+    );
+  });
+
   it("previews inherited, unchanged, and no-effective fallbacks when deactivating", async () => {
     const user = userEvent.setup();
     let mock = setMock({
@@ -528,7 +615,11 @@ describe("CollabTemplatesPage lifecycle, version stack, and deactivation preview
       scopePermissions: { tenant: false, workspace: true },
     });
     await screen.findByText("Active template Feature");
-    expect(within(rowFor("Feature")).getByText("Also active in wider scopes: Tenant default v3")).toBeInTheDocument();
+    expect(
+      within(rowFor("Feature")).getByText(
+        "Overridden here — active in wider scopes: Tenant default v3",
+      ),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Deactivate" }));
     expect(await screen.findByText("Deactivate this active version?")).toBeInTheDocument();
     expect(

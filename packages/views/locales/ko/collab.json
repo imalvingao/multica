@@ -5,6 +5,8 @@
   "forbiddenDesc": "Template changes require tenant admin, workspace owner/admin, or project lead permission.",
   "refreshPermissions": "Refresh permissions",
   "scope": "Scope",
+  "projectContext": "프로젝트 컨텍스트",
+  "projectContextWorkspaceOnly": "워크스페이스만",
   "scopeLabel": {
     "tenant": "Tenant default",
     "workspace": "Workspace",
@@ -33,7 +35,7 @@
     "noneEffective": "No active version",
     "noOwnVersions": "No versions in this scope",
     "activeStack": "Active versions: {{versions}}",
-    "shadowed": "Also active in wider scopes: {{items}}"
+    "shadowed": "여기서 재정의됨 — 상위 스코프에서 활성: {{items}}"
   },
   "list": {
     "title": "Templates",
@@ -141,7 +143,7 @@
     "codePlaceholder": "feature",
     "codeHint": "Lowercase letters, digits and underscores; starts with a letter.",
     "name": "Display name",
-    "nameHint": "Shown in lists and pickers. Required when updating a draft.",
+    "nameHint": "목록과 선택기에 표시됩니다. 필수입니다.",
     "scope": "Scope"
   },
   "statesTab": {
@@ -156,7 +158,9 @@
     "terminal": "Terminal",
     "editableFields": "Editable fields in this state",
     "visibleFields": "Visible fields in this state",
-    "remove": "Remove state"
+    "remove": "Remove state",
+    "editableFieldsHint": "비어 있으면 이 상태에서 편집할 수 있는 필드가 없습니다.",
+    "visibleFieldsHint": "비어 있으면 이 상태에서 모든 필드가 표시됩니다."
   },
   "transitionsTab": {
     "title": "Transition matrix",
@@ -187,7 +191,8 @@
     "receiverUserIdsHint": "Comma-separated canonical UUIDs; optional narrowing within the selected receiver kinds.",
     "editableFields": "Editable in target state",
     "remove": "Remove transition",
-    "removeDefault": "기본값 제거"
+    "removeDefault": "기본값 제거",
+    "editableFieldsHint": "비어 있으면 이 전이에서 편집할 수 있는 필드가 없습니다."
   },
   "fieldsTab": {
     "title": "Fields & required",

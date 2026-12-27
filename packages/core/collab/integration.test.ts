@@ -26,6 +26,7 @@ const IDS = {
   wsA1: "00000000-0000-4000-8000-000000001101",
   wsA2: "00000000-0000-4000-8000-000000001102",
   projA1: "00000000-0000-4000-8000-000000001201",
+  projA2: "00000000-0000-4000-8000-000000001202",
   adminA: "00000000-0000-4000-8000-000000002101",
   leadA: "00000000-0000-4000-8000-000000002102",
   memberA: "00000000-0000-4000-8000-000000002103",
@@ -44,12 +45,13 @@ function useIdentity(userId: string, tenantId: string = IDS.tenantA): ApiClient 
 function scopeFor(
   kind: "tenant" | "workspace" | "project",
   workspaceId: string = IDS.wsA1,
+  projectId: string = IDS.projA1,
 ): CollabScope {
   if (kind === "tenant") return makeCollabScope("tenant", IDS.tenantA);
   if (kind === "workspace") {
     return makeCollabScope("workspace", IDS.tenantA, workspaceId);
   }
-  return makeCollabScope("project", IDS.tenantA, workspaceId, IDS.projA1);
+  return makeCollabScope("project", IDS.tenantA, workspaceId, projectId);
 }
 
 function validConfig(scope: CollabScope, type: string, name: string): CollabTemplateConfig {
@@ -460,6 +462,30 @@ describeIntegration("collab template API live integration", () => {
       type,
     });
     expect(projectVersions.items.map((item) => item.id)).toEqual([projActive.id]);
+
+    // A sibling project in the same workspace still inherits the workspace override.
+    const siblingProject = scopeFor("project", IDS.wsA1, IDS.projA2);
+    const siblingProjectEffective = await api.listTemplates({
+      scope: siblingProject,
+      view: "effective",
+      type,
+    });
+    expect(siblingProjectEffective.items).toHaveLength(1);
+    expect(siblingProjectEffective.items[0]).toMatchObject({
+      id: wsActive.id,
+      inherited: true,
+      scope: workspace,
+      source_scope: workspace,
+    });
+    expect(siblingProjectEffective.items[0]!.shadowed).toEqual([
+      { scope: tenant, template_id: tenantActive.id, version: tenantActive.version },
+    ]);
+    const siblingProjectVersions = await api.listTemplates({
+      scope: siblingProject,
+      view: "versions",
+      type,
+    });
+    expect(siblingProjectVersions.items).toEqual([]);
 
     // Deactivating the active project override falls back to the workspace override.
     const projArchived = await api.archiveActiveTemplate(projActive.id, {

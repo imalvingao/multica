@@ -151,12 +151,14 @@ function fieldOptionList(draft: CollabTemplateConfig): Array<{ key: string; labe
 
 function FieldChecklist({
   label,
+  hint,
   options,
   selected,
   readOnly,
   onChange,
 }: {
   label: string;
+  hint?: string;
   options: Array<{ key: string; label: string }>;
   selected: string[];
   readOnly: boolean;
@@ -165,6 +167,7 @@ function FieldChecklist({
   return (
     <div className="flex flex-col gap-1.5" role="group" aria-label={label}>
       <span className="text-caption font-medium">{label}</span>
+      {hint ? <span className="text-caption text-muted-foreground">{hint}</span> : null}
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         {options.map((option) => (
           <label key={option.key} className="flex items-center gap-2 text-caption">
@@ -872,6 +875,7 @@ function StatesTab({
                 <div className="grid gap-3 sm:grid-cols-2">
                   <FieldChecklist
                     label={t(($) => $.statesTab.editableFields)}
+                    hint={t(($) => $.statesTab.editableFieldsHint)}
                     options={fieldOptions}
                     selected={state.editable_fields}
                     readOnly={readOnly}
@@ -883,6 +887,7 @@ function StatesTab({
                   />
                   <FieldChecklist
                     label={t(($) => $.statesTab.visibleFields)}
+                    hint={t(($) => $.statesTab.visibleFieldsHint)}
                     options={fieldOptions}
                     selected={state.visible_fields}
                     readOnly={readOnly}
@@ -1227,6 +1232,7 @@ function TransitionsTab({
                 />
                 <FieldChecklist
                   label={t(($) => $.transitionsTab.editableFields)}
+                  hint={t(($) => $.transitionsTab.editableFieldsHint)}
                   options={fieldOptions}
                   selected={edge.editable_fields}
                   readOnly={readOnly}

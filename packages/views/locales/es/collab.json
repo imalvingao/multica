@@ -5,6 +5,8 @@
   "forbiddenDesc": "Template changes require tenant admin, workspace owner/admin, or project lead permission.",
   "refreshPermissions": "Refresh permissions",
   "scope": "Scope",
+  "projectContext": "Contexto del proyecto",
+  "projectContextWorkspaceOnly": "Solo espacio de trabajo",
   "scopeLabel": {
     "tenant": "Tenant default",
     "workspace": "Workspace",
@@ -33,7 +35,7 @@
     "noneEffective": "No active version",
     "noOwnVersions": "No versions in this scope",
     "activeStack": "Active versions: {{versions}}",
-    "shadowed": "Also active in wider scopes: {{items}}"
+    "shadowed": "Anuladas aquí — activas en ámbitos más amplios: {{items}}"
   },
   "list": {
     "title": "Templates",
@@ -141,7 +143,7 @@
     "codePlaceholder": "feature",
     "codeHint": "Lowercase letters, digits and underscores; starts with a letter.",
     "name": "Display name",
-    "nameHint": "Shown in lists and pickers. Required when updating a draft.",
+    "nameHint": "Se muestra en listas y selectores. Obligatorio.",
     "scope": "Scope"
   },
   "statesTab": {
@@ -156,7 +158,9 @@
     "terminal": "Terminal",
     "editableFields": "Editable fields in this state",
     "visibleFields": "Visible fields in this state",
-    "remove": "Remove state"
+    "remove": "Remove state",
+    "editableFieldsHint": "Vacío significa que ningún campo es editable en este estado.",
+    "visibleFieldsHint": "Vacío significa que todos los campos son visibles en este estado."
   },
   "transitionsTab": {
     "title": "Transition matrix",
@@ -187,7 +191,8 @@
     "receiverUserIdsHint": "Comma-separated canonical UUIDs; optional narrowing within the selected receiver kinds.",
     "editableFields": "Editable in target state",
     "remove": "Remove transition",
-    "removeDefault": "Quitar valor predeterminado"
+    "removeDefault": "Quitar valor predeterminado",
+    "editableFieldsHint": "Vacío significa que ningún campo es editable en esta transición."
   },
   "fieldsTab": {
     "title": "Fields & required",
