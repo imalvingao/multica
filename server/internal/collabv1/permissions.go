@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -825,11 +826,15 @@ func (a *Authorizer) AuthorizeScopeChange(ctx context.Context, id Identity, req 
 	}
 	for _, related := range req.RelatedScopes {
 		if assocErr := ValidateAssociationScopes(req.NewScope, related); assocErr != nil {
-			a.audit(ctx, id, perm, req.NewScope, req.Target, "denied", assocErr.Code, map[string]any{
+			extras := map[string]any{
 				"old_scope": oldScope.ScopeKey(),
 				"new_scope": req.NewScope.ScopeKey(),
 				"relation":  "edge",
-			})
+			}
+			if related.TenantID != "" && related.TenantID != oldScope.TenantID {
+				extras["cross_tenant"] = true
+			}
+			a.audit(ctx, id, perm, req.NewScope, req.Target, "denied", assocErr.Code, extras)
 			return Access{}, assocErr
 		}
 	}
@@ -1121,25 +1126,38 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 	if a == nil || a.Audit == nil {
 		return
 	}
-	// Never write another tenant's identifiers into the caller's audit
-	// record. Human callers with no resolved membership have no tenant
-	// attribution: their denials use an empty tenant scope and never the
-	// requested/target tenant. Cross-tenant denials are recorded under the
-	// caller tenant with only desensitized metadata.
-	unresolvedHuman := !id.PlatformAdmin && id.IsHuman() && id.TenantID == ""
-	if unresolvedHuman {
-		scope = Scope{Kind: ScopeKindTenant}
+	// A human with no trusted tenant attribution is never written into a
+	// target tenant; record a platform-level security audit instead.
+	if !id.PlatformAdmin && id.IsHuman() && id.TenantID == "" {
+		a.AuditPlatformSecurity(ctx, id, string(perm), reason, resolutionAudit{
+			security: true,
+			reason:   "tenant_unresolved",
+		})
+		return
 	}
-	crossTenant := !unresolvedHuman && !id.PlatformAdmin && id.TenantID != "" &&
+
+	// Collect identifiers from a foreign scope/target before normalization so
+	// extras carrying them can be dropped from the caller-tenant audit record.
+	var foreignIDs []string
+	if id.TenantID != "" {
+		if scope.TenantID != "" && scope.TenantID != id.TenantID {
+			foreignIDs = appendNonEmpty(foreignIDs, scope.TenantID, scope.WorkspaceID, scope.ProjectID)
+		}
+		if res != nil && res.Scope.TenantID != "" && res.Scope.TenantID != id.TenantID {
+			foreignIDs = appendNonEmpty(foreignIDs, res.Scope.TenantID, res.Scope.WorkspaceID, res.Scope.ProjectID, res.ID)
+		}
+	}
+	// Never write another tenant's identifiers into the caller's audit
+	// record. Cross-tenant and hidden/missing denials use the trusted caller
+	// tenant scope only; target ids and scope keys are cleared.
+	crossTenant := !id.PlatformAdmin && id.TenantID != "" &&
 		((scope.TenantID != "" && scope.TenantID != id.TenantID) ||
 			(res != nil && res.Scope.TenantID != "" && res.Scope.TenantID != id.TenantID))
-	if crossTenant {
+	notFound := reason == CodeNotFound
+	if (crossTenant || notFound) && id.TenantID != "" && !id.PlatformAdmin {
 		scope = Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}
 	}
 	metadata := map[string]any{"scope_kind": string(scope.Kind)}
-	if unresolvedHuman {
-		metadata["tenant_unresolved"] = true
-	}
 	if crossTenant {
 		metadata["cross_tenant"] = true
 	}
@@ -1154,6 +1172,9 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 	}
 	for _, extra := range extras {
 		for k, v := range extra {
+			if crossTenant && valueContainsAnyIdentifier(v, foreignIDs) {
+				continue
+			}
 			metadata[k] = v
 		}
 	}
@@ -1170,18 +1191,133 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 		RequestID:   traceFromContext(ctx),
 		Metadata:    metadata,
 	}
+	if crossTenant || notFound {
+		rec.TargetID = ""
+	}
 	if res != nil {
 		rec.TargetType = res.Kind
-		rec.TargetID = res.ID
+		if !(crossTenant || notFound) {
+			rec.TargetID = res.ID
+		}
 	} else {
 		rec.TargetType = "scope"
-		rec.TargetID = scope.ScopeKey()
+		if !(crossTenant || notFound) {
+			rec.TargetID = scope.ScopeKey()
+		}
 	}
 	if method, path, ok := routeFromContext(ctx); ok {
 		rec.Metadata["method"] = method
 		rec.Metadata["path"] = path
 	}
 	a.Audit.Record(ctx, rec)
+}
+
+func appendNonEmpty(dst []string, values ...string) []string {
+	for _, value := range values {
+		if value != "" {
+			dst = append(dst, value)
+		}
+	}
+	return dst
+}
+
+func valueContainsAnyIdentifier(value any, identifiers []string) bool {
+	if len(identifiers) == 0 || value == nil {
+		return false
+	}
+	text := fmt.Sprint(value)
+	for _, identifier := range identifiers {
+		if identifier != "" && strings.Contains(text, identifier) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Authorizer) resolutionMetadata(id Identity, meta resolutionAudit) map[string]any {
+	md := map[string]any{}
+	if id.AgentID != "" {
+		md["agent_id"] = id.AgentID
+	}
+	if eff := effectiveUser(id); eff != "" {
+		md["effective_user_id"] = eff
+	}
+	if id.TaskID != "" {
+		md["task_id"] = id.TaskID
+	}
+	if meta.reason != "" {
+		md["reason"] = meta.reason
+	}
+	if meta.unverifiedSelection {
+		md["unverified_selection"] = true
+		md["selection_reason"] = meta.reason
+	}
+	if meta.field != "" {
+		md["field"] = meta.field
+	}
+	return md
+}
+
+// AuditResolutionCrossTenant records a denied tenant selection under the
+// caller's known tenant when an unverified X-Tenant-ID hint conflicts with the
+// caller (or task binding). It never records the hinted foreign identifiers.
+func (a *Authorizer) AuditResolutionCrossTenant(ctx context.Context, id Identity, action, errCode string, meta resolutionAudit) {
+	if a == nil || a.Audit == nil {
+		return
+	}
+	md := a.resolutionMetadata(id, meta)
+	md["scope_kind"] = "tenant"
+	md["cross_tenant"] = true
+	if method, path, ok := routeFromContext(ctx); ok {
+		md["method"] = method
+		md["path"] = path
+	}
+	a.Audit.Record(ctx, AuditRecord{
+		TenantID:   id.TenantID,
+		Category:   AuditCategoryCollab,
+		Action:     action,
+		ActorType:  id.ActorType,
+		ActorID:    id.ActorID(),
+		TargetType: "tenant_context",
+		TargetID:   "",
+		Result:     "denied",
+		ReasonCode: errCode,
+		RequestID:  traceFromContext(ctx),
+		Metadata:   md,
+	})
+}
+
+// AuditPlatformSecurity records caller-tenant resolution failures that have no
+// trusted tenant attribution. The record has an empty TenantID, no target or
+// scope identifiers, and a dedicated platform security category.
+func (a *Authorizer) AuditPlatformSecurity(ctx context.Context, id Identity, action, errCode string, meta resolutionAudit) {
+	if a == nil || a.Audit == nil {
+		return
+	}
+	md := a.resolutionMetadata(id, meta)
+	md["scope_kind"] = "platform"
+	md["error_code"] = errCode
+	actorType := id.ActorType
+	if actorType == "" {
+		actorType = authz.ActorUser
+	}
+	if method, path, ok := routeFromContext(ctx); ok {
+		md["method"] = method
+		md["path"] = path
+	}
+	a.Audit.Record(ctx, AuditRecord{
+		TenantID:   "",
+		Category:   AuditCategoryCollabSecurity,
+		Action:     action,
+		ActorType:  actorType,
+		ActorID:    id.ActorID(),
+		TargetType: "tenant_context",
+		TargetID:   "",
+		Result:     "denied",
+		ReasonCode: meta.reason,
+		RequestID:  traceFromContext(ctx),
+		Metadata:   md,
+	})
 }
 
 // SortedPermissionKeys returns the catalog keys in stable order.

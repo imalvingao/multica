@@ -37,7 +37,7 @@ the endpoint catalog, and verification steps. It matches the implementation in
 
 | Header | Direction | Meaning |
 | --- | --- | --- |
-| `X-Tenant-ID` | request | Optional tenant selection hint; the server resolves the caller tenant from server-side memberships and accepts this header only when it matches one of the caller's memberships. It cannot override the caller's real tenant. |
+| `X-Tenant-ID` | request | Optional tenant selection hint; the server resolves the caller tenant from server-side memberships. A unique membership resolves automatically, multiple memberships require a matching verified hint, and an unverified or conflicting hint is rejected rather than silently ignored. Agent task bindings ignore the hint except to reject a conflicting value. |
 | `Idempotency-Key` | request (writes) | Required on every write. Opaque string, 1–255 characters. |
 | `If-Match` | request (writes on resources) | Current `rev` as an integer, optionally quoted; weak validator prefixes (`W/`) are rejected with `400 INVALID_FIELD`. |
 | `X-Trace-ID` | response | Request trace identifier, same value as `trace_id` in the body. |
@@ -98,11 +98,11 @@ Errors use a single envelope with no `data` wrapper:
 
 | Code | HTTP | Retryable | When |
 | --- | --- | --- | --- |
-| `INVALID_FIELD` | 400 | no | Malformed JSON or non-object body, unknown field, missing required field or invalid type, invalid pagination or cursor for the current context, `If-Match` missing or invalid, invalid enum value, scope change after a master record was synced, or invalid transition request. |
+| `INVALID_FIELD` | 400 | no | Malformed JSON or non-object body, unknown field, missing required field or invalid type, invalid pagination or cursor for the current context, `If-Match` missing or invalid, invalid enum value, scope change after a master record was synced, invalid transition request, or ambiguous/unverified human tenant selection (`field=X-Tenant-ID`). |
 | `UNAUTHENTICATED` | 401 | no | Missing or invalid credentials; revoked, expired, or stale-epoch task binding. |
-| `DENIED` | 403 | no | Authenticated but not authorized; legacy tenant mode; platform admin action outside the read-only audit view; suspended tenant; inactive membership; inactive agent; restricted guest on a collection route; target outside agent delegation scope on a collection/create route. |
+| `DENIED` | 403 | no | Authenticated but not authorized; authenticated human with no valid tenant membership; legacy tenant mode; platform admin action outside the read-only audit view; suspended tenant; inactive membership; inactive agent; restricted guest on a collection route; target outside agent delegation scope on a collection/create route. |
 | `HUMAN_REQUIRED` | 403 | no | Agent principal attempts a human-only action on an object the caller can read. |
-| `NOT_FOUND` | 404 | no | Object missing, hidden because the caller lacks read permission on its object, object target outside the agent delegation scope or restricted-guest tenant access, cross-tenant target, cross-tenant requested scope, or requested scope not covering the visible object. Missing and hidden objects return identical responses. |
+| `NOT_FOUND` | 404 | no | Object missing, hidden because the caller lacks read permission on its object, object target outside the agent delegation scope or restricted-guest tenant access, cross-tenant target, cross-tenant requested scope, or a tenant-selection hint that conflicts with the caller's verified tenant/task binding. Missing and hidden objects return identical responses. |
 | `REV_CONFLICT` | 409 | no | `If-Match` does not equal the current resource `rev`. |
 | `KEY_REUSED` | 409 | no | `Idempotency-Key` reused with a different request fingerprint. |
 | `HANDOVER_LOCKED` | 409 | no | Mutation blocked by an in-flight handover. |
@@ -158,18 +158,37 @@ An agent identity is accepted only when all of the following hold:
 Failures return `401 UNAUTHENTICATED`. A request without a resolved
 non-empty user id returns `401 UNAUTHENTICATED`.
 
-Human tenant resolution: `Directory.ResolveIdentity` resolves a human caller's
-`TenantID` from server-side membership rows (`tenant_membership`; removed or
-left rows are excluded). `X-Tenant-ID` is only a candidate hint: it selects a
-tenant when it names one of the caller's memberships and is ignored otherwise,
-so a client cannot attribute a request to a tenant the caller does not belong
-to. With multiple memberships and no matching hint, the lexicographically
-lowest tenant id is selected deterministically. A human with no membership has
-no tenant attribution (`TenantID` empty): tenant-scoped access is denied and
-denial audits are recorded under no tenant with metadata
-`tenant_unresolved: true` instead of the requested or target tenant. Agent
-identities take their tenant from the server-verified task binding and ignore
-the hint.
+Caller tenant resolution (`Directory.ResolveIdentity`):
+
+- **Agent**: the task token's server-verified binding fixes the caller tenant.
+  The hint is ignored for selection; a non-empty hint that conflicts with the
+  binding is rejected with `404 NOT_FOUND`, audited under the binding tenant
+  with `cross_tenant: true` and unverified-selection metadata.
+- **Human credential binding priority**: current platform session, PAT, and
+  MCP credentials do not carry a human tenant binding or server-selected
+  tenant in `middleware.Principal`. If a verified binding/server-selected
+  tenant is available in a future credential, it takes precedence and must
+  still match a valid membership. With no such binding, resolution uses
+  server-side membership rows (`tenant_membership`; `removed` and `left`
+  excluded).
+- Exactly one valid membership resolves automatically.
+- Multiple valid memberships require a matching `X-Tenant-ID` hint. Omitting
+  the hint, or supplying a hint that is not a valid membership, returns `400
+  INVALID_FIELD` with `field=X-Tenant-ID`; no tenant is chosen arbitrarily and
+  the event is recorded in platform-level security audit.
+- A caller with exactly one valid membership and a non-matching hint is a
+  cross-tenant impersonation/conflict: return `404 NOT_FOUND`, record the
+  denial under the known caller tenant with `cross_tenant: true`, and include
+  `unverified_selection: true`, `selection_reason`, and `field: "X-Tenant-ID"`
+  in metadata without recording the hinted foreign identifier.
+- A human with no valid membership returns `403 DENIED`; membership-query
+  failure returns `500 INTERNAL` and never falls back to trusting the hint.
+  These events are recorded in platform-level security audit (`category:
+  "collab_security"`, empty `TenantID`, no target/scope identifiers,
+  `reason`, `error_code`, optional `unverified_selection`/`field`, `method`,
+  and route-template `path`).
+- Platform administrators keep an independent global audit perspective and do
+  not inherit a target tenant identity from memberships or hints.
 
 ### 3.2 Request scope
 
@@ -344,23 +363,30 @@ Audit records:
 
 - Denials, scope denials, loader misses, and reopen/scope-change outcomes are
   written to the audit sink with category `collab`, actor type and ID, target
-  type and ID, result, reason code, request trace ID, and a desensitized
-  metadata map.
-- Metadata always includes `scope_kind`, `method`, and `path` when a route is
-  in context. Agent identities add `agent_id`, `effective_user_id`, and
+  type (and desensitized target metadata), result, reason code, request trace
+  ID, and a desensitized metadata map.
+- Metadata always includes `scope_kind`, `method`, and route-template `path`
+  (for example `/api/collab/v1/requirements/{id}`), never the concrete URL with
+  object IDs. Agent identities add `agent_id`, `effective_user_id`, and
   `task_id`.
-- Cross-tenant denials are recorded under the caller's resolved tenant with
-  `cross_tenant: true`; the record carries no foreign tenant, workspace, or
-  project identifiers. Cross-tenant requested-scope denials may add
-  `requested_scope_kind`. `X-Tenant-ID` is a candidate hint only and never
-  changes this attribution; a human with no resolved membership is recorded
-  under the empty tenant with `tenant_unresolved: true`, never under the
-  requested or target tenant. Loader misses use the caller's resolved tenant
-  (or the empty unresolved tenant) so missing and hidden objects retain a
-  deterministic audit attribution.
-- A loader miss has no target scope, so its audit uses the caller's tenant
-  scope and the inferred target type. An existing hidden object uses its real
-  scope. Responses for missing and hidden IDs are identical.
+- Cross-tenant denials are recorded under the caller's resolved/verified tenant
+  with `cross_tenant: true`; the record clears the original `TargetID`, scope
+  key, workspace/project fields, and any extra metadata carrying foreign
+  identifiers. `X-Tenant-ID` never changes attribution. Tenant-selection
+  conflicts record `unverified_selection: true`, `selection_reason`, and
+  `field: "X-Tenant-ID"` without the hinted foreign identifier.
+- Loader misses and hidden objects use the same target desensitization: both
+  normalize to the trusted caller tenant scope (`scope_kind: "tenant"`), clear
+  `TargetID`/workspace/project/scope key, keep the inferred resource
+  `TargetType`, and therefore produce identical audit shape as well as
+  identical `404 NOT_FOUND` responses. Loader miss never guesses
+  `cross_tenant`.
+- Events without trusted tenant attribution use the platform-level security
+  audit: category `collab_security`, empty `TenantID`, no target/scope
+  identifiers, attempted action, actor, result `denied`, selection reason as
+  `ReasonCode`, and metadata `reason`, `error_code`, optional
+  `unverified_selection`/`selection_reason`/`field`, `method`, and
+  route-template `path`.
 - A policy store read failure emits an `INTERNAL` denial audit and returns
   `500 INTERNAL`; it never falls back to default role grants and never reaches
   the handler or an idempotency replay.
@@ -1962,11 +1988,22 @@ Envelope and baseline event sample:
   agent/task-token tables and audit package. Policy and idempotency stores are
   in-memory skeletons until dedicated persistence tables are introduced.
 - Human tenant resolution in both `MemoryDirectory` and `PGDirectory` reads
-  the caller's non-removed, non-left membership rows and treats `X-Tenant-ID`
-  only as a candidate selection among them; a non-matching or forged hint is
-  ignored. Audit attribution and loader-miss records use the resolved caller
-  tenant (or empty tenant with `tenant_unresolved: true` when no membership
-  exists), never the requested or target tenant.
+  the caller's non-removed, non-left membership rows. A unique membership
+  resolves automatically; multiple memberships require a matching
+  `X-Tenant-ID` hint (otherwise `400 INVALID_FIELD`, `field=X-Tenant-ID`); a
+  unique caller with a conflicting hint is rejected `404 NOT_FOUND` and
+  audited under the caller tenant with `cross_tenant: true` and
+  unverified-selection metadata; no valid membership returns `403 DENIED` and
+  a platform security audit; membership query failure returns `500 INTERNAL`.
+  Agent tasks use their verified binding and reject a conflicting hint
+  `404`. Current platform human credentials carry no tenant binding, so
+  membership resolution is authoritative until such a binding is introduced.
+- Rejection audit route metadata uses route templates, not concrete URLs.
+  Cross-tenant and hidden/missing denials clear original `TargetID`, scope key,
+  workspace/project identifiers, and foreign-bearing extras; hidden objects
+  and loader misses share identical desensitized audit shape. Platform-level
+  security audit records use category `collab_security` with empty `TenantID`
+  and no target/scope identifiers.
 - The contract middleware is mounted inside the existing authenticated tenant
   SaaS router group and is enabled only when tenant SaaS mode is on.
 - Scope changes on iterations and releases are allowed only before sync and
@@ -2061,10 +2098,13 @@ The test suite is self-contained and runs against in-memory stores
   replay, stale rev not applied), delegation-limited agent and restricted guest
   missing vs hidden 404 parity with audit shape parity while collection 403 and
   readable action 403 remain, tenant resolution without or with a forged
-  `X-Tenant-ID` header (cross-tenant requested-scope and human-access audits
-  under the resolved caller tenant with no foreign identifiers, deterministic
-  loader-miss attribution, hidden/missing response and audit shape parity, and
-  no-membership `tenant_unresolved` attribution), scope mismatch, list
+  `X-Tenant-ID` header (multi-membership ambiguity `400 INVALID_FIELD`,
+  unverified/conflicting hint `404 NOT_FOUND` with caller-tenant
+  `cross_tenant: true` audit and unverified-selection metadata, agent binding
+  conflict, no-membership `403 DENIED` with platform `collab_security` audit,
+  membership-lookup failure `500`, cross-tenant requested-scope and
+  human-access audits with no foreign IDs, route-template path assertion,
+  hidden/missing desensitized target and audit parity), scope mismatch, list
   pagination, cursor tenant binding switch rejection, attachment
   detail/download, sync retry with `{event}`, and audit record content
   (`TestHTTPObjectVisibilityOrderingAndAudit`,

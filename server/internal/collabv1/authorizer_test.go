@@ -279,7 +279,7 @@ func TestAuthorizerVisibilityOrderingAndPolicyFailure(t *testing.T) {
 	if hiddenErr == nil || hiddenErr.Status != 404 || hiddenErr.Code != CodeNotFound {
 		t.Fatalf("hidden id = %+v, want 404 NOT_FOUND", hiddenErr)
 	}
-	if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.TargetID != testUUID(t, 905) {
+	if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.TargetID != "" || last.TenantID != h.tenantA || last.Metadata["scope_kind"] != "tenant" {
 		t.Errorf("loader miss audit = %+v", last)
 	}
 	h.policies.Replace(nil)

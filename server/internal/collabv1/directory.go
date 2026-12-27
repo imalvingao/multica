@@ -87,6 +87,57 @@ type Directory interface {
 	LoadAccess(ctx context.Context, id Identity, scope Scope) (Access, *Error)
 }
 
+// selectHumanTenant resolves a human caller tenant from active membership
+// rows. A single membership resolves automatically; multiple memberships
+// require a matching X-Tenant-ID hint. A unique caller that supplies a
+// non-matching hint is a cross-tenant hint conflict (404). Ambiguous or
+// unauthorized selections without trusted attribution return 400 and are
+// recorded by the middleware in platform-level security audit. A caller with
+// no membership is denied with 403.
+func selectHumanTenant(tenantHint string, memberships []string) (string, *Error) {
+	hint := strings.TrimSpace(tenantHint)
+	ids := append([]string(nil), memberships...)
+	sort.Strings(ids)
+	switch len(ids) {
+	case 0:
+		info := resolutionAudit{security: true, reason: "tenant_unresolved"}
+		if hint != "" {
+			info.unverifiedSelection = true
+			info.field = HeaderTenantID
+		}
+		return "", withResolutionAudit(ErrDenied("no active tenant membership"), info)
+	case 1:
+		only := ids[0]
+		if hint != "" && hint != only {
+			info := resolutionAudit{
+				crossTenant:         true,
+				unverifiedSelection: true,
+				reason:              "tenant_hint_unverified",
+				field:               HeaderTenantID,
+			}
+			return only, withResolutionAudit(ErrNotFound(), info)
+		}
+		return only, nil
+	default:
+		if hint == "" {
+			info := resolutionAudit{security: true, reason: "tenant_ambiguous", field: HeaderTenantID}
+			return "", withResolutionAudit(ErrInvalidField(HeaderTenantID, "X-Tenant-ID is required to select among active tenant memberships"), info)
+		}
+		for _, tenantID := range ids {
+			if tenantID == hint {
+				return tenantID, nil
+			}
+		}
+		info := resolutionAudit{
+			security:            true,
+			unverifiedSelection: true,
+			reason:              "tenant_hint_unverified",
+			field:               HeaderTenantID,
+		}
+		return "", withResolutionAudit(ErrInvalidField(HeaderTenantID, "X-Tenant-ID does not match an active tenant membership"), info)
+	}
+}
+
 // ---- in-memory directory ----
 
 // TenantRecord seeds a tenant row.
@@ -293,7 +344,7 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 		if !ok || agent.TenantID != binding.TenantID {
 			return Identity{}, ErrUnauthenticated("agent is not bound to this tenant")
 		}
-		return Identity{
+		id := Identity{
 			TenantID:        binding.TenantID,
 			UserID:          binding.UserID,
 			EffectiveUserID: binding.UserID,
@@ -302,7 +353,17 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 			ActorType:       authz.ActorAgent,
 			Source:          authz.SourceTaskToken,
 			CredentialType:  string(middleware.CredentialTaskToken),
-		}, nil
+		}
+		if hint := strings.TrimSpace(tenantHint); hint != "" && hint != binding.TenantID {
+			info := resolutionAudit{
+				crossTenant:         true,
+				unverifiedSelection: true,
+				reason:              "tenant_hint_conflicts_binding",
+				field:               HeaderTenantID,
+			}
+			return id, withResolutionAudit(ErrNotFound(), info)
+		}
+		return id, nil
 	}
 
 	switch p.CredentialType {
@@ -318,7 +379,19 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 	if p.CredentialType == middleware.CredentialPAT {
 		source = authz.SourcePAT
 	}
-	tenantID := d.resolveHumanTenantLocked(p.UserID, tenantHint)
+	if d.platformAdmins[p.UserID] {
+		// Platform administrators keep their independent audit view and do
+		// not inherit a target tenant identity from memberships or headers.
+		return Identity{
+			UserID:          p.UserID,
+			EffectiveUserID: p.UserID,
+			ActorType:       authz.ActorPlatformAdmin,
+			Source:          authz.SourcePlatform,
+			CredentialType:  string(p.CredentialType),
+			PlatformAdmin:   true,
+		}, nil
+	}
+	tenantID, tenantErr := selectHumanTenant(tenantHint, d.humanTenantsLocked(p.UserID))
 	id := Identity{
 		TenantID:        tenantID,
 		UserID:          p.UserID,
@@ -327,39 +400,22 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 		Source:          source,
 		CredentialType:  string(p.CredentialType),
 	}
-	if d.platformAdmins[p.UserID] {
-		id.PlatformAdmin = true
-		id.ActorType = authz.ActorPlatformAdmin
-		id.Source = authz.SourcePlatform
+	if tenantErr != nil {
+		return id, tenantErr
 	}
 	return id, nil
 }
 
-// resolveHumanTenantLocked selects the caller's tenant from their membership
-// rows. tenantHint is only a candidate: it is used when it matches one of the
-// caller's memberships and otherwise ignored. Without a matching hint the
-// lexicographically lowest tenant id is deterministic; a caller with no
-// memberships has no tenant attribution.
-func (d *MemoryDirectory) resolveHumanTenantLocked(userID, tenantHint string) string {
-	hint := strings.TrimSpace(tenantHint)
+// humanTenantsLocked lists the caller's non-removed, non-left memberships.
+func (d *MemoryDirectory) humanTenantsLocked(userID string) []string {
 	tenants := make([]string, 0, 2)
 	for tenantID, users := range d.memberships {
 		if mem, ok := users[userID]; ok && mem.Status != "removed" && mem.Status != "left" {
 			tenants = append(tenants, tenantID)
 		}
 	}
-	if len(tenants) == 0 {
-		return ""
-	}
 	sort.Strings(tenants)
-	if hint != "" {
-		for _, tenantID := range tenants {
-			if tenantID == hint {
-				return tenantID
-			}
-		}
-	}
-	return tenants[0]
+	return tenants
 }
 
 func (d *MemoryDirectory) LoadAccess(_ context.Context, id Identity, scope Scope) (Access, *Error) {
@@ -483,7 +539,7 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 		if agentTenant != tenantID {
 			return Identity{}, ErrUnauthenticated("agent is not bound to this tenant")
 		}
-		return Identity{
+		id := Identity{
 			TenantID:        tenantID,
 			UserID:          userID,
 			EffectiveUserID: userID,
@@ -492,7 +548,17 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 			ActorType:       authz.ActorAgent,
 			Source:          authz.SourceTaskToken,
 			CredentialType:  string(middleware.CredentialTaskToken),
-		}, nil
+		}
+		if hint := strings.TrimSpace(tenantHint); hint != "" && hint != tenantID {
+			info := resolutionAudit{
+				crossTenant:         true,
+				unverifiedSelection: true,
+				reason:              "tenant_hint_conflicts_binding",
+				field:               HeaderTenantID,
+			}
+			return id, withResolutionAudit(ErrNotFound(), info)
+		}
+		return id, nil
 	}
 
 	switch p.CredentialType {
@@ -508,50 +574,51 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 	if p.CredentialType == middleware.CredentialPAT {
 		source = authz.SourcePAT
 	}
-	tenantID, tenantErr := d.resolveHumanTenant(ctx, p.UserID, tenantHint)
-	if tenantErr != nil {
-		return Identity{}, tenantErr
+	var isPlatformAdmin bool
+	if err := d.q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin WHERE user_id = $1::uuid AND revoked_at IS NULL)`, p.UserID).Scan(&isPlatformAdmin); err == nil && isPlatformAdmin {
+		return Identity{
+			UserID:          p.UserID,
+			EffectiveUserID: p.UserID,
+			ActorType:       authz.ActorPlatformAdmin,
+			Source:          authz.SourcePlatform,
+			CredentialType:  string(p.CredentialType),
+			PlatformAdmin:   true,
+		}, nil
 	}
+	memberships, membershipsErr := d.humanTenants(ctx, p.UserID)
 	id := Identity{
-		TenantID:        tenantID,
 		UserID:          p.UserID,
 		EffectiveUserID: p.UserID,
 		ActorType:       authz.ActorUser,
 		Source:          source,
 		CredentialType:  string(p.CredentialType),
 	}
-	var isPlatformAdmin bool
-	if err := d.q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin WHERE user_id = $1::uuid AND revoked_at IS NULL)`, p.UserID).Scan(&isPlatformAdmin); err == nil && isPlatformAdmin {
-		id.PlatformAdmin = true
-		id.ActorType = authz.ActorPlatformAdmin
-		id.Source = authz.SourcePlatform
+	if membershipsErr != nil {
+		return id, withResolutionAudit(ErrInternal(), resolutionAudit{security: true, reason: "tenant_lookup_failed"})
+	}
+	tenantID, tenantErr := selectHumanTenant(tenantHint, memberships)
+	id.TenantID = tenantID
+	if tenantErr != nil {
+		return id, tenantErr
 	}
 	return id, nil
 }
 
-// resolveHumanTenant resolves the caller tenant from tenant_membership rows.
-// tenantHint is used only when it names one of the caller's memberships;
-// otherwise the deterministic lowest tenant id is selected. A caller without
-// memberships resolves to an empty tenant (no tenant attribution).
-func (d *PGDirectory) resolveHumanTenant(ctx context.Context, userID, tenantHint string) (string, *Error) {
-	hint := strings.TrimSpace(tenantHint)
-	var tenantID string
+// humanTenants reads the caller's active membership tenant ids for selection.
+func (d *PGDirectory) humanTenants(ctx context.Context, userID string) ([]string, *Error) {
+	var joined string
 	err := d.q.QueryRow(ctx, `
-		SELECT COALESCE(
-			(SELECT tenant_id::text FROM tenant_membership
-			 WHERE user_id = $1::uuid AND status NOT IN ('removed', 'left')
-			   AND tenant_id::text = $2
-			 ORDER BY tenant_id::text LIMIT 1),
-			(SELECT tenant_id::text FROM tenant_membership
-			 WHERE user_id = $1::uuid AND status NOT IN ('removed', 'left')
-			 ORDER BY tenant_id::text LIMIT 1),
-			''
-		)
-	`, userID, hint).Scan(&tenantID)
+		SELECT COALESCE(string_agg(tenant_id::text, ',' ORDER BY tenant_id::text), '')
+		FROM tenant_membership
+		WHERE user_id = $1::uuid AND status NOT IN ('removed', 'left')
+	`, userID).Scan(&joined)
 	if err != nil {
-		return "", ErrInternal()
+		return nil, ErrInternal()
 	}
-	return tenantID, nil
+	if joined == "" {
+		return nil, nil
+	}
+	return strings.Split(joined, ","), nil
 }
 
 func (d *PGDirectory) LoadAccess(ctx context.Context, id Identity, scope Scope) (Access, *Error) {

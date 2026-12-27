@@ -147,13 +147,78 @@ func (rt *Router) requireIdentity(next http.Handler) http.Handler {
 			return
 		}
 		hint := strings.TrimSpace(r.Header.Get(HeaderTenantID))
+		trace := TraceID(r)
+		template, action := routeTemplateAndAction(r)
+		ctx := withTrace(r.Context(), trace)
+		ctx = withRoute(ctx, r.Method, template)
+		r = r.WithContext(ctx)
 		id, err := rt.deps.Directory.ResolveIdentity(r.Context(), p, hint)
 		if err != nil {
+			rt.auditResolutionError(r, id, action, err)
 			WriteError(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withIdentity(r.Context(), id)))
 	})
+}
+
+func (rt *Router) auditResolutionError(r *http.Request, id Identity, action string, err *Error) {
+	if err == nil || err.resolution == nil {
+		return
+	}
+	if action == "" {
+		action = "collab.identity.resolve"
+	}
+	meta := *err.resolution
+	switch {
+	case meta.security:
+		rt.authz.AuditPlatformSecurity(r.Context(), id, action, err.Code, meta)
+	case meta.crossTenant:
+		rt.authz.AuditResolutionCrossTenant(r.Context(), id, action, err.Code, meta)
+	}
+}
+
+// routeTemplateAndAction returns the route template (never the concrete URL)
+// and attempted permission for the request. Chi's matched route pattern is
+// preferred; a catalog fallback handles middleware stages without a pattern.
+func routeTemplateAndAction(r *http.Request) (string, string) {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); strings.HasPrefix(pattern, APIPrefix) {
+			if e, ok := LookupEndpoint(r.Method, strings.TrimPrefix(pattern, APIPrefix)); ok {
+				return pattern, string(e.Permission)
+			}
+		}
+	}
+	for _, e := range EndpointCatalog {
+		if !strings.EqualFold(e.Method, r.Method) {
+			continue
+		}
+		template := APIPrefix + e.Path
+		if matchRoutePath(template, r.URL.Path) {
+			return template, string(e.Permission)
+		}
+	}
+	return APIPrefix + "/{unmatched}", "collab.identity.resolve"
+}
+
+func matchRoutePath(pattern, actual string) bool {
+	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	actualParts := strings.Split(strings.Trim(actual, "/"), "/")
+	if len(patternParts) != len(actualParts) {
+		return false
+	}
+	for i := range patternParts {
+		if strings.HasPrefix(patternParts[i], "{") && strings.HasSuffix(patternParts[i], "}") {
+			if actualParts[i] == "" {
+				return false
+			}
+			continue
+		}
+		if patternParts[i] != actualParts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
@@ -165,7 +230,7 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 				return
 			}
 			ctx := withTrace(r.Context(), TraceID(r))
-			ctx = withRoute(ctx, r.Method, r.URL.Path)
+			ctx = withRoute(ctx, r.Method, APIPrefix+spec.Path)
 			r = r.WithContext(ctx)
 
 			// Buffer the body so authorization runs before any payload

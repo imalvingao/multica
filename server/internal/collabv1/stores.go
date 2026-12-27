@@ -11,6 +11,11 @@ import (
 // AuditCategoryCollab is the audit category for collaboration-domain events.
 const AuditCategoryCollab = "collab"
 
+// AuditCategoryCollabSecurity is the platform-level security audit category
+// for collaboration identity/tenant resolution denials that have no trusted
+// tenant attribution. Records use an empty TenantID and never a target tenant.
+const AuditCategoryCollabSecurity = "collab_security"
+
 // AuditRecord is a desensitized security audit record emitted on denied
 // authorization and privileged reads. Metadata must never contain request
 // bodies or tokens.

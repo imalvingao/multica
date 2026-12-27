@@ -173,6 +173,25 @@ type Error struct {
 	Field     string `json:"field,omitempty"`
 	TraceID   string `json:"trace_id"`
 	Retryable bool   `json:"retryable"`
+
+	// resolution carries identity/tenant selection denial details so the
+	// middleware can write a desensitized security audit before responding.
+	resolution *resolutionAudit
+}
+
+type resolutionAudit struct {
+	security            bool
+	crossTenant         bool
+	unverifiedSelection bool
+	reason              string
+	field               string
+}
+
+func withResolutionAudit(err *Error, info resolutionAudit) *Error {
+	if err != nil {
+		err.resolution = &info
+	}
+	return err
 }
 
 func (e *Error) Error() string {
@@ -419,11 +438,13 @@ var DefaultRequirementStates = []string{
 
 // TraceID returns the server-generated request id used as trace_id.
 func TraceID(r *http.Request) string {
-	if r == nil {
-		return uuid.NewString()
-	}
-	if id := chimw.GetReqID(r.Context()); id != "" {
-		return id
+	if r != nil {
+		if id := traceFromContext(r.Context()); id != "" && id != "-" {
+			return id
+		}
+		if id := chimw.GetReqID(r.Context()); id != "" {
+			return id
+		}
 	}
 	return uuid.NewString()
 }

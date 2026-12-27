@@ -700,7 +700,7 @@ func TestHTTPHumanAuthorizationAndObjectHiding(t *testing.T) {
 	rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.outsiderB), "", nil)
 	assertError(t, rec, http.StatusNotFound, CodeNotFound)
 	rec = h.do(http.MethodGet, APIPrefix+"/templates?"+h.scopeQuery(tenantScope), humanP(h.nonMemberA), "", nil)
-	assertError(t, rec, http.StatusNotFound, CodeNotFound)
+	assertError(t, rec, http.StatusForbidden, CodeDenied)
 	// Missing resource -> 404.
 	rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+testUUID(t, 900), humanP(h.memberA), "", nil)
 	assertError(t, rec, http.StatusNotFound, CodeNotFound)
@@ -1217,7 +1217,7 @@ func TestHTTPObjectVisibilityOrderingAndAudit(t *testing.T) {
 			t.Error("patch handler ran for caller without read permission")
 		}
 		last := lastAudit(t, h.audit)
-		if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.Action != string(PermRequirementUpdate) || last.TargetID != h.reqA {
+		if last.Result != "denied" || last.ReasonCode != CodeNotFound || last.Action != string(PermRequirementUpdate) || last.TargetID != "" {
 			t.Errorf("no-read mismatch audit = %+v", last)
 		}
 		if _, leaks := last.Metadata["requested_scope_kind"]; leaks {
@@ -1305,8 +1305,8 @@ func TestHTTPObjectVisibilityOrderingAndAudit(t *testing.T) {
 		}{
 			{"requirement", hiddenLast, missingLast, "requirement", h.agentA},
 		} {
-			if pair.hidden.TargetID != h.reqA || pair.missing.TargetID != missingRequirement {
-				t.Errorf("%s audit target ids hidden=%q missing=%q", pair.name, pair.hidden.TargetID, pair.missing.TargetID)
+			if pair.hidden.TargetID != "" || pair.missing.TargetID != "" {
+				t.Errorf("%s audit target ids must be desensitized: hidden=%q missing=%q", pair.name, pair.hidden.TargetID, pair.missing.TargetID)
 			}
 			if pair.hidden.TenantID != h.tenantA || pair.missing.TenantID != h.tenantA {
 				t.Errorf("%s audit tenant hidden=%q missing=%q", pair.name, pair.hidden.TenantID, pair.missing.TenantID)
@@ -1750,20 +1750,20 @@ func TestHTTPScopeChangeStaleRevIsNotApplied(t *testing.T) {
 func sameAuditShapeExceptTarget(t *testing.T, a, b AuditRecord) {
 	t.Helper()
 	if a.Category != b.Category || a.Action != b.Action || a.ActorType != b.ActorType || a.ActorID != b.ActorID ||
-		a.TargetType != b.TargetType || a.Result != b.Result || a.ReasonCode != b.ReasonCode || a.TenantID != b.TenantID {
+		a.TargetType != b.TargetType || a.Result != b.Result || a.ReasonCode != b.ReasonCode || a.TenantID != b.TenantID ||
+		a.WorkspaceID != b.WorkspaceID || a.ProjectID != b.ProjectID || a.TargetID != b.TargetID {
 		t.Errorf("audit records differ in shape:\nA=%+v\nB=%+v", a, b)
 	}
 	if len(a.Metadata) != len(b.Metadata) {
 		t.Errorf("audit metadata keys differ: A=%+v B=%+v", a.Metadata, b.Metadata)
 	}
-	for k := range a.Metadata {
-		if _, ok := b.Metadata[k]; !ok {
+	for k, av := range a.Metadata {
+		bv, ok := b.Metadata[k]
+		if !ok {
 			t.Errorf("audit metadata key %q missing from second record: A=%+v B=%+v", k, a.Metadata, b.Metadata)
 		}
-	}
-	for _, key := range []string{"agent_id", "effective_user_id", "task_id", "method"} {
-		if a.Metadata[key] != b.Metadata[key] {
-			t.Errorf("audit metadata %q differs: A=%v B=%v", key, a.Metadata[key], b.Metadata[key])
+		if fmt.Sprint(av) != fmt.Sprint(bv) {
+			t.Errorf("audit metadata %q differs: A=%v B=%v", k, av, bv)
 		}
 	}
 }
@@ -1789,8 +1789,8 @@ func TestHTTPObjectVisibilityDelegationAndRestrictedGuest(t *testing.T) {
 		if h.callsFor("getRequirement") != 0 {
 			t.Errorf("get handler ran for delegation-hidden or missing requirement: calls = %d", h.callsFor("getRequirement"))
 		}
-		if hiddenLast.TargetID != h.reqA2 || missingLast.TargetID != missingID {
-			t.Errorf("audit target ids hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
+		if hiddenLast.TargetID != "" || missingLast.TargetID != "" {
+			t.Errorf("audit target ids must be desensitized: hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
 		}
 		sameAuditShapeExceptTarget(t, hiddenLast, missingLast)
 		if hiddenLast.Metadata["agent_id"] != h.agentA || hiddenLast.Metadata["effective_user_id"] != h.memberA || hiddenLast.Metadata["task_id"] != h.taskA {
@@ -1817,8 +1817,8 @@ func TestHTTPObjectVisibilityDelegationAndRestrictedGuest(t *testing.T) {
 		if h.callsFor("getTemplate") != 0 {
 			t.Errorf("template get handler ran for restricted guest: calls = %d", h.callsFor("getTemplate"))
 		}
-		if hiddenLast.TargetID != h.tenantTemplate || missingLast.TargetID != missingID {
-			t.Errorf("template audit target ids hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
+		if hiddenLast.TargetID != "" || missingLast.TargetID != "" {
+			t.Errorf("template audit target ids must be desensitized: hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
 		}
 		sameAuditShapeExceptTarget(t, hiddenLast, missingLast)
 		if hiddenLast.Action != string(PermTemplateRead) || hiddenLast.TargetType != "template" {
@@ -1858,6 +1858,22 @@ func assertAuditHasNoIdentifiers(t *testing.T, rec AuditRecord, foreign ...strin
 	}
 }
 
+func assertDesensitizedAudit(t *testing.T, rec AuditRecord, category, tenantID, action, reasonCode, method, route string) {
+	t.Helper()
+	if rec.Category != category || rec.TenantID != tenantID {
+		t.Errorf("audit identity = category=%q tenant=%q, want %q/%q: %+v", rec.Category, rec.TenantID, category, tenantID, rec)
+	}
+	if rec.WorkspaceID != "" || rec.ProjectID != "" || rec.TargetID != "" {
+		t.Errorf("audit carries target/scope identifiers: %+v", rec)
+	}
+	if rec.ActorID == "" || rec.Action != action || rec.Result != "denied" || rec.ReasonCode != reasonCode || rec.RequestID == "" {
+		t.Errorf("audit core fields = %+v, want action=%q reason=%q denied with actor/request id", rec, action, reasonCode)
+	}
+	if rec.Metadata["method"] != method || rec.Metadata["path"] != route {
+		t.Errorf("audit route metadata = method=%v path=%v, want %s %s", rec.Metadata["method"], rec.Metadata["path"], method, route)
+	}
+}
+
 func TestMemoryDirectoryCallerTenantResolution(t *testing.T) {
 	d := NewMemoryDirectory()
 	tenantA := testUUID(t, 1)
@@ -1865,8 +1881,9 @@ func TestMemoryDirectoryCallerTenantResolution(t *testing.T) {
 	tenantC := testUUID(t, 3)
 	bothUser := testUUID(t, 20)
 	onlyB := testUUID(t, 21)
-	noTenant := testUUID(t, 22)
 	removedA := testUUID(t, 23)
+	noTenant := testUUID(t, 22)
+	platformAdmin := testUUID(t, 24)
 	d.AddTenant(TenantRecord{ID: tenantA})
 	d.AddTenant(TenantRecord{ID: tenantB})
 	d.AddTenant(TenantRecord{ID: tenantC})
@@ -1875,32 +1892,86 @@ func TestMemoryDirectoryCallerTenantResolution(t *testing.T) {
 	d.AddMembership(MembershipRecord{TenantID: tenantA, UserID: onlyB, Role: "member", Status: "removed"})
 	d.AddMembership(MembershipRecord{TenantID: tenantB, UserID: onlyB, Role: "member"})
 	d.AddMembership(MembershipRecord{TenantID: tenantA, UserID: removedA, Role: "member", Status: "left"})
+	d.AddPlatformAdmin(platformAdmin)
 
-	resolve := func(userID, hint string) string {
-		id, err := d.ResolveIdentity(context.Background(), middleware.Principal{CredentialType: middleware.CredentialSessionBearer, UserID: userID}, hint)
-		if err != nil {
-			t.Fatalf("ResolveIdentity(%s, %q) failed: %v", userID, hint, err)
-		}
-		return id.TenantID
+	resolve := func(userID, hint string) (Identity, *Error) {
+		return d.ResolveIdentity(context.Background(), middleware.Principal{CredentialType: middleware.CredentialSessionBearer, UserID: userID}, hint)
 	}
 
-	if got := resolve(bothUser, ""); got != tenantA {
-		t.Errorf("multi-membership no hint tenant = %q, want deterministic %q", got, tenantA)
+	// Multiple valid memberships without a verified hint are ambiguous: never
+	// pick the first tenant.
+	id, err := resolve(bothUser, "")
+	if err == nil || err.Status != http.StatusBadRequest || err.Code != CodeInvalidField || err.Field != HeaderTenantID {
+		t.Fatalf("multi-membership no hint = %+v, want 400 INVALID_FIELD field=X-Tenant-ID", err)
 	}
-	if got := resolve(bothUser, tenantB); got != tenantB {
-		t.Errorf("valid membership hint tenant = %q, want %q", got, tenantB)
+	if err.resolution == nil || !err.resolution.security || err.resolution.reason != "tenant_ambiguous" || err.resolution.field != HeaderTenantID {
+		t.Errorf("multi-membership ambiguity metadata = %+v", err.resolution)
 	}
-	if got := resolve(bothUser, tenantC); got != tenantA {
-		t.Errorf("non-membership hint tenant = %q, want deterministic %q", got, tenantA)
+	if id.TenantID != "" || id.UserID != bothUser {
+		t.Errorf("multi-membership no hint identity = %+v", id)
 	}
-	if got := resolve(onlyB, tenantA); got != tenantB {
-		t.Errorf("removed membership / forged hint tenant = %q, want %q", got, tenantB)
+
+	// A verified membership hint selects the caller's tenant.
+	if id, err := resolve(bothUser, tenantB); err != nil || id.TenantID != tenantB {
+		t.Errorf("valid membership hint = %+v, %+v; want tenant %q", id, err, tenantB)
 	}
-	if got := resolve(removedA, tenantA); got != "" {
-		t.Errorf("left-membership-only tenant = %q, want empty (no attribution)", got)
+	// An unverified hint when multiple memberships exist is rejected without
+	// picking a tenant.
+	id, err = resolve(bothUser, tenantC)
+	if err == nil || err.Status != http.StatusBadRequest || err.Code != CodeInvalidField || err.Field != HeaderTenantID {
+		t.Fatalf("unverified hint with multiple memberships = %+v, want 400 INVALID_FIELD field=X-Tenant-ID", err)
 	}
-	if got := resolve(noTenant, tenantA); got != "" {
-		t.Errorf("no-membership forged hint tenant = %q, want empty (no attribution)", got)
+	if err.resolution == nil || !err.resolution.security || !err.resolution.unverifiedSelection || err.resolution.reason != "tenant_hint_unverified" || err.resolution.field != HeaderTenantID {
+		t.Errorf("multi-membership unverified hint metadata = %+v", err.resolution)
+	}
+	if id.TenantID != "" {
+		t.Errorf("unverified multi-membership hint tenant = %q, want empty", id.TenantID)
+	}
+
+	// Removed memberships do not participate: a unique active membership
+	// resolves automatically, and a conflicting hint is a cross-tenant 404
+	// under the known caller tenant.
+	if id, err := resolve(onlyB, ""); err != nil || id.TenantID != tenantB {
+		t.Errorf("unique active membership = %+v, %+v; want tenant %q", id, err, tenantB)
+	}
+	id, err = resolve(onlyB, tenantA)
+	if err == nil || err.Status != http.StatusNotFound || err.Code != CodeNotFound {
+		t.Fatalf("conflicting hint for unique caller = %+v, want 404 NOT_FOUND", err)
+	}
+	if id.TenantID != tenantB {
+		t.Errorf("conflicting hint partial identity tenant = %q, want known caller %q", id.TenantID, tenantB)
+	}
+	if err.resolution == nil || !err.resolution.crossTenant || !err.resolution.unverifiedSelection || err.resolution.reason != "tenant_hint_unverified" || err.resolution.field != HeaderTenantID {
+		t.Errorf("conflicting hint metadata = %+v", err.resolution)
+	}
+
+	// No valid membership is denied; no tenant is fabricated.
+	id, err = resolve(removedA, "")
+	if err == nil || err.Status != http.StatusForbidden || err.Code != CodeDenied {
+		t.Fatalf("no active membership = %+v, want 403 DENIED", err)
+	}
+	if err.resolution == nil || !err.resolution.security || err.resolution.reason != "tenant_unresolved" {
+		t.Errorf("unresolved membership metadata = %+v", err.resolution)
+	}
+	if id.TenantID != "" {
+		t.Errorf("unresolved membership tenant = %q, want empty", id.TenantID)
+	}
+	id, err = resolve(noTenant, tenantA)
+	if err == nil || err.Status != http.StatusForbidden || err.Code != CodeDenied {
+		t.Fatalf("no membership with hint = %+v, want 403 DENIED", err)
+	}
+	if err.resolution == nil || !err.resolution.security || !err.resolution.unverifiedSelection || err.resolution.reason != "tenant_unresolved" || err.resolution.field != HeaderTenantID {
+		t.Errorf("no membership with hint metadata = %+v", err.resolution)
+	}
+	if id.TenantID != "" {
+		t.Errorf("no membership with hint tenant = %q, want empty", id.TenantID)
+	}
+
+	// Platform administrators keep an independent audit identity and do not
+	// inherit a membership or target tenant.
+	id, err = resolve(platformAdmin, tenantA)
+	if err != nil || !id.PlatformAdmin || id.TenantID != "" {
+		t.Errorf("platform admin resolution = %+v, %+v; want platform admin with empty tenant", id, err)
 	}
 }
 
@@ -1910,146 +1981,280 @@ func TestHTTPTenantResolutionWithoutOrForgedHeader(t *testing.T) {
 		path := APIPrefix + "/requirements/" + h.reqA + "?scope_kind=tenant&tenant_id=" + h.tenantB
 		h.audit.Reset()
 		rec := h.do(http.MethodGet, path, humanP(h.memberA), "", nil)
-		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		e := assertError(t, rec, http.StatusNotFound, CodeNotFound)
 		if h.callsFor("getRequirement") != 0 {
 			t.Errorf("get handler ran for cross-tenant requested scope: calls = %d", h.callsFor("getRequirement"))
 		}
 		last := lastAudit(t, h.audit)
-		if last.TenantID != h.tenantA || last.WorkspaceID != "" || last.ProjectID != "" {
-			t.Errorf("cross-tenant requested scope audit scope = %+v, want caller tenant %q only", last, h.tenantA)
-		}
-		if last.Metadata["cross_tenant"] != true || last.ReasonCode != CodeNotFound || last.Result != "denied" {
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantA, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["cross_tenant"] != true || last.Metadata["scope_kind"] != "tenant" {
 			t.Errorf("cross-tenant requested scope audit = %+v", last)
 		}
-		assertAuditHasNoIdentifiers(t, last, h.tenantB, h.wsB1, h.projB)
+		if e.TraceID != last.RequestID {
+			t.Errorf("response trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantB, h.wsB1, h.projB, h.reqA)
 	})
 
 	t.Run("no header cross-tenant human access audits under caller tenant", func(t *testing.T) {
 		h := newHarness(t)
 		h.audit.Reset()
 		rec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.outsiderB), "", nil)
-		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		e := assertError(t, rec, http.StatusNotFound, CodeNotFound)
 		if h.callsFor("getRequirement") != 0 {
 			t.Errorf("get handler ran for cross-tenant caller: calls = %d", h.callsFor("getRequirement"))
 		}
 		last := lastAudit(t, h.audit)
-		if last.TenantID != h.tenantB || last.WorkspaceID != "" || last.ProjectID != "" {
-			t.Errorf("cross-tenant human audit scope = %+v, want caller tenant %q only", last, h.tenantB)
-		}
-		if last.Metadata["cross_tenant"] != true || last.ReasonCode != CodeNotFound || last.Result != "denied" {
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantB, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["cross_tenant"] != true {
 			t.Errorf("cross-tenant human audit = %+v", last)
 		}
-		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA)
-	})
-
-	t.Run("no header loader miss has deterministic caller tenant", func(t *testing.T) {
-		h := newHarness(t)
-		missing := testUUID(t, 1994)
-		for _, tc := range []struct {
-			userID   string
-			wantTen  string
-			path     string
-			wantCode string
-		}{
-			{h.memberA, h.tenantA, APIPrefix + "/requirements/" + missing, CodeNotFound},
-			{h.outsiderB, h.tenantB, APIPrefix + "/requirements/" + missing, CodeNotFound},
-		} {
-			h.audit.Reset()
-			rec := h.do(http.MethodGet, tc.path, humanP(tc.userID), "", nil)
-			assertError(t, rec, http.StatusNotFound, tc.wantCode)
-			last := lastAudit(t, h.audit)
-			if last.TenantID != tc.wantTen || last.WorkspaceID != "" || last.ProjectID != "" {
-				t.Errorf("loader miss audit for %s = %+v, want tenant %q", tc.userID, last, tc.wantTen)
-			}
-			if last.ReasonCode != CodeNotFound || last.Result != "denied" {
-				t.Errorf("loader miss audit for %s = %+v", tc.userID, last)
-			}
-			if _, unresolved := last.Metadata["tenant_unresolved"]; unresolved {
-				t.Errorf("resolved caller loader miss marked unresolved: %+v", last)
-			}
+		if e.TraceID != last.RequestID {
+			t.Errorf("response trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
 		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA, h.reqA)
 	})
 
-	t.Run("no header hidden object and missing id have identical responses and audit shape", func(t *testing.T) {
+	t.Run("no header loader miss and hidden object share target desensitization", func(t *testing.T) {
 		h := newHarness(t)
-		missing := testUUID(t, 1995)
+		missingID := testUUID(t, 1995)
 		h.audit.Reset()
 		hiddenRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqPriv, humanP(h.memberA), "", nil)
 		hiddenLast := lastAudit(t, h.audit)
 		h.audit.Reset()
-		missingRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+missing, humanP(h.memberA), "", nil)
+		missingRec := h.do(http.MethodGet, APIPrefix+"/requirements/"+missingID, humanP(h.memberA), "", nil)
 		missingLast := lastAudit(t, h.audit)
-		assertError(t, hiddenRec, http.StatusNotFound, CodeNotFound)
+		e := assertError(t, hiddenRec, http.StatusNotFound, CodeNotFound)
 		assertError(t, missingRec, http.StatusNotFound, CodeNotFound)
 		sameErrorShape(t, hiddenRec, missingRec)
-		if hiddenLast.TargetID != h.reqPriv || missingLast.TargetID != missing {
-			t.Errorf("hidden/missing target ids hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
+		if h.callsFor("getRequirement") != 0 {
+			t.Errorf("get handler ran for hidden or missing requirement: calls = %d", h.callsFor("getRequirement"))
 		}
 		sameAuditShapeExceptTarget(t, hiddenLast, missingLast)
-		if hiddenLast.TenantID != h.tenantA || missingLast.TenantID != h.tenantA {
-			t.Errorf("hidden/missing audit tenants hidden=%q missing=%q, want %q", hiddenLast.TenantID, missingLast.TenantID, h.tenantA)
+		assertDesensitizedAudit(t, hiddenLast, AuditCategoryCollab, h.tenantA, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		assertDesensitizedAudit(t, missingLast, AuditCategoryCollab, h.tenantA, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if hiddenLast.TargetID != "" || missingLast.TargetID != "" {
+			t.Errorf("hidden/missing target ids must be empty: hidden=%q missing=%q", hiddenLast.TargetID, missingLast.TargetID)
 		}
-	})
+		if hiddenLast.Metadata["scope_kind"] != "tenant" || missingLast.Metadata["scope_kind"] != "tenant" {
+			t.Errorf("hidden/missing scope metadata = hidden=%+v missing=%+v", hiddenLast.Metadata, missingLast.Metadata)
+		}
+		if e.TraceID != hiddenLast.RequestID {
+			t.Errorf("hidden response trace_id %q != audit request_id %q", e.TraceID, hiddenLast.RequestID)
+		}
+		assertAuditHasNoIdentifiers(t, hiddenLast, h.reqPriv, missingID)
+		assertAuditHasNoIdentifiers(t, missingLast, h.reqPriv, missingID)
 
-	t.Run("forged header cannot override caller tenant", func(t *testing.T) {
-		h := newHarness(t)
-		forgedA := map[string]string{HeaderTenantID: h.tenantA}
-		forgedB := map[string]string{HeaderTenantID: h.tenantB}
-
-		// Tenant B outsider forging tenant A is still attributed to tenant B.
+		// An outsider loader miss keeps the caller's resolved tenant and no
+		// cross_tenant guess from the missing id.
+		outsiderMissing := testUUID(t, 1997)
 		h.audit.Reset()
-		rec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.outsiderB), "", forgedA)
+		rec := h.do(http.MethodGet, APIPrefix+"/requirements/"+outsiderMissing, humanP(h.outsiderB), "", nil)
 		assertError(t, rec, http.StatusNotFound, CodeNotFound)
 		last := lastAudit(t, h.audit)
-		if last.TenantID != h.tenantB || last.WorkspaceID != "" || last.ProjectID != "" || last.Metadata["cross_tenant"] != true {
-			t.Errorf("forged tenant A audit = %+v, want caller tenant B with cross_tenant", last)
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantB, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if _, cross := last.Metadata["cross_tenant"]; cross {
+			t.Errorf("normal loader miss must not guess cross_tenant: %+v", last)
 		}
-		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA)
-
-		// Tenant B outsider forging tenant A on loader miss keeps tenant B.
-		h.audit.Reset()
-		missing := testUUID(t, 1996)
-		rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+missing, humanP(h.outsiderB), "", forgedA)
-		assertError(t, rec, http.StatusNotFound, CodeNotFound)
-		last = lastAudit(t, h.audit)
-		if last.TenantID != h.tenantB {
-			t.Errorf("forged tenant A loader miss tenant = %q, want %q", last.TenantID, h.tenantB)
-		}
-		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA)
-
-		// Tenant A member forging tenant B still acts in tenant A; hint cannot
-		// remove real tenant access or attribute a cross-tenant request to B.
-		rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.memberA), "", forgedB)
-		decodeSuccess(t, rec, http.StatusOK)
-		h.audit.Reset()
-		rec = h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA+"?scope_kind=tenant&tenant_id="+h.tenantB, humanP(h.memberA), "", forgedB)
-		assertError(t, rec, http.StatusNotFound, CodeNotFound)
-		last = lastAudit(t, h.audit)
-		if last.TenantID != h.tenantA || last.Metadata["cross_tenant"] != true {
-			t.Errorf("forged tenant B requested-scope audit = %+v, want caller tenant A", last)
-		}
-		assertAuditHasNoIdentifiers(t, last, h.tenantB, h.wsB1, h.projB)
+		assertAuditHasNoIdentifiers(t, last, outsiderMissing, h.tenantA, h.wsA1, h.projA)
 	})
 
-	t.Run("no membership has deterministic no-tenant attribution", func(t *testing.T) {
+	t.Run("multi membership requires verified hint", func(t *testing.T) {
 		h := newHarness(t)
+		h.dir.AddMembership(MembershipRecord{TenantID: h.tenantB, UserID: h.memberA, Role: "member"})
+		path := APIPrefix + "/requirements/" + h.reqA
+
+		h.audit.Reset()
+		rec := h.do(http.MethodGet, path, humanP(h.memberA), "", nil)
+		e := assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != HeaderTenantID {
+			t.Errorf("ambiguity error field = %q, want %s", e.Field, HeaderTenantID)
+		}
+		if h.callsFor("getRequirement") != 0 {
+			t.Errorf("get handler ran for ambiguous membership: calls = %d", h.callsFor("getRequirement"))
+		}
+		last := lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollabSecurity, "", string(PermRequirementRead), "tenant_ambiguous", http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.TargetType != "tenant_context" || last.Metadata["reason"] != "tenant_ambiguous" || last.Metadata["error_code"] != CodeInvalidField || last.Metadata["field"] != HeaderTenantID || last.Metadata["scope_kind"] != "platform" {
+			t.Errorf("ambiguity platform audit = %+v", last)
+		}
+		if e.TraceID != last.RequestID {
+			t.Errorf("ambiguity response trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.tenantB, h.wsA1, h.projA, h.reqA)
+
+		// Verified membership hint selects the caller tenant.
+		rec = h.do(http.MethodGet, path, humanP(h.memberA), "", map[string]string{HeaderTenantID: h.tenantA})
+		decodeSuccess(t, rec, http.StatusOK)
+
+		// A valid membership hint selects tenant B; accessing tenant A then
+		// takes the normal cross-tenant denial path under tenant B.
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, path, humanP(h.memberA), "", map[string]string{HeaderTenantID: h.tenantB})
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		last = lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantB, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["cross_tenant"] != true {
+			t.Errorf("tenant B hint audit = %+v", last)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA, h.reqA)
+
+		// An unverified hint with multiple memberships is ambiguous and
+		// rejected with platform security audit, not silently selecting.
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, path, humanP(h.memberA), "", map[string]string{HeaderTenantID: h.tenantS})
+		e = assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		if e.Field != HeaderTenantID {
+			t.Errorf("multi invalid hint field = %q, want %s", e.Field, HeaderTenantID)
+		}
+		last = lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollabSecurity, "", string(PermRequirementRead), "tenant_hint_unverified", http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["unverified_selection"] != true || last.Metadata["selection_reason"] != "tenant_hint_unverified" || last.Metadata["field"] != HeaderTenantID || last.Metadata["error_code"] != CodeInvalidField {
+			t.Errorf("multi invalid hint platform audit = %+v", last)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantS, h.tenantA, h.tenantB, h.wsA1, h.projA, h.reqA)
+	})
+
+	t.Run("unique membership forged hint is rejected with unverified selection audit", func(t *testing.T) {
+		h := newHarness(t)
+		path := APIPrefix + "/requirements/" + h.reqA
+
+		h.audit.Reset()
+		rec := h.do(http.MethodGet, path, humanP(h.memberA), "", map[string]string{HeaderTenantID: h.tenantB})
+		e := assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if h.callsFor("getRequirement") != 0 {
+			t.Errorf("identifier resolution handler ran for forged hint: calls = %d", h.callsFor("getRequirement"))
+		}
+		last := lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantA, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["cross_tenant"] != true || last.Metadata["unverified_selection"] != true || last.Metadata["selection_reason"] != "tenant_hint_unverified" || last.Metadata["field"] != HeaderTenantID || last.Metadata["reason"] != "tenant_hint_unverified" {
+			t.Errorf("memberA forged hint audit = %+v", last)
+		}
+		if e.TraceID != last.RequestID {
+			t.Errorf("forged response trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantB, h.wsB1, h.projB, h.reqA)
+
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, path, humanP(h.outsiderB), "", map[string]string{HeaderTenantID: h.tenantA})
+		assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		last = lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantB, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["cross_tenant"] != true || last.Metadata["unverified_selection"] != true || last.Metadata["selection_reason"] != "tenant_hint_unverified" || last.Metadata["field"] != HeaderTenantID {
+			t.Errorf("outsiderB forged hint audit = %+v", last)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA, h.reqA)
+	})
+
+	t.Run("agent binding rejects conflicting hint", func(t *testing.T) {
+		h := newHarness(t)
+		h.policies.Add(Policy{ID: testUUID(t, 1700), TenantID: h.tenantA, Scope: h.projAScope(), Action: PermRequirementRead, SubjectKind: SubjectAgent, SubjectID: h.agentA, Effect: EffectAllow})
+		path := APIPrefix + "/requirements/" + h.reqA
+		agent := taskP(h.agentA, h.taskA, h.memberA)
+
+		// No hint and a matching binding hint both use the verified binding.
+		rec := h.do(http.MethodGet, path, agent, "", nil)
+		decodeSuccess(t, rec, http.StatusOK)
+		rec = h.do(http.MethodGet, path, agent, "", map[string]string{HeaderTenantID: h.tenantA})
+		decodeSuccess(t, rec, http.StatusOK)
+		calls := h.callsFor("getRequirement")
+		if calls != 2 {
+			t.Fatalf("agent get calls = %d, want 2", calls)
+		}
+
+		h.audit.Reset()
+		rec = h.do(http.MethodGet, path, agent, "", map[string]string{HeaderTenantID: h.tenantB})
+		e := assertError(t, rec, http.StatusNotFound, CodeNotFound)
+		if h.callsFor("getRequirement") != calls {
+			t.Errorf("agent handler ran for conflicting hint: calls = %d, want %d", h.callsFor("getRequirement"), calls)
+		}
+		last := lastAudit(t, h.audit)
+		assertDesensitizedAudit(t, last, AuditCategoryCollab, h.tenantA, string(PermRequirementRead), CodeNotFound, http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.ActorType != "agent" || last.ActorID != h.agentA || last.Metadata["agent_id"] != h.agentA || last.Metadata["effective_user_id"] != h.memberA || last.Metadata["task_id"] != h.taskA {
+			t.Errorf("agent conflict audit actor metadata = %+v", last)
+		}
+		if last.Metadata["cross_tenant"] != true || last.Metadata["unverified_selection"] != true || last.Metadata["selection_reason"] != "tenant_hint_conflicts_binding" || last.Metadata["field"] != HeaderTenantID {
+			t.Errorf("agent conflict audit = %+v", last)
+		}
+		if e.TraceID != last.RequestID {
+			t.Errorf("agent conflict trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
+		}
+		assertAuditHasNoIdentifiers(t, last, h.tenantB, h.wsB1, h.projB, h.reqA)
+	})
+
+	t.Run("no valid membership is denied 403 with platform security audit", func(t *testing.T) {
+		h := newHarness(t)
+		path := APIPrefix + "/requirements/" + h.reqA
 		for _, headers := range []map[string]string{nil, {HeaderTenantID: h.tenantA}} {
 			h.audit.Reset()
-			rec := h.do(http.MethodGet, APIPrefix+"/requirements/"+h.reqA, humanP(h.nonMemberA), "", headers)
-			assertError(t, rec, http.StatusNotFound, CodeNotFound)
+			rec := h.do(http.MethodGet, path, humanP(h.nonMemberA), "", headers)
+			e := assertError(t, rec, http.StatusForbidden, CodeDenied)
+			if h.callsFor("getRequirement") != 0 {
+				t.Errorf("get handler ran for user without membership: calls = %d", h.callsFor("getRequirement"))
+			}
 			last := lastAudit(t, h.audit)
-			if last.TenantID != "" || last.WorkspaceID != "" || last.ProjectID != "" {
-				t.Errorf("unresolved human audit scope = %+v, want no tenant attribution", last)
+			assertDesensitizedAudit(t, last, AuditCategoryCollabSecurity, "", string(PermRequirementRead), "tenant_unresolved", http.MethodGet, APIPrefix+"/requirements/{id}")
+			if last.ActorID != h.nonMemberA || last.TargetType != "tenant_context" || last.Metadata["reason"] != "tenant_unresolved" || last.Metadata["error_code"] != CodeDenied || last.Metadata["scope_kind"] != "platform" {
+				t.Errorf("no membership platform audit = %+v", last)
 			}
-			if last.Metadata["tenant_unresolved"] != true {
-				t.Errorf("unresolved human audit metadata = %+v, want tenant_unresolved", last.Metadata)
+			if headers != nil {
+				if last.Metadata["unverified_selection"] != true || last.Metadata["selection_reason"] != "tenant_unresolved" || last.Metadata["field"] != HeaderTenantID {
+					t.Errorf("no membership forged hint audit = %+v", last)
+				}
+			} else if _, hasUnverified := last.Metadata["unverified_selection"]; hasUnverified {
+				t.Errorf("no hint should not mark unverified selection: %+v", last)
 			}
-			if _, cross := last.Metadata["cross_tenant"]; cross {
-				t.Errorf("unresolved human audit must not claim cross_tenant: %+v", last)
+			if e.TraceID != last.RequestID {
+				t.Errorf("no membership trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
 			}
-			assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA)
+			assertAuditHasNoIdentifiers(t, last, h.tenantA, h.wsA1, h.projA, h.reqA)
 		}
 	})
+
+	t.Run("membership lookup failure closes access with platform security audit", func(t *testing.T) {
+		dir := &failingResolveDirectory{MemoryDirectory: NewMemoryDirectory()}
+		auditSink := NewMemoryAuditSink()
+		router := chi.NewRouter()
+		rt := Mount(router, Deps{Directory: dir, Audit: auditSink})
+		loaded := false
+		rt.RegisterEndpoint(http.MethodGet, "/requirements/{id}", func(context.Context, *http.Request, string) (*ResourceMeta, *Error) {
+			loaded = true
+			return &ResourceMeta{ID: testUUID(t, 1998), Kind: "requirement", Scope: Scope{Kind: ScopeKindProject, TenantID: testUUID(t, 1), WorkspaceID: testUUID(t, 10), ProjectID: testUUID(t, 20)}, Rev: 1}, nil
+		}, nil, func(http.ResponseWriter, *http.Request) {})
+		req := httptest.NewRequest(http.MethodGet, APIPrefix+"/requirements/"+testUUID(t, 1998), nil)
+		req = req.WithContext(middleware.WithPrincipal(req.Context(), *humanP(testUUID(t, 1999))))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		e := assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+		if !e.Retryable || loaded {
+			t.Errorf("lookup failure retryable=%v loaded=%v, want retryable and loader not run", e.Retryable, loaded)
+		}
+		records := auditSink.Records()
+		if len(records) == 0 {
+			t.Fatal("lookup failure produced no platform audit")
+		}
+		last := records[len(records)-1]
+		assertDesensitizedAudit(t, last, AuditCategoryCollabSecurity, "", string(PermRequirementRead), "tenant_lookup_failed", http.MethodGet, APIPrefix+"/requirements/{id}")
+		if last.Metadata["error_code"] != CodeInternal || last.Metadata["reason"] != "tenant_lookup_failed" {
+			t.Errorf("lookup failure audit = %+v", last)
+		}
+		if e.TraceID != last.RequestID {
+			t.Errorf("lookup failure trace_id %q != audit request_id %q", e.TraceID, last.RequestID)
+		}
+	})
+}
+
+type failingResolveDirectory struct {
+	*MemoryDirectory
+}
+
+func (d *failingResolveDirectory) ResolveIdentity(_ context.Context, p middleware.Principal, _ string) (Identity, *Error) {
+	id := Identity{
+		UserID:          p.UserID,
+		EffectiveUserID: p.UserID,
+		Source:          "jwt",
+	}
+	return id, withResolutionAudit(ErrInternal(), resolutionAudit{security: true, reason: "tenant_lookup_failed"})
 }
 
 func TestHTTPPolicyStoreFailureStopsAuthorization(t *testing.T) {
