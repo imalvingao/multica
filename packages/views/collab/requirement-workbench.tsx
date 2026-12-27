@@ -22,6 +22,8 @@ import {
   collabBaselinesOptions,
   collabRequirementOptions,
   deriveBaselineGate,
+  isRequirementReopenTarget,
+  requirementReopenTargets,
   type CollabRequirement,
 } from "@multica/core/collab";
 import { AppLink } from "../navigation";
@@ -41,12 +43,6 @@ import {
   useCollabLabel,
 } from "./shared";
 
-const CLOSED_STATES = new Set(["closed", "suspended"]);
-
-function isReopenTransition(fromState: string, to: string): boolean {
-  return CLOSED_STATES.has(fromState) && !CLOSED_STATES.has(to);
-}
-
 function TransitionDialog({
   requirement,
   to,
@@ -62,19 +58,34 @@ function TransitionDialog({
   const label = useCollabLabel();
   const client = useCollabClient();
   const invalidate = useInvalidateCollab();
+  const [current, setCurrent] = useState(requirement);
   const [comment, setComment] = useState("");
   const [error, setError] = useState<unknown>(null);
 
   const mutation = useMutation({
     mutationFn: () =>
       client.transitionRequirement(
-        requirement.id,
+        current.id,
         { to, ...(comment.trim() ? { comment: comment.trim() } : {}) },
-        { ifMatch: requirement.rev },
+        { ifMatch: current.rev },
       ),
   });
 
-  const reopen = isReopenTransition(requirement.state, to);
+  const reopen = isRequirementReopenTarget(current, to);
+  const transitionAllowed =
+    canAct(current.allowed_actions, "transition") && (current.allowed_transitions ?? []).includes(to);
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const latest = (await client.getRequirement(current.id)).data;
+      setCurrent(latest);
+      toast.success(t(($) => $.toast.latest_loaded));
+      await invalidate();
+    } catch (err) {
+      setError(err);
+    }
+  };
 
   const close = () => {
     setComment("");
@@ -115,7 +126,7 @@ function TransitionDialog({
         <div className="flex flex-col gap-4">
           {reopen ? (
             <Alert>
-              <AlertDescription>{t(($) => $.workbench.reopen_requires_permission)}</AlertDescription>
+              <AlertDescription>{t(($) => $.workbench.reopen_note)}</AlertDescription>
             </Alert>
           ) : null}
           <div className="flex flex-col gap-1.5">
@@ -128,13 +139,17 @@ function TransitionDialog({
               rows={3}
             />
           </div>
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}
           </Button>
-          <Button type="button" onClick={() => void handleSubmit()} disabled={mutation.isPending}>
+          <Button
+            type="button"
+            onClick={() => void handleSubmit()}
+            disabled={mutation.isPending || !transitionAllowed}
+          >
             {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.workbench.transition_confirm)}
           </Button>
         </DialogFooter>
@@ -153,16 +168,11 @@ export function RequirementLifecycle({
   const [pendingTo, setPendingTo] = useState<string | null>(null);
   const transitions = requirement.allowed_transitions ?? [];
   const canTransition = canAct(requirement.allowed_actions, "transition");
-  const canReopen = canAct(requirement.allowed_actions, "requirement.reopen");
-
-  const visible = transitions.filter((to) => {
-    if (!canTransition) return false;
-    if (isReopenTransition(requirement.state, to) && !canReopen) return false;
-    return true;
-  });
+  const visible = canTransition ? transitions : [];
+  const reopenTargets = canTransition ? requirementReopenTargets(requirement) : [];
 
   const buttonLabel = (to: string) => {
-    if (isReopenTransition(requirement.state, to)) return t(($) => $.workbench.transition_reopen);
+    if (reopenTargets.includes(to)) return t(($) => $.workbench.transition_reopen);
     if (to === "closed") return t(($) => $.workbench.transition_close);
     if (to === "suspended") return t(($) => $.workbench.transition_suspend);
     const stateLabel = label(`states.${to}`) === `states.${to}` ? to : label(`states.${to}`);
@@ -176,9 +186,9 @@ export function RequirementLifecycle({
         <RequirementStateBadge state={requirement.state} />
       </div>
       <p className="mt-1 text-caption text-muted-foreground">{t(($) => $.workbench.lifecycle_hint)}</p>
-      {CLOSED_STATES.has(requirement.state) ? (
+      {reopenTargets.length > 0 ? (
         <p className="mt-2 text-caption text-muted-foreground">
-          {t(($) => $.workbench.reopen_requires_permission)}
+          {t(($) => $.workbench.reopen_note)}
         </p>
       ) : null}
       {visible.length === 0 ? (

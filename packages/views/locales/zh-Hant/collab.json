@@ -50,7 +50,12 @@
     "one_per_line": "每行一項",
     "read_only": "只讀",
     "no_requirement_selected": "打開一個需求後可查看此视圖",
-    "requirement_required": "請先輸入需求 ID"
+    "requirement_required": "請先輸入需求 ID",
+    "confirmed": "確認時間",
+    "discard_title": "放棄未儲存的修改？",
+    "discard_description": "表單中有未儲存的修改，關閉後這些內容將遺失。",
+    "keep_editing": "繼續編輯",
+    "discard_confirm": "放棄修改"
   },
   "fields": {
     "objective": "目標",
@@ -102,7 +107,9 @@
     "accepting": "驗收中",
     "done": "已完成",
     "closed": "已關閉",
-    "suspended": "已暫停"
+    "suspended": "已暫停",
+    "rejected": "已駁回",
+    "cancelled": "已取消"
   },
   "workbench": {
     "tabs": {
@@ -117,7 +124,6 @@
     "lifecycle_title": "生命周期",
     "lifecycle_hint": "可用狀態流轉來自需求模板。",
     "transition_button": "流轉到 {{state}}",
-    "reopen_requires_permission": "重新打開已關閉或已暫停的需求需要重新打開權限，並會在歷史中記錄追蹤信息。",
     "transition_dialog_title": "變更需求狀態",
     "transition_comment": "備註",
     "transition_comment_placeholder": "說明狀態變更的原因",
@@ -127,12 +133,13 @@
     "transition_suspend": "暫停",
     "transition_close": "關閉",
     "transition_generic": "流轉到 {{state}}",
-    "no_transitions": "當前角色沒有可用的狀態流轉。"
+    "no_transitions": "當前角色沒有可用的狀態流轉。",
+    "reopen_note": "重新開啟由伺服器允許的狀態流轉提供，並會在歷史中記錄追蹤資訊。"
   },
   "gate": {
     "title": "研發入口門檻",
     "blocked_title": "確認基線前研發入口已鎖定",
-    "blocked_description": "確認基線前，創建 Story、創建 Issue、派發任務與同步均不可用。草稿基線以及未確認的變更不會打開門檻。",
+    "blocked_description": "確認基線前，建立 Story、建立 Issue、關聯已有 Story/Issue、派發任務與同步均不可用。草稿基線以及未確認的變更不會開啟門檻。",
     "allowed_title": "研發入口已開放",
     "allowed_description": "下游工作將引用基線 v{{no}}。",
     "blocked_badge": "已鎖定",
@@ -143,9 +150,11 @@
       "create_story": "創建 Story",
       "create_issue": "創建 Issue",
       "dispatch": "派發",
-      "sync": "同步"
+      "sync": "同步",
+      "link_existing": "關聯已有 Story/Issue"
     },
-    "entry_action": "打開{{entry}}"
+    "entry_action": "打開{{entry}}",
+    "later_slice": "將在後續切片開放"
   },
   "reviews": {
     "title": "評審",
@@ -200,9 +209,10 @@
     "target_required": "請填寫目標狀態",
     "snapshot_incomplete": "提交前請补全所有必填基線字段。",
     "required_field_missing": "請填寫{{field}}",
-    "select_two": "請選擇兩個基線進行對比。",
     "filter_requirement": "需求",
-    "all_requirements": "全部需求"
+    "all_requirements": "全部需求",
+    "start_change_request": "發起變更請求",
+    "change_request_required": "已有已確認基線，請發起變更請求，不要直接新建基線。"
   },
   "changes": {
     "title": "變更",
@@ -381,6 +391,7 @@
     "change_approved": "變更已批準並生成新基線",
     "change_rejected": "變更已拒絕",
     "change_closed": "變更請求已關閉",
-    "transitioned": "需求狀態已更新"
+    "transitioned": "需求狀態已更新",
+    "latest_loaded": "已載入最新版本，請核對更新後的內容後重試。"
   }
 }

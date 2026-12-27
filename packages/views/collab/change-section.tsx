@@ -46,6 +46,7 @@ import {
 import {
   ChangeStatusBadge,
   CollabErrorAlert,
+  DiscardChangesDialog,
   EMPTY_PROOF,
   EmptyBlock,
   ErrorBlock,
@@ -60,6 +61,8 @@ import {
   formatDateTime,
   impactFormToValue,
   impactToForm,
+  isSameImpactForm,
+  isSameSnapshotForm,
   snapshotToForm,
   validateSnapshotForm,
   type ImpactFormState,
@@ -201,24 +204,38 @@ export function CreateChangeDialog({
   const [impactForm, setImpactForm] = useState<ImpactFormState>(emptyImpactForm);
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [reloadedConfirmed, setReloadedConfirmed] = useState<Baseline[] | null>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
+
+  const availableConfirmed = reloadedConfirmed ?? confirmed;
 
   useEffect(() => {
-    if (!sourceId && confirmed.length > 0) {
-      const first = confirmed[0];
+    if (!sourceId && availableConfirmed.length > 0) {
+      const first = availableConfirmed[0];
       if (first) {
         setSourceId(first.id);
         setForm(snapshotToForm(first.snapshot));
       }
     }
-  }, [confirmed, sourceId]);
+  }, [availableConfirmed, sourceId]);
 
-  const source = confirmed.find((baseline) => baseline.id === sourceId);
+  const source = availableConfirmed.find((baseline) => baseline.id === sourceId);
   const missing = touched ? validateSnapshotForm(form) : [];
   const reasonMissing = touched && !reason.trim();
   const sourceMissing = touched && !source;
 
   const proposed = formStateToSnapshot(form, source?.snapshot.title || requirementTitle || "");
   const deltaFields = source ? buildDeltaFields(source.snapshot, proposed) : [];
+  const initialConfirmed = confirmed[0];
+  const dirty =
+    sourceId !== (initialConfirmed?.id ?? "") ||
+    !isSameSnapshotForm(
+      form,
+      source ? snapshotToForm(source.snapshot) : emptyFormState(),
+    ) ||
+    reason !== "" ||
+    deltaSummary !== "" ||
+    !isSameImpactForm(impactForm, emptyImpactForm());
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -234,13 +251,16 @@ export function CreateChangeDialog({
   });
 
   const reset = () => {
-    setSourceId(confirmed[0]?.id ?? "");
-    setForm(confirmed[0] ? snapshotToForm(confirmed[0].snapshot) : emptyFormState());
+    const first = availableConfirmed[0] ?? confirmed[0];
+    setSourceId(first?.id ?? "");
+    setForm(first ? snapshotToForm(first.snapshot) : emptyFormState());
     setReason("");
     setDeltaSummary("");
     setImpactForm(emptyImpactForm());
     setTouched(false);
     setError(null);
+    setReloadedConfirmed(null);
+    setDiscardOpen(false);
   };
 
   const close = () => {
@@ -248,13 +268,50 @@ export function CreateChangeDialog({
     onOpenChange(false);
   };
 
+  const requestClose = () => {
+    if (mutation.isPending) return;
+    if (dirty) {
+      setDiscardOpen(true);
+      return;
+    }
+    close();
+  };
+
   const handleSourceChange = (nextId: string) => {
     setSourceId(nextId);
-    const next = confirmed.find((baseline) => baseline.id === nextId);
+    const next = availableConfirmed.find((baseline) => baseline.id === nextId);
     if (next) setForm(snapshotToForm(next.snapshot));
   };
 
   const deltaEmpty = touched && source && deltaFields.length === 0;
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const requirementId = availableConfirmed[0]?.requirement_id ?? "";
+      const items = requirementId
+        ? (await client.listBaselines({ requirementId, scope: ctx.scope })).items
+        : [];
+      const fresh = items.filter((item) => item.status === "confirmed");
+      await invalidate();
+      if (requirementId && fresh.length === 0) {
+        toast.message(t(($) => $.toast.latest_loaded));
+        close();
+        return;
+      }
+      if (fresh.length > 0) {
+        setReloadedConfirmed(fresh);
+        const nextSource = fresh.find((item) => item.id === sourceId) ?? fresh[0];
+        if (nextSource && nextSource.id !== sourceId) {
+          setSourceId(nextSource.id);
+          setForm(snapshotToForm(nextSource.snapshot));
+        }
+      }
+      toast.success(t(($) => $.toast.latest_loaded));
+    } catch (err) {
+      setError(err);
+    }
+  };
 
   const handleSubmit = async () => {
     setTouched(true);
@@ -274,11 +331,11 @@ export function CreateChangeDialog({
   };
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && mutation.isPending) return;
-        if (!next) close();
+        if (!next) requestClose();
         else onOpenChange(true);
       }}
     >
@@ -288,7 +345,7 @@ export function CreateChangeDialog({
           <DialogDescription>{t(($) => $.changes.create_dialog_description)}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          {confirmed.length === 0 ? (
+          {availableConfirmed.length === 0 ? (
             <Alert variant="destructive">
               <AlertDescription>{t(($) => $.baselines.no_confirmed)}</AlertDescription>
             </Alert>
@@ -300,7 +357,7 @@ export function CreateChangeDialog({
           ) : null}
           {source ? (
             <ChangeFormFields
-              baselines={confirmed}
+              baselines={availableConfirmed}
               sourceId={sourceId}
               onSourceChange={handleSourceChange}
               form={form}
@@ -321,22 +378,28 @@ export function CreateChangeDialog({
               <AlertDescription>{t(($) => $.changes.delta_empty)}</AlertDescription>
             </Alert>
           ) : null}
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}
           </Button>
           <Button
             type="button"
             onClick={() => void handleSubmit()}
-            disabled={mutation.isPending || confirmed.length === 0}
+            disabled={mutation.isPending || availableConfirmed.length === 0}
           >
             {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.changes.create)}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <DiscardChangesDialog
+      open={discardOpen}
+      onOpenChange={setDiscardOpen}
+      onDiscard={close}
+    />
+    </>
   );
 }
 
@@ -359,36 +422,95 @@ export function EditChangeDialog({
   const initialForm = sourceSnapshot
     ? snapshotToForm(applyDeltaToSnapshot(sourceSnapshot, change.delta))
     : emptyFormState();
+  const initialImpactForm = impactToForm(change.impact);
+  const [currentChange, setCurrentChange] = useState(change);
   const [form, setForm] = useState<SnapshotFormState>(initialForm);
   const [reason, setReason] = useState(change.reason);
   const [deltaSummary, setDeltaSummary] = useState(change.delta.summary);
-  const [impactForm, setImpactForm] = useState<ImpactFormState>(() => impactToForm(change.impact));
+  const [impactForm, setImpactForm] = useState<ImpactFormState>(initialImpactForm);
+  const [baseline, setBaseline] = useState({
+    form: initialForm,
+    reason: change.reason,
+    summary: change.delta.summary,
+    impact: initialImpactForm,
+  });
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
 
   const missing = touched ? validateSnapshotForm(form) : [];
   const reasonMissing = touched && !reason.trim();
   const proposed = formStateToSnapshot(form, sourceSnapshot?.title ?? "");
   const deltaFields = sourceSnapshot ? buildDeltaFields(sourceSnapshot, proposed) : [];
   const deltaEmpty = touched && sourceSnapshot && deltaFields.length === 0;
+  const dirty =
+    !isSameSnapshotForm(form, baseline.form) ||
+    reason !== baseline.reason ||
+    deltaSummary !== baseline.summary ||
+    !isSameImpactForm(impactForm, baseline.impact);
 
   const mutation = useMutation({
     mutationFn: () =>
       client.updateChange(
-        change.id,
+        currentChange.id,
         {
           reason: reason.trim(),
           delta: { summary: deltaSummary.trim() || reason.trim(), fields: deltaFields },
           impact: impactFormToValue(impactForm),
         },
-        { ifMatch: change.rev },
+        { ifMatch: currentChange.rev },
       ),
   });
 
   const close = () => {
     setTouched(false);
     setError(null);
+    setDiscardOpen(false);
     onOpenChange(false);
+  };
+
+  const requestClose = () => {
+    if (mutation.isPending) return;
+    if (dirty) {
+      setDiscardOpen(true);
+      return;
+    }
+    close();
+  };
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const latest = (await client.getChange(currentChange.id)).data;
+      await invalidate();
+      const editable =
+        ["draft", "assessing", "pending"].includes(latest.status) &&
+        canAct(latest.allowed_actions, "update");
+      if (!editable) {
+        toast.message(t(($) => $.toast.latest_loaded));
+        close();
+        return;
+      }
+      setCurrentChange(latest);
+      const freshForm = sourceSnapshot
+        ? snapshotToForm(applyDeltaToSnapshot(sourceSnapshot, latest.delta))
+        : emptyFormState();
+      const freshImpact = impactToForm(latest.impact);
+      setForm(freshForm);
+      setReason(latest.reason);
+      setDeltaSummary(latest.delta.summary);
+      setImpactForm(freshImpact);
+      setBaseline({
+        form: freshForm,
+        reason: latest.reason,
+        summary: latest.delta.summary,
+        impact: freshImpact,
+      });
+      setTouched(false);
+      toast.success(t(($) => $.toast.latest_loaded));
+    } catch (err) {
+      setError(err);
+    }
   };
 
   const handleSubmit = async () => {
@@ -408,11 +530,11 @@ export function EditChangeDialog({
   };
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && mutation.isPending) return;
-        if (!next) close();
+        if (!next) requestClose();
         else onOpenChange(true);
       }}
     >
@@ -425,7 +547,7 @@ export function EditChangeDialog({
           {sourceSnapshot ? (
             <ChangeFormFields
               baselines={[]}
-              sourceId={change.from_id}
+              sourceId={currentChange.from_id}
               onSourceChange={() => undefined}
               sourceLocked
               form={form}
@@ -450,10 +572,10 @@ export function EditChangeDialog({
               <AlertDescription>{t(($) => $.changes.delta_empty)}</AlertDescription>
             </Alert>
           ) : null}
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}
           </Button>
           <Button
@@ -466,6 +588,12 @@ export function EditChangeDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <DiscardChangesDialog
+      open={discardOpen}
+      onOpenChange={setDiscardOpen}
+      onDiscard={close}
+    />
+    </>
   );
 }
 
@@ -483,25 +611,47 @@ export function DecideChangeDialog({
   const { t } = useT("collab");
   const client = useCollabClient();
   const invalidate = useInvalidateCollab();
+  const [currentChange, setCurrentChange] = useState(change);
   const [decision, setDecision] = useState<ChangeDecision>("approved");
   const [proof, setProof] = useState<Proof>(EMPTY_PROOF);
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const proofMissing = touched && !proof.ref.trim();
-  const decideAllowed = canAct(change.allowed_actions, "decide");
+  const decideAllowed = canAct(currentChange.allowed_actions, "decide");
 
   const mutation = useMutation({
     mutationFn: (input: { decision: ChangeDecision; proof: Proof }) =>
-      client.decideChange(change.id, input.decision, input.proof, { ifMatch: change.rev }),
+      client.decideChange(currentChange.id, input.decision, input.proof, { ifMatch: currentChange.rev }),
   });
 
   const close = () => {
+    setCurrentChange(change);
     setDecision("approved");
     setProof(EMPTY_PROOF);
     setTouched(false);
     setError(null);
     onOpenChange(false);
+  };
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const latest = (await client.getChange(currentChange.id)).data;
+      await invalidate();
+      const decidable =
+        ["draft", "assessing", "pending"].includes(latest.status) &&
+        canAct(latest.allowed_actions, "decide");
+      if (!decidable) {
+        toast.message(t(($) => $.toast.latest_loaded));
+        close();
+        return;
+      }
+      setCurrentChange(latest);
+      toast.success(t(($) => $.toast.latest_loaded));
+    } catch (err) {
+      setError(err);
+    }
   };
 
   const handleSubmit = async () => {
@@ -578,7 +728,7 @@ export function DecideChangeDialog({
             idPrefix="collab-decide-change"
             refError={proofMissing ? t(($) => $.proof.ref_required) : undefined}
           />
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
@@ -611,14 +761,36 @@ export function ArchiveChangeDialog({
   const { t } = useT("collab");
   const client = useCollabClient();
   const invalidate = useInvalidateCollab();
+  const [currentChange, setCurrentChange] = useState(change);
   const [error, setError] = useState<unknown>(null);
   const mutation = useMutation({
-    mutationFn: () => client.archiveChange(change.id, { ifMatch: change.rev }),
+    mutationFn: () => client.archiveChange(currentChange.id, { ifMatch: currentChange.rev }),
   });
 
   const close = () => {
+    setCurrentChange(change);
     setError(null);
     onOpenChange(false);
+  };
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const latest = (await client.getChange(currentChange.id)).data;
+      await invalidate();
+      const archivable =
+        ["draft", "assessing", "pending"].includes(latest.status) &&
+        canAct(latest.allowed_actions, "archive");
+      if (!archivable) {
+        toast.message(t(($) => $.toast.latest_loaded));
+        close();
+        return;
+      }
+      setCurrentChange(latest);
+      toast.success(t(($) => $.toast.latest_loaded));
+    } catch (err) {
+      setError(err);
+    }
   };
 
   const handleSubmit = async () => {
@@ -648,7 +820,7 @@ export function ArchiveChangeDialog({
           <DialogTitle>{t(($) => $.changes.archive_dialog_title)}</DialogTitle>
           <DialogDescription>{t(($) => $.changes.archive_dialog_description)}</DialogDescription>
         </DialogHeader>
-        <CollabErrorAlert error={error} onReload={() => setError(null)} />
+        <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}

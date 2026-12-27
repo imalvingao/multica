@@ -5,13 +5,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import type { Workspace } from "@multica/core/types";
+import { toast } from "sonner";
 import {
   CollabClientProvider,
   BaselineComparePage,
+  BaselineDetailPage,
   ChangeDetailPage,
   RequirementWorkbenchPage,
 } from "./index";
-import { createSimulatedCollabClient, type SimulatorOptions } from "@multica/core/collab";
+import {
+  CollabClient,
+  createSimulatedCollabClient,
+  type CollabTransport,
+  type SimulatorOptions,
+} from "@multica/core/collab";
 import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import { renderWithI18n } from "../test/i18n";
 
@@ -39,12 +46,19 @@ function workspace(): Workspace {
   };
 }
 
-function createHarness(options: SimulatorOptions = {}) {
-  const { simulator, client } = createSimulatedCollabClient({
+function createHarness(
+  options: SimulatorOptions = {},
+  wrapTransport?: (base: CollabTransport) => CollabTransport,
+) {
+  const simulated = createSimulatedCollabClient({
     workspaceId: WORKSPACE_ID,
     tenantId: TENANT_ID,
     ...options,
   });
+  const simulator = simulated.simulator;
+  const client = wrapTransport
+    ? new CollabClient(wrapTransport(simulator.asTransport()))
+    : simulated.client;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -107,6 +121,7 @@ describe("collab contract simulation through the UI", () => {
     expect(entries.map((entry) => entry.getAttribute("data-entry"))).toEqual([
       "create_story",
       "create_issue",
+      "link_existing",
       "dispatch",
       "sync",
     ]);
@@ -115,7 +130,7 @@ describe("collab contract simulation through the UI", () => {
       expect(entry).toHaveAttribute("aria-disabled", "true");
       expect(entry).toHaveAttribute("title", "Confirm a baseline to enable this entry");
     }
-    expect(within(gate).getAllByText("Confirm a baseline to enable this entry")).toHaveLength(4);
+    expect(within(gate).getAllByText("Confirm a baseline to enable this entry")).toHaveLength(5);
     expect(screen.getByTestId("current-baseline")).toHaveTextContent("No confirmed baseline yet");
 
     // P2-DOM-01: the demand domain exposes no architecture, task split, dev or test entries/fields.
@@ -187,6 +202,16 @@ describe("collab contract simulation through the UI", () => {
     expect(screen.getByTestId("baseline-reference")).toHaveTextContent("Reference baseline v1");
     expect(screen.getByTestId("current-baseline")).toHaveTextContent("Baseline v1 is current");
     expect(screen.queryByRole("button", { name: "Confirm baseline" })).toBeNull();
+    const openGate = screen.getByTestId("baseline-gate");
+    expect(within(openGate).getByRole("button", { name: "Create story" })).toBeEnabled();
+    expect(within(openGate).getByRole("button", { name: "Create issue" })).toBeEnabled();
+    for (const name of ["Link existing story/issue", "Dispatch", "Sync"]) {
+      const button = within(openGate).getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("title", "Available in a later slice");
+    }
+    expect(within(openGate).getAllByText("Available in a later slice")).toHaveLength(3);
 
     await user.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("Baseline confirmed")).toBeInTheDocument();
@@ -212,7 +237,7 @@ describe("collab contract simulation through the UI", () => {
     expect(screen.getByText("Your current role cannot confirm this baseline.")).toBeInTheDocument();
   });
 
-  it("reopens a closed requirement through the UI with the reopen permission and writes a trace event", async () => {
+  it("reopens a closed requirement through the UI using server allowed transitions and writes a trace event", async () => {
     const user = userEvent.setup();
     const { simulator, renderUi } = createHarness();
     const requirement = simulator.seedRequirement({ title: "Closed demand", state: "closed" });
@@ -221,14 +246,14 @@ describe("collab contract simulation through the UI", () => {
     await screen.findByRole("heading", { name: "Closed demand" });
     expect(
       screen.getByText(
-        "Reopening a closed or suspended requirement requires the reopen permission and is recorded with a trace.",
+        "Reopening is offered through the server's allowed transitions and recorded with a trace.",
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Reopen" }));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByText(
-        "Reopening a closed or suspended requirement requires the reopen permission and is recorded with a trace.",
+        "Reopening is offered through the server's allowed transitions and recorded with a trace.",
       ),
     ).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText("Comment"), "Legal approved");
@@ -374,5 +399,294 @@ describe("collab contract simulation through the UI", () => {
     expect(
       await screen.findByText("This change request was rejected and has no effect on the baseline."),
     ).toBeInTheDocument();
+  });
+
+  it("offers compare with the current baseline for superseded versions in the list and detail page", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi, push } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const v1 = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      no: 1,
+      snapshot: { objective: "Old objective" },
+    });
+    const v2 = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      no: 2,
+      snapshot: { objective: "New objective" },
+    });
+    const compareHref = `/acme/collab/baselines/compare?from=${v1.id}&to=${v2.id}`;
+
+    const first = renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    const compare = await screen.findByRole("button", { name: "Compare with current baseline" });
+    await user.click(compare);
+    expect(push).toHaveBeenCalledWith(compareHref);
+    first.unmount();
+
+    renderUi(<BaselineDetailPage baselineId={v1.id} />);
+    await screen.findByRole("heading", { name: "Baseline v1" });
+    const links = (await screen.findAllByText("Compare with current baseline"))
+      .map((element) => element.closest("a"))
+      .filter((element): element is HTMLAnchorElement => element !== null);
+    expect(links.some((link) => link.getAttribute("href") === compareHref)).toBe(true);
+  });
+
+  it("hides direct baseline creation once a confirmed baseline exists and routes to a change request", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi, push } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    simulator.seedBaseline({ requirementId: requirement.id, status: "confirmed", no: 1 });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    expect(await screen.findByRole("button", { name: "Start change request" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Create baseline" })).toBeNull();
+    expect(
+      screen.getByText(
+        "A confirmed baseline already exists. Start a change request instead of creating another baseline directly.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start change request" }));
+    expect(push).toHaveBeenCalledWith(`/acme/collab/changes?requirement_id=${requirement.id}`);
+  });
+
+  it("reloads the latest requirement revision after a review conflict and retries with the saved opinion", async () => {
+    const user = userEvent.setup();
+    vi.mocked(toast.success).mockClear();
+    const { simulator, client, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("button", { name: "New review" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Opinion"), "Review after reload");
+    await client.transitionRequirement(
+      requirement.id,
+      { to: "closed" },
+      { ifMatch: requirement.rev },
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await user.click(await screen.findByRole("button", { name: "Reload" }));
+    expect(toast.success).toHaveBeenCalledWith(
+      "Latest version loaded. Review the updated values and try again.",
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reload" })).toBeNull());
+    await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(simulator.reviews).toHaveLength(1));
+    expect(simulator.reviews[0]).toMatchObject({
+      result: "passed",
+      opinion: "Review after reload",
+    });
+  });
+
+  it("reloads the latest requirement revision after a transition conflict and retries", async () => {
+    const user = userEvent.setup();
+    const { simulator, client, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Concurrent demand", state: "reviewing" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Concurrent demand" });
+    await user.click(screen.getByRole("button", { name: "Suspend" }));
+    const dialog = await screen.findByRole("dialog");
+    await client.transitionRequirement(
+      requirement.id,
+      { to: "closed" },
+      { ifMatch: requirement.rev },
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Apply transition" }));
+    await user.click(await screen.findByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reload" })).toBeNull());
+    await user.click(within(dialog).getByRole("button", { name: "Apply transition" }));
+    await waitFor(() => expect(simulator.requirements.get(requirement.id)?.state).toBe("suspended"));
+  });
+
+  it("reloads the latest baseline revision after a confirmation conflict and retries", async () => {
+    const user = userEvent.setup();
+    vi.mocked(toast.success).mockClear();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const draft = simulator.seedBaseline({ requirementId: requirement.id, status: "draft", no: 1 });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    await user.click(await screen.findByRole("button", { name: "Confirm baseline" }));
+    const dialog = await screen.findByRole("dialog");
+    const confirmButton = within(dialog).getByRole("button", { name: "Confirm baseline" });
+    await waitFor(() => expect(confirmButton).toBeEnabled());
+    await user.type(within(dialog).getByLabelText("Reference"), "file-ref-1");
+    draft.rev += 1;
+    await user.click(confirmButton);
+    await user.click(await screen.findByRole("button", { name: "Reload" }));
+    expect(toast.success).toHaveBeenCalledWith(
+      "Latest version loaded. Review the updated values and try again.",
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reload" })).toBeNull());
+    await waitFor(() => expect(confirmButton).toBeEnabled());
+    await user.click(confirmButton);
+    await waitFor(() => expect(simulator.baselines[0]?.status).toBe("confirmed"));
+  });
+
+  it("reloads the latest change revision after a decision conflict and retries with the saved proof", async () => {
+    const user = userEvent.setup();
+    vi.mocked(toast.success).mockClear();
+    const { simulator, client, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const baseline = simulator.seedBaseline({ requirementId: requirement.id, status: "confirmed" });
+    const change = simulator.seedChange({ fromBaselineId: baseline.id, status: "pending" });
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+
+    await user.click(await screen.findByRole("button", { name: "Decide" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Reference"), "approval-ref-1");
+    await client.updateChange(change.id, { reason: "Concurrent edit" }, { ifMatch: change.rev });
+    await user.click(within(dialog).getByRole("button", { name: "Decide" }));
+    await user.click(await screen.findByRole("button", { name: "Reload" }));
+    expect(toast.success).toHaveBeenCalledWith(
+      "Latest version loaded. Review the updated values and try again.",
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reload" })).toBeNull());
+    expect(within(dialog).getByLabelText("Reference")).toHaveValue("approval-ref-1");
+    await user.click(within(dialog).getByRole("button", { name: "Decide" }));
+    await waitFor(() => expect(simulator.changes[0]?.status).toBe("confirmed"));
+  });
+
+  it("asks before discarding a dirty baseline form and preserves the draft when kept", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    await user.click(await screen.findByRole("button", { name: "Create baseline" }));
+    let dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Objective"), { target: { value: "Unsaved objective" } });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
+    expect(within(dialog).getByLabelText("Objective")).toHaveValue("Unsaved objective");
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(await screen.findByRole("button", { name: "Create baseline" }));
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Objective")).toHaveValue("");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
+  });
+
+  it("asks before discarding dirty create and edit change forms", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    const baseline = simulator.seedBaseline({
+      requirementId: requirement.id,
+      status: "confirmed",
+      snapshot: { objective: "Original objective" },
+    });
+
+    const first = renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Changes" }));
+    await user.click(await screen.findByRole("button", { name: "New change request" }));
+    let dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText("Objective")).toHaveValue("Original objective"),
+    );
+    fireEvent.change(within(dialog).getByLabelText("Objective"), {
+      target: { value: "Unsaved change objective" },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(within(dialog).getByLabelText("Objective")).toHaveValue("Unsaved change objective");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    first.unmount();
+
+    const change = simulator.seedChange({
+      fromBaselineId: baseline.id,
+      status: "pending",
+      reason: "Initial change",
+    });
+    renderUi(<ChangeDetailPage changeId={change.id} />);
+    await user.click(await screen.findByRole("button", { name: "Edit change" }));
+    dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Objective"), {
+      target: { value: "Edited objective" },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(within(dialog).getByLabelText("Objective")).toHaveValue("Edited objective");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await screen.findByText("Discard unsaved changes?");
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("uses detail allowed_actions for baseline confirmation instead of list row actions", async () => {
+    const user = userEvent.setup();
+    const { simulator, renderUi } = createHarness({}, (base) => async (request) => {
+      const response = await base(request);
+      if (request.method === "GET" && /^\/baselines\/[^/]+$/.test(request.path)) {
+        const body = response.body as {
+          data?: { allowed_actions?: string[] };
+          allowed_actions?: string[];
+        };
+        return {
+          ...response,
+          body: {
+            ...body,
+            allowed_actions: [],
+            data: { ...(body.data ?? {}), allowed_actions: [] },
+          },
+        };
+      }
+      return response;
+    });
+    const requirement = simulator.seedRequirement({ title: "Add audit export" });
+    simulator.seedBaseline({ requirementId: requirement.id, status: "draft", no: 1 });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    await screen.findByRole("heading", { name: "Add audit export" });
+    await user.click(screen.getByRole("tab", { name: "Baselines" }));
+    const listConfirm = await screen.findByRole("button", { name: "Confirm baseline" });
+    expect(listConfirm).toBeEnabled();
+    await user.click(listConfirm);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText("Your current role cannot confirm this baseline."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirm baseline" })).toBeDisabled();
+  });
+
+  it("renders rejected state copy and reopen note for reopenable states", async () => {
+    const { simulator, renderUi } = createHarness();
+    const requirement = simulator.seedRequirement({ title: "Rejected demand", state: "rejected" });
+    renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
+
+    expect(await screen.findByRole("heading", { name: "Rejected demand" })).toBeInTheDocument();
+    expect(screen.getAllByText("Rejected").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(
+        "Reopening is offered through the server's allowed transitions and recorded with a trace.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Reopen" }).length).toBeGreaterThan(0);
   });
 });

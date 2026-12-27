@@ -3,6 +3,16 @@
 import { useCallback, useId, useState, type ReactNode } from "react";
 import { AlertCircle, LoaderCircle, RefreshCw } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@multica/ui/components/ui/alert-dialog";
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
@@ -22,6 +32,7 @@ import {
   emptyImpact,
   errorKind,
   errorMessageKey,
+  formatDeltaDisplay,
   snapshotFormValue,
   type BaselineFieldKey,
   type BaselineSnapshot,
@@ -86,6 +97,7 @@ const STATE_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
   accepting: "warning",
   done: "success",
   closed: "neutral",
+  cancelled: "neutral",
   suspended: "warning",
   confirmed: "success",
   superseded: "neutral",
@@ -159,6 +171,7 @@ export function CollabErrorAlert({
   const kind: CollabErrorKind = errorKind(error);
   const traceId = error instanceof CollabApiError ? error.traceId : undefined;
   const isConflict = kind === "rev_conflict";
+  const isConflictStatus = error instanceof CollabApiError && error.status === 409;
   return (
     <Alert variant="destructive" className={cn(className)}>
       <AlertCircle />
@@ -168,7 +181,7 @@ export function CollabErrorAlert({
         {traceId ? (
           <span className="font-mono text-caption">{t(($) => $.common.trace_id, { id: traceId })}</span>
         ) : null}
-        {isConflict && onReload ? (
+        {(isConflict || isConflictStatus) && onReload ? (
           <div>
             <Button type="button" size="sm" variant="outline" onClick={onReload}>
               <RefreshCw />
@@ -178,6 +191,61 @@ export function CollabErrorAlert({
         ) : null}
       </AlertDescription>
     </Alert>
+  );
+}
+
+export function DiscardChangesDialog({
+  open,
+  onOpenChange,
+  onDiscard,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDiscard: () => void;
+}) {
+  const { t } = useT("collab");
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t(($) => $.common.discard_title)}</AlertDialogTitle>
+          <AlertDialogDescription>{t(($) => $.common.discard_description)}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t(($) => $.common.keep_editing)}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={onDiscard}>
+            {t(($) => $.common.discard_confirm)}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+export function isSameSnapshotForm(a: SnapshotFormState, b: SnapshotFormState): boolean {
+  return (
+    a.objective === b.objective &&
+    a.scope_boundary === b.scope_boundary &&
+    a.acceptance_criteria === b.acceptance_criteria &&
+    a.priority === b.priority &&
+    a.constraints === b.constraints &&
+    a.roles === b.roles &&
+    a.dependencies_risks === b.dependencies_risks &&
+    a.expected_at === b.expected_at &&
+    a.handover_project === b.handover_project &&
+    a.handover_scope === b.handover_scope
+  );
+}
+
+export function isSameImpactForm(a: ImpactFormState, b: ImpactFormState): boolean {
+  return (
+    a.affected_criteria === b.affected_criteria &&
+    a.affected_epics === b.affected_epics &&
+    a.affected_stories === b.affected_stories &&
+    a.affected_iterations === b.affected_iterations &&
+    a.affected_releases === b.affected_releases &&
+    a.schedule_days === b.schedule_days &&
+    a.notes === b.notes
   );
 }
 
@@ -635,11 +703,17 @@ export function DeltaView({ delta }: { delta: ChangeDelta }) {
             <div className="mt-1 grid gap-2 sm:grid-cols-2">
               <div>
                 <p className="text-caption text-muted-foreground">{t(($) => $.compare.before)}</p>
-                <p className="whitespace-pre-wrap text-body">{field.before || t(($) => $.common.not_set)}</p>
+                <p className="whitespace-pre-wrap text-body">
+                  {(field.before ? formatDeltaDisplay(field.field, field.before) : "") ||
+                    t(($) => $.common.not_set)}
+                </p>
               </div>
               <div>
                 <p className="text-caption text-muted-foreground">{t(($) => $.compare.after)}</p>
-                <p className="whitespace-pre-wrap text-body">{field.after || t(($) => $.common.not_set)}</p>
+                <p className="whitespace-pre-wrap text-body">
+                  {(field.after ? formatDeltaDisplay(field.field, field.after) : "") ||
+                    t(($) => $.common.not_set)}
+                </p>
               </div>
             </div>
           </div>

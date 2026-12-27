@@ -9,9 +9,10 @@ import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
 import { useCollabPaths } from "./context";
 
-export type GateEntry = "create_story" | "create_issue" | "dispatch" | "sync";
+export type GateEntry = "create_story" | "create_issue" | "link_existing" | "dispatch" | "sync";
 
-const GATE_ENTRIES: GateEntry[] = ["create_story", "create_issue", "dispatch", "sync"];
+const GATE_ENTRIES: GateEntry[] = ["create_story", "create_issue", "link_existing", "dispatch", "sync"];
+const LATER_SLICE_ENTRIES = new Set<GateEntry>(["link_existing", "dispatch", "sync"]);
 
 export function BaselineGatePanel({
   baselines,
@@ -27,7 +28,7 @@ export function BaselineGatePanel({
   const current = gate.current;
 
   const handleEntry = (entry: GateEntry) => {
-    if (gate.blocked) return;
+    if (gate.blocked || LATER_SLICE_ENTRIES.has(entry)) return;
     if (onEntry) {
       onEntry(entry, current);
       return;
@@ -98,18 +99,30 @@ export function BaselineGatePanel({
         {current ? t(($) => $.gate.reference, { no: current.no }) : null}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        {GATE_ENTRIES.map((entry) => (
-          <Button
-            key={entry}
-            type="button"
-            variant="outline"
-            size="sm"
-            data-entry={entry}
-            onClick={() => handleEntry(entry)}
-          >
-            {t(($) => $.gate.entries[entry])}
-          </Button>
-        ))}
+        {GATE_ENTRIES.map((entry) => {
+          const later = LATER_SLICE_ENTRIES.has(entry);
+          return (
+            <div key={entry} className="flex flex-col gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-entry={entry}
+                disabled={later}
+                aria-disabled={later ? "true" : undefined}
+                title={later ? t(($) => $.gate.later_slice) : undefined}
+                onClick={() => handleEntry(entry)}
+              >
+                {t(($) => $.gate.entries[entry])}
+              </Button>
+              {later ? (
+                <span className="text-caption text-muted-foreground">
+                  {t(($) => $.gate.later_slice)}
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

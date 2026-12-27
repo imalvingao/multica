@@ -9,6 +9,7 @@ import type {
   CollabScope,
   CollabWriteOptions,
   Proof,
+  ReviewResultInput,
 } from "./types";
 import {
   BaselineConfirmResultSchema,
@@ -146,7 +147,7 @@ export interface UpdateChangeInput {
 }
 
 export interface CreateReviewInput {
-  result: string;
+  result: ReviewResultInput;
   opinion: string;
 }
 
@@ -220,15 +221,12 @@ export class CollabClient {
   ): Promise<{ data: T; allowed_actions: string[]; trace_id: string }> {
     const result = await this.raw(method, path, options);
     const parsed = parse(result.data);
-    // The contract puts allowed_actions on the response envelope; copy it onto
-    // the parsed resource so views can gate actions without threading the
-    // envelope everywhere. Older servers that inline it keep that value.
+    // The envelope is authoritative for action authorization. A resource-inline
+    // list (including the empty array) must never override what the server
+    // authorized for this request.
     const data =
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? ({
-            ...(parsed as Record<string, unknown>),
-            allowed_actions: (parsed as { allowed_actions?: string[] }).allowed_actions ?? result.allowed_actions,
-          } as T)
+        ? ({ ...(parsed as Record<string, unknown>), allowed_actions: result.allowed_actions } as T)
         : parsed;
     return { data, allowed_actions: result.allowed_actions, trace_id: result.trace_id };
   }

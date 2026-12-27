@@ -60,16 +60,15 @@ export function errorMessageKey(kind: CollabErrorKind): string {
 }
 
 /**
- * Whether the current actor may use an action. The contract lists allowed
- * actions per envelope/resource; an absent list means "unknown" and callers
- * should let the server decide rather than hiding the control.
+ * Whether the current actor may use an action. Action authorization comes from
+ * the response envelope; when the list is missing the action is unknown and
+ * must stay disabled until the caller reads the detail resource.
  */
 export function canAct(allowedActions: string[] | undefined, action: string): boolean {
-  if (!allowedActions) return true;
-  return allowedActions.includes(action);
+  return !!allowedActions && allowedActions.includes(action);
 }
 
-/** Whether the actor is known to lack an action (hide or disable it). */
+/** Whether the actor lacks an action; an unknown allowed_actions list denies by default. */
 export function isActionDenied(allowedActions: string[] | undefined, action: string): boolean {
-  return !!allowedActions && !allowedActions.includes(action);
+  return !allowedActions || !allowedActions.includes(action);
 }

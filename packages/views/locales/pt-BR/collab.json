@@ -50,7 +50,12 @@
     "one_per_line": "One item per line",
     "read_only": "Read-only",
     "no_requirement_selected": "Open a requirement to see this view",
-    "requirement_required": "Enter a requirement ID first"
+    "requirement_required": "Enter a requirement ID first",
+    "confirmed": "Confirmed",
+    "discard_title": "Discard unsaved changes?",
+    "discard_description": "The form has unsaved changes. Closing now will lose them.",
+    "keep_editing": "Keep editing",
+    "discard_confirm": "Discard changes"
   },
   "fields": {
     "objective": "Objective",
@@ -102,7 +107,9 @@
     "accepting": "Accepting",
     "done": "Done",
     "closed": "Closed",
-    "suspended": "Suspended"
+    "suspended": "Suspended",
+    "rejected": "Rejected",
+    "cancelled": "Cancelled"
   },
   "workbench": {
     "tabs": {
@@ -117,7 +124,6 @@
     "lifecycle_title": "Lifecycle",
     "lifecycle_hint": "Available transitions come from the requirement template.",
     "transition_button": "Move to {{state}}",
-    "reopen_requires_permission": "Reopening a closed or suspended requirement requires the reopen permission and is recorded with a trace.",
     "transition_dialog_title": "Change requirement state",
     "transition_comment": "Comment",
     "transition_comment_placeholder": "Why is the state changing?",
@@ -127,12 +133,13 @@
     "transition_suspend": "Suspend",
     "transition_close": "Close",
     "transition_generic": "Move to {{state}}",
-    "no_transitions": "No transitions are available for your role."
+    "no_transitions": "No transitions are available for your role.",
+    "reopen_note": "Reopening is offered through the server's allowed transitions and recorded with a trace."
   },
   "gate": {
     "title": "R&D entry gate",
     "blocked_title": "R&D entry is locked until a baseline is confirmed",
-    "blocked_description": "Creating stories, creating issues, dispatching work and syncing are disabled until a baseline is confirmed. Draft baselines and unconfirmed changes do not open the gate.",
+    "blocked_description": "Before a baseline is confirmed, creating stories, creating issues, linking existing stories/issues, dispatching tasks, and syncing are unavailable. Draft baselines and unconfirmed changes do not open the gate.",
     "allowed_title": "R&D entry is open",
     "allowed_description": "Downstream work references baseline v{{no}}.",
     "blocked_badge": "Blocked",
@@ -143,9 +150,11 @@
       "create_story": "Create story",
       "create_issue": "Create issue",
       "dispatch": "Dispatch",
-      "sync": "Sync"
+      "sync": "Sync",
+      "link_existing": "Link existing story/issue"
     },
-    "entry_action": "Open {{entry}}"
+    "entry_action": "Open {{entry}}",
+    "later_slice": "Available in a later slice"
   },
   "reviews": {
     "title": "Reviews",
@@ -200,9 +209,10 @@
     "target_required": "Target state is required",
     "snapshot_incomplete": "Complete all required baseline fields before submitting.",
     "required_field_missing": "{{field}} is required",
-    "select_two": "Select two baselines to compare.",
     "filter_requirement": "Requirement",
-    "all_requirements": "All requirements"
+    "all_requirements": "All requirements",
+    "start_change_request": "Start change request",
+    "change_request_required": "A confirmed baseline already exists. Start a change request instead of creating another baseline directly."
   },
   "changes": {
     "title": "Changes",
@@ -381,6 +391,7 @@
     "change_approved": "Change approved and new baseline generated",
     "change_rejected": "Change rejected",
     "change_closed": "Change request closed",
-    "transitioned": "Requirement state updated"
+    "transitioned": "Requirement state updated",
+    "latest_loaded": "Latest version loaded. Review the updated values and try again."
   }
 }

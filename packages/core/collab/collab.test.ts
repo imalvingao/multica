@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { CollabApiError, isCollabError } from "./client";
+import { CollabApiError, CollabClient, isCollabError } from "./client";
 import {
   applyDeltaToSnapshot,
   buildDeltaFields,
@@ -12,7 +12,16 @@ import {
 } from "./baseline-diff";
 import { canAct, errorKind, isActionDenied } from "./errors";
 import { collabKeys, deriveBaselineGate } from "./queries";
-import { BaselineSchema, ChangeRequestSchema, CollabEventSchema, RequirementSchema, emptyImpact, makeScope } from "./schema";
+import {
+  BaselineSchema,
+  ChangeRequestSchema,
+  CollabEventSchema,
+  RequirementSchema,
+  ReviewRecordSchema,
+  emptyImpact,
+  makeScope,
+} from "./schema";
+import { isRequirementReopenTarget, requirementReopenTargets } from "./requirement-state";
 import { CollabContractSimulator, createSimulatedCollabClient } from "./simulator";
 import type { BaselineSnapshot, ChangeDelta, ChangeImpactAssessment, Proof } from "./types";
 
@@ -46,8 +55,12 @@ function delta(): ChangeDelta {
     fields: [
       {
         field: "acceptance_criteria",
-        before: "Export completes within 5 minutes\nAll rows are authorized",
-        after: "Export completes within 3 minutes\nAll rows are authorized\nExports are logged",
+        before: JSON.stringify(["Export completes within 5 minutes", "All rows are authorized"]),
+        after: JSON.stringify([
+          "Export completes within 3 minutes",
+          "All rows are authorized",
+          "Exports are logged",
+        ]),
       },
     ],
   };
@@ -86,6 +99,17 @@ describe("collab schemas", () => {
     expect(requirement.state).toBe("");
     expect(requirement.rev).toBe(1);
     expect(requirement.allowed_transitions).toEqual([]);
+    expect(requirement.reopen_transitions).toBeUndefined();
+
+    const withReopen = RequirementSchema.parse({
+      id: "r-2",
+      allowed_transitions: ["reviewing", "closed"],
+      reopen_transitions: ["reviewing"],
+    });
+    expect(withReopen.reopen_transitions).toEqual(["reviewing"]);
+    expect(
+      requirementReopenTargets({ allowed_transitions: ["closed"], reopen_transitions: ["reviewing", "closed"] }),
+    ).toEqual(["closed"]);
   });
 
   it("normalizes baseline status aliases and snapshot fallbacks", () => {
@@ -154,6 +178,10 @@ describe("baseline comparison", () => {
     const fields = buildDeltaFields(source, proposed);
     expect(fields.map((field) => field.field)).toEqual(["objective", "acceptance_criteria"]);
     expect(fields[0]).toMatchObject({ field: "objective", after: "New objective" });
+    expect(JSON.parse(fields[1]!.after)).toEqual([
+      "Export completes within 3 minutes",
+      "All rows are authorized",
+    ]);
     expect(diffCountLabel({ summary: "s", fields })).toBe(2);
     const rebuilt = applyDeltaToSnapshot(source, { summary: "s", fields });
     expect(rebuilt.objective).toBe("New objective");
@@ -178,6 +206,34 @@ describe("baseline comparison", () => {
       { role: "reviewer", assignee: "user-2" },
       { role: "approver", assignee: "user-3" },
     ]);
+  });
+
+  it("round-trips delimiters, newlines and unicode through reversible encoding", () => {
+    const source = snapshot();
+    const proposed = snapshot({
+      acceptance_criteria: [
+        "Supports commas, colons: and quotes \"here\"",
+        "Supports multi-line\ntext and 中文",
+      ],
+      constraints: ["Line with \\ slashes and / paths"],
+      roles: [
+        { role: "owner: lead", assignee: "user,2" },
+        { role: "reviewer", assignee: "user:3" },
+      ],
+      handover_target: { project_id: "p:1", scope: "scope with\nnewline" },
+    });
+    const fields = buildDeltaFields(source, proposed);
+    expect(fields.map((item) => item.field).sort()).toEqual([
+      "acceptance_criteria",
+      "constraints",
+      "handover_target",
+      "roles",
+    ]);
+    const rebuilt = applyDeltaToSnapshot(source, { summary: "encoded", fields });
+    expect(rebuilt.acceptance_criteria).toEqual(proposed.acceptance_criteria);
+    expect(rebuilt.constraints).toEqual(proposed.constraints);
+    expect(rebuilt.roles).toEqual(proposed.roles);
+    expect(rebuilt.handover_target).toEqual(proposed.handover_target);
   });
 });
 
@@ -230,10 +286,12 @@ describe("collab errors and query keys", () => {
     expect(errorKind(new Error("boom"))).toBe("unknown");
   });
 
-  it("gates actions from allowed_actions while keeping absent lists permissive", () => {
-    expect(canAct(undefined, "confirm")).toBe(true);
+  it("denies actions when allowed_actions is absent or lacks the action", () => {
+    expect(canAct(undefined, "confirm")).toBe(false);
+    expect(canAct([], "confirm")).toBe(false);
     expect(canAct(["view"], "confirm")).toBe(false);
     expect(canAct(["view", "confirm"], "confirm")).toBe(true);
+    expect(isActionDenied(undefined, "confirm")).toBe(true);
     expect(isActionDenied(["view"], "confirm")).toBe(true);
     expect(isActionDenied(["view", "confirm"], "confirm")).toBe(false);
   });
@@ -280,11 +338,13 @@ describe("contract simulator: reviews", () => {
       409,
       "REV_CONFLICT",
     );
-    await expectCollabError(
-      client.createReview(requirement.id, { result: "meh", opinion: "ok" }, { ifMatch: requirement.rev }),
-      400,
-      "INVALID_FIELD",
-    );
+    for (const invalid of ["meh", "confirmed", "passed_legacy"]) {
+      await expectCollabError(
+        client.createReview(requirement.id, { result: invalid as never, opinion: "ok" }, { ifMatch: requirement.rev }),
+        400,
+        "INVALID_FIELD",
+      );
+    }
     await expectCollabError(
       client.createReview(requirement.id, { result: "passed", opinion: "" }, { ifMatch: requirement.rev }),
       400,
@@ -297,6 +357,21 @@ describe("contract simulator: reviews", () => {
       400,
       "INVALID_FIELD",
     );
+  });
+
+  it("accepts all three review results and tolerates historical values on read", async () => {
+    const { client, simulator } = createSimulatedCollabClient();
+    const requirement = simulator.seedRequirement();
+    for (const result of ["passed", "changes_requested", "rejected"] as const) {
+      const created = await client.createReview(
+        requirement.id,
+        { result, opinion: `result ${result}` },
+        { ifMatch: (await client.getRequirement(requirement.id)).data.rev },
+      );
+      expect(created.data.result).toBe(result);
+    }
+    expect(ReviewRecordSchema.parse({ id: "r-legacy", result: "confirmed" }).result).toBe("confirmed");
+    expect(ReviewRecordSchema.parse({ id: "r-legacy-2", result: "passed_legacy" }).result).toBe("passed_legacy");
   });
 });
 
@@ -506,6 +581,30 @@ describe("contract simulator: baselines", () => {
     expect(stale.status).toBe(409);
     expect((stale.body as { code: string }).code).toBe("REV_CONFLICT");
   });
+
+  it("rejects direct draft creation and direct confirmation once a confirmed baseline exists", async () => {
+    const { simulator, client } = createSimulatedCollabClient();
+    const requirement = simulator.seedRequirement();
+    const draft = (
+      await client.createBaseline({ scope, requirement_id: requirement.id, snapshot: snapshot(), target: "handing_over" })
+    ).data;
+    await client.confirmBaseline(draft.id, proof, { ifMatch: draft.rev });
+    const createError = await expectCollabError(
+      client.createBaseline({ scope, requirement_id: requirement.id, snapshot: snapshot(), target: "handing_over" }),
+      409,
+      "INVALID_EDGE",
+    );
+    expect(createError.field).toBe("requirement_id");
+    const staleDraft = simulator.seedBaseline({ requirementId: requirement.id, status: "draft", no: 2 });
+    const confirmError = await expectCollabError(
+      client.confirmBaseline(staleDraft.id, proof, { ifMatch: staleDraft.rev }),
+      409,
+      "INVALID_EDGE",
+    );
+    expect(confirmError.field).toBe("requirement_id");
+    expect(simulator.baselines).toHaveLength(2);
+    expect(simulator.syncEvents()).toHaveLength(1);
+  });
 });
 
 describe("contract simulator: change requests and new baseline versions", () => {
@@ -688,14 +787,12 @@ describe("contract simulator: change requests and new baseline versions", () => 
 
   it("requires a current confirmed source baseline and human decision permission", async () => {
     const { simulator, client, baseline } = await seeded();
-    const draft = (
-      await client.createBaseline({
-        scope,
-        requirement_id: baseline.requirement_id,
-        snapshot: snapshot({ objective: "Draft objective" }),
-        target: "handing_over",
-      })
-    ).data;
+    const draft = simulator.seedBaseline({
+      requirementId: baseline.requirement_id,
+      status: "draft",
+      no: 2,
+      snapshot: { objective: "Draft objective" },
+    });
     await expectCollabError(
       client.createChange({ scope, from_id: draft.id, reason: "x", delta: delta(), impact: impact() }),
       409,
@@ -753,7 +850,183 @@ describe("contract simulator: change requests and new baseline versions", () => 
       400,
       "INVALID_FIELD",
     );
+    await expectCollabError(
+      client.decideChange(change.id, "confirmed" as never, proof, { ifMatch: change.rev }),
+      400,
+      "INVALID_FIELD",
+    );
     expect((await client.getChange(change.id)).data.status).toBe("pending");
+  });
+
+  it("validates delta write shape, canonical encoding, authoritative before and strict impact", async () => {
+    const { client, baseline } = await seeded();
+    const canonicalAfter = JSON.stringify([
+      "Export completes within 3 minutes",
+      "All rows are authorized",
+    ]);
+    const baseInput = {
+      scope,
+      from_id: baseline.id,
+      reason: "Strict delta",
+    };
+
+    const missingAfter = await expectCollabError(
+      client.createChange({
+        ...baseInput,
+        delta: {
+          summary: "missing after",
+          fields: [{ field: "acceptance_criteria", before: JSON.stringify(baseline.snapshot.acceptance_criteria) }],
+        } as never,
+        impact: impact(),
+      }),
+      400,
+      "INVALID_FIELD",
+    );
+    expect(missingAfter.field).toBe("delta.fields.after");
+
+    const legacyAfter = await expectCollabError(
+      client.createChange({
+        ...baseInput,
+        delta: {
+          summary: "legacy line encoding",
+          fields: [{ field: "acceptance_criteria", after: "one\ntwo" }],
+        },
+        impact: impact(),
+      }),
+      400,
+      "INVALID_FIELD",
+    );
+    expect(legacyAfter.field).toBe("delta.fields.after");
+
+    const wrongBefore = await expectCollabError(
+      client.createChange({
+        ...baseInput,
+        delta: {
+          summary: "wrong before",
+          fields: [{ field: "acceptance_criteria", before: JSON.stringify(["stale"]), after: canonicalAfter }],
+        },
+        impact: impact(),
+      }),
+      400,
+      "INVALID_FIELD",
+    );
+    expect(wrongBefore.field).toBe("delta.fields.before");
+
+    const unknownFieldError = await expectCollabError(
+      client.createChange({
+        ...baseInput,
+        delta: { summary: "unknown", fields: [{ field: "title", after: "new" }] as never },
+        impact: impact(),
+      }),
+      400,
+      "INVALID_FIELD",
+    );
+    expect(unknownFieldError.field).toBe("delta.fields.field");
+
+    const duplicateField = await expectCollabError(
+      client.createChange({
+        ...baseInput,
+        delta: {
+          summary: "dup",
+          fields: [
+            { field: "acceptance_criteria", after: canonicalAfter },
+            { field: "acceptance_criteria", after: canonicalAfter },
+          ],
+        },
+        impact: impact(),
+      }),
+      400,
+      "INVALID_FIELD",
+    );
+    expect(duplicateField.field).toBe("delta.fields.field");
+
+    const created = await client.createChange({
+      ...baseInput,
+      delta: {
+        summary: "omitted before",
+        fields: [{ field: "acceptance_criteria", after: canonicalAfter }],
+      },
+      impact: impact(),
+    });
+    expect(created.data.delta.fields[0]?.before).toBe(
+      JSON.stringify(baseline.snapshot.acceptance_criteria),
+    );
+    expect(created.data.delta.fields[0]?.after).toBe(canonicalAfter);
+
+    const { notes: _notes, ...missingNotes } = impact();
+    const { affected_epics: _epics, ...missingEpics } = impact();
+    for (const badImpact of [
+      missingNotes,
+      missingEpics,
+      { ...impact(), schedule_days: "2" },
+      { ...impact(), schedule_days: undefined },
+      { ...impact(), affected_releases: "release-1" },
+      { ...impact(), notes: 3 },
+      { ...impact(), extra: true },
+    ]) {
+      const error = await expectCollabError(
+        client.createChange({
+          ...baseInput,
+          delta: { summary: "ok", fields: [{ field: "objective", after: "New objective" }] },
+          impact: badImpact as never,
+        }),
+        400,
+        "INVALID_FIELD",
+      );
+      expect(error.field).toBe("impact");
+    }
+    const explicitEmpty = await client.createChange({
+      ...baseInput,
+      delta: { summary: "explicit empty", fields: [{ field: "objective", after: "New objective" }] },
+      impact: {
+        affected_criteria: [],
+        affected_epics: [],
+        affected_stories: [],
+        affected_iterations: [],
+        affected_releases: [],
+        schedule_days: null,
+        notes: "No downstream impact",
+      },
+    });
+    expect(explicitEmpty.data.impact).toMatchObject({
+      affected_criteria: [],
+      schedule_days: null,
+      notes: "No downstream impact",
+    });
+  });
+
+  it("keeps in-flight old change references after approval supersedes the source baseline", async () => {
+    const { simulator, client, requirement, baseline } = await seeded();
+    const first = (
+      await client.createChange({
+        scope,
+        from_id: baseline.id,
+        reason: "First approved change",
+        delta: delta(),
+        impact: impact(),
+      })
+    ).data;
+    const second = (
+      await client.createChange({
+        scope,
+        from_id: baseline.id,
+        reason: "In-flight change",
+        delta: { summary: "Objective", fields: [{ field: "objective", after: "Second objective" }] },
+        impact: impact(),
+      })
+    ).data;
+    const decided = await client.decideChange(first.id, "approved", proof, { ifMatch: first.rev });
+    expect(decided.data.baseline_no).toBe(2);
+    const inFlight = (await client.getChange(second.id)).data;
+    expect(inFlight.from_id).toBe(baseline.id);
+    expect(inFlight.status).toBe("pending");
+    await expectCollabError(
+      client.decideChange(second.id, "approved", proof, { ifMatch: inFlight.rev }),
+      409,
+      "REV_CONFLICT",
+    );
+    expect(simulator.currentBaseline(requirement.id)?.id).toBe(decided.data.baseline_id);
+    expect((await client.getBaseline(baseline.id)).data.status).toBe("superseded");
   });
 
   it("lists changes by requirement and events by requirement", async () => {
@@ -771,7 +1044,7 @@ describe("contract simulator: change requests and new baseline versions", () => 
 });
 
 describe("contract simulator: transitions and history", () => {
-  it("records transitions and requires requirement.reopen to leave closed/suspended", async () => {
+  it("records transitions through server allowed transitions without a separate reopen permission", async () => {
     const { simulator, client } = createSimulatedCollabClient();
     const requirement = simulator.seedRequirement({ state: "reviewing" });
     const suspended = await client.transitionRequirement(
@@ -782,25 +1055,22 @@ describe("contract simulator: transitions and history", () => {
     expect(suspended.data.state).toBe("suspended");
     simulator.actor = {
       type: "user",
-      id: "u-limited",
+      id: "u-editor",
       permissions: ["requirement.read", "requirement.transition"],
     };
-    await expectCollabError(
-      client.transitionRequirement(requirement.id, { to: "reviewing" }, { ifMatch: suspended.data.rev }),
-      403,
-      "DENIED",
-    );
-    simulator.actor = {
-      type: "user",
-      id: "u-reopener",
-      permissions: ["requirement.read", "requirement.transition", "requirement.reopen"],
-    };
+    const detail = await client.getRequirement(requirement.id);
+    expect(detail.allowed_actions).toEqual(["view", "transition"]);
+    expect(detail.data.allowed_actions).toEqual(["view", "transition"]);
+    expect(detail.data.allowed_actions).not.toContain("requirement.reopen");
+    expect(detail.data.allowed_transitions).toEqual(["reviewing", "closed"]);
+    expect(detail.data.reopen_transitions).toEqual(["reviewing"]);
     const reopened = await client.transitionRequirement(
       requirement.id,
       { to: "reviewing", comment: "Legal approved" },
       { ifMatch: suspended.data.rev },
     );
     expect(reopened.data.state).toBe("reviewing");
+    expect(reopened.data.allowed_actions).toEqual(["view", "transition"]);
     const reopenEvent = simulator.events.at(-1)!;
     expect(reopenEvent.type).toBe("demand.requirement.transitioned");
     expect(reopenEvent.payload).toMatchObject({
@@ -811,6 +1081,136 @@ describe("contract simulator: transitions and history", () => {
     });
     const allTransitions = simulator.events.filter((event) => event.type === "demand.requirement.transitioned");
     expect(allTransitions).toHaveLength(2);
+
+    simulator.actor = {
+      type: "user",
+      id: "u-reader",
+      permissions: ["requirement.read"],
+    };
+    const readOnly = await client.getRequirement(requirement.id);
+    expect(readOnly.data.allowed_actions).toEqual(["view"]);
+    expect(readOnly.data.allowed_transitions).toEqual([]);
+    expect(readOnly.data.reopen_transitions).toEqual([]);
+    await expectCollabError(
+      client.transitionRequirement(requirement.id, { to: "closed" }, { ifMatch: reopened.data.rev }),
+      403,
+      "DENIED",
+    );
+  });
+
+  it("drives reopen recognition from server template metadata for rejected, cancelled, closed and suspended states", async () => {
+    const cases: Array<[string, string[]]> = [
+      ["suspended", ["reviewing"]],
+      ["closed", ["reviewing"]],
+      ["rejected", ["clarifying", "reviewing"]],
+      ["cancelled", ["clarifying", "reviewing"]],
+      ["done", ["reviewing"]],
+    ];
+    for (const [state, expectedTargets] of cases) {
+      const { simulator, client } = createSimulatedCollabClient();
+      simulator.actor = {
+        type: "user",
+        id: "u-editor",
+        permissions: ["requirement.read", "requirement.transition"],
+      };
+      const requirement = simulator.seedRequirement({ state });
+      const detail = await client.getRequirement(requirement.id);
+      expect(detail.data.reopen_transitions).toEqual(expectedTargets);
+      expect(requirementReopenTargets(detail.data)).toEqual(expectedTargets);
+      const target = expectedTargets[0]!;
+      expect(isRequirementReopenTarget(detail.data, target)).toBe(true);
+      expect(isRequirementReopenTarget(detail.data, "closed")).toBe(false);
+      const moved = await client.transitionRequirement(
+        requirement.id,
+        { to: target, comment: `Reopen from ${state}` },
+        { ifMatch: requirement.rev },
+      );
+      expect(moved.data.state).toBe(target);
+      expect(simulator.events.at(-1)?.payload).toMatchObject({
+        from_state: state,
+        to_state: target,
+        reopen: true,
+        reason: `Reopen from ${state}`,
+      });
+    }
+  });
+
+  it("honors template reopen metadata for custom states and does not infer reopens from state codes", async () => {
+    const { simulator, client } = createSimulatedCollabClient();
+    simulator.actor = {
+      type: "user",
+      id: "u-editor",
+      permissions: ["requirement.read", "requirement.transition"],
+    };
+    const custom = simulator.seedRequirement({
+      state: "archived",
+      allowed_transitions: ["reviewing"],
+      reopen_transitions: ["reviewing"],
+    });
+    const customDetail = await client.getRequirement(custom.id);
+    expect(customDetail.data.reopen_transitions).toEqual(["reviewing"]);
+    expect(isRequirementReopenTarget(customDetail.data, "reviewing")).toBe(true);
+    const reopened = await client.transitionRequirement(
+      custom.id,
+      { to: "reviewing", comment: "Template allows reopen" },
+      { ifMatch: custom.rev },
+    );
+    expect(reopened.data.state).toBe("reviewing");
+    expect(simulator.events.at(-1)?.payload).toMatchObject({ reopen: true });
+
+    const nonReopen = simulator.seedRequirement({
+      state: "closed",
+      allowed_transitions: ["reviewing"],
+      reopen_transitions: [],
+    });
+    const nonReopenDetail = await client.getRequirement(nonReopen.id);
+    expect(isRequirementReopenTarget(nonReopenDetail.data, "reviewing")).toBe(false);
+    const moved = await client.transitionRequirement(
+      nonReopen.id,
+      { to: "reviewing", comment: "Template does not mark reopen" },
+      { ifMatch: nonReopen.rev },
+    );
+    expect(moved.data.state).toBe("reviewing");
+    expect(simulator.events.at(-1)?.payload).not.toHaveProperty("reopen");
+  });
+
+  it("overrides resource-inline allowed_actions with the response envelope", async () => {
+    const rawClient = new CollabClient(async () => ({
+      status: 200,
+      body: {
+        data: {
+          id: "b-1",
+          status: "draft",
+          rev: 1,
+          allowed_actions: ["view", "confirm"],
+          snapshot: {},
+        },
+        allowed_actions: [],
+        trace_id: "trace-a3",
+      },
+    }));
+    const denied = await rawClient.getBaseline("b-1");
+    expect(denied.allowed_actions).toEqual([]);
+    expect(denied.data.allowed_actions).toEqual([]);
+    expect(canAct(denied.data.allowed_actions, "confirm")).toBe(false);
+
+    const permittedClient = new CollabClient(async () => ({
+      status: 200,
+      body: {
+        data: {
+          id: "b-1",
+          status: "draft",
+          rev: 1,
+          allowed_actions: ["view"],
+          snapshot: {},
+        },
+        allowed_actions: ["view", "confirm"],
+        trace_id: "trace-a3",
+      },
+    }));
+    const permitted = await permittedClient.getBaseline("b-1");
+    expect(permitted.allowed_actions).toEqual(["view", "confirm"]);
+    expect(permitted.data.allowed_actions).toEqual(["view", "confirm"]);
   });
 
   it("rejects invalid transition edges", async () => {

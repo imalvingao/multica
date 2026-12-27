@@ -420,7 +420,10 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
               {t(($) => $.baselines.confirm)}
             </Button>
           ) : null}
-          {baseline.status === "confirmed" && current && current.id !== baseline.id && wsPaths ? (
+          {(baseline.status === "confirmed" || baseline.status === "superseded") &&
+          current &&
+          current.id !== baseline.id &&
+          wsPaths ? (
             <Button
               variant="outline"
               size="sm"

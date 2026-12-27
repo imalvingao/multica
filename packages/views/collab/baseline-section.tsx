@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight, Check, Lock, Plus } from "@multica/ui/icons";
 import { toast } from "sonner";
@@ -34,6 +34,7 @@ import {
 import {
   BaselineStatusBadge,
   CollabErrorAlert,
+  DiscardChangesDialog,
   EMPTY_PROOF,
   EmptyBlock,
   ErrorBlock,
@@ -45,6 +46,7 @@ import {
   emptyFormState,
   formStateToSnapshot,
   formatDateTime,
+  isSameSnapshotForm,
   snapshotToForm,
   validateSnapshotForm,
   SnapshotForm,
@@ -65,20 +67,77 @@ export function ConfirmBaselineDialog({
   const { t } = useT("collab");
   const client = useCollabClient();
   const invalidate = useInvalidateCollab();
+  const [current, setCurrent] = useState(baseline);
   const [proof, setProof] = useState<Proof>(EMPTY_PROOF);
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Single-item authorization and revisions always come from the detail
+  // endpoint, never from the list row that opened this dialog.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadingDetail(true);
+    setError(null);
+    client
+      .getBaseline(baseline.id)
+      .then((result) => {
+        if (cancelled) return;
+        setCurrent(result.data);
+        if (result.data.status !== "draft") {
+          toast.message(t(($) => $.toast.latest_loaded));
+          onOpenChange(false);
+          void invalidate();
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, baseline.id]);
 
   const mutation = useMutation({
-    mutationFn: (input: Proof) => client.confirmBaseline(baseline.id, input, { ifMatch: baseline.rev }),
+    mutationFn: (input: Proof) => client.confirmBaseline(current.id, input, { ifMatch: current.rev }),
   });
 
   const proofMissing = touched && !proof.ref.trim();
+  const confirmAllowed =
+    canAct(current.allowed_actions, "confirm") && current.status === "draft";
+
   const close = () => {
+    setCurrent(baseline);
     setProof(EMPTY_PROOF);
     setTouched(false);
     setError(null);
     onOpenChange(false);
+  };
+
+  const handleReload = async () => {
+    setError(null);
+    setLoadingDetail(true);
+    try {
+      const result = (await client.getBaseline(current.id)).data;
+      setCurrent(result);
+      if (result.status !== "draft") {
+        toast.message(t(($) => $.toast.latest_loaded));
+        close();
+        await invalidate();
+        return;
+      }
+      toast.success(t(($) => $.toast.latest_loaded));
+      await invalidate();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoadingDetail(false);
+    }
   };
 
   const handleSubmit = async () => {
@@ -108,7 +167,7 @@ export function ConfirmBaselineDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
-            {t(($) => $.baselines.confirm_dialog_title, { no: baseline.no })}
+            {t(($) => $.baselines.confirm_dialog_title, { no: current.no })}
           </DialogTitle>
           <DialogDescription>{t(($) => $.baselines.confirm_dialog_description)}</DialogDescription>
         </DialogHeader>
@@ -123,13 +182,22 @@ export function ConfirmBaselineDialog({
             idPrefix="collab-confirm-baseline"
             refError={proofMissing ? t(($) => $.proof.ref_required) : undefined}
           />
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          {!loadingDetail && !confirmAllowed ? (
+            <p className="text-caption text-muted-foreground" role="note">
+              {t(($) => $.baselines.confirm_requires_action)}
+            </p>
+          ) : null}
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}
           </Button>
-          <Button type="button" onClick={() => void handleSubmit()} disabled={mutation.isPending}>
+          <Button
+            type="button"
+            onClick={() => void handleSubmit()}
+            disabled={mutation.isPending || loadingDetail || !confirmAllowed}
+          >
             {mutation.isPending ? t(($) => $.common.saving) : t(($) => $.baselines.confirm)}
           </Button>
         </DialogFooter>
@@ -159,9 +227,11 @@ export function CreateBaselineDialog({
   const [target, setTarget] = useState("handing_over");
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
 
   const missing = touched ? validateSnapshotForm(form) : [];
   const targetMissing = touched && !target.trim();
+  const dirty = target !== "handing_over" || !isSameSnapshotForm(form, emptyFormState());
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -178,7 +248,36 @@ export function CreateBaselineDialog({
     setTarget("handing_over");
     setTouched(false);
     setError(null);
+    setDiscardOpen(false);
     onOpenChange(false);
+  };
+
+  const requestClose = () => {
+    if (mutation.isPending) return;
+    if (dirty) {
+      setDiscardOpen(true);
+      return;
+    }
+    close();
+  };
+
+  const handleReload = async () => {
+    setError(null);
+    try {
+      const items = (
+        await client.listBaselines({ requirementId, scope: ctx.scope })
+      ).items;
+      const hasConfirmed = items.some((item) => item.status === "confirmed");
+      await invalidate();
+      if (hasConfirmed) {
+        toast.message(t(($) => $.baselines.change_request_required));
+        close();
+        return;
+      }
+      toast.success(t(($) => $.toast.latest_loaded));
+    } catch (err) {
+      setError(err);
+    }
   };
 
   const handleSubmit = async () => {
@@ -198,11 +297,11 @@ export function CreateBaselineDialog({
   };
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && mutation.isPending) return;
-        if (!next) close();
+        if (!next) requestClose();
         else onOpenChange(true);
       }}
     >
@@ -233,10 +332,10 @@ export function CreateBaselineDialog({
             ) : null}
           </div>
           <SnapshotForm value={form} onChange={setForm} idPrefix="collab-create-baseline" errors={missing} />
-          <CollabErrorAlert error={error} onReload={() => setError(null)} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={mutation.isPending}>
             {t(($) => $.common.cancel)}
           </Button>
           <Button type="button" onClick={() => void handleSubmit()} disabled={mutation.isPending}>
@@ -245,6 +344,12 @@ export function CreateBaselineDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <DiscardChangesDialog
+      open={discardOpen}
+      onOpenChange={setDiscardOpen}
+      onDiscard={close}
+    />
+    </>
   );
 }
 
@@ -301,7 +406,10 @@ export function BaselineVersionList({
                     {t(($) => $.baselines.view_detail)}
                   </Button>
                 ) : null}
-                {baseline.status === "confirmed" && current && current.id !== baseline.id && onCompare ? (
+                {(baseline.status === "confirmed" || baseline.status === "superseded") &&
+                current &&
+                current.id !== baseline.id &&
+                onCompare ? (
                   <Button variant="outline" size="sm" onClick={() => onCompare(baseline, current)}>
                     <ArrowLeftRight />
                     {t(($) => $.baselines.compare_with_current)}
@@ -412,11 +520,30 @@ export function BaselinesPanel({
           <h2 className="text-title-sm font-medium">{t(($) => $.baselines.title)}</h2>
           <p className="text-caption text-muted-foreground">{t(($) => $.baselines.subtitle)}</p>
         </div>
-        <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-          <Plus />
-          {t(($) => $.baselines.create)}
-        </Button>
+        {current ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={!wsPaths}
+            onClick={() => {
+              if (wsPaths) push(wsPaths.collabChanges(requirementId));
+            }}
+          >
+            <Plus />
+            {t(($) => $.baselines.start_change_request)}
+          </Button>
+        ) : (
+          <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus />
+            {t(($) => $.baselines.create)}
+          </Button>
+        )}
       </div>
+      {current ? (
+        <p className="text-caption text-muted-foreground" role="note">
+          {t(($) => $.baselines.change_request_required)}
+        </p>
+      ) : null}
 
       {query.isLoading ? (
         <LoadingBlock />
@@ -495,8 +622,25 @@ export function BaselineDetailView({ baseline }: { baseline: Baseline }) {
         ) : null}
         {baseline.confirmed_at ? (
           <div>
-            <dt className="inline">{t(($) => $.common.updated)}: </dt>
-            <dd className="inline">{formatDateTime(baseline.confirmed_at)}</dd>
+            <dt className="inline">{t(($) => $.common.confirmed)}: </dt>
+            <dd className="inline">
+              {formatDateTime(baseline.confirmed_at)}
+              {baseline.confirmed_by_name || baseline.confirmed_by
+                ? ` ${t(($) => $.common.by, {
+                    name: actorName(baseline.confirmed_by_name, baseline.confirmed_by, t(($) => $.common.unknown_actor)),
+                  })}`
+                : ""}
+            </dd>
+          </div>
+        ) : null}
+        {baseline.proof?.ref ? (
+          <div>
+            <dt className="inline">{t(($) => $.proof.title)}: </dt>
+            <dd className="inline">
+              {baseline.proof.type ? `${baseline.proof.type} · ` : ""}
+              {baseline.proof.ref}
+              {baseline.proof.note ? ` · ${baseline.proof.note}` : ""}
+            </dd>
           </div>
         ) : null}
         {baseline.event_id ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "@multica/ui/icons";
 import { toast } from "sonner";
@@ -23,7 +23,7 @@ import {
   SelectValue,
 } from "@multica/ui/components/ui/select";
 import { Textarea } from "@multica/ui/components/ui/textarea";
-import { collabReviewsOptions } from "@multica/core/collab";
+import { collabReviewsOptions, type ReviewResultInput } from "@multica/core/collab";
 import { useT } from "../i18n";
 import { useCollabClient, useCollabQueryContext, useInvalidateCollab } from "./context";
 import {
@@ -54,14 +54,19 @@ export function CreateReviewDialog({
   const { t } = useT("collab");
   const client = useCollabClient();
   const invalidate = useInvalidateCollab();
-  const [result, setResult] = useState<string>("passed");
+  const [currentRev, setCurrentRev] = useState(requirementRev);
+  const [result, setResult] = useState<ReviewResultInput>("passed");
   const [opinion, setOpinion] = useState("");
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  useEffect(() => {
+    if (open) setCurrentRev(requirementRev);
+  }, [open, requirementRev]);
+
   const mutation = useMutation({
-    mutationFn: (input: { result: string; opinion: string }) =>
-      client.createReview(requirementId, input, { ifMatch: requirementRev }),
+    mutationFn: (input: { result: ReviewResultInput; opinion: string }) =>
+      client.createReview(requirementId, input, { ifMatch: currentRev }),
   });
 
   const opinionMissing = touched && !opinion.trim();
@@ -87,10 +92,17 @@ export function CreateReviewDialog({
     }
   };
 
-  const handleReload = () => {
+  const handleReload = async () => {
     setError(null);
-    void invalidate();
-    onReload?.();
+    try {
+      const latest = (await client.getRequirement(requirementId)).data;
+      setCurrentRev(latest.rev);
+      toast.success(t(($) => $.toast.latest_loaded));
+      await invalidate();
+      onReload?.();
+    } catch (err) {
+      setError(err);
+    }
   };
 
   return (
@@ -116,7 +128,7 @@ export function CreateReviewDialog({
                 label: t(($) => $.review_result[item]),
               }))}
               value={result}
-              onValueChange={(value) => setResult(String(value ?? "passed"))}
+              onValueChange={(value) => setResult(String(value ?? "passed") as ReviewResultInput)}
             >
               <SelectTrigger id="collab-review-result">
                 <SelectValue />
@@ -146,7 +158,7 @@ export function CreateReviewDialog({
               </p>
             ) : null}
           </div>
-          <CollabErrorAlert error={error} onReload={handleReload} />
+          <CollabErrorAlert error={error} onReload={() => void handleReload()} />
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>

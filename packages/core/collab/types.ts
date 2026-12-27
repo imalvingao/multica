@@ -108,7 +108,9 @@ export interface BaselineConfirmResult {
   allowed_actions?: string[];
 }
 
-export type ReviewResult = "passed" | "changes_requested" | "rejected" | string;
+export type ReviewResultInput = "passed" | "changes_requested" | "rejected";
+/** Read-side result: tolerate historical or template-defined values. */
+export type ReviewResult = ReviewResultInput | string;
 
 export interface ReviewRecord {
   id: string;
@@ -224,6 +226,8 @@ export interface CollabRequirement {
   allowed_actions?: string[];
   /** Target states the pinned template currently allows (lenient, optional). */
   allowed_transitions?: string[];
+  /** Transitions the pinned template designates as reopens (lenient, optional). */
+  reopen_transitions?: string[];
   created_at?: string;
   updated_at?: string;
 }

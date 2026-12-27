@@ -5,6 +5,8 @@ import type {
   BaselineFieldKey,
   BaselineSnapshot,
   ChangeDelta,
+  HandoverTarget,
+  RoleAssignment,
 } from "./types";
 
 export const BASELINE_FIELD_LABEL_KEYS: Record<BaselineFieldKey, string> = {
@@ -58,6 +60,28 @@ export function snapshotValue(snapshot: BaselineSnapshot, field: BaselineFieldKe
   }
 }
 
+/**
+ * Reversible encoding for a baseline field inside a change delta. Scalar text
+ * fields stay plain strings; arrays and objects are JSON so commas, newlines
+ * and colons inside values survive the round trip.
+ */
+export function encodeSnapshotFieldValue(snapshot: BaselineSnapshot, field: BaselineFieldKey): string {
+  switch (field) {
+    case "acceptance_criteria":
+      return JSON.stringify(snapshot.acceptance_criteria);
+    case "constraints":
+      return JSON.stringify(snapshot.constraints);
+    case "roles":
+      return JSON.stringify(snapshot.roles);
+    case "dependencies_risks":
+      return JSON.stringify(snapshot.dependencies_risks);
+    case "handover_target":
+      return JSON.stringify(snapshot.handover_target);
+    default:
+      return snapshotValue(snapshot, field);
+  }
+}
+
 function snapshotOf(input: Baseline | BaselineSnapshot): BaselineSnapshot {
   return "snapshot" in input ? input.snapshot : input;
 }
@@ -90,21 +114,159 @@ export function compareBaselines(before: Baseline | BaselineSnapshot, after: Bas
   };
 }
 
-export function formatDeltaValue(field: BaselineFieldKey, value: string): string {
-  switch (field) {
-    case "constraints":
-    case "acceptance_criteria":
-    case "dependencies_risks":
-      return value
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join("\n");
-    case "roles":
-      return value.trim();
-    default:
-      return value.trim();
+function splitList(value: string): string[] {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function parseRoles(value: string): RoleAssignment[] {
+  return splitList(value)
+    .map((line) => {
+      const idx = line.search(/[:=：]/);
+      if (idx <= 0) return null;
+      const role = line.slice(0, idx).trim();
+      const assignee = line.slice(idx + 1).trim();
+      return role && assignee ? { role, assignee } : null;
+    })
+    .filter((item): item is RoleAssignment => item !== null);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseCanonicalRoles(value: unknown): RoleAssignment[] | null {
+  if (!Array.isArray(value)) return null;
+  const roles: RoleAssignment[] = [];
+  for (const item of value) {
+    if (!isPlainRecord(item)) return null;
+    if (Object.keys(item).some((key) => key !== "role" && key !== "assignee")) return null;
+    if (typeof item.role !== "string" || typeof item.assignee !== "string") return null;
+    roles.push({ role: item.role, assignee: item.assignee });
   }
+  return roles;
+}
+
+function parseCanonicalHandoverTarget(value: unknown): HandoverTarget | null {
+  if (!isPlainRecord(value)) return null;
+  if (Object.keys(value).some((key) => key !== "project_id" && key !== "scope")) return null;
+  const target: HandoverTarget = {};
+  if ("project_id" in value) {
+    if (typeof value.project_id !== "string") return null;
+    if (value.project_id) target.project_id = value.project_id;
+  }
+  if ("scope" in value) {
+    if (typeof value.scope !== "string") return null;
+    if (value.scope) target.scope = value.scope;
+  }
+  return target;
+}
+
+export interface ParsedDeltaFieldValue {
+  /** Decoded value: string for scalar fields, typed arrays/objects otherwise. */
+  value: string | string[] | RoleAssignment[] | HandoverTarget;
+  /** True only for the canonical JSON encoding used on writes. */
+  canonical: boolean;
+}
+
+/**
+ * Parse a delta field's `after` value. Canonical JSON values are marked
+ * `canonical`; legacy line/text forms are still decoded for read compatibility
+ * but never accepted on strict writes.
+ */
+export function parseDeltaFieldValue(
+  field: BaselineFieldKey,
+  raw: string,
+): ParsedDeltaFieldValue | null {
+  switch (field) {
+    case "acceptance_criteria":
+    case "constraints":
+    case "dependencies_risks": {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+          return { value: parsed, canonical: true };
+        }
+      } catch {
+        // Fall through to the historical line-separated representation.
+      }
+      return { value: splitList(raw), canonical: false };
+    }
+    case "roles": {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        const roles = parseCanonicalRoles(parsed);
+        if (roles) return { value: roles, canonical: true };
+      } catch {
+        // Fall through to the historical role line representation.
+      }
+      return { value: parseRoles(raw), canonical: false };
+    }
+    case "handover_target": {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        const target = parseCanonicalHandoverTarget(parsed);
+        if (target) return { value: target, canonical: true };
+      } catch {
+        // Fall through to the text form below.
+      }
+      return { value: parseHandoverTarget(raw), canonical: false };
+    }
+    default:
+      return { value: raw, canonical: true };
+  }
+}
+
+/**
+ * Validate and canonicalize a delta field value for writes. Returns null when
+ * the value is missing a reversible encoding for arrays/objects.
+ */
+export function normalizeDeltaEncodedValue(field: BaselineFieldKey, raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const parsed = parseDeltaFieldValue(field, raw);
+  if (!parsed || !parsed.canonical) return null;
+  switch (field) {
+    case "acceptance_criteria":
+    case "constraints":
+    case "dependencies_risks":
+      return JSON.stringify(parsed.value);
+    case "roles":
+      return JSON.stringify(parsed.value);
+    case "handover_target":
+      return JSON.stringify(parsed.value);
+    default:
+      return raw;
+  }
+}
+
+/** Human-readable display value for a delta field (decodes canonical JSON). */
+export function formatDeltaDisplay(field: BaselineFieldKey, raw: string): string {
+  const parsed = parseDeltaFieldValue(field, raw);
+  if (!parsed) return raw;
+  switch (field) {
+    case "acceptance_criteria":
+    case "constraints":
+    case "dependencies_risks":
+      return (parsed.value as string[]).join("\n");
+    case "roles":
+      return (parsed.value as RoleAssignment[]).map((role) => `${role.role}: ${role.assignee}`).join("\n");
+    case "handover_target": {
+      const target = parsed.value as HandoverTarget;
+      const parts = [
+        target.project_id ? `project: ${target.project_id}` : "",
+        target.scope ? `scope: ${target.scope}` : "",
+      ].filter(Boolean);
+      return parts.join(" / ");
+    }
+    default:
+      return String(parsed.value);
+  }
+}
+
+export function formatDeltaValue(field: BaselineFieldKey, value: string): string {
+  return formatDeltaDisplay(field, value);
 }
 
 /** Build a delta entry list from a proposed snapshot and the source baseline. */
@@ -116,7 +278,11 @@ export function buildDeltaFields(source: BaselineSnapshot, proposed: Partial<Bas
     const nextSnapshot = { ...source, ...proposed } as BaselineSnapshot;
     const after = snapshotValue(nextSnapshot, field);
     if (normalizeForCompare(before) === normalizeForCompare(after)) continue;
-    fields.push({ field, before, after: formatDeltaValue(field, after) });
+    fields.push({
+      field,
+      before: encodeSnapshotFieldValue(source, field),
+      after: encodeSnapshotFieldValue(nextSnapshot, field),
+    });
   }
   return fields;
 }
@@ -127,25 +293,6 @@ export function deltaFieldLabelKey(field: BaselineFieldKey): string {
 
 export function diffCountLabel(delta: ChangeDelta): number {
   return delta.fields.length;
-}
-
-function splitList(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-function parseRoles(value: string) {
-  return splitList(value)
-    .map((line) => {
-      const idx = line.search(/[:=：]/);
-      if (idx <= 0) return null;
-      const role = line.slice(0, idx).trim();
-      const assignee = line.slice(idx + 1).trim();
-      return role && assignee ? { role, assignee } : null;
-    })
-    .filter((item): item is { role: string; assignee: string } => item !== null);
 }
 
 /**
@@ -163,33 +310,35 @@ export function applyDeltaToSnapshot(source: BaselineSnapshot, delta: ChangeDelt
     handover_target: { ...source.handover_target },
   };
   for (const change of delta.fields) {
+    const parsed = parseDeltaFieldValue(change.field, change.after);
+    if (!parsed) continue;
     switch (change.field) {
       case "objective":
-        next.objective = change.after;
+        next.objective = parsed.value as string;
         break;
       case "scope_boundary":
-        next.scope_boundary = change.after;
+        next.scope_boundary = parsed.value as string;
         break;
       case "acceptance_criteria":
-        next.acceptance_criteria = splitList(change.after);
+        next.acceptance_criteria = parsed.value as string[];
         break;
       case "priority":
-        next.priority = change.after;
+        next.priority = parsed.value as string;
         break;
       case "constraints":
-        next.constraints = splitList(change.after);
+        next.constraints = parsed.value as string[];
         break;
       case "roles":
-        next.roles = parseRoles(change.after);
+        next.roles = parsed.value as RoleAssignment[];
         break;
       case "dependencies_risks":
-        next.dependencies_risks = splitList(change.after);
+        next.dependencies_risks = parsed.value as string[];
         break;
       case "expected_at":
-        next.expected_at = change.after;
+        next.expected_at = parsed.value as string;
         break;
       case "handover_target":
-        next.handover_target = parseHandoverTarget(change.after);
+        next.handover_target = parsed.value as HandoverTarget;
         break;
     }
   }

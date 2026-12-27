@@ -403,6 +403,7 @@ export const RequirementSchema = z
     baseline_confirmed: z.preprocess((value) => (typeof value === "boolean" ? value : undefined), z.boolean().optional()),
     allowed_actions: optionalStringList,
     allowed_transitions: optionalStringList,
+    reopen_transitions: optionalStringList,
     created_at: optionalString,
     updated_at: optionalString,
   })
@@ -419,6 +420,7 @@ export const RequirementSchema = z
     ...(value.baseline_confirmed !== undefined ? { baseline_confirmed: value.baseline_confirmed } : {}),
     ...(value.allowed_actions ? { allowed_actions: value.allowed_actions } : {}),
     allowed_transitions: value.allowed_transitions ?? [],
+    ...(value.reopen_transitions !== undefined ? { reopen_transitions: value.reopen_transitions } : {}),
     ...(value.created_at ? { created_at: value.created_at } : {}),
     ...(value.updated_at ? { updated_at: value.updated_at } : {}),
   }));

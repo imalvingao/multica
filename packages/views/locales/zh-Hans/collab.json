@@ -50,7 +50,12 @@
     "one_per_line": "每行一项",
     "read_only": "只读",
     "no_requirement_selected": "打开一个需求后可查看此视图",
-    "requirement_required": "请先输入需求 ID"
+    "requirement_required": "请先输入需求 ID",
+    "confirmed": "确认时间",
+    "discard_title": "放弃未保存的修改？",
+    "discard_description": "表单中有未保存的修改，关闭后这些内容将丢失。",
+    "keep_editing": "继续编辑",
+    "discard_confirm": "放弃修改"
   },
   "fields": {
     "objective": "目标",
@@ -102,7 +107,9 @@
     "accepting": "验收中",
     "done": "已完成",
     "closed": "已关闭",
-    "suspended": "已暂停"
+    "suspended": "已暂停",
+    "rejected": "已驳回",
+    "cancelled": "已取消"
   },
   "workbench": {
     "tabs": {
@@ -117,7 +124,6 @@
     "lifecycle_title": "生命周期",
     "lifecycle_hint": "可用状态流转来自需求模板。",
     "transition_button": "流转到 {{state}}",
-    "reopen_requires_permission": "重新打开已关闭或已暂停的需求需要重新打开权限，并会在历史中记录追踪信息。",
     "transition_dialog_title": "变更需求状态",
     "transition_comment": "备注",
     "transition_comment_placeholder": "说明状态变更的原因",
@@ -127,12 +133,13 @@
     "transition_suspend": "暂停",
     "transition_close": "关闭",
     "transition_generic": "流转到 {{state}}",
-    "no_transitions": "当前角色没有可用的状态流转。"
+    "no_transitions": "当前角色没有可用的状态流转。",
+    "reopen_note": "重新打开由服务端允许的状态流转提供，并会在历史中记录追踪信息。"
   },
   "gate": {
     "title": "研发入口门槛",
     "blocked_title": "确认基线前研发入口已锁定",
-    "blocked_description": "确认基线前，创建 Story、创建 Issue、派发任务与同步均不可用。草稿基线以及未确认的变更不会打开门槛。",
+    "blocked_description": "确认基线前，创建 Story、创建 Issue、关联已有 Story/Issue、派发任务与同步均不可用。草稿基线以及未确认的变更不会打开门槛。",
     "allowed_title": "研发入口已开放",
     "allowed_description": "下游工作将引用基线 v{{no}}。",
     "blocked_badge": "已锁定",
@@ -143,9 +150,11 @@
       "create_story": "创建 Story",
       "create_issue": "创建 Issue",
       "dispatch": "派发",
-      "sync": "同步"
+      "sync": "同步",
+      "link_existing": "关联已有 Story/Issue"
     },
-    "entry_action": "打开{{entry}}"
+    "entry_action": "打开{{entry}}",
+    "later_slice": "将在后续切片开放"
   },
   "reviews": {
     "title": "评审",
@@ -200,9 +209,10 @@
     "target_required": "请填写目标状态",
     "snapshot_incomplete": "提交前请补全所有必填基线字段。",
     "required_field_missing": "请填写{{field}}",
-    "select_two": "请选择两个基线进行对比。",
     "filter_requirement": "需求",
-    "all_requirements": "全部需求"
+    "all_requirements": "全部需求",
+    "start_change_request": "发起变更请求",
+    "change_request_required": "已有已确认基线，请发起变更请求，不要直接新建基线。"
   },
   "changes": {
     "title": "变更",
@@ -381,6 +391,7 @@
     "change_approved": "变更已批准并生成新基线",
     "change_rejected": "变更已拒绝",
     "change_closed": "变更请求已关闭",
-    "transitioned": "需求状态已更新"
+    "transitioned": "需求状态已更新",
+    "latest_loaded": "已加载最新版本，请核对更新后的内容后重试。"
   }
 }
