@@ -836,6 +836,13 @@ func TestV01ReferenceValidation(t *testing.T) {
 	projectScope2, _ := sharedProjectScope(tenantA, workspaceA, projectA2)
 	workspaceB := uuid.New()
 	workspaceBScope, _ := sharedWorkspaceScope(tenantA, workspaceB)
+	crossWorkspaceProjectScope := testScope{
+		Kind:        "project",
+		TenantID:    tenantA,
+		WorkspaceID: &workspaceB,
+		ProjectID:   &projectA1,
+		ScopeKey:    projectA1,
+	}
 	tenantB := uuid.New()
 	tenantBScope, _ := sharedTenantScope(tenantB)
 
@@ -884,7 +891,7 @@ func TestV01ReferenceValidation(t *testing.T) {
 			{"tenant_covers_tenant", tenantScope.scope, eventTenant},
 			{"workspace_covers_workspace", workspaceScope.scope, eventWorkspace},
 			{"workspace_covers_project", workspaceScope.scope, eventProject},
-			{"project_covers_project", projectScope1.scope, eventProject},
+			{"project_same_workspace_same_project", projectScope1.scope, eventProject},
 		}
 		for _, row := range validRows {
 			if err := insertRef(table, row.scope, row.eventID); err != nil {
@@ -902,6 +909,7 @@ func TestV01ReferenceValidation(t *testing.T) {
 		{"cross_tenant", tenantBScope.scope, eventTenant},
 		{"cross_tenant_child_of_target", tenantScope.scope, eventTenantB},
 		{"project_outside_event_project", projectScope2.scope, eventProject},
+		{"cross_workspace_same_project", crossWorkspaceProjectScope, eventProject},
 		{"workspace_outside_event_workspace", workspaceScope.scope, eventWorkspaceB},
 		{"project_cannot_cover_workspace", projectScope1.scope, eventWorkspace},
 		{"workspace_cannot_cover_tenant", workspaceScope.scope, eventTenant},
@@ -918,8 +926,49 @@ func TestV01ReferenceValidation(t *testing.T) {
 		}
 	}
 
-	// Updating a reference or narrowing its scope is validated the same way,
-	// and a rejected update leaves the original row untouched.
+	// A project-scoped reference must match both the event's workspace and
+	// project. Updating only workspace_id to another workspace keeps the
+	// project_id, still satisfies the scope CHECK, and must be rejected by the
+	// trigger for every referencing table while leaving the original row
+	// untouched.
+	for _, table := range refTables {
+		cols, vals := referenceExtras(table, eventProject)
+		if err := insertCollabRow(ctx, pool, table, projectScope1.scope, 1, cols, vals); err != nil {
+			t.Fatalf("%s seed project reference: %v", table, err)
+		}
+		var rowID uuid.UUID
+		var lookupErr error
+		switch table {
+		case "outbox":
+			lookupErr = pool.QueryRow(ctx, `SELECT id FROM collab.outbox WHERE event_id = $1 AND destination = $2`, eventProject, vals[1]).Scan(&rowID)
+		case "inbox_event":
+			lookupErr = pool.QueryRow(ctx, `SELECT id FROM collab.inbox_event WHERE event_id = $1 AND consumer = $2`, eventProject, vals[0]).Scan(&rowID)
+		case "notice":
+			lookupErr = pool.QueryRow(ctx, `SELECT id FROM collab.notice WHERE event_id = $1 AND user_id = $2`, eventProject, vals[1]).Scan(&rowID)
+		default:
+			t.Fatalf("unexpected reference table %q", table)
+		}
+		if lookupErr != nil {
+			t.Fatalf("%s find seeded project reference: %v", table, lookupErr)
+		}
+		before := tableCount(table)
+		_, err = pool.Exec(ctx, fmt.Sprintf(`UPDATE collab.%s SET workspace_id = $1 WHERE id = $2`, table), workspaceB, rowID)
+		assertPgError(t, err, "23503", "")
+		if after := tableCount(table); after != before {
+			t.Errorf("%s workspace-only update left residue: before=%d after=%d", table, before, after)
+		}
+		var gotWorkspace, gotProject, gotEventID uuid.UUID
+		var gotScope string
+		if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT workspace_id, project_id, scope_kind, event_id FROM collab.%s WHERE id = $1`, table), rowID).Scan(&gotWorkspace, &gotProject, &gotScope, &gotEventID); err != nil {
+			t.Fatalf("%s read row after rejected workspace update: %v", table, err)
+		}
+		if gotWorkspace != workspaceA || gotProject != projectA1 || gotScope != "project" || gotEventID != eventProject {
+			t.Errorf("%s rejected workspace update changed row: workspace=%s project=%s kind=%s event=%s", table, gotWorkspace, gotProject, gotScope, gotEventID)
+		}
+	}
+
+	// Updating event_id or changing scope into a nested project is validated
+	// the same way, and a rejected update leaves the original row untouched.
 	cols, vals := referenceExtras("outbox", eventTenant)
 	if err := insertCollabRow(ctx, pool, "outbox", tenantScope.scope, 1, cols, vals); err != nil {
 		t.Fatalf("seed updatable outbox: %v", err)
@@ -1250,38 +1299,58 @@ func TestV01ConcurrentIndexFailureCleanupAndRetry(t *testing.T) {
 }
 
 func TestV01ConcurrentIndexConflictsPreserveExistingObjects(t *testing.T) {
-	t.Run("valid same-name index", func(t *testing.T) {
+	t.Run("valid same-name index with missing ledger row", func(t *testing.T) {
 		pool, ctx := newCollabTestPool(t)
 		fsys := testConcurrentIndexFS()
 		if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: "v01.0001_test_table", FS: fsys}); err != nil {
 			t.Fatalf("apply base table migration: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `CREATE INDEX CONCURRENTLY index_test_value_idx ON collab.index_test (value)`); err != nil {
-			t.Fatalf("create pre-existing index: %v", err)
+		// Model a process exit after CREATE INDEX CONCURRENTLY succeeded but
+		// before recordLedger committed: the expected index is valid and the
+		// ledger row is absent. The runner must neither adopt nor drop it by
+		// name, so the first and every later rerun report the name conflict
+		// until an operator reconciles ledger and index ownership manually.
+		if _, err := pool.Exec(ctx, `CREATE UNIQUE INDEX CONCURRENTLY index_test_value_idx ON collab.index_test (value)`); err != nil {
+			t.Fatalf("create pre-existing valid index: %v", err)
 		}
 		var definitionBefore string
 		if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('collab.index_test_value_idx'::regclass)`).Scan(&definitionBefore); err != nil {
 			t.Fatalf("read existing index definition: %v", err)
 		}
-		if _, err := Run(ctx, pool, Options{Direction: Up, FS: fsys}); err == nil {
-			t.Fatal("Run(up) with pre-existing same-name index must fail")
-		}
-		var definitionAfter string
-		var ledgerRows int
-		if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('collab.index_test_value_idx'::regclass)`).Scan(&definitionAfter); err != nil {
-			t.Fatalf("re-read existing index definition: %v", err)
-		}
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
-			t.Fatalf("count ledger after index conflict: %v", err)
-		}
-		if definitionAfter != definitionBefore {
-			t.Error("pre-existing index definition changed after conflict")
-		}
-		if ledgerRows != 1 {
-			t.Errorf("ledger rows after index conflict = %d, want 1", ledgerRows)
+		for attempt := 1; attempt <= 2; attempt++ {
+			_, err := Run(ctx, pool, Options{Direction: Up, FS: fsys})
+			if err == nil {
+				t.Fatalf("Run(up) attempt %d with pre-existing same-name index must fail", attempt)
+			}
+			if !strings.Contains(err.Error(), "index_test_value_idx") || !strings.Contains(strings.ToLower(err.Error()), "already exists") {
+				t.Errorf("Run(up) attempt %d error = %v, want name conflict for index_test_value_idx", attempt, err)
+			}
+			var definitionAfter string
+			var ledgerRows, appliedRows int
+			var indexValid bool
+			if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('collab.index_test_value_idx'::regclass)`).Scan(&definitionAfter); err != nil {
+				t.Fatalf("attempt %d re-read existing index definition: %v", attempt, err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version`).Scan(&ledgerRows); err != nil {
+				t.Fatalf("attempt %d count ledger after index conflict: %v", attempt, err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.schema_version WHERE version = $1`, "v01.0002_test_value_idx").Scan(&appliedRows); err != nil {
+				t.Fatalf("attempt %d count applied index migration: %v", attempt, err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT indisvalid FROM pg_index WHERE indexrelid = 'collab.index_test_value_idx'::regclass`).Scan(&indexValid); err != nil {
+				t.Fatalf("attempt %d read index validity: %v", attempt, err)
+			}
+			if definitionAfter != definitionBefore {
+				t.Errorf("attempt %d changed pre-existing index definition", attempt)
+			}
+			if ledgerRows != 1 || appliedRows != 0 {
+				t.Errorf("attempt %d ledger rows=%d applied index rows=%d, want 1/0", attempt, ledgerRows, appliedRows)
+			}
+			if !indexValid {
+				t.Errorf("attempt %d pre-existing valid index is no longer valid", attempt)
+			}
 		}
 	})
-
 	t.Run("non-index relation with same name", func(t *testing.T) {
 		pool, ctx := newCollabTestPool(t)
 		fsys := testConcurrentIndexFS()

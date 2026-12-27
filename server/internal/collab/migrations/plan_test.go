@@ -329,7 +329,10 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 		"FOR KEY SHARE",
 		"NEW.scope_kind = 'tenant'",
 		"NEW.scope_kind = 'workspace' AND target_workspace IS NOT NULL AND target_workspace = NEW.workspace_id",
-		"NEW.scope_kind = 'project' AND target_project IS NOT NULL AND target_project = NEW.project_id",
+		"NEW.scope_kind = 'project'",
+		"NEW.workspace_id IS NOT NULL AND NEW.project_id IS NOT NULL",
+		"target_workspace IS NOT NULL AND target_project IS NOT NULL",
+		"target_workspace = NEW.workspace_id AND target_project = NEW.project_id",
 		"ERRCODE = '23503'",
 	} {
 		if !strings.Contains(upAll, fragment) {

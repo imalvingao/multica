@@ -290,7 +290,8 @@ CREATE TRIGGER event_append_only
 -- Event references are checked without SQL foreign keys. The target event is
 -- looked up by tenant + id and locked FOR KEY SHARE so a concurrent delete or
 -- key update of a mutable target cannot race the reference. The child scope
--- must cover the event scope (tenant > workspace > project). Missing, cross-
+-- must cover the event scope (tenant > workspace > project). A project scope
+-- requires both the target workspace and project to match. Missing, cross-
 -- tenant and out-of-scope targets share one error SQLSTATE.
 CREATE FUNCTION collab.validate_event_reference()
 RETURNS trigger
@@ -313,7 +314,10 @@ BEGIN
     IF NOT (
         NEW.scope_kind = 'tenant'
         OR (NEW.scope_kind = 'workspace' AND target_workspace IS NOT NULL AND target_workspace = NEW.workspace_id)
-        OR (NEW.scope_kind = 'project' AND target_project IS NOT NULL AND target_project = NEW.project_id)
+        OR (NEW.scope_kind = 'project'
+            AND NEW.workspace_id IS NOT NULL AND NEW.project_id IS NOT NULL
+            AND target_workspace IS NOT NULL AND target_project IS NOT NULL
+            AND target_workspace = NEW.workspace_id AND target_project = NEW.project_id)
     ) THEN
         RAISE EXCEPTION 'collab.% event reference is outside the write scope', TG_TABLE_NAME
             USING ERRCODE = '23503';

@@ -277,10 +277,13 @@ tenant_id, scope_kind, workspace_id, project_id, scope_key, event_id` triggers
 2. Rejects a missing or cross-tenant event with SQLSTATE `23503`.
 3. Requires the referencing row's scope to cover the event's scope:
    `tenant` covers every event in the same tenant; `workspace` covers events in
-   that workspace and its projects; `project` covers events in that project
-   only. Out-of-scope references are rejected with SQLSTATE `23503`.
-4. Rejects updates that change a scope or `event_id` into an invalid state; the
-   original row remains unchanged.
+   that workspace and its projects; `project` covers only project-scoped events
+   whose `workspace_id` and `project_id` both match. Matching only the leaf
+   `project_id` is not sufficient. Out-of-scope references are rejected with
+   SQLSTATE `23503`.
+4. Rejects inserts and updates that change a scope or `event_id` into an
+   invalid state; a rejected insert leaves no row and a rejected update leaves
+   the original row unchanged.
 
 A rejected write rolls back its statement and leaves zero rows behind. The
 `event_append_only` trigger prevents deleting or mutating events, so valid
@@ -297,7 +300,9 @@ a non-bypassable transactional write entry that performs the same lookup and
 validation under a compatible lock). The slice must ship conflict tests:
 same-tenant success, cross-tenant rejection, out-of-scope rejection, dangling
 target rejection (or explicit stale handling for upstream references), and zero
-residue on failed writes.
+residue on failed writes. Later slices must validate the full scope hierarchy
+(tenant, workspace, project), re-check upstream object ownership inside the
+transaction, and never rely only on a leaf ID.
 
 ### Upstream read-only references
 
@@ -343,10 +348,36 @@ Every explicit index in v01 is created and dropped concurrently:
   - matching non-index relation or an index on another table: refuse to drop
     it and fail without altering it.
 - On up failure, any leftover `INVALID` matching index is cleaned up with a
-  cancellation-independent context; if recording the ledger row fails after the
-  index was built, the newly built index is dropped. On down, the index is
+  cancellation-independent context; if recording the ledger row fails inside
+  the running process, the newly built index is dropped. On down, the index is
   dropped outside a transaction and its ledger row is deleted in a following
-  short transaction. A rerun after cleanup or a crash resumes from the ledger.
+  short transaction. A rerun after detected-failure cleanup resumes from the
+  ledger.
+
+### Interruption and manual reconciliation
+
+`CREATE INDEX CONCURRENTLY` runs outside the ledger transaction, so a process
+exit after a successful index build but before the `recordLedger` commit leaves
+a valid index without its ledger row. This window is distinct from a failure the
+runner can detect and clean up in-process; the runner does not automatically
+recover it.
+
+Safe reconciliation procedure:
+
+1. Stop migration runners and pause application writes for the maintenance
+   window before inspecting or changing concurrent-index state.
+2. Compare `collab.schema_version` with `pg_class`, `pg_index`, and
+   `pg_get_indexdef` for each index expected by the pending migration. Confirm
+   schema, table, definition, uniqueness, and `indisvalid`.
+3. Treat "valid matching index exists, migration ledger row missing" as an
+   unresolved conflict. Both the first rerun and every later rerun preserve the
+   valid index, report a name-conflict error, and leave the ledger unchanged;
+   the runner never adopts or drops an index by name.
+4. Only after a person verifies that the index definition matches the migration
+   SQL and belongs to this migration, either record the exact migration ledger
+   row or drop that verified index with `DROP INDEX CONCURRENTLY` and rerun the
+   migration. Do not automate adoption or deletion based only on a matching
+   index name.
 
 ## Strict object creation and rollback
 
@@ -505,10 +536,13 @@ The integration suite verifies:
    invalid rows and accept valid rows.
 3. `event` rejects `UPDATE`, `DELETE`, and `TRUNCATE` with SQLSTATE `55000`.
 4. Event-reference triggers accept same-tenant in-scope references (tenant,
-   workspace covering workspace/project, project covering project) and reject
-   cross-tenant, out-of-scope, wrong-direction (`project` covering workspace,
-   `workspace` covering tenant), and dangling references with SQLSTATE `23503`
-   and zero residue; rejected updates leave rows unchanged.
+   workspace covering workspace/project, project covering a project event in the
+   same workspace and project) and reject cross-tenant, out-of-scope (including
+   a project reference with the same project UUID under another workspace),
+   wrong-direction (`project` covering workspace, `workspace` covering tenant),
+   and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
+   three referencing tables; rejected inserts leave no row and rejected updates
+   leave the original row unchanged.
 5. `down` removes the 23 indexes, the nine tables, and all functions/triggers,
    leaves the ledger empty (schema retained), is repeatable, and can be
    followed by a fresh `up`; `down --to` keeps the targeted version.
@@ -525,6 +559,10 @@ The integration suite verifies:
    ledger row and cleans the invalid index; a leftover invalid index is removed
    on retry and the index builds successfully; a valid same-name index or a
    same-name non-index table causes failure without being replaced or dropped.
+   A valid matching index that exists without its ledger row (the interruption
+   window after build and before ledger commit) blocks the first and repeated
+   `up` attempts with a name conflict while preserving the index definition,
+   validity, and ledger state; see "Interruption and manual reconciliation".
 
 ### CLI up/down smoke check
 
