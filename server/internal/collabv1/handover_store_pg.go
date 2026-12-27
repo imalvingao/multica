@@ -202,9 +202,9 @@ func (s *PGHandoverStore) List(ctx context.Context, tenantID string, scope Scope
 	}
 	switch filter.View {
 	case HandoverViewInitiated:
-		sb.WriteString(fmt.Sprintf(` AND created_by = $%d::uuid`, next))
-		args = append(args, filter.ActorID)
-		next++
+		sb.WriteString(fmt.Sprintf(` AND created_by = $%d::uuid AND created_by_kind = $%d::text`, next, next+1))
+		args = append(args, filter.ActorID, normalizedHandoverActorKind(filter.ActorKind))
+		next += 2
 	case HandoverViewPending:
 		sb.WriteString(` AND status IN ('pending', 'partially_accepted')`)
 		sb.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM collab.recipient r WHERE r.tenant_id = collab.handover.tenant_id AND r.handover_id = collab.handover.id AND r.kind = $%d::text AND r.id_ref = $%d::uuid AND r.decision = 'pending')`, next, next+1))

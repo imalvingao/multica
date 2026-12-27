@@ -203,7 +203,7 @@ func planHandoverDecision(rec HandoverRecord, in HandoverDecisionInput) (handove
 			plan.NoticeUsers = handoverNoticeUsers(rec, recipients, true, false)
 		}
 	case HandoverActionRevoke:
-		if in.ActorID == "" || rec.CreatedBy != in.ActorID {
+		if !handoverInitiatorMatches(rec, in.ActorKind, in.ActorID) {
 			return handoverDecisionPlan{}, ErrDenied("only the initiator can revoke this handover")
 		}
 		if reason == "" {
@@ -221,7 +221,7 @@ func planHandoverDecision(rec HandoverRecord, in HandoverDecisionInput) (handove
 		plan.EventType = "handover.revoked"
 		plan.NoticeUsers = handoverNoticeUsers(rec, recipients, false, false)
 	case HandoverActionRemind:
-		if in.ActorID == "" || rec.CreatedBy != in.ActorID {
+		if !handoverInitiatorMatches(rec, in.ActorKind, in.ActorID) {
 			return handoverDecisionPlan{}, ErrDenied("only the initiator can remind pending recipients")
 		}
 		if rec.LastRemindedAt != nil && now.Before(rec.LastRemindedAt.Add(HandoverRemindCooldown)) {

@@ -563,7 +563,7 @@ Handover create (`POST /handovers`, body scope):
 | `scope` | request | `Scope` | yes | Handover scope; must cover the subject scope. |
 | `subject` | request | `SubjectRef` | yes | Source requirement/epic/story; source object is locked while in flight. |
 | `to_state` | request | string | yes | Target state; must be allowed for the subject template. |
-| `receivers` | request | `Receiver[]` | yes | At least one distinct recipient; each recipient must be in the allowed receiver scope. |
+| `receivers` | request | `Receiver[]` | yes | At least one distinct recipient; each recipient must be eligible under `receiver_scope`. `roles` and `user_ids` restrict only `kind=user` recipients (both must match when both are present); `kind=agent` is accepted only when `kinds` includes `agent` and both `roles` and `user_ids` are empty. |
 | `comment` | request | string | no | Optional initiator comment. |
 | `id`, `scope`, `rev`, `source_state`, `status`, `remaining_receivers`, `created_by`, `created_at`, `updated_at` | response | mixed | yes | `status` is a `HandoverStatus` value; `remaining_receivers` lists recipients who have not decided. |
 
@@ -647,13 +647,23 @@ Handover state machine, locking, and decision rules (slice 10 / T-10a):
   serialize on the requirement row and the loser receives
   `409 HANDOVER_LOCKED`. Creating locks the source requirement
   (`handover_lock_id`) and bumps its `rev`; while locked, requirement edits,
-  transitions, archive, and receiver deletion are rejected with
-  `409 HANDOVER_LOCKED` and handover create on the same subject is rejected
-  too. Requirement lists expose `handover_locked` and `handover_id`, and
-  `handover_pending=true|false` filters by the lock.
+  transitions, and archive are rejected with `409 HANDOVER_LOCKED`, and
+  handover create on the same subject is rejected too. Recipients are frozen
+  at creation: this slice exposes no recipient add/edit/delete endpoint, and
+  T-10b provides no recipient editing entry point while an order is in flight.
+  Receiver IDs are not checked for existence or membership against the real
+  directory in this slice (isolated environment with simulated identities;
+  unified real-directory validation is a separate follow-up task). Requirement
+  lists expose `handover_locked` and `handover_id`, and
+  `handover_pending=true|false` filters by the lock; the initiator may `revoke`
+  an in-flight order to unlock the subject.
 - Only a frozen recipient whose own decision is still `pending` may `accept` or
   `reject` a handover, matching the actor kind (`user`/`agent`) and ID. Only
-  the initiator may `revoke` or `remind`. Both `reject` and `revoke` require a
+  the initiator may `revoke` or `remind`, matching both the initiator kind and
+  ID: a user and an agent sharing the same UUID are distinct actors, so a
+  same-UUID agent does not see the order in `view=initiated`, is not offered
+  initiator `allowed_actions`, and receives `403 DENIED` for `remind`/`revoke`
+  without any business change. Both `reject` and `revoke` require a
   non-blank `reason`; accepted recipients remain accepted records.
 - `accept` when other recipients are pending moves the handover to
   `partially_accepted` and notifies only the initiator. The final `accept`
@@ -675,18 +685,23 @@ Handover state machine, locking, and decision rules (slice 10 / T-10a):
   `409 REV_CONFLICT` without partial writes.
 - `GET /handovers` supports scope query parameters, `view=all|pending|initiated`
   (`pending` shows active orders awaiting the caller's decision; `initiated`
-  shows orders created by the caller), optional `status`,
+  shows orders created by the caller matching both caller kind and ID),
+  optional `status`,
   `subject_kind` (`requirement`/`epic`/`story`), `subject_id` /
   `requirement_id`, `active=true|false`, and pagination, with per-item
   `handover.read` authorization.
 - `allowed_actions` on a handover is empty for terminal statuses; for active
-  orders it lists `remind`/`revoke` for the initiator and `accept`/`reject` for
-  a pending recipient (gated by `handover.decide`).
+  orders it lists `remind`/`revoke` for the initiator (matching both kind and
+  ID) and `accept`/`reject` for a pending recipient (gated by
+  `handover.decide`).
 - Each create and decision action appends a `handover.*` event on the subject
   stream (`requirement:<id>`, source `demand`), writes a webhook outbox row and
-  per-recipient `notice` rows, and records a desensitized audit action
-  (`handover.create`, `handover.accept`, `handover.reject`, `handover.revoke`,
-  `handover.remind`).
+  per-recipient `notice` rows for human users, and records a desensitized audit
+  action (`handover.create`, `handover.accept`, `handover.reject`,
+  `handover.revoke`, `handover.remind`). Agent recipients and initiators are
+  not written to `notice`; they observe the event/outbox stream and
+  `GET /handovers?view=pending`, with T-14a integration confirmation tracked
+  separately.
 
 Example create request, `POST /requirements` with `Idempotency-Key: 4c1b...`:
 
@@ -1387,7 +1402,7 @@ Configuration object shapes:
 | --- | --- |
 | `FieldDef` | `key` slug (1–64 chars, custom fields only), `label` string (defaults to key, max 200), `type` from the field-type enum, `required` boolean, `default` optional typed value, `options` array (required non-empty and unique for `select`/`multiselect`, absent for other types) |
 | `StateDef` | `code` slug, `name` string (1–200), `initial` boolean, `terminal` boolean, `baseline_confirmed` boolean, `editable_fields` array of known fields, `visible_fields` array of known fields (when non-empty, `editable_fields` must be a subset) |
-| `ReceiverScope` | `kinds` array of `user`/`agent` (required when the edge requires handover), `roles` optional role codes, `user_ids` optional canonical UUIDs |
+| `ReceiverScope` | `kinds` array of `user`/`agent` (required when the edge requires handover), `roles` optional role codes, `user_ids` optional canonical UUIDs; `roles` (assigned role users) and `user_ids` restrict only `kind=user` recipients, and when both are present a user must satisfy both. An agent recipient is allowed only when `kinds` includes `agent` and both `roles` and `user_ids` are empty. |
 | `EdgeDef` | `from` and `to` state codes (distinct; `from` non-terminal), `label` optional string, `required_fields` and `editable_fields` arrays of known fields (`required_fields` must be a subset of `editable_fields`), `defaults` object of known fields to typed values, `comment_required` boolean, `handover_required` boolean, `receiver_scope` optional object (required when `handover_required` is true; must be absent/empty otherwise) |
 | `GateDef` | `stage` matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` (unique per template), `name` optional string, `enabled` boolean (default true), `roles` array (non-empty when enabled), `countersign_mode` enum (default `all`), `evidence_required` boolean, `allow_exempt` boolean, `separation_of_duties` boolean (default true), `handover_required` boolean, `return_to` enum (default `current`) |
 | `AcceptanceDef` | `key` slug (unique per template), `name` optional string, `kind` from the acceptance-kind enum, `roles` and/or `assignees` arrays (at least one non-empty), `criteria` string (1–4000), `evidence_required` boolean, `return_to` (`resubmit` or a configured gate stage; default `resubmit`) |
@@ -1725,8 +1740,13 @@ template values; edge `defaults` are applied first; after applying defaults
 and overrides every field in `required_fields` must be non-empty
 (`400 INVALID_FIELD` naming the field). `receivers` is allowed only on an edge
 with `handover_required=true`, must contain at least one distinct receiver,
-and each receiver must satisfy the edge's `receiver_scope` (`kinds`, assigned
-`roles`, explicit `user_ids`). An in-flight handover lock blocks edits,
+and each receiver must satisfy the edge's `receiver_scope`: `kinds` must
+include the receiver kind; `roles` (assigned role users) and explicit
+`user_ids` restrict only `kind=user` receivers and both must match when both
+are present; `kind=agent` is accepted only when `kinds` includes `agent` and
+both `roles` and `user_ids` are empty, otherwise it is rejected with
+`400 INVALID_FIELD` (`field=receivers`) before any order, lock, event, or
+audit is written. An in-flight handover lock blocks edits,
 transitions, and archive with `409 HANDOVER_LOCKED`; the basic
 `handover_locked` flag and `handover_pending=true|false` list filter reflect
 the lock. A transition comment is stored as a note of kind `transition` on the
@@ -1742,9 +1762,14 @@ not advance the requirement state or write a transition comment yet. The same
 rules apply to `POST /handovers`: it requires a non-archived, unlocked subject
 in the covered scope, a canonical `subject.id` with `subject.kind=requirement`,
 a template edge that sets `handover_required=true`, and at least one distinct
-receiver inside the edge's `receiver_scope` (`kinds`, assigned `roles`, explicit
-`user_ids`); each receiver must have kind `user` or `agent` and a canonical UUID
-ID, and a template edge without handover configuration is rejected. After all recipients accept, the
+receiver inside the edge's `receiver_scope`: `kinds` must include the receiver
+kind; assigned `roles` and explicit `user_ids` restrict only `kind=user`
+receivers (both must match when both are present); `kind=agent` requires
+`kinds` to include `agent` with both `roles` and `user_ids` empty, otherwise it
+is rejected with `400 INVALID_FIELD` (`field=receivers`) with no order, lock,
+or business event written. Each receiver must have kind `user` or `agent` and a
+canonical UUID ID (existence/membership is not resolved against the directory
+in this slice), and a template edge without handover configuration is rejected. After all recipients accept, the
 frozen candidate fields and target state are applied atomically (requirement
 update, transition note, handover acceptance, event/outbox, and notices commit
 together); any failure rolls the whole acceptance back.
@@ -3093,14 +3118,16 @@ tests for the people slice:
   `TestHTTPDelegationIdempotencyIsolation`,
   `TestHTTPCursorBoundToTenantContext`).
 - `handover_http_test.go`, `handover_integration_test.go`: handover
-  transition creation and receiver scope validation, multi-receiver
-  partial/final accept, reject/revoke/remind state machine and RV-08 default
-  termination, in-flight lock blocking of requirement edits/transitions/archive
-  and duplicate handovers, atomic acceptance rollback/retry, events/outbox/
-  notices/audit persistence, list views/filters/authorization, human and agent
-  recipients/initiators, and PostgreSQL HTTP integration plus concurrency
-  (parallel create, final accept vs revoke revision conflict) against an
-  isolated `collab_*_test` database.
+  transition creation and receiver scope validation (including kind isolation
+  for same-UUID user/agent receivers under role and `user_ids` restrictions,
+  and legal user/agent positives), multi-receiver partial/final accept,
+  reject/revoke/remind state machine and RV-08 default termination, in-flight
+  lock blocking of requirement edits/transitions/archive and duplicate
+  handovers, atomic acceptance rollback/retry, events/outbox/notices/audit
+  persistence, list views/filters/authorization, human and agent initiator
+  kind isolation for initiated lists/allowed_actions/remind/revoke, and
+  PostgreSQL HTTP integration plus concurrency (parallel create, final accept
+  vs revoke revision conflict) against an isolated `collab_*_test` database.
 - `requirement_http_test.go`, `requirement_child_http_test.go`,
   `requirement_integration_test.go`: requirement CRUD, template pinning and
   required-field validation, state-machine edge/required/comment/receiver

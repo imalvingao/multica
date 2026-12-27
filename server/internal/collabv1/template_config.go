@@ -84,8 +84,9 @@ type StateDef struct {
 }
 
 // ReceiverScope constrains who may receive a handover for an edge. Kinds is
-// always present when handover_required is true; roles and user_ids narrow the
-// eligible receivers.
+// always present when handover_required is true. Roles and user_ids narrow
+// eligible user receivers only; agent receivers require kinds to allow agent
+// and both roles and user_ids to be empty.
 type ReceiverScope struct {
 	Kinds   []string `json:"kinds"`
 	Roles   []string `json:"roles,omitempty"`
