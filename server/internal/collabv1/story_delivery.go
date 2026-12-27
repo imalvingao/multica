@@ -415,6 +415,74 @@ func (s *MemoryStoryStore) epicForStory(tenantID, id string) (string, *Error) {
 	return rec.EpicID, nil
 }
 
+// SetSyncStore wires the execution projection store so in-memory story link,
+// progress, and archive writes keep the local story_ids/progress fields of
+// linked iteration and release projections current.
+func (s *MemoryStoryStore) SetSyncStore(syncStore *MemorySyncStore) {
+	s.mu.Lock()
+	s.syncStore = syncStore
+	s.mu.Unlock()
+}
+
+func (s *MemoryStoryStore) linkedTargetSetsLocked(tenantID, storyID string) (map[string]struct{}, map[string]struct{}) {
+	iterSet := map[string]struct{}{}
+	relSet := map[string]struct{}{}
+	for _, link := range s.links {
+		if link.Scope.TenantID != tenantID || link.StoryID != storyID {
+			continue
+		}
+		if link.IterationID != "" {
+			iterSet[link.IterationID] = struct{}{}
+		}
+		if link.ReleaseID != "" {
+			relSet[link.ReleaseID] = struct{}{}
+		}
+	}
+	return iterSet, relSet
+}
+
+func (s *MemoryStoryStore) localStoryDataLocked(tenantID, kind, targetID string) ([]string, int, int) {
+	ids := []string{}
+	total, done := 0, 0
+	for _, link := range s.links {
+		if link.Scope.TenantID != tenantID || link.StoryID == "" {
+			continue
+		}
+		if (kind == "iteration" && link.IterationID != targetID) || (kind == "release" && link.ReleaseID != targetID) {
+			continue
+		}
+		rec, ok := s.records[link.StoryID]
+		if !ok || rec.Archived() {
+			continue
+		}
+		ids = append(ids, link.StoryID)
+		total++
+		if rec.Progress >= 100 {
+			done++
+		}
+	}
+	sort.Strings(ids)
+	return ids, total, done
+}
+
+func (s *MemoryStoryStore) refreshLocalTargetsLocked(tenantID string, iterSet, relSet map[string]struct{}) {
+	if s.syncStore == nil {
+		return
+	}
+	tenant, err := uuid.Parse(tenantID)
+	if err != nil {
+		return
+	}
+	for id := range iterSet {
+		ids, total, done := s.localStoryDataLocked(tenantID, "iteration", id)
+		s.syncStore.setIterationLocalStoryData(tenant, id, ids, total, done)
+	}
+	for id := range relSet {
+		ids, total, done := s.localStoryDataLocked(tenantID, "release", id)
+		s.syncStore.setReleaseLocalStoryData(tenant, id, ids, total, done)
+	}
+}
+
 func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expectedRev int64, rec StoryRecord, actor string, now time.Time) (StoryRecord, *Error) {
 	if _, epicErr := s.epicForStory(tenantID, id); epicErr != nil {
 		return StoryRecord{}, epicErr
@@ -436,6 +504,7 @@ func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expect
 		s.mu.Unlock()
 		return StoryRecord{}, ErrRevConflict("")
 	}
+	iterSet, relSet := s.linkedTargetSetsLocked(tenantID, id)
 	prevState := current.State
 	current.Title = rec.Title
 	current.Description = rec.Description
@@ -454,6 +523,7 @@ func (s *MemoryStoryStore) Update(_ context.Context, tenantID, id string, expect
 	current.UpdatedAt = now.UTC()
 	current = cloneStoryRecord(current)
 	s.records[id] = current
+	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
 	epicState := ""
 	if prevState != current.State {
 		epicState = storyLinkedEpicState(current)
@@ -482,6 +552,7 @@ func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expec
 	if current.Rev != expectedRev {
 		return StoryRecord{}, ErrRevConflict("")
 	}
+	iterSet, relSet := s.linkedTargetSetsLocked(tenantID, id)
 	at := now.UTC()
 	current.ArchivedAt = &at
 	current.ArchivedBy = actor
@@ -490,6 +561,7 @@ func (s *MemoryStoryStore) Archive(_ context.Context, tenantID, id string, expec
 	current.UpdatedAt = at
 	current = cloneStoryRecord(current)
 	s.records[id] = current
+	s.refreshLocalTargetsLocked(tenantID, iterSet, relSet)
 	return cloneStoryRecord(current), nil
 }
 
@@ -518,6 +590,7 @@ func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID strin
 	if s.evidence == nil {
 		s.evidence = map[string]EvidenceRecord{}
 	}
+	oldIters, oldRels := s.linkedTargetSetsLocked(tenantID, storyID)
 	if mutation.SetIssue {
 		if mutation.IssueID == "" {
 			for id, link := range s.links {
@@ -624,6 +697,14 @@ func (s *MemoryStoryStore) ApplyLinks(_ context.Context, tenantID, storyID strin
 			}
 		}
 	}
+	newIters, newRels := s.linkedTargetSetsLocked(tenantID, storyID)
+	for id := range newIters {
+		oldIters[id] = struct{}{}
+	}
+	for id := range newRels {
+		oldRels[id] = struct{}{}
+	}
+	s.refreshLocalTargetsLocked(tenantID, oldIters, oldRels)
 	current.Rev++
 	current.UpdatedBy = actor
 	current.UpdatedAt = now.UTC()

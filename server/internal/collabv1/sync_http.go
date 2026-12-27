@@ -43,6 +43,7 @@ func (rt *Router) RegisterSyncRoutes() {
 	rt.RegisterEndpoint(http.MethodPost, "/sync/{event}/retry", rt.loadSyncRecordMeta, func() any { return &SyncRetryRequest{} }, rt.handleSyncRetry)
 	rt.RegisterEndpoint(http.MethodGet, "/execution/iterations", nil, nil, rt.handleListExecutionIterations)
 	rt.RegisterEndpoint(http.MethodGet, "/execution/releases", nil, nil, rt.handleListExecutionReleases)
+	rt.RegisterEndpoint(http.MethodPost, "/execution/releases/{id}/merge", rt.loadReleaseMeta, func() any { return &ReleaseMergeRequest{} }, rt.handleReleaseMerge)
 }
 
 func (rt *Router) handleListSync(w http.ResponseWriter, r *http.Request) {

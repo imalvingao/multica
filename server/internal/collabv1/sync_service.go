@@ -147,10 +147,11 @@ type ExecutionReleaseItem struct {
 // queries. Authorization is enforced by the HTTP guard; the service rechecks
 // tenant, scope and reference visibility.
 type SyncService struct {
-	authz    *Authorizer
-	store    SyncStore
-	planning *PlanningService
-	now      func() time.Time
+	authz        *Authorizer
+	store        SyncStore
+	planning     *PlanningService
+	releaseGates ReleaseGateReader
+	now          func() time.Time
 }
 
 // NewSyncService creates a SyncService. A nil store defaults to an empty

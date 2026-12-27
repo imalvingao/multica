@@ -1388,6 +1388,45 @@ Merge response:
 }
 ```
 
+Merge-back and local-field behavior:
+
+- The merge write is scoped to the caller's release and requires a fresh
+  execution release projection (`source_version` matching the demand master
+  with no pending/stale reason). A missing or stale projection rejects the
+  write with `503 SYNC_UNAVAILABLE` and no merge evidence, event, or master
+  mutation; retry after sync catches up.
+- Merge-back state is monotonic (`pending → merged → verified`); a downgrade
+  returns `422 INVALID_EDGE`. `merged` and `verified` require a valid commit
+  SHA, PR UUID, and `Proof`; failed validation or precondition checks leave
+  `collab.merge_back`, the local projection, events, and demand masters
+  unchanged. `If-Match` carries the release master `rev` and is not advanced by
+  merge writes.
+- Merge evidence is stored in the execution-owned `collab.merge_back` row and
+  mirrored to `local.merge_back` on the release projection in the same
+  transaction. Each accepted change appends one immutable
+  `delivery.merge.changed` event with `source="execution"` on the
+  `release:<id>` stream and its own per-source `seq`; no demand planning event
+  is appended and demand release fields are never overwritten.
+- `must_merge` close guards and the release acceptance pre-check (for
+  acceptance slices) require `merge_back.status` in `merged`/`verified` with
+  valid evidence and `merge_back.target` equal to the release `main` branch; an
+  incomplete or mismatched merge returns `409 MERGE_REQUIRED` on close and
+  `blocked_reason` `merge_required` or `merge_back_mismatch` on pre-check. An
+  optional `ReleaseGateReader` supplies unfinished required execution gate items
+  (`gates_pending`), and a stale/unavailable projection blocks pre-check with
+  `projection_stale`.
+- Local `story_ids` and `progress` on iteration and release projections are
+  derived from unarchived linked stories (`collab.work_link`) sorted by story
+  ID, with `done` counting stories whose `progress >= 100`. Story link,
+  progress/state update, and archive writes refresh the affected linked
+  projections in the same transaction while preserving all master fields and
+  unrelated local keys. Local `acceptance_summary` is updated only through the
+  acceptance-slice service method (`RecordReleaseAcceptanceSummary`) and is
+  never written back to the demand master.
+- Pre-existing local projection keys survive planning resyncs; when a synced
+  iteration or release has linked stories, the worker recomputes only
+  `story_ids`/`progress`, preserving `acceptance_summary` and `merge_back`.
+
 ### 6.5 Execution-side return payloads
 
 Execution-side return events are append-only summaries for demand-side
@@ -4326,6 +4365,33 @@ tests for the people slice:
   archive rejection, allowed-actions matrix, cursor pagination, and memory
   plus isolated PostgreSQL HTTP/store/concurrency integration
   (`TestEpic*`, `TestSolution*`, `TestStoryQuery*`).
+- Execution local fields and merge-back (slice 07a) use the isolated
+  `collab.merge_back` table (`v01.0089_merge_back`, unique per
+  `(tenant_id, release_id)`, status/commit/proof/branch CHECK constraints)
+  plus the concurrent `merge_back_scope_list_idx` index
+  (`v01.0090_merge_back_scope_list_idx`). Merge writes lock the release
+  projection row, verify freshness against the demand release master in the
+  same transaction, upsert the merge row, update `local.merge_back`, and append
+  the `delivery.merge.changed` execution event with an advisory-locked
+  per-`(tenant, source, stream)` sequence. Planning `TransitionRelease` rechecks
+  the merge row and projection freshness inside the close transaction for
+  `must_merge` releases, returning `409 MERGE_REQUIRED` when evidence is
+  missing or targets a branch other than `main`; the in-memory planning/sync
+  stores mirror the same rules through `SetPlanningMirror` and
+  `SetSyncStore`. Story link/progress/archive mutations refresh linked
+  projection local data in the same story transaction for both PostgreSQL and
+  memory stores. `SyncService.CheckReleaseAcceptanceGate`,
+  `SyncService.RecordReleaseAcceptanceSummary`, and `Deps.ReleaseGates` are the
+  integration seams for later gate/acceptance slices (T-11a/T-12a); no
+  acceptance or gate HTTP endpoints are added by this slice. Verified by
+  `execution_local_test.go` and `execution_local_integration_test.go`
+  (`TestMergeBackEndpointAndReleaseGateMemory`,
+  `TestExecutionLocalStoryBindingsMemory`,
+  `TestReleaseAcceptanceSummaryAndStateIndependenceMemory`,
+  `TestExecutionLocalStoryBindingsPostgresIntegration`,
+  `TestExecutionLocalMergePostgresIntegration`,
+  `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`) plus the
+  migration plan/runner schema tests and `SCHEMA_V01.md`.
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,

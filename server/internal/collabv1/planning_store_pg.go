@@ -1144,8 +1144,21 @@ func (s *PGPlanningStore) TransitionRelease(ctx context.Context, tenantID, id, a
 		if existing.State == to || !validReleaseTransition(existing.State, to) {
 			return ErrInvalidEdge("invalid release state transition from " + existing.State + " to " + to)
 		}
-		if to == ReleaseStatusClosed && existing.MustMerge && existing.MergeBackStatus != MergeBackStatusMerged && existing.MergeBackStatus != MergeBackStatusVerified {
-			return ErrMergeRequired("release must complete merge-back before closing")
+		if to == ReleaseStatusClosed && existing.MustMerge {
+			mb, found, aerr := getReleaseMergeBackWith(ctx, q, existing.TenantID, existing.ID)
+			if aerr != nil {
+				return aerr
+			}
+			if !found || !mergeBackComplete(mb, existing.Main) {
+				return ErrMergeRequired("release must complete merge-back before closing")
+			}
+			fresh, ferr := releaseProjectionFreshTx(ctx, q, existing.TenantID, existing.ID, existing.SourceVersion)
+			if ferr != nil {
+				return ferr
+			}
+			if !fresh {
+				return ErrMergeRequired("release merge-back projection is stale; retry after sync")
+			}
 		}
 		content, aerr := loadReleaseContent(ctx, q, existing.TenantID, existing.ID)
 		if aerr != nil {

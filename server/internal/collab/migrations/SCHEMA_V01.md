@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 88 versions:
+- The v01 plan has 90 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -60,6 +60,11 @@ database.
     migration.
   - `v01.0077` through `v01.0088` each create or drop one explicit
     story-delivery index as a single concurrent statement.
+  - `v01.0089_merge_back` creates the execution-owned `collab.merge_back`
+    evidence table in one transactional migration.
+  - `v01.0090_merge_back_scope_list_idx` creates the
+    `merge_back_scope_list_idx` index in its own concurrent single-statement
+    migration.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -88,11 +93,13 @@ tables, and the people slice adds four people-organization tables:
 | Sync and execution projection (increment `v01.0065`, slice 06) | `sync_record`, `execution_iteration_projection`, `execution_release_projection` |
 | Epics and solution versions (increments `v01.0069_epic_solution_core`, `v01.0070`–`v01.0075`) | `epic`, `solution`, `story` |
 | Story delivery (increments `v01.0076_story_delivery_core`, `v01.0077`–`v01.0088`) | story delivery columns, `work_link`, `evidence` |
+| Execution merge-back (increments `v01.0089_merge_back`, `v01.0090_merge_back_scope_list_idx`) | `merge_back` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
 including its own reverse-order `.down.sql`; the template, requirement, baseline/change, people-organization,
-planning, sync/projection, epic/solution, and story-delivery slices are the increments added so far.
+planning, sync/projection, epic/solution, story-delivery, and merge-back slices
+are the increments added so far.
 
 ## Columns shared by every table
 
@@ -565,6 +572,32 @@ Indexes (separate concurrent migrations): `work_link_scope_list_idx`,
 `evidence_scope_list_idx`, `evidence_story_idx`, `evidence_run_lookup_idx`,
 `evidence_issue_lookup_idx`.
 
+### Execution merge-back (`v01.0089_merge_back`)
+
+#### `collab.merge_back`
+
+Execution-owned merge-back state and evidence for a patch/temporary release.
+It is stored separately from `collab.release` so local merge evidence never
+overwrites demand-side master fields. One row per `(tenant_id, release_id)` is
+maintained with monotonic `status` (`pending` → `merged` → `verified`) and the
+evidence required for `merged`/`verified`.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `release_id` | `UUID` | Required; unique per tenant (`merge_back_release_unique`). References `collab.release` by ID without a database foreign key. |
+| `source_branch` | `TEXT` | Required; 1–255 characters (`merge_back_branches_check`). |
+| `target_branch` | `TEXT` | Required; 1–255 characters; must match the release `main_branch` for close/acceptance gates. |
+| `commit_sha` | `TEXT` | Nullable; when present must match `^[0-9a-fA-F]{7,64}$` (`merge_back_commit_sha_check`); required for `merged`/`verified`. |
+| `pr_id` | `UUID` | Nullable; required for `merged`/`verified`. |
+| `status` | `TEXT` | Required, default `pending`; one of `pending`, `merged`, `verified` (`merge_back_status_check`). |
+| `proof_json` | `JSONB` | Nullable object; required for `merged`/`verified` (`merge_back_evidence_required_check`). |
+
+`merge_back_evidence_required_check` enforces that `merged` and `verified` rows
+carry commit, PR, and proof evidence. `merge_back_scope_list_idx` follows the
+state-recency list convention for scoped queries. The match
+`(tenant_id, release_id)` and shared `(tenant_id, id)` identities are enforced
+by unique constraints; there are no foreign keys or cascades.
+
 ### People organization (`v01.0040_people_org`)
 
 #### `collab.org`
@@ -935,19 +968,21 @@ Every explicit index in v01 is created and dropped concurrently:
 - `v01.0002` through `v01.0024`, `v01.0026`, `v01.0031` through `v01.0039`,
   `v01.0041` through `v01.0049`, `v01.0051` through `v01.0054`,
   `v01.0056` through `v01.0064`, `v01.0066` through `v01.0068`,
-  `v01.0070` through `v01.0075`, and `v01.0077` through `v01.0088` (76 versions
-  in total) each contain exactly one
+  `v01.0070` through `v01.0075`, `v01.0077` through `v01.0088`, and
+  `v01.0090_merge_back_scope_list_idx` (77 versions in total) each contain
+  exactly one
   `CREATE [UNIQUE] INDEX CONCURRENTLY ... ON collab.<table> (...)` statement in
   `.up.sql` and one `DROP INDEX CONCURRENTLY IF EXISTS collab.<name>;` in
   `.down.sql`. Duplicate unique index versions `0042` and `0049` from the
   planning slice were removed because the table constraints
   `iteration_requirement_unique` and `release_content_unique` already enforce
   the same uniqueness; final planning numbers are `0056`–`0064`.
-- The twelve transactional table migrations (`v01.0001_shared_foundation`,
+- The thirteen transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
   `v01.0040_people_org`, `v01.0050_baseline_change_core`,
   `v01.0055_planning_master`, `v01.0065_sync_projection`,
-  `v01.0069_epic_solution_core`, and `v01.0076_story_delivery_core`) contain no
+  `v01.0069_epic_solution_core`, `v01.0076_story_delivery_core`, and
+  `v01.0089_merge_back`) contain no
   explicit index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
@@ -1157,9 +1192,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 32 business tables plus `schema_version`, their
-   columns and constraints, 76 valid explicit/table indexes (none invalid), two
-   functions, four triggers, and 88 ledger rows in order; a repeated `up`
+1. `up` creates the expected 33 business tables plus `schema_version`, their
+   columns and constraints, 77 valid explicit/table indexes (none invalid), two
+   functions, four triggers, and 90 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, and the `v01.0055_planning_master` downgrade preflight and
@@ -1175,7 +1210,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the 76 indexes, the 32 business tables, and all
+5. `down` removes the 77 indexes, the 33 business tables, and all
    functions/triggers, leaves the ledger empty (schema retained), is repeatable,
    and can be followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -1204,26 +1239,26 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=88 rolled_back=0
+# expected: collab migration up complete: applied=90 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
 # expected: attachment, baseline, binding, change_req, epic, event,
-#           execution_iteration_projection, execution_release_projection,
-#           import_map, inbox_event, iteration, iteration_requirement,
+#           evidence, execution_iteration_projection, execution_release_projection,
+#           import_map, inbox_event, iteration, iteration_requirement, merge_back,
 #           nomination, note, notice, org, org_member, outbox, policy,
 #           projection, relation, release, release_content, request_key,
 #           requirement, review, schema_version, solution, story, sync_record,
-#           template, evidence, work_link
+#           template, work_link
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 88|v01.0001_shared_foundation|v01.0088_evidence_issue_lookup_idx
+# expected: 90|v01.0001_shared_foundation|v01.0090_merge_back_scope_list_idx
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=88
+# expected: collab migration down complete: applied=0 rolled_back=90
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

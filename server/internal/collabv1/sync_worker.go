@@ -1035,6 +1035,9 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 			nullableTimeArg(master.ArchivedAt), event.Seq); err != nil {
 			return mapPeoplePGError(err, nil)
 		}
+		if aerr := refreshIterationLocalStoryDataIfLinked(ctx, tx, event.TenantID.String(), parsed.ObjectID.String()); aerr != nil {
+			return aerr
+		}
 	} else if parsed.Release != nil {
 		master := parsed.Release
 		contentViews := make([]ReleaseContentView, 0, len(master.Content))
@@ -1071,6 +1074,9 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 			master.MustMerge, string(contentJSON), master.State, nullableTimeArg(master.PublishedAt), nullableTimeArg(master.ClosedAt),
 			master.SourceVersion, master.SourceUpdated, nullableTimeArg(master.ArchivedAt), event.Seq); err != nil {
 			return mapPeoplePGError(err, nil)
+		}
+		if aerr := refreshReleaseLocalStoryDataIfLinked(ctx, tx, event.TenantID.String(), parsed.ObjectID.String()); aerr != nil {
+			return aerr
 		}
 	}
 	scopeKey, err := uuid.Parse(contractScopeFromShared(event.Scope).ScopeKey())

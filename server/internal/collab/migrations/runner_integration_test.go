@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -358,6 +358,14 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"evidence_test_ref_length_check":                          "c",
 		"evidence_delivery_note_length_check":                     "c",
 		"evidence_dedupe_key_non_empty_check":                     "c",
+		"merge_back_release_unique":                               "u",
+		"merge_back_scope_check":                                  "c",
+		"merge_back_rev_check":                                    "c",
+		"merge_back_status_check":                                 "c",
+		"merge_back_branches_check":                               "c",
+		"merge_back_commit_sha_check":                             "c",
+		"merge_back_proof_object_check":                           "c",
+		"merge_back_evidence_required_check":                      "c",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -512,6 +520,10 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"evidence_story_idx",
 		"evidence_run_lookup_idx",
 		"evidence_issue_lookup_idx",
+		"merge_back_pkey",
+		"merge_back_tenant_id_id_key",
+		"merge_back_release_unique",
+		"merge_back_scope_list_idx",
 	)
 	for _, name := range expectedIndexes {
 		if !indexes[name] {
@@ -1720,7 +1732,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -2075,6 +2087,15 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"delivery_note": {"text", "NO"},
 			"dedupe_key":    {"text", "NO"},
 		},
+		"merge_back": {
+			"release_id":    {"uuid", "NO"},
+			"source_branch": {"text", "NO"},
+			"target_branch": {"text", "NO"},
+			"commit_sha":    {"text", "YES"},
+			"pr_id":         {"uuid", "YES"},
+			"status":        {"text", "NO"},
+			"proof_json":    {"jsonb", "YES"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
 	for _, table := range collabTableNamesForTest() {
@@ -2248,6 +2269,9 @@ func defaultExtras(table string) ([]string, []any) {
 	case "execution_release_projection":
 		return []string{"number", "name", "kind", "parent_id", "main_branch", "target_branch", "must_merge", "content", "state", "source_version", "source_updated_at", "sync_status", "applied_source_version", "applied_seq", "observed_source_version"},
 			[]any{"proj-" + key, "", "major", nil, "main", "release/" + key, false, []any{}, "plan", int64(1), testNow, "pending", int64(0), int64(0), int64(0)}
+	case "merge_back":
+		return []string{"release_id", "source_branch", "target_branch", "commit_sha", "pr_id", "status", "proof_json"},
+			[]any{uuid.New(), "feature/" + key, "main", nil, nil, "pending", nil}
 	default:
 		panic("unknown table " + table)
 	}

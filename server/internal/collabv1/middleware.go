@@ -46,6 +46,9 @@ type Deps struct {
 	// the planning store's sync provider when available, otherwise an empty
 	// in-memory store.
 	Sync SyncStore
+	// ReleaseGates reports unfinished required execution gates on a release for
+	// merge/acceptance gate responses. Nil means no gate items are configured.
+	ReleaseGates ReleaseGateReader
 	// PolicyAdmin is the explicit policy administration store. Nil defaults to
 	// the in-memory policy store backing Policies when it supports admin CRUD,
 	// otherwise an empty in-memory store.
@@ -145,7 +148,13 @@ func Mount(r chi.Router, deps Deps) *Router {
 		deps.Sync = NewMemorySyncStore()
 	}
 	rt.deps = deps
+	if memSync, ok := deps.Sync.(*MemorySyncStore); ok {
+		if memPlanning, ok := deps.Planning.(*MemoryPlanningStore); ok {
+			memSync.SetPlanningMirror(memPlanning)
+		}
+	}
 	rt.sync = NewSyncService(authz, deps.Sync, rt.planning, deps.Now)
+	rt.sync.releaseGates = deps.ReleaseGates
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)
 		rt.r = sub

@@ -165,6 +165,11 @@ type SyncStore interface {
 	RetrySyncEvent(ctx context.Context, input SyncRetryInput) (SyncRecord, *Error)
 	ListExecutionIterations(ctx context.Context, filter ExecutionProjectionFilter) ([]IterationProjection, *Error)
 	ListExecutionReleases(ctx context.Context, filter ExecutionProjectionFilter) ([]ReleaseProjection, *Error)
+	GetExecutionIteration(ctx context.Context, tenantID, id uuid.UUID) (IterationProjection, *Error)
+	GetExecutionRelease(ctx context.Context, tenantID, id uuid.UUID) (ReleaseProjection, *Error)
+	GetReleaseMergeBack(ctx context.Context, tenantID, releaseID uuid.UUID) (MergeBackRecord, bool, *Error)
+	RecordReleaseMergeBack(ctx context.Context, input MergeBackWriteInput) (MergeBackRecord, *Error)
+	SetReleaseAcceptanceSummary(ctx context.Context, tenantID, releaseID uuid.UUID, summary AcceptanceSummaryView) (AcceptanceSummaryView, *Error)
 }
 
 // MemorySyncStore is a concurrency-safe in-memory SyncStore for unit tests.
@@ -174,6 +179,8 @@ type MemorySyncStore struct {
 	iterations    map[uuid.UUID]IterationProjection
 	releases      map[uuid.UUID]ReleaseProjection
 	projectionSeq map[uuid.UUID]int64
+	mergeBacks    map[uuid.UUID]MergeBackRecord
+	planning      *MemoryPlanningStore
 }
 
 // NewMemorySyncStore creates an empty in-memory sync store.
@@ -182,6 +189,7 @@ func NewMemorySyncStore() *MemorySyncStore {
 		records:    map[uuid.UUID]SyncRecord{},
 		iterations: map[uuid.UUID]IterationProjection{},
 		releases:   map[uuid.UUID]ReleaseProjection{},
+		mergeBacks: map[uuid.UUID]MergeBackRecord{},
 	}
 }
 
