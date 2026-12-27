@@ -1,0 +1,34 @@
+== core typecheck ==
+
+> @multica/core@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+> tsc --noEmit
+
+CORE_TYPECHECK_RC=0
+== views typecheck ==
+
+> @multica/views@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+> tsc --noEmit
+
+VIEWS_TYPECHECK_RC=0
+== core collab tests ==
+
+[1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core[39m
+
+
+[2m Test Files [22m [1m[32m7 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (8)[39m
+[2m      Tests [22m [1m[32m117 passed[39m[22m[2m | [22m[33m6 skipped[39m[90m (123)[39m
+[2m   Start at [22m 21:50:34
+[2m   Duration [22m 979ms[2m (transform 1.62s, setup 108ms, import 2.98s, tests 85ms, environment 1ms)[22m
+
+CORE_COLLAB_RC=0
+== views collab handovers tests ==
+
+[1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views[39m
+
+
+[2m Test Files [22m [1m[32m9 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (10)[39m
+[2m      Tests [22m [1m[32m77 passed[39m[22m[2m | [22m[33m8 skipped[39m[90m (85)[39m
+[2m   Start at [22m 21:50:36
+[2m   Duration [22m 3.96s[2m (transform 1.77s, setup 434ms, import 5.05s, tests 7.95s, environment 3.88s)[22m
+
+VIEWS_TARGETED_RC=0

@@ -1,0 +1,390 @@
+
+> @multica/views@0.0.0 test /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views[39m
+
+ [31m❯[39m onboarding/steps/cli-install-instructions.test.tsx [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 198[2mms[22m[39m
+[31m     [31m×[31m offers the Windows installer in step 1 and keeps setup shared[39m[32m 37[2mms[22m[39m
+ [31m❯[39m layout/dashboard-layout.v1-toggle.test.tsx [2m([22m[2m1 test[22m[2m | [22m[31m1 failed[39m[2m)[22m[32m 16[2mms[22m[39m
+[31m     [31m×[31m keeps the page mounted and preserves unsaved drafts on /docs across bidirectional and cross-tab layout switches[39m[32m 15[2mms[22m[39m
+ [31m❯[39m runtimes/components/connect-remote-dialog.test.tsx [2m([22m[2m37 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 4388[2mms[22m[39m
+[31m     [31m×[31m copies the installer for the platform picked in step 1[39m[33m 1143[2mms[22m[39m
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: Window's scrollTo() method
+Not implemented: navigation to another Document
+Not implemented: Window's scrollTo() method
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: Window's scrollTo() method
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+Not implemented: navigation to another Document
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 3 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m layout/dashboard-layout.v1-toggle.test.tsx[2m > [22mDashboardLayout v1 <-> classic toggle preserves page mount and unsaved drafts[2m > [22mkeeps the page mounted and preserves unsaved drafts on /docs across bidirectional and cross-tab layout switches
+[31m[1mError[22m: No QueryClient set, use QueryClientProvider to set one[39m
+[90m [2m❯[22m useQueryClient ../../node_modules/.pnpm/@tanstack+react-query@5.96.2_react@19.2.3/node_modules/@tanstack/react-query/src/QueryClientProvider.tsx:[2m18:10[22m[39m
+[90m [2m❯[22m useBaseQuery ../../node_modules/.pnpm/@tanstack+react-query@5.96.2_react@19.2.3/node_modules/@tanstack/react-query/src/useBaseQuery.ts:[2m54:17[22m[39m
+[90m [2m❯[22m useQuery ../../node_modules/.pnpm/@tanstack+react-query@5.96.2_react@19.2.3/node_modules/@tanstack/react-query/src/useQuery.ts:[2m51:9[22m[39m
+[36m [2m❯[22m useCurrentWorkspace ../core/paths/hooks.tsx:[2m58:31[22m[39m
+    [90m 56|[39m [35mexport[39m [35mfunction[39m [34museCurrentWorkspace[39m()[33m:[39m [33mWorkspace[39m [33m|[39m [35mnull[39m {
+    [90m 57|[39m   [35mconst[39m slug [33m=[39m [34museWorkspaceSlug[39m()[33m;[39m
+    [90m 58|[39m   [35mconst[39m { data[33m:[39m list [33m=[39m [] } [33m=[39m [34museQuery[39m([34mworkspaceListOptions[39m())[33m;[39m
+    [90m   |[39m                               [31m^[39m
+    [90m 59|[39m   [35mif[39m ([33m![39mslug) [35mreturn[39m [35mnull[39m[33m;[39m
+    [90m 60|[39m   [35mreturn[39m list[33m.[39m[34mfind[39m((w) [33m=>[39m w[33m.[39mslug [33m===[39m slug) [33m??[39m [35mnull[39m[33m;[39m
+[90m [2m❯[22m useWorkspaceId ../core/hooks.tsx:[2m14:14[22m[39m
+[90m [2m❯[22m TenantContextNotice tenant/context-notice.tsx:[2m55:16[22m[39m
+[90m [2m❯[22m Object.react_stack_bottom_frame ../../node_modules/.pnpm/react-dom@19.2.3_react@19.2.3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m25904:20[22m[39m
+[90m [2m❯[22m renderWithHooks ../../node_modules/.pnpm/react-dom@19.2.3_react@19.2.3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m7662:22[22m[39m
+[90m [2m❯[22m updateFunctionComponent ../../node_modules/.pnpm/react-dom@19.2.3_react@19.2.3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m10166:19[22m[39m
+[90m [2m❯[22m beginWork ../../node_modules/.pnpm/react-dom@19.2.3_react@19.2.3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m11778:18[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m onboarding/steps/cli-install-instructions.test.tsx[2m > [22mCliInstallInstructions[2m > [22moffers the Windows installer in step 1 and keeps setup shared
+[31m[1mTestingLibraryElementError[22m[39m: Unable to find an element with the text: irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"group/card flex flex-col overflow-hidden rounded-card border border-surface-border bg-surface text-body text-surface-foreground shadow-surface transition-[background-color,border-color,box-shadow] duration-150 ease-ui-out motion-reduce:transition-none has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 *:[img:first-child]:rounded-t-[inherit] *:[img:last-child]:rounded-b-[inherit] gap-4 py-4 w-full"[39m
+      [33mdata-size[39m=[32m"default"[39m
+      [33mdata-slot[39m=[32m"card"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"px-4 group-data-[size=sm]/card:px-3 space-y-4 pt-4"[39m
+        [33mdata-slot[39m=[32m"card-content"[39m
+      [36m>[39m
+        [36m<p[39m
+          [33mclass[39m=[32m"text-caption leading-[1.55] text-muted-foreground"[39m
+        [36m>[39m
+          [0mYou'll need an agent runtime on this computer (Claude Code, Codex, Cursor, ...) for it to run your agent. Also works on servers and remote dev boxes.[0m
+        [36m</p>[39m
+        [36m<div>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"mb-1.5 text-caption font-medium text-foreground"[39m
+          [36m>[39m
+            [0m1[0m
+            [0m. [0m
+            [0mInstall the Multica CLI[0m
+          [36m</p>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"group/tabs flex gap-2 data-horizontal:flex-col"[39m
+            [33mdata-activation-direction[39m=[32m"none"[39m
+            [33mdata-orientation[39m=[32m"horizontal"[39m
+            [33mdata-slot[39m=[32m"tabs"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33maria-label[39m=[32m"Choose your platform"[39m
+              [33mclass[39m=[32m"group/tabs-list relative z-0 inline-flex w-fit items-center justify-center rounded-lg p-0.5 text-muted-foreground group-data-horizontal/tabs:h-8 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none bg-muted"[39m
+              [33mdata-activation-direction[39m=[32m"none"[39m
+              [33mdata-orientation[39m=[32m"horizontal"[39m
+              [33mdata-slot[39m=[32m"tabs-list"[39m
+              [33mdata-variant[39m=[32m"default"[39m
+              [33mrole[39m=[32m"tablist"[39m
+            [36m>[39m
+              [36m<button[39m
+                [33maria-disabled[39m=[32m"false"[39m
+                [33maria-selected[39m=[32m"false"[39m
+                [33mclass[39m=[32m"relative z-10 inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-[max(min(4px,var(--radius)),calc(var(--radius)-2px))] border border-transparent px-2 py-0.5 text-body font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-active:text-foreground dark:data-active:text-foreground"[39m
+                [33mdata-orientation[39m=[32m"horizontal"[39m
+                [33mdata-slot[39m=[32m"tabs-trigger"[39m
+                [33mid[39m=[32m"base-ui-_r_g_"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"-1"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [0mmacOS / Linux[0m
+              [36m</button>[39m
+              [36m<button[39m
+                [33maria-controls[39m=[32m"base-ui-_r_l_"[39m
+                [33maria-disabled[39m=[32m"false"[39m
+                [33maria-selected[39m=[32m"true"[39m
+                [33mclass[39m=[32m"relative z-10 inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-[max(min(4px,var(--radius)),calc(var(--radius)-2px))] border border-transparent px-2 py-0.5 text-body font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-active:text-foreground dark:data-active:text-foreground"[39m
+                [33mdata-active[39m=[32m""[39m
+                [33mdata-composite-item-active[39m=[32m""[39m
+                [33mdata-orientation[39m=[32m"horizontal"[39m
+                [33mdata-slot[39m=[32m"tabs-trigger"[39m
+                [33mid[39m=[32m"base-ui-_r_h_"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"0"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [0mWindows[0m
+              [36m</button>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"pointer-events-none absolute z-0 transition-[translate,width,height] duration-200 ease-ui-out motion-reduce:transition-none top-0 left-0 h-(--active-tab-height) w-(--active-tab-width) translate-x-(--active-tab-left) translate-y-(--active-tab-top) rounded-[max(min(4px,var(--radius)),calc(var(--radius)-2px))] bg-background shadow-surface dark:bg-input/60"[39m
+                [33mdata-activation-direction[39m=[32m"none"[39m
+                [33mdata-orientation[39m=[32m"horizontal"[39m
+                [33mdata-slot[39m=[32m"tabs-indicator"[39m
+                [33mhidden[39m=[32m""[39m
+                [33mrole[39m=[32m"presentation"[39m
+                [33mstyle[39m=[32m"--active-tab-left: 0px; --active-tab-right: 0px; --active-tab-top: 0px; --active-tab-bottom: 0px; --active-tab-width: 0px; --active-tab-height: 0px;"[39m
+              [36m/>[39m
+            [36m</div>[39m
+            [36m<div[39m
+              [33maria-labelledby[39m=[32m"base-ui-_r_h_"[39m
+              [33mclass[39m=[32m"flex-1 text-body outline-none animate-in fade-in-0 duration-150 ease-ui-out motion-reduce:animate-none"[39m
+              [33mdata-activation-direction[39m=[32m"none"[39m
+              [33mdata-index[39m=[32m"-1"[39m
+              [33mdata-orientation[39m=[32m"horizontal"[39m
+              [33mdata-slot[39m=[32m"tabs-content"[39m
+              [33mid[39m=[32m"base-ui-_r_l_"[39m
+              [33mrole[39m=[32m"tabpanel"[39m
+              [33mtabindex[39m=[32m"0"[39m
+            [...
+[90m [2m❯[22m Object.getElementError ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/config.js:[2m37:19[22m[39m
+[90m [2m❯[22m ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/query-helpers.js:[2m76:38[22m[39m
+[90m [2m❯[22m ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/query-helpers.js:[2m52:17[22m[39m
+[90m [2m❯[22m ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/query-helpers.js:[2m95:19[22m[39m
+[36m [2m❯[22m onboarding/steps/cli-install-instructions.test.tsx:[2m92:19[22m[39m
+    [90m 90|[39m     [35mawait[39m user[33m.[39m[34mclick[39m(screen[33m.[39m[34mgetByRole[39m([32m"tab"[39m[33m,[39m { name[33m:[39m [32m"Windows"[39m }))[33m;[39m
+    [90m 91|[39m
+    [90m 92|[39m     [34mexpect[39m(screen[33m.[39m[34mgetByText[39m([33mWINDOWS_CMD[39m))[33m.[39m[34mtoBeInTheDocument[39m()[33m;[39m
+    [90m   |[39m                   [31m^[39m
+    [90m 93|[39m     [34mexpect[39m(screen[33m.[39m[34mgetByText[39m([32m"multica setup"[39m))[33m.[39m[34mtoBeInTheDocument[39m()[33m;[39m
+    [90m 94|[39m   })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m runtimes/components/connect-remote-dialog.test.tsx[2m > [22mConnectRemoteDialog[2m > [22mcopies the installer for the platform picked in step 1
+[31m[1mAssertionError[22m[39m: expected "vi.fn()" to be called with arguments: [ Array(1) ][90m
+
+Received:
+
+[1m  1st vi.fn() call:
+
+[22m[2m  [[22m
+[32m-   "irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex",[90m
+[31m+   "irm http://alvin-ai-thoru:3001/install.ps1 | iex",[90m
+[2m  ][22m
+[39m[90m
+
+Number of calls: [1m1[22m
+[39m
+
+Ignored nodes: comments, script, style
+[36m<html[39m
+  [33mdata-base-ui-scroll-locked[39m=[32m""[39m
+  [33mstyle[39m=[32m"scrollbar-gutter: stable; overflow-y: hidden; overflow-x: hidden; scroll-behavior: unset;"[39m
+[36m>[39m
+  [36m<head />[39m
+  [36m<body[39m
+    [33mstyle[39m=[32m"position: relative; height: calc(100dvh - nanpx); width: calc(100vw - nanpx); box-sizing: border-box; overflow: hidden; scroll-behavior: unset;"[39m
+  [36m>[39m
+    [36m<div[39m
+      [33maria-hidden[39m=[32m"true"[39m
+      [33mdata-base-ui-inert[39m=[32m""[39m
+    [36m/>[39m
+    [36m<div[39m
+      [33mdata-base-ui-portal[39m=[32m""[39m
+      [33mdata-slot[39m=[32m"dialog-portal"[39m
+      [33mid[39m=[32m"_r_28_"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33maria-hidden[39m=[32m"true"[39m
+        [33mdata-base-ui-inert[39m=[32m""[39m
+        [33mrole[39m=[32m"presentation"[39m
+        [33mstyle[39m=[32m"position: fixed; inset: 0px; user-select: none; -webkit-user-select: none;"[39m
+      [36m/>[39m
+      [36m<div[39m
+        [33maria-hidden[39m=[32m"true"[39m
+        [33mclass[39m=[32m"fixed inset-0 isolate z-50 bg-backdrop-scrim transition-opacity duration-150 ease-ui-out data-ending-style:duration-100 data-ending-style:ease-ui-in data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"[39m
+        [33mdata-base-ui-inert[39m=[32m""[39m
+        [33mdata-open[39m=[32m""[39m
+        [33mdata-slot[39m=[32m"dialog-overlay"[39m
+        [33mrole[39m=[32m"presentation"[39m
+        [33mstyle[39m=[32m"user-select: none; -webkit-user-select: none;"[39m
+      [36m/>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"pointer-events-none fixed top-[env(safe-area-inset-top)] right-[env(safe-area-inset-right)] bottom-[env(safe-area-inset-bottom)] left-[env(safe-area-inset-left)] z-50 [transform:translateZ(0)] *:pointer-events-auto"[39m
+        [33mdata-slot[39m=[32m"safe-area-layer"[39m
+      [36m>[39m
+        [36m<span[39m
+          [33mdata-base-ui-focus-guard[39m=[32m""[39m
+          [33mdata-base-ui-inert[39m=[32m""[39m
+          [33mdata-type[39m=[32m"inside"[39m
+          [33mrole[39m=[32m"button"[39m
+          [33mstyle[39m=[32m"clip-path: inset(50%); overflow: hidden; white-space: nowrap; border: 0px; padding: 0px; width: 1px; height: 1px; margin: -1px; position: fixed; top: 0px; left: 0px;"[39m
+          [33mtabindex[39m=[32m"0"[39m
+        [36m/>[39m
+        [36m<div[39m
+          [33maria-describedby[39m=[32m"base-ui-_r_2a_"[39m
+          [33maria-labelledby[39m=[32m"base-ui-_r_29_"[39m
+          [33mclass[39m=[32m"fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-dialog bg-surface-raised text-body text-popover-foreground shadow-floating ring-1 ring-floating-border outline-none ease-ui-out data-ending-style:duration-100 data-ending-style:ease-ui-in data-starting-style:opacity-0 data-starting-style:scale-95 data-ending-style:opacity-0 data-ending-style:scale-95 motion-reduce:transition-none [&>.dialog-default-header:first-child>.dialog-default-title:first-child]:pr-6 transition-[opacity,scale] duration-150 flex max-h-[85%] flex-col gap-0 p-0 sm:max-w-lg"[39m
+          [33mdata-base-ui-focusable[39m=[32m""[39m
+          [33mdata-modal-surface[39m=[32m""[39m
+          [33mdata-open[39m=[32m""[39m
+          [33mdata-slot[39m=[32m"dialog-content"[39m
+          [33mid[39m=[32m"_r_26_"[39m
+          [33mrole[39m=[32m"dialog"[39m
+          [33mstyle[39m=[32m"--nested-dialogs: 0;"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+        [36m>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"min-h-0"[39m
+            [33mdata-slot[39m=[32m"animated-height"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33mclass[39m=[32m"flex max-h-[calc(85dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex-col"[39m
+            [36m>[39m
+              [36m<div[39m
+                [33mclass[39m=[32m"flex min-h-0 flex-1 flex-col"[39m
+              [36m>[39m
+                [36m<div[39m
+                  [33mclass[39m=[32m"flex flex-col gap-2 px-6 pt-6 pb-2"[39m
+                  [33mdata-slot[39m=[32m"dialog-header"[39m
+                [36m>[39m
+                  [36m<h2[39m
+                    [33mclass[39m=[32m"font-heading font-medium text-title-sm text-balance"[39m
+                    [33mdata-slot[39m=[32m"dialog-title"[39m
+                    [33mid[39m=[32m"base-ui-_r_29_"[39m
+                  [36m>[39m
+                    [0mAdd a machine[0m
+                  [36m</h2>[39m
+                  [36m<p[39m
+                    [33mclass[39m=[32m"text-muted-foreground wrap-anywhere *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground text-caption text-balance"[39m
+                    [33mdata-slot[39m=[32m"dialog-description"[39m
+                    [33mid[39m=[32m"base-ui-_r_2a_"[39m
+                  [36m>[39m
+                    [0mRun these two commands on the machine you want to add. We'll detect it the moment the daemon comes online.[0m
+                  [36m</p>[39m
+                [36m</div>[39m
+                [36m<div[39m
+                  [33mclass[39m=[32m"min-h-0 flex-1 overflow-y-auto px-6 py-4"[39m
+                [36m>[39m
+                  [36m<div[39m
+                    [33mclass[39m=[32m"space-y-4"[39m
+                  [36m>[39m
+                    [36m<div>[39m
+                      [36m<p[39m
+                        [33mclass[39m=[32m"mb-1.5 text-caption font-medium text-foreground"[39m
+                      [36m>[39m
+                        [0m1[0m
+                        [0m. [0m
+                        [0mInstall the Multica CLI[0m
+                      [36m</p>[39m
+                      [36m<div[39m
+                        [33mclass[39m=[32m"group/tabs flex gap-2 data-horizontal:flex-col"[39m
+                        [33mdata-activation-direction[39m=[32m"none"[39m
+                        [33mdata-orientation[39m=[32m"horizontal"[39m
+                        [33mdata-slot[39m=[32m"tabs"[39m
+                      [36m>[39m
+                        [36m<div[39m
+                          [33maria-label[39m=[32m"Choose your platform"[39m
+                          [33mclass[39m=[32m"group/tabs-list relative z-0 inline-flex w-fit items-center justify-center rounded-lg p-0.5 text-muted-foreground group-data-horizontal/tabs:h-8 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none bg-muted"[39m
+                          [33mdata-activation-direction[39m=[32m"none"[39m
+                          [33mdata-orientation[39m=[32m"horizontal"[39m
+                          [33mdata-slot[39m=[32m"tabs-list"[39m
+           ...
+[36m [2m❯[22m runtimes/components/connect-remote-dialog.test.tsx:[2m249:34[22m[39m
+    [90m247|[39m
+    [90m248|[39m     [35mawait[39m [34mwaitFor[39m(() [33m=>[39m {
+    [90m249|[39m       [34mexpect[39m(clipboard[33m.[39mcopyText)[33m.[39m[34mtoHaveBeenCalledWith[39m([33mWINDOWS_CMD[39m)[33m;[39m
+    [90m   |[39m                                  [31m^[39m
+    [90m250|[39m     })[33m;[39m
+    [90m251|[39m   })[33m;[39m
+[90m [2m❯[22m runWithExpensiveErrorDiagnosticsDisabled ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/config.js:[2m47:12[22m[39m
+[90m [2m❯[22m checkCallback ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/wait-for.js:[2m124:77[22m[39m
+[90m [2m❯[22m checkRealTimersCallback ../../node_modules/.pnpm/@testing-library+dom@10.4.1/node_modules/@testing-library/dom/dist/wait-for.js:[2m118:16[22m[39m
+[90m [2m❯[22m Timeout.task [as _onTimeout] ../../node_modules/.pnpm/jsdom@29.0.1_@noble+hashes@1.8.0/node_modules/jsdom/lib/jsdom/browser/Window.js:[2m552:19[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m918 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (922)[39m
+[2m      Tests [22m [1m[31m3 failed[39m[22m[2m | [22m[1m[32m13184 passed[39m[22m[2m | [22m[33m8 skipped[39m[90m (13195)[39m
+[2m   Start at [22m 21:51:23
+[2m   Duration [22m 146.93s[2m (transform 41.55s, setup 30.36s, import 543.60s, tests 909.86s, environment 82.00s)[22m
+
+/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views:
+ ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @multica/views@0.0.0 test: `vitest run`
+Exit status 1

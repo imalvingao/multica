@@ -1,0 +1,441 @@
+== core full tests ==
+
+> @multica/core@0.0.0 test /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv4.1.0 [39m[90m/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core[39m
+
+(node:42989) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42995) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42990) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42996) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42992) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42997) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42998) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42994) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42993) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:42991) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43036) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43037) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43038) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43039) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43040) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43041) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43042) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43050) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43051) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43052) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43054) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43055) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43057) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43058) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43059) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43060) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43074) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43082) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43081) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43083) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43084) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43085) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43086) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43087) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43089) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43091) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43093) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43095) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43097) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43099) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43100) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43101) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43104) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43107) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43109) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43111) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43112) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43114) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43120) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43121) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43122) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43123) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43133) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43140) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43141) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43143) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43144) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43145) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43147) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43148) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43164) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43170) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43172) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43177) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43184) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43190) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43189) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43199) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43213) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43226) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43231) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43234) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43237) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43241) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43249) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43252) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43303) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43314) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43331) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43352) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43370) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43400) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43406) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43424) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43426) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43453) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43458) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43466) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43477) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43484) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:43489) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[2m Test Files [22m [1m[32m354 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (355)[39m
+[2m      Tests [22m [1m[32m4942 passed[39m[22m[2m | [22m[33m7 skipped[39m[90m (4949)[39m
+[2m   Start at [22m 21:50:47
+[2m   Duration [22m 15.14s[2m (transform 7.79s, setup 1.97s, import 60.59s, tests 41.55s, environment 29.44s)[22m
+
+CORE_RC=0
+== root lint ==
+
+> multica@0.2.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> turbo lint --filter=!@multica/mobile
+
+• turbo 2.9.5
+
+   • Packages in scope: @multica/collab, @multica/core, @multica/desktop, @multica/docs, @multica/ee, @multica/eslint-config, @multica/plugin-sdk, @multica/storybook, @multica/tsconfig, @multica/ui, @multica/views, @multica/vitest-setup, @multica/web
+   • Running lint in 13 packages
+   • Remote caching disabled, using shared worktree cache
+
+@multica/desktop:lint: cache hit, replaying logs a0b57c7f5dfb7302
+@multica/views:lint: cache miss, executing 49bb79ecd5c9fa35
+@multica/core:lint: cache hit, replaying logs a60e5d2a2686aefb
+@multica/ee:lint: cache hit, replaying logs e10c7b7c20441466
+@multica/desktop:lint: 
+@multica/desktop:lint: > @multica/desktop@0.17.4.01 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:lint: > eslint .
+@multica/desktop:lint: 
+@multica/plugin-sdk:lint: cache hit, replaying logs e2ba20faa09919ab
+@multica/core:lint: 
+@multica/core:lint: > @multica/core@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+@multica/core:lint: > eslint .
+@multica/core:lint: 
+@multica/core:lint: 
+@multica/ee:lint: 
+@multica/ee:lint: > @multica/ee@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/ee
+@multica/ee:lint: > eslint .
+@multica/ee:lint: 
+@multica/web:lint: cache hit, replaying logs 8464d7f39f99a32c
+@multica/plugin-sdk:lint: 
+@multica/plugin-sdk:lint: > @multica/plugin-sdk@0.1.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/packages/plugin-sdk
+@multica/plugin-sdk:lint: > eslint .
+@multica/ui:lint: cache hit, replaying logs a0a4982ac2c8d379
+@multica/core:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core/platform/core-provider.tsx
+@multica/core:lint:   162:3  warning  Unused eslint-disable directive (no problems were reported from 'react-hooks/exhaustive-deps')
+@multica/core:lint:   174:5  warning  React Hook useMemo has missing dependencies: 'apiBaseUrl', 'cookieAuth', 'identity', 'onLogin', 'onLogout', 'onSessionExpired', and 'storage'. Either include them or remove the dependency array  react-hooks/exhaustive-deps
+@multica/core:lint: 
+@multica/core:lint: ✖ 2 problems (0 errors, 2 warnings)
+@multica/core:lint:   0 errors and 1 warning potentially fixable with the `--fix` option.
+@multica/core:lint: 
+@multica/storybook:lint: cache hit, replaying logs 6702c26a0a8d0078
+@multica/web:lint: 
+@multica/web:lint: > @multica/web@0.17.4 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:lint: > eslint .
+@multica/web:lint: 
+@multica/ui:lint: 
+@multica/ui:lint: > @multica/ui@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ui
+@multica/ui:lint: > eslint .
+@multica/ui:lint: 
+@multica/ui:lint: 
+@multica/ui:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ui/components/ui/stepper.tsx
+@multica/ui:lint:   144:5  warning  React Hook useMemo has missing dependencies: 'focusFirst', 'focusLast', 'focusNext', 'focusPrev', and 'indicators'. Either include them or remove the dependency array                                                                      react-hooks/exhaustive-deps
+@multica/ui:lint:   249:6  warning  React Hook useEffect has a missing dependency: 'registerTrigger'. Either include it or remove the dependency array. Mutable values like 'btnRef.current' aren't valid dependencies because mutating them doesn't re-render the component    react-hooks/exhaustive-deps
+@multica/ui:lint:   255:5  warning  React Hook useMemo has an unnecessary dependency: 'btnRef.current'. Either exclude it or remove the dependency array. Mutable values like 'btnRef.current' aren't valid dependencies because mutating them doesn't re-render the component  react-hooks/exhaustive-deps
+@multica/plugin-sdk:lint: 
+@multica/ui:lint: 
+@multica/ui:lint: ✖ 3 problems (0 errors, 3 warnings)
+@multica/ui:lint: 
+@multica/storybook:lint: 
+@multica/storybook:lint: > @multica/storybook@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-272-78676f91fb3d/workdir/multica/apps/storybook
+@multica/storybook:lint: > eslint .
+@multica/storybook:lint: 
+@multica/views:lint: 
+@multica/views:lint: > @multica/views@0.0.0 lint /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+@multica/views:lint: > eslint .
+@multica/views:lint: 
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/agents/components/tabs/mcp-config-tab.tsx
+@multica/views:lint:   117:9  warning  The 'assignedServers' logical expression could make the dependencies of useMemo Hook (at line 120) change on every render. To fix this, wrap the initialization of 'assignedServers' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint:   117:9  warning  The 'assignedServers' logical expression could make the dependencies of useMemo Hook (at line 137) change on every render. To fix this, wrap the initialization of 'assignedServers' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/attachments/use-html-preview-scroll-restore.ts
+@multica/views:lint:   187:5  warning  React Hook useCallback has an unnecessary dependency: 'sendRequestSync'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/common/single-row-fit.ts
+@multica/views:lint:   73:3  warning  Unused eslint-disable directive (no problems were reported from 'react-hooks/exhaustive-deps')
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/editor/zoom-canvas.tsx
+@multica/views:lint:   168:5  warning  React Hook useCallback has a missing dependency: 'canvas'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/inbox/components/inbox-page.tsx
+@multica/views:lint:   362:9  warning  The 'presenceItems' conditional could make the dependencies of useMemo Hook (at line 416) change on every render. To fix this, wrap the initialization of 'presenceItems' in its own useMemo() Hook  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/issues/components/table-view.tsx
+@multica/views:lint:   1904:5  warning  React Hook useCallback has a missing dependency: 'resolveStatusLabel'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/issues/surface/use-issue-group-branches.ts
+@multica/views:lint:   332:6  warning  React Hook useMemo has a missing dependency: 'secondaryIsCategory'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/onboarding/onboarding-flow.tsx
+@multica/views:lint:   253:6  warning  React Hook useCallback has a missing dependency: 't'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/projects/components/project-detail.tsx
+@multica/views:lint:   273:6  warning  React Hook useEffect has a missing dependency: 'project'. Either include it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/components/charts/activity-heatmap.tsx
+@multica/views:lint:   204:6  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/components/usage-section.tsx
+@multica/views:lint:   276:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   286:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   599:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint:   603:5  warning  React Hook useMemo has an unnecessary dependency: 'pricings'. Either exclude it or remove the dependency array  react-hooks/exhaustive-deps
+@multica/views:lint: 
+@multica/views:lint: /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views/runtimes/utils.test.ts
+@multica/views:lint:   1777:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1787:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1799:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1821:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint:   1831:5  warning  Unused eslint-disable directive (no problems were reported from '@typescript-eslint/no-explicit-any')
+@multica/views:lint: 
+@multica/views:lint: ✖ 20 problems (0 errors, 20 warnings)
+@multica/views:lint:   0 errors and 6 warnings potentially fixable with the `--fix` option.
+@multica/views:lint: 
+
+ Tasks:    8 successful, 8 total
+Cached:    7 cached, 8 total
+  Time:    12.959s 
+
+LINT_RC=0
+== ui tokens ==
+
+> multica@0.2.0 check:ui-tokens /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> node scripts/check-ui-visual-tokens.mjs
+
+UI visual tokens clean (1751 source files checked).
+TOKENS_RC=0
+== ui motion ==
+
+> multica@0.2.0 check:ui-motion /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> node scripts/check-ui-motion-tokens.mjs
+
+UI motion tokens clean (1751 source files checked).
+MOTION_RC=0
+== root typecheck ==
+
+> multica@0.2.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica
+> turbo typecheck --filter=!@multica/mobile
+
+• turbo 2.9.5
+
+   • Packages in scope: @multica/collab, @multica/core, @multica/desktop, @multica/docs, @multica/ee, @multica/eslint-config, @multica/plugin-sdk, @multica/storybook, @multica/tsconfig, @multica/ui, @multica/views, @multica/vitest-setup, @multica/web
+   • Running typecheck in 13 packages
+   • Remote caching disabled, using shared worktree cache
+
+@multica/docs:mdx: cache hit, replaying logs 28ae64b77edb0c61
+@multica/docs:mdx: 
+@multica/docs:mdx: > @multica/docs@0.2.0 mdx /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-270-d2e3cda04b33/workdir/multica/apps/docs
+@multica/docs:mdx: > fumadocs-mdx
+@multica/docs:mdx: 
+@multica/docs:mdx: [MDX] generated files in 11.245625000000004ms
+@multica/plugin-sdk:typecheck: cache hit, replaying logs 00b4057e1a53ef5d
+@multica/docs:typegen: cache hit, replaying logs 384d62f35ba3761b
+@multica/ui:typecheck: cache hit, replaying logs ea6890c3b6c9cefd
+@multica/docs:typegen: 
+@multica/docs:typegen: > @multica/docs@0.2.0 typegen /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-270-d2e3cda04b33/workdir/multica/apps/docs
+@multica/docs:typegen: > next typegen
+@multica/docs:typegen: 
+@multica/docs:typegen: [MDX] generated files in 12.707583999999997ms
+@multica/docs:typegen: Generating route types...
+@multica/docs:typegen: ✓ Types generated successfully
+@multica/core:typecheck: cache hit, replaying logs cb29bb56d58814da
+@multica/plugin-sdk:typecheck: 
+@multica/plugin-sdk:typecheck: > @multica/plugin-sdk@0.1.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-252-9d7ba1c8cf40/workdir/multica/packages/plugin-sdk
+@multica/plugin-sdk:typecheck: > tsc --noEmit
+@multica/plugin-sdk:typecheck: 
+@multica/ui:typecheck: 
+@multica/ui:typecheck: > @multica/ui@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ui
+@multica/ui:typecheck: > tsc --noEmit
+@multica/ui:typecheck: 
+@multica/web:mdx: cache hit, replaying logs a8c2639c4cf83d14
+@multica/web:mdx: 
+@multica/web:mdx: > @multica/web@0.17.4 mdx /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:mdx: > fumadocs-mdx
+@multica/web:mdx: 
+@multica/web:mdx: [MDX] generated files in 3.010166999999967ms
+@multica/core:typecheck: 
+@multica/core:typecheck: > @multica/core@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/core
+@multica/storybook:typecheck: cache hit, replaying logs 3f75cd38d5c620a0
+@multica/core:typecheck: > tsc --noEmit
+@multica/core:typecheck: 
+@multica/views:typecheck: cache miss, executing d439969616563e40
+@multica/storybook:typecheck: 
+@multica/storybook:typecheck: > @multica/storybook@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/storybook
+@multica/storybook:typecheck: > tsc --noEmit
+@multica/storybook:typecheck: 
+@multica/docs:typecheck: cache hit, replaying logs 9f2f731ceee0ab7c
+@multica/web:typegen: cache hit, replaying logs 58011466b15a0007
+@multica/docs:typecheck: 
+@multica/docs:typecheck: > @multica/docs@0.2.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/docs
+@multica/docs:typecheck: > tsc --noEmit
+@multica/docs:typecheck: 
+@multica/web:typegen: 
+@multica/web:typegen: > @multica/web@0.17.4 typegen /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:typegen: > next typegen
+@multica/web:typegen: 
+@multica/web:typegen: ◇ injected env (0) from ../../.env // tip: ⌘ custom filepath { path: '/custom/path/.env' }
+@multica/web:typegen: [MDX] generated files in 3.756750000000011ms
+@multica/web:typegen: Generating route types...
+@multica/web:typegen: ✓ Types generated successfully
+@multica/views:typecheck: 
+@multica/views:typecheck: > @multica/views@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/views
+@multica/views:typecheck: > tsc --noEmit
+@multica/views:typecheck: 
+@multica/ee:typecheck: cache miss, executing 290a04ef281e65e8
+@multica/collab:typecheck: cache miss, executing cbc87cdf1bcd5a79
+@multica/collab:typecheck: 
+@multica/collab:typecheck: > @multica/collab@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/collab
+@multica/collab:typecheck: > tsc --noEmit
+@multica/collab:typecheck: 
+@multica/ee:typecheck: 
+@multica/ee:typecheck: > @multica/ee@0.0.0 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/packages/ee
+@multica/ee:typecheck: > tsc --noEmit
+@multica/ee:typecheck: 
+@multica/desktop:typecheck: cache miss, executing ba5ca3f0218578fa
+@multica/web:typecheck: cache miss, executing 9e5c141afa275e5a
+@multica/web:typecheck: 
+@multica/web:typecheck: > @multica/web@0.17.4 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/web
+@multica/web:typecheck: > tsc --noEmit
+@multica/web:typecheck: 
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: > @multica/desktop@0.17.4.01 typecheck /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:typecheck: > pnpm run typecheck:node && pnpm run typecheck:web
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: > @multica/desktop@0.17.4.01 typecheck:node /Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop
+@multica/desktop:typecheck: > tsc --noEmit -p tsconfig.node.json --composite false
+@multica/desktop:typecheck: 
+@multica/desktop:typecheck: src/main/cli-bootstrap.ts(125,50): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+@multica/desktop:typecheck:   Type 'undefined' is not assignable to type 'string'.
+@multica/desktop:typecheck: src/main/updater.ts(256,3): error TS2739: Type '{ checkForUpdates: () => Promise<{ ok: false; error: string; reason: "unavailable"; }>; installUpdate: () => Promise<never>; getDownloadState: () => { status: "idle"; }; }' is missing the following properties from type 'AutoUpdaterController': quitUpdate, quitAfterConfirmation
+@multica/desktop:typecheck:  ELIFECYCLE  Command failed with exit code 1.
+@multica/desktop:typecheck:  ELIFECYCLE  Command failed with exit code 1.
+ ERROR  @multica/desktop#typecheck: command (/Users/alvin.ai/multica_workspaces_desktop-alvin-ai-thoru-8080/adrastea-zq-3869345ba6a4/i74-264-aac0d08028cd/workdir/multica/apps/desktop) /Users/alvin.ai/.local/bin/pnpm run typecheck exited (1)
+
+ Tasks:    12 successful, 14 total
+Cached:    9 cached, 14 total
+  Time:    6.229s 
+Failed:    @multica/desktop#typecheck
+
+ ERROR  run failed: command  exited (1)
+ ELIFECYCLE  Command failed with exit code 1.
+TYPECHECK_RC=1

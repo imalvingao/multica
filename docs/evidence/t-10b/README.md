@@ -14,7 +14,7 @@ Produced before T-10a was available, against the in-memory fetch-level test doub
 | `views-handovers-tests.log` | `pnpm --filter @multica/views exec vitest run handovers` (initial run: 3 files / 22 tests passed) |
 | `core-routes-tests.log` | path/route/icon/diagnostic parity tests (14 files / 173 tests passed) |
 | `core-tests.log` | `pnpm --filter @multica/core test` (current full run: 352 files / 4876 tests passed, 1 file / 6 tests skipped; live suite skipped without env) |
-| `views-tests.log` | `pnpm --filter @multica/views test` current full run: 914 files / 13119 tests passed, 4 unrelated pre-existing failures in `layout/dashboard-layout.v1-toggle`, `layout/route-icon-components` (ArrowLeftRight icon body), `onboarding/steps/cli-install-instructions` and `runtimes/components/connect-remote-dialog` (files untouched by this slice); targeted handover/layout/search/editor/locale regression suite passes |
+| `views-tests.log` | `pnpm --filter @multica/views test` initial full run: 914 files / 13119 tests passed, 4 failures. Three are unrelated pre-existing/environment failures (`layout/dashboard-layout.v1-toggle`, `onboarding/steps/cli-install-instructions`, `runtimes/components/connect-remote-dialog`); `layout/route-icon-components` (`ArrowLeftRight` icon body) was a T-10b-introduced regression, fixed in Round 3 and no longer counted as pre-existing. The initial log is retained unchanged for traceability; see `round3-views-full-tests.txt` for the current result |
 | `typecheck-core.log`, `typecheck-views.log`, `typecheck-web.log` | package typechecks (passed) |
 | `typecheck-root.log` | root typecheck; only pre-existing desktop main-process errors remain (`cli-bootstrap.ts`, `updater.ts`) |
 | `lint-root.log` | root lint (passed) |
@@ -82,11 +82,70 @@ the first-round `live-*` evidence is retained unchanged.
 | `round2-core-collab-unit-tests.txt` | `pnpm --filter @multica/core exec vitest run collab` (5 files / 58 tests passed; live file 6 skipped) |
 | `round2-views-handover-unit-tests.txt` | `pnpm --filter @multica/views exec vitest run handovers` (3 files / 31 tests passed; live file 7 skipped) |
 | `round2-core-full-tests.txt` | Full core suite (352 files / 4883 tests passed, 1 file / 7 tests skipped) |
-| `round2-views-full-tests.txt` | Full views suite (914 files / 13128 tests passed; 4 unrelated pre-existing failures listed in the root fixture log) |
+| `round2-views-full-tests.txt` | Full views suite (914 files / 13128 tests passed; 4 failures in the historical log: 3 pre-existing/environment failures plus the `layout/route-icon-components` T-10b regression fixed in Round 3) |
 | `round2-typecheck.txt` | Root typecheck (pre-existing desktop main-process errors only) |
 | `round2-core-typecheck.txt`, `round2-views-typecheck.txt` | Package typechecks for core and views (passed) |
 | `round2-lint.txt` | Root lint (passed; 0 errors, 20 existing warnings) |
 | `round2-ui-tokens.txt`, `round2-ui-motion.txt` | UI visual/motion token checks (clean, 1742 source files) |
+
+## Round 3 rectification live joint integration (`@10b-J`, 2026-12-27)
+
+Re-executed after the second review rectification: T-02b context merged and
+`SubjectHandoverPanel` mounted on the requirement detail page (D-03), per-edge
+`comment_required` read/validation/error mapping (D-04), `ArrowLeftRight` icon
+regeneration (D-05), official `RATE_LIMIT` only mapping (D-06), host `canInitiate`
+reason and receiver freeze hint (D-07), and live UI cold-start waiting stabilization
+(D-08). D-01 and D-02 remain fixed and are re-verified. The harness was rebuilt at the
+final commit and restarted against a freshly dropped/remigrated isolated
+`collab_t10b_test` database; Round 1 and Round 2 evidence is retained unchanged.
+
+- Build commit under test: `51f175887f8aea172870df16b60830aa9dfe1731` (`build_dirty: "0"`).
+- Harness health: `round3-harness-health.json` (isolated simulated-identity mode,
+  database `collab_t10b_test`, same build SHA as recorded in the report health block).
+- Core live suite: `packages/core/collab/handover.live.integration.test.ts` — 6 tests passed.
+- UI live suite: `packages/views/handovers/handovers.live.integration.test.tsx` — 8 tests passed;
+  2 additional repeat runs passed 8 tests each.
+- Database before the run: all collab tables and `public.audit_event` empty
+  (`round3-live-db-before.json`).
+- Database after the core run plus UI main run and 2 UI repeats: 34 handovers,
+  36 recipients, 33 requirements, 53 events, 53 outbox rows, 56 notices, 20 templates,
+  193 audit events (`round3-live-db-after.json`). Contains 3 `detail page live handover`
+  records (one per UI run), each closed to `closed` with the member receiver, lead
+  creator, and locked requirement.
+- HTTP request/response log: 528 redacted entries, 0 occurrences of `Bearer`, `sim:`,
+  `password` or `authorization` (`round3-live-joint-http.jsonl`). Required-comment
+  negative cases at lines 239, 378, 517 returned `400 INVALID_FIELD` with
+  `field: "comment"`; following creates at lines 241, 380, 519 persisted
+  `comment: "detail page live handover"`.
+- Targeted checks on the final commit: core collab 7 files / 117 tests passed (1 live
+  file / 6 skipped); views collab+handovers 9 files / 77 tests passed (1 live file /
+  8 skipped); core/views typecheck passed.
+- Full checks on the final commit: core 354 files / 4942 tests passed (1 file / 7
+  skipped); views 918 files / 13184 tests passed (1 file / 8 skipped) with 3 unrelated
+  pre-existing/environment failures (`layout/dashboard-layout.v1-toggle`,
+  `onboarding/steps/cli-install-instructions`,
+  `runtimes/components/connect-remote-dialog`) and 0 T-10b failures; root lint passed
+  with 0 errors and 25 warnings (UI 3, core 2, views 20; none in changed files);
+  UI tokens/motion clean (1751 source files); root typecheck has only the pre-existing
+  desktop main-process errors (`cli-bootstrap.ts`, `updater.ts`).
+- Icon regression: `layout/route-icon-components.test.tsx` 28 passed;
+  `@multica/ui` icon tests 305 passed.
+
+| File | Content |
+|---|---|
+| `round3-harness-health.json` | Harness `/__health` response before the run (build SHA, dirty flag, database, mode) |
+| `round3-live-joint-test-report.json` | Core live step report for `T-10-C01-C03@10b-J`, including per-edge scope and supplements |
+| `round3-live-joint-http.jsonl` | Redacted harness request/response log for the core, UI main and UI repeat runs |
+| `round3-live-db-before.json` | Row counts before the round 3 run (all zero) |
+| `round3-live-db-after.json` | Detailed counts, handovers, receivers, requirement locks and audit events after all round 3 runs |
+| `round3-live-core-joint-tests.txt` | Vitest output for the core live suite (6 passed) |
+| `round3-live-ui-joint-tests.txt` | Vitest output for the UI live suite (8 passed) |
+| `round3-live-ui-repeat-tests.txt` | Two additional UI live repeat runs (8 passed each) |
+| `round3-targeted-tests.txt` | Core/views typecheck and targeted collab/handover suites on the final commit |
+| `round3-targeted-verbose.txt` | Verbose test-name output for the core and views targeted suites |
+| `round3-views-full-tests.txt` | Full views suite on the final commit (3 unrelated failures, 0 T-10b failures) |
+| `round3-full-checks.txt` | Full core suite, root lint, UI token/motion checks and root typecheck on the final commit |
+| `round3-icon-tests.txt` | Route icon component tests and `@multica/ui` icon tests (28 + 305 passed) |
 
 ### How to rerun
 
