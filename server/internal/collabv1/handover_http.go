@@ -197,7 +197,7 @@ func (s *HandoverService) allowedActions(ctx context.Context, ident Identity, re
 	return actions
 }
 
-func (s *HandoverService) createFromPrepared(ctx context.Context, ident Identity, current RequirementRecord, candidate RequirementRecord, edge EdgeDef, receivers []Receiver, comment string) (HandoverCreateResult, *Error) {
+func (s *HandoverService) createFromPrepared(ctx context.Context, ident Identity, current RequirementRecord, candidate RequirementRecord, edge EdgeDef, receivers []Receiver, comment string, guard RequirementWriteGuard) (HandoverCreateResult, *Error) {
 	actorKind := identityActorKind(ident)
 	recipients := make([]HandoverRecipientRecord, 0, len(receivers))
 	for _, r := range receivers {
@@ -214,7 +214,7 @@ func (s *HandoverService) createFromPrepared(ctx context.Context, ident Identity
 		Recipients:  recipients,
 		SubjectRev:  current.Rev,
 	}
-	result, err := s.Handovers.Create(ctx, rec, actorKind, ident.ActorID(), s.now())
+	result, err := s.createHandover(ctx, rec, actorKind, ident.ActorID(), s.now(), guard, current)
 	if err != nil {
 		return HandoverCreateResult{}, err
 	}
@@ -227,16 +227,65 @@ func (s *HandoverService) createFromPrepared(ctx context.Context, ident Identity
 	return result, nil
 }
 
+// handoverCreateGuardedStore is implemented by handover stores that run the
+// requirement write guard inside the same transaction and requirement row lock
+// that creates the handover. Stores without it fall back to a pre-transaction
+// check in HandoverService, which does not close the concurrent gate-open window.
+type handoverCreateGuardedStore interface {
+	CreateWithGuard(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time, guard RequirementWriteGuard) (HandoverCreateResult, *Error)
+}
+
+type handoverDecideGuardedStore interface {
+	DecideWithGuard(ctx context.Context, in HandoverDecisionInput, guard RequirementWriteGuard) (HandoverDecisionResult, *Error)
+}
+
+func (s *HandoverService) createHandover(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time, guard RequirementWriteGuard, current RequirementRecord) (HandoverCreateResult, *Error) {
+	if guarded, ok := s.Handovers.(handoverCreateGuardedStore); ok {
+		return guarded.CreateWithGuard(ctx, rec, actorKind, actorID, now, guard)
+	}
+	if guard != nil {
+		if guardErr := guard(ctx, current); guardErr != nil {
+			return HandoverCreateResult{}, guardErr
+		}
+	}
+	return s.Handovers.Create(ctx, rec, actorKind, actorID, now)
+}
+
+func (s *HandoverService) decideHandover(ctx context.Context, in HandoverDecisionInput, guard RequirementWriteGuard, current RequirementRecord) (HandoverDecisionResult, *Error) {
+	if guarded, ok := s.Handovers.(handoverDecideGuardedStore); ok {
+		return guarded.DecideWithGuard(ctx, in, guard)
+	}
+	if guard != nil {
+		if guardErr := guard(ctx, current); guardErr != nil {
+			return HandoverDecisionResult{}, guardErr
+		}
+	}
+	return s.Handovers.Decide(ctx, in)
+}
+
 // CreateFromTransition is called by the requirement transition handler when
 // the pinned template marks the edge as handover_required.
 func (s *HandoverService) CreateFromTransition(ctx context.Context, ident Identity, current RequirementRecord, candidate RequirementRecord, edge EdgeDef, receivers []Receiver, comment string) (HandoverCreateResult, *Error) {
 	if s == nil {
 		return HandoverCreateResult{}, ErrInvalidEdge("handover flow is not configured")
 	}
-	return s.createFromPrepared(ctx, ident, current, candidate, edge, receivers, comment)
+	cfg, err := s.loadPinnedConfig(ctx, current)
+	if err != nil {
+		return HandoverCreateResult{}, err
+	}
+	return s.createFromPrepared(ctx, ident, current, candidate, edge, receivers, comment, s.handoverGateGuard(cfg, edge.To))
 }
 
-func (s *HandoverService) checkHandoverGateGuard(ctx context.Context, rec RequirementRecord, to string, cfg TemplateConfig) *Error {
+// CreateFromTransitionWithGuard is the transition-handler entry point that
+// reuses the already-loaded pinned config's requirement write guard.
+func (s *HandoverService) CreateFromTransitionWithGuard(ctx context.Context, ident Identity, current RequirementRecord, candidate RequirementRecord, edge EdgeDef, receivers []Receiver, comment string, guard RequirementWriteGuard) (HandoverCreateResult, *Error) {
+	if s == nil {
+		return HandoverCreateResult{}, ErrInvalidEdge("handover flow is not configured")
+	}
+	return s.createFromPrepared(ctx, ident, current, candidate, edge, receivers, comment, guard)
+}
+
+func (s *HandoverService) handoverGateGuard(cfg TemplateConfig, to string) RequirementWriteGuard {
 	if s == nil || s.Gates == nil {
 		return nil
 	}
@@ -244,7 +293,17 @@ func (s *HandoverService) checkHandoverGateGuard(ctx context.Context, rec Requir
 	if target == nil || (!target.Terminal && !isClosedRequirementState(to)) {
 		return nil
 	}
-	return s.Gates.CheckRequirementGateGuard(ctx, rec, cfg)
+	return func(ctx context.Context, rec RequirementRecord) *Error {
+		return s.Gates.CheckRequirementGateGuard(ctx, rec, cfg)
+	}
+}
+
+func (s *HandoverService) checkHandoverGateGuard(ctx context.Context, rec RequirementRecord, to string, cfg TemplateConfig) *Error {
+	guard := s.handoverGateGuard(cfg, to)
+	if guard == nil {
+		return nil
+	}
+	return guard(ctx, rec)
 }
 
 func (s *HandoverService) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -313,11 +372,14 @@ func (s *HandoverService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("transition from %q to %q enters the baseline_confirmed state and requires the baseline confirmation flow", current.State, to)))
 		return
 	}
-	if guardErr := s.checkHandoverGateGuard(r.Context(), current, to, cfg); guardErr != nil {
-		WriteError(w, r, guardErr)
-		return
+	createGuard := s.handoverGateGuard(cfg, prep.Edge.To)
+	if createGuard != nil {
+		if guardErr := createGuard(r.Context(), current); guardErr != nil {
+			WriteError(w, r, guardErr)
+			return
+		}
 	}
-	result, createErr := s.createFromPrepared(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment)
+	result, createErr := s.createFromPrepared(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment, createGuard)
 	if createErr != nil {
 		WriteError(w, r, createErr)
 		return
@@ -522,23 +584,23 @@ func (s *HandoverService) handleDecide(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, planErr)
 		return
 	}
+	var decideGuard RequirementWriteGuard
+	var guardRequirement RequirementRecord
 	if plan.Action == HandoverActionAccept && plan.Complete {
 		reqRec, reqErr := s.Requirements.GetByID(r.Context(), current.SubjectID)
 		if reqErr != nil {
 			WriteError(w, r, reqErr)
 			return
 		}
+		guardRequirement = reqRec
 		cfg, tplErr := s.loadPinnedConfig(r.Context(), reqRec)
 		if tplErr != nil {
 			WriteError(w, r, tplErr)
 			return
 		}
-		if guardErr := s.checkHandoverGateGuard(r.Context(), reqRec, current.ToState, cfg); guardErr != nil {
-			WriteError(w, r, guardErr)
-			return
-		}
+		decideGuard = s.handoverGateGuard(cfg, current.ToState)
 	}
-	result, decideErr := s.Handovers.Decide(r.Context(), in)
+	result, decideErr := s.decideHandover(r.Context(), in, decideGuard, guardRequirement)
 	if decideErr != nil {
 		WriteError(w, r, decideErr)
 		return

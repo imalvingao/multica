@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -72,7 +73,10 @@ func newReqHarness(t *testing.T) *reqHarness {
 	})
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	tick := 0
+	var clockMu sync.Mutex
 	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		tick++
 		return base.Add(time.Duration(tick) * time.Second)
 	}

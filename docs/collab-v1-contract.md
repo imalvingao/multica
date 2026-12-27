@@ -3058,7 +3058,11 @@ actual human checker), and `decided_at`. `return_to=previous` is allowed only
 when the frozen configuration's `return_to` is `previous` (otherwise
 `422 INVALID_EDGE`) and sets `returned_stage` to the nearest preceding enabled
 stage (or the current stage when none exists), superseding target and later
-effective rounds as described above. Passing or exemption sets
+effective rounds as described above. Independently of `separation_of_duties`,
+the union of all `sequential` role-group orders must be acyclic at submission
+time; a joint cycle is rejected before any gate row, event, or notice with
+`422 INVALID_EDGE` (`stage gate sequential role order is not jointly
+satisfiable`). Passing or exemption sets
 `next_executable_stage` to the next enabled configured stage (or omits the next
 stage value when none follows); returned/rejected rounds report the current or
 returned stage as `next_executable_stage`. A stale `If-Match` or a losing
@@ -3068,7 +3072,15 @@ non-active gate returns `422 INVALID_EDGE`. If a frozen checker's human
 it to `paused` (emitting `gate.paused` and `gate.pause` audit) and an explicit
 `POST /gates/{id}/reopen` (requiring `If-Match` on the paused rev and
 `gate.create`) opens a fresh round with a re-resolved roster while preserving
-all old rounds and votes immutable.
+all old rounds and votes immutable. The reopen is bound to the requested round
+inside the requirement row lock: that round must still be the latest round for
+its stage, remain `paused`, and match its revision; a historical paused round
+that is no longer latest is rejected (`422 INVALID_EDGE`, stale revision
+`409 REV_CONFLICT`) with no gate/event/notice/audit write, and `gate.reopen`
+audit `reopened_from` equals the actual predecessor. The new round preserves
+the paused round's `actual_executor_user_id` (including empty); the reopening
+actor is recorded separately as creator/submitter and audit `reopened_by`, and
+a reopen request cannot replace the preserved executor.
 
 Separation of duties compares the actual human executor. When
 `separation_of_duties` is true (default), the actual executor cannot check the
@@ -3139,8 +3151,9 @@ present. Exempted gates carry `source: "exempt"` and `basis:
 `gate.vote`, `gate.pause`, and `gate.reopen` record desensitized gate metadata
 (scope, stage, round, template refs, status/source/exempt/basis, rev,
 roster/checker counts, actual executor, invalid checkers for pause, result/
-actual checker/SoD flags and basis, superseded gate IDs, event ID, and
-reason-presence booleans without reason text). Under EX-16, closing or archiving
+actual checker/SoD flags and basis, superseded gate IDs, event ID,
+`reopened_from`/`reopened_by` on reopen, and reason-presence booleans without
+reason text). Under EX-16, closing or archiving
 a requirement returns `409 GATE_PENDING` without mutating the requirement when:
 any gate is active (`pending`/`partially_passed`), or the requirement has left
 its template initial state (or has any gate round) and any enabled required
@@ -3151,7 +3164,14 @@ closed or archived early; in-flight handovers continue to return
 `409 HANDOVER_LOCKED`. The guard and gate open share the requirement row lock
 (and in-memory subject lock) and revalidate inside the write transaction so a
 closed requirement can never end with an active gate under concurrency. The
-same guard is reusable by later acceptance/release close flows.
+same guard is also revalidated inside the handover create/transition
+transaction after taking the requirement row lock and inside final handover
+acceptance, so a handover and an active stage gate cannot coexist: when the
+gate wins, handover creation/transition returns `409 GATE_PENDING` with no
+handover lock; when the handover wins, gate submission returns
+`409 HANDOVER_LOCKED` (or `422 INVALID_EDGE` if an acceptance already closed the
+requirement) with no gate row. The same guard is reusable by later
+acceptance/release close flows.
 
 Create response (`201 Created`):
 
@@ -4328,7 +4348,9 @@ atomic acceptance are implemented by `server/internal/collabv1/handover_*.go`
 (`HandoverService`, `PGHandoverStore`, `RegisterHandoverRoutes`) and wired in
 `server/internal/handler/collabv1_routes.go` with
 `NewPGHandoverStoreWithTx`; transitions across `handover_required` edges call
-`HandoverService.CreateFromTransition` inside the same transactional flow.
+`HandoverService.CreateFromTransitionWithGuard` and `CreateWithGuard` /
+`DecideWithGuard`, which execute the EX-16 gate guard after locking the
+requirement row inside the same handover transaction.
 - Stage-gate persistence uses two isolated tables introduced by
   `v01.0097_gate` (`collab.gate`) and `v01.0098_vote` (`collab.vote`), the
   single-statement concurrent index migrations `v01.0099_gate_scope_list_idx`,
@@ -4807,7 +4829,11 @@ tests for the people slice:
   create-time satisfiability blocking, agent human-executor attribution vs pure
   agent proxy semantics, explicit override with required reason and basis, pause
   on revoked checker permission and reopen new round preserving old votes,
-  architecture-design stage role checks/approvals, agent submission boundary and
+  joint sequential cycle rejection with SoD enabled and disabled, stale paused
+  round reopen rejection and latest-paused concurrent reopen single winner,
+  reopen preserving the original actual executor and blocked self-vote,
+  handover create/transition/final-accept concurrent exclusion with stage gate
+  open, architecture-design stage role checks/approvals, agent submission boundary and
   `403 HUMAN_REQUIRED`/`403 DENIED` vote rejection, list views/filters/pagination
   and per-item authorization, cross-tenant hiding, EX-16 close/archive
   `GATE_PENDING` blocking for active/missing/returned/rejected/superseded/paused

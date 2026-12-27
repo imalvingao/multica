@@ -125,10 +125,12 @@ type GateRecord struct {
 	// requested; stores revalidate it under the requirement row lock and do
 	// not persist it on the gate row.
 	RequirementState string
-	// AllowPausedReopen marks an explicit POST /gates/{id}/reopen request so
-	// the store permits allocating a new round from a paused gate while
-	// ordinary submissions cannot bypass the explicit reopen action.
-	AllowPausedReopen   bool
+	// ReopenFromID and ReopenFromRev bind an explicit POST /gates/{id}/reopen
+	// request to the paused round that was requested. Stores verify, under the
+	// requirement row lock, that this is still the latest round for the stage,
+	// remains paused, and has the expected revision before allocating a new one.
+	ReopenFromID        string
+	ReopenFromRev       int64
 	Snapshot            GateConfigSnapshot
 	Roster              GateRoster
 	Proof               Proof
@@ -342,37 +344,38 @@ func gateCheckerSequentialReady(roster GateRoster, mode, actor string, votes []G
 // includes the executor) is rejected instead of silently producing a stuck
 // pending gate.
 func gateRosterSatisfiable(snapshot GateConfigSnapshot, roster GateRoster, executor string) *Error {
-	if !snapshot.SeparationOfDuties {
-		return nil
-	}
-	execID := strings.ToLower(strings.TrimSpace(executor))
-	if execID != "" {
-		for _, role := range roster.Roles {
-			eligible := 0
-			containsExec := false
-			for _, raw := range role.Users {
-				u := strings.ToLower(strings.TrimSpace(raw))
-				if u == "" {
-					continue
+	if snapshot.SeparationOfDuties {
+		execID := strings.ToLower(strings.TrimSpace(executor))
+		if execID != "" {
+			for _, role := range roster.Roles {
+				eligible := 0
+				containsExec := false
+				for _, raw := range role.Users {
+					u := strings.ToLower(strings.TrimSpace(raw))
+					if u == "" {
+						continue
+					}
+					if u == execID {
+						containsExec = true
+						continue
+					}
+					eligible++
 				}
-				if u == execID {
-					containsExec = true
-					continue
-				}
-				eligible++
-			}
-			switch snapshot.CountersignMode {
-			case GateModeAny:
-				if eligible == 0 {
-					return gateSODConflictError()
-				}
-			default: // all, sequential
-				if containsExec || eligible == 0 {
-					return gateSODConflictError()
+				switch snapshot.CountersignMode {
+				case GateModeAny:
+					if eligible == 0 {
+						return gateSODConflictError()
+					}
+				default: // all, sequential
+					if containsExec || eligible == 0 {
+						return gateSODConflictError()
+					}
 				}
 			}
 		}
 	}
+	// Joint sequential ordering is independent of separation of duties: even
+	// when self-approval is permitted, a cycle across role groups cannot start.
 	if snapshot.CountersignMode == GateModeSequential {
 		indegree := map[string]int{}
 		adj := map[string][]string{}
@@ -518,8 +521,9 @@ func gateSupersededStages(snapshot GateConfigSnapshot, returnedStage, currentSta
 // gateValidateSubmitOrder enforces the pinned stage order and allocates the
 // next round for a stage when its latest round is returned, rejected, paused
 // or superseded. Earlier enabled stages must have an effective passed/exempt
-// latest round.
-func gateValidateSubmitOrder(snapshot GateConfigSnapshot, stage string, byStage map[string]GateRecord, allowPausedReopen bool) (int, string, *Error) {
+// latest round. A paused latest round can only be advanced through an explicit
+// reopen bound to that exact round ID, revision, and paused state.
+func gateValidateSubmitOrder(snapshot GateConfigSnapshot, stage string, byStage map[string]GateRecord, reopenFromID string, reopenFromRev int64) (int, string, *Error) {
 	stage = strings.TrimSpace(stage)
 	if !snapshot.Enabled || stage == "" || stage != strings.TrimSpace(snapshot.Stage) {
 		return 0, "", ErrInvalidEdge(fmt.Sprintf("stage gate %q is not enabled in the pinned template", stage))
@@ -539,6 +543,19 @@ func gateValidateSubmitOrder(snapshot GateConfigSnapshot, stage string, byStage 
 		return 0, "", ErrInvalidEdge(fmt.Sprintf("stage gate %q is not in the pinned stage order", stage))
 	}
 	latest, ok := byStage[stage]
+	reopenFromID = strings.TrimSpace(reopenFromID)
+	if reopenFromID != "" {
+		if !ok || latest.ID != reopenFromID {
+			return 0, "", ErrInvalidEdge("stage gate to reopen is no longer the latest round")
+		}
+		if latest.Status != GateStatusPaused {
+			return 0, "", ErrInvalidEdge("only the latest paused stage gate can be reopened as a new round")
+		}
+		if reopenFromRev <= 0 || latest.Rev != reopenFromRev {
+			return 0, "", ErrRevConflict("")
+		}
+		return latest.Round + 1, latest.ID, nil
+	}
 	if !ok {
 		return 1, "", nil
 	}
@@ -548,7 +565,7 @@ func gateValidateSubmitOrder(snapshot GateConfigSnapshot, stage string, byStage 
 	if latest.Status == GateStatusPassed || latest.Status == GateStatusExempt {
 		return 0, "", ErrInvalidEdge("stage gate has already passed")
 	}
-	if latest.Status == GateStatusPaused && !allowPausedReopen {
+	if latest.Status == GateStatusPaused {
 		return 0, "", ErrInvalidEdge("stage gate is paused after checker eligibility changed; reopen a new round")
 	}
 	return latest.Round + 1, latest.ID, nil

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +31,10 @@ func newGateHarness(t *testing.T) *gateHarness {
 	})
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	tick := 0
+	var clockMu sync.Mutex
 	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		tick++
 		return base.Add(time.Duration(tick) * time.Second)
 	}

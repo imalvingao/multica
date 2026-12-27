@@ -382,7 +382,7 @@ func (s *MemoryGateStore) Create(ctx context.Context, rec GateRecord, actorKind,
 			byStage[existing.Stage] = existing
 		}
 	}
-	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.AllowPausedReopen)
+	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.ReopenFromID, rec.ReopenFromRev)
 	if orderErr != nil {
 		return GateCreateResult{}, orderErr
 	}

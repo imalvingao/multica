@@ -328,6 +328,10 @@ func pgAppendHandoverEvent(ctx context.Context, q PGExecutor, ev HandoverEvent, 
 }
 
 func (s *PGHandoverStore) Create(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time) (HandoverCreateResult, *Error) {
+	return s.CreateWithGuard(ctx, rec, actorKind, actorID, now, nil)
+}
+
+func (s *PGHandoverStore) CreateWithGuard(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time, guard RequirementWriteGuard) (HandoverCreateResult, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return HandoverCreateResult{}, ErrInternal()
 	}
@@ -347,24 +351,23 @@ func (s *PGHandoverStore) Create(ctx context.Context, rec HandoverRecord, actorK
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var archived bool
-	var existingLock string
-	var currentRev int64
-	err = tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL, COALESCE(handover_lock_id::text, ''), rev FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, rec.Scope.TenantID, rec.SubjectID).Scan(&archived, &existingLock, &currentRev)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return HandoverCreateResult{}, ErrNotFound()
+	current, scanErr := scanRequirementRow(tx.QueryRow(ctx, `SELECT `+requirementColumns+` FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, rec.Scope.TenantID, rec.SubjectID))
+	if scanErr != nil {
+		return HandoverCreateResult{}, scanErr
 	}
-	if err != nil {
-		return HandoverCreateResult{}, ErrInternal()
-	}
-	if archived {
+	if current.Archived() {
 		return HandoverCreateResult{}, requirementArchivedError()
 	}
-	if existingLock != "" && existingLock != rec.ID {
+	if current.HandoverLockID != "" && current.HandoverLockID != rec.ID {
 		return HandoverCreateResult{}, ErrHandoverLocked("subject already has an in-flight handover")
 	}
-	if rec.SubjectRev != 0 && currentRev != rec.SubjectRev {
+	if rec.SubjectRev != 0 && current.Rev != rec.SubjectRev {
 		return HandoverCreateResult{}, ErrRevConflict("")
+	}
+	if guard != nil {
+		if guardErr := guard(withContextTx(ctx, tx), cloneRequirementRecord(current)); guardErr != nil {
+			return HandoverCreateResult{}, guardErr
+		}
 	}
 	var activeExists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM collab.handover WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid AND status IN ('pending', 'partially_accepted'))`, rec.Scope.TenantID, rec.SubjectKind, rec.SubjectID).Scan(&activeExists); err != nil {
@@ -468,6 +471,10 @@ func (s *PGHandoverStore) Create(ctx context.Context, rec HandoverRecord, actorK
 }
 
 func (s *PGHandoverStore) Decide(ctx context.Context, in HandoverDecisionInput) (HandoverDecisionResult, *Error) {
+	return s.DecideWithGuard(ctx, in, nil)
+}
+
+func (s *PGHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisionInput, guard RequirementWriteGuard) (HandoverDecisionResult, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return HandoverDecisionResult{}, ErrInternal()
 	}
@@ -521,6 +528,11 @@ func (s *PGHandoverStore) Decide(ctx context.Context, in HandoverDecisionInput) 
 			}
 			if current.HandoverLockID != rec.ID {
 				return HandoverDecisionResult{}, ErrHandoverLocked("subject handover lock does not match the accepted handover")
+			}
+			if guard != nil {
+				if guardErr := guard(withContextTx(ctx, tx), cloneRequirementRecord(current)); guardErr != nil {
+					return HandoverDecisionResult{}, guardErr
+				}
 			}
 			candidate := cloneRequirementRecord(current)
 			candidate.Title = rec.Candidate.Title

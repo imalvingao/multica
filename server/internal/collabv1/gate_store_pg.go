@@ -303,7 +303,7 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 	}
 
 	byStage := map[string]GateRecord{}
-	rows, qerr := tx.Query(ctx, `SELECT id::text, stage, round, status FROM collab.gate
+	rows, qerr := tx.Query(ctx, `SELECT id::text, stage, round, status, rev FROM collab.gate
 		WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid
 		ORDER BY stage ASC, round DESC`,
 		rec.Scope.TenantID, GateSubjectRequirement, rec.SubjectID)
@@ -312,7 +312,7 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 	}
 	for rows.Next() {
 		var rowGate GateRecord
-		if scanErr := rows.Scan(&rowGate.ID, &rowGate.Stage, &rowGate.Round, &rowGate.Status); scanErr != nil {
+		if scanErr := rows.Scan(&rowGate.ID, &rowGate.Stage, &rowGate.Round, &rowGate.Status, &rowGate.Rev); scanErr != nil {
 			rows.Close()
 			return GateCreateResult{}, ErrInternal()
 		}
@@ -325,7 +325,7 @@ func (s *PGGateStore) Create(ctx context.Context, rec GateRecord, actorKind, act
 		return GateCreateResult{}, ErrInternal()
 	}
 	rows.Close()
-	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.AllowPausedReopen)
+	round, prevID, orderErr := gateValidateSubmitOrder(rec.Snapshot, rec.Stage, byStage, rec.ReopenFromID, rec.ReopenFromRev)
 	if orderErr != nil {
 		return GateCreateResult{}, orderErr
 	}

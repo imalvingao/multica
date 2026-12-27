@@ -398,10 +398,34 @@ func gateSubmissionExecutor(ident Identity, raw, fallback string) (string, *Erro
 	return human, nil
 }
 
+// gateReopenExecutor preserves the paused round's actual-executor attribution
+// when an explicit reopen creates the next round. The reopening actor is
+// recorded separately as creator/audit actor and cannot replace the executor.
+func gateReopenExecutor(previousActual, raw string) (string, *Error) {
+	preserved := strings.ToLower(strings.TrimSpace(previousActual))
+	if !ValidUUID(preserved) {
+		preserved = ""
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return preserved, nil
+	}
+	canonical := strings.ToLower(raw)
+	if !ValidUUID(canonical) || raw != canonical {
+		return "", ErrInvalidField("actual_executor_user_id", "actual_executor_user_id must be a canonical UUID")
+	}
+	if preserved == "" || canonical != preserved {
+		return "", ErrInvalidField("actual_executor_user_id", "actual_executor_user_id cannot change when reopening a paused round")
+	}
+	return preserved, nil
+}
+
 // buildGateSubmission freezes the pinned config, applies evidence validation
 // before exemption, resolves each role group independently, and verifies that
-// separation of duties does not make the countersign impossible.
-func (s *GateService) buildGateSubmission(ctx context.Context, ident Identity, current RequirementRecord, cfg TemplateConfig, stage string, proof Proof, rawExecutor, fallbackExecutor string) (GateRecord, *Error) {
+// separation of duties does not make the countersign impossible. When
+// preserveExecutor is true (explicit reopen), fallbackExecutor is retained as
+// the actual executor and rawExecutor may only repeat that same value.
+func (s *GateService) buildGateSubmission(ctx context.Context, ident Identity, current RequirementRecord, cfg TemplateConfig, stage string, proof Proof, rawExecutor, fallbackExecutor string, preserveExecutor bool) (GateRecord, *Error) {
 	gateDef := findGateDef(cfg, stage)
 	if gateDef == nil {
 		return GateRecord{}, ErrInvalidEdge(fmt.Sprintf("stage %q is not configured as a stage gate in the pinned template", stage))
@@ -413,7 +437,13 @@ func (s *GateService) buildGateSubmission(ctx context.Context, ident Identity, c
 	if snapshot.EvidenceRequired && proofPointer(proof) == nil {
 		return GateRecord{}, ErrEvidenceRequired("evidence is required for this stage gate")
 	}
-	actualExecutor, aerr := gateSubmissionExecutor(ident, rawExecutor, fallbackExecutor)
+	var actualExecutor string
+	var aerr *Error
+	if preserveExecutor {
+		actualExecutor, aerr = gateReopenExecutor(fallbackExecutor, rawExecutor)
+	} else {
+		actualExecutor, aerr = gateSubmissionExecutor(ident, rawExecutor, fallbackExecutor)
+	}
 	if aerr != nil {
 		return GateRecord{}, aerr
 	}
@@ -554,7 +584,7 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrInvalidEdge("requirement is closed and cannot open a stage gate"))
 		return
 	}
-	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, stage, proof, req.ActualExecutorUserID, "")
+	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, stage, proof, req.ActualExecutorUserID, "", false)
 	if buildErr != nil {
 		WriteError(w, r, buildErr)
 		return
@@ -666,12 +696,13 @@ func (s *GateService) handleReopen(w http.ResponseWriter, r *http.Request) {
 		}
 		proof = normalized
 	}
-	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, previous.Stage, proof, req.ActualExecutorUserID, previous.ActualExecutor)
+	rec, buildErr := s.buildGateSubmission(r.Context(), ident, current, cfg, previous.Stage, proof, req.ActualExecutorUserID, previous.ActualExecutor, true)
 	if buildErr != nil {
 		WriteError(w, r, buildErr)
 		return
 	}
-	rec.AllowPausedReopen = true
+	rec.ReopenFromID = previous.ID
+	rec.ReopenFromRev = previous.Rev
 	result, createErr := s.Gates.Create(r.Context(), rec, identityActorKind(ident), ident.ActorID(), s.now())
 	if createErr != nil {
 		WriteError(w, r, createErr)
@@ -680,7 +711,8 @@ func (s *GateService) handleReopen(w http.ResponseWriter, r *http.Request) {
 	extra := map[string]any{
 		"event_id":                result.Event.ID,
 		"event_type":              result.Event.Type,
-		"reopened_from":           previous.ID,
+		"reopened_from":           result.Record.PreviousGateID,
+		"reopened_by":             ident.ActorID(),
 		"previous_gate":           result.Record.PreviousGateID,
 		"submitted_kind":          result.Record.CreatedByKind,
 		"actual_executor_user_id": result.Record.ActualExecutor,

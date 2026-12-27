@@ -403,6 +403,10 @@ func (s *MemoryHandoverStore) appendEventLocked(ev HandoverEvent, noticeUsers []
 }
 
 func (s *MemoryHandoverStore) Create(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time) (HandoverCreateResult, *Error) {
+	return s.CreateWithGuard(ctx, rec, actorKind, actorID, now, nil)
+}
+
+func (s *MemoryHandoverStore) CreateWithGuard(ctx context.Context, rec HandoverRecord, actorKind, actorID string, now time.Time, guard RequirementWriteGuard) (HandoverCreateResult, *Error) {
 	if s == nil {
 		return HandoverCreateResult{}, ErrInternal()
 	}
@@ -413,6 +417,13 @@ func (s *MemoryHandoverStore) Create(ctx context.Context, rec HandoverRecord, ac
 	if s.requirements == nil {
 		return HandoverCreateResult{}, ErrInternal()
 	}
+	if rec.SubjectKind != "requirement" {
+		return HandoverCreateResult{}, ErrInvalidField("subject.kind", "unsupported handover subject kind")
+	}
+	// Coordinate with in-memory gate create and requirement write guards on the
+	// same requirement stripe so guard checks and lock acquisition are atomic.
+	unlock := lockRequirementSubject(rec.Scope.TenantID, rec.SubjectID)
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.records {
@@ -424,25 +435,25 @@ func (s *MemoryHandoverStore) Create(ctx context.Context, rec HandoverRecord, ac
 	if rec.ID == "" {
 		rec.ID = uuid.NewString()
 	}
-	if rec.SubjectKind != "requirement" {
-		return HandoverCreateResult{}, ErrInvalidField("subject.kind", "unsupported handover subject kind")
+	current, getErr := s.requirements.GetByID(ctx, rec.SubjectID)
+	if getErr != nil {
+		return HandoverCreateResult{}, getErr
 	}
-	if rec.SubjectRev != 0 {
-		current, getErr := s.requirements.GetByID(ctx, rec.SubjectID)
-		if getErr != nil {
-			return HandoverCreateResult{}, getErr
-		}
-		if current.Scope.TenantID != rec.Scope.TenantID {
-			return HandoverCreateResult{}, ErrNotFound()
-		}
-		if current.Archived() {
-			return HandoverCreateResult{}, requirementArchivedError()
-		}
-		if current.HandoverLockID != "" {
-			return HandoverCreateResult{}, requirementLockedError()
-		}
-		if current.Rev != rec.SubjectRev {
-			return HandoverCreateResult{}, ErrRevConflict("")
+	if current.Scope.TenantID != rec.Scope.TenantID {
+		return HandoverCreateResult{}, ErrNotFound()
+	}
+	if current.Archived() {
+		return HandoverCreateResult{}, requirementArchivedError()
+	}
+	if current.HandoverLockID != "" {
+		return HandoverCreateResult{}, requirementLockedError()
+	}
+	if rec.SubjectRev != 0 && current.Rev != rec.SubjectRev {
+		return HandoverCreateResult{}, ErrRevConflict("")
+	}
+	if guard != nil {
+		if guardErr := guard(ctx, cloneRequirementRecord(current)); guardErr != nil {
+			return HandoverCreateResult{}, guardErr
 		}
 	}
 	locked, lockErr := s.requirements.AcquireHandoverLock(ctx, rec.Scope.TenantID, rec.SubjectID, rec.ID, actorID, now)
@@ -522,7 +533,20 @@ func (s *MemoryHandoverStore) List(_ context.Context, tenantID string, scope Sco
 	return out, nil
 }
 
+func (s *MemoryHandoverStore) recordSubjectLockKey(handoverID string) (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec, ok := s.records[handoverID]; ok {
+		return rec.Scope.TenantID, rec.SubjectID
+	}
+	return "", ""
+}
+
 func (s *MemoryHandoverStore) Decide(ctx context.Context, in HandoverDecisionInput) (HandoverDecisionResult, *Error) {
+	return s.DecideWithGuard(ctx, in, nil)
+}
+
+func (s *MemoryHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisionInput, guard RequirementWriteGuard) (HandoverDecisionResult, *Error) {
 	if s == nil {
 		return HandoverDecisionResult{}, ErrInternal()
 	}
@@ -532,6 +556,11 @@ func (s *MemoryHandoverStore) Decide(ctx context.Context, in HandoverDecisionInp
 	}
 	now = now.UTC()
 	in.Now = now
+	tenantID, subjectID := s.recordSubjectLockKey(in.HandoverID)
+	if subjectID != "" {
+		unlock := lockRequirementSubject(tenantID, subjectID)
+		defer unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing, ok := s.records[in.HandoverID]
@@ -556,6 +585,17 @@ func (s *MemoryHandoverStore) Decide(ctx context.Context, in HandoverDecisionInp
 			current, getErr := s.requirements.GetByID(ctx, existing.SubjectID)
 			if getErr != nil {
 				return HandoverDecisionResult{}, getErr
+			}
+			if current.Archived() {
+				return HandoverDecisionResult{}, requirementArchivedError()
+			}
+			if current.HandoverLockID == "" || current.HandoverLockID != existing.ID {
+				return HandoverDecisionResult{}, requirementLockedError()
+			}
+			if guard != nil {
+				if guardErr := guard(ctx, cloneRequirementRecord(current)); guardErr != nil {
+					return HandoverDecisionResult{}, guardErr
+				}
 			}
 			candidate := cloneRequirementRecord(current)
 			candidate.Title = existing.Candidate.Title

@@ -1141,7 +1141,7 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 			WriteError(w, r, ErrInvalidEdge(fmt.Sprintf("handover transition from %q to %q requires the handover flow and is not available yet", current.State, to)))
 			return
 		}
-		if _, createErr := s.Handover.CreateFromTransition(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment); createErr != nil {
+		if _, createErr := s.Handover.CreateFromTransitionWithGuard(r.Context(), ident, current, prep.Candidate, prep.Edge, prep.Receivers, prep.Comment, writeGuard); createErr != nil {
 			WriteError(w, r, createErr)
 			return
 		}

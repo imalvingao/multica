@@ -22,22 +22,32 @@ import (
 type pgGateHarness struct {
 	*reqHarness
 	pgGate      *PGGateStore
+	pgHandover  *PGHandoverStore
 	gateSvc     *GateService
+	handoverSvc *HandoverService
 	pgReq       *PGRequirementStore
 	pgTemplates *PGTemplateStore
 	pgNotes     *PGNoteStore
 	active      TemplateRecord
 
+	nowMu   sync.Mutex
 	nowBase time.Time
 	nowTick int
 }
 
 func (h *pgGateHarness) now() time.Time {
+	h.nowMu.Lock()
+	defer h.nowMu.Unlock()
 	h.nowTick++
 	return h.nowBase.Add(time.Duration(h.nowTick) * time.Second)
 }
 
 func newPGGateHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context, gates ...GateDef) *pgGateHarness {
+	t.Helper()
+	return newPGGateHarnessWithConfig(t, pool, ctx, gateWorkflowConfig(gates...))
+}
+
+func newPGGateHarnessWithConfig(t *testing.T, pool *pgxpool.Pool, ctx context.Context, cfg TemplateConfig) *pgGateHarness {
 	t.Helper()
 	h := &pgGateHarness{
 		reqHarness:  &reqHarness{templateHarness: newTemplateHarness(t)},
@@ -45,6 +55,7 @@ func newPGGateHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context, gat
 		pgReq:       NewPGRequirementStoreWithTx(pool, pool),
 		pgNotes:     NewPGNoteStore(pool),
 		pgGate:      NewPGGateStoreWithTx(pool, pool),
+		pgHandover:  NewPGHandoverStoreWithTx(pool, pool),
 		nowBase:     time.Date(2026, 12, 27, 9, 20, 0, 0, time.UTC),
 	}
 	h.gateSvc = RegisterGateRoutes(h.rt, GateDeps{
@@ -60,13 +71,22 @@ func newPGGateHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Context, gat
 		Attachments:  NewPGAttachmentStore(pool),
 		Reviews:      NewPGReviewStore(pool),
 	})
+	h.handoverSvc = RegisterHandoverRoutes(h.rt, HandoverDeps{
+		Handovers:    h.pgHandover,
+		Requirements: h.pgReq,
+		Templates:    h.pgTemplates,
+		Notes:        h.pgNotes,
+	})
 	h.reqSvc.Gates = h.gateSvc
+	h.reqSvc.Handover = h.handoverSvc
+	h.handoverSvc.Gates = h.gateSvc
 	h.reqSvc.Now = h.now
 	h.gateSvc.Now = h.now
+	h.handoverSvc.Now = h.now
 
 	seedTime := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	rec := TemplateRecord{Scope: h.proj1Scope(), Type: "workflow", Name: "PG gate workflow"}
-	rec.ApplyTemplateConfig(gateWorkflowConfig(gates...))
+	rec.ApplyTemplateConfig(cfg)
 	created, err := h.pgTemplates.Create(ctx, rec, h.adminA, seedTime)
 	if err != nil {
 		t.Fatalf("seed PG gate template create: %+v", err)
