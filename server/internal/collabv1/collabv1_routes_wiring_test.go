@@ -66,4 +66,10 @@ func TestCollabV1RoutesWiring(t *testing.T) {
 			t.Errorf("route %q is not mounted", want)
 		}
 	}
+	for _, path := range []string{"/events", "/context", "/audit", "/audit/export"} {
+		want := http.MethodGet + " " + collabv1.APIPrefix + path
+		if !mounted[want] {
+			t.Errorf("route %q is not mounted", want)
+		}
+	}
 }

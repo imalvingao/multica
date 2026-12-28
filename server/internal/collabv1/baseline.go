@@ -367,8 +367,18 @@ func insertEventPG(ctx context.Context, q PGExecutor, ev EventRecord, now time.T
 	if ev.ID == "" {
 		ev.ID = uuid.NewString()
 	}
+	if ev.Source == "" {
+		ev.Source = "demand"
+	}
+	// Sequences are allocated per (tenant, source, stream) under a
+	// transaction-scoped advisory lock, matching the shared event store and
+	// the event_source_stream_seq_unique constraint.
+	lockKey := ev.TenantID + "|" + ev.Source + "|" + ev.Stream
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+		return EventRecord{}, ErrInternal()
+	}
 	var seq int64
-	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND stream = $2::text`, ev.TenantID, ev.Stream).Scan(&seq); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND source = $2::text AND stream = $3::text`, ev.TenantID, ev.Source, ev.Stream).Scan(&seq); err != nil {
 		return EventRecord{}, ErrInternal()
 	}
 	ev.Seq = seq
@@ -378,12 +388,12 @@ func insertEventPG(ctx context.Context, q PGExecutor, ev EventRecord, now time.T
 	_, err := q.Exec(ctx, `INSERT INTO collab.event (
 		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
 		created_by, updated_by, created_at, updated_at,
-		stream, seq, type, actor, source, refs, at, payload
+		stream, seq, type, actor, source, refs, at, payload, trace_id
 	) VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::uuid, 1,
 		$7::uuid, $7::uuid, $8::timestamptz, $8::timestamptz,
-		$9::text, $10, $11::text, $12::jsonb, $13::text, $14::jsonb, $15::timestamptz, $16::jsonb)`,
+		$9::text, $10, $11::text, $12::jsonb, $13::text, $14::jsonb, $15::timestamptz, $16::jsonb, $17::text)`,
 		ev.ID, ev.TenantID, string(ev.Scope.Kind), nullableScopeUUID(ev.Scope.WorkspaceID), nullableScopeUUID(ev.Scope.ProjectID), ev.Scope.ScopeKey(),
-		nullableScopeUUID(ev.ActorID), now.UTC(), ev.Stream, seq, ev.Type, actor, ev.Source, refs, now.UTC(), payload)
+		nullableScopeUUID(ev.ActorID), now.UTC(), ev.Stream, seq, ev.Type, actor, ev.Source, refs, now.UTC(), payload, ev.TraceID)
 	if err != nil {
 		return EventRecord{}, ErrInternal()
 	}

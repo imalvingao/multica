@@ -82,7 +82,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 		t.Fatalf("failed confirm moved pointer: %+v err=%+v", reqBefore, rerr)
 	}
 	var totalEvents int
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 0 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 0 {
 		t.Fatalf("failed confirm emitted event: count=%d err=%v", totalEvents, e)
 	}
 	if _, rerr := reviewStore.Create(ctx, ReviewRecord{
@@ -102,7 +102,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if reqBefore, rerr := reqStore.GetByID(ctx, req.ID); rerr != nil || reqBefore.CurrentBaseline != "" {
 		t.Fatalf("incomplete countersign moved pointer: %+v err=%+v", reqBefore, rerr)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 0 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 0 {
 		t.Fatalf("incomplete countersign emitted event: count=%d err=%v", totalEvents, e)
 	}
 	if _, rerr := reviewStore.Create(ctx, ReviewRecord{
@@ -132,15 +132,29 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.outbox WHERE event_id = $1::uuid AND tenant_id = $2::uuid`, confirmed.EventID, scope.TenantID).Scan(&outboxCount); e != nil || outboxCount != 1 {
 		t.Fatalf("outbox row count=%d err=%v", outboxCount, e)
 	}
-	var payloadBaseline, payloadType string
-	if e := pool.QueryRow(ctx, `SELECT type, payload->>'baseline_id' FROM collab.event WHERE id = $1::uuid`, confirmed.EventID).Scan(&payloadType, &payloadBaseline); e != nil || payloadType != "demand.baseline.confirmed" || payloadBaseline != draft.ID {
+	var payloadBaseline, payloadType, eventTraceID, eventSource string
+	var eventSeq int64
+	if e := pool.QueryRow(ctx, `SELECT type, payload->>'baseline_id', COALESCE(trace_id, ''), seq, source FROM collab.event WHERE id = $1::uuid`, confirmed.EventID).Scan(&payloadType, &payloadBaseline, &eventTraceID, &eventSeq, &eventSource); e != nil || payloadType != "demand.baseline.confirmed" || payloadBaseline != draft.ID {
 		t.Fatalf("event payload type=%q baseline=%q err=%v", payloadType, payloadBaseline, e)
+	}
+	if eventTraceID != "pg-trace" || eventSeq != 1 || eventSource != "demand" {
+		t.Fatalf("confirm event trace_id=%q seq=%d source=%q, want pg-trace/1/demand", eventTraceID, eventSeq, eventSource)
+	}
+	// Another source keeps its own sequence on the same stream; it must not
+	// offset or collide with demand's sequence.
+	if _, e := pool.Exec(ctx, `INSERT INTO collab.event (
+		id, tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+		created_by, updated_by, created_at, updated_at, stream, seq, type, actor, source, refs, at, payload, trace_id
+	) VALUES (gen_random_uuid(), $1::uuid, 'project', $2::uuid, $3::uuid, $3::uuid, 1, $4::uuid, $4::uuid, $5, $5,
+		$6, 1, 'execution.probe', '{"type":"system"}'::jsonb, 'execution', '{}'::jsonb, $5, '{}'::jsonb, 'exec-trace')`,
+		scope.TenantID, scope.WorkspaceID, scope.ProjectID, actor, now.Add(1500*time.Millisecond), "requirement:"+req.ID); e != nil {
+		t.Fatalf("insert interleaved execution event: %v", e)
 	}
 	// Stale confirm does not duplicate events/outbox.
 	if _, err := baseStore.Confirm(ctx, BaseConfirmInput{BaselineID: draft.ID, ExpectedRev: 1, Proof: Proof{Type: "file", Ref: "dup"}, ActorID: actor, ActorType: "user", Now: now}); err == nil {
 		t.Fatal("stale confirm succeeded")
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE tenant_id = $1::uuid AND stream = $2`, scope.TenantID, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 1 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE tenant_id = $1::uuid AND stream = $2 AND source = 'demand'`, scope.TenantID, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 1 {
 		t.Fatalf("events after stale confirm=%d err=%v", totalEvents, e)
 	}
 
@@ -159,7 +173,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if err != nil || change.State != "pending_confirm" || change.Rev != 2 {
 		t.Fatalf("update change = %+v err=%+v", change, err)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 1 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 1 {
 		t.Fatalf("pending change emitted event: count=%d err=%v", totalEvents, e)
 	}
 	approved, err := baseStore.SupersedeForChange(ctx, ChangeApproveInput{
@@ -173,6 +187,9 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if approved.Baseline.No != 2 || approved.Baseline.ID == draft.ID || approved.Baseline.SourceChangeID != change.ID || approved.Seq != 2 {
 		t.Fatalf("approved baseline = %+v change=%+v", approved.Baseline, approved)
 	}
+	if e := pool.QueryRow(ctx, `SELECT COALESCE(trace_id, ''), seq, source FROM collab.event WHERE id = $1::uuid`, approved.EventID).Scan(&eventTraceID, &eventSeq, &eventSource); e != nil || eventTraceID != "pg-trace" || eventSeq != 2 || eventSource != "demand" {
+		t.Fatalf("approve event trace_id=%q seq=%d source=%q err=%v, want pg-trace/2/demand", eventTraceID, eventSeq, eventSource, e)
+	}
 	old, err := baseStore.GetByID(ctx, draft.ID)
 	if err != nil || old.State != "superseded" {
 		t.Fatalf("old baseline = %+v err=%+v", old, err)
@@ -185,7 +202,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if err != nil || reqRow.CurrentBaseline != approved.Baseline.ID {
 		t.Fatalf("moved pointer = %+v err=%+v", reqRow, err)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 2 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 2 {
 		t.Fatalf("events after approval=%d err=%v", totalEvents, e)
 	}
 	var approvalOutbox int
@@ -212,7 +229,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if reqRow.CurrentBaseline != approved.Baseline.ID {
 		t.Fatalf("reject moved pointer: %q", reqRow.CurrentBaseline)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 2 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 2 {
 		t.Fatalf("reject emitted event: count=%d err=%v", totalEvents, e)
 	}
 	// Soft archive retains row and emits nothing.
@@ -282,7 +299,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if err != nil || staleB.State != "pending_confirm" || staleB.Rev != srcB.Rev {
 		t.Fatalf("stale approval changed source change: %+v err=%+v", staleB, err)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 3 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 3 {
 		t.Fatalf("events after stale approval = %d err=%v, want 3", totalEvents, e)
 	}
 	var baselineRows int
@@ -333,7 +350,7 @@ func TestBaselineChangePostgresIntegration(t *testing.T) {
 	if err != nil || reqAfterConc.CurrentBaseline != winner.Baseline.ID || reqAfterConc.Rev != reqAfterStale.Rev+1 {
 		t.Fatalf("concurrent approval pointer/rev = %+v err=%+v", reqAfterConc, err)
 	}
-	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 4 {
+	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.event WHERE stream = $1 AND source = 'demand'`, "requirement:"+req.ID).Scan(&totalEvents); e != nil || totalEvents != 4 {
 		t.Fatalf("events after concurrent approval = %d err=%v, want 4", totalEvents, e)
 	}
 	if e := pool.QueryRow(ctx, `SELECT COUNT(*) FROM collab.outbox WHERE event_id = $1::uuid`, winner.EventID).Scan(&outboxCount); e != nil || outboxCount != 1 {
