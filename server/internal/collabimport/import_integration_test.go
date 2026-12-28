@@ -3,6 +3,7 @@ package collabimport
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -709,6 +710,183 @@ func TestImportIntegration(t *testing.T) {
 		}
 		if projectID != ids2.ProjectID || workspaceID != ids2.WorkspaceID {
 			t.Fatalf("resolved requirement scope project=%s workspace=%s, want %s/%s", projectID, workspaceID, ids2.ProjectID, ids2.WorkspaceID)
+		}
+	})
+
+	t.Run("binding without scope_ref inherits workspace and project team scope", func(t *testing.T) {
+		ids := newFixtureIDs("it-binding-scope")
+		seedImportFixture(t, pool, ids)
+		sample := baseSample()
+		manifest := baseManifest(ids)
+		sample.Teams = append(sample.Teams,
+			SourceTeam{
+				OldID:    "legacy-team-ws",
+				Name:     "Legacy Workspace Team",
+				ScopeRef: &SourceScopeRef{Kind: "workspace", WorkspaceOldID: testWorkspaceOldID},
+				Members: []SourceMember{
+					{OldID: "legacy-member-ws", UserRef: "legacy-user-1", LegacyRole: "legacy_dev", Rank: 1, Primary: true},
+				},
+				Bindings: []SourceBinding{
+					{OldID: "legacy-binding-ws", LegacyRole: "legacy_tech", Mode: "all"},
+				},
+			},
+			SourceTeam{
+				OldID:    "legacy-team-proj",
+				Name:     "Legacy Project Team",
+				ScopeRef: &SourceScopeRef{Kind: "project", ProjectOldID: testProjectOldID},
+				Members: []SourceMember{
+					{OldID: "legacy-member-proj", UserRef: "legacy-user-2", LegacyRole: "legacy_dev", Rank: 1, Primary: true},
+				},
+				Bindings: []SourceBinding{
+					{OldID: "legacy-binding-proj", LegacyRole: "legacy_dev", Mode: "all"},
+				},
+			},
+		)
+		manifest.Authorized = append(manifest.Authorized,
+			ObjectRef{Kind: KindTeam, OldID: "legacy-team-ws"},
+			ObjectRef{Kind: KindMember, OldID: "legacy-member-ws"},
+			ObjectRef{Kind: KindBinding, OldID: "legacy-binding-ws"},
+			ObjectRef{Kind: KindTeam, OldID: "legacy-team-proj"},
+			ObjectRef{Kind: KindMember, OldID: "legacy-member-proj"},
+			ObjectRef{Kind: KindBinding, OldID: "legacy-binding-proj"},
+		)
+		in := marshalInputs(t, sample, manifest)
+		if in.Paused || len(in.Blocking) > 0 {
+			t.Fatalf("scope fixture invalid: paused=%v blocking=%v", in.Paused, in.Blocking)
+		}
+		clock := &testClock{t: time.Date(2026, 12, 27, 15, 30, 0, 0, time.UTC)}
+		svc := newImportService(pool, clock, passingConflicts())
+		apply := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if !apply.Checks.Passed || !apply.Checks.AuthorizedSet || !apply.Checks.NoPrivilegeEscalation {
+			t.Fatalf("scoped binding import must pass authorization checks: checks=%+v auth=%+v", apply.Checks, apply.Authorization)
+		}
+		if apply.Authorization.ExpectedGrants != 9 || apply.Authorization.ActualGrants != 9 || apply.Authorization.Diff != 0 {
+			t.Fatalf("scoped binding authorization mismatch: %+v", apply.Authorization)
+		}
+		type scopeRow struct {
+			kind, workspaceID, projectID, scopeKey string
+		}
+		readScope := func(table, kind, oldID string) scopeRow {
+			t.Helper()
+			id := ObjectID(ids.TenantID, testSource, kind, oldID)
+			var row scopeRow
+			query := fmt.Sprintf(`
+				SELECT scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text
+				  FROM collab.%s
+				 WHERE tenant_id = $1::uuid AND id = $2::uuid
+			`, table)
+			if err := pool.QueryRow(ctx, query, ids.TenantID, id).Scan(&row.kind, &row.workspaceID, &row.projectID, &row.scopeKey); err != nil {
+				t.Fatalf("read %s %s scope: %v", table, oldID, err)
+			}
+			return row
+		}
+		wsBinding := readScope("binding", KindBinding, "legacy-binding-ws")
+		if wsBinding.kind != "workspace" || wsBinding.workspaceID != ids.WorkspaceID || wsBinding.projectID != "" || wsBinding.scopeKey != ids.WorkspaceID {
+			t.Fatalf("workspace team binding scope widened or mismatched: %+v", wsBinding)
+		}
+		projBinding := readScope("binding", KindBinding, "legacy-binding-proj")
+		if projBinding.kind != "project" || projBinding.workspaceID != ids.WorkspaceID || projBinding.projectID != ids.ProjectID || projBinding.scopeKey != ids.ProjectID {
+			t.Fatalf("project team binding scope widened or mismatched: %+v", projBinding)
+		}
+		wsMember := readScope("org_member", KindMember, "legacy-member-ws")
+		if wsMember.kind != "workspace" || wsMember.workspaceID != ids.WorkspaceID || wsMember.scopeKey != ids.WorkspaceID {
+			t.Fatalf("workspace team member scope mismatch: %+v", wsMember)
+		}
+		projMember := readScope("org_member", KindMember, "legacy-member-proj")
+		if projMember.kind != "project" || projMember.workspaceID != ids.WorkspaceID || projMember.projectID != ids.ProjectID || projMember.scopeKey != ids.ProjectID {
+			t.Fatalf("project team member scope mismatch: %+v", projMember)
+		}
+		wsOrgID := ObjectID(ids.TenantID, testSource, KindTeam, "legacy-team-ws")
+		projOrgID := ObjectID(ids.TenantID, testSource, KindTeam, "legacy-team-proj")
+		if n := countTenantSQL(t, pool, ids.TenantID, `
+			SELECT count(*) FROM collab.binding
+			 WHERE tenant_id = $1::uuid AND scope_kind = 'tenant' AND org_id::text = ANY($2::text[])
+		`, []string{wsOrgID, projOrgID}); n != 0 {
+			t.Fatalf("scoped bindings must not widen to tenant scope, found %d", n)
+		}
+		if n := countTenantSQL(t, pool, ids.TenantID, `
+			SELECT count(*) FROM collab.org_member
+			 WHERE tenant_id = $1::uuid AND scope_kind = 'tenant' AND org_id::text = ANY($2::text[])
+		`, []string{wsOrgID, projOrgID}); n != 0 {
+			t.Fatalf("scoped members must not widen to tenant scope, found %d", n)
+		}
+
+		clock.advance(time.Minute)
+		rerun := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if !rerun.Checks.Passed || !rerun.Checks.RerunZeroNew || rerun.Totals.Created != 0 {
+			t.Fatalf("scoped binding rerun mismatch: checks=%+v totals=%+v", rerun.Checks, rerun.Totals)
+		}
+		clock.advance(time.Minute)
+		reconcile := wantStatus(t, StatusReconciled, func() (*Report, error) { return svc.Reconcile(ctx, in) })
+		if !reconcile.Checks.Passed || reconcile.Authorization.Diff != 0 || reconcile.Authorization.ExpectedGrants != 9 || reconcile.Authorization.ActualGrants != 9 {
+			t.Fatalf("scoped binding reconcile mismatch: checks=%+v auth=%+v", reconcile.Checks, reconcile.Authorization)
+		}
+	})
+
+	t.Run("disguised SVG content is rejected regardless of declared type", func(t *testing.T) {
+		ids := newFixtureIDs("it-svg-disguise")
+		seedImportFixture(t, pool, ids)
+		sample := baseSample()
+		manifest := baseManifest(ids)
+		disguised := []SourceFile{
+			{
+				OldID:          "legacy-file-octet-dat",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram.dat",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)),
+			},
+			{
+				OldID:          "legacy-file-octet-xml",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram.xml",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString([]byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`)),
+			},
+			{
+				OldID:          "legacy-file-octet-prefixed",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-vector.bin",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString([]byte(`<?xml version="1.0"?><svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg:svg>`)),
+			},
+			{
+				OldID:          "legacy-file-declared-param",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-icon.txt",
+				ContentType:    "image/svg+xml; charset=utf-8",
+				ContentBase64:  base64.StdEncoding.EncodeToString([]byte("not really svg")),
+			},
+		}
+		sample.Files = append(sample.Files, disguised...)
+		for _, f := range disguised {
+			manifest.Authorized = append(manifest.Authorized, ObjectRef{Kind: KindFile, OldID: f.OldID})
+		}
+		in := marshalInputs(t, sample, manifest)
+		if in.Paused || len(in.Blocking) > 0 {
+			t.Fatalf("disguised svg fixture invalid: paused=%v blocking=%v", in.Paused, in.Blocking)
+		}
+		clock := &testClock{t: time.Date(2026, 12, 27, 15, 40, 0, 0, time.UTC)}
+		svc := newImportService(pool, clock, passingConflicts())
+		apply := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if apply.Checks.Passed || apply.Checks.QuarantineZero {
+			t.Fatalf("disguised SVG files must not pass checks: %+v", apply.Checks)
+		}
+		if apply.Totals.Quarantined != len(disguised) {
+			t.Fatalf("disguised SVG quarantined = %d, want %d (%+v)", apply.Totals.Quarantined, len(disguised), apply.Quarantined)
+		}
+		for _, f := range disguised {
+			item := findQuarantine(apply, KindFile, f.OldID)
+			if item == nil || item.Reason != QuarantineFileRejected {
+				t.Fatalf("file %s quarantine = %+v, want file_rejected", f.OldID, item)
+			}
+			fileID := ObjectID(ids.TenantID, testSource, KindFile, f.OldID)
+			if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid AND id = $2::uuid`, fileID); n != 0 {
+				t.Fatalf("disguised SVG %s must not be written to collab.attachment", f.OldID)
+			}
+		}
+		if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid`); n != 1 {
+			t.Fatalf("attachment rows = %d, want only the authorized plain-text file", n)
 		}
 	})
 

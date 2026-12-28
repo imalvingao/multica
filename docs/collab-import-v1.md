@@ -32,7 +32,9 @@ The sample contains only data on the authorized migration list:
 - `members`: legacy member records carrying `user_ref`, `legacy_role`, `rank`,
   and `primary`.
 - `bindings`: legacy team-role bindings carrying `legacy_role`, `mode`
-  (`primary`, `all`, `any`, or `sequential`), and optional `scope_ref`.
+  (`primary`, `all`, `any`, or `sequential`), and optional `scope_ref`. An
+  omitted `scope_ref` inherits the owning team's resolved scope rather than
+  widening the binding to tenant scope.
 - `requirements`: legacy requirements with `old_id`, `project_ref`, `type`,
   `title`, `priority`, `owner_ref`, `state`, `values`, and nested `notes`,
   `reviews`, `baselines`, and `changes`.
@@ -104,8 +106,9 @@ templates, invalid states, invalid references, and rejected files quarantine
 the item rather than creating partial permissions.
 
 File checks require non-empty base64, at most 50 MB, matching declared size and
-SHA-256, rejected SVG content, and a declared content type compatible with
-sniffed content.
+SHA-256, no SVG filename, declared media type, or actual SVG content
+(regardless of extension or a generic `application/octet-stream` declaration),
+and a declared content type compatible with sniffed content.
 
 ## Commands
 

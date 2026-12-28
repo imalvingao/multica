@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/multica-ai/multica/server/internal/collabv1"
 )
 
 func TestParseInputsPauseBeforeWrites(t *testing.T) {
@@ -224,6 +226,22 @@ func TestMapRoleAndResolutions(t *testing.T) {
 	if scope, reason, _ := e.resolveScope(nil); reason != "" || scope.Kind != "tenant" || scope.TenantID != ids.TenantID {
 		t.Fatalf("nil scope_ref should resolve to tenant, got %+v reason=%q", scope, reason)
 	}
+	wsScope := collabv1.Scope{Kind: collabv1.ScopeKindWorkspace, TenantID: ids.TenantID, WorkspaceID: ids.WorkspaceID}
+	projScope := collabv1.Scope{Kind: collabv1.ScopeKindProject, TenantID: ids.TenantID, WorkspaceID: ids.WorkspaceID, ProjectID: ids.ProjectID}
+	e.orgScope["legacy-team-ws"] = wsScope
+	e.orgScope["legacy-team-proj"] = projScope
+	if scope, reason, _ := e.resolveBindingScope(nil, "legacy-team-ws"); reason != "" || scope != wsScope {
+		t.Fatalf("binding without scope_ref must inherit workspace team scope, got %+v reason=%q", scope, reason)
+	}
+	if scope, reason, _ := e.resolveBindingScope(nil, "legacy-team-proj"); reason != "" || scope != projScope {
+		t.Fatalf("binding without scope_ref must inherit project team scope, got %+v reason=%q", scope, reason)
+	}
+	if scope, reason, _ := e.resolveBindingScope(nil, "legacy-team-missing"); reason != "" || scope.Kind != collabv1.ScopeKindTenant || scope.TenantID != ids.TenantID {
+		t.Fatalf("missing team scope fallback = %+v reason=%q", scope, reason)
+	}
+	if scope, reason, _ := e.resolveBindingScope(&SourceScopeRef{Kind: "project", ProjectOldID: testProjectOldID}, "legacy-team-ws"); reason != "" || scope.Kind != collabv1.ScopeKindProject || scope.ProjectID != ids.ProjectID {
+		t.Fatalf("explicit binding scope_ref should resolve normally, got %+v reason=%q", scope, reason)
+	}
 	if _, reason, _ := e.resolveScope(&SourceScopeRef{Kind: "tenant", TenantOldID: "other-tenant"}); reason != QuarantineScopeConflict {
 		t.Fatalf("unknown tenant_old_id reason = %q", reason)
 	}
@@ -361,15 +379,47 @@ func TestContentTypeCompatible(t *testing.T) {
 		{"text/plain", "text/plain; charset=utf-8", true},
 		{"application/json", "text/plain; charset=utf-8", true},
 		{"application/octet-stream", "application/pdf", true},
+		{"application/octet-stream", "text/plain; charset=utf-8", true},
+		{"application/octet-stream", "text/xml; charset=utf-8", false},
+		{"application/octet-stream", "application/xml", false},
+		{"application/octet-stream", "image/svg+xml", false},
 		{"image/png", "image/png", true},
 		{"image/png", "text/plain; charset=utf-8", false},
 		{"image/svg+xml", "text/plain; charset=utf-8", false},
+		{"image/svg+xml; charset=utf-8", "image/svg+xml", false},
 		{"text/plain", "image/svg+xml", false},
+		{"application/xml", "text/xml; charset=utf-8", true},
+		{"text/plain", "text/xml; charset=utf-8", false},
 		{"", "text/plain", false},
 	}
 	for _, tc := range cases {
 		if got := contentTypeCompatible(tc.declared, tc.detected); got != tc.want {
 			t.Errorf("contentTypeCompatible(%q, %q) = %v, want %v", tc.declared, tc.detected, got, tc.want)
+		}
+	}
+}
+
+func TestLooksLikeSVGContent(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"plain svg root", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), true},
+		{"bom declaration comment", []byte("\xef\xbb\xbf  <?xml version=\"1.0\"?>\n<!-- diagram -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), true},
+		{"prefixed svg root", []byte(`<svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg:svg>`), true},
+		{"arbitrary prefix svg namespace", []byte(`<s:svg xmlns:s="http://www.w3.org/2000/svg"></s:svg>`), true},
+		{"svg doctype", []byte(`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><root></root>`), true},
+		{"malformed svg markup", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><unclosed`), true},
+		{"plain text", []byte("Synthetic legacy requirement attachment.\n"), false},
+		{"html without svg", []byte(`<html><body>not svg</body></html>`), false},
+		{"similar element name", []byte(`<svgification>plain text</svgification>`), false},
+		{"json", []byte(`{"svg":"text"}`), false},
+		{"empty", nil, false},
+	}
+	for _, tc := range cases {
+		if got := looksLikeSVGContent(tc.data); got != tc.want {
+			t.Errorf("looksLikeSVGContent(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

@@ -1,13 +1,16 @@
 package collabimport
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -312,6 +315,20 @@ func (e *engine) resolveProject(oldID string) (collabv1.Scope, string, string) {
 
 func (e *engine) tenantScope() collabv1.Scope {
 	return collabv1.Scope{Kind: collabv1.ScopeKindTenant, TenantID: e.target.tenantID}
+}
+
+// resolveBindingScope applies the binding scope rule: an explicit scope_ref
+// is resolved normally, while an omitted scope_ref inherits the owning
+// organization's scope instead of widening the grant to tenant scope.
+func (e *engine) resolveBindingScope(ref *SourceScopeRef, teamOldID string) (collabv1.Scope, string, string) {
+	if ref == nil {
+		scope := e.orgScope[teamOldID]
+		if scope.Kind == "" {
+			scope = e.tenantScope()
+		}
+		return scope, "", ""
+	}
+	return e.resolveScope(ref)
 }
 
 func (e *engine) resolveScope(ref *SourceScopeRef) (collabv1.Scope, string, string) {
@@ -654,17 +671,10 @@ func (e *engine) stageBindings() error {
 			e.quarantine(kind, binding.OldID, QuarantineRoleUnmapped, "legacy_role", "legacy role "+binding.LegacyRole+" has no authorized manual mapping; no binding created", stage)
 			continue
 		}
-		scope, reason, detail := e.resolveScope(binding.ScopeRef)
+		scope, reason, detail := e.resolveBindingScope(binding.ScopeRef, item.Team.OldID)
 		if reason != "" {
-			if binding.ScopeRef == nil {
-				scope = e.orgScope[item.Team.OldID]
-				if scope.Kind == "" {
-					scope = e.tenantScope()
-				}
-			} else {
-				e.quarantine(kind, binding.OldID, reason, "scope_ref", detail, stage)
-				continue
-			}
+			e.quarantine(kind, binding.OldID, reason, "scope_ref", detail, stage)
+			continue
 		}
 		mode := strings.TrimSpace(binding.Mode)
 		if mode == "" {
@@ -1300,8 +1310,9 @@ func (e *engine) stageFiles() error {
 			e.quarantine(kind, file.OldID, QuarantineFileRejected, "filename", "filename is required", stage)
 			continue
 		}
-		if strings.EqualFold(filepath.Ext(file.Filename), ".svg") ||
-			strings.EqualFold(strings.TrimSpace(file.ContentType), "image/svg+xml") {
+		ext := strings.ToLower(filepath.Ext(file.Filename))
+		declaredBase := mediaTypeBase(file.ContentType)
+		if ext == ".svg" || ext == ".svgz" || strings.Contains(declaredBase, "svg") {
 			e.quarantine(kind, file.OldID, QuarantineFileRejected, "content_type", "SVG attachments are rejected", stage)
 			continue
 		}
@@ -1322,6 +1333,10 @@ func (e *engine) stageFiles() error {
 		computedSHA := hex.EncodeToString(sum[:])
 		if file.SHA256 != "" && strings.ToLower(file.SHA256) != computedSHA {
 			e.quarantine(kind, file.OldID, QuarantineFileRejected, "sha256", "declared sha256 does not match decoded content", stage)
+			continue
+		}
+		if looksLikeSVGContent(data) {
+			e.quarantine(kind, file.OldID, QuarantineFileRejected, "content", "SVG attachments are rejected", stage)
 			continue
 		}
 		contentType := strings.TrimSpace(file.ContentType)
@@ -1356,14 +1371,95 @@ func (e *engine) stageFiles() error {
 	return nil
 }
 
+func mediaTypeBase(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if mediaType, _, err := mime.ParseMediaType(raw); err == nil {
+		return strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	if i := strings.IndexByte(raw, ';'); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func isXMLMediaType(mediaType string) bool {
+	return mediaType == "text/xml" || mediaType == "application/xml" || strings.HasSuffix(mediaType, "+xml")
+}
+
+// looksLikeSVGContent rejects SVG documents by inspecting the actual bytes
+// regardless of the declared content type or filename extension. The XML root
+// check catches standard and namespace-prefixed SVG roots; the bounded head
+// scan is a fallback for malformed or non-UTF-8 markup and inline SVG.
+func looksLikeSVGContent(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if xmlRootIsSVG(data) {
+		return true
+	}
+	head := data
+	if len(head) > 4096 {
+		head = head[:4096]
+	}
+	lower := strings.ToLower(string(bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF})))
+	if strings.Contains(lower, "<!doctype svg") {
+		return true
+	}
+	for offset := 0; offset < len(lower); {
+		idx := strings.Index(lower[offset:], "<svg")
+		if idx < 0 {
+			return false
+		}
+		next := offset + idx + len("<svg")
+		if next >= len(lower) {
+			return true
+		}
+		switch lower[next] {
+		case ' ', '\t', '\r', '\n', '>', '/', ':':
+			return true
+		}
+		offset = next
+	}
+	return false
+}
+
+func xmlRootIsSVG(data []byte) bool {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			local := strings.ToLower(t.Name.Local)
+			space := strings.ToLower(t.Name.Space)
+			return local == "svg" || strings.Contains(space, "w3.org/2000/svg")
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return false
+			}
+		}
+	}
+}
+
 func contentTypeCompatible(declared, detected string) bool {
-	declaredBase := strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
-	detectedBase := strings.ToLower(strings.TrimSpace(strings.Split(detected, ";")[0]))
+	declaredBase := mediaTypeBase(declared)
+	detectedBase := mediaTypeBase(detected)
 	if declaredBase == "" || detectedBase == "" {
 		return false
 	}
-	if strings.HasPrefix(declaredBase, "image/svg") || strings.Contains(detectedBase, "svg") {
+	if strings.Contains(declaredBase, "svg") || strings.Contains(detectedBase, "svg") {
 		return false
+	}
+	if isXMLMediaType(detectedBase) {
+		return declaredBase == detectedBase ||
+			(declaredBase == "application/xml" && detectedBase == "text/xml") ||
+			(declaredBase == "text/xml" && detectedBase == "application/xml")
 	}
 	if declaredBase == detectedBase {
 		return true

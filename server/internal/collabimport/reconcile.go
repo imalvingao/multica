@@ -61,15 +61,7 @@ func authorizationDiff(ctx context.Context, q Querier, e *engine) (AuthDiff, err
 		if !ok {
 			continue
 		}
-		scope, reason, _ := e.resolveScope(item.Binding.ScopeRef)
-		if item.Binding.ScopeRef == nil && reason == "" {
-			// resolveScope(nil) returns tenant scope; bindings default to the
-			// team's scope, same as stageBindings.
-			scope = e.orgScope[item.Team.OldID]
-			if scope.Kind == "" {
-				scope = e.tenantScope()
-			}
-		}
+		scope, reason, _ := e.resolveBindingScope(item.Binding.ScopeRef, item.Team.OldID)
 		if reason != "" {
 			continue
 		}
