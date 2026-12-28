@@ -394,12 +394,14 @@ upstream merge was executed and no branch was rewritten.
   `62f5ebd493` from merge base `b62a76ab02` produced tree
   `64d8ce77cd6139774e7c95438c2f541ac16bc915` with 29 textual conflict paths
   (none under the v0.1 extension directories).
-- Current candidate code/test snapshot: `4146fc448d` against
+- Current candidate code/test snapshot: `05da6ce1c` against
   `upstream/main` `0ab6397e7` (8 commits after `62f5ebd493`) produced tree
-  `f9be728f27820fa4da016a604fd9c5cf6001fa25` with exactly **2 textual
+  `c8b7a1055bca01c8d89229fea3ba9ab9752e8ef3` with exactly **2 textual
   conflicts** and **zero conflicts under extension-owned paths**. Later
   documentation-only commits leave this conflict set unchanged. Build/test
-  commands below ran on `4146fc448d`.
+  commands below ran on `4146fc448d`; after the final import-order `gofmt`
+  fix (`05da6ce1c`), `go build ./...` and `collabv1` integration tests were
+  rerun and passed.
 - The extension-owned surface is `server/internal/collab*` (including
   `collab`, `collabv1`, `collabimport`), `server/cmd/collab-import`,
   `server/internal/collab/migrations`, `packages/core/collab`,
