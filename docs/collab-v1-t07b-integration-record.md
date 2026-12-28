@@ -200,3 +200,57 @@ Extra synthetic patch releases 1.0.3–1.0.5 were created during repeated UI ver
 - `required_merge_satisfied` is a status-level hint; client close-gate decisions use the full completeness tuple (S-2). A target mismatch merge is accepted by the API but still blocks close until evidence target equals main (verified live).
 - After a release transition, the execution projection refreshes asynchronously through the sync worker; the page's execution master block reflects the synchronized projection (reload/refetch after sync shows the new state), while the detail header updates immediately from the master response. This is the existing projection consistency model rather than a local override.
 - Real multi-user permission matrices beyond the synthetic admin session, live external PR/commit services, and browser coverage in the desktop shell were not exercised here; they remain covered by unit/mock tests or dependent slices.
+
+## Review rework addendum (2026-12-28, in_review round 1)
+
+Review round 1 returned three P2 blocking items and several P3 dispositions on fixed delivery `bf0995797fcc04e83bf4624e83d58f3c4d9e19e9`; QA passed with no blocking defects. This addendum records the remediation in code commit `cfe23f00339e8e14d707fc79b9a43985c163b907` on branch `agent/mini/9bd429d06a44`; it changes frontend, locale bundles, tests, and this record only (no server, contract, permission, scope, or schema changes).
+
+### R-1 — execution projection pagination
+
+- `packages/core/collab/queries.ts`: both `executionIterationListOptions` and `executionReleaseListOptions` now loop over every page with the same scope/state/include_archived filter and the returned `next_cursor` (`listAllExecutionPages`), guard against a non-advancing cursor, and reject the query if any later page fails so the page-level Retry restarts from page 1.
+- Tests: `packages/core/collab/execution.contract.test.ts` adds 501-item iteration and release scenarios with targets and relations on later pages, plus a cursor-page failure/retry test. `packages/views/collab/collab-execution-pages.test.tsx` adds browser-level cross-page tests for iteration targets/related versions, release targets with parent/child relations, and Retry after a later execution page fails.
+
+### R-2 — close gate aligned with release detail and server rules
+
+- `packages/core/collab/execution.ts`: `evaluateReleaseMergeGate(release, projection)` now takes the current release detail as authoritative for `must_merge` / `main` / `source_version`.
+  - Optional releases (`must_merge=false`) are never blocked client-side; stale alerts remain visible, but closing is allowed (also fixes product P3-1 and QA-T07b-01).
+  - Required releases block with `projection_unavailable` when the projection is missing, `projection_stale` when stale, and `projection_mismatch` when the projection master does not match the detail (must_merge/main/source_version); otherwise the full evidence tuple decides `complete` / `merge_required` / `merge_back_mismatch`.
+- `packages/views/collab/release-detail-page.tsx` and `components/execution.tsx`: the transition-panel close guard uses the detail-authoritative gate and renders a refresh/retry action (`close-gate-retry`) for missing, stale, or mismatched projections; stale/optional releases keep the stale alert without blocking close.
+- Tests: contract tests cover the required/optional × missing/stale/mismatched/pending/invalid/target-mismatch/complete matrix; view tests cover missing projection + refresh, mismatch + refresh, optional stale close, target-mismatch blocking, and stale required blocking.
+
+### R-3 — optional merge-back card copy and assertions
+
+- `packages/views/collab/components/execution.tsx`: for `!release.must_merge`, the `merge-back-gate-state` row is no longer rendered, the header keeps the "Not applicable" label, and the merge-back form title is explicitly marked `(Optional)`.
+- All nine locale bundles update the audit note to "Merge-back records do not display an operator; changes are written to the audit log." (matching the schema/table fact while keeping the audit-log explanation), add `gate.projection_mismatch` and `form.optional_label`, and remove the unused duplicate `form_errors` keys (QA-T07b-02).
+- Tests: `collab-execution-pages.test.tsx` asserts `not yet satisfied` is absent for the optional card, the optional form title, and updated audit-note copy.
+
+### P3 dispositions
+
+| Item | Disposition |
+| --- | --- |
+| Product P3-1 / QA-T07b-01 (`must_merge=false` + stale over-blocking) | Fixed with R-2; real browser verified stale alert visible, no close-gate block, and successful close (rev 5) on a stale optional release. |
+| Product P3-2 (audit wording) | Fixed wording across all 9 locales. |
+| Product P3-3 / QA-T07b-04 (source unification + projection invalidation) | Merge-back evidence and close gate now both use release detail for must_merge/main; `useUpdateIteration`, `useTransitionIteration`, `useUpdateRelease`, and `useTransitionRelease` invalidate execution projection queries. Story UUID display remains a future readability enhancement (non-blocking). |
+| QA-T07b-02 (unused duplicate locale keys) | Fixed: removed `form_errors.invalid_commit/invalid_status/invalid_type` from all 9 locales. |
+| QA-T07b-03 (`proof.ref` UTF-8 byte limit) | Fixed: frontend completeness and form validation use UTF-8 byte length ≤ 2048, matching the Go server; tests cover 2-byte characters at 1024/1025 repetitions. |
+| Screenshot evidence | Re-captured complete optional merge-back card in the real Next.js app against the isolated T-07a server: `release-major-merge-back-card.png` (full card, header Not applicable, no gate-not-satisfied row, Optional form title, updated audit note), `release-major-merge-back-card-full.png`, and `release-major-optional-stale.png`. |
+
+### Re-executed automated verification (rework commit `cfe23f003`)
+
+- `pnpm --filter @multica/core exec vitest run collab --reporter=dot` — 7 files, **95 tests passed** (`execution.contract.test.ts` is now 19 tests).
+- `pnpm --filter @multica/views exec vitest run collab locales/copy-hygiene.test.ts locales/parity.test.ts --reporter=dot` — 9 files, **572 tests passed** (`collab-execution-pages.test.tsx` is now 18 tests).
+- `pnpm --filter @multica/desktop exec vitest run src/renderer/src/routes.test.ts --reporter=dot` — 1 file, **47 tests passed**.
+- `pnpm --filter @multica/core typecheck`, `pnpm --filter @multica/views typecheck`, `pnpm --filter @multica/web typecheck` — passed.
+- `pnpm lint` — passed (0 errors; 20 pre-existing warnings, none in collab changes).
+- `pnpm check:ui-tokens` / `pnpm check:ui-motion` — clean (1765 source files each); `git diff --check` — clean.
+
+### Real browser re-verification (rework)
+
+- Environment: isolated PostgreSQL 16 (`collab_t07b_test`), Go server built from T-07a (`85335cce1`) in dual-tenant mode, and Next.js web app proxying `/api`; synthetic tenant `882e4bf0-ca33-4c00-9ebe-01599589a03b`, workspace `3ab217b0-2c62-4d2a-b248-e3c3af0cc98c`, major release `470f4965-6813-4368-8675-a3bcaa26e359` (1.0.0, `must_merge=false`), created through the real API (iteration create trace `880af9d0571d/A06v6Aj0X1-000004`, release create trace `...-000005`).
+- Optional pending card: browser assertions showed `Not applicable: this release does not require merge-back.`, no `merge-back-gate-state` row, no "not yet satisfied" text, form title `Record merge-back evidence (Optional)`, updated audit note, 0 page/console errors.
+- Optional stale close: after publishing the major release (traces `...-000054` to `...-000056`, sync `...-000059`), the projection was marked stale in the isolated DB (`applied_source_version=3`, `observed_source_version=5`, `stale_reason=missing_event`); the browser showed the stale alert, no blocked/unavailable close gate, enabled transition submit, and closing succeeded (`state=closed`, `closed_at=2026-12-28T00:46:43Z`, `rev=5`) with 0 console errors.
+
+### Rework limits
+
+- Real multi-user permission matrix, desktop shell browser run, external GitHub/Agent runtime, and coverage provider remain outside this rework; no server/contract changes were needed.
+- The earlier delivery evidence remains valid for the pre-rework commit `bf0995797`; this addendum and the rework commit supersede the affected frontend behavior and fixed delivery object for review round 2.
