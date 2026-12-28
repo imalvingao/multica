@@ -494,7 +494,15 @@ export function validateTemplateConfig(config: CollabTemplateConfig): CollabVali
         push(`${path}.assignees`, "acceptance_assignee_invalid", { name, assignee });
       }
     }
-    if (acceptance.roles.length === 0 && acceptance.assignees.length === 0) {
+    // Stage acceptance requires a configured role or named verifier. Final
+    // overall acceptance and user final confirmation may leave both empty so
+    // the server resolves the fallback chain (owner → project lead → creator)
+    // or the original requirement creator (contract §6.12).
+    if (
+      acceptance.kind === "stage_acceptance" &&
+      acceptance.roles.length === 0 &&
+      acceptance.assignees.length === 0
+    ) {
       push(`${path}.roles`, "acceptance_verifier_required", { name });
     }
     const criteria = clean(acceptance.criteria);

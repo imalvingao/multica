@@ -1,5 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { collabTemplateApi, type CollabUpdateOptions } from "./api";
+import { collabAcceptanceApi } from "./acceptances-api";
+import type {
+  AcceptanceRecord,
+  CollabAcceptanceCreateInput,
+  CollabAcceptanceDecideInput,
+} from "./acceptances";
 import { collabGateApi } from "./gates-api";
 import type {
   CollabGateReopenInput,
@@ -187,5 +193,51 @@ export function useReopenCollabGate(identity: CollabIdentity, scope: CollabScope
         idempotencyKey: variables.idempotencyKey,
       }),
     onSuccess: (record) => cacheGateRecord(qc, identity, scope, record),
+  });
+}
+
+function cacheAcceptanceRecord(
+  qc: ReturnType<typeof useQueryClient>,
+  identity: CollabIdentity,
+  scope: CollabScope,
+  record: AcceptanceRecord,
+) {
+  const effectiveScope = record.scope.tenant_id ? record.scope : scope;
+  qc.setQueryData(collabKeys.acceptance(identity, effectiveScope, record.id), record);
+  void qc.invalidateQueries({ queryKey: collabKeys.all() });
+}
+
+export interface CreateCollabAcceptanceVariables {
+  input: CollabAcceptanceCreateInput;
+  idempotencyKey?: string;
+}
+
+export interface DecideCollabAcceptanceVariables {
+  id: string;
+  input: CollabAcceptanceDecideInput;
+  rev: number;
+  idempotencyKey?: string;
+}
+
+export function useCreateCollabAcceptance(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: CreateCollabAcceptanceVariables) =>
+      collabAcceptanceApi.createAcceptance(variables.input, {
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => cacheAcceptanceRecord(qc, identity, scope, record),
+  });
+}
+
+export function useDecideCollabAcceptance(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: DecideCollabAcceptanceVariables) =>
+      collabAcceptanceApi.decideAcceptance(variables.id, variables.input, {
+        rev: variables.rev,
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => cacheAcceptanceRecord(qc, identity, scope, record),
   });
 }

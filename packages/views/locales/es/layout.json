@@ -17,7 +17,8 @@
     "views": "Vistas",
     "docs": "Documentos",
     "collab_templates": "Plantillas de requisitos",
-    "collab_checks": "Controles de etapa"
+    "collab_checks": "Controles de etapa",
+    "collab_acceptances": "Aceptaciones"
   },
   "tab": {
     "issue": "Tarea",

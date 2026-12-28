@@ -17,7 +17,8 @@
     "views": "Vues",
     "docs": "Documents",
     "collab_templates": "Modèles de requirements",
-    "collab_checks": "Contrôles d'étape"
+    "collab_checks": "Contrôles d'étape",
+    "collab_acceptances": "Acceptations"
   },
   "tab": {
     "issue": "Tâche",

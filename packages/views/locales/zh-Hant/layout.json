@@ -17,7 +17,8 @@
     "views": "檢視",
     "docs": "知識庫",
     "collab_templates": "需求範本",
-    "collab_checks": "階段檢查"
+    "collab_checks": "階段檢查",
+    "collab_acceptances": "驗收"
   },
   "tab": {
     "issue": "任務",

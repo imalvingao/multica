@@ -17,7 +17,8 @@
     "views": "Представления",
     "docs": "Документы",
     "collab_templates": "Шаблоны требований",
-    "collab_checks": "Проверки этапов"
+    "collab_checks": "Проверки этапов",
+    "collab_acceptances": "Приёмки"
   },
   "tab": {
     "issue": "Задача",

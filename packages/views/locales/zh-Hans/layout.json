@@ -17,7 +17,8 @@
     "views": "视图",
     "docs": "知识库",
     "collab_templates": "需求模板",
-    "collab_checks": "阶段检查"
+    "collab_checks": "阶段检查",
+    "collab_acceptances": "验收"
   },
   "tab": {
     "issue": "任务",

@@ -792,7 +792,10 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     });
     await user.click(screen.getAllByRole("combobox", { name: "Acceptance kind" })[1]!);
     await user.click(await screen.findByRole("option", { name: "User final acceptance" }));
-    expect(screen.getAllByText(/needs at least one verification role or named verifier/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/needs at least one verification role or named verifier/)).toBeNull();
+    expect(
+      screen.getByText(/User final confirmation is a separate record resolved to the original requirement creator/),
+    ).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText("Verification roles")[1]!, {
       target: { value: "user" },
     });
@@ -836,5 +839,77 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save template" })).toBeDisabled();
+  });
+
+  it("shows acceptance kind hints and requires verifiers only for stage acceptance", async () => {
+    const user = userEvent.setup();
+    renderEditor(ownDraftEditor());
+    await user.click(screen.getByRole("tab", { name: "Acceptances" }));
+    expect(
+      (await screen.findAllByText("Stage acceptance requires at least one role or named acceptor."))
+        .length,
+    ).toBeGreaterThan(0);
+    expect(validateTemplateConfig(draft())).toEqual([]);
+
+    // Final overall acceptance may leave roles and named verifiers empty so the
+    // server can resolve the fallback chain owner -> project lead -> creator.
+    await user.click(screen.getByRole("button", { name: "Add acceptance" }));
+    fireEvent.change(screen.getAllByLabelText("Acceptance key")[1]!, {
+      target: { value: "final_overall" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Acceptance name")[1]!, {
+      target: { value: "Final overall" },
+    });
+    await user.click(screen.getAllByRole("combobox", { name: "Acceptance kind" })[1]!);
+    await user.click(await screen.findByRole("option", { name: "Final acceptance" }));
+    expect(
+      await screen.findByText(
+        /Final overall acceptance may leave roles and acceptors empty: the server resolves requirement owner/,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[1]!, {
+      target: { value: "All stage checks passed" },
+    });
+    expect(validateTemplateConfig(draft())).toEqual([]);
+
+    // User final confirmation is separate and also allows empty verifiers.
+    await user.click(screen.getByRole("button", { name: "Add acceptance" }));
+    fireEvent.change(screen.getAllByLabelText("Acceptance key")[2]!, {
+      target: { value: "user_final_ok" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Acceptance name")[2]!, {
+      target: { value: "User final" },
+    });
+    await user.click(screen.getAllByRole("combobox", { name: "Acceptance kind" })[2]!);
+    await user.click(await screen.findByRole("option", { name: "User final acceptance" }));
+    expect(
+      await screen.findByText(
+        /User final confirmation is a separate record resolved to the original requirement creator/,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[2]!, {
+      target: { value: "Owner confirms delivery" },
+    });
+    expect(validateTemplateConfig(draft())).toEqual([]);
+
+    // Stage acceptance still requires at least one role or named verifier.
+    await user.click(screen.getByRole("button", { name: "Add acceptance" }));
+    fireEvent.change(screen.getAllByLabelText("Acceptance key")[3]!, {
+      target: { value: "empty_stage" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Acceptance name")[3]!, {
+      target: { value: "Empty stage" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[3]!, {
+      target: { value: "Must be verified" },
+    });
+    expect(
+      screen.getByText(
+        "Acceptance Empty stage needs at least one verification role or named verifier.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save template" }),
+    ).toBeDisabled();
   });
 });

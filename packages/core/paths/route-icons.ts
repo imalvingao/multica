@@ -55,6 +55,7 @@ export type NavLabelKey =
   | "views"
   | "autopilots"
   | "collab_templates"
+  | "collab_acceptances"
   | "agents"
   | "squads"
   | "usage"

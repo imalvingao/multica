@@ -17,7 +17,8 @@
     "views": "ビュー",
     "docs": "ドキュメント",
     "collab_templates": "要件テンプレート",
-    "collab_checks": "ステージチェック"
+    "collab_checks": "ステージチェック",
+    "collab_acceptances": "受入"
   },
   "tab": {
     "issue": "タスク",

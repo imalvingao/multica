@@ -570,6 +570,49 @@ describe("validateTemplateConfig", () => {
     expect(validateTemplateConfig(valid)).toEqual([]);
   });
 
+  it("requires configured verifiers only for stage acceptances", () => {
+    const config = validConfig();
+    config.acceptances = [
+      {
+        key: "final_overall",
+        name: "Final overall",
+        kind: "final_acceptance",
+        roles: [],
+        assignees: [],
+        criteria: "All stage checks passed",
+        evidence_required: true,
+        return_to: "resubmit",
+      },
+      {
+        key: "user_final",
+        name: "User final",
+        kind: "user_final",
+        roles: [],
+        assignees: [],
+        criteria: "Owner confirms delivery",
+        evidence_required: false,
+        return_to: "resubmit",
+      },
+    ];
+    expect(codes(config)).not.toContain("acceptance_verifier_required");
+    expect(validateTemplateConfig(config)).toEqual([]);
+
+    config.acceptances.push({
+      key: "empty_stage",
+      name: "Empty stage",
+      kind: "stage_acceptance",
+      roles: [],
+      assignees: [],
+      criteria: "Stage checks complete",
+      evidence_required: true,
+      return_to: "resubmit",
+    });
+    expect(codes(config)).toContain("acceptance_verifier_required");
+
+    config.acceptances[2]!.roles = ["qa"];
+    expect(codes(config)).not.toContain("acceptance_verifier_required");
+  });
+
   it("validates typed default values and routes issues to tabs", () => {
     expect(validateConfigValue("text", [], "x")).toBe("ok");
     expect(validateConfigValue("text", [], 5)).toBe("type");

@@ -1902,6 +1902,13 @@ function AcceptancesTab({
                 key={index}
                 className="flex flex-col gap-3 rounded-input border border-border p-3"
               >
+                <p className="text-caption text-muted-foreground">
+                  {acceptance.kind === "final_acceptance"
+                    ? t(($) => $.acceptancesTab.finalHint)
+                    : acceptance.kind === "user_final"
+                      ? t(($) => $.acceptancesTab.userFinalHint)
+                      : t(($) => $.acceptancesTab.stageHint)}
+                </p>
                 <div className="flex items-start justify-between gap-2">
                   <div className="grid flex-1 gap-3 sm:grid-cols-3">
                     <FieldBlock label={t(($) => $.acceptancesTab.key)}>

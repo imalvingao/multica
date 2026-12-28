@@ -102,7 +102,8 @@
     "settings": "Ajustes",
     "backToApp": "Volver a la app",
     "apply": "Solicitar una empresa",
-    "collabChecks": "Controles de etapa"
+    "collabChecks": "Controles de etapa",
+    "collabAcceptances": "Aceptaciones"
   },
   "config": {
     "logModeBanner": "Uno o más canales de verificación funcionan en modo registro. Solo para pruebas controladas: configura un canal real antes de abrir el registro.",

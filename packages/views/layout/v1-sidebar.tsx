@@ -44,6 +44,7 @@ import {
   Link2,
   ListChecks,
   ListTodo,
+  ShieldCheck,
   Lock,
   MessageSquare,
   Monitor,
@@ -1203,6 +1204,7 @@ function V1WorkspaceSidebarContent({
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isPathWithin(pathname, p.collabTemplates());
   const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -1913,6 +1915,12 @@ function V1WorkspaceSidebarContent({
                 label={t(($) => $.nav.collab_checks)}
                 active={onCollabChecks}
               />
+              <TopNavRow
+                href={p.collabAcceptances()}
+                icon={ShieldCheck}
+                label={t(($) => $.nav.collab_acceptances)}
+                active={onCollabAcceptances}
+              />
             </>
           ) : null}
         </ul>
@@ -2243,6 +2251,7 @@ function V1CollapsedRailContent({
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isPathWithin(pathname, p.collabTemplates());
   const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -2598,6 +2607,16 @@ function V1CollapsedRailContent({
                 className={railItemClass(onCollabChecks)}
               >
                 <ListChecks aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_acceptances)} side="right">
+              <AppLink
+                href={p.collabAcceptances()}
+                aria-label={t(($) => $.nav.collab_acceptances)}
+                aria-current={onCollabAcceptances ? "page" : undefined}
+                className={railItemClass(onCollabAcceptances)}
+              >
+                <ShieldCheck aria-hidden="true" className="size-[16px]" />
               </AppLink>
             </TooltipHint>
           </>

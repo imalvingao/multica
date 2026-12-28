@@ -43,6 +43,7 @@ export type TenantSection =
   | "workspaces"
   | "collabTemplates"
   | "collabChecks"
+  | "collabAcceptances"
   | "agents"
   | "audit"
   | "migration"
@@ -243,6 +244,11 @@ export function TenantConsoleShell({
       key: "collabChecks",
       href: paths.tenantCollabChecks(tenantId),
       label: t(($) => $.nav.collabChecks),
+    },
+    {
+      key: "collabAcceptances",
+      href: paths.tenantCollabAcceptances(tenantId),
+      label: t(($) => $.nav.collabAcceptances),
     },
   );
   if (isAdmin) {

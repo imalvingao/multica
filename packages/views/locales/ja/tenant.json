@@ -102,7 +102,8 @@
     "settings": "設定",
     "backToApp": "アプリに戻る",
     "apply": "企業を申請",
-    "collabChecks": "ステージチェック"
+    "collabChecks": "ステージチェック",
+    "collabAcceptances": "受入"
   },
   "config": {
     "logModeBanner": "1 つ以上の確認チャネルがログモードで動作しています。これは検証トライアル専用です。オンボーディングを公開する前に実際のチャネルを設定してください。",

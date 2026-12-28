@@ -17,7 +17,8 @@
     "views": "Visualizações",
     "docs": "Documentos",
     "collab_templates": "Modelos de requisitos",
-    "collab_checks": "Verificações de etapa"
+    "collab_checks": "Verificações de etapa",
+    "collab_acceptances": "Aceitações"
   },
   "tab": {
     "issue": "Tarefa",
