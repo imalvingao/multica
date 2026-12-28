@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "Erreur",
+    "retry": "Réessayer",
+    "loading": "Chargement..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "Notifications internes",
+      "subtitle": "Consultez les avis de revue, de confirmation de référence, de passation, de contrôle, d'acceptation, de retour, d'échec de synchronisation et d'échec d'agent qui vous sont adressés, et accédez à l'objet concerné."
+    },
+    "todo": {
+      "title": "Accès aux tâches",
+      "description": "Avis non lus regroupés par type. Sélectionnez un type pour filtrer la boîte de réception.",
+      "all": "Tous les avis",
+      "empty": "Aucun avis non lu."
+    },
+    "filters": {
+      "state": "État de lecture",
+      "all": "Tous",
+      "unread": "Non lus",
+      "read": "Lus",
+      "type": "Type d'avis",
+      "refresh": "Actualiser",
+      "refreshing": "Actualisation..."
+    },
+    "kind": {
+      "review_pending": "En attente de revue",
+      "baseline_pending": "En attente de confirmation de référence",
+      "handover_pending": "En attente de passation",
+      "gate_pending": "En attente de contrôle",
+      "acceptance_pending": "En attente d'acceptation",
+      "returned": "Retourné",
+      "status_changed": "Statut modifié",
+      "sync_failed": "Échec de synchronisation",
+      "agent_blocked": "Agent bloqué",
+      "agent_failed": "Échec de l'agent",
+      "role_unmapped": "Rôle non associé",
+      "unknown": "Autre"
+    },
+    "state": {
+      "unread": "Non lu",
+      "read": "Lu"
+    },
+    "columns": {
+      "notice": "Avis",
+      "kind": "Type",
+      "state": "État",
+      "createdAt": "Reçu le",
+      "actions": "Actions"
+    },
+    "actions": {
+      "detail": "Détails",
+      "markRead": "Marquer comme lu",
+      "markingRead": "Marquage...",
+      "jump": "Ouvrir l'objet",
+      "loadMore": "Charger plus",
+      "loadingMore": "Chargement...",
+      "reload": "Recharger"
+    },
+    "detail": {
+      "title": "Détails de l'avis",
+      "selectPrompt": "Sélectionnez un avis pour voir son contenu complet et accéder à l'objet concerné.",
+      "body": "Message",
+      "recipient": "Destinataire",
+      "businessObject": "Objet concerné",
+      "eventId": "ID d'événement",
+      "eventType": "Type d'événement (technique)",
+      "source": "Source (technique)",
+      "occurredAt": "Survenu le",
+      "receivedAt": "Reçu le",
+      "readAt": "Lu le",
+      "notRead": "Non lu",
+      "noLink": "Aucune page associée n'est disponible pour cet avis.",
+      "noPermission": "Marquer les avis comme lus nécessite la permission notice.read, cette action est donc désactivée.",
+      "denied": "Le marquage comme lu a été refusé et audité. L'action reste désactivée jusqu'à l'actualisation des permissions."
+    },
+    "badge": {
+      "label": "Notifications internes, {{count}} non lues"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} non lues",
+      "loading": "Comptage des non lus...",
+      "unavailable": "Résumé des non lus indisponible",
+      "unavailableHint": "Actualisez pour réessayer."
+    },
+    "empty": {
+      "title": "Aucun avis",
+      "description": "Aucun avis ne correspond au filtre actuel."
+    },
+    "forbidden": {
+      "title": "Les avis ne sont pas disponibles",
+      "description": "La consultation des notifications internes nécessite la permission notice.read dans ce périmètre."
+    },
+    "loadMoreError": "Impossible de charger plus d'avis.",
+    "markError": "Impossible de marquer l'avis comme lu.",
+    "conflict": "Cet avis a changé sur le serveur. Rechargez la liste et réessayez.",
+    "objectKind": {
+      "requirement": "Exigence",
+      "handover": "Passation",
+      "gate": "Contrôle d'étape",
+      "acceptance": "Acceptation",
+      "review": "Revue",
+      "baseline": "Référence de base",
+      "change": "Demande de modification",
+      "iteration": "Itération",
+      "release": "Version",
+      "story": "Récit",
+      "epic": "Épopée",
+      "task": "Tâche",
+      "sync": "Synchronisation",
+      "sync_record": "Enregistrement de synchronisation",
+      "execution": "Exécution",
+      "agent": "Agent",
+      "event": "Événement",
+      "unknown": "Objet"
     }
   }
 }

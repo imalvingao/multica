@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "エラー",
+    "retry": "再試行",
+    "loading": "読み込み中..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "アプリ内通知",
+      "subtitle": "レビュー、ベースライン確認、引き継ぎ、ゲートチェック、受け入れ、差し戻し、同期失敗、エージェント失敗の通知を確認し、関連オブジェクトへ移動できます。"
+    },
+    "todo": {
+      "title": "タスク入口",
+      "description": "種類別の未読通知です。種類を選ぶと受信箱を絞り込めます。",
+      "all": "すべての通知",
+      "empty": "未読の通知はありません。"
+    },
+    "filters": {
+      "state": "既読状態",
+      "all": "すべて",
+      "unread": "未読",
+      "read": "既読",
+      "type": "通知の種類",
+      "refresh": "更新",
+      "refreshing": "更新中..."
+    },
+    "kind": {
+      "review_pending": "レビュー待ち",
+      "baseline_pending": "ベースライン確認待ち",
+      "handover_pending": "引き継ぎ待ち",
+      "gate_pending": "ゲートチェック待ち",
+      "acceptance_pending": "受け入れ待ち",
+      "returned": "差し戻し",
+      "status_changed": "ステータス変更",
+      "sync_failed": "同期失敗",
+      "agent_blocked": "エージェント停止",
+      "agent_failed": "エージェント失敗",
+      "role_unmapped": "ロール未割り当て",
+      "unknown": "その他"
+    },
+    "state": {
+      "unread": "未読",
+      "read": "既読"
+    },
+    "columns": {
+      "notice": "通知",
+      "kind": "種類",
+      "state": "状態",
+      "createdAt": "受信日時",
+      "actions": "操作"
+    },
+    "actions": {
+      "detail": "詳細",
+      "markRead": "既読にする",
+      "markingRead": "更新中...",
+      "jump": "関連ページを開く",
+      "loadMore": "さらに読み込む",
+      "loadingMore": "読み込み中...",
+      "reload": "再読み込み"
+    },
+    "detail": {
+      "title": "通知の詳細",
+      "selectPrompt": "通知を選択すると全文を確認し、関連オブジェクトへ移動できます。",
+      "body": "メッセージ",
+      "recipient": "受信者",
+      "businessObject": "関連オブジェクト",
+      "eventId": "イベント ID",
+      "eventType": "イベント種別（技術情報）",
+      "source": "通知元（技術情報）",
+      "occurredAt": "発生日時",
+      "receivedAt": "受信日時",
+      "readAt": "既読日時",
+      "notRead": "未読",
+      "noLink": "この通知には移動先ページがありません。",
+      "noPermission": "既読にするには notice.read 権限が必要なため、この操作は無効です。",
+      "denied": "既読化は拒否され監査に記録されました。権限が更新されるまでこの操作は無効です。"
+    },
+    "badge": {
+      "label": "アプリ内通知、未読 {{count}} 件"
+    },
+    "summary": {
+      "unreadTotal": "未読 {{count}} 件",
+      "loading": "未読を集計中...",
+      "unavailable": "未読概要を取得できません",
+      "unavailableHint": "更新して再試行してください。"
+    },
+    "empty": {
+      "title": "通知はありません",
+      "description": "現在の条件に一致する通知はありません。"
+    },
+    "forbidden": {
+      "title": "通知を表示できません",
+      "description": "アプリ内通知の閲覧にはこのスコープの notice.read 権限が必要です。"
+    },
+    "loadMoreError": "通知の追加読み込みに失敗しました。",
+    "markError": "既読にできませんでした。",
+    "conflict": "この通知はサーバー側で変更されました。再読み込みして再試行してください。",
+    "objectKind": {
+      "requirement": "要件",
+      "handover": "引き継ぎ",
+      "gate": "ゲートチェック",
+      "acceptance": "受入",
+      "review": "レビュー",
+      "baseline": "ベースライン",
+      "change": "変更申請",
+      "iteration": "イテレーション",
+      "release": "リリース",
+      "story": "ストーリー",
+      "epic": "エピック",
+      "task": "タスク",
+      "sync": "同期",
+      "sync_record": "同期レコード",
+      "execution": "実行",
+      "agent": "Agent",
+      "event": "イベント",
+      "unknown": "オブジェクト"
     }
   }
 }

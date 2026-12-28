@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "錯誤",
+    "retry": "重試",
+    "loading": "載入中..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "解析到或設定的驗收人缺少驗收權限或不是有效的人工使用者；Agent 建立的需求需明確指定人工驗收人。",
       "EVIDENCE_REQUIRED": "本驗收需提供證據後才能記錄結論。",
       "SCOPE_MISMATCH": "需求不在所選作用域內。"
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "站內信與通知",
+      "subtitle": "查看發送給你的評審、基線確認、交接、檢查、驗收、退回、同步失敗和 Agent 失敗訊息，並跳轉至對應對象。"
+    },
+    "todo": {
+      "title": "待辦入口",
+      "description": "依類型彙總未讀訊息，選擇類型可篩選收件匣。",
+      "all": "全部訊息",
+      "empty": "目前沒有未讀訊息。"
+    },
+    "filters": {
+      "state": "閱讀狀態",
+      "all": "全部",
+      "unread": "未讀",
+      "read": "已讀",
+      "type": "訊息類型",
+      "refresh": "重新整理",
+      "refreshing": "重新整理中..."
+    },
+    "kind": {
+      "review_pending": "待評審",
+      "baseline_pending": "待基線確認",
+      "handover_pending": "待交接",
+      "gate_pending": "待檢查",
+      "acceptance_pending": "待驗收",
+      "returned": "退回",
+      "status_changed": "狀態變更",
+      "sync_failed": "同步失敗",
+      "agent_blocked": "Agent 阻塞",
+      "agent_failed": "Agent 失敗",
+      "role_unmapped": "角色未對應",
+      "unknown": "其他"
+    },
+    "state": {
+      "unread": "未讀",
+      "read": "已讀"
+    },
+    "columns": {
+      "notice": "訊息",
+      "kind": "類型",
+      "state": "狀態",
+      "createdAt": "接收時間",
+      "actions": "操作"
+    },
+    "actions": {
+      "detail": "詳情",
+      "markRead": "標記已讀",
+      "markingRead": "標記中...",
+      "jump": "跳轉處理",
+      "loadMore": "載入更多",
+      "loadingMore": "載入中...",
+      "reload": "重新載入"
+    },
+    "detail": {
+      "title": "訊息詳情",
+      "selectPrompt": "選擇一則訊息查看完整內容並跳轉至對應對象。",
+      "body": "訊息內容",
+      "recipient": "收件人",
+      "businessObject": "關聯對象",
+      "eventId": "事件編號",
+      "eventType": "事件類型（技術資訊）",
+      "source": "訊息來源（技術資訊）",
+      "occurredAt": "發生時間",
+      "receivedAt": "接收時間",
+      "readAt": "已讀時間",
+      "notRead": "未讀",
+      "noLink": "此訊息暫無可跳轉的頁面。",
+      "noPermission": "標記已讀需要 notice.read 權限，目前操作已停用。",
+      "denied": "標記已讀遭到拒絕並已記錄稽核，權限重新整理前此操作維持停用。"
+    },
+    "badge": {
+      "label": "站內信與通知，{{count}} 則未讀"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} 則未讀",
+      "loading": "正在統計未讀...",
+      "unavailable": "未讀統計不可用",
+      "unavailableHint": "請點擊重新整理後重試。"
+    },
+    "empty": {
+      "title": "目前沒有訊息",
+      "description": "目前篩選條件下沒有訊息。"
+    },
+    "forbidden": {
+      "title": "無法查看站內信",
+      "description": "查看站內信需要目前範圍內的 notice.read 權限。"
+    },
+    "loadMoreError": "載入更多訊息失敗。",
+    "markError": "標記已讀失敗。",
+    "conflict": "此訊息已在伺服器端變更，請重新載入後重試。",
+    "objectKind": {
+      "requirement": "需求",
+      "handover": "交接單",
+      "gate": "階段檢查",
+      "acceptance": "驗收單",
+      "review": "評審",
+      "baseline": "基線",
+      "change": "變更申請",
+      "iteration": "迭代",
+      "release": "版本",
+      "story": "故事",
+      "epic": "史詩",
+      "task": "任務",
+      "sync": "同步",
+      "sync_record": "同步記錄",
+      "execution": "執行",
+      "agent": "Agent",
+      "event": "事件",
+      "unknown": "對象"
     }
   }
 }

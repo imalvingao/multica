@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "Ошибка",
+    "retry": "Повторить",
+    "loading": "Загрузка..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "Внутренние уведомления",
+      "subtitle": "Просматривайте уведомления о проверке, подтверждении базовой линии, передаче, контроле, приёмке, возврате, сбое синхронизации и сбое агента, и переходите к связанному объекту."
+    },
+    "todo": {
+      "title": "Вход в задачи",
+      "description": "Непрочитанные уведомления по типам. Выберите тип, чтобы отфильтровать входящие.",
+      "all": "Все уведомления",
+      "empty": "Нет непрочитанных уведомлений."
+    },
+    "filters": {
+      "state": "Статус прочтения",
+      "all": "Все",
+      "unread": "Непрочитанные",
+      "read": "Прочитанные",
+      "type": "Тип уведомления",
+      "refresh": "Обновить",
+      "refreshing": "Обновление..."
+    },
+    "kind": {
+      "review_pending": "Ожидает проверки",
+      "baseline_pending": "Ожидает подтверждения базовой линии",
+      "handover_pending": "Ожидает передачи",
+      "gate_pending": "Ожидает контроля",
+      "acceptance_pending": "Ожидает приёмки",
+      "returned": "Возвращено",
+      "status_changed": "Статус изменён",
+      "sync_failed": "Сбой синхронизации",
+      "agent_blocked": "Агент заблокирован",
+      "agent_failed": "Сбой агента",
+      "role_unmapped": "Роль не сопоставлена",
+      "unknown": "Другое"
+    },
+    "state": {
+      "unread": "Непрочитанное",
+      "read": "Прочитанное"
+    },
+    "columns": {
+      "notice": "Уведомление",
+      "kind": "Тип",
+      "state": "Статус",
+      "createdAt": "Получено",
+      "actions": "Действия"
+    },
+    "actions": {
+      "detail": "Подробнее",
+      "markRead": "Отметить прочитанным",
+      "markingRead": "Отметка...",
+      "jump": "Открыть объект",
+      "loadMore": "Загрузить ещё",
+      "loadingMore": "Загрузка...",
+      "reload": "Перезагрузить"
+    },
+    "detail": {
+      "title": "Детали уведомления",
+      "selectPrompt": "Выберите уведомление, чтобы увидеть полный текст и перейти к связанному объекту.",
+      "body": "Сообщение",
+      "recipient": "Получатель",
+      "businessObject": "Связанный объект",
+      "eventId": "ID события",
+      "eventType": "Тип события (техническая информация)",
+      "source": "Источник (техническая информация)",
+      "occurredAt": "Произошло",
+      "receivedAt": "Получено",
+      "readAt": "Прочитано",
+      "notRead": "Не прочитано",
+      "noLink": "Для этого уведомления нет связанной страницы.",
+      "noPermission": "Для отметки уведомлений прочитанными требуется разрешение notice.read, поэтому действие недоступно.",
+      "denied": "Отметка о прочтении отклонена и занесена в аудит. Действие остаётся недоступным до обновления разрешений."
+    },
+    "badge": {
+      "label": "Внутренние уведомления, непрочитанных: {{count}}"
+    },
+    "summary": {
+      "unreadTotal": "Непрочитанных: {{count}}",
+      "loading": "Подсчёт непрочитанных...",
+      "unavailable": "Сводка непрочитанных недоступна",
+      "unavailableHint": "Обновите, чтобы повторить."
+    },
+    "empty": {
+      "title": "Уведомлений нет",
+      "description": "Нет уведомлений, соответствующих текущему фильтру."
+    },
+    "forbidden": {
+      "title": "Уведомления недоступны",
+      "description": "Для просмотра внутренних уведомлений требуется разрешение notice.read в этой области."
+    },
+    "loadMoreError": "Не удалось загрузить дополнительные уведомления.",
+    "markError": "Не удалось отметить уведомление прочитанным.",
+    "conflict": "Это уведомление изменилось на сервере. Перезагрузите список и повторите попытку.",
+    "objectKind": {
+      "requirement": "Требование",
+      "handover": "Передача",
+      "gate": "Проверка этапа",
+      "acceptance": "Приёмка",
+      "review": "Ревью",
+      "baseline": "Базовая линия",
+      "change": "Запрос изменения",
+      "iteration": "Итерация",
+      "release": "Релиз",
+      "story": "История",
+      "epic": "Эпик",
+      "task": "Задача",
+      "sync": "Синхронизация",
+      "sync_record": "Запись синхронизации",
+      "execution": "Выполнение",
+      "agent": "Агент",
+      "event": "Событие",
+      "unknown": "Объект"
     }
   }
 }

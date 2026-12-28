@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "Erro",
+    "retry": "Tentar novamente",
+    "loading": "Carregando..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "Avisos no aplicativo",
+      "subtitle": "Revise avisos de revisão, confirmação de linha de base, transferência, verificação, aceitação, devolução, falha de sincronização e falha de agente enviados a você, e pule para o objeto relacionado."
+    },
+    "todo": {
+      "title": "Entrada de tarefas",
+      "description": "Avisos não lidos agrupados por tipo. Selecione um tipo para filtrar a caixa de entrada.",
+      "all": "Todos os avisos",
+      "empty": "Nenhum aviso não lido."
+    },
+    "filters": {
+      "state": "Estado de leitura",
+      "all": "Todos",
+      "unread": "Não lidos",
+      "read": "Lidos",
+      "type": "Tipo de aviso",
+      "refresh": "Atualizar",
+      "refreshing": "Atualizando..."
+    },
+    "kind": {
+      "review_pending": "Aguardando revisão",
+      "baseline_pending": "Aguardando confirmação de linha de base",
+      "handover_pending": "Aguardando transferência",
+      "gate_pending": "Aguardando verificação",
+      "acceptance_pending": "Aguardando aceitação",
+      "returned": "Devolvido",
+      "status_changed": "Status alterado",
+      "sync_failed": "Falha na sincronização",
+      "agent_blocked": "Agente bloqueado",
+      "agent_failed": "Falha do agente",
+      "role_unmapped": "Papel não mapeado",
+      "unknown": "Outro"
+    },
+    "state": {
+      "unread": "Não lido",
+      "read": "Lido"
+    },
+    "columns": {
+      "notice": "Aviso",
+      "kind": "Tipo",
+      "state": "Estado",
+      "createdAt": "Recebido em",
+      "actions": "Ações"
+    },
+    "actions": {
+      "detail": "Detalhes",
+      "markRead": "Marcar como lido",
+      "markingRead": "Marcando...",
+      "jump": "Abrir objeto",
+      "loadMore": "Carregar mais",
+      "loadingMore": "Carregando...",
+      "reload": "Recarregar"
+    },
+    "detail": {
+      "title": "Detalhes do aviso",
+      "selectPrompt": "Selecione um aviso para ver seu conteúdo completo e pular para o objeto relacionado.",
+      "body": "Mensagem",
+      "recipient": "Destinatário",
+      "businessObject": "Objeto relacionado",
+      "eventId": "ID do evento",
+      "eventType": "Tipo de evento (técnico)",
+      "source": "Origem (técnico)",
+      "occurredAt": "Ocorrido em",
+      "receivedAt": "Recebido em",
+      "readAt": "Lido em",
+      "notRead": "Não lido",
+      "noLink": "Nenhuma página relacionada está disponível para este aviso.",
+      "noPermission": "Marcar avisos como lidos requer a permissão notice.read, por isso esta ação está desabilitada.",
+      "denied": "A marcação como lido foi negada e auditada. A ação permanece desabilitada até que as permissões sejam atualizadas."
+    },
+    "badge": {
+      "label": "Avisos no aplicativo, {{count}} não lidos"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} não lidos",
+      "loading": "Contando não lidos...",
+      "unavailable": "Resumo de não lidos indisponível",
+      "unavailableHint": "Atualize para tentar novamente."
+    },
+    "empty": {
+      "title": "Nenhum aviso",
+      "description": "Nenhum aviso corresponde ao filtro atual."
+    },
+    "forbidden": {
+      "title": "Os avisos não estão disponíveis",
+      "description": "Visualizar avisos no aplicativo requer a permissão notice.read neste escopo."
+    },
+    "loadMoreError": "Não foi possível carregar mais avisos.",
+    "markError": "Não foi possível marcar o aviso como lido.",
+    "conflict": "Este aviso mudou no servidor. Recarregue a lista e tente novamente.",
+    "objectKind": {
+      "requirement": "Requisito",
+      "handover": "Transferência",
+      "gate": "Verificação de etapa",
+      "acceptance": "Aceitação",
+      "review": "Revisão",
+      "baseline": "Linha de base",
+      "change": "Solicitação de alteração",
+      "iteration": "Iteração",
+      "release": "Versão",
+      "story": "História",
+      "epic": "Épico",
+      "task": "Tarefa",
+      "sync": "Sincronização",
+      "sync_record": "Registro de sincronização",
+      "execution": "Execução",
+      "agent": "Agente",
+      "event": "Evento",
+      "unknown": "Objeto"
     }
   }
 }

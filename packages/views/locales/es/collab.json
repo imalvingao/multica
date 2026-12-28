@@ -14,7 +14,10 @@
   },
   "scopeFixed": "Scope is fixed by the page you opened: {{scope}}.",
   "common": {
-    "selectPlaceholder": "Select an option"
+    "selectPlaceholder": "Select an option",
+    "error": "Error",
+    "retry": "Reintentar",
+    "loading": "Cargando..."
   },
   "inheritance": {
     "title": "Inheritance",
@@ -826,6 +829,118 @@
       "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
+    }
+  },
+  "notices": {
+    "page": {
+      "title": "Avisos en la aplicación",
+      "subtitle": "Revisa los avisos de revisión, confirmación de línea base, traspaso, control, aceptación, devolución, error de sincronización y error del agente enviados a ti, y salta al objeto relacionado."
+    },
+    "todo": {
+      "title": "Acceso a tareas",
+      "description": "Avisos no leídos agrupados por tipo. Selecciona un tipo para filtrar la bandeja.",
+      "all": "Todos los avisos",
+      "empty": "No hay avisos sin leer."
+    },
+    "filters": {
+      "state": "Estado de lectura",
+      "all": "Todos",
+      "unread": "No leídos",
+      "read": "Leídos",
+      "type": "Tipo de aviso",
+      "refresh": "Actualizar",
+      "refreshing": "Actualizando..."
+    },
+    "kind": {
+      "review_pending": "Pendiente de revisión",
+      "baseline_pending": "Pendiente de confirmar línea base",
+      "handover_pending": "Pendiente de traspaso",
+      "gate_pending": "Pendiente de control",
+      "acceptance_pending": "Pendiente de aceptación",
+      "returned": "Devuelto",
+      "status_changed": "Estado cambiado",
+      "sync_failed": "Error de sincronización",
+      "agent_blocked": "Agente bloqueado",
+      "agent_failed": "Error del agente",
+      "role_unmapped": "Rol sin asignar",
+      "unknown": "Otro"
+    },
+    "state": {
+      "unread": "No leído",
+      "read": "Leído"
+    },
+    "columns": {
+      "notice": "Aviso",
+      "kind": "Tipo",
+      "state": "Estado",
+      "createdAt": "Recibido",
+      "actions": "Acciones"
+    },
+    "actions": {
+      "detail": "Detalles",
+      "markRead": "Marcar como leído",
+      "markingRead": "Marcando...",
+      "jump": "Abrir objeto",
+      "loadMore": "Cargar más",
+      "loadingMore": "Cargando...",
+      "reload": "Recargar"
+    },
+    "detail": {
+      "title": "Detalles del aviso",
+      "selectPrompt": "Selecciona un aviso para ver su contenido completo y saltar al objeto relacionado.",
+      "body": "Mensaje",
+      "recipient": "Destinatario",
+      "businessObject": "Objeto relacionado",
+      "eventId": "ID del evento",
+      "eventType": "Tipo de evento (técnico)",
+      "source": "Origen (técnico)",
+      "occurredAt": "Ocurrido el",
+      "receivedAt": "Recibido el",
+      "readAt": "Leído el",
+      "notRead": "No leído",
+      "noLink": "No hay ninguna página relacionada disponible para este aviso.",
+      "noPermission": "Marcar avisos como leídos requiere el permiso notice.read, por lo que esta acción está deshabilitada.",
+      "denied": "La marca de leído fue denegada y auditada. La acción permanece deshabilitada hasta que se actualicen los permisos."
+    },
+    "badge": {
+      "label": "Avisos en la aplicación, {{count}} sin leer"
+    },
+    "summary": {
+      "unreadTotal": "{{count}} sin leer",
+      "loading": "Contando no leídos...",
+      "unavailable": "Resumen de no leídos no disponible",
+      "unavailableHint": "Actualiza para reintentar."
+    },
+    "empty": {
+      "title": "Sin avisos",
+      "description": "Ningún aviso coincide con el filtro actual."
+    },
+    "forbidden": {
+      "title": "Los avisos no están disponibles",
+      "description": "Ver avisos en la aplicación requiere el permiso notice.read en este ámbito."
+    },
+    "loadMoreError": "No se pudieron cargar más avisos.",
+    "markError": "No se pudo marcar el aviso como leído.",
+    "conflict": "Este aviso cambió en el servidor. Recarga la lista e inténtalo de nuevo.",
+    "objectKind": {
+      "requirement": "Requisito",
+      "handover": "Traspaso",
+      "gate": "Control de etapa",
+      "acceptance": "Aceptación",
+      "review": "Revisión",
+      "baseline": "Línea base",
+      "change": "Solicitud de cambio",
+      "iteration": "Iteración",
+      "release": "Versión",
+      "story": "Historia",
+      "epic": "Épica",
+      "task": "Tarea",
+      "sync": "Sincronización",
+      "sync_record": "Registro de sincronización",
+      "execution": "Ejecución",
+      "agent": "Agente",
+      "event": "Evento",
+      "unknown": "Objeto"
     }
   }
 }
