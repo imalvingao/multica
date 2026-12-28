@@ -30,11 +30,11 @@ func TestSendAndVerifySingleUseWithLogMode(t *testing.T) {
 	t.Cleanup(func() { notify.SetLogHook(nil) })
 
 	s := New(pool, notify.NewDispatcher())
-	target := "verify-" + strings.ReplaceAll(t.Name(), "/", "-") + "@example.test"
+	target := "verify-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")) + "@example.test"
 	purpose := "tenant_apply_email"
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
 	})
 
 	res, err := s.Send(ctx, "email", target, purpose, "req-test-1")
@@ -74,8 +74,8 @@ func TestSendDeliveryFailureRollsBackForImmediateRetry(t *testing.T) {
 	target := "+8613800000999"
 	purpose := "tenant_apply_phone"
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
-		_, _ = pool.Exec(ctx, `DELETE FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose)
+		_, _ = pool.Exec(ctx, `DELETE FROM tenant_verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose)
 	})
 
 	bad := notify.NewDispatcherWithConfig(notify.Config{
@@ -86,10 +86,10 @@ func TestSendDeliveryFailureRollsBackForImmediateRetry(t *testing.T) {
 		t.Fatal("expected delivery failure for unsupported sms provider")
 	}
 	var codes, throttles int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&codes); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_code WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&codes); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&throttles); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tenant_verification_throttle WHERE target=$1 AND purpose=$2`, target, purpose).Scan(&throttles); err != nil {
 		t.Fatal(err)
 	}
 	if codes != 0 || throttles != 0 {

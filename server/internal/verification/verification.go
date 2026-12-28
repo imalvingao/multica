@@ -53,7 +53,26 @@ var (
 	ErrRateLimited = &Error{http.StatusTooManyRequests, "rate_limited", "too many verification code requests; try again later"}
 	ErrBadChannel  = &Error{http.StatusUnprocessableEntity, "validation_failed", "channel must be email or phone"}
 	ErrBadTarget   = &Error{http.StatusUnprocessableEntity, "validation_failed", "invalid verification target"}
+	ErrBadPurpose  = &Error{http.StatusUnprocessableEntity, "validation_failed", "invalid verification purpose"}
 )
+
+// tenantPurposes lists the purposes owned by tenant onboarding and tenant
+// contact verification. They live in dedicated tenant_* tables so upstream
+// verification_code keeps its own purpose constraint.
+var tenantPurposes = map[string]struct{}{
+	PurposeTenantApplyEmail:   {},
+	PurposeTenantApplyPhone:   {},
+	PurposeTenantContactEmail: {},
+	PurposeTenantContactPhone: {},
+}
+
+func validateTenantPurpose(purpose string) (string, error) {
+	purpose = strings.TrimSpace(purpose)
+	if _, ok := tenantPurposes[purpose]; !ok {
+		return "", ErrBadPurpose
+	}
+	return purpose, nil
+}
 
 // Result is returned by Send.
 type Result struct {
@@ -132,9 +151,9 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	if err != nil {
 		return Result{}, err
 	}
-	purpose = strings.TrimSpace(purpose)
-	if purpose == "" {
-		return Result{}, ErrBadTarget
+	purpose, err = validateTenantPurpose(purpose)
+	if err != nil {
+		return Result{}, err
 	}
 	now := s.now()
 	code := generateCode()
@@ -149,7 +168,7 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO verification_throttle (channel, target, purpose, window_start, send_count)
+		INSERT INTO tenant_verification_throttle (channel, target, purpose, window_start, send_count)
 		VALUES ($1, $2, $3, now(), 0)
 		ON CONFLICT (channel, target, purpose) DO NOTHING
 	`, channel, target, purpose); err != nil {
@@ -158,14 +177,14 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	var sendCount int
 	var windowStart time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT send_count, window_start FROM verification_throttle
+		SELECT send_count, window_start FROM tenant_verification_throttle
 		WHERE channel=$1 AND target=$2 AND purpose=$3 FOR UPDATE
 	`, channel, target, purpose).Scan(&sendCount, &windowStart); err != nil {
 		return Result{}, err
 	}
 	var lastSent *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT max(created_at) FROM verification_code
+		SELECT max(created_at) FROM tenant_verification_code
 		WHERE channel=$1 AND target=$2 AND purpose=$3
 	`, channel, target, purpose).Scan(&lastSent); err != nil {
 		return Result{}, err
@@ -180,7 +199,7 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	}
 	var recent int
 	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM verification_code
+		SELECT count(*) FROM tenant_verification_code
 		WHERE channel=$1 AND target=$2 AND purpose=$3 AND created_at > $4
 	`, channel, target, purpose, now.Add(-24*time.Hour)).Scan(&recent); err != nil {
 		return Result{}, err
@@ -190,20 +209,20 @@ func (s *Service) Send(ctx context.Context, channel, target, purpose, requestID 
 	}
 	// Invalidate older unused codes so only the newest one can verify.
 	if _, err := tx.Exec(ctx, `
-		UPDATE verification_code SET used = true
+		UPDATE tenant_verification_code SET used = true
 		WHERE channel=$1 AND target=$2 AND purpose=$3 AND used = false
 	`, channel, target, purpose); err != nil {
 		return Result{}, err
 	}
 	expiresAt := now.Add(CodeTTL)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO verification_code (email, channel, target, purpose, code, code_hash, expires_at, used, attempts)
-		VALUES ($1, $2, $3, $4, '', $5, $6, false, 0)
-	`, target, channel, target, purpose, hash, expiresAt); err != nil {
+		INSERT INTO tenant_verification_code (channel, target, purpose, code_hash, expires_at, used, attempts)
+		VALUES ($1, $2, $3, $4, $5, false, 0)
+	`, channel, target, purpose, hash, expiresAt); err != nil {
 		return Result{}, err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE verification_throttle SET
+		UPDATE tenant_verification_throttle SET
 			send_count = CASE WHEN window_start < $4 THEN 1 ELSE send_count + 1 END,
 			window_start = CASE WHEN window_start < $4 THEN $5 ELSE window_start END,
 			updated_at = $5
@@ -259,6 +278,10 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	if err != nil {
 		return err
 	}
+	purpose, err = validateTenantPurpose(purpose)
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(code) == "" {
 		return ErrInvalidCode
 	}
@@ -272,7 +295,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO verification_throttle (channel, target, purpose, window_start, send_count)
+		INSERT INTO tenant_verification_throttle (channel, target, purpose, window_start, send_count)
 		VALUES ($1, $2, $3, now(), 0)
 		ON CONFLICT (channel, target, purpose) DO NOTHING
 	`, channel, target, purpose); err != nil {
@@ -281,7 +304,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	var failures int
 	var lockedUntil *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT consecutive_failures, locked_until FROM verification_throttle
+		SELECT consecutive_failures, locked_until FROM tenant_verification_throttle
 		WHERE channel=$1 AND target=$2 AND purpose=$3 FOR UPDATE
 	`, channel, target, purpose).Scan(&failures, &lockedUntil); err != nil {
 		return err
@@ -301,7 +324,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	var attempts int
 	err = tx.QueryRow(ctx, `
 		SELECT id::text, code_hash, expires_at, used, attempts
-		FROM verification_code
+		FROM tenant_verification_code
 		WHERE channel=$1 AND target=$2 AND purpose=$3
 		ORDER BY created_at DESC LIMIT 1 FOR UPDATE
 	`, channel, target, purpose).Scan(&id, &storedHash, &expiresAt, &used, &attempts)
@@ -323,7 +346,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 		return ErrUsed
 	}
 	if !expiresAt.After(now) {
-		if _, err := tx.Exec(ctx, `UPDATE verification_code SET used = true WHERE id=$1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tenant_verification_code SET used = true WHERE id=$1`, id); err != nil {
 			return err
 		}
 		if err := audit.Record(ctx, tx, audit.Event{Category: audit.CategoryVerification, Action: "verification.failed", ActorType: audit.ActorTypeFromContext(ctx), ActorID: audit.ActorIDFromContext(ctx), TargetType: "verification", TargetID: id, Result: audit.ResultDenied, ReasonCode: "expired", Metadata: map[string]any{"channel": channel, "target": masked, "purpose": purpose}, RequestID: requestID}); err != nil {
@@ -333,7 +356,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	}
 	if attempts >= MaxAttempts {
 		lockUntil := now.Add(LockDuration)
-		if _, err := tx.Exec(ctx, `UPDATE verification_throttle SET locked_until=$4, updated_at=$5 WHERE channel=$1 AND target=$2 AND purpose=$3`, channel, target, purpose, lockUntil, now); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tenant_verification_throttle SET locked_until=$4, updated_at=$5 WHERE channel=$1 AND target=$2 AND purpose=$3`, channel, target, purpose, lockUntil, now); err != nil {
 			return err
 		}
 		if err := audit.Record(ctx, tx, audit.Event{Category: audit.CategoryVerification, Action: "verification.failed", ActorType: audit.ActorTypeFromContext(ctx), ActorID: audit.ActorIDFromContext(ctx), TargetType: "verification", TargetID: id, Result: audit.ResultDenied, ReasonCode: "attempts_exceeded", Metadata: map[string]any{"channel": channel, "target": masked, "purpose": purpose}, RequestID: requestID}); err != nil {
@@ -343,7 +366,7 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 	}
 
 	if !auth.VerifyVerificationCodeHashForChannel(channel, purpose, target, code, storedHash) {
-		if _, err := tx.Exec(ctx, `UPDATE verification_code SET attempts = attempts + 1 WHERE id=$1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tenant_verification_code SET attempts = attempts + 1 WHERE id=$1`, id); err != nil {
 			return err
 		}
 		if err := recordFailure(ctx, tx, channel, target, purpose, failures, masked, requestID, "invalid", id); err != nil {
@@ -355,11 +378,11 @@ func (s *Service) Verify(ctx context.Context, channel, target, purpose, code, re
 		return commitErr(ctx, tx, ErrInvalidCode)
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE verification_code SET used = true, attempts = attempts + 1 WHERE id=$1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE tenant_verification_code SET used = true, attempts = attempts + 1 WHERE id=$1`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE verification_throttle SET consecutive_failures = 0, locked_until = NULL, updated_at = $4
+		UPDATE tenant_verification_throttle SET consecutive_failures = 0, locked_until = NULL, updated_at = $4
 		WHERE channel=$1 AND target=$2 AND purpose=$3
 	`, channel, target, purpose, now); err != nil {
 		return err
@@ -379,7 +402,7 @@ func recordFailure(ctx context.Context, tx pgx.Tx, channel, target, purpose stri
 		lockUntil = &t
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE verification_throttle
+		UPDATE tenant_verification_throttle
 		SET consecutive_failures = $4, locked_until = COALESCE($5, locked_until), updated_at = $6
 		WHERE channel=$1 AND target=$2 AND purpose=$3
 	`, channel, target, purpose, newFailures, lockUntil, now); err != nil {

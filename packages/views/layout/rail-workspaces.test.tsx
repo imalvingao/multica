@@ -3,6 +3,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { renderWithI18n } from "../test/i18n";
 import { RailWorkspaces } from "./rail-workspaces";
+import { registerTenantViews } from "../tenant/register";
 
 type Ws = { id: string; name: string; slug: string; avatar_url: string | null; pinned_at?: string | null };
 
@@ -101,6 +102,7 @@ const openMenu = async () => {
 };
 
 beforeEach(() => {
+  registerTenantViews();
   state.workspaces = [ws(1), ws(2)];
   state.tenants = [];
   state.tenantMode = "legacy";

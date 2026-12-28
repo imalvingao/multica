@@ -1288,8 +1288,8 @@ func TestOnboardingPhoneVerificationSendAndVerify(t *testing.T) {
 		t.Fatalf("create onboarding application: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM verification_code WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM verification_throttle WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant_verification_throttle WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant WHERE id=$1::uuid`, appID)
 	})
 

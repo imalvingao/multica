@@ -21,6 +21,10 @@ import {
 } from "@multica/ui/components/ui/select";
 import { useAuthStore } from "@multica/core/auth";
 import { paths } from "@multica/core/paths";
+import {
+  tenantSectionPath,
+  type TenantConsoleSection,
+} from "@multica/core/tenant/entries";
 import { myTenantsOptions, tenantDetailOptions } from "@multica/core/tenant/queries";
 import type { MyTenantDetail } from "@multica/core/tenant/schema";
 import { switchTenant } from "@multica/core/tenant/store";
@@ -35,16 +39,7 @@ import {
   TenantStatusBadge,
 } from "./shared";
 
-export type TenantSection =
-  | "overview"
-  | "directory"
-  | "members"
-  | "invitations"
-  | "workspaces"
-  | "agents"
-  | "audit"
-  | "migration"
-  | "settings";
+export type TenantSection = TenantConsoleSection;
 
 export interface TenantShellContext {
   tenant: MyTenantDetail;
@@ -216,30 +211,30 @@ export function TenantConsoleShell({
   const isRestricted = tenant.my_role === null && isActive;
 
   const navItems: Array<{ key: TenantSection; href: string; label: string }> = [
-    { key: "overview", href: paths.tenant(tenantId), label: t(($) => $.nav.overview) },
-    { key: "directory", href: paths.tenantDirectory(tenantId), label: t(($) => $.nav.directory) },
+    { key: "overview", href: tenantSectionPath(tenantId, "overview"), label: t(($) => $.nav.overview) },
+    { key: "directory", href: tenantSectionPath(tenantId, "directory"), label: t(($) => $.nav.directory) },
   ];
   if (isAdmin) {
     navItems.push(
-      { key: "members", href: paths.tenantMembers(tenantId), label: t(($) => $.nav.members) },
+      { key: "members", href: tenantSectionPath(tenantId, "members"), label: t(($) => $.nav.members) },
       {
         key: "invitations",
-        href: paths.tenantInvitations(tenantId),
+        href: tenantSectionPath(tenantId, "invitations"),
         label: t(($) => $.nav.invitations),
       },
     );
   }
   navItems.push(
-    { key: "workspaces", href: paths.tenantWorkspaces(tenantId), label: t(($) => $.nav.workspaces) },
-    { key: "agents", href: paths.tenantAgents(tenantId), label: t(($) => $.nav.agents) },
+    { key: "workspaces", href: tenantSectionPath(tenantId, "workspaces"), label: t(($) => $.nav.workspaces) },
+    { key: "agents", href: tenantSectionPath(tenantId, "agents"), label: t(($) => $.nav.agents) },
   );
   if (isAdmin) {
     navItems.push(
-      { key: "migration", href: paths.tenantMigration(tenantId), label: t(($) => $.nav.migration) },
-      { key: "audit", href: paths.tenantAudit(tenantId), label: t(($) => $.tenant.auditTitle) },
+      { key: "migration", href: tenantSectionPath(tenantId, "migration"), label: t(($) => $.nav.migration) },
+      { key: "audit", href: tenantSectionPath(tenantId, "audit"), label: t(($) => $.tenant.auditTitle) },
     );
   }
-  navItems.push({ key: "settings", href: paths.tenantSettings(tenantId), label: t(($) => $.nav.settings) });
+  navItems.push({ key: "settings", href: tenantSectionPath(tenantId, "settings"), label: t(($) => $.nav.settings) });
 
   return (
     <div className="flex min-h-full flex-col bg-background">
