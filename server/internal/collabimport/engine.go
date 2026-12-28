@@ -10,11 +10,14 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1390,13 +1393,36 @@ func isXMLMediaType(mediaType string) bool {
 }
 
 // looksLikeSVGContent rejects SVG documents by inspecting the actual bytes
-// regardless of the declared content type or filename extension. The XML root
-// check catches standard and namespace-prefixed SVG roots; the bounded head
-// scan is a fallback for malformed or non-UTF-8 markup and inline SVG.
+// regardless of the declared content type, filename extension, or Unicode
+// encoding. It checks the raw UTF-8 bytes plus UTF-16/UTF-32 decoded candidates,
+// then evaluates both the XML root element and a bounded head scan.
 func looksLikeSVGContent(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
+	candidates := [][]byte{
+		data,
+		bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}),
+	}
+	prefix := data
+	if len(prefix) > 8192 {
+		prefix = prefix[:8192]
+	}
+	candidates = append(candidates,
+		decodeUTF16Text(prefix, false),
+		decodeUTF16Text(prefix, true),
+		decodeUTF32Text(prefix, false),
+		decodeUTF32Text(prefix, true),
+	)
+	for _, candidate := range candidates {
+		if len(candidate) > 0 && svgBytesLookLikeSVG(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func svgBytesLookLikeSVG(data []byte) bool {
 	if xmlRootIsSVG(data) {
 		return true
 	}
@@ -1426,9 +1452,63 @@ func looksLikeSVGContent(data []byte) bool {
 	return false
 }
 
+func decodeUTF16Text(data []byte, bigEndian bool) []byte {
+	if len(data) < 2 {
+		return nil
+	}
+	data = data[:len(data)-len(data)%2]
+	units := make([]uint16, 0, len(data)/2)
+	for i := 0; i < len(data); i += 2 {
+		var unit uint16
+		if bigEndian {
+			unit = uint16(data[i])<<8 | uint16(data[i+1])
+		} else {
+			unit = uint16(data[i]) | uint16(data[i+1])<<8
+		}
+		if len(units) == 0 && unit == 0xFEFF {
+			continue
+		}
+		units = append(units, unit)
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	return []byte(string(utf16.Decode(units)))
+}
+
+func decodeUTF32Text(data []byte, bigEndian bool) []byte {
+	n := len(data) - len(data)%4
+	if n < 4 {
+		return nil
+	}
+	var out strings.Builder
+	for i := 0; i < n; i += 4 {
+		var cp uint32
+		if bigEndian {
+			cp = uint32(data[i])<<24 | uint32(data[i+1])<<16 | uint32(data[i+2])<<8 | uint32(data[i+3])
+		} else {
+			cp = uint32(data[i]) | uint32(data[i+1])<<8 | uint32(data[i+2])<<16 | uint32(data[i+3])<<24
+		}
+		if i == 0 && cp == 0xFEFF {
+			continue
+		}
+		if cp > utf8.MaxRune || (cp >= 0xD800 && cp <= 0xDFFF) {
+			continue
+		}
+		out.WriteRune(rune(cp))
+	}
+	if out.Len() == 0 {
+		return nil
+	}
+	return []byte(out.String())
+}
+
 func xmlRootIsSVG(data []byte) bool {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
+	dec.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
 	for {
 		tok, err := dec.Token()
 		if err != nil {

@@ -1,12 +1,14 @@
 package collabimport
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/multica-ai/multica/server/internal/collabv1"
 )
@@ -399,7 +401,46 @@ func TestContentTypeCompatible(t *testing.T) {
 	}
 }
 
+func encodeUTF16(s string, order binary.ByteOrder, bom bool) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 0, (len(units)+1)*2)
+	add := func(unit uint16) {
+		var b [2]byte
+		order.PutUint16(b[:], unit)
+		out = append(out, b[:]...)
+	}
+	if bom {
+		add(0xFEFF)
+	}
+	for _, unit := range units {
+		add(unit)
+	}
+	return out
+}
+
+func encodeUTF32(s string, order binary.ByteOrder, bom bool) []byte {
+	runes := []rune(s)
+	out := make([]byte, 0, (len(runes)+1)*4)
+	add := func(cp uint32) {
+		var b [4]byte
+		order.PutUint32(b[:], cp)
+		out = append(out, b[:]...)
+	}
+	if bom {
+		add(0xFEFF)
+	}
+	for _, r := range runes {
+		add(uint32(r))
+	}
+	return out
+}
+
 func TestLooksLikeSVGContent(t *testing.T) {
+	svg := `<?xml version="1.0" encoding="UTF-16"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`
+	svgLE := strings.Replace(svg, `encoding="UTF-16"`, `encoding="UTF-16LE"`, 1)
+	svgBE := strings.Replace(svg, `encoding="UTF-16"`, `encoding="UTF-16BE"`, 1)
+	prefixedSVG := `<?xml version="1.0" encoding="UTF-16"?><s:svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></s:svg>`
+	plainText := "Synthetic legacy requirement attachment.\n"
 	cases := []struct {
 		name string
 		data []byte
@@ -411,7 +452,23 @@ func TestLooksLikeSVGContent(t *testing.T) {
 		{"arbitrary prefix svg namespace", []byte(`<s:svg xmlns:s="http://www.w3.org/2000/svg"></s:svg>`), true},
 		{"svg doctype", []byte(`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><root></root>`), true},
 		{"malformed svg markup", []byte(`<svg xmlns="http://www.w3.org/2000/svg"><unclosed`), true},
-		{"plain text", []byte("Synthetic legacy requirement attachment.\n"), false},
+		{"utf16le bom svg", encodeUTF16(svg, binary.LittleEndian, true), true},
+		{"utf16be bom svg", encodeUTF16(svg, binary.BigEndian, true), true},
+		{"utf16le no bom svg", encodeUTF16(svg, binary.LittleEndian, false), true},
+		{"utf16be no bom svg", encodeUTF16(svg, binary.BigEndian, false), true},
+		{"utf16le declared encoding svg", encodeUTF16(svgLE, binary.LittleEndian, true), true},
+		{"utf16be declared encoding svg", encodeUTF16(svgBE, binary.BigEndian, true), true},
+		{"utf16le prefixed svg", encodeUTF16(prefixedSVG, binary.LittleEndian, true), true},
+		{"utf16be prefixed svg", encodeUTF16(prefixedSVG, binary.BigEndian, true), true},
+		{"utf32le bom svg", encodeUTF32(svg, binary.LittleEndian, true), true},
+		{"utf32be bom svg", encodeUTF32(svg, binary.BigEndian, true), true},
+		{"utf32le no bom svg", encodeUTF32(svg, binary.LittleEndian, false), true},
+		{"utf32be no bom svg", encodeUTF32(svg, binary.BigEndian, false), true},
+		{"plain text", []byte(plainText), false},
+		{"utf16le plain text", encodeUTF16(plainText, binary.LittleEndian, true), false},
+		{"utf16be plain text", encodeUTF16(plainText, binary.BigEndian, true), false},
+		{"utf32le plain text", encodeUTF32(plainText, binary.LittleEndian, true), false},
+		{"utf32be plain text", encodeUTF32(plainText, binary.BigEndian, true), false},
 		{"html without svg", []byte(`<html><body>not svg</body></html>`), false},
 		{"similar element name", []byte(`<svgification>plain text</svgification>`), false},
 		{"json", []byte(`{"svg":"text"}`), false},

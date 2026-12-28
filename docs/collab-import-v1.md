@@ -107,8 +107,9 @@ the item rather than creating partial permissions.
 
 File checks require non-empty base64, at most 50 MB, matching declared size and
 SHA-256, no SVG filename, declared media type, or actual SVG content
-(regardless of extension or a generic `application/octet-stream` declaration),
-and a declared content type compatible with sniffed content.
+(regardless of extension, a generic `application/octet-stream` declaration, or
+UTF-16/UTF-32 encoding), and a declared content type compatible with sniffed
+content.
 
 ## Commands
 

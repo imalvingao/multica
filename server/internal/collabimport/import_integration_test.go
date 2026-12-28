@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -828,6 +829,7 @@ func TestImportIntegration(t *testing.T) {
 		seedImportFixture(t, pool, ids)
 		sample := baseSample()
 		manifest := baseManifest(ids)
+		svgText := `<?xml version="1.0" encoding="UTF-16"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`
 		disguised := []SourceFile{
 			{
 				OldID:          "legacy-file-octet-dat",
@@ -856,6 +858,41 @@ func TestImportIntegration(t *testing.T) {
 				Filename:       "legacy-icon.txt",
 				ContentType:    "image/svg+xml; charset=utf-8",
 				ContentBase64:  base64.StdEncoding.EncodeToString([]byte("not really svg")),
+			},
+			{
+				OldID:          "legacy-file-utf16le-octet",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram-utf16.bin",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString(encodeUTF16(svgText, binary.LittleEndian, true)),
+			},
+			{
+				OldID:          "legacy-file-utf16be-text",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram-utf16be.txt",
+				ContentType:    "text/plain",
+				ContentBase64:  base64.StdEncoding.EncodeToString(encodeUTF16(svgText, binary.BigEndian, true)),
+			},
+			{
+				OldID:          "legacy-file-utf16le-text-nobom",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram-utf16le.txt",
+				ContentType:    "text/plain",
+				ContentBase64:  base64.StdEncoding.EncodeToString(encodeUTF16(svgText, binary.LittleEndian, false)),
+			},
+			{
+				OldID:          "legacy-file-utf32le-octet",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram-utf32.bin",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString(encodeUTF32(svgText, binary.LittleEndian, true)),
+			},
+			{
+				OldID:          "legacy-file-utf32be-octet",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-diagram-utf32be.dat",
+				ContentType:    "application/octet-stream",
+				ContentBase64:  base64.StdEncoding.EncodeToString(encodeUTF32(svgText, binary.BigEndian, true)),
 			},
 		}
 		sample.Files = append(sample.Files, disguised...)
