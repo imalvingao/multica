@@ -25,11 +25,13 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = Object.freeze({
   appUrl: "http://alvin-ai-thoru:3000",
 });
 
+// Local dev target for an explicit localhost API override; packaged builds
+// use DEFAULT_RUNTIME_CONFIG above.
 const LOCAL_DEV_RUNTIME_CONFIG: RuntimeConfig = Object.freeze({
   schemaVersion: 1,
-  apiUrl: "http://alvin-ai-thoru:8080",
-  wsUrl: "ws://alvin-ai-thoru:8080/ws",
-  appUrl: "http://alvin-ai-thoru:3000",
+  apiUrl: "http://localhost:8080",
+  wsUrl: "ws://localhost:8080/ws",
+  appUrl: "http://localhost:3000",
 });
 
 export interface RuntimeConfigEnv {
