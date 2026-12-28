@@ -2,9 +2,11 @@ package collabv1
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/multica-ai/multica/server/internal/audit"
 )
 
@@ -80,12 +82,36 @@ func (s *MemoryAuditSink) Reset() {
 }
 
 // PGAuditSink writes collaboration audit records to the existing audit table
-// through audit.Record. It is saturated only with desensitized fields.
+// through audit.Record. It is saturated only with desensitized fields. Write
+// failures are logged through Logger (slog.Default when nil) so a missing
+// security audit row is observable rather than silently dropped.
 type PGAuditSink struct {
-	DB audit.Execer
+	DB     audit.Execer
+	Logger *slog.Logger
 }
 
-func NewDBAuditSink(db audit.Execer) *PGAuditSink { return &PGAuditSink{DB: db} }
+func NewDBAuditSink(db audit.Execer) *PGAuditSink { return &PGAuditSink{DB: bindTxExecer(db)} }
+
+type contextTxExecer struct {
+	db audit.Execer
+}
+
+func bindTxExecer(db audit.Execer) audit.Execer {
+	if db == nil {
+		return nil
+	}
+	if _, ok := db.(*contextTxExecer); ok {
+		return db
+	}
+	return &contextTxExecer{db: db}
+}
+
+func (e *contextTxExecer) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if tx := contextTxFrom(ctx); tx != nil {
+		return tx.Exec(ctx, sql, args...)
+	}
+	return e.db.Exec(ctx, sql, args...)
+}
 
 func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 	if s == nil || s.DB == nil {
@@ -103,7 +129,7 @@ func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 	if actorType == "" {
 		actorType = audit.ActorUser
 	}
-	_ = audit.Record(ctx, s.DB, audit.Event{
+	err := audit.Record(ctx, s.DB, audit.Event{
 		OccurredAt:  rec.OccurredAt,
 		TenantID:    rec.TenantID,
 		WorkspaceID: rec.WorkspaceID,
@@ -120,6 +146,18 @@ func (s *PGAuditSink) Record(ctx context.Context, rec AuditRecord) {
 		RequestID:   rec.RequestID,
 		IP:          rec.IP,
 	})
+	if err != nil {
+		logger := s.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.ErrorContext(ctx, "collab audit record write failed",
+			"category", category,
+			"action", rec.Action,
+			"result", rec.Result,
+			"target_type", targetType,
+			"error", err)
+	}
 }
 
 // ---- idempotency ----
@@ -142,9 +180,9 @@ type IdempotencyStore interface {
 	// or a concurrent in-flight request with the same key.
 	Begin(ctx context.Context, tenantID, key, fingerprint string) (*IdempotencyRecord, *Error)
 	// Complete stores the handler response. Non-2xx responses release the key.
-	Complete(ctx context.Context, tenantID, key, fingerprint string, status int, contentType string, body []byte)
+	Complete(ctx context.Context, tenantID, key, fingerprint string, status int, contentType string, body []byte) *Error
 	// Abort releases a reservation without storing a result.
-	Abort(ctx context.Context, tenantID, key, fingerprint string)
+	Abort(ctx context.Context, tenantID, key, fingerprint string) *Error
 }
 
 type idempotencyEntry struct {
@@ -185,17 +223,17 @@ func (s *MemoryIdempotencyStore) Begin(_ context.Context, tenantID, key, fingerp
 	return &replay, nil
 }
 
-func (s *MemoryIdempotencyStore) Complete(_ context.Context, tenantID, key, fingerprint string, status int, contentType string, body []byte) {
+func (s *MemoryIdempotencyStore) Complete(_ context.Context, tenantID, key, fingerprint string, status int, contentType string, body []byte) *Error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mapKey := idempotencyMapKey(tenantID, key)
 	entry, ok := s.entries[mapKey]
 	if !ok || entry.fingerprint != fingerprint {
-		return
+		return nil
 	}
 	if status < 200 || status >= 300 {
 		delete(s.entries, mapKey)
-		return
+		return nil
 	}
 	entry.done = true
 	entry.record = IdempotencyRecord{
@@ -204,13 +242,15 @@ func (s *MemoryIdempotencyStore) Complete(_ context.Context, tenantID, key, fing
 		ContentType: contentType,
 		Body:        append([]byte(nil), body...),
 	}
+	return nil
 }
 
-func (s *MemoryIdempotencyStore) Abort(_ context.Context, tenantID, key, fingerprint string) {
+func (s *MemoryIdempotencyStore) Abort(_ context.Context, tenantID, key, fingerprint string) *Error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mapKey := idempotencyMapKey(tenantID, key)
 	if entry, ok := s.entries[mapKey]; ok && entry.fingerprint == fingerprint && !entry.done {
 		delete(s.entries, mapKey)
 	}
+	return nil
 }

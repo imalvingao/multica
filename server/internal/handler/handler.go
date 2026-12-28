@@ -293,6 +293,21 @@ type Handler struct {
 	// authenticated REST group. Implementation slices register contract
 	// endpoints onto it.
 	CollabV1 *collabv1.Router
+	// CollabV1GateConfig is the trusted server-side gate configuration source
+	// owned by the template/gate slice. Nil means no gate is exempt, no node
+	// mode override applies and resolution evaluates gate.vote.
+	CollabV1GateConfig collabv1.GateConfigReader
+	// CollabV1Requirements is the authoritative requirement read port owned by
+	// the requirement slice (T-01a integration). Nil fails closed for people
+	// resolution and nomination routes until the upstream reader is wired.
+	CollabV1Requirements collabv1.RequirementReader
+	// CollabV1ReleaseContent is the authoritative reader for non-iteration
+	// release content references (baseline, change, story, fix). Nil fails
+	// closed for writes that reference those kinds and hides them on reads.
+	CollabV1ReleaseContent collabv1.ReleaseContentReader
+	// CollabV1SyncWorker consumes execution-destination outbox rows and applies
+	// immutable planning events to read-only execution projections.
+	CollabV1SyncWorker *collabv1.SyncWorker
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

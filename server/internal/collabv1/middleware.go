@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/middleware"
 )
 
@@ -22,6 +23,36 @@ type Deps struct {
 	Policies    PolicyStore
 	Idempotency IdempotencyStore
 	Audit       AuditSink
+	// People is the people-organization store used by the slice-04 routes.
+	// Nil defaults to an in-memory store.
+	People PeopleStore
+	// GateConfig supplies server-side gate configuration (check-exempt flag,
+	// multi-assignee mode override and trusted operation action) to the role
+	// resolver. Nil means no gate is exempt, no node mode override applies, and
+	// the action defaults to gate.vote.
+	GateConfig GateConfigReader
+	// Requirements is the authoritative requirement read port used by resolve
+	// isolation, requirement nomination endpoints and iteration requirement
+	// reference validation. Nil fails closed.
+	Requirements RequirementReader
+	// ReleaseContent resolves release content references owned by domains
+	// outside the planning slice (baseline, change, story, fix). Nil fails
+	// closed for writes that include those reference kinds.
+	ReleaseContent ReleaseContentReader
+	// Planning is the iteration/release master store used by the slice-05
+	// routes. Nil defaults to an in-memory store.
+	Planning PlanningStore
+	// Sync is the sync record and execution projection store. Nil defaults to
+	// the planning store's sync provider when available, otherwise an empty
+	// in-memory store.
+	Sync SyncStore
+	// ReleaseGates reports unfinished required execution gates on a release for
+	// merge/acceptance gate responses. Nil means no gate items are configured.
+	ReleaseGates ReleaseGateReader
+	// PolicyAdmin is the explicit policy administration store. Nil defaults to
+	// the in-memory policy store backing Policies when it supports admin CRUD,
+	// otherwise an empty in-memory store.
+	PolicyAdmin PolicyAdminStore
 	// TenantModeOn reports whether the tenant-aware collaboration domain is
 	// available. Nil enables it; production passes the tenant mode check so
 	// legacy mode closes the new domain.
@@ -48,9 +79,13 @@ type RouteSpec struct {
 // Router mounts the collaboration v1 subrouter with the unified identity
 // middleware and registers routes whose guards enforce the contract.
 type Router struct {
-	r     chi.Router
-	deps  Deps
-	authz *Authorizer
+	r        chi.Router
+	deps     Deps
+	authz    *Authorizer
+	people   *PeopleService
+	planning *PlanningService
+	policy   *PolicyService
+	sync     *SyncService
 }
 
 // Mount attaches /api/collab/v1 to r. The caller must already have run the
@@ -70,6 +105,19 @@ func Mount(r chi.Router, deps Deps) *Router {
 	if deps.Audit == nil {
 		deps.Audit = NopAuditSink{}
 	}
+	if deps.People == nil {
+		deps.People = NewMemoryPeopleStore()
+	}
+	if deps.Planning == nil {
+		deps.Planning = NewMemoryPlanningStore()
+	}
+	if deps.PolicyAdmin == nil {
+		if admin, ok := deps.Policies.(PolicyAdminStore); ok {
+			deps.PolicyAdmin = admin
+		} else {
+			deps.PolicyAdmin = NewMemoryPolicyStore()
+		}
+	}
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -77,16 +125,36 @@ func Mount(r chi.Router, deps Deps) *Router {
 	if deps.TenantModeOn != nil {
 		tenantModeOn = deps.TenantModeOn
 	}
-	rt := &Router{
-		deps: deps,
-		authz: &Authorizer{
-			Directory:    deps.Directory,
-			Policies:     deps.Policies,
-			Audit:        deps.Audit,
-			TenantModeOn: tenantModeOn(),
-			Now:          deps.Now,
-		},
+	authz := &Authorizer{
+		Directory:    deps.Directory,
+		Policies:     deps.Policies,
+		Audit:        deps.Audit,
+		TenantModeOn: tenantModeOn(),
+		Now:          deps.Now,
 	}
+	rt := &Router{
+		deps:     deps,
+		authz:    authz,
+		people:   NewPeopleService(authz, deps.People, deps.GateConfig, deps.Requirements, deps.Now),
+		planning: NewPlanningService(authz, deps.Planning, deps.Requirements, deps.ReleaseContent, deps.Now),
+		policy:   NewPolicyService(authz, deps.PolicyAdmin, deps.Now),
+	}
+	if deps.Sync == nil {
+		if provider, ok := deps.Planning.(interface{ SyncStore() SyncStore }); ok {
+			deps.Sync = provider.SyncStore()
+		}
+	}
+	if deps.Sync == nil {
+		deps.Sync = NewMemorySyncStore()
+	}
+	rt.deps = deps
+	if memSync, ok := deps.Sync.(*MemorySyncStore); ok {
+		if memPlanning, ok := deps.Planning.(*MemoryPlanningStore); ok {
+			memSync.SetPlanningMirror(memPlanning)
+		}
+	}
+	rt.sync = NewSyncService(authz, deps.Sync, rt.planning, deps.Now)
+	rt.sync.releaseGates = deps.ReleaseGates
 	r.Route(APIPrefix, func(sub chi.Router) {
 		sub.Use(rt.requireIdentity)
 		rt.r = sub
@@ -238,15 +306,24 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			// decode it strictly after the guard passes.
 			var rawBody []byte
 			needsBody := spec.Write || spec.ScopeFrom == ScopeFromBody || spec.BodyProto != nil
+			multipartUpload := isMultipartAttachmentRequest(spec.Method, spec.Path, r.Header.Get("Content-Type"))
+			bodyLimit := int64(MaxBodyBytes)
+			if multipartUpload {
+				bodyLimit = int64(MaxAttachmentBodyBytes)
+			}
 			if needsBody {
-				limited := io.LimitReader(r.Body, MaxBodyBytes+1)
+				limited := io.LimitReader(r.Body, bodyLimit+1)
 				data, readErr := io.ReadAll(limited)
 				if readErr != nil {
 					WriteError(w, r, ErrInvalidField("", "request body could not be read"))
 					return
 				}
-				if len(data) > MaxBodyBytes {
-					WriteError(w, r, ErrInvalidField("", "request body too large"))
+				if int64(len(data)) > bodyLimit {
+					if multipartUpload {
+						WriteError(w, r, ErrInvalidField("file", "file must be at most 50 MB"))
+					} else {
+						WriteError(w, r, ErrInvalidField("", "request body too large"))
+					}
 					return
 				}
 				rawBody = data
@@ -256,7 +333,14 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			}
 
 			var bodyValue any
-			if spec.BodyProto != nil {
+			if multipartUpload {
+				parsed, parseErr := parseAttachmentUploadScope(rawBody, r.Header.Get("Content-Type"), r, id)
+				if parseErr != nil {
+					WriteError(w, r, parseErr)
+					return
+				}
+				bodyValue = parsed
+			} else if spec.BodyProto != nil {
 				if len(bytes.TrimSpace(rawBody)) == 0 {
 					WriteError(w, r, ErrInvalidField("", "request body is required"))
 					return
@@ -382,21 +466,26 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			}
 			namespace := id.DelegationKey(scope.TenantID)
 			fingerprint := requestFingerprint(id, r.Method, r.URL.Path, rawBody)
+			if starter, ok := rt.deps.Idempotency.(interface {
+				BeginTx(context.Context) (pgx.Tx, error)
+			}); ok {
+				tx, txErr := starter.BeginTx(ctx)
+				if txErr != nil {
+					WriteError(w, r, ErrInternal())
+					return
+				}
+				if tx != nil {
+					rt.serveIdempotentWriteTx(w, r, next, ctx, namespace, key, fingerprint, tx, spec.IfMatch, res, appliedAudit)
+					return
+				}
+			}
 			replay, idemErr := rt.deps.Idempotency.Begin(ctx, namespace, key, fingerprint)
 			if idemErr != nil {
 				WriteError(w, r, idemErr)
 				return
 			}
 			if replay != nil {
-				ct := replay.ContentType
-				if ct == "" {
-					ct = "application/json"
-				}
-				w.Header().Set("Content-Type", ct)
-				w.Header().Set(HeaderReplayed, "true")
-				w.Header().Set(HeaderTraceID, TraceID(r))
-				w.WriteHeader(replay.Status)
-				_, _ = w.Write(replay.Body)
+				writeIdempotentReplay(w, r, replay)
 				return
 			}
 
@@ -429,6 +518,78 @@ func (rt *Router) guard(spec RouteSpec) func(http.Handler) http.Handler {
 			}
 		})
 	}
+}
+
+// serveIdempotentWriteTx runs a write handler and its idempotency reservation,
+// response persistence, business writes, and applied audit in one database
+// transaction. The client response is flushed only after commit, so a crash
+// before completion leaves no committed business state beside an empty
+// reservation and a replay either re-executes once or returns the stored
+// response atomically.
+func (rt *Router) serveIdempotentWriteTx(w http.ResponseWriter, r *http.Request, next http.Handler, ctx context.Context, namespace, key, fingerprint string, tx pgx.Tx, ifMatch bool, res *ResourceMeta, appliedAudit func(context.Context)) {
+	txCtx := withContextTx(ctx, tx)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	replay, idemErr := rt.deps.Idempotency.Begin(txCtx, namespace, key, fingerprint)
+	if idemErr != nil {
+		WriteError(w, r, idemErr)
+		return
+	}
+	if replay != nil {
+		_ = tx.Rollback(ctx)
+		writeIdempotentReplay(w, r, replay)
+		return
+	}
+	if ifMatch && res != nil {
+		rev, ifErr := ParseIfMatch(r)
+		if ifErr != nil {
+			WriteError(w, r, ifErr)
+			return
+		}
+		if rev != res.Rev {
+			WriteError(w, r, ErrRevConflict(""))
+			return
+		}
+	}
+
+	rec := newBufferedResponseWriter()
+	next.ServeHTTP(rec, r.WithContext(txCtx))
+	if rec.status >= 200 && rec.status < 300 {
+		if appliedAudit != nil {
+			appliedAudit(txCtx)
+		}
+		if aerr := rt.deps.Idempotency.Complete(txCtx, namespace, key, fingerprint, rec.status, rec.Header().Get("Content-Type"), rec.body.Bytes()); aerr != nil {
+			WriteError(w, r, aerr)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			WriteError(w, r, ErrInternal())
+			return
+		}
+		rec.flushTo(w)
+		return
+	}
+	if aerr := rt.deps.Idempotency.Abort(txCtx, namespace, key, fingerprint); aerr != nil {
+		WriteError(w, r, aerr)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	rec.flushTo(w)
+}
+
+func writeIdempotentReplay(w http.ResponseWriter, r *http.Request, replay *IdempotencyRecord) {
+	ct := replay.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set(HeaderReplayed, "true")
+	w.Header().Set(HeaderTraceID, TraceID(r))
+	w.WriteHeader(replay.Status)
+	_, _ = w.Write(replay.Body)
 }
 
 type targetResolution struct {
@@ -624,6 +785,45 @@ func (rr *responseRecorder) Write(p []byte) (int, error) {
 	}
 	rr.body.Write(p)
 	return rr.ResponseWriter.Write(p)
+}
+
+// bufferedResponseWriter captures a transactional handler response without
+// writing to the client until the request transaction commits.
+type bufferedResponseWriter struct {
+	header  http.Header
+	status  int
+	written bool
+	body    bytes.Buffer
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{header: make(http.Header), status: http.StatusOK}
+}
+
+func (bw *bufferedResponseWriter) Header() http.Header { return bw.header }
+
+func (bw *bufferedResponseWriter) WriteHeader(status int) {
+	if !bw.written {
+		bw.status = status
+		bw.written = true
+	}
+}
+
+func (bw *bufferedResponseWriter) Write(p []byte) (int, error) {
+	if !bw.written {
+		bw.WriteHeader(http.StatusOK)
+	}
+	return bw.body.Write(p)
+}
+
+func (bw *bufferedResponseWriter) Flush() {}
+
+func (bw *bufferedResponseWriter) flushTo(w http.ResponseWriter) {
+	for key, values := range bw.header {
+		w.Header()[key] = append([]string(nil), values...)
+	}
+	w.WriteHeader(bw.status)
+	_, _ = w.Write(bw.body.Bytes())
 }
 
 // ---- request context helpers ----
