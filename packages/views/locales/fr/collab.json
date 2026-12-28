@@ -280,7 +280,7 @@
         "updated_at": "Enregistré le",
         "not_recorded": "Non enregistré",
         "not_applicable": "Non applicable : cette version n'exige pas de retour de fusion.",
-        "audit_note": "Les enregistrements de retour de fusion ne stockent pas d'opérateur ; les modifications sont écrites dans le journal d'audit.",
+        "audit_note": "Les enregistrements de retour de fusion n'affichent pas d'opérateur ; les modifications sont écrites dans le journal d'audit.",
         "status_value": {
           "pending": "En attente",
           "merged": "Fusionné",
@@ -290,11 +290,13 @@
           "merge_required": "Le retour de fusion est incomplet. Enregistrez une preuve fusionnée ou vérifiée avant de clôturer cette version.",
           "merge_back_mismatch": "Le retour de fusion est marqué fusionné ou vérifié, mais la preuve est incomplète ou la branche cible ne correspond pas à la branche principale.",
           "projection_stale": "La projection d'exécution est obsolète. Actualisez et réessayez après la synchronisation avant de clôturer.",
-          "projection_unavailable": "Les champs d'exécution n'ont pas pu être chargés. Le serveur valide tout de même le verrouillage de fusion à la clôture.",
+          "projection_mismatch": "La projection d'exécution ne correspond pas au maître actuel de la version. Actualisez et réessayez après synchronisation avant de clôturer.",
+          "projection_unavailable": "Les champs d'exécution n'ont pas pu être chargés. Actualisez et réessayez avant de clôturer cette version à retour de fusion obligatoire.",
           "complete": "L'exigence de retour de fusion est satisfaite."
         },
         "form": {
           "title": "Enregistrer la preuve de retour de fusion",
+          "optional_label": "Optionnel",
           "submit": "Enregistrer le retour de fusion",
           "saved": "Preuve de retour de fusion enregistrée.",
           "gate_satisfied": "Le retour de fusion obligatoire est satisfait.",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "Saisissez un SHA de commit hexadécimal de 7 à 64 caractères.",
-    "invalid_status": "Sélectionnez un statut de retour de fusion valide.",
-    "invalid_type": "Sélectionnez un type de preuve valide."
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "Récit utilisateur",

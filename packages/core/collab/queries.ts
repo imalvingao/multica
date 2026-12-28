@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { collabApi, collabExecutionApi, collabStoriesApi } from "./api";
 import { scopeKey, validateScope } from "./scope";
 import type { StoryListParams } from "./schema";
-import type { CollabScope } from "./types";
+import type { CollabListPage, CollabScope } from "./types";
 
 /**
  * Collab cache scope: tenant, workspace, and project ids are part of every
@@ -163,6 +163,39 @@ export function collabStoryOptions(ctx: CollabQueryContext, id: string) {
 }
 
 /**
+ * Consumes every page of an execution projection list using the same scope,
+ * state and include_archived filters. The server caps `limit` at 500 and
+ * returns `next_cursor` for the remainder (review R-1); stopping at the first
+ * page hides targets and relations beyond item 500. If a later page fails the
+ * query rejects so the page-level Retry can restart from the first page.
+ */
+async function listAllExecutionPages<T>(
+  fetchPage: (cursor?: string) => Promise<CollabListPage<T>>,
+): Promise<CollabListPage<T>> {
+  const items: T[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let traceId: string | undefined;
+  for (;;) {
+    const page = await fetchPage(cursor);
+    items.push(...page.items);
+    if (page.trace_id) traceId = page.trace_id;
+    const next = page.next_cursor?.trim();
+    if (!next) break;
+    if (seenCursors.has(next)) {
+      throw new Error("Execution list pagination cursor did not advance");
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return {
+    items,
+    next_cursor: null,
+    ...(traceId ? { trace_id: traceId } : {}),
+  };
+}
+
+/**
  * Read-only execution-side iteration projection in the exact scope of the
  * iteration being viewed (the endpoint filters by exact scope).
  */
@@ -180,12 +213,15 @@ export function executionIterationListOptions(
       options.includeArchived,
     ),
     queryFn: () =>
-      collabExecutionApi.listIterations({
-        scope: scope!,
-        state: options.state || undefined,
-        include_archived: options.includeArchived,
-        limit: options.limit ?? 500,
-      }),
+      listAllExecutionPages((cursor) =>
+        collabExecutionApi.listIterations({
+          scope: scope!,
+          state: options.state || undefined,
+          include_archived: options.includeArchived,
+          limit: options.limit ?? 500,
+          cursor,
+        }),
+      ),
     enabled: !!tenantId && validScope,
     retry: false,
   });
@@ -206,12 +242,15 @@ export function executionReleaseListOptions(
       options.includeArchived,
     ),
     queryFn: () =>
-      collabExecutionApi.listReleases({
-        scope: scope!,
-        state: options.state || undefined,
-        include_archived: options.includeArchived,
-        limit: options.limit ?? 500,
-      }),
+      listAllExecutionPages((cursor) =>
+        collabExecutionApi.listReleases({
+          scope: scope!,
+          state: options.state || undefined,
+          include_archived: options.includeArchived,
+          limit: options.limit ?? 500,
+          cursor,
+        }),
+      ),
     enabled: !!tenantId && validScope,
     retry: false,
   });

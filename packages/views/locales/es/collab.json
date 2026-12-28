@@ -280,7 +280,7 @@
         "updated_at": "Registrado el",
         "not_recorded": "Sin registrar",
         "not_applicable": "No aplica: esta versión no requiere retorno de fusión.",
-        "audit_note": "Los registros de retorno de fusión no guardan operador; los cambios se escriben en el registro de auditoría.",
+        "audit_note": "Los registros de retorno de fusión no muestran un operador; los cambios se escriben en el registro de auditoría.",
         "status_value": {
           "pending": "Pendiente",
           "merged": "Fusionado",
@@ -290,11 +290,13 @@
           "merge_required": "El retorno de fusión está incompleto. Registra evidencia fusionada o verificada antes de cerrar esta versión.",
           "merge_back_mismatch": "El retorno de fusión está marcado como fusionado o verificado, pero la evidencia está incompleta o la rama de destino no coincide con la rama principal.",
           "projection_stale": "La proyección de ejecución está desactualizada. Actualiza y reintenta tras sincronizar antes de cerrar.",
-          "projection_unavailable": "No se pudieron cargar los campos de ejecución. El servidor sigue validando la compuerta de fusión al cerrar.",
+          "projection_mismatch": "La proyección de ejecución no coincide con el maestro actual de la versión. Actualiza y reintenta tras la sincronización antes de cerrar.",
+          "projection_unavailable": "No se pudieron cargar los campos de ejecución. Actualiza y reintenta antes de cerrar esta versión con retorno de fusión obligatorio.",
           "complete": "Se cumple el requisito de retorno de fusión."
         },
         "form": {
           "title": "Registrar evidencia de retorno de fusión",
+          "optional_label": "Opcional",
           "submit": "Guardar retorno de fusión",
           "saved": "Evidencia de retorno de fusión guardada.",
           "gate_satisfied": "Se cumple el retorno de fusión obligatorio.",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "Introduce un SHA de commit hexadecimal de 7 a 64 caracteres.",
-    "invalid_status": "Selecciona un estado de retorno de fusión válido.",
-    "invalid_type": "Selecciona un tipo de evidencia válido."
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "Historia de usuario",

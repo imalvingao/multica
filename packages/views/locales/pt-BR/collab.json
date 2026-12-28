@@ -280,7 +280,7 @@
         "updated_at": "Registrado em",
         "not_recorded": "Não registrado",
         "not_applicable": "Não aplicável: esta versão não exige retorno de merge.",
-        "audit_note": "Os registros de retorno de merge não armazenam operador; as alterações são gravadas no log de auditoria.",
+        "audit_note": "Os registros de retorno de merge não exibem operador; as alterações são gravadas no log de auditoria.",
         "status_value": {
           "pending": "Pendente",
           "merged": "Mesclado",
@@ -290,11 +290,13 @@
           "merge_required": "O retorno de merge está incompleto. Registre evidência mesclada ou verificada antes de encerrar esta versão.",
           "merge_back_mismatch": "O retorno de merge está marcado como mesclado ou verificado, mas a evidência está incompleta ou o branch de destino não corresponde ao branch principal.",
           "projection_stale": "A projeção de execução está desatualizada. Atualize e tente novamente após sincronizar antes de encerrar.",
-          "projection_unavailable": "Não foi possível carregar os campos de execução. O servidor ainda valida o bloqueio de merge ao encerrar.",
+          "projection_mismatch": "A projeção de execução não corresponde ao mestre atual da versão. Atualize e tente novamente após a sincronização antes de encerrar.",
+          "projection_unavailable": "Não foi possível carregar os campos de execução. Atualize e tente novamente antes de encerrar esta versão com retorno de merge obrigatório.",
           "complete": "O requisito de retorno de merge foi atendido."
         },
         "form": {
           "title": "Registrar evidência de retorno de merge",
+          "optional_label": "Opcional",
           "submit": "Salvar retorno de merge",
           "saved": "Evidência de retorno de merge salva.",
           "gate_satisfied": "O retorno de merge obrigatório foi atendido.",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "Informe um SHA de commit hexadecimal de 7 a 64 caracteres.",
-    "invalid_status": "Selecione um status de retorno de merge válido.",
-    "invalid_type": "Selecione um tipo de evidência válido."
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "História de usuário",

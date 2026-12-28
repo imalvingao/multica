@@ -280,7 +280,7 @@
         "updated_at": "記錄時間",
         "not_recorded": "未記錄",
         "not_applicable": "不適用：此版本不要求合併回。",
-        "audit_note": "合併回記錄不儲存操作人，變更會寫入稽核日誌。",
+        "audit_note": "合併回記錄不展示操作人，變更會寫入稽核日誌。",
         "status_value": {
           "pending": "待合併",
           "merged": "已合併",
@@ -290,11 +290,13 @@
           "merge_required": "合併回未完成，請先記錄已合併或已驗證的證據再關閉版本。",
           "merge_back_mismatch": "合併回狀態為已合併或已驗證，但證據不完整或目標分支與主幹分支不一致。",
           "projection_stale": "執行投影已過期，請重新整理並在同步後重試關閉。",
-          "projection_unavailable": "執行欄位暫不可用，關閉時仍由服務端校驗合併門禁。",
+          "projection_mismatch": "執行投影與目前版本主資料不一致，請重新整理並在同步後重試關閉。",
+          "projection_unavailable": "執行欄位暫不可用，請重新整理並重試關閉此必須合併回版本。",
           "complete": "已滿足必須合併回的要求。"
         },
         "form": {
           "title": "記錄合併回證據",
+          "optional_label": "可選",
           "submit": "儲存合併回",
           "saved": "合併回證據已儲存。",
           "gate_satisfied": "已滿足必須合併回的要求。",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "請輸入 7 到 64 位十六進位提交 SHA。",
-    "invalid_status": "請選擇有效的合併回狀態。",
-    "invalid_type": "請選擇有效的證據類型。"
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "使用者故事",

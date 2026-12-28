@@ -280,7 +280,7 @@
         "updated_at": "记录时间",
         "not_recorded": "未记录",
         "not_applicable": "不适用：该版本不要求合并回。",
-        "audit_note": "合并回记录不保存操作人，变更会写入审计日志。",
+        "audit_note": "合并回记录不展示操作人，变更会写入审计日志。",
         "status_value": {
           "pending": "待合并",
           "merged": "已合并",
@@ -290,11 +290,13 @@
           "merge_required": "合并回未完成，请先记录已合并或已验证的证据再关闭版本。",
           "merge_back_mismatch": "合并回状态为已合并或已验证，但证据不完整或目标分支与主干分支不一致。",
           "projection_stale": "执行投影已过期，请刷新并在同步后重试关闭。",
-          "projection_unavailable": "执行字段暂不可用，关闭时仍由服务端校验合并门禁。",
+          "projection_mismatch": "执行投影与当前版本主数据不一致，请刷新并在同步后重试关闭。",
+          "projection_unavailable": "执行字段暂不可用，请刷新并重试关闭该必须合并回版本。",
           "complete": "已满足必须合并回的要求。"
         },
         "form": {
           "title": "记录合并回证据",
+          "optional_label": "可选",
           "submit": "保存合并回",
           "saved": "合并回证据已保存。",
           "gate_satisfied": "已满足必须合并回的要求。",
@@ -380,10 +382,7 @@
     "duplicate_content": "请移除重复的内容引用。",
     "no_changes": "请至少修改一个字段后再保存。",
     "parent_cannot_clear": "已关联的父版本不能移除。",
-    "duplicate_requirement": "请移除重复的需求 ID。",
-    "invalid_commit": "请输入 7 到 64 位十六进制提交 SHA。",
-    "invalid_status": "请选择有效的合并回状态。",
-    "invalid_type": "请选择有效的证据类型。"
+    "duplicate_requirement": "请移除重复的需求 ID。"
   },
   "storyType": {
     "user_story": "用户故事",

@@ -171,10 +171,9 @@ export function ReleaseDetailPage({
   const canTransition = allowedActions.includes("transition");
   const executionItems = executionReleases.data?.items ?? [];
   const runtime = findRuntimeItem(executionItems, release.id);
-  const mergeGate = evaluateReleaseMergeGate(
-    runtime?.master ?? { must_merge: release.must_merge, main: release.main },
-    runtime,
-  );
+  // Review R-2: the current release detail is authoritative for must_merge,
+  // main and source_version; the projection supplies freshness and evidence.
+  const mergeGate = evaluateReleaseMergeGate(release, runtime);
   const parentDisplay = resolveReleaseParent({
     parent: release.parent,
     releaseKind: release.kind,
@@ -325,6 +324,7 @@ export function ReleaseDetailPage({
               release={release}
               tenantId={ctx.tenantId}
               mergeGate={mergeGate}
+              onRetry={() => void executionReleases.refetch()}
             />
           </CardContent>
         </Card>
@@ -348,10 +348,12 @@ function ReleaseTransitionSection({
   release,
   tenantId,
   mergeGate,
+  onRetry,
 }: {
   release: Release;
   tenantId: string;
   mergeGate: ReleaseMergeGate;
+  onRetry: () => void;
 }) {
   const { t } = useT("collab");
   const ctx = useCollabPageContext(tenantId);
@@ -369,7 +371,10 @@ function ReleaseTransitionSection({
         error={transition.error}
         guard={(to) =>
           to === "closed"
-            ? { content: <CloseGateNotice gate={mergeGate} />, blocked: !mergeGate.canClose }
+            ? {
+                content: <CloseGateNotice gate={mergeGate} onRetry={onRetry} />,
+                blocked: !mergeGate.canClose,
+              }
             : null
         }
         onApply={(to, reason) => {

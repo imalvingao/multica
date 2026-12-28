@@ -38,13 +38,21 @@ const WORKSPACE = {
   issue_prefix: "COLL",
 };
 
-function install(server: MockCollabServer) {
+function installRequest(request: (path: string, init?: RequestInit) => Promise<unknown>) {
   setApiInstance({
-    request: (path: string, init?: RequestInit) => server.client.request(path, init),
+    request,
     listWorkspaces: async () => [WORKSPACE],
     listMembers: async () => [],
     listAgents: async () => [],
   } as unknown as ApiClient);
+}
+
+function install(server: MockCollabServer) {
+  installRequest((path, init) => server.client.request(path, init));
+}
+
+function testId(prefix: number, n: number): string {
+  return `0000000${prefix}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 }
 
 function makeAdapter(): NavigationAdapter {
@@ -201,7 +209,49 @@ describe("iteration execution view (T-07-C02, T-07-C03)", () => {
     expect(screen.getByTestId("acceptance-result-badge")).toHaveTextContent("Pending");
     releaseWrapper.unmount();
   });
+  it("loads an iteration target and related versions across execution list pages", async () => {
+    const seedIteration = createSeedIterations()[0]!;
+    const targetId = testId(5, 9001);
+    const relatedId = testId(6, 9002);
+    const iterations = [
+      ...Array.from({ length: 500 }, (_, index) => ({
+        ...seedIteration,
+        id: testId(5, 10000 + index),
+        name: `Sprint ${index + 1}`,
+      })),
+      { ...seedIteration, id: targetId, name: "Sprint 501" },
+    ];
+    const seedRelease = createSeedReleases()[1]!;
+    const releases = [
+      ...Array.from({ length: 500 }, (_, index) => ({
+        ...seedRelease,
+        id: testId(6, 20000 + index),
+        number: `2.0.${index}`,
+        parent: null,
+        must_merge: false,
+        content: [],
+      })),
+      {
+        ...seedRelease,
+        id: relatedId,
+        number: "9.0.0",
+        parent: null,
+        must_merge: false,
+        content: [{ kind: "iteration" as const, id: targetId }],
+      },
+    ];
+    install(createCollabMockServer({ iterations, releases }));
+    renderPage(<IterationDetailPage id={targetId} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("iteration-execution-progress")).toBeInTheDocument();
+    const link = within(
+      screen.getByTestId(`iteration-execution-release-${relatedId}`),
+    ).getByRole("link");
+    expect(link).toHaveAttribute("href", `/acme/collab/releases/${relatedId}`);
+  });
 });
+
+
 
 describe("release execution view and merge-back evidence (T-07-C01, T-07-C02, T-07-C03)", () => {
   it("shows read-only master fields, publish state, content, relations, local fields and acceptance summary", async () => {
@@ -253,7 +303,7 @@ describe("release execution view and merge-back evidence (T-07-C01, T-07-C02, T-
       "Not recorded",
     );
     expect(within(mergeSection).getByTestId("merge-back-audit-note")).toHaveTextContent(
-      "Merge-back records do not store an operator",
+      "Merge-back records do not display an operator",
     );
     expect(within(mergeSection).getByTestId("merge-back-gate-state")).toHaveTextContent(
       "not yet satisfied",
@@ -274,7 +324,11 @@ describe("release execution view and merge-back evidence (T-07-C01, T-07-C02, T-
     expect(screen.getByTestId("merge-back-not-applicable")).toHaveTextContent(
       "Not applicable: this release does not require merge-back.",
     );
-    expect(screen.getByTestId("merge-back-gate-state")).toHaveTextContent("not yet satisfied");
+    expect(screen.queryByTestId("merge-back-gate-state")).not.toBeInTheDocument();
+    expect(screen.queryByText(/not yet satisfied/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("merge-back-form-title")).toHaveTextContent(
+      "Record merge-back evidence (Optional)",
+    );
   });
 
   it("never renders a raw unresolved parent id", async () => {
@@ -399,5 +453,201 @@ describe("release execution view and merge-back evidence (T-07-C01, T-07-C02, T-
     await user.click(screen.getByTestId("save-merge-back"));
     expect(await screen.findByTestId("collab-error")).toBeInTheDocument();
     expect(server.requests.find((item) => item.path.endsWith("/merge"))?.status).toBe(403);
+  });
+
+  it("blocks required close when the projection is missing and refreshes", async () => {
+    const user = userEvent.setup();
+    const server = createCollabMockServer();
+    let missing = true;
+    installRequest(async (path, init) => {
+      if (missing && path.includes("/execution/releases")) {
+        return { items: [], next_cursor: null, trace_id: "mock-trace" };
+      }
+      return server.client.request(path, init);
+    });
+    renderPage(<ReleaseDetailPage id={IDS.release1} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("close-gate-unavailable")).toHaveTextContent(
+      "Execution fields could not be loaded. Refresh and retry before closing this must-merge release.",
+    );
+    expect(screen.getByTestId("transition-submit")).toBeDisabled();
+    missing = false;
+    await user.click(screen.getByTestId("close-gate-retry"));
+    expect(await screen.findByTestId("close-gate-blocked")).toHaveTextContent(
+      "Merge-back is incomplete. Record merged or verified evidence before closing this release.",
+    );
+    expect(screen.getByTestId("transition-submit")).toBeDisabled();
+  });
+
+  it("blocks required close when the projection does not match the release detail and refreshes", async () => {
+    const user = userEvent.setup();
+    const server = createCollabMockServer();
+    let mismatch = true;
+    installRequest(async (path, init) => {
+      const response = await server.client.request(path, init);
+      if (mismatch && path.includes("/execution/releases")) {
+        const body = response as {
+          items: Array<{ id: string; master: Record<string, unknown> }>;
+        };
+        return {
+          ...body,
+          items: body.items.map((item) =>
+            item.id === IDS.release1
+              ? {
+                  ...item,
+                  master: {
+                    ...item.master,
+                    source_version: Number(item.master.source_version) + 1,
+                  },
+                }
+              : item,
+          ),
+        };
+      }
+      return response;
+    });
+    renderPage(<ReleaseDetailPage id={IDS.release1} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("close-gate-blocked")).toHaveTextContent(
+      "The execution projection does not match the current release master. Refresh and retry after sync before closing.",
+    );
+    expect(screen.getByTestId("transition-submit")).toBeDisabled();
+    mismatch = false;
+    await user.click(screen.getByTestId("close-gate-retry"));
+    await waitFor(() =>
+      expect(screen.getByTestId("close-gate-blocked")).toHaveTextContent(
+        "Merge-back is incomplete. Record merged or verified evidence before closing this release.",
+      ),
+    );
+  });
+
+  it("allows an optional must_merge=false release to close while stale, keeping the stale alert", async () => {
+    const user = userEvent.setup();
+    const optionalPublished: Release = {
+      ...createSeedReleases()[1]!,
+      state: "published",
+      published_at: "2026-12-01T08:00:00Z",
+    };
+    const server = createCollabMockServer({
+      releases: [createSeedReleases()[0]!, optionalPublished],
+    });
+    server.setStaleRelease(IDS.release2);
+    install(server);
+    renderPage(<ReleaseDetailPage id={IDS.release2} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("release-stale-alert")).toHaveTextContent(
+      "Execution projection is stale",
+    );
+    expect(screen.queryByTestId("close-gate-blocked")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("merge-back-gate-state")).not.toBeInTheDocument();
+    expect(screen.getByTestId("transition-submit")).toBeEnabled();
+    await user.click(screen.getByTestId("transition-submit"));
+    await waitFor(() =>
+      expect(server.releases.find((item) => item.id === IDS.release2)?.state).toBe("closed"),
+    );
+  });
+
+  it("blocks required close when merge-back evidence targets a different branch", async () => {
+    const server = createCollabMockServer({
+      execution: {
+        releases: {
+          [IDS.release1]: {
+            merge_back: {
+              status: "verified",
+              source: "release/1.0.0",
+              target: "develop",
+              commit: "abcdef1",
+              pr: VALID_PR,
+              proof: { type: "test", ref: "e2e-77", note: null },
+              updated_at: "2026-12-02T00:00:00Z",
+            },
+          },
+        },
+      },
+    });
+    install(server);
+    renderPage(<ReleaseDetailPage id={IDS.release1} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("close-gate-blocked")).toHaveTextContent(
+      "Merge-back is marked merged or verified, but the evidence is incomplete or the target branch does not match the main branch.",
+    );
+    expect(screen.getByTestId("transition-submit")).toBeDisabled();
+  });
+
+  it("loads a release target and parent/child relations across execution list pages", async () => {
+    const seedParent = createSeedReleases()[0]!;
+    const seedChild = createSeedReleases()[1]!;
+    const targetId = testId(7, 9001);
+    const childId = testId(7, 9002);
+    const releases: Release[] = [
+      seedParent,
+      ...Array.from({ length: 499 }, (_, index) => ({
+        ...seedChild,
+        id: testId(7, 10000 + index),
+        number: `2.0.${index}`,
+        parent: null,
+        must_merge: false,
+        content: [],
+      })),
+      {
+        ...seedParent,
+        id: targetId,
+        number: "9.0.0",
+        name: "Cross-page target release",
+        parent: IDS.release1,
+      },
+      {
+        ...seedChild,
+        id: childId,
+        number: "9.0.1",
+        parent: targetId,
+      },
+    ];
+    install(createCollabMockServer({ releases }));
+    renderPage(<ReleaseDetailPage id={targetId} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    expect(await screen.findByTestId("release-execution-progress")).toBeInTheDocument();
+    expect(await screen.findByTestId("release-execution-parent-link")).toHaveAttribute(
+      "href",
+      `/acme/collab/releases/${IDS.release1}`,
+    );
+    expect(screen.getByTestId(`release-execution-child-${childId}`)).toBeInTheDocument();
+  });
+
+  it("retries the release execution view when a later page fails", async () => {
+    const user = userEvent.setup();
+    const seedParent = createSeedReleases()[0]!;
+    const seedChild = createSeedReleases()[1]!;
+    const releases: Release[] = [
+      seedParent,
+      ...Array.from({ length: 500 }, (_, index) => ({
+        ...seedChild,
+        id: testId(8, 10000 + index),
+        number: `2.0.${index}`,
+        parent: null,
+        must_merge: false,
+        content: [],
+      })),
+    ];
+    const server = createCollabMockServer({ releases });
+    let failCursorPage = true;
+    let cursorRequests = 0;
+    installRequest(async (path, init) => {
+      if (path.includes("/execution/releases") && path.includes("cursor=")) {
+        cursorRequests += 1;
+        if (failCursorPage) {
+          failCursorPage = false;
+          throw new Error("second execution page failed");
+        }
+      }
+      return server.client.request(path, init);
+    });
+    renderPage(<ReleaseDetailPage id={IDS.release1} tenantId={IDS.tenant} paths={wsPaths()} />);
+
+    const alert = await screen.findByTestId("release-execution-error");
+    expect(alert).toHaveTextContent("Could not load execution fields.");
+    expect(cursorRequests).toBeGreaterThan(0);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("release-execution-progress")).toHaveTextContent("0 / 1");
   });
 });

@@ -44,7 +44,10 @@ export function useUpdateIteration(tenantId: string) {
         collabKeys.iterationDetail(tenantId, vars.id),
         envelope,
       );
-      return queryClient.invalidateQueries({ queryKey: [...collabKeys.iterations(tenantId), "list"] });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.iterations(tenantId), "list"] }),
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionIterations(tenantId) }),
+      ]);
     },
   });
 }
@@ -59,7 +62,10 @@ export function useTransitionIteration(tenantId: string) {
         collabKeys.iterationDetail(tenantId, vars.id),
         envelope,
       );
-      return queryClient.invalidateQueries({ queryKey: [...collabKeys.iterations(tenantId), "list"] });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...collabKeys.iterations(tenantId), "list"] }),
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionIterations(tenantId) }),
+      ]);
     },
   });
 }
@@ -91,6 +97,7 @@ export function useUpdateRelease(tenantId: string) {
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionReleases(tenantId) }),
       ]);
     },
   });
@@ -109,6 +116,7 @@ export function useTransitionRelease(tenantId: string) {
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "parents"] }),
         queryClient.invalidateQueries({ queryKey: [...collabKeys.releases(tenantId), "list"] }),
+        queryClient.invalidateQueries({ queryKey: collabKeys.executionReleases(tenantId) }),
       ]);
     },
   });

@@ -204,8 +204,24 @@ function ExecutionLoadError({
   );
 }
 
-export function CloseGateNotice({ gate }: { gate: ReleaseMergeGate }) {
+export function CloseGateNotice({
+  gate,
+  onRetry,
+}: {
+  gate: ReleaseMergeGate;
+  onRetry?: () => void;
+}) {
   const { t } = useT("collab");
+  const retryButton = onRetry ? (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={onRetry}
+      data-testid="close-gate-retry"
+    >
+      {t(($) => $.execution.retry)}
+    </Button>
+  ) : null;
   if (gate.reason === "complete") {
     return (
       <p
@@ -232,19 +248,36 @@ export function CloseGateNotice({ gate }: { gate: ReleaseMergeGate }) {
   }
   if (gate.reason === "projection_stale") {
     return (
-      <p className="text-caption text-destructive" role="alert" data-testid="close-gate-blocked">
-        {t(($) => $.execution.release.merge_back.gate.projection_stale)}
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-caption text-destructive" role="alert" data-testid="close-gate-blocked">
+          {t(($) => $.execution.release.merge_back.gate.projection_stale)}
+        </p>
+        {retryButton}
+      </div>
+    );
+  }
+  if (gate.reason === "projection_mismatch") {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-caption text-destructive" role="alert" data-testid="close-gate-blocked">
+          {t(($) => $.execution.release.merge_back.gate.projection_mismatch)}
+        </p>
+        {retryButton}
+      </div>
     );
   }
   if (gate.reason === "projection_unavailable") {
     return (
-      <p
-        className="text-caption text-muted-foreground"
-        data-testid="close-gate-unavailable"
-      >
-        {t(($) => $.execution.release.merge_back.gate.projection_unavailable)}
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p
+          className="text-caption text-destructive"
+          role="alert"
+          data-testid="close-gate-unavailable"
+        >
+          {t(($) => $.execution.release.merge_back.gate.projection_unavailable)}
+        </p>
+        {retryButton}
+      </div>
     );
   }
   return null;
@@ -391,7 +424,7 @@ export function MergeBackForm({
   onDone,
 }: {
   tenantId: string;
-  release: Pick<Release, "id" | "rev" | "main">;
+  release: Pick<Release, "id" | "rev" | "main" | "must_merge">;
   mergeBack: MergeBack;
   onDone?: () => void;
 }) {
@@ -438,8 +471,10 @@ export function MergeBackForm({
       noValidate
       data-testid="merge-back-form"
     >
-      <h3 className="font-heading text-title-sm font-semibold">
-        {t(($) => $.execution.release.merge_back.form.title)}
+      <h3 className="font-heading text-title-sm font-semibold" data-testid="merge-back-form-title">
+        {release.must_merge
+          ? t(($) => $.execution.release.merge_back.form.title)
+          : `${t(($) => $.execution.release.merge_back.form.title)} (${t(($) => $.execution.release.merge_back.form.optional_label)})`}
       </h3>
       <div className="grid gap-4 md:grid-cols-2">
         <MergeBackField
@@ -597,7 +632,8 @@ function MergeBackEvidenceView({
 }) {
   const { t } = useT("collab");
   const mb = runtime.local.merge_back;
-  const notApplicable = !release.must_merge && mb.status === "pending";
+  const required = release.must_merge;
+  const notApplicable = !required;
   const complete = mergeBackComplete(mb, release.main);
   return (
     <div className="flex flex-col gap-3" data-testid="merge-back-section">
@@ -648,11 +684,13 @@ function MergeBackEvidenceView({
       <p className="text-caption text-muted-foreground" data-testid="merge-back-audit-note">
         {t(($) => $.execution.release.merge_back.audit_note)}
       </p>
-      <p className="text-caption" data-testid="merge-back-gate-state">
-        {complete
-          ? t(($) => $.execution.release.merge_back.form.gate_satisfied)
-          : t(($) => $.execution.release.merge_back.form.gate_not_satisfied)}
-      </p>
+      {required ? (
+        <p className="text-caption" data-testid="merge-back-gate-state">
+          {complete
+            ? t(($) => $.execution.release.merge_back.form.gate_satisfied)
+            : t(($) => $.execution.release.merge_back.form.gate_not_satisfied)}
+        </p>
+      ) : null}
     </div>
   );
 }

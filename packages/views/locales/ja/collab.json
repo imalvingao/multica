@@ -280,7 +280,7 @@
         "updated_at": "記録日時",
         "not_recorded": "未記録",
         "not_applicable": "対象外：このリリースはマージバックを必須としていません。",
-        "audit_note": "マージバック記録には操作者が保存されません。変更は監査ログに記録されます。",
+        "audit_note": "マージバック記録には操作者が表示されません。変更は監査ログに記録されます。",
         "status_value": {
           "pending": "保留中",
           "merged": "マージ済み",
@@ -290,11 +290,13 @@
           "merge_required": "マージバックが完了していません。このリリースを閉じる前に、マージ済みまたは検証済みの証跡を記録してください。",
           "merge_back_mismatch": "マージバックはマージ済みまたは検証済みですが、証跡が不完全か、ターゲットブランチがメインブランチと一致しません。",
           "projection_stale": "実行プロジェクションが古くなっています。更新して同期後に再試行してから閉じてください。",
-          "projection_unavailable": "実行項目を読み込めませんでした。閉じる際のマージゲートはサーバー側でも検証されます。",
+          "projection_mismatch": "実行プロジェクションが現在のリリースマスタと一致しません。同期後に更新して再試行してから閉じてください。",
+          "projection_unavailable": "実行項目を読み込めませんでした。このマージバック必須リリースを閉じる前に更新して再試行してください。",
           "complete": "必須のマージバック要件を満たしています。"
         },
         "form": {
           "title": "マージバック証跡を記録",
+          "optional_label": "任意",
           "submit": "マージバックを保存",
           "saved": "マージバック証跡を保存しました。",
           "gate_satisfied": "必須のマージバック要件を満たしています。",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "7〜64 文字の 16 進数のコミット SHA を入力してください。",
-    "invalid_status": "有効なマージバック状態を選択してください。",
-    "invalid_type": "有効な証跡の種類を選択してください。"
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "ユーザーストーリー",

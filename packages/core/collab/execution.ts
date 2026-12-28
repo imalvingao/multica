@@ -9,6 +9,7 @@ import {
   type MergeBackFieldErrors,
   type MergeBackStatus,
   type ReleaseContentRef,
+  type Release,
   type ReleaseMergeInput,
   type ReleaseMergeResult,
 } from "./types";
@@ -23,7 +24,12 @@ import {
  */
 
 export const MERGE_BACK_COMMIT_RE = /^[0-9a-fA-F]{7,64}$/;
+/** Server limit is UTF-8 bytes (`len(proof.ref) <= 2048`), not characters. */
 export const MERGE_BACK_PROOF_REF_MAX = 2048;
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
 
 export function isMergeBackStatus(value: string): value is MergeBackStatus {
   return (MERGE_BACK_STATUSES as readonly string[]).includes(value);
@@ -50,7 +56,7 @@ export function mergeBackComplete(
   if (!proof) return false;
   if (!isCollabProofType(proof.type)) return false;
   const ref = proof.ref.trim();
-  if (!ref || ref.length > MERGE_BACK_PROOF_REF_MAX) return false;
+  if (!ref || utf8ByteLength(ref) > MERGE_BACK_PROOF_REF_MAX) return false;
   return true;
 }
 
@@ -60,6 +66,7 @@ export type ReleaseMergeGateReason =
   | "merge_required"
   | "merge_back_mismatch"
   | "projection_stale"
+  | "projection_mismatch"
   | "projection_unavailable";
 
 export interface ReleaseMergeGate {
@@ -70,29 +77,49 @@ export interface ReleaseMergeGate {
   mergeBackComplete: boolean;
 }
 
+function projectionMatchesRelease(
+  release: Pick<Release, "must_merge" | "main" | "source_version">,
+  projection: Pick<ExecutionReleaseItem, "master">,
+): boolean {
+  return (
+    projection.master.must_merge === release.must_merge &&
+    projection.master.main.trim() === release.main.trim() &&
+    projection.master.source_version === release.source_version
+  );
+}
+
 /**
- * Evaluates the must-merge close gate for a release from the execution
- * projection. `projection` is undefined when the execution list has not
- * loaded or failed; stale projections also block closing.
+ * Evaluates the close gate using the current release detail as the authority
+ * for `must_merge` / `main` (review R-2) and the execution projection for
+ * freshness and merge-back evidence.
+ *
+ * - Optional releases (`must_merge=false`) are never blocked client-side:
+ *   stale or missing projections remain visible as notices/alerts, but the
+ *   server only gates required merge-back closes (S-5).
+ * - Required releases block when the projection is missing, stale, or does not
+ *   match the release detail version (must_merge/main/source_version);
+ *   otherwise the full evidence tuple decides completeness (S-2).
  */
 export function evaluateReleaseMergeGate(
-  master: Pick<ExecutionReleaseItem["master"], "must_merge" | "main">,
-  projection: Pick<ExecutionReleaseItem, "stale" | "local"> | undefined,
+  release: Pick<Release, "must_merge" | "main" | "source_version">,
+  projection: Pick<ExecutionReleaseItem, "master" | "stale" | "local"> | undefined,
 ): ReleaseMergeGate {
+  if (!release.must_merge) {
+    // S-5: must_merge=false keeps merge-back informational ("not applicable").
+    const complete = projection ? mergeBackComplete(projection.local.merge_back, release.main) : false;
+    return { canClose: true, reason: "not_required", mergeBackComplete: complete };
+  }
   if (!projection) {
-    // The projection could not be loaded; the server remains the authority on
-    // the close gate, so do not block the attempt client-side.
-    return { canClose: true, reason: "projection_unavailable", mergeBackComplete: false };
+    return { canClose: false, reason: "projection_unavailable", mergeBackComplete: false };
   }
   if (projection.stale) {
     return { canClose: false, reason: "projection_stale", mergeBackComplete: false };
   }
-  const mb = projection.local.merge_back;
-  const complete = mergeBackComplete(mb, master.main);
-  if (!master.must_merge) {
-    // S-5: must_merge=false keeps merge-back informational ("not applicable").
-    return { canClose: true, reason: "not_required", mergeBackComplete: complete };
+  if (!projectionMatchesRelease(release, projection)) {
+    return { canClose: false, reason: "projection_mismatch", mergeBackComplete: false };
   }
+  const mb = projection.local.merge_back;
+  const complete = mergeBackComplete(mb, release.main);
   if (complete) {
     return { canClose: true, reason: "complete", mergeBackComplete: true };
   }
@@ -183,8 +210,7 @@ export function validateMergeBackForm(values: MergeBackFormValues): MergeBackVal
     if (!proofTypeRaw) errors.proof_type = "required";
     else if (!isCollabProofType(proofTypeRaw)) errors.proof_type = "invalid_type";
     if (proofRefRaw) {
-      const len = Array.from(proofRefRaw).length;
-      if (len > MERGE_BACK_PROOF_REF_MAX) errors.proof_ref = "too_long";
+      if (utf8ByteLength(proofRefRaw) > MERGE_BACK_PROOF_REF_MAX) errors.proof_ref = "too_long";
     } else if (!errors.proof_ref) {
       errors.proof_ref = "required";
     }

@@ -280,7 +280,7 @@
         "updated_at": "Recorded at",
         "not_recorded": "Not recorded",
         "not_applicable": "Not applicable: this release does not require merge-back.",
-        "audit_note": "Merge-back records do not store an operator; changes are written to the audit log.",
+        "audit_note": "Merge-back records do not display an operator; changes are written to the audit log.",
         "status_value": {
           "pending": "Pending",
           "merged": "Merged",
@@ -290,11 +290,13 @@
           "merge_required": "Merge-back is incomplete. Record merged or verified evidence before closing this release.",
           "merge_back_mismatch": "Merge-back is marked merged or verified, but the evidence is incomplete or the target branch does not match the main branch.",
           "projection_stale": "The execution projection is stale. Refresh and retry after sync before closing.",
-          "projection_unavailable": "Execution fields could not be loaded. The server still validates the merge gate when closing.",
+          "projection_mismatch": "The execution projection does not match the current release master. Refresh and retry after sync before closing.",
+          "projection_unavailable": "Execution fields could not be loaded. Refresh and retry before closing this must-merge release.",
           "complete": "The required merge-back is satisfied."
         },
         "form": {
           "title": "Record merge-back evidence",
+          "optional_label": "Optional",
           "submit": "Save merge-back",
           "saved": "Merge-back evidence saved.",
           "gate_satisfied": "Required merge-back is satisfied.",
@@ -380,10 +382,7 @@
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs.",
-    "invalid_commit": "Enter a 7 to 64 character hex commit SHA.",
-    "invalid_status": "Select a valid merge-back status.",
-    "invalid_type": "Select a valid evidence type."
+    "duplicate_requirement": "Remove duplicate requirement IDs."
   },
   "storyType": {
     "user_story": "User story",

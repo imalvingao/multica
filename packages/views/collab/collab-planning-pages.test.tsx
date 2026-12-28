@@ -1526,6 +1526,49 @@ describe("release detail page", () => {
       if (req.method === "GET" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}`) {
         return jsonResponse(releaseEnvelope({ state: "published", rev: 9 }));
       }
+      if (req.method === "GET" && req.url.pathname === "/api/collab/v1/execution/releases") {
+        return jsonResponse({
+          items: [
+            {
+              id: IDS.REL,
+              scope: PROJECT_SCOPE,
+              master: {
+                number: "1.2.0",
+                name: "Payments patch",
+                kind: "patch",
+                parent: IDS.PARENT,
+                main: "main",
+                target: "release/1.2.0",
+                must_merge: true,
+                content: [{ kind: "baseline", id: IDS.CONTENT }],
+                state: "published",
+                published_at: "2026-12-27T11:00:00Z",
+                closed_at: null,
+                source_version: 1,
+                updated_at: "2026-12-27T11:00:00Z",
+              },
+              local: {
+                story_ids: [],
+                progress: { total: 0, done: 0 },
+                acceptance_summary: { result: "pending", round: 0, updated_at: "" },
+                merge_back: {
+                  status: "verified",
+                  source: "release/1.2.0",
+                  target: "main",
+                  commit: "abcdef1",
+                  pr: "99999999-9999-4999-8999-999999999912",
+                  proof: { type: "test", ref: "e2e-close", note: null },
+                  updated_at: "2026-12-27T11:00:00Z",
+                },
+              },
+              stale: false,
+              stale_reason: null,
+              sync_status: "success",
+            },
+          ],
+          next_cursor: null,
+        });
+      }
       if (req.method === "POST" && req.url.pathname === `/api/collab/v1/releases/${IDS.REL}/transition`) {
         calls += 1;
         return calls === 1 ? errorResponse("MERGE_REQUIRED", 422) : errorResponse("GATE_PENDING", 422);

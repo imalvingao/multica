@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { ApiClient, setApiInstance } from "../api";
 import { ApiError, errorCode } from "../api/errors";
 import { collabApi, collabExecutionApi } from "./api";
@@ -14,7 +15,13 @@ import {
   validateMergeBackForm,
   type MergeBackFormValues,
 } from "./execution";
-import { MOCK_COLLAB_IDS as IDS, createCollabMockServer } from "./mock";
+import {
+  MOCK_COLLAB_IDS as IDS,
+  createCollabMockServer,
+  createSeedIterations,
+  createSeedReleases,
+} from "./mock";
+import { executionIterationListOptions, executionReleaseListOptions } from "./queries";
 import {
   ExecutionIterationItemSchema,
   ExecutionReleaseListSchema,
@@ -97,12 +104,25 @@ describe("execution projection helpers (S-2 local completeness)", () => {
     expect(mergeBackComplete({ ...base, ...FULL_EVIDENCE, pr: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" }, "main")).toBe(false);
     expect(mergeBackComplete({ ...base, ...FULL_EVIDENCE, proof: null }, "main")).toBe(false);
     expect(mergeBackComplete({ ...base, ...FULL_EVIDENCE, proof: { type: "link", ref: " ", note: null } }, "main")).toBe(false);
+    // Proof ref limit is UTF-8 bytes (2048), matching the server.
+    expect(
+      mergeBackComplete(
+        { ...base, ...FULL_EVIDENCE, proof: { type: "test", ref: "é".repeat(1024), note: null } },
+        "main",
+      ),
+    ).toBe(true);
+    expect(
+      mergeBackComplete(
+        { ...base, ...FULL_EVIDENCE, proof: { type: "test", ref: "é".repeat(1025), note: null } },
+        "main",
+      ),
+    ).toBe(false);
     // Target must match the release main branch.
     expect(mergeBackComplete({ ...base, ...FULL_EVIDENCE, target: "develop" }, "main")).toBe(false);
   });
 
-  it("derives the close gate for each projection state", () => {
-    function projection(overrides: Partial<ExecutionReleaseItem>): ExecutionReleaseItem {
+  it("derives the close gate for required/optional releases across projection states", () => {
+    function projection(overrides: Partial<ExecutionReleaseItem> = {}): ExecutionReleaseItem {
       return {
         id: IDS.release1,
         scope: SCOPE,
@@ -141,45 +161,72 @@ describe("execution projection helpers (S-2 local completeness)", () => {
         ...overrides,
       };
     }
-    const pending = projection({});
+    const release = { must_merge: true, main: "main", source_version: 1 };
+    const optionalRelease = { ...release, must_merge: false };
+    const pending = projection();
     const complete = projection({
       local: { ...pending.local, merge_back: { ...pending.local.merge_back, ...FULL_EVIDENCE, updated_at: "2026-12-02T00:00:00Z" } },
     });
     const invalidEvidence = projection({
       local: { ...pending.local, merge_back: { ...pending.local.merge_back, status: "merged" } },
     });
+    const wrongTarget = projection({
+      local: { ...pending.local, merge_back: { ...pending.local.merge_back, ...FULL_EVIDENCE, target: "develop", updated_at: "2026-12-02T00:00:00Z" } },
+    });
     const stale = projection({ stale: true, stale_reason: "ahead" });
+    const mismatchMain = projection({ master: { ...pending.master, main: "develop" } });
+    const mismatchMustMerge = projection({ master: { ...pending.master, must_merge: false } });
+    const mismatchVersion = projection({ master: { ...pending.master, source_version: 2 } });
     const optional = projection({ master: { ...pending.master, must_merge: false } });
 
-    expect(evaluateReleaseMergeGate(pending.master, pending)).toEqual({
+    // Required release (must_merge=true): missing/stale/mismatch blocks.
+    expect(evaluateReleaseMergeGate(release, undefined)).toEqual({
       canClose: false,
-      reason: "merge_required",
+      reason: "projection_unavailable",
       mergeBackComplete: false,
     });
-    expect(evaluateReleaseMergeGate(complete.master, complete)).toEqual({
-      canClose: true,
-      reason: "complete",
-      mergeBackComplete: true,
-    });
-    expect(evaluateReleaseMergeGate(invalidEvidence.master, invalidEvidence)).toEqual({
-      canClose: false,
-      reason: "merge_back_mismatch",
-      mergeBackComplete: false,
-    });
-    expect(evaluateReleaseMergeGate(stale.master, stale)).toEqual({
+    expect(evaluateReleaseMergeGate(release, stale)).toEqual({
       canClose: false,
       reason: "projection_stale",
       mergeBackComplete: false,
     });
-    expect(evaluateReleaseMergeGate(optional.master, optional)).toEqual({
-      canClose: true,
-      reason: "not_required",
+    for (const mismatch of [mismatchMain, mismatchMustMerge, mismatchVersion]) {
+      expect(evaluateReleaseMergeGate(release, mismatch)).toEqual({
+        canClose: false,
+        reason: "projection_mismatch",
+        mergeBackComplete: false,
+      });
+    }
+    expect(evaluateReleaseMergeGate(release, pending)).toEqual({
+      canClose: false,
+      reason: "merge_required",
       mergeBackComplete: false,
     });
-    // Missing projection: the server stays authoritative; do not block locally.
-    expect(evaluateReleaseMergeGate(pending.master, undefined)).toEqual({
+    expect(evaluateReleaseMergeGate(release, invalidEvidence)).toEqual({
+      canClose: false,
+      reason: "merge_back_mismatch",
+      mergeBackComplete: false,
+    });
+    expect(evaluateReleaseMergeGate(release, wrongTarget)).toEqual({
+      canClose: false,
+      reason: "merge_back_mismatch",
+      mergeBackComplete: false,
+    });
+    expect(evaluateReleaseMergeGate(release, complete)).toEqual({
       canClose: true,
-      reason: "projection_unavailable",
+      reason: "complete",
+      mergeBackComplete: true,
+    });
+
+    // Optional release (must_merge=false): never blocked client-side; stale
+    // and missing projections still leave the alert to the execution card.
+    for (const projectionState of [undefined, pending, stale, optional, wrongTarget]) {
+      expect(evaluateReleaseMergeGate(optionalRelease, projectionState).canClose).toBe(true);
+      expect(evaluateReleaseMergeGate(optionalRelease, projectionState).reason).toBe("not_required");
+    }
+    expect(evaluateReleaseMergeGate(optionalRelease, optional)).toEqual({
+      canClose: true,
+      reason: "not_required",
       mergeBackComplete: false,
     });
   });
@@ -234,7 +281,10 @@ describe("execution projection helpers (S-2 local completeness)", () => {
       status: "invalid_status",
     });
     expect(validateMergeBackForm(form({ source: "a".repeat(256) })).errors.source).toBe("too_long");
+    expect(validateMergeBackForm(form({ proofRef: "x".repeat(2048) })).errors).toEqual({});
     expect(validateMergeBackForm(form({ proofRef: "x".repeat(2049) })).errors.proof_ref).toBe("too_long");
+    expect(validateMergeBackForm(form({ proofRef: "é".repeat(1024) })).errors).toEqual({});
+    expect(validateMergeBackForm(form({ proofRef: "é".repeat(1025) })).errors.proof_ref).toBe("too_long");
 
     const valid = validateMergeBackForm(
       form({ status: "verified", commit: "ABCDEF1", pr: PR_UUID, proofType: "test", proofRef: "run-42", proofNote: " " }),
@@ -431,6 +481,127 @@ describe("execution projection API against the contract mock", () => {
     const req = server.requests.find((item) => item.method === "GET" && item.path.endsWith("/execution/releases"));
     expect(req?.status).toBe(200);
     expect(req?.path).toBe("/api/collab/v1/execution/releases");
+  });
+
+  it("consumes next_cursor across all execution pages for targets and relations", async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+    const seedIteration = createSeedIterations()[0]!;
+    const targetIterationId = id(9001);
+    const iterations = [
+      ...Array.from({ length: 500 }, (_, index) => ({
+        ...seedIteration,
+        id: id(10000 + index),
+        name: `Sprint ${index + 1}`,
+      })),
+      { ...seedIteration, id: targetIterationId, name: "Sprint 501" },
+    ];
+    const seedRelease = createSeedReleases()[1]!;
+    const targetReleaseId = id(9002);
+    const parentReleaseId = id(9003);
+    const childReleaseId = id(9004);
+    const relatedReleaseId = id(9005);
+    const releases = [
+      { ...seedRelease, id: parentReleaseId, number: "1.0.0", parent: null, must_merge: false, content: [] },
+      ...Array.from({ length: 497 }, (_, index) => ({
+        ...seedRelease,
+        id: id(20000 + index),
+        number: `2.0.${index}`,
+        parent: null,
+        must_merge: false,
+        content: [],
+      })),
+      {
+        ...seedRelease,
+        id: targetReleaseId,
+        number: "3.0.0",
+        parent: parentReleaseId,
+        must_merge: true,
+        content: [{ kind: "iteration" as const, id: targetIterationId }],
+      },
+      {
+        ...seedRelease,
+        id: childReleaseId,
+        number: "3.0.1",
+        parent: targetReleaseId,
+        must_merge: false,
+        content: [],
+      },
+      {
+        ...seedRelease,
+        id: relatedReleaseId,
+        number: "4.0.0",
+        parent: null,
+        must_merge: false,
+        content: [{ kind: "iteration" as const, id: targetIterationId }],
+      },
+    ];
+    // 501 iterations and 501 releases: targets/relations sit beyond page 1 (limit 500).
+    expect(iterations).toHaveLength(501);
+    expect(releases).toHaveLength(501);
+    install(createCollabMockServer({ iterations, releases }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const releasePage = await queryClient.fetchQuery(
+      executionReleaseListOptions(IDS.tenant, SCOPE, { includeArchived: true }),
+    );
+    const iterationPage = await queryClient.fetchQuery(
+      executionIterationListOptions(IDS.tenant, SCOPE, { includeArchived: true }),
+    );
+    expect(releasePage.items).toHaveLength(501);
+    expect(iterationPage.items).toHaveLength(501);
+    expect(releasePage.items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([parentReleaseId, targetReleaseId, childReleaseId, relatedReleaseId]),
+    );
+    expect(iterationPage.items.map((item) => item.id)).toContain(targetIterationId);
+    expect(releasePage.items.find((item) => item.id === targetReleaseId)?.master.parent).toBe(
+      parentReleaseId,
+    );
+    expect(releasePage.items.find((item) => item.id === childReleaseId)?.master.parent).toBe(
+      targetReleaseId,
+    );
+  });
+
+  it("rejects a later execution page failure and succeeds on retry", async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+    const seedIteration = createSeedIterations()[0]!;
+    const seedRelease = createSeedReleases()[1]!;
+    const iterations = Array.from({ length: 501 }, (_, index) => ({
+      ...seedIteration,
+      id: id(30000 + index),
+      name: `Sprint ${index + 1}`,
+    }));
+    const releases = Array.from({ length: 501 }, (_, index) => ({
+      ...seedRelease,
+      id: id(40000 + index),
+      number: `5.0.${index}`,
+      parent: null,
+      must_merge: false,
+      content: [],
+    }));
+    const server = createCollabMockServer({ iterations, releases });
+    let failNextCursorPage = true;
+    setApiInstance({
+      request: async (path: string, init?: RequestInit) => {
+        if (
+          failNextCursorPage &&
+          path.includes("/execution/releases") &&
+          path.includes("cursor=")
+        ) {
+          failNextCursorPage = false;
+          throw new Error("second execution page failed");
+        }
+        return server.client.request(path, init);
+      },
+    } as unknown as ApiClient);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await expect(
+      queryClient.fetchQuery(
+        executionReleaseListOptions(IDS.tenant, SCOPE, { includeArchived: true }),
+      ),
+    ).rejects.toThrow("second execution page failed");
+    const retried = await queryClient.fetchQuery(
+      executionReleaseListOptions(IDS.tenant, SCOPE, { includeArchived: true }),
+    );
+    expect(retried.items).toHaveLength(501);
   });
 
   it("enforces planning permissions on execution reads and merge writes", async () => {
