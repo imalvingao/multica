@@ -122,3 +122,5 @@ export type {
   CreateCollabAcceptanceVariables,
   DecideCollabAcceptanceVariables,
 } from "./mutations";
+
+export * from "./nav";

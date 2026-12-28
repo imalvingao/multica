@@ -1,5 +1,5 @@
 import { lazy, useLayoutEffect } from "react";
-import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, useLocation, useParams } from "react-router-dom";
 import type { RouteObject } from "react-router-dom";
 import { CreateIssueTab } from "./components/create-issue-tab";
 import { WorkspaceRouteLayout } from "./components/workspace-route-layout";
@@ -14,6 +14,20 @@ import { IssuesPage } from "@multica/views/issues/components";
 // render, and React holds the content for 300ms after a Suspense fallback
 // shows, which delayed opening an issue on launch by ~140ms (MUL-11039).
 import { IssueDetailPage } from "./pages/issue-detail-page";
+import {
+  CollabBaselineRoute,
+  CollabChangeRoute,
+  CollabCompareRoute,
+} from "./pages/collab-t03-pages";
+import {
+  CollabOrgDetailRoute,
+} from "./pages/collab-t04-pages";
+import {
+  CollabHistoryRoute,
+  CollabIndexRoute,
+  CollabLayoutRoute,
+  CollabSyncRoute,
+} from "./pages/collab-t06-pages";
 
 const DocsHomePage = lazy(() => import("@multica/views/docs").then((m) => ({ default: m.DocsHomePage })));
 const DocRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocRoute })));
@@ -35,6 +49,31 @@ const AutopilotsPage = lazy(() => import("@multica/views/autopilots/components")
 const WorkspaceCollabTemplatesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.WorkspaceCollabTemplatesPage })));
 const WorkspaceCollabChecksPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.WorkspaceCollabChecksPage })));
 const WorkspaceCollabAcceptancesPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.WorkspaceCollabAcceptancesPage })));
+const CollabRequirementIntegrationPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabRequirementIntegrationPage })));
+const CollabAuditPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabAuditPage })));
+const CollabContextPage = lazy(() => import("@multica/views/collab").then((m) => ({ default: m.CollabContextPage })));
+const CollabNoticesRouteView = lazy(() => import("@multica/views/collab/notices").then((m) => ({ default: m.CollabNoticesRouteView })));
+const CollabHomePage = lazy(() => import("@multica/views/collab/t03").then((m) => ({ default: m.CollabHomePage })));
+const CollabReviewsPage = lazy(() => import("@multica/views/collab/t03").then((m) => ({ default: m.ReviewsPage })));
+const CollabBaselinesPage = lazy(() => import("@multica/views/collab/t03").then((m) => ({ default: m.BaselinesPage })));
+const CollabChangesPage = lazy(() => import("@multica/views/collab/t03").then((m) => ({ default: m.ChangesPage })));
+const CollabRequirementHistoryPage = lazy(() => import("@multica/views/collab/t03").then((m) => ({ default: m.HistoryPage })));
+const CollabOrgsPage = lazy(() => import("@multica/views/collab/t04").then((m) => ({ default: m.CollabOrgsPage })));
+const CollabBindingsPage = lazy(() => import("@multica/views/collab/t04").then((m) => ({ default: m.CollabBindingsPage })));
+const CollabIterationsPage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.IterationsPage })));
+const CollabIterationCreatePage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.IterationCreatePage })));
+const CollabIterationDetailPage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.IterationDetailPage })));
+const CollabReleasesPage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.ReleasesPage })));
+const CollabReleaseCreatePage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.ReleaseCreatePage })));
+const CollabReleaseDetailPage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.ReleaseDetailPage })));
+const CollabStoryListPage = lazy(() => import("@multica/views/collab/t07").then((m) => ({ default: m.StoryListPage })));
+const CollabStoryDetailPage = lazy(() => import("./pages/collab-story-detail-page").then((m) => ({ default: m.CollabStoryDetailPage })));
+const EpicsPage = lazy(() => import("@multica/views/collab/t08").then((m) => ({ default: m.EpicsPage })));
+const EpicDetailPage = lazy(() => import("./pages/epic-detail-page").then((m) => ({ default: m.EpicDetailPage })));
+const CollabRequirementsPage = lazy(() => import("@multica/views/collab/t10").then((m) => ({ default: m.CollabRequirementsPage })));
+const CollabRequirementCreatePage = lazy(() => import("@multica/views/collab/t10").then((m) => ({ default: m.CollabRequirementCreatePage })));
+const HandoverManagementPage = lazy(() => import("@multica/views/handovers").then((m) => ({ default: m.HandoverManagementPage })));
+const HandoverDetailPage = lazy(() => import("./pages/handover-detail-page").then((m) => ({ default: m.HandoverDetailPage })));
 const MyIssuesPage = lazy(() => import("@multica/views/my-issues").then((m) => ({ default: m.MyIssuesPage })));
 const SkillsPage = lazy(() => import("@multica/views/skills").then((m) => ({ default: m.SkillsPage })));
 const AppsPage = lazy(() => import("@multica/views/apps").then((m) => ({ default: m.AppsPage })));
@@ -64,6 +103,27 @@ function RenderedPathnameSync() {
     setPathname(pathname);
   }, [pathname, setPathname]);
   return null;
+}
+
+function CollabRequirementDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabRequirementIntegrationPage requirementId={id} />;
+}
+
+function CollabRequirementHistoryRoute() {
+  const { search } = useLocation();
+  const requirementId = new URLSearchParams(search).get("requirement_id") ?? undefined;
+  return <CollabRequirementHistoryPage requirementId={requirementId} />;
+}
+
+function CollabIterationDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabIterationDetailPage id={id} />;
+}
+
+function CollabReleaseDetailRoute() {
+  const { id = "" } = useParams();
+  return <CollabReleaseDetailPage id={id} />;
 }
 
 function PageShell() {
@@ -131,9 +191,48 @@ export const appRoutes: RouteObject[] = [
           { path: "projects/:id", element: <ProjectDetailPage /> },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
-          { path: "collab/templates", element: <WorkspaceCollabTemplatesPage /> },
-          { path: "collab/checks", element: <WorkspaceCollabChecksPage /> },
-          { path: "collab/acceptances", element: <WorkspaceCollabAcceptancesPage /> },
+          {
+            path: "collab",
+            element: <CollabLayoutRoute />,
+            children: [
+              { index: true, element: <CollabIndexRoute /> },
+              { path: "sync", element: <CollabSyncRoute /> },
+              { path: "history", element: <CollabHistoryRoute /> },
+              { path: "overview", element: <CollabHomePage /> },
+              { path: "requirements", element: <CollabRequirementsPage /> },
+              { path: "new", element: <CollabRequirementCreatePage /> },
+              { path: "requirements/:id", element: <CollabRequirementDetailRoute /> },
+              { path: "requirement-history", element: <CollabRequirementHistoryRoute /> },
+              { path: "stories", element: <CollabStoryListPage /> },
+              { path: "stories/:id", element: <CollabStoryDetailPage /> },
+              { path: "iterations", element: <CollabIterationsPage /> },
+              { path: "iterations/new", element: <CollabIterationCreatePage /> },
+              { path: "iterations/:id", element: <CollabIterationDetailRoute /> },
+              { path: "releases", element: <CollabReleasesPage /> },
+              { path: "releases/new", element: <CollabReleaseCreatePage /> },
+              { path: "releases/:id", element: <CollabReleaseDetailRoute /> },
+              { path: "epics", element: <EpicsPage /> },
+              { path: "epics/:id", element: <EpicDetailPage /> },
+              { path: "templates", element: <WorkspaceCollabTemplatesPage /> },
+              { path: "checks", element: <WorkspaceCollabChecksPage /> },
+              { path: "acceptances", element: <WorkspaceCollabAcceptancesPage /> },
+              { path: "notices", element: <CollabNoticesRouteView /> },
+              { path: "reviews", element: <CollabReviewsPage /> },
+              { path: "baselines", element: <CollabBaselinesPage /> },
+              { path: "baselines/compare", element: <CollabCompareRoute /> },
+              { path: "baselines/:id", element: <CollabBaselineRoute /> },
+              { path: "changes", element: <CollabChangesPage /> },
+              { path: "changes/:id", element: <CollabChangeRoute /> },
+              { path: "orgs", element: <CollabOrgsPage /> },
+              { path: "orgs/:id", element: <CollabOrgDetailRoute /> },
+              { path: "bindings", element: <CollabBindingsPage /> },
+              { path: "audit", element: <CollabAuditPage /> },
+              { path: "context", element: <CollabContextPage /> },
+              { path: "*", element: <CollabIndexRoute /> },
+            ],
+          },
+          { path: "handovers", element: <HandoverManagementPage /> },
+          { path: "handovers/:id", element: <HandoverDetailPage /> },
           {
             path: "my-issues",
             element: (

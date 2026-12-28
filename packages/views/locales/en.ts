@@ -27,6 +27,13 @@ import enSquads from "./en/squads.json";
 import enBilling from "./en/billing.json";
 import enTenant from "./en/tenant.json";
 import enCollab from "./en/collab.json";
+import enCollabT03 from "./en/collab_t03.json";
+import enCollabT04 from "./en/collab_t04.json";
+import enCollabT06 from "./en/collab_t06.json";
+import enCollabT07 from "./en/collab_t07.json";
+import enCollabT08 from "./en/collab_t08.json";
+import enCollabT10 from "./en/collab_t10.json";
+import enHandovers from "./en/handovers.json";
 
 const resources: LocaleResources = {
   docs: enDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: enBilling,
   tenant: enTenant,
   collab: enCollab,
+  collab_t03: enCollabT03,
+  collab_t04: enCollabT04,
+  collab_t06: enCollabT06,
+  collab_t07: enCollabT07,
+  collab_t08: enCollabT08,
+  collab_t10: enCollabT10,
+  handovers: enHandovers,
 };
 
 export default resources;

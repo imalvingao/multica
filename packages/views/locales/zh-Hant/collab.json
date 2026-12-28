@@ -942,5 +942,32 @@
       "event": "事件",
       "unknown": "對象"
     }
+  },
+  "nav": {
+    "label": "需求協作",
+    "overview": "概覽",
+    "requirements": "需求",
+    "stories": "使用者故事",
+    "iterations": "迭代",
+    "releases": "版本發佈",
+    "epics": "史詩",
+    "templates": "範本",
+    "checks": "檢查項",
+    "acceptances": "驗收",
+    "reviews": "評審",
+    "baselines": "基線",
+    "changes": "變更",
+    "orgs": "人員組織",
+    "bindings": "範圍綁定",
+    "sync": "同步記錄",
+    "history": "歷史",
+    "audit": "稽核",
+    "context": "上下文",
+    "notices": "通知"
+  },
+  "requirementDetailTabs": {
+    "detail": "詳情",
+    "workbench": "工作台",
+    "roles": "角色"
   }
 }

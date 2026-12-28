@@ -942,5 +942,32 @@
       "event": "事件",
       "unknown": "对象"
     }
+  },
+  "nav": {
+    "label": "需求协作",
+    "overview": "概览",
+    "requirements": "需求",
+    "stories": "用户故事",
+    "iterations": "迭代",
+    "releases": "版本发布",
+    "epics": "史诗",
+    "templates": "模板",
+    "checks": "检查项",
+    "acceptances": "验收",
+    "reviews": "评审",
+    "baselines": "基线",
+    "changes": "变更",
+    "orgs": "人员组织",
+    "bindings": "范围绑定",
+    "sync": "同步记录",
+    "history": "历史",
+    "audit": "审计",
+    "context": "上下文",
+    "notices": "通知"
+  },
+  "requirementDetailTabs": {
+    "detail": "详情",
+    "workbench": "工作台",
+    "roles": "角色"
   }
 }

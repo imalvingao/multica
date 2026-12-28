@@ -18,7 +18,9 @@
     "docs": "ドキュメント",
     "collab_templates": "要件テンプレート",
     "collab_checks": "ステージチェック",
-    "collab_acceptances": "受入"
+    "collab_acceptances": "受入",
+    "collab": "要求コラボレーション",
+    "handovers": "ハンドオーバー"
   },
   "tab": {
     "issue": "タスク",
@@ -36,7 +38,8 @@
     "my_agents": "マイエージェントの作業",
     "unknown": "不明なページ",
     "doc": "ドキュメント",
-    "docFolder": "フォルダー"
+    "docFolder": "フォルダー",
+    "epic": "エピック"
   },
   "help": {
     "trigger": "ヘルプ",
@@ -189,7 +192,8 @@
     "reset_order": "デフォルトの順序に戻す",
     "copy_workspace_link": "ワークスペースのリンクをコピー",
     "workspace_meta_other": "{{slug}} · メンバー {{count}} 人",
-    "docs": "文書"
+    "docs": "文書",
+    "collab": "コラボ"
   },
   "bottom_bar": {
     "label": "ステータスバー",

@@ -54,6 +54,13 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   projects: ["projects", "kanban", "项目"],
   autopilots: ["autopilot", "autopilots", "automation", "schedule", "cron", "webhook", "自动化", "定时"],
   collabTemplates: ["templates", "requirements", "workflow", "collab", "需求模板", "模板", "流转"],
+  collab: [
+    "collab", "collaboration", "sync", "history", "requirements", "demand",
+    "reviews", "baselines", "changes", "stories", "iterations", "releases",
+    "epics", "solutions", "people", "organizations", "orgs", "roles", "handover",
+    "协作", "协同", "需求协作", "需求協作", "同步", "历史", "需求", "评审", "基线",
+    "变更", "迭代", "版本", "故事", "史诗", "方案", "人员组织", "角色", "交接",
+  ],
   agents: ["agents", "bots", "ai", "智能体"],
   squads: ["squads", "teams", "小队", "团队"],
   usage: ["usage", "analytics", "stats", "metrics", "统计", "分析", "用量"],
@@ -61,6 +68,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   docs: ["docs", "knowledge", "知识库"],
   skills: ["skills", "library", "技能"],
   apps: ["apps", "integrations", "connected", "accounts", "composio", "应用", "集成"],
+  handovers: ["handovers", "handover", "transfer", "交接"],
   settings: ["settings", "config", "preferences", "设置", "配置"],
 };
 

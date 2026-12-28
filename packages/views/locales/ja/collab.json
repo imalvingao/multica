@@ -942,5 +942,32 @@
       "event": "イベント",
       "unknown": "オブジェクト"
     }
+  },
+  "nav": {
+    "label": "要求コラボレーション",
+    "overview": "概要",
+    "requirements": "要件",
+    "stories": "ストーリー",
+    "iterations": "イテレーション",
+    "releases": "リリース",
+    "epics": "エピック",
+    "templates": "テンプレート",
+    "checks": "チェック",
+    "acceptances": "受入",
+    "reviews": "レビュー",
+    "baselines": "ベースライン",
+    "changes": "変更",
+    "orgs": "組織",
+    "bindings": "スコープ割り当て",
+    "sync": "同期レコード",
+    "history": "履歴",
+    "audit": "監査",
+    "context": "コンテキスト",
+    "notices": "通知"
+  },
+  "requirementDetailTabs": {
+    "detail": "詳細",
+    "workbench": "ワークベンチ",
+    "roles": "ロール"
   }
 }

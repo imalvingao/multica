@@ -27,6 +27,13 @@ import ruSquads from "./ru/squads.json";
 import ruBilling from "./ru/billing.json";
 import ruTenant from "./ru/tenant.json";
 import ruCollab from "./ru/collab.json";
+import ruCollabT03 from "./ru/collab_t03.json";
+import ruCollabT04 from "./ru/collab_t04.json";
+import ruCollabT06 from "./ru/collab_t06.json";
+import ruCollabT07 from "./ru/collab_t07.json";
+import ruCollabT08 from "./ru/collab_t08.json";
+import ruCollabT10 from "./ru/collab_t10.json";
+import ruHandovers from "./ru/handovers.json";
 
 const resources: LocaleResources = {
   docs: ruDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: ruBilling,
   tenant: ruTenant,
   collab: ruCollab,
+  collab_t03: ruCollabT03,
+  collab_t04: ruCollabT04,
+  collab_t06: ruCollabT06,
+  collab_t07: ruCollabT07,
+  collab_t08: ruCollabT08,
+  collab_t10: ruCollabT10,
+  handovers: ruHandovers,
 };
 
 export default resources;

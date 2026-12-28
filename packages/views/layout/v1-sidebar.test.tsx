@@ -171,9 +171,11 @@ vi.mock("@multica/core/paths", () => ({
     views: () => "/acme/views",
     docs: () => "/acme/docs",
     autopilots: () => "/acme/autopilots",
+    collab: () => "/acme/collab",
     collabTemplates: () => "/acme/collab/templates",
     collabChecks: () => "/acme/collab/checks",
     collabAcceptances: () => "/acme/collab/acceptances",
+    handovers: () => "/acme/handovers",
     settings: () => "/acme/settings",
     runtimes: () => "/acme/runtimes",
     runtimeSettings: (machineId: string, runtimeId: string) =>
@@ -786,7 +788,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -900,7 +902,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Requirement templates", "Stage checks", "Acceptances"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Requirement templates", "Stage checks", "Acceptances"]),
     );
 
     // Hide Issues section via switch
@@ -945,7 +947,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1008,6 +1010,8 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(topLinks).toEqual([
       ["Inbox", "/acme/inbox"],
       ["Chat", "/acme/chat"],
+      ["Demand collaboration", "/acme/collab/sync"],
+      ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
       ["Requirement templates", "/acme/collab/templates"],

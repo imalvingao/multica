@@ -30,6 +30,13 @@ import type squads from "../locales/en/squads.json";
 import type billing from "../locales/en/billing.json";
 import type tenant from "../locales/en/tenant.json";
 import type collab from "../locales/en/collab.json";
+import type handovers from "../locales/en/handovers.json";
+import type collab_t03 from "../locales/en/collab_t03.json";
+import type collab_t04 from "../locales/en/collab_t04.json";
+import type collab_t06 from "../locales/en/collab_t06.json";
+import type collab_t07 from "../locales/en/collab_t07.json";
+import type collab_t08 from "../locales/en/collab_t08.json";
+import type collab_t10 from "../locales/en/collab_t10.json";
 
 // Module augmentation enables i18next v26 selector API across the monorepo:
 // `t($ => $.signin.title)` resolves to the value in en/auth.json.
@@ -74,6 +81,13 @@ declare global {
     billing: typeof billing;
     tenant: typeof tenant;
     collab: typeof collab;
+    handovers: typeof handovers;
+    collab_t03: typeof collab_t03;
+    collab_t04: typeof collab_t04;
+    collab_t06: typeof collab_t06;
+    collab_t07: typeof collab_t07;
+    collab_t08: typeof collab_t08;
+    collab_t10: typeof collab_t10;
   }
 }
 

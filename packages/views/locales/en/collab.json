@@ -942,5 +942,32 @@
       "event": "Event",
       "unknown": "Object"
     }
+  },
+  "nav": {
+    "label": "Demand collaboration",
+    "overview": "Overview",
+    "requirements": "Requirements",
+    "stories": "Stories",
+    "iterations": "Iterations",
+    "releases": "Releases",
+    "epics": "Epics",
+    "templates": "Templates",
+    "checks": "Checks",
+    "acceptances": "Acceptances",
+    "reviews": "Reviews",
+    "baselines": "Baselines",
+    "changes": "Changes",
+    "orgs": "Organizations",
+    "bindings": "Bindings",
+    "sync": "Sync records",
+    "history": "History",
+    "audit": "Audit",
+    "context": "Context",
+    "notices": "Notices"
+  },
+  "requirementDetailTabs": {
+    "detail": "Details",
+    "workbench": "Workbench",
+    "roles": "Roles"
   }
 }

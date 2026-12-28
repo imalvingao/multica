@@ -7,3 +7,4 @@ export {
   CollabNoticeBadge,
   type CollabNoticeBadgeProps,
 } from "./notices-badge";
+export { CollabNoticesRouteView } from "./notices-route";

@@ -942,5 +942,32 @@
       "event": "Evento",
       "unknown": "Objeto"
     }
+  },
+  "nav": {
+    "label": "Colaboración de demandas",
+    "overview": "Resumen",
+    "requirements": "Requisitos",
+    "stories": "Historias",
+    "iterations": "Iteraciones",
+    "releases": "Versiones",
+    "epics": "Épicas",
+    "templates": "Plantillas",
+    "checks": "Comprobaciones",
+    "acceptances": "Aceptaciones",
+    "reviews": "Revisiones",
+    "baselines": "Líneas base",
+    "changes": "Cambios",
+    "orgs": "Organizaciones",
+    "bindings": "Vinculaciones",
+    "sync": "Registros de sincronización",
+    "history": "Historial",
+    "audit": "Auditoría",
+    "context": "Contexto",
+    "notices": "Avisos"
+  },
+  "requirementDetailTabs": {
+    "detail": "Detalles",
+    "workbench": "Banco de trabajo",
+    "roles": "Roles"
   }
 }

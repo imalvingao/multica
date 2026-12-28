@@ -27,6 +27,13 @@ import zhHansSquads from "./zh-Hans/squads.json";
 import zhHansBilling from "./zh-Hans/billing.json";
 import zhHansTenant from "./zh-Hans/tenant.json";
 import zhHansCollab from "./zh-Hans/collab.json";
+import zhHansCollabT03 from "./zh-Hans/collab_t03.json";
+import zhHansCollabT04 from "./zh-Hans/collab_t04.json";
+import zhHansCollabT06 from "./zh-Hans/collab_t06.json";
+import zhHansCollabT07 from "./zh-Hans/collab_t07.json";
+import zhHansCollabT08 from "./zh-Hans/collab_t08.json";
+import zhHansCollabT10 from "./zh-Hans/collab_t10.json";
+import zhHansHandovers from "./zh-Hans/handovers.json";
 
 const resources: LocaleResources = {
   docs: zhHansDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: zhHansBilling,
   tenant: zhHansTenant,
   collab: zhHansCollab,
+  collab_t03: zhHansCollabT03,
+  collab_t04: zhHansCollabT04,
+  collab_t06: zhHansCollabT06,
+  collab_t07: zhHansCollabT07,
+  collab_t08: zhHansCollabT08,
+  collab_t10: zhHansCollabT10,
+  handovers: zhHansHandovers,
 };
 
 export default resources;

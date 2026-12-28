@@ -27,7 +27,7 @@ import {
 } from "@multica/core/tenant/entries";
 import { myTenantsOptions, tenantDetailOptions } from "@multica/core/tenant/queries";
 import type { MyTenantDetail } from "@multica/core/tenant/schema";
-import { switchTenant } from "@multica/core/tenant/store";
+import { switchTenant, useCurrentTenantId } from "@multica/core/tenant/store";
 import { cn } from "@multica/ui/lib/utils";
 import { AppLink, useNavigation } from "../navigation";
 import { useT } from "../i18n";
@@ -39,7 +39,7 @@ import {
   TenantStatusBadge,
 } from "./shared";
 
-export type TenantSection = TenantConsoleSection;
+export type TenantSection = TenantConsoleSection | "collab";
 
 export interface TenantShellContext {
   tenant: MyTenantDetail;
@@ -122,7 +122,29 @@ export function TenantConsoleShell({
   const user = useAuthStore((s) => s.user);
   const authLoading = useAuthStore((s) => s.isLoading);
   const mine = useQuery({ ...myTenantsOptions(), enabled: !!user });
-  const detail = useQuery({ ...tenantDetailOptions(tenantId), enabled: !!user && !!tenantId });
+  const queryClient = useQueryClient();
+  const currentTenantId = useCurrentTenantId();
+  const detail = useQuery({
+    ...tenantDetailOptions(tenantId),
+    enabled: !!user && !!tenantId && currentTenantId === tenantId,
+  });
+  const memberships = mine.data ?? [];
+  const membership = memberships.find((item) => item.id === tenantId);
+  const isMember = !!membership;
+
+  // A direct console URL must become the active tenant context so the API
+  // client stamps the matching X-Tenant-ID on nested collab requests. Only
+  // sync once per console tenantId so a user-initiated switcher transition
+  // that is about to navigate away is not reverted before the route updates.
+  const syncedTenantRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!tenantId || !isMember) return;
+    if (syncedTenantRef.current === tenantId) return;
+    syncedTenantRef.current = tenantId;
+    if (currentTenantId !== tenantId) {
+      switchTenant(queryClient, tenantId);
+    }
+  }, [tenantId, isMember, currentTenantId, queryClient]);
 
   const nextPath = React.useMemo(() => {
     if (typeof window !== "undefined") return window.location.pathname;
@@ -166,8 +188,6 @@ export function TenantConsoleShell({
     );
   }
 
-  const memberships = mine.data ?? [];
-  const membership = memberships.find((item) => item.id === tenantId);
   if (mine.isSuccess && !membership) {
     return (
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6 px-6 py-16">
@@ -198,7 +218,7 @@ export function TenantConsoleShell({
   }
 
   const tenant = detail.data;
-  if (!tenant || !membership) {
+  if (!tenant || !membership || currentTenantId !== tenantId) {
     return (
       <div className="mx-auto w-full max-w-6xl px-6 py-10">
         <LoadingBlock />
@@ -227,6 +247,7 @@ export function TenantConsoleShell({
   navItems.push(
     { key: "workspaces", href: tenantSectionPath(tenantId, "workspaces"), label: t(($) => $.nav.workspaces) },
     { key: "agents", href: tenantSectionPath(tenantId, "agents"), label: t(($) => $.nav.agents) },
+    { key: "collab", href: paths.tenantCollabIterations(tenantId), label: t(($) => $.nav.collab) },
     {
       key: "collabTemplates",
       href: tenantSectionPath(tenantId, "collabTemplates"),

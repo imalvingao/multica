@@ -18,7 +18,9 @@
     "docs": "문서",
     "collab_templates": "요구사항 템플릿",
     "collab_checks": "단계 검사",
-    "collab_acceptances": "승인"
+    "collab_acceptances": "승인",
+    "collab": "요구사항 협업",
+    "handovers": "인수인계"
   },
   "tab": {
     "issue": "태스크",
@@ -36,7 +38,8 @@
     "my_agents": "내 에이전트의 작업",
     "unknown": "알 수 없는 페이지",
     "doc": "문서",
-    "docFolder": "폴더"
+    "docFolder": "폴더",
+    "epic": "에픽"
   },
   "help": {
     "trigger": "도움말",
@@ -189,7 +192,8 @@
     "reset_order": "기본 순서로 재설정",
     "copy_workspace_link": "작업 공간 링크 복사",
     "workspace_meta_other": "{{slug}} · 멤버 {{count}}명",
-    "docs": "문서"
+    "docs": "문서",
+    "collab": "협업"
   },
   "bottom_bar": {
     "label": "상태 표시줄",

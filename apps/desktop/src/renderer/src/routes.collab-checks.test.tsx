@@ -183,8 +183,9 @@ afterEach(() => {
 describe("desktop collab checks route entry", () => {
   it("resolves /:workspaceSlug/collab/checks with the project selector and three-level scope requests", async () => {
     const workspaceRoute = collect(appRoutes).find((route) => route.path === ":workspaceSlug");
-    const collabRoute = workspaceRoute?.children?.find(
-      (route) => route.path === "collab/checks",
+    const collabLayoutRoute = workspaceRoute?.children?.find((route) => route.path === "collab");
+    const collabRoute = collabLayoutRoute?.children?.find(
+      (route) => route.path === "checks",
     );
     expect(collabRoute?.element).toBeTruthy();
 

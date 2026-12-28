@@ -103,7 +103,8 @@
     "backToApp": "Retour à l'application",
     "apply": "Demander une entreprise",
     "collabChecks": "Contrôles d'étape",
-    "collabAcceptances": "Acceptations"
+    "collabAcceptances": "Acceptations",
+    "collab": "Iterations & releases"
   },
   "config": {
     "logModeBanner": "Un ou plusieurs canaux de vérification fonctionnent en mode journal. Réservé aux essais contrôlés — configurez un vrai canal avant d'ouvrir les inscriptions.",

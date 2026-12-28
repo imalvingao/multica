@@ -27,6 +27,13 @@ import frSquads from "./fr/squads.json";
 import frBilling from "./fr/billing.json";
 import frTenant from "./fr/tenant.json";
 import frCollab from "./fr/collab.json";
+import frCollabT03 from "./fr/collab_t03.json";
+import frCollabT04 from "./fr/collab_t04.json";
+import frCollabT06 from "./fr/collab_t06.json";
+import frCollabT07 from "./fr/collab_t07.json";
+import frCollabT08 from "./fr/collab_t08.json";
+import frCollabT10 from "./fr/collab_t10.json";
+import frHandovers from "./fr/handovers.json";
 
 const resources: LocaleResources = {
   docs: frDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: frBilling,
   tenant: frTenant,
   collab: frCollab,
+  collab_t03: frCollabT03,
+  collab_t04: frCollabT04,
+  collab_t06: frCollabT06,
+  collab_t07: frCollabT07,
+  collab_t08: frCollabT08,
+  collab_t10: frCollabT10,
+  handovers: frHandovers,
 };
 
 export default resources;

@@ -942,5 +942,32 @@
       "event": "이벤트",
       "unknown": "객체"
     }
+  },
+  "nav": {
+    "label": "요구사항 협업",
+    "overview": "개요",
+    "requirements": "요구사항",
+    "stories": "스토리",
+    "iterations": "이터레이션",
+    "releases": "릴리스",
+    "epics": "에픽",
+    "templates": "템플릿",
+    "checks": "체크",
+    "acceptances": "인수",
+    "reviews": "리뷰",
+    "baselines": "베이스라인",
+    "changes": "변경",
+    "orgs": "조직",
+    "bindings": "범위 바인딩",
+    "sync": "동기화 기록",
+    "history": "이력",
+    "audit": "감사",
+    "context": "컨텍스트",
+    "notices": "알림"
+  },
+  "requirementDetailTabs": {
+    "detail": "상세",
+    "workbench": "워크벤치",
+    "roles": "역할"
   }
 }

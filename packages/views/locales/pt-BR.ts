@@ -27,6 +27,13 @@ import ptBRSquads from "./pt-BR/squads.json";
 import ptBRBilling from "./pt-BR/billing.json";
 import ptBRTenant from "./pt-BR/tenant.json";
 import ptBRCollab from "./pt-BR/collab.json";
+import ptBRCollabT03 from "./pt-BR/collab_t03.json";
+import ptBRCollabT04 from "./pt-BR/collab_t04.json";
+import ptBRCollabT06 from "./pt-BR/collab_t06.json";
+import ptBRCollabT07 from "./pt-BR/collab_t07.json";
+import ptBRCollabT08 from "./pt-BR/collab_t08.json";
+import ptBRCollabT10 from "./pt-BR/collab_t10.json";
+import ptBRHandovers from "./pt-BR/handovers.json";
 
 const resources: LocaleResources = {
   docs: ptBRDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: ptBRBilling,
   tenant: ptBRTenant,
   collab: ptBRCollab,
+  collab_t03: ptBRCollabT03,
+  collab_t04: ptBRCollabT04,
+  collab_t06: ptBRCollabT06,
+  collab_t07: ptBRCollabT07,
+  collab_t08: ptBRCollabT08,
+  collab_t10: ptBRCollabT10,
+  handovers: ptBRHandovers,
 };
 
 export default resources;

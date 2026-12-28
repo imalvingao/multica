@@ -1,6 +1,7 @@
 import {
   Inbox,
   MessageSquare,
+  ArrowLeftRight,
   CircleUser,
   SquarePen,
   ListTodo,
@@ -37,6 +38,7 @@ import { resolveRouteIconName, type RouteIconName } from "@multica/core/paths";
 export const ROUTE_ICON_COMPONENTS: Record<RouteIconName, IconComponent> = {
   Inbox,
   MessageSquare,
+  ArrowLeftRight,
   CircleUser,
   SquarePen,
   ListTodo,

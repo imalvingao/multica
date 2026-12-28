@@ -73,9 +73,65 @@ function workspaceScoped(slug: string) {
     projects: () => `${ws}/projects`,
     projectDetail: (id: string) => `${ws}/projects/${encode(id)}`,
     autopilots: () => `${ws}/autopilots`,
+    // Demand collaboration workspace; subroutes live below `/collab/<segment>`.
+    collab: () => `${ws}/collab`,
+    collabOverview: () => `${ws}/collab/overview`,
+    collabRequirements: () => `${ws}/collab/requirements`,
+    collabNew: () => `${ws}/collab/new`,
+    collabRequirement: (id: string) => `${ws}/collab/requirements/${encode(id)}`,
     collabTemplates: () => `${ws}/collab/templates`,
     collabChecks: () => `${ws}/collab/checks`,
     collabAcceptances: () => `${ws}/collab/acceptances`,
+    collabReviews: (requirementId?: string) =>
+      `${ws}/collab/reviews${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabBaselines: (requirementId?: string) =>
+      `${ws}/collab/baselines${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabBaseline: (id: string) => `${ws}/collab/baselines/${encode(id)}`,
+    collabBaselineCompare: (fromId?: string, toId?: string) => {
+      const query = new URLSearchParams();
+      if (fromId) query.set("from", fromId);
+      if (toId) query.set("to", toId);
+      const suffix = query.toString();
+      return `${ws}/collab/baselines/compare${suffix ? `?${suffix}` : ""}`;
+    },
+    collabChanges: (requirementId?: string) =>
+      `${ws}/collab/changes${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    collabChange: (id: string) => `${ws}/collab/changes/${encode(id)}`,
+    collabRequirementHistory: (requirementId?: string) =>
+      `${ws}/collab/requirement-history${requirementId ? `?requirement_id=${encode(requirementId)}` : ""}`,
+    // Read-only collab sync records. Project-scoped entry carries project_id
+    // so the route can hand the project context to GET /sync; without it the
+    // page uses the workspace scope.
+    collabSync: (projectId?: string | null) =>
+      projectId
+        ? `${ws}/collab/sync?project_id=${encode(projectId)}`
+        : `${ws}/collab/sync`,
+    // Read-only shared change history. Project scope is forwarded through
+    // `project_id` on the route when present.
+    collabHistory: (projectId?: string | null) =>
+      projectId
+        ? `${ws}/collab/history?project_id=${encode(projectId)}`
+        : `${ws}/collab/history`,
+    collabAudit: () => `${ws}/collab/audit`,
+    collabContext: () => `${ws}/collab/context`,
+    collabNotices: () => `${ws}/collab/notices`,
+    collabStories: () => `${ws}/collab/stories`,
+    collabStoryDetail: (id: string) => `${ws}/collab/stories/${encode(id)}`,
+    collabIterations: () => `${ws}/collab/iterations`,
+    collabIterationNew: () => `${ws}/collab/iterations/new`,
+    collabIterationDetail: (id: string) =>
+      `${ws}/collab/iterations/${encode(id)}`,
+    collabReleases: () => `${ws}/collab/releases`,
+    collabReleaseNew: () => `${ws}/collab/releases/new`,
+    collabReleaseDetail: (id: string) =>
+      `${ws}/collab/releases/${encode(id)}`,
+    collabEpics: () => `${ws}/collab/epics`,
+    collabEpicDetail: (id: string) => `${ws}/collab/epics/${encode(id)}`,
+    collabOrgs: () => `${ws}/collab/orgs`,
+    collabOrg: (id: string) => `${ws}/collab/orgs/${encode(id)}`,
+    collabBindings: () => `${ws}/collab/bindings`,
+    handovers: () => `${ws}/handovers`,
+    handoverDetail: (id: string) => `${ws}/handovers/${encode(id)}`,
     autopilotDetail: (id: string) => `${ws}/autopilots/${encode(id)}`,
     agents: () => `${ws}/agents`,
     // Step 1 of agent creation: choose where the agent runs.
@@ -158,6 +214,18 @@ export const paths = {
   tenantCollabTemplates: (tenantId: string) => `/tenants/${encode(tenantId)}/collab/templates`,
   tenantCollabChecks: (tenantId: string) => `/tenants/${encode(tenantId)}/collab/checks`,
   tenantCollabAcceptances: (tenantId: string) => `/tenants/${encode(tenantId)}/collab/acceptances`,
+  tenantCollabIterations: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations`,
+  tenantCollabIterationNew: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations/new`,
+  tenantCollabIterationDetail: (tenantId: string, id: string) =>
+    `/tenants/${encode(tenantId)}/collab/iterations/${encode(id)}`,
+  tenantCollabReleases: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases`,
+  tenantCollabReleaseNew: (tenantId: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases/new`,
+  tenantCollabReleaseDetail: (tenantId: string, id: string) =>
+    `/tenants/${encode(tenantId)}/collab/releases/${encode(id)}`,
   tenantAgents: (tenantId: string) => `/tenants/${encode(tenantId)}/agents`,
   tenantAudit: (tenantId: string) => `/tenants/${encode(tenantId)}/audit`,
   tenantMigration: (tenantId: string) => `/tenants/${encode(tenantId)}/migration`,

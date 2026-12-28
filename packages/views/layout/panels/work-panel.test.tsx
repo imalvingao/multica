@@ -312,7 +312,7 @@ describe("WorkPanel sections", () => {
 
   it("orders Pinned, Inbox, Views, Projects", () => {
     renderPanel("/acme/my-issues", [PIN], [PROJECT]);
-    expect(labels()).toEqual(["Pinned", "Inbox", "Views", "Projects"]);
+    expect(labels()).toEqual(["Pinned", "Inbox", "Views", "Projects", "Demand collaboration"]);
   });
 
   // The panel body drops the top margin of a section that is its first child.

@@ -266,7 +266,20 @@
     "./runtimes/qoder": "./runtimes/qoder.ts",
     "./undo": "./undo/index.ts",
     "./docs": "./docs/index.ts",
-    "./time/natural": "./time/natural.ts"
+    "./time/natural": "./time/natural.ts",
+    "./collab/t03": "./collab/t03/index.ts",
+    "./collab/t03/*": "./collab/t03/*.ts",
+    "./collab/t04": "./collab/t04/index.ts",
+    "./collab/t04/*": "./collab/t04/*.ts",
+    "./collab/t06": "./collab/t06/index.ts",
+    "./collab/t06/*": "./collab/t06/*.ts",
+    "./collab/t07": "./collab/t07/index.ts",
+    "./collab/t07/*": "./collab/t07/*.ts",
+    "./collab/t08": "./collab/t08/index.ts",
+    "./collab/t08/*": "./collab/t08/*.ts",
+    "./collab/t10": "./collab/t10/index.ts",
+    "./collab/t10/*": "./collab/t10/*.ts",
+    "./collab/nav": "./collab/nav.ts"
   },
   "dependencies": {
     "@formatjs/intl-localematcher": "catalog:",

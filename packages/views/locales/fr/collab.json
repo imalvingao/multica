@@ -942,5 +942,32 @@
       "event": "Événement",
       "unknown": "Objet"
     }
+  },
+  "nav": {
+    "label": "Collaboration sur la demande",
+    "overview": "Vue d’ensemble",
+    "requirements": "Exigences",
+    "stories": "Récits",
+    "iterations": "Itérations",
+    "releases": "Versions",
+    "epics": "Épopées",
+    "templates": "Modèles",
+    "checks": "Contrôles",
+    "acceptances": "Acceptations",
+    "reviews": "Revues",
+    "baselines": "Références",
+    "changes": "Modifications",
+    "orgs": "Organisations",
+    "bindings": "Liaisons",
+    "sync": "Enregistrements de synchronisation",
+    "history": "Historique",
+    "audit": "Audit",
+    "context": "Contexte",
+    "notices": "Notifications"
+  },
+  "requirementDetailTabs": {
+    "detail": "Détails",
+    "workbench": "Atelier",
+    "roles": "Rôles"
   }
 }

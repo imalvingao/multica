@@ -942,5 +942,32 @@
       "event": "Событие",
       "unknown": "Объект"
     }
+  },
+  "nav": {
+    "label": "Совместная работа с требованиями",
+    "overview": "Обзор",
+    "requirements": "Требования",
+    "stories": "Истории",
+    "iterations": "Итерации",
+    "releases": "Релизы",
+    "epics": "Эпики",
+    "templates": "Шаблоны",
+    "checks": "Проверки",
+    "acceptances": "Приёмки",
+    "reviews": "Ревью",
+    "baselines": "Базовые линии",
+    "changes": "Изменения",
+    "orgs": "Организации",
+    "bindings": "Привязки",
+    "sync": "Записи синхронизации",
+    "history": "История",
+    "audit": "Аудит",
+    "context": "Контекст",
+    "notices": "Уведомления"
+  },
+  "requirementDetailTabs": {
+    "detail": "Детали",
+    "workbench": "Рабочая область",
+    "roles": "Роли"
   }
 }

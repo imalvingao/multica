@@ -27,6 +27,13 @@ import jaSquads from "./ja/squads.json";
 import jaBilling from "./ja/billing.json";
 import jaTenant from "./ja/tenant.json";
 import jaCollab from "./ja/collab.json";
+import jaCollabT03 from "./ja/collab_t03.json";
+import jaCollabT04 from "./ja/collab_t04.json";
+import jaCollabT06 from "./ja/collab_t06.json";
+import jaCollabT07 from "./ja/collab_t07.json";
+import jaCollabT08 from "./ja/collab_t08.json";
+import jaCollabT10 from "./ja/collab_t10.json";
+import jaHandovers from "./ja/handovers.json";
 
 const resources: LocaleResources = {
   docs: jaDocs,
@@ -57,6 +64,13 @@ const resources: LocaleResources = {
   billing: jaBilling,
   tenant: jaTenant,
   collab: jaCollab,
+  collab_t03: jaCollabT03,
+  collab_t04: jaCollabT04,
+  collab_t06: jaCollabT06,
+  collab_t07: jaCollabT07,
+  collab_t08: jaCollabT08,
+  collab_t10: jaCollabT10,
+  handovers: jaHandovers,
 };
 
 export default resources;
