@@ -1002,6 +1002,13 @@ Constraints: `sync_record_event_unique`, `sync_record_scope_check`,
 
 Indexes (separate concurrent migrations): `sync_record_scope_list_idx`.
 
+`GET /sync` also exposes the normalized business `action` (`create`,
+`change`, `complete`, `cancel`, `archive`) and `target_state`, derived at read
+time from the immutable `collab.event.payload` snapshot for the same
+`event_id` (`action` and `master.state`). This is a read-only join with no
+columns added to `sync_record`; records without a resolvable event snapshot
+omit both fields.
+
 #### `collab.execution_iteration_projection`
 
 Read-only multica-local projection of a demand iteration master.

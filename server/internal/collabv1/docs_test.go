@@ -57,11 +57,17 @@ func TestContractJSONExamples(t *testing.T) {
 		validateDocumentedJSON(t, fmt.Sprintf("example[%d]", i), value)
 	}
 	// Verify every sample category named in the contract is actually present.
-	var sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest bool
+	var sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord, sawSyncPermissions bool
 	for _, m := range matches {
 		s := m[1]
 		if strings.Contains(s, `"original_event_id"`) {
 			sawRetry = true
+		}
+		if strings.Contains(s, `"event_type": "planning.`) && strings.Contains(s, `"action":`) {
+			sawSyncRecord = true
+		}
+		if strings.Contains(s, `"next_cursor"`) && strings.Contains(s, `"permissions"`) {
+			sawSyncPermissions = true
 		}
 		switch {
 		case strings.Contains(s, `"schema_version": "v0.1"`):
@@ -78,9 +84,9 @@ func TestContractJSONExamples(t *testing.T) {
 			sawRequest = true
 		}
 	}
-	if !sawEnvelope || !sawList || !sawError || !sawScope || !sawEvent || !sawRetry || !sawRequest {
-		t.Errorf("sample coverage: envelope=%v list=%v error=%v scope=%v event=%v retry=%v request=%v",
-			sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest)
+	if !sawEnvelope || !sawList || !sawError || !sawScope || !sawEvent || !sawRetry || !sawRequest || !sawSyncRecord || !sawSyncPermissions {
+		t.Errorf("sample coverage: envelope=%v list=%v error=%v scope=%v event=%v retry=%v request=%v sync_record=%v sync_permissions=%v",
+			sawEnvelope, sawList, sawError, sawScope, sawEvent, sawRetry, sawRequest, sawSyncRecord, sawSyncPermissions)
 	}
 }
 
@@ -282,6 +288,26 @@ func validateDocEnvelope(m map[string]any) error {
 	if retryable, ok := m["retryable"]; ok {
 		if _, isBool := retryable.(bool); !isBool {
 			return fmt.Errorf("retryable must be a boolean")
+		}
+	}
+	if raw, ok := m["permissions"]; ok {
+		perms, isMap := raw.(map[string]any)
+		if !isMap {
+			return fmt.Errorf("permissions must be an object")
+		}
+		for _, key := range []string{"sync.read", "sync.retry"} {
+			value, present := perms[key]
+			if !present {
+				return fmt.Errorf("permissions missing %q", key)
+			}
+			if _, isBool := value.(bool); !isBool {
+				return fmt.Errorf("permissions[%q] must be a boolean", key)
+			}
+		}
+		for key := range perms {
+			if key != "sync.read" && key != "sync.retry" {
+				return fmt.Errorf("permissions has unexpected key %q", key)
+			}
 		}
 	}
 	return nil
@@ -506,6 +532,11 @@ func validateDocSamples(m map[string]any) error {
 			return validateDocEvent(m)
 		}
 	}
+	if _, hasEventType := m["event_type"]; hasEventType {
+		if err := validateDocSyncRecord(m); err != nil {
+			return err
+		}
+	}
 	// Projection items.
 	if _, hasItems := m["items"]; hasItems {
 		if rawItems, ok := m["items"].([]any); ok {
@@ -531,6 +562,37 @@ func validateDocSamples(m map[string]any) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func validateDocSyncRecord(m map[string]any) error {
+	if err := hasAllKeys(m, "event_id", "rev", "object_type", "object_id", "event_type", "source_version", "status", "attempt", "last_error", "updated_at"); err != nil {
+		return fmt.Errorf("sync record: %v", err)
+	}
+	eventType, _ := m["event_type"].(string)
+	if eventType != PlanningEventIterationChanged && eventType != PlanningEventReleaseChanged {
+		return fmt.Errorf("sync record event_type %q is invalid", eventType)
+	}
+	if rawAction, present := m["action"]; present {
+		action, ok := rawAction.(string)
+		if !ok {
+			return fmt.Errorf("sync record action must be a string")
+		}
+		switch action {
+		case SyncActionCreate, SyncActionChange, SyncActionComplete, SyncActionCancel, SyncActionArchive:
+		default:
+			return fmt.Errorf("sync record action %q is invalid", action)
+		}
+		if state, ok := m["target_state"].(string); ok && state == "" {
+			return fmt.Errorf("sync record target_state must be non-empty when present")
+		}
+	}
+	status, _ := m["status"].(string)
+	switch status {
+	case SyncStatusPending, SyncStatusSuccess, SyncStatusFailed, SyncStatusSkipped:
+	default:
+		return fmt.Errorf("sync record status %q is invalid", status)
 	}
 	return nil
 }

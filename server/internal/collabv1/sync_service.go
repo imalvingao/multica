@@ -13,6 +13,16 @@ import (
 
 const syncReasonMaxRunes = 500
 
+// Normalized business actions returned by GET /sync. They are derived only
+// from the immutable planning event snapshot for the record's event_id.
+const (
+	SyncActionCreate   = "create"
+	SyncActionChange   = "change"
+	SyncActionComplete = "complete"
+	SyncActionCancel   = "cancel"
+	SyncActionArchive  = "archive"
+)
+
 // SyncRecordView is the GET /sync list item.
 type SyncRecordView struct {
 	EventID       string  `json:"event_id"`
@@ -20,6 +30,8 @@ type SyncRecordView struct {
 	ObjectType    string  `json:"object_type"`
 	ObjectID      string  `json:"object_id"`
 	EventType     string  `json:"event_type"`
+	Action        string  `json:"action,omitempty"`
+	TargetState   string  `json:"target_state,omitempty"`
 	SourceVersion int64   `json:"source_version"`
 	Status        string  `json:"status"`
 	Attempt       int     `json:"attempt"`
@@ -210,13 +222,57 @@ func ParseSyncListQuery(values url.Values) (SyncListQuery, *Error) {
 	return q, nil
 }
 
+// normalizeSyncSnapshot maps the business action and resulting master state
+// stored in the immutable event snapshot to the normalized GET /sync action.
+// Legacy records whose snapshot is missing or unrecognized return empty
+// strings so the response omits the action fields.
+func normalizeSyncSnapshot(eventType, objectType, rawAction, targetState string) (string, string) {
+	switch eventType {
+	case PlanningEventIterationChanged:
+		if objectType != "iteration" {
+			return "", ""
+		}
+	case PlanningEventReleaseChanged:
+		if objectType != "release" {
+			return "", ""
+		}
+	default:
+		return "", ""
+	}
+	switch rawAction {
+	case PlanningActionCreated:
+		return SyncActionCreate, targetState
+	case PlanningActionUpdated, PlanningActionScopeChanged:
+		return SyncActionChange, targetState
+	case PlanningActionArchived:
+		return SyncActionArchive, targetState
+	case PlanningActionStateChanged:
+		if targetState == "" {
+			return "", ""
+		}
+		switch targetState {
+		case IterationStatusCancelled: // "cancelled" is shared by iterations and releases
+			return SyncActionCancel, targetState
+		case IterationStatusCompleted, ReleaseStatusClosed:
+			return SyncActionComplete, targetState
+		default:
+			return SyncActionChange, targetState
+		}
+	default:
+		return "", ""
+	}
+}
+
 func syncRecordView(rec SyncRecord) SyncRecordView {
+	action, targetState := normalizeSyncSnapshot(rec.EventType, rec.ObjectType, rec.SnapshotAction, rec.SnapshotState)
 	return SyncRecordView{
 		EventID:       rec.EventID.String(),
 		Rev:           rec.Rev,
 		ObjectType:    rec.ObjectType,
 		ObjectID:      rec.ObjectID.String(),
 		EventType:     rec.EventType,
+		Action:        action,
+		TargetState:   targetState,
 		SourceVersion: rec.SourceVersion,
 		Status:        rec.Status,
 		Attempt:       rec.Attempt,

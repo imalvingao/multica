@@ -532,6 +532,111 @@ func (a *Authorizer) AuthorizeScope(ctx context.Context, id Identity, perm Permi
 	return a.authorizeScope(ctx, id, perm, scope)
 }
 
+// SyncPermissions is the authenticated caller's effective sync decision
+// snapshot for the exact request scope, returned as GET /sync metadata.
+type SyncPermissions struct {
+	Read  bool `json:"sync.read"`
+	Retry bool `json:"sync.retry"`
+}
+
+// EffectiveScopePermission reports whether the authorizer would allow perm
+// for id on scope right now, applying the same decision order as
+// AuthorizeScope: scope validation, tenant mode, platform-admin default,
+// tenant boundary, directory access, catalog human-only rule, deny-wins
+// policies, agent delegation, and default role grants. It is a read-only
+// decision evaluation: it writes no audit records and grants no access.
+// Authorization denials return (false, nil); an internal dependency failure
+// (for example an unavailable policy store) returns the internal error so
+// callers fail closed.
+func (a *Authorizer) EffectiveScopePermission(ctx context.Context, id Identity, perm Permission, scope Scope) (bool, *Error) {
+	if a == nil {
+		return false, ErrInternal()
+	}
+	if err := scope.Validate(); err != nil {
+		return false, nil
+	}
+	if !a.tenantModeEnabled() {
+		return false, nil
+	}
+	if id.PlatformAdmin {
+		// Mirrors authorizePlatformAdmin: human platform administrators keep
+		// only the read-only audit.read default.
+		return perm == PermAuditRead && !id.IsAgent(), nil
+	}
+	if id.TenantID != "" && scope.TenantID != id.TenantID {
+		return false, nil
+	}
+	if a.Directory == nil {
+		return false, ErrInternal()
+	}
+	access, accessErr := a.Directory.LoadAccess(ctx, id, scope)
+	if accessErr != nil {
+		if accessErr.Status >= http.StatusInternalServerError {
+			return false, accessErr
+		}
+		return false, nil
+	}
+	if err := a.checkAccess(id, scope, access, false); err != nil {
+		return false, nil
+	}
+	return a.decidePermission(ctx, id, access, scope, perm)
+}
+
+// decidePermission applies the catalog constraints and policy/default decision
+// for an already-resolved access view. It writes no audit records and grants no
+// access; an internal policy-store failure is returned so callers fail closed.
+func (a *Authorizer) decidePermission(ctx context.Context, id Identity, access Access, scope Scope, perm Permission) (bool, *Error) {
+	ps, ok := LookupPermission(perm)
+	if !ok {
+		return false, nil
+	}
+	if ps.HumanOnly && !id.IsHuman() {
+		return false, nil
+	}
+	allowed, allowErr := a.allowed(ctx, id, access, scope, perm)
+	if allowErr != nil {
+		return false, allowErr
+	}
+	return allowed, nil
+}
+
+// EffectiveSyncPermissions returns the effective sync.read and sync.retry
+// decisions for id on the exact request scope. sync.retry is false whenever
+// sync.read is not effective because retry enforcement requires read
+// visibility first.
+func (a *Authorizer) EffectiveSyncPermissions(ctx context.Context, id Identity, scope Scope) (SyncPermissions, *Error) {
+	read, err := a.EffectiveScopePermission(ctx, id, PermSyncRead, scope)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	retry, err := a.EffectiveScopePermission(ctx, id, PermSyncRetry, scope)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	return SyncPermissions{Read: read, Retry: read && retry}, nil
+}
+
+// AuthorizeEffectiveSyncPermissions re-checks enforcing sync.read access for
+// the exact request scope immediately before a sync list query and returns the
+// caller's effective sync.read and sync.retry decisions. A denial or visibility
+// change observed on this re-check follows the normal enforcement path: the
+// original 403/404 error is returned and one denial audit record is written, so
+// a request can never return records with sync.read reported false. When
+// sync.read is allowed, sync.retry is evaluated read-only from the same
+// resolved access and decision kernel; a successful call writes no audit
+// records and grants no access.
+func (a *Authorizer) AuthorizeEffectiveSyncPermissions(ctx context.Context, id Identity, scope Scope) (SyncPermissions, *Error) {
+	access, err := a.authorizeScope(ctx, id, PermSyncRead, scope)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	retry, err := a.decidePermission(ctx, id, access, scope, PermSyncRetry)
+	if err != nil {
+		return SyncPermissions{}, err
+	}
+	return SyncPermissions{Read: true, Retry: retry}, nil
+}
+
 // AuthorizeObject authorizes an item/action operation on a resource. The
 // resource scope is authoritative for visibility and permission checks.
 // requestedScope is the caller-supplied scope, if any; it is validated after

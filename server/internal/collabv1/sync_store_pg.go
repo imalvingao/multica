@@ -20,10 +20,16 @@ type PGSyncStore struct {
 // NewPGSyncStore creates a PostgreSQL-backed sync store.
 func NewPGSyncStore(db PeopleDB) *PGSyncStore { return &PGSyncStore{db: bindTxDB(db)} }
 
-const syncRecordSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev, created_by::text, created_at, updated_at,
-	event_id::text, object_type, object_id::text, event_type, source_version, status, attempt, attempt_offset,
-	COALESCE(last_error, ''), COALESCE(blocked_on::text, ''), COALESCE(retry_reason, ''), COALESCE(retried_by::text, ''),
-	retried_at, scheduled_at, last_attempt_at, synced_at`
+const syncRecordSelectColumns = `sr.id::text, sr.tenant_id::text, sr.scope_kind, COALESCE(sr.workspace_id::text, ''), COALESCE(sr.project_id::text, ''), sr.scope_key::text, sr.rev, sr.created_by::text, sr.created_at, sr.updated_at,
+	sr.event_id::text, sr.object_type, sr.object_id::text, sr.event_type, sr.source_version, sr.status, sr.attempt, sr.attempt_offset,
+	COALESCE(sr.last_error, ''), COALESCE(sr.blocked_on::text, ''), COALESCE(sr.retry_reason, ''), COALESCE(sr.retried_by::text, ''),
+	sr.retried_at, sr.scheduled_at, sr.last_attempt_at, sr.synced_at,
+	COALESCE(e.payload->>'action', ''), COALESCE(e.payload->'master'->>'state', '')`
+
+// syncRecordFrom joins the immutable event snapshot for the record's stable
+// event_id so GET /sync can expose the event-time business action without
+// reading current master data. Missing events leave the snapshot empty.
+const syncRecordFrom = ` FROM collab.sync_record sr LEFT JOIN collab.event e ON e.id = sr.event_id AND e.tenant_id = sr.tenant_id`
 
 const iterationProjectionSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text, rev,
 	name, goal, requirement_ids::text, start_at, end_at, state, source_version, source_updated_at, archived_at, sync_status,
@@ -61,11 +67,13 @@ func scanSyncRecord(row rowScanner) (SyncRecord, error) {
 		eventID, objectID, objectType, eventType, status string
 		lastError, blockedOn, retryReason, retriedBy     string
 		retriedAt, lastAttemptAt, syncedAt               pgtype.Timestamptz
+		snapshotAction, snapshotState                    string
 	)
 	if err := row.Scan(
 		&id, &tenant, &scopeKind, &ws, &proj, &sk, &rec.Rev, &createdBy, &rec.CreatedAt, &rec.UpdatedAt,
 		&eventID, &objectType, &objectID, &eventType, &rec.SourceVersion, &status, &rec.Attempt, &rec.AttemptOffset,
 		&lastError, &blockedOn, &retryReason, &retriedBy, &retriedAt, &rec.ScheduledAt, &lastAttemptAt, &syncedAt,
+		&snapshotAction, &snapshotState,
 	); err != nil {
 		return SyncRecord{}, err
 	}
@@ -109,11 +117,13 @@ func scanSyncRecord(row rowScanner) (SyncRecord, error) {
 	rec.RetriedAt = timePtrFromPG(retriedAt)
 	rec.LastAttemptAt = timePtrFromPG(lastAttemptAt)
 	rec.SyncedAt = timePtrFromPG(syncedAt)
+	rec.SnapshotAction = snapshotAction
+	rec.SnapshotState = snapshotState
 	return rec, nil
 }
 
 func (s *PGSyncStore) GetSyncRecordByEvent(ctx context.Context, eventID uuid.UUID) (SyncRecord, *Error) {
-	row := s.db.QueryRow(ctx, `SELECT `+syncRecordSelectColumns+` FROM collab.sync_record WHERE event_id = $1::uuid LIMIT 1`, uuidArg(eventID))
+	row := s.db.QueryRow(ctx, `SELECT `+syncRecordSelectColumns+syncRecordFrom+` WHERE sr.event_id = $1::uuid LIMIT 1`, uuidArg(eventID))
 	rec, err := scanSyncRecord(row)
 	if err != nil {
 		return SyncRecord{}, mapPeoplePGError(err, nil)
@@ -123,24 +133,24 @@ func (s *PGSyncStore) GetSyncRecordByEvent(ctx context.Context, eventID uuid.UUI
 
 func (s *PGSyncStore) ListSyncRecords(ctx context.Context, filter SyncRecordFilter) ([]SyncRecord, *Error) {
 	var q queryBuilder
-	q.add("tenant_id = $%d::uuid", uuidArg(filter.TenantID))
-	q.add("scope_kind = $%d", string(filter.Scope.Kind))
-	q.add("workspace_id IS NOT DISTINCT FROM $%d::uuid", uuidPtrArg(filter.Scope.WorkspaceID))
-	q.add("project_id IS NOT DISTINCT FROM $%d::uuid", uuidPtrArg(filter.Scope.ProjectID))
-	q.add("scope_key = $%d::uuid", uuidArg(filter.Scope.ScopeKey))
+	q.add("sr.tenant_id = $%d::uuid", uuidArg(filter.TenantID))
+	q.add("sr.scope_kind = $%d", string(filter.Scope.Kind))
+	q.add("sr.workspace_id IS NOT DISTINCT FROM $%d::uuid", uuidPtrArg(filter.Scope.WorkspaceID))
+	q.add("sr.project_id IS NOT DISTINCT FROM $%d::uuid", uuidPtrArg(filter.Scope.ProjectID))
+	q.add("sr.scope_key = $%d::uuid", uuidArg(filter.Scope.ScopeKey))
 	if filter.Status != "" {
-		q.add("status = $%d", filter.Status)
+		q.add("sr.status = $%d", filter.Status)
 	}
 	if filter.ObjectType != "" {
-		q.add("object_type = $%d", filter.ObjectType)
+		q.add("sr.object_type = $%d", filter.ObjectType)
 	}
 	if filter.ObjectID != nil {
-		q.add("object_id = $%d::uuid", uuidArg(*filter.ObjectID))
+		q.add("sr.object_id = $%d::uuid", uuidArg(*filter.ObjectID))
 	}
 	if filter.AfterID != "" {
-		q.add("id > $%d::uuid", filter.AfterID)
+		q.add("sr.id > $%d::uuid", filter.AfterID)
 	}
-	sqlText := `SELECT ` + syncRecordSelectColumns + ` FROM collab.sync_record` + q.where() + ` ORDER BY id ASC`
+	sqlText := `SELECT ` + syncRecordSelectColumns + syncRecordFrom + q.where() + ` ORDER BY sr.id ASC`
 	if filter.Limit > 0 {
 		sqlText += fmt.Sprintf(" LIMIT %d", filter.Limit)
 	}
@@ -167,7 +177,7 @@ func (s *PGSyncStore) RetrySyncEvent(ctx context.Context, input SyncRetryInput) 
 	now := input.Now.UTC()
 	var updated SyncRecord
 	aerr := pgSyncWithTx(ctx, s.db, func(tx pgx.Tx) *Error {
-		row := tx.QueryRow(ctx, `SELECT `+syncRecordSelectColumns+` FROM collab.sync_record WHERE tenant_id = $1::uuid AND event_id = $2::uuid FOR UPDATE`, uuidArg(input.TenantID), uuidArg(input.EventID))
+		row := tx.QueryRow(ctx, `SELECT `+syncRecordSelectColumns+syncRecordFrom+` WHERE sr.tenant_id = $1::uuid AND sr.event_id = $2::uuid FOR UPDATE OF sr`, uuidArg(input.TenantID), uuidArg(input.EventID))
 		rec, err := scanSyncRecord(row)
 		if err != nil {
 			return mapPeoplePGError(err, nil)
