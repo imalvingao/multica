@@ -602,7 +602,7 @@ func (c *TemplateConfig) Validate() *Error {
 			return err
 		}
 		a.Assignees = dedupeStrings(a.Assignees)
-		if len(a.Roles) == 0 && len(a.Assignees) == 0 {
+		if len(a.Roles) == 0 && len(a.Assignees) == 0 && a.Kind == AcceptanceKindStage {
 			return ErrInvalidField(path, "acceptance requires at least one role or assignee")
 		}
 		if a.Criteria == "" || len(a.Criteria) > 4000 {

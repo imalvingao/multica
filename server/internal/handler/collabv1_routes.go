@@ -83,6 +83,13 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	})
 	requirementService.Gates = gateService
 	handoverService.Gates = gateService
+	collabv1.RegisterAcceptanceRoutes(h.CollabV1, collabv1.AcceptanceDeps{
+		Acceptances:  collabv1.NewPGAcceptanceStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Baselines:    baselineStore,
+		Audit:        auditSink,
+	})
 	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{
 		Requirements: reqStore,
 		Baselines:    baselineStore,

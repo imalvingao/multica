@@ -1111,6 +1111,37 @@ func (s *PeopleService) ResolveBaselineConfirmers(ctx context.Context, actor Ide
 	})
 }
 
+// ResolveAcceptanceAssignees resolves the eligible human assignees for one
+// acceptance stage role using the same T-04a resolution pipeline: requirement
+// role assignees / nominations, then active scope bindings along
+// project -> workspace -> tenant. Every candidate is checked against the
+// trusted human-only operation permission (acceptance.decide or
+// acceptance.user_confirm). It is a trusted internal adapter for the
+// acceptance slice (the caller has already authorized acceptance.create on the
+// requirement scope), so it does not require the submitter to hold
+// binding.read.
+func (s *PeopleService) ResolveAcceptanceAssignees(ctx context.Context, actor Identity, scope Scope, req RequirementRecord, stage, role string, perm Permission) (ResolveView, *Error) {
+	if perm != PermAcceptanceDecide && perm != PermAcceptanceUserConfirm {
+		return ResolveView{}, ErrInternal()
+	}
+	role = strings.TrimSpace(role)
+	roleUsers := make([]string, 0)
+	for _, assignment := range req.Roles {
+		if strings.EqualFold(strings.TrimSpace(assignment.Role), role) {
+			roleUsers = append(roleUsers, assignment.Users...)
+			break
+		}
+	}
+	return s.resolveInternal(ctx, actor, scope, ResolveRequest{
+		Req: req.ID, Stage: stage, Role: role,
+	}, perm, resolveInternalOptions{
+		trusted:               true,
+		requirementCandidates: roleUsers,
+		audit:                 true,
+		ignoreGateConfig:      true,
+	})
+}
+
 // ResolveGateCheckers resolves the eligible human checkers for one stage gate
 // role using the same T-04a resolution pipeline as public resolve: requirement
 // role assignees / nominations, then active scope bindings along

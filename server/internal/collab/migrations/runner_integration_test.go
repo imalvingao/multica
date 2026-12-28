@@ -117,7 +117,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back"}, V01TableNamesForTest()...)
+	wantTables := append([]string{"schema_version", "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance"}, V01TableNamesForTest()...)
 	if fmt.Sprint(sortedCopy(tables)) != fmt.Sprint(sortedCopy(wantTables)) {
 		t.Fatalf("collab tables = %v, want %v", sortedCopy(tables), sortedCopy(wantTables))
 	}
@@ -405,6 +405,24 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"vote_sod_override_check":                                 "c",
 		"vote_gate_user_unique":                                   "u",
 		"vote_non_empty_check":                                    "c",
+		"acceptance_subject_kind_check":                           "c",
+		"acceptance_key_format_check":                             "c",
+		"acceptance_name_length_check":                            "c",
+		"acceptance_kind_check":                                   "c",
+		"acceptance_round_positive_check":                         "c",
+		"acceptance_template_refs_check":                          "c",
+		"acceptance_status_check":                                 "c",
+		"acceptance_source_length_check":                          "c",
+		"acceptance_assignees_array_check":                        "c",
+		"acceptance_roles_array_check":                            "c",
+		"acceptance_criteria_length_check":                        "c",
+		"acceptance_proof_object_check":                           "c",
+		"acceptance_return_to_length_check":                       "c",
+		"acceptance_reason_length_check":                          "c",
+		"acceptance_decided_pair_check":                           "c",
+		"acceptance_baseline_no_check":                            "c",
+		"acceptance_created_by_kind_check":                        "c",
+		"acceptance_round_unique":                                 "u",
 	} {
 		expectedConstraints[name] = kind
 	}
@@ -571,6 +589,9 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"merge_back_tenant_id_id_key",
 		"merge_back_release_unique",
 		"merge_back_scope_list_idx",
+		"acceptance_pkey",
+		"acceptance_tenant_id_id_key",
+		"acceptance_round_unique",
 		"gate_subject_list_idx",
 		"gate_active_unique",
 		"vote_gate_list_idx",
@@ -1782,7 +1803,7 @@ func V01TableNamesForTest() []string {
 }
 
 func collabTableNamesForTest() []string {
-	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back")
+	return append(V01TableNamesForTest(), "template", "requirement", "note", "attachment", "review", "baseline", "change_req", "epic", "solution", "story", "work_link", "evidence", "merge_back", "acceptance")
 }
 
 func expectedCollabColumns() map[string]map[string]columnSpec {
@@ -2206,6 +2227,33 @@ func expectedCollabColumns() map[string]map[string]columnSpec {
 			"status":        {"text", "NO"},
 			"proof_json":    {"jsonb", "YES"},
 		},
+		"acceptance": {
+			"subject_kind":           {"text", "NO"},
+			"subject_id":             {"uuid", "NO"},
+			"key":                    {"text", "NO"},
+			"name":                   {"text", "NO"},
+			"kind":                   {"text", "NO"},
+			"round":                  {"integer", "NO"},
+			"template_id":            {"uuid", "NO"},
+			"template_version":       {"bigint", "NO"},
+			"template_rev":           {"bigint", "NO"},
+			"status":                 {"text", "NO"},
+			"source":                 {"text", "NO"},
+			"assignee":               {"uuid", "YES"},
+			"assignees":              {"jsonb", "NO"},
+			"roles":                  {"jsonb", "NO"},
+			"criteria":               {"text", "NO"},
+			"evidence_required":      {"boolean", "NO"},
+			"proof":                  {"jsonb", "NO"},
+			"return_to":              {"text", "NO"},
+			"reason":                 {"text", "NO"},
+			"decided_by":             {"uuid", "YES"},
+			"decided_at":             {"timestamp with time zone", "YES"},
+			"baseline_id":            {"uuid", "YES"},
+			"baseline_no":            {"bigint", "YES"},
+			"previous_acceptance_id": {"uuid", "YES"},
+			"created_by_kind":        {"text", "NO"},
+		},
 	}
 	out := map[string]map[string]columnSpec{"schema_version": specific["schema_version"]}
 	for _, table := range collabTableNamesForTest() {
@@ -2394,6 +2442,9 @@ func defaultExtras(table string) ([]string, []any) {
 	case "merge_back":
 		return []string{"release_id", "source_branch", "target_branch", "commit_sha", "pr_id", "status", "proof_json"},
 			[]any{uuid.New(), "feature/" + key, "main", nil, nil, "pending", nil}
+	case "acceptance":
+		return []string{"subject_kind", "subject_id", "key", "name", "kind", "round", "template_id", "template_version", "template_rev", "status", "source", "assignees", "roles", "criteria", "evidence_required", "proof", "return_to", "reason", "created_by_kind"},
+			[]any{"requirement", uuid.New(), "stage_review_" + key[:8], "Stage acceptance", "stage_acceptance", 1, uuid.New(), int64(1), int64(1), "pending", "configured_role", []any{}, []any{}, "Criteria verified", true, map[string]any{}, "resubmit", "", "user"}
 	default:
 		panic("unknown table " + table)
 	}

@@ -10,7 +10,7 @@ database.
 - PostgreSQL schema: `collab`, separate from upstream tables.
 - Migration files: `server/internal/collab/migrations/v01/<version>.up.sql` and
   the paired `<version>.down.sql`, embedded into the server binary.
-- The v01 plan has 106 versions:
+- The v01 plan has 107 versions:
   - `v01.0001_shared_foundation` creates the nine shared tables, the
     `event_append_only` function/trigger, and the event-reference validation
     function/triggers in one transactional migration.
@@ -77,6 +77,10 @@ database.
   - `v01.0106_merge_back_scope_list_idx` creates the
     `merge_back_scope_list_idx` index in its own concurrent single-statement
     migration.
+  - `v01.0107_acceptance` creates the `collab.acceptance` table in one
+    transactional migration. Acceptance rounds for stage acceptance, final
+    overall acceptance, and user final confirmation are persisted separately
+    from stage gates and never overwrite gate records.
 - Migration ledger: `collab.schema_version (version TEXT PRIMARY KEY,
   checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`.
 - Go packages:
@@ -93,7 +97,7 @@ The v01 shared foundation creates nine shared tables; the template slice adds
 one configuration table, the requirement slice adds four requirement-domain
 tables, the people slice adds four people-organization tables, the handover
 slice adds two handover-domain tables, and the baseline/change, planning,
-sync/projection, epic/solution, story-delivery, stage-gate, and merge-back
+sync/projection, epic/solution, story-delivery, stage-gate, merge-back, and acceptance
 slices add their domain tables:
 
 | Group | Tables |
@@ -111,12 +115,13 @@ slices add their domain tables:
 | Story delivery (increments `v01.0084_story_delivery_core`, `v01.0085`–`v01.0096`) | story delivery columns, `work_link`, `evidence` |
 | Stage gates (increments `v01.0097_gate`, `v01.0098_vote`, `v01.0099`–`v01.0103`, `v01.0104_gate_remediation`) | `gate`, `vote` |
 | Execution merge-back (increments `v01.0105_merge_back`, `v01.0106_merge_back_scope_list_idx`) | `merge_back` |
+| Acceptance (increment `v01.0107_acceptance`) | `acceptance` |
 
 Other domain/business tables are not part of this migration yet. Each later
 slice adds its own incremental `v01.<version>` migration pair under `v01/`,
 including its own reverse-order `.down.sql`; the template, requirement, people,
 handover, baseline/change, planning, sync/projection, epic/solution,
-story-delivery, stage-gate, and merge-back slices are the increments added so far.
+story-delivery, stage-gate, merge-back, and acceptance slices are the increments added so far.
 
 ## Columns shared by every table
 
@@ -665,6 +670,53 @@ state-recency list convention for scoped queries. The match
 `(tenant_id, release_id)` and shared `(tenant_id, id)` identities are enforced
 by unique constraints; there are no foreign keys or cascades.
 
+
+### Acceptance (`v01.0107_acceptance`)
+
+#### `collab.acceptance`
+
+One row per acceptance stage/round attempt for a subject. Stage acceptance,
+final overall acceptance, and user final confirmation are independent records,
+separate from `collab.gate`; failed or rejected rounds are retained and
+resubmission creates the next round linked through `previous_acceptance_id`.
+The transactional write entry revalidates the subject, pinned template
+snapshot, and resolved human assignees; there are no database foreign keys or
+cascades.
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `subject_kind` | `TEXT` | Required; `requirement` (`acceptance_subject_kind_check`). |
+| `subject_id` | `UUID` | Required; application-validated to reference a requirement in the same tenant and scope. |
+| `key` | `TEXT` | Required; matches `^[a-z][a-z0-9_-]{0,63}$` (`acceptance_key_format_check`). |
+| `name` | `TEXT` | Required; 1–200 characters (`acceptance_name_length_check`). |
+| `kind` | `TEXT` | Required; `stage_acceptance`, `final_acceptance`, or `user_final` (`acceptance_kind_check`). |
+| `round` | `INTEGER` | Required; ≥ 1 (`acceptance_round_positive_check`); unique per `(tenant_id, subject_kind, subject_id, key, round)` (`acceptance_round_unique`). |
+| `template_id` | `UUID` | Required; pinned template ID without a database foreign key. |
+| `template_version`, `template_rev` | `BIGINT` | Required; both ≥ 1 (`acceptance_template_refs_check`). |
+| `status` | `TEXT` | Required, default `pending`; one of `pending`, `passed`, `returned`, `rejected`, `exempt` (`acceptance_status_check`). |
+| `source` | `TEXT` | Required, default `''`; resolution source (`designated`, `configured_role`, `configured_assignee`, `requirement_owner`, `project_lead`, `requirement_creator`); at most 128 characters (`acceptance_source_length_check`). |
+| `assignee` | `UUID` | Nullable; primary resolved human assignee from `assignees`. |
+| `assignees` | `JSONB` | Required, default `[]`; JSON array of canonical human user UUIDs (`acceptance_assignees_array_check`). |
+| `roles` | `JSONB` | Required, default `[]`; JSON array of role codes (`acceptance_roles_array_check`). |
+| `criteria` | `TEXT` | Required; 1–4000 characters (`acceptance_criteria_length_check`). |
+| `evidence_required` | `BOOLEAN` | Required, default `false`. |
+| `proof` | `JSONB` | Required, default `{}`; JSON object (`acceptance_proof_object_check`). |
+| `return_to` | `TEXT` | Required, default `resubmit`; `resubmit` or a configured gate stage; at most 64 characters (`acceptance_return_to_length_check`). |
+| `reason` | `TEXT` | Required, default `''`; at most 4000 characters (`acceptance_reason_length_check`). |
+| `decided_by` | `UUID` | Nullable; actual human acceptor. |
+| `decided_at` | `TIMESTAMPTZ` | Nullable; must be set together with `decided_by` (`acceptance_decided_pair_check`). |
+| `baseline_id` | `UUID` | Nullable; confirmed baseline snapshot observed when the round was opened. |
+| `baseline_no` | `BIGINT` | Nullable; when present ≥ 1 (`acceptance_baseline_no_check`). |
+| `previous_acceptance_id` | `UUID` | Nullable; links a resubmitted round to the previous returned/rejected round. |
+| `created_by_kind` | `TEXT` | Required, default `user`; `user` or `agent` (`acceptance_created_by_kind_check`). |
+
+The shared scope check (`acceptance_scope_check`) enforces tenant, workspace,
+and project scope shapes; `acceptance_rev_check` enforces `rev >= 1`.
+`acceptance_tenant_id_id_key` provides the shared `(tenant_id, id)` identity.
+There are no explicit indexes beyond the primary key and unique constraints;
+list queries use the acceptance scope columns and `updated_at DESC, id DESC`
+ordering.
+
 ### People organization (`v01.0040_people_org`)
 
 #### `collab.org`
@@ -1110,13 +1162,13 @@ Every explicit index in v01 is created and dropped concurrently:
   planning slice were removed because the table constraints
   `iteration_requirement_unique` and `release_content_unique` already enforce
   the same uniqueness; final planning numbers are `0064`–`0072`.
-- The eighteen transactional table migrations (`v01.0001_shared_foundation`,
+- The nineteen transactional table migrations (`v01.0001_shared_foundation`,
   `v01.0025_template_config`, `v01.0027` through `v01.0030`,
   `v01.0040_people_org`, `v01.0050_handover`, `v01.0051_recipient`,
   `v01.0058_baseline_change_core`, `v01.0063_planning_master`,
   `v01.0073_sync_projection`, `v01.0077_epic_solution_core`,
   `v01.0084_story_delivery_core`, `v01.0097_gate`, `v01.0098_vote`,
-  `v01.0104_gate_remediation`, and `v01.0105_merge_back`) contain no explicit
+  `v01.0104_gate_remediation`, `v01.0105_merge_back`, and `v01.0107_acceptance`) contain no explicit
   index DDL.
 - `LoadPlan` validates that every index DDL statement is concurrent, that the
   up and down directions of a concurrent-index version form a single-statement
@@ -1293,7 +1345,7 @@ Future slices extend the registry in `shared/ids.go` as follows:
   the `v01.0063` planning master increment, the `v01.0073` sync/projection
   increment, the `v01.0077` epic/solution increment, the `v01.0084`
   story-delivery increment, the `v01.0097`–`v01.0098` stage-gate increments,
-  `v01.0104_gate_remediation`, and `v01.0105_merge_back`) run their SQL and
+  `v01.0104_gate_remediation`, `v01.0105_merge_back`, and `v01.0107_acceptance`) run their SQL and
   ledger insert/delete in one transaction.
   Concurrent-index migrations run their single statement outside a transaction
   and record or delete the ledger row in a short transaction, with
@@ -1332,9 +1384,9 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 
 The integration suite verifies:
 
-1. `up` creates the expected 37 business tables plus `schema_version`, their
+1. `up` creates the expected 38 business tables plus `schema_version`, their
    columns and constraints, the expected valid indexes (none invalid), two
-   functions, four triggers, and 106 ledger rows in order; a repeated `up`
+   functions, four triggers, and 107 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, handover and requirement domains, and the
@@ -1350,7 +1402,7 @@ The integration suite verifies:
    and dangling references with SQLSTATE `23503` on INSERT and UPDATE for all
    three referencing tables; rejected inserts leave no row and rejected updates
    leave the original row unchanged.
-5. `down` removes the indexes, the 37 business tables, and all
+5. `down` removes the indexes, the 38 business tables, and all
    functions/triggers, leaves the ledger empty (schema retained), is repeatable,
    and can be followed by a fresh `up`; `down --to` keeps the targeted version.
 6. A modified applied migration checksum or an unknown applied version blocks
@@ -1379,12 +1431,12 @@ From `server/` with an isolated database URL:
 export DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?sslmode=disable'
 
 go run ./cmd/migrate collab up
-# expected: collab migration up complete: applied=106 rolled_back=0
+# expected: collab migration up complete: applied=107 rolled_back=0
 
 psql "$DATABASE_URL" -Atc "
   SELECT table_name FROM information_schema.tables
   WHERE table_schema = 'collab' ORDER BY table_name;"
-# expected: attachment, baseline, binding, change_req, epic, event, evidence,
+# expected: acceptance, attachment, baseline, binding, change_req, epic, event, evidence,
 #           execution_iteration_projection, execution_release_projection,
 #           gate, handover, import_map, inbox_event, iteration,
 #           iteration_requirement, merge_back, nomination, note, notice, org, org_member,
@@ -1395,10 +1447,10 @@ psql "$DATABASE_URL" -Atc "
 psql "$DATABASE_URL" -Atc "
   SELECT count(*), min(version), max(version)
   FROM collab.schema_version;"
-# expected: 106|v01.0001_shared_foundation|v01.0106_merge_back_scope_list_idx
+# expected: 107|v01.0001_shared_foundation|v01.0107_acceptance
 
 go run ./cmd/migrate collab down
-# expected: collab migration down complete: applied=0 rolled_back=106
+# expected: collab migration down complete: applied=0 rolled_back=107
 
 psql "$DATABASE_URL" -Atc "
   SELECT count(*) FROM information_schema.tables

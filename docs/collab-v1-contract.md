@@ -523,7 +523,7 @@ Shared value shapes:
 | 06, 07 | `GET sync`; `sync/{event}/retry(reason)`; `GET execution/iterations`; `GET execution/releases`; `execution/releases/{id}/merge(source, target, commit, pr, status, proof)` | Retry returns `202` with the original `event_id`. Execution projections distinguish `master` and `local` fields and carry `stale` / `stale_reason`. Merge returns missing gate items. |
 | 08, 09 | `epics(baseline, owner, followers)`; `solutions(epic, type, no, tag, reason, file)`; `solutions/{id}/activate(reason)`; `stories(epic, solution_refs, type, owner, criteria, custom)`; `stories/{id}/links(issue, iteration, release, primary)`; `stories/{id}/dispatch(assignee, stage)` | Pinned references, stale-reference marker, issue/run lookup links, dispatch result; execution-side bindings carry projection ids only. |
 | 10 | `handovers(subject, to_state, receivers, comment)`; `handovers/{id}/decide(action, reason)` | Decision supports `accept`, `reject`, `revoke`, `remind`; returns remaining recipients, source state, and handover status. |
-| 11, 12 | `gates(scope, subject, stage, proof, actual_executor_user_id)`; `gates/{id}/vote(result, reason, return_to, proof)`; `gates/{id}/reopen(proof, actual_executor_user_id)`; `acceptances(subject, kind, criteria, assignee)`; `acceptances/{id}/decide(result, reason, proof)` | Stage gates freeze the pinned template gate config and resolved human role-group roster, enforce pinned stage order and `all`/`any`/`sequential` countersign within every role group, support current/previous return with superseded rework rounds, actual-executor separation-of-duties with satisfiability checks and explicit override recording the actual checker and basis, whole-gate template exemption after evidence validation, pause/reopen when checker eligibility changes, and the EX-16 effective-round close/archive guard. Gate decisions return result, actual human actor, round, source, and next executable stage; human decisions submit `pass`/`return`/`reject`; `pending`, `partially_passed`, `passed`, `returned`, `rejected`, `exempt`, `paused`, and `superseded` are gate states (`pending`, `exempt`, `paused`, and `superseded` system-generated). Acceptance human decisions submit `passed`, `returned`, or `rejected`. See section 6.11 for stage-gate behavior. |
+| 11, 12 | `gates(scope, subject, stage, proof, actual_executor_user_id)`; `gates/{id}/vote(result, reason, return_to, proof)`; `gates/{id}/reopen(proof, actual_executor_user_id)`; `acceptances(scope, subject, key, kind, name, criteria, assignee, assignees, roles, proof)`; `acceptances/{id}/decide(result, reason, opinion, proof)` | Stage gates freeze the pinned template gate config and resolved human role-group roster, enforce pinned stage order and `all`/`any`/`sequential` countersign within every role group, support current/previous return with superseded rework rounds, actual-executor separation-of-duties with satisfiability checks and explicit override recording the actual checker and basis, whole-gate template exemption after evidence validation, pause/reopen when checker eligibility changes, and the EX-16 effective-round close/archive guard. Gate decisions return result, actual human actor, round, source, and next executable stage; human decisions submit `pass`/`return`/`reject`; `pending`, `partially_passed`, `passed`, `returned`, `rejected`, `exempt`, `paused`, and `superseded` are gate states (`pending`, `exempt`, `paused`, and `superseded` system-generated). Acceptance records are independent rows with configurable zero or more stage acceptances, final overall fallback resolution, and a separate user final confirmation; acceptance human decisions submit `passed`, `returned`, or `rejected`. See section 6.11 for stage-gate behavior and section 6.12 for acceptance behavior. |
 | 13, 14 | `GET events?entity&since&format`; `GET context?task_id&as_of`; `GET notices`; `notices/{id}/read` | Timeline or authorized export; task context `{principal, refs, relations, valid_at}`; read state. Events are immutable; there is no update route. |
 
 ### 6.2 Baseline confirmation, handover, and common examples
@@ -1601,7 +1601,7 @@ Configuration object shapes:
 | `ReceiverScope` | `kinds` array of `user`/`agent` (required when the edge requires handover), `roles` optional role codes, `user_ids` optional canonical UUIDs |
 | `EdgeDef` | `from` and `to` state codes (distinct; `from` non-terminal), `label` optional string, `required_fields` and `editable_fields` arrays of known fields (`required_fields` must be a subset of `editable_fields`), `defaults` object of known fields to typed values, `comment_required` boolean, `handover_required` boolean, `receiver_scope` optional object (required when `handover_required` is true; must be absent/empty otherwise) |
 | `GateDef` | `stage` matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` (unique per template), `name` optional string, `enabled` boolean (default true), `roles` array (non-empty when enabled), `countersign_mode` enum (default `all`), `evidence_required` boolean, `allow_exempt` boolean, `separation_of_duties` boolean (default true), `handover_required` boolean, `return_to` enum (default `current`) |
-| `AcceptanceDef` | `key` slug (unique per template), `name` optional string, `kind` from the acceptance-kind enum, `roles` and/or `assignees` arrays (at least one non-empty), `criteria` string (1–4000), `evidence_required` boolean, `return_to` (`resubmit` or a configured gate stage; default `resubmit`) |
+| `AcceptanceDef` | `key` slug (unique per template), `name` optional string, `kind` from the acceptance-kind enum, `roles` and/or `assignees` arrays (at least one non-empty for `stage_acceptance`; `final_acceptance` and `user_final` may omit both to use server resolution rules in section 6.12), `criteria` string (1–4000), `evidence_required` boolean, `return_to` (`resubmit` or a configured gate stage; default `resubmit`) |
 
 The transition matrix is the `edges` set: at least one edge is required, each
 pair `(from, to)` is unique, and only configured edges are allowed when a
@@ -3463,6 +3463,129 @@ round):
 }
 ```
 
+### 6.12 Acceptance stages, final acceptance, and user final confirmation
+
+Acceptance records are persisted in `collab.acceptance` and are independent of
+`collab.gate`. A template may configure zero or more acceptance definitions.
+Stage acceptance (`stage_acceptance`), final overall acceptance
+(`final_acceptance`), and user final confirmation (`user_final`) are distinct
+kinds and can never overwrite gate rows or each other. Internal completion,
+stage gates, final acceptance, and user final acceptance are layered: an
+internal completion state, a gate pass, an exemption, or a passed final
+acceptance never creates or passes a user final confirmation record.
+
+Endpoints (all mounted under `/api/v1`, as listed in the endpoint table):
+
+- `POST /acceptances` creates a pending acceptance round. Request fields:
+  `scope` (required), `subject` (`{kind: "requirement", id}`), optional `key`,
+  `kind`, `name`, `criteria`, `assignee`, `assignees`, `roles`, and `proof`.
+  When the pinned template configures acceptances, `key` selects the definition;
+  when `key` is omitted, exactly one matching `kind` definition must exist, and
+  an unknown key while definitions exist is `400 INVALID_FIELD`. With zero
+  configured acceptance definitions, ad-hoc `key`/`kind` acceptances are
+  allowed. `stage_acceptance` requires at least one configured role or explicit
+  assignee; `final_acceptance` and `user_final` accept optional explicit
+  `roles`/`assignees` and otherwise use the server resolution rules below.
+  Creating a key that already has a pending round, or already passed/exempt,
+  returns `422 INVALID_EDGE`. A returned or rejected key can be resubmitted:
+  the store allocates the next `round` (starting at 1) and links
+  `previous_acceptance_id` to the latest round. The response `data` is the
+  `AcceptanceView` with `id`, `scope`, `rev`, `subject`, `key`, `name`, `kind`,
+  `round`, `template_id`, `template_version`, `template_rev`, `status`,
+  `result`, `state`, `source`, `fallback_source`, `decision_source`,
+  `assignee`, `assignees`, `roles`, `criteria`, `evidence_required`, `proof`,
+  `reason`, `opinion`, `return_to`, `returned_to`, `decided_by`,
+  `actual_acceptor`, `decided_at`, `baseline_id`, `baseline_no`,
+  `previous_acceptance_id`, `created_by`, `updated_by`, `created_by_kind`,
+  and timestamps, plus caller-scoped `allowed_actions` (`["decide"]` for a
+  pending human assignee with permission, otherwise `[]`).
+- `GET /acceptances?scope...` lists acceptance views with per-item
+  authorization. Filters: `view=all|pending|to_me|submitted` (aliases `todo`/
+  `mine` for `to_me`, `initiated`/`created` for `submitted`), `status` (alias
+  `state`, `result`; comma-separated values from the acceptance result enum),
+  `kind` (alias `acceptance_kind`; comma-separated values from the acceptance
+  kind enum), `subject_kind=requirement`, `subject_id` (alias
+  `requirement_id`), and `key`; `limit` and opaque `cursor` paginate with
+  `updated_at DESC, id DESC` ordering.
+- `GET /acceptances/{id}` returns one acceptance view and caller
+  `allowed_actions`.
+- `POST /acceptances/{id}/decide` is a resource write requiring `If-Match`
+  with the current `rev`. A human assignee submits `result` of `passed`,
+  `returned`, or `rejected`; `reason` (or `opinion`) is required for
+  `returned`/`rejected` and both are stored as the decision reason. When
+  `evidence_required` is true, either the decision proof or the submission
+  proof must be present (`422 EVIDENCE_REQUIRED`). A non-assignee human is
+  `403 DENIED`; an agent principal is `403 HUMAN_REQUIRED` (the decision is
+  never accepted from an agent even if the agent is delegated to an eligible
+  human effective user). Stale `If-Match` returns `409 REV_CONFLICT`; deciding
+  an already-decided round returns `422 INVALID_EDGE`. A successful decision
+  increments `rev` and returns `AcceptanceDecisionView` with top-level
+  `status`, `result`, `actual_acceptor`, `decided_by`, `round`, `source`,
+  `fallback_source`, `decision_source`, `returned_to`, `reason`, `opinion`,
+  `proof`, `event_id`, and nested `acceptance`.
+
+Assignment resolution and sources:
+
+- Configured roles are resolved through the shared people resolver with
+  `acceptance.decide` (or `acceptance.user_confirm` for `user_final`) and the
+  current requirement. Role resolution never uses template exemption; an
+  exemption result is `422 INVALID_EDGE`, and no eligible user is
+  `422 ROLE_UNMAPPED`. Explicit assignees must be canonical UUID human users
+  with the required permission; an unauthorized or non-human assignee is
+  `422 ROLE_FORBIDDEN`. `source` records `designated` when roles or assignees
+  came from the request, otherwise `configured_role` or
+  `configured_assignee`.
+- `final_acceptance` with no roles/assignees resolves the fallback chain
+  requirement owner → project lead → requirement creator. `source` and
+  `fallback_source` record which candidate was used (`requirement_owner`,
+  `project_lead`, `requirement_creator`). A candidate that is specified but
+  lacks acceptance permission (or is not a valid human candidate) blocks with
+  `422 ROLE_FORBIDDEN` and does not fall through to the next candidate. When no
+  candidate exists the request blocks with `422 ROLE_UNMAPPED`. The decided
+  record stores both the actual human acceptor and the fallback source.
+- `user_final` with no roles/assignees resolves only the original requirement
+  creator (`source=requirement_creator`); a missing creator is
+  `422 ROLE_UNMAPPED` and an unauthorized creator is `422 ROLE_FORBIDDEN`.
+  `user_final` decisions use the dynamic `acceptance.user_confirm` permission
+  (section 7) and are never inferred from `final_acceptance` or internal
+  completion.
+
+Events, notices, audit, and default template:
+
+- Every create/decide appends an immutable event on stream
+  `requirement:<requirement_id>` with type `acceptance.submitted`,
+  `acceptance.resubmitted`, `acceptance.passed`, `acceptance.returned`, or
+  `acceptance.rejected`; `refs` carries `acceptance_id`, `subject_kind`,
+  `subject_id`, `key`, `kind`, and `round`, and `payload` carries status,
+  source, decision source, assignees, evidence/proof flags, template snapshot
+  refs, and previous acceptance ref. Outbox rows and notices (pending
+  assignees on creation; human creator on decision) commit atomically with the
+  acceptance mutation. Audit records `acceptance.create` and
+  `acceptance.decide` carry desensitized metadata (`scope_kind`,
+  `acceptance_id`, `subject_*`, `key`, `kind`, `round`, `template_*`,
+  `source`/`fallback_source`, `decision_source`, `evidence_required`,
+  `proof_present`, `assignee_count`, `return_to`, `rev`, and decision result/
+  actual acceptor/return target); raw proof content is not recorded in audit.
+  Denied decide attempts record `result: "denied"` with the error code.
+- `DefaultWorkflowTemplateConfig` describes the default S1–S5 flow and
+  `SeedDefaultWorkflowTemplate` seeds it into a scope only when that exact
+  scope has no active requirement template; an existing active template is
+  returned unchanged with `created=false`. The seeded template is type
+  `requirement`, name `默认需求流程`, created as a draft and activated. Its four
+  stage gates are S1 产品确认 (`product_manager`), S2 架构确认 (`tech_manager`),
+  S3 开发确认（含单元测试） (`developer`), and S4 测试确认 (`tester`), all
+  enabled in `all` countersign mode with evidence required, exemption
+  disallowed, and separation of duties enabled. Unit tests are part of the S3
+  evidence and are not a separate stage (there is no S5 or `unit_test` gate).
+  Its acceptance definitions are `final_overall_acceptance` (最终整体验收,
+  `final_acceptance`, no fixed assignees so the fallback chain applies,
+  evidence required, return target S3) and `user_final_confirmation`
+  (用户最终验收, `user_final`, no fixed assignees, evidence not required,
+  return target `resubmit`). Gate passes never auto-create acceptance rows;
+  creating and deciding the final acceptance (S5) never creates or passes the
+  separate user final confirmation, which is only recorded by an explicit
+  human confirmation.
+
 ## 7. Acceptance decision mapping
 
 `POST /acceptances/{id}/decide` uses `acceptance.decide` by default.
@@ -4960,7 +5083,7 @@ tests for the people slice:
   immutability and concurrent parent-archive serialization, and memory + PostgreSQL
   store/HTTP integration against an isolated `collab_*_test` database
   (including direct DB snapshots and constraint rejections). `internal/collab/migrations` tests
-  cover the 103-entry migration plan, static schema rules, template,
+  cover the 107-entry migration plan, static schema rules, template,
   requirement-domain, people, handover, baseline/change, planning, and
   stage-gate table constraints, up/down rollback, and concurrent index
   cleanup.
@@ -4996,10 +5119,10 @@ tests for the people slice:
   plus isolated PostgreSQL HTTP/store/concurrency integration
   (`TestEpic*`, `TestSolution*`, `TestStoryQuery*`).
 - Execution local fields and merge-back (slice 07a) use the isolated
-  `collab.merge_back` table (`v01.0089_merge_back`, unique per
+  `collab.merge_back` table (`v01.0105_merge_back`, unique per
   `(tenant_id, release_id)`, status/commit/proof/branch CHECK constraints)
   plus the concurrent `merge_back_scope_list_idx` index
-  (`v01.0090_merge_back_scope_list_idx`). Merge writes take the
+  (`v01.0106_merge_back_scope_list_idx`). Merge writes take the
   per-`(tenant, source, stream)` advisory lock and then the per-target
   story-binding advisory lock before locking the release projection row, verify
   freshness against the demand release master in the same transaction, upsert
@@ -5025,8 +5148,9 @@ tests for the people slice:
   resets `story_ids`/`progress` while preserving `acceptance_summary` and
   `merge_back` across resyncs. `SyncService.CheckReleaseAcceptanceGate`,
   `SyncService.RecordReleaseAcceptanceSummary`, and `Deps.ReleaseGates` are the
-  integration seams for later gate/acceptance slices (T-11a/T-12a); no
-  acceptance or gate HTTP endpoints are added by this slice. Verified by
+  integration seams for later gate/acceptance slices (T-11a/T-12a); this
+  slice itself adds no gate or acceptance HTTP endpoints (those were added by
+  later changes). Verified by
   `execution_local_test.go`,
   `execution_local_integration_test.go`, and
   `execution_local_projection_race_integration_test.go`
@@ -5041,6 +5165,30 @@ tests for the people slice:
   `TestExecutionLocalFirstProjectionStoryBindingRacePostgresIntegration`,
   `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`) plus the
   migration plan/runner schema tests and `SCHEMA_V01.md`.
+- `acceptance_models.go`, `acceptance_store.go`, `acceptance_store_pg.go`,
+  `acceptance_http.go`: acceptance records persisted in
+  `collab.acceptance` (`v01.0107_acceptance`) independently of
+  `collab.gate`, configurable acceptance definitions resolved from the pinned
+  template, ad-hoc acceptance creation when a template has no definitions,
+  stage/final/user-final resolution (including the final acceptance fallback
+  chain requirement owner → project lead → requirement creator with
+  unauthorized-candidate blocking and recorded fallback source), hidden
+  explicit-assignee blocking, round allocation and rejected/returned history,
+  user final confirmation separated from internal completion and using the
+  dynamic `acceptance.user_confirm` permission, human-only enforcement
+  (`403 HUMAN_REQUIRED` for agents), independent per-record `If-Match`/`rev`,
+  immutable events/outbox/notices committed atomically with the mutation,
+  list views/filters/cursor pagination with per-item authorization, and
+  desensitized audit records. Default workflow template configuration and
+  seed helpers (`DefaultWorkflowTemplateConfig`,
+  `SeedDefaultWorkflowTemplate`) provide the configurable S1–S4 gate plus
+  S5 final and separate user-final acceptance definitions without a separate
+  unit-test stage. Verified by `default_template_test.go`,
+  `acceptance_http_test.go`, and `acceptance_integration_test.go` (memory HTTP
+  behavior, resolver/permission boundaries, round history, pagination and
+  scope isolation, default S1–S5 flow, PostgreSQL rows/constraints,
+  event/outbox/notice/audit persistence, gate-row independence, and
+  transaction rollback/retry).
 - `docs_test.go`: reads this contract, extracts every fenced `json` example,
   validates JSON syntax and UUID formats, checks key request/response/event
   samples against the field types, required fields, enums, event envelope,
@@ -5056,7 +5204,7 @@ recorded run reports actual statement coverage and the exercised test names.
 Out of scope for this contract harness: database-backed integration of
 `PGDirectory` and `PGAuditSink` against a live PostgreSQL instance, real
 policy/idempotency persistence verification beyond their PG stores, and the
-remaining domain slice handlers (acceptances, sync worker). The template
+remaining domain slice handlers (sync worker). The template
 configuration, requirement workflow/notes/attachments/reviews, people
 organization/resolution, handover, baseline/change lifecycle, planning
 (iterations/releases/policies), epic/solution/story-query/story-delivery, and
