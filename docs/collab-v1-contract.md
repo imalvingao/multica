@@ -456,7 +456,7 @@ Audit records:
 | Handover status | `pending`, `partially_accepted`, `accepted`, `rejected`, `revoked` | System-derived from decisions |
 | Gate vote | `pass`, `return`, `reject` | Human input |
 | Acceptance kind | `stage_acceptance`, `final_acceptance`, `user_final` | Creation input |
-| Acceptance result | `pending`, `passed`, `returned`, `exempt`, `rejected` | `passed`, `returned`, and `rejected` are human decision inputs. `pending` is the initial system-generated state; `exempt` is system-generated. Humans cannot submit `pending` or `exempt`. |
+| Acceptance result | `pending`, `passed`, `returned`, `exempt`, `rejected` | `passed`, `returned`, and `rejected` are human decision inputs. `pending` is the initial system-generated state; `exempt` is system-generated. Humans cannot submit `pending` or `exempt`. `rejected` is a contract-level extension enum aligned with the implementation FSM (see section 6.12). |
 | Iteration status | `plan`, `in_progress`, `completed`, `cancelled` | Transition input validated by state rules; leaving `completed` or `cancelled` requires `iteration.reopen` |
 | Release kind | `major`, `patch`, `temp` | Creation input |
 | Release status | `plan`, `in_development`, `pending_publish`, `published`, `closed`, `cancelled` | Transition input validated by state rules; non-terminal releases can be cancelled |
@@ -3529,9 +3529,12 @@ Endpoints (all mounted under `/api/collab/v1`, as listed in the endpoint table):
   it never automatically moves the requirement back to a prior state, resets
   or supersedes stage-gate rows, or changes requirement lifecycle state. The
   `rejected` acceptance result is the non-passing terminal decision of that
-  round aligned with the ARCH §3.3/FSM acceptance result enum; like `returned`
-  it leaves gates and requirement state untouched and allows a new round for
-  the same key. The response `data` is the
+  round. It is a contract-level extension enum aligned with the implementation
+  FSM: ARCH-MUL-002 v1.0 §3.3 enumerates `pending`, `passed`, `returned`, and
+  `exempt` only, while this contract and the implementation FSM additionally
+  accept `rejected` from human decisions. Like `returned`, `rejected` leaves
+  gates and requirement state untouched and allows a new round for the same
+  key. The response `data` is the
   `AcceptanceView` with `id`, `scope`, `rev`, `subject`, `key`, `name`, `kind`,
   `round`, `template_id`, `template_version`, `template_rev`, `status`,
   `result`, `state`, `source`, `fallback_source`, `decision_source`,

@@ -663,13 +663,11 @@ func (s *AcceptanceService) handleCreate(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, ErrNotFound())
 		return
 	}
-	if !ScopeCovers(scope, current.Scope) {
-		WriteError(w, r, ErrScopeMismatch("scope does not cover the subject scope"))
-		return
-	}
-	// The requested scope may be broader than the requirement's actual scope.
 	// Authorize against the loaded requirement's own scope before reading any
-	// pinned configuration or writing an acceptance record.
+	// pinned configuration or writing an acceptance record. AuthorizeObject
+	// checks visibility and action permission first and validates the requested
+	// scope only for a readable object, so a hidden object with a non-covering
+	// requested scope returns 404 and records a denied audit like a missing one.
 	if s.authz == nil {
 		WriteError(w, r, ErrInternal())
 		return

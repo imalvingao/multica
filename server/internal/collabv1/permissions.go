@@ -1172,6 +1172,9 @@ func (a *Authorizer) audit(ctx context.Context, id Identity, perm Permission, sc
 		scope = Scope{Kind: ScopeKindTenant, TenantID: id.TenantID}
 	}
 	metadata := map[string]any{"scope_kind": string(scope.Kind)}
+	if result == "denied" && reason != "" {
+		metadata["code"] = reason
+	}
 	if crossTenant {
 		metadata["cross_tenant"] = true
 	}
