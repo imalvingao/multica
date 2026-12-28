@@ -27,6 +27,7 @@ import {
 } from "@multica/core/collab/t04/schema";
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import { useCollabViewContext } from "./context";
 import {
   CollabEmpty,
@@ -303,8 +304,31 @@ export function CollabRequirementRolesPage({ requirementId }: { requirementId: s
     }
   };
 
+  const discardDrafts = React.useCallback(() => {
+    setDraft(null);
+    setFormError(null);
+    setSaveError(null);
+    setStage("");
+    setResolveRoleInput("");
+    setExecutors([]);
+    setResolveFieldError(null);
+    setResolveError(null);
+    setResolveResult(null);
+  }, []);
+
+  const rolesDraftDirty =
+    dirty ||
+    stage.trim() !== "" ||
+    resolveRoleInput.trim() !== "" ||
+    executors.length > 0;
+  useRequirementDraftGuard("roles", {
+    dirty: rolesDraftDirty,
+    busy: saveNominations.isPending || resolveRole.isPending,
+    discard: discardDrafts,
+  });
+
   const backLink = (
-    <AppLink href={p.collab()} className="inline-flex items-center gap-1 hover:underline">
+    <AppLink href={p.collabRequirements()} className="inline-flex items-center gap-1 hover:underline">
       <ArrowLeft className="size-4" />
       {t(($) => $.common.back)}
     </AppLink>

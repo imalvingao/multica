@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "Détails",
     "workbench": "Atelier",
-    "roles": "Rôles"
+    "roles": "Rôles",
+    "unsavedSwitchTitle": "Abandonner les modifications non enregistrées et changer ?",
+    "unsavedSwitchDescription": "Cet onglet contient des saisies non enregistrées. Changer les perdra.",
+    "keepEditing": "Continuer l’édition",
+    "discardAndSwitch": "Abandonner et changer"
   }
 }

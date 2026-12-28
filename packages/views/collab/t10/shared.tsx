@@ -199,7 +199,7 @@ export function useCollabLinks() {
   return React.useMemo(() => {
     const ws = slug ? paths.workspace(slug) : null;
     return {
-      list: ws ? ws.collab() : "/collab",
+      list: ws ? ws.collabRequirements() : "/collab/requirements",
       create: ws ? ws.collabNew() : "/collab/new",
       detail: (id: string) =>
         ws ? ws.collabRequirement(id) : `/collab/requirements/${encodeURIComponent(id)}`,

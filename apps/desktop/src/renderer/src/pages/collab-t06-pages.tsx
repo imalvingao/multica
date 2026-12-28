@@ -38,13 +38,17 @@ export function CollabIndexRoute() {
 /** Sync route: forwards a valid `project_id` query parameter to the slice page. */
 export function CollabSyncRoute() {
   const { search } = useLocation();
-  const projectId = parseCollabProjectId(new URLSearchParams(search));
-  return <CollabSyncRouteView projectId={projectId} />;
+  const params = new URLSearchParams(search);
+  const projectId = parseCollabProjectId(params);
+  const eventId = params.get("event") ?? undefined;
+  return <CollabSyncRouteView projectId={projectId} eventId={eventId} />;
 }
 
 /** History route: forwards a valid `project_id` query parameter to the slice page. */
 export function CollabHistoryRoute() {
   const { search } = useLocation();
-  const projectId = parseCollabProjectId(new URLSearchParams(search));
-  return <CollabHistoryRouteView projectId={projectId} />;
+  const params = new URLSearchParams(search);
+  const projectId = parseCollabProjectId(params);
+  const eventId = params.get("event") ?? undefined;
+  return <CollabHistoryRouteView projectId={projectId} eventId={eventId} />;
 }

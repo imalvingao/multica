@@ -131,10 +131,16 @@ function FilterSelect({
 export interface CollabHistoryViewProps {
   workspaceId: string;
   projectId?: string;
+  initialEventId?: string;
   initialFilters?: Partial<CollabHistoryFilters>;
 }
 
-export function CollabHistoryView({ workspaceId, projectId, initialFilters }: CollabHistoryViewProps) {
+export function CollabHistoryView({
+  workspaceId,
+  projectId,
+  initialEventId,
+  initialFilters,
+}: CollabHistoryViewProps) {
   const { t } = useT("collab_t06");
   const labels = useCollabLabels();
   const navigation = useOptionalNavigation();
@@ -142,7 +148,14 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
   const [filters, setFilters] = React.useState<CollabHistoryFilters>(() =>
     resolveInitialFilters(navigation?.searchParams ?? null, initialFilters),
   );
-  const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
+  const eventParam =
+    initialEventId?.trim() ||
+    navigation?.searchParams.get("event")?.trim() ||
+    null;
+  const [selectedKey, setSelectedKey] = React.useState<string | null>(eventParam);
+  React.useEffect(() => {
+    if (eventParam) setSelectedKey(eventParam);
+  }, [eventParam]);
   const [exporting, setExporting] = React.useState(false);
   const [exportError, setExportError] = React.useState<unknown>(null);
   const [exportResult, setExportResult] = React.useState<CollabExportResult | null>(null);
@@ -185,6 +198,9 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
   );
 
   React.useEffect(() => {
+    // Keep a deep-linked event selected until its page has loaded; while the
+    // first page is in flight `filteredEvents` is empty and must not clear it.
+    if (query.isLoading) return;
     if (filteredEvents.length === 0) {
       if (selectedKey !== null) setSelectedKey(null);
       return;
@@ -193,7 +209,7 @@ export function CollabHistoryView({ workspaceId, projectId, initialFilters }: Co
       const first = filteredEvents[0];
       setSelectedKey(first ? eventKey(first) : null);
     }
-  }, [filteredEvents, selectedKey]);
+  }, [filteredEvents, selectedKey, query.isLoading]);
 
   const selectedEvent =
     filteredEvents.find((event) => eventKey(event) === selectedKey) ?? filteredEvents[0] ?? null;

@@ -243,6 +243,30 @@ describe("T-13-C01@13b-M timeline view: shared immutable history, actors, refs a
     expect(within(handoverDetail).getByText("Handover confirmation")).toBeInTheDocument();
   });
 
+  it("selects the event named by the event query parameter or initialEventId", async () => {
+    const linkedEventId = "66666666-6666-4666-8666-666666666666";
+    const { unmount } = renderViewWithSearch(
+      <CollabHistoryView workspaceId={WS} projectId={PROJECT} />,
+      `event=${linkedEventId}`,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
+    const detail = await screen.findByTestId("collab-event-detail");
+    expect(within(detail).getByText("demand.baseline.confirmed")).toBeInTheDocument();
+    expect(within(detail).getAllByText(linkedEventId).length).toBeGreaterThan(0);
+    const selectedItem = screen
+      .getAllByTestId("collab-timeline-item")
+      .find((item) => within(item).queryByText("Baseline confirmed"));
+    expect(selectedItem).toHaveAttribute("aria-pressed", "true");
+    unmount();
+
+    renderView(
+      <CollabHistoryView workspaceId={WS} projectId={PROJECT} initialEventId={linkedEventId} />,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("collab-timeline-item")).toHaveLength(7));
+    const propDetail = await screen.findByTestId("collab-event-detail");
+    expect(within(propDetail).getByText("demand.baseline.confirmed")).toBeInTheDocument();
+  });
+
   it("shows a loading state and localized read-only error states with trace ids", async () => {
     let resolve!: (value: ReturnType<typeof eventList>) => void;
     api.listEvents.mockReturnValueOnce(

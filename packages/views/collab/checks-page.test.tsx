@@ -18,7 +18,12 @@ import {
   type MockCollabGateApi,
 } from "@multica/core/collab/gates-mock";
 import { mockTemplateRecord } from "@multica/core/collab/mock";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceKeys } from "@multica/core/workspace/queries";
+import type { Workspace } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
+import { ReviewsPage } from "./t03";
 
 const QA_USER_ID = "00000000-0000-4000-8000-000000000001";
 const OTHER_USER_ID = "00000000-0000-4000-8000-000000000002";
@@ -909,5 +914,65 @@ describe("CollabChecksPage sequential order and paused rounds", () => {
     expect(reopened.status).toBe("pending");
     const old = mock.records.find((record) => record.id === "id-paused")!;
     expect(old.status).toBe("paused");
+  });
+});
+
+describe("ReviewsPage notice gate link", () => {
+  it("opens the read-only gate detail named by the gate_id query parameter", async () => {
+    const mock = makeMock();
+    mock.seed([
+      mockGateRecord("gate-deep-link", {
+        scope: SCOPE,
+        subject: { kind: "requirement", id: "req-deep-link" },
+        stage: "arch_review",
+        stageName: "Architecture review",
+        roles: [role("tech_manager", [QA_USER_ID])],
+      }),
+    ]);
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const workspace: Workspace = {
+      id: "ws1",
+      name: "Acme",
+      slug: "acme",
+      description: null,
+      context: null,
+      settings: {},
+      repos: [],
+      issue_prefix: "ACME",
+      avatar_url: null,
+      tenant_id: "t1",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    qc.setQueryData(workspaceKeys.list(), [workspace]);
+    const navigation: NavigationAdapter = {
+      push: vi.fn(),
+      replace: vi.fn(),
+      back: vi.fn(),
+      pathname: "/acme/collab/reviews",
+      searchParams: new URLSearchParams("gate_id=gate-deep-link"),
+      hash: "",
+      getShareableUrl: (href) => href,
+    };
+    renderWithI18n(
+      <QueryClientProvider client={qc}>
+        <NavigationProvider value={navigation}>
+          <WorkspaceSlugProvider slug="acme">
+            <ReviewsPage />
+          </WorkspaceSlugProvider>
+        </NavigationProvider>
+      </QueryClientProvider>,
+      { locale: "en" },
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect((await within(dialog).findAllByText(/Architecture review/)).length).toBeGreaterThan(0);
+    expect(mock.calls.some((call) => call.method === "getGate" && call.id === "gate-deep-link")).toBe(
+      true,
+    );
+    expect(within(dialog).queryByRole("button", { name: "Pass" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Return" })).toBeNull();
   });
 });

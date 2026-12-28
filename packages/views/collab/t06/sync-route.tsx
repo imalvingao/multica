@@ -9,7 +9,13 @@ import { CollabSyncPage } from "./sync-page";
  * Platform-neutral sync route body. Web and Desktop resolve their URL search
  * state into `projectId` and render this view inside their route shell.
  */
-export function CollabSyncRouteView({ projectId }: { projectId?: string }) {
+export function CollabSyncRouteView({
+  projectId,
+  eventId,
+}: {
+  projectId?: string;
+  eventId?: string;
+}) {
   const workspace = useCurrentWorkspace();
   const currentTenantId = useCurrentTenantId();
   const user = useAuthStore((s) => s.user);
@@ -26,6 +32,7 @@ export function CollabSyncRouteView({ projectId }: { projectId?: string }) {
         tenantId={tenantId}
         userId={user?.id}
         projectId={projectId}
+        eventId={eventId}
       />
     </div>
   );

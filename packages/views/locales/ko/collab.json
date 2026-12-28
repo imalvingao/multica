@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "상세",
     "workbench": "워크벤치",
-    "roles": "역할"
+    "roles": "역할",
+    "unsavedSwitchTitle": "저장되지 않은 변경 사항을 버리고 전환할까요?",
+    "unsavedSwitchDescription": "이 탭에 저장되지 않은 입력이 있습니다. 전환하면 손실됩니다.",
+    "keepEditing": "계속 편집",
+    "discardAndSwitch": "버리고 전환"
   }
 }

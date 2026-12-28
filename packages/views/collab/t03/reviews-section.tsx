@@ -25,6 +25,7 @@ import {
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { collabReviewsOptions, type ReviewResultInput } from "@multica/core/collab/t03";
 import { useT } from "../../i18n";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import { useCollabClient, useCollabQueryContext, useInvalidateCollab } from "./context";
 import {
   CollabErrorAlert,
@@ -77,6 +78,16 @@ export function CreateReviewDialog({
     setError(null);
     onOpenChange(false);
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty: opinion.trim() !== "" || result !== "passed",
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "review",
+  );
 
   const handleSubmit = async () => {
     setTouched(true);

@@ -164,6 +164,19 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     expect(workspaceGet?.path).not.toContain("project_id=");
   });
 
+  it("selects and expands the sync record named by the event query parameter", async () => {
+    routeMock.searchParams = new URLSearchParams({ event: MOCK_EVENT_RELEASE_CREATE });
+    const mock = new CollabContractMock();
+    installMock(mock);
+    renderRoute();
+
+    const selectedRow = await screen.findByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`);
+    expect(selectedRow).toHaveAttribute("data-state", "selected");
+    const detail = await screen.findByTestId("sync-detail");
+    expect(within(detail).getByText(MOCK_EVENT_RELEASE_CREATE)).toBeInTheDocument();
+    expect(within(detail).queryByTestId("sync-detail-retry-result")).toBeNull();
+  });
+
   it("disables writes when GET /sync permissions metadata denies sync.retry", async () => {
     const mock = new CollabContractMock({
       principal: { ...defaultMockPrincipal(), canRetrySync: false },

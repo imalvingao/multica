@@ -26,6 +26,9 @@ vi.mock("./panels/team-panel", () => ({ TeamPanel: () => <div data-testid="team-
 vi.mock("./panels/autopilots-panel", () => ({
   AutopilotsPanel: () => <div data-testid="autopilots-panel" />,
 }));
+vi.mock("../collab/collab-nav", () => ({
+  CollabNavPanel: () => <div data-testid="collab-panel" />,
+}));
 vi.mock("./panels/list-space-peeks", () => ({
   ChatPeek: () => <div data-testid="chat-peek" />,
 }));
@@ -79,6 +82,12 @@ describe("SpacePanel", () => {
     navigation.pathname = "/acme/inbox";
     renderPanel();
     expect(screen.getByTestId("work-panel")).toBeInTheDocument();
+  });
+
+  it("renders the collab navigation panel for collab routes", () => {
+    navigation.pathname = "/acme/collab/sync";
+    renderPanel();
+    expect(screen.getByTestId("collab-panel")).toBeInTheDocument();
   });
 
   it("collapses from a click on its edge and keeps its content out of reach", () => {

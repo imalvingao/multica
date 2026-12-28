@@ -39,6 +39,7 @@ import {
 } from "@multica/core/collab/t03";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import {
   useCollabClient,
   useCollabPaths,
@@ -263,6 +264,16 @@ export function CreateChangeDialog({
     close();
   };
 
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "create-change",
+  );
+
   const handleSourceChange = (nextId: string) => {
     setSourceId(nextId);
     const next = availableConfirmed.find((baseline) => baseline.id === nextId);
@@ -465,6 +476,16 @@ export function EditChangeDialog({
     close();
   };
 
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "edit-change",
+  );
+
   const handleReload = async () => {
     setError(null);
     try {
@@ -607,6 +628,16 @@ export function AdvanceChangeDialog({
     onOpenChange(false);
   };
 
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty: false,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "advance-change",
+  );
+
   const handleReload = async () => {
     setError(null);
     try {
@@ -711,6 +742,20 @@ export function DecideChangeDialog({
     setError(null);
     onOpenChange(false);
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty:
+        decision !== "approve" ||
+        proof.ref.trim() !== "" ||
+        (proof.note ?? "").trim() !== "" ||
+        proof.type !== EMPTY_PROOF.type,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "decide-change",
+  );
 
   const handleReload = async () => {
     setError(null);
@@ -849,6 +894,16 @@ export function ArchiveChangeDialog({
     setError(null);
     onOpenChange(false);
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty: false,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "archive-change",
+  );
 
   const handleReload = async () => {
     setError(null);

@@ -169,14 +169,26 @@ vi.mock("@multica/core/collab/api", async (importOriginal) => {
 });
 
 import { WorkspaceCollabAcceptancesPage } from "./acceptances-page";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
 
-function renderWorkspacePage() {
+function renderWorkspacePage(search = "") {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const navigation: NavigationAdapter = {
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    pathname: "/acme/collab/acceptances",
+    searchParams: new URLSearchParams(search),
+    hash: "",
+    getShareableUrl: (href) => href,
+  };
   return renderWithI18n(
     <QueryClientProvider client={qc}>
-      <WorkspaceCollabAcceptancesPage />
+      <NavigationProvider value={navigation}>
+        <WorkspaceCollabAcceptancesPage />
+      </NavigationProvider>
     </QueryClientProvider>,
     { locale: "en" },
   );
@@ -281,6 +293,14 @@ describe("WorkspaceCollabAcceptancesPage project entry", () => {
       });
       expect(call.params?.view).toBe("to_me");
     }
+  });
+
+  it("opens the acceptance detail named by the acceptance_id query parameter", async () => {
+    renderWorkspacePage("acceptance_id=acc-project");
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Project acceptance")).toBeVisible();
+    expect(holders.acceptance!.calls.some((call) => call.method === "getAcceptance" && call.id === "acc-project")).toBe(true);
   });
 
   it("passes an acceptance from the workspace page as the resolved human acceptor", async () => {

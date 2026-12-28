@@ -24,6 +24,7 @@ import {
 } from "@multica/core/collab/t03";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import {
   useCollabClient,
   useCollabPaths,
@@ -119,6 +120,19 @@ export function ConfirmBaselineDialog({
     setError(null);
     onOpenChange(false);
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty:
+        proof.ref.trim() !== "" ||
+        (proof.note ?? "").trim() !== "" ||
+        proof.type !== EMPTY_PROOF.type,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "confirm-baseline",
+  );
 
   const handleReload = async () => {
     setError(null);
@@ -263,6 +277,16 @@ export function CreateBaselineDialog({
     }
     close();
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty,
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "create-baseline",
+  );
 
   const handleReload = async () => {
     setError(null);

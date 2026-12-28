@@ -198,9 +198,11 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
       target_id: "44444444-4444-4444-8444-444444444401",
     };
     expect(resolveNoticeLink(base, { workspaceSlug: "acme" })).toBe(
-      "/acme/collab/reviews/44444444-4444-4444-8444-444444444401",
+      "/acme/collab/reviews?gate_id=44444444-4444-4444-8444-444444444401",
     );
-    expect(resolveNoticeLink(base)).toBe("/collab/reviews/44444444-4444-4444-8444-444444444401");
+    expect(resolveNoticeLink(base)).toBe(
+      "/collab/reviews?gate_id=44444444-4444-4444-8444-444444444401",
+    );
     expect(
       resolveNoticeLink({ ...base, link: "/collab/sync" }, { workspaceSlug: "acme" }),
     ).toBe("/acme/collab/sync");
@@ -209,7 +211,7 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     ).toBe("/acme/collab/sync?tab=failed");
     expect(
       resolveNoticeLink({ ...base, link: "collab/handovers/h-9" }, { workspaceSlug: "acme" }),
-    ).toBe("/acme/collab/handovers/h-9");
+    ).toBe("/acme/handovers/h-9");
 
     for (const unsafe of [
       "javascript:alert(1)",
@@ -311,6 +313,51 @@ describe("T-14-C01@14b-M notice schema normalization and jump links", () => {
     expect(
       resolveNoticeLink({ kind: "review_pending", link: null, target_kind: "unknown_object", target_id: "x" }),
     ).toBeNull();
+  });
+
+  it("maps server JumpLinkFor object routes to the integrated frontend routes", () => {
+    const base = {
+      kind: "review_pending",
+      link: null,
+      target_kind: "",
+      target_id: "",
+    };
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "handover_pending", link: "/collab/handovers/h-1", target_kind: "handover", target_id: "h-1" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/handovers/h-1");
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "gate_pending", link: "/collab/reviews/g-1", target_kind: "gate", target_id: "g-1" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/collab/reviews?gate_id=g-1");
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "acceptance_pending", link: "/collab/acceptances/a-1", target_kind: "acceptance", target_id: "a-1" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/collab/acceptances?acceptance_id=a-1");
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "gate_pending", link: "/collab/reviews/g-2?from=notice", target_kind: "gate", target_id: "g-2" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/collab/reviews?from=notice&gate_id=g-2");
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "handover_pending", link: "/acme/collab/handovers/h-2", target_kind: "handover", target_id: "h-2" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/handovers/h-2");
+    expect(
+      resolveNoticeLink(
+        { ...base, kind: "handover_pending", link: null, target_kind: "handover", target_id: "" },
+        { workspaceSlug: "acme" },
+      ),
+    ).toBe("/acme/handovers");
   });
 
   it("falls back to an empty list when a malformed payload cannot be parsed", () => {

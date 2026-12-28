@@ -462,17 +462,63 @@ function normalizeWorkspaceCollabPath(
 
   const slug = workspaceSlug?.trim().replace(/^\/+|\/+$/g, "");
   const pathname = parsed.pathname;
+  const base = slug ? `/${slug}` : "";
+
+  // Determine the workspace-relative path: accept both the server's
+  // workspace-relative links (`/collab/...`) and already-scoped paths.
+  let relativePath: string | null = null;
   if (pathname === "/collab" || pathname.startsWith("/collab/")) {
-    const scoped = slug ? `/${slug}${pathname}` : pathname;
-    return `${scoped}${parsed.search}`;
-  }
-  if (
+    relativePath = pathname;
+  } else if (
     slug &&
-    (pathname === `/${slug}/collab` || pathname.startsWith(`/${slug}/collab/`))
+    (pathname === `/${slug}/collab` ||
+      pathname.startsWith(`/${slug}/collab/`) ||
+      pathname === `/${slug}/handovers` ||
+      pathname.startsWith(`/${slug}/handovers/`))
   ) {
-    return `${pathname}${parsed.search}`;
+    relativePath = pathname.slice(slug.length + 1) || "/";
   }
-  return null;
+  if (!relativePath) return null;
+
+  const segments = relativePath.split("/").filter(Boolean).map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+
+  // T-10b handovers live at the workspace top level, not under /collab.
+  if (segments[0] === "handovers") {
+    const rest = segments.slice(1).map((segment) => encodeURIComponent(segment));
+    return `${base}/handovers${rest.length ? `/${rest.join("/")}` : ""}${parsed.search}`;
+  }
+  if (segments[0] === "collab" && segments[1] === "handovers") {
+    const rest = segments.slice(2).map((segment) => encodeURIComponent(segment));
+    return `${base}/handovers${rest.length ? `/${rest.join("/")}` : ""}${parsed.search}`;
+  }
+
+  // Server JumpLinkFor emits /collab/reviews/:gateId and
+  // /collab/acceptances/:id, while the integrated pages expose list routes
+  // with selection query parameters. Translate them without touching the
+  // server contract; direct list paths are left untouched.
+  if (
+    segments[0] === "collab" &&
+    (segments[1] === "reviews" || segments[1] === "acceptances") &&
+    segments.length === 3
+  ) {
+    const section = segments[1];
+    const targetId = segments[2] ?? "";
+    if (!targetId) return null;
+    const params = new URLSearchParams(parsed.search.startsWith("?") ? parsed.search.slice(1) : "");
+    const key = section === "reviews" ? "gate_id" : "acceptance_id";
+    if (!params.has(key)) params.set(key, targetId);
+    const query = params.toString();
+    return `${base}/collab/${section}${query ? `?${query}` : ""}`;
+  }
+
+  const scoped = segments.map((segment) => encodeURIComponent(segment)).join("/");
+  return `${base}/${scoped}${parsed.search}`;
 }
 
 export interface ResolveNoticeLinkOptions {
@@ -480,10 +526,12 @@ export interface ResolveNoticeLinkOptions {
 }
 
 /**
- * Resolves the jump target for a notice: an explicit in-app link must point to
- * a collab route of the active workspace and is returned as-is (or null when
- * invalid, without falling back to the object). Only when no link is present
- * does the route fall back to the notice's business object or kind section.
+ * Resolves the jump target for a notice: an explicit server link is normalized
+ * onto the integrated workspace route (detail ids become query params or
+ * workspace-scoped paths) and returned as-is when already canonical (or null
+ * when invalid, without falling back to the object). Only when no link is
+ * present does the route fall back to the notice's business object or kind
+ * section.
  */
 export function resolveNoticeLink(
   notice: Pick<Notice, "link" | "target_kind" | "target_id" | "kind">,

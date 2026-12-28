@@ -10,8 +10,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@multica/views/collab", () => ({
-  CollabHistoryRouteView: ({ projectId }: { projectId?: string }) => (
-    <div data-testid="collab-history-view" data-project-id={projectId ?? ""} />
+  CollabHistoryRouteView: ({ projectId, eventId }: { projectId?: string; eventId?: string }) => (
+    <div
+      data-testid="collab-history-view"
+      data-project-id={projectId ?? ""}
+      data-event-id={eventId ?? ""}
+    />
   ),
 }));
 
@@ -41,5 +45,11 @@ describe("web collab history route", () => {
     routeMock.searchParams = new URLSearchParams({ project_id: "not-a-uuid" });
     render(<CollabHistoryRoutePage />);
     expect(screen.getByTestId("collab-history-view")).toHaveAttribute("data-project-id", "");
+  });
+
+  it("forwards the event deep-link parameter", () => {
+    routeMock.searchParams = new URLSearchParams({ event: "evt-123" });
+    render(<CollabHistoryRoutePage />);
+    expect(screen.getByTestId("collab-history-view")).toHaveAttribute("data-event-id", "evt-123");
   });
 });

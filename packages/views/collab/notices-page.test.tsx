@@ -12,6 +12,7 @@ import {
   MOCK_NOTICE_WORKSPACE_A,
   noticeMockFixture,
 } from "@multica/core/collab/notices-mock";
+import { resolveNoticeLink } from "@multica/core/collab/notices-schema";
 import { renderWithI18n } from "../test/i18n";
 import {
   CollabNoticeBadge,
@@ -488,9 +489,9 @@ describe("T-14-C01@14b-M: notice detail and jump", () => {
     const expected: Array<[string, string]> = [
       [MOCK_NOTICE_IDS.review_pending, "/acme/collab/requirements/44444444-4444-4444-8444-444444444401"],
       [MOCK_NOTICE_IDS.baseline_pending, "/acme/collab/requirements/44444444-4444-4444-8444-444444444402"],
-      [MOCK_NOTICE_IDS.handover_pending, "/acme/collab/handovers/44444444-4444-4444-8444-444444444403"],
-      [MOCK_NOTICE_IDS.gate_pending, "/acme/collab/reviews/44444444-4444-4444-8444-444444444404"],
-      [MOCK_NOTICE_IDS.acceptance_pending, "/acme/collab/acceptances/44444444-4444-4444-8444-444444444405"],
+      [MOCK_NOTICE_IDS.handover_pending, "/acme/handovers/44444444-4444-4444-8444-444444444403"],
+      [MOCK_NOTICE_IDS.gate_pending, "/acme/collab/reviews?gate_id=44444444-4444-4444-8444-444444444404"],
+      [MOCK_NOTICE_IDS.acceptance_pending, "/acme/collab/acceptances?acceptance_id=44444444-4444-4444-8444-444444444405"],
       [MOCK_NOTICE_IDS.returned, "/acme/collab/requirements/44444444-4444-4444-8444-444444444406"],
       [MOCK_NOTICE_IDS.status_changed, "/acme/collab/requirements/44444444-4444-4444-8444-444444444407"],
       [MOCK_NOTICE_IDS.sync_failed, "/acme/collab/sync?event=88888888-8888-4888-8888-888888888808"],
@@ -505,6 +506,39 @@ describe("T-14-C01@14b-M: notice detail and jump", () => {
       await waitFor(() => {
         expect(within(detail).getByTestId("notice-jump")).toHaveAttribute("href", href);
       });
+    }
+  });
+
+  it("maps every notice fixture link onto a registered workspace route", () => {
+    const registered: RegExp[] = [
+      /^\/acme\/collab\/(sync|history)(\?[^#]*)?$/,
+      /^\/acme\/collab\/(overview|requirements|requirements\/[^/?#]+|new|requirement-history|stories(?:\/[^/?#]+)?|iterations(?:\/[^/?#]+)?|releases(?:\/[^/?#]+)?|epics(?:\/[^/?#]+)?|templates|checks|acceptances(?:\?[^#]*)?|reviews(?:\?[^#]*)?|baselines(?:\/(?:[^/?#]+|compare))?|changes(?:\/[^/?#]+)?|orgs(?:\/[^/?#]+)?|bindings|audit|context|notices)$/,
+      /^\/acme\/handovers(?:\/[^/?#]+)?$/,
+    ];
+    const fixtureKinds = new Set<string>();
+    for (const record of noticeMockFixture()) {
+      const href = resolveNoticeLink(record, { workspaceSlug: "acme" });
+      fixtureKinds.add(record.kind);
+      expect(href, `notice ${record.id} (${record.kind})`).not.toBeNull();
+      expect(
+        registered.some((pattern) => pattern.test(href ?? "")),
+        `unregistered route ${href} for ${record.kind}`,
+      ).toBe(true);
+    }
+    for (const kind of [
+      "review_pending",
+      "baseline_pending",
+      "handover_pending",
+      "gate_pending",
+      "acceptance_pending",
+      "returned",
+      "status_changed",
+      "sync_failed",
+      "agent_blocked",
+      "agent_failed",
+      "role_unmapped",
+    ]) {
+      expect(fixtureKinds.has(kind)).toBe(true);
     }
   });
 

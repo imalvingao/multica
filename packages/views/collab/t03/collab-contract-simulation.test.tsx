@@ -116,6 +116,10 @@ describe("collab contract simulation through the UI", () => {
     renderUi(<RequirementWorkbenchPage requirementId={requirement.id} />);
 
     expect(await screen.findByRole("heading", { name: "Add audit export" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Demand collaboration" })).toHaveAttribute(
+      "href",
+      "/acme/collab/requirements",
+    );
     const gate = await screen.findByTestId("baseline-gate");
     expect(gate).toHaveAttribute("data-gate", "blocked");
     const entries = Array.from(gate.querySelectorAll<HTMLElement>("[data-entry]"));

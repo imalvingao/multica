@@ -294,6 +294,7 @@ describe("CollabOrgDetailPage", () => {
     renderPage(<CollabOrgDetailPage orgId={ORG} />);
 
     expect(await screen.findByRole("heading", { name: "Quality Group" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "/acme/collab/overview");
     expect(await screen.findByText("Ada")).toBeInTheDocument();
     expect(screen.getByText("Bo")).toBeInTheDocument();
     expect(screen.getAllByText("Primary").length).toBeGreaterThan(0);
@@ -374,6 +375,21 @@ describe("CollabOrgDetailPage", () => {
     expect(harness.server.snapshot().members.filter((row) => row.user === USER_B)).toEqual([]);
   }, 20000);
 
+  it("navigates to the collab overview after archiving the organization", async () => {
+    const harness = setup();
+    const user = userEvent.setup();
+    renderPage(<CollabOrgDetailPage orgId={ORG} />);
+
+    expect(await screen.findByRole("heading", { name: "Quality Group" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    const dlg = dialog();
+    await user.click(dlg.getByRole("button", { name: "Archive" }));
+    await waitFor(() =>
+      expect(harness.server.snapshot().orgs.find((org) => org.id === ORG)?.state).toBe("archived"),
+    );
+    expect(nav.push).toHaveBeenCalledWith("/acme/collab/overview");
+  });
+
   it("keeps management controls visible and surfaces server permission errors", async () => {
     const harness = setup({ caller: "member" });
     const user = userEvent.setup();
@@ -408,7 +424,7 @@ describe("CollabBindingsPage", () => {
     renderPage(<CollabBindingsPage />);
 
     expect(await screen.findByRole("link", { name: "Quality Group" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "/acme/collab");
+    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "/acme/collab/overview");
     expect(screen.getByText("Primary")).toBeInTheDocument();
     expect(screen.queryByText("All must approve")).toBeNull();
 
@@ -481,6 +497,10 @@ describe("CollabRequirementRolesPage", () => {
     renderPage(<CollabRequirementRolesPage requirementId={REQ} />);
 
     expect(await screen.findByText("Checkout flow")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute(
+      "href",
+      "/acme/collab/requirements",
+    );
     const roleInputs = screen.getAllByRole("textbox", { name: "Role" });
     expect((roleInputs[0] as HTMLInputElement).value).toBe("owner");
     const ownerCy = await screen.findByRole("checkbox", { name: "owner: Cy" });

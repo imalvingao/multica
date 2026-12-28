@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "詳情",
     "workbench": "工作台",
-    "roles": "角色"
+    "roles": "角色",
+    "unsavedSwitchTitle": "放棄未儲存的內容並切換？",
+    "unsavedSwitchDescription": "目前分頁有未儲存的輸入，切換後將遺失。",
+    "keepEditing": "繼續編輯",
+    "discardAndSwitch": "放棄並切換"
   }
 }

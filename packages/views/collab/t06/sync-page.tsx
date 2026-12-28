@@ -68,6 +68,8 @@ export interface CollabSyncPageProps {
   tenantId: string;
   userId?: string;
   projectId?: string;
+  /** Event ID from a notice deep link (`?event=`): preselect that sync row. */
+  eventId?: string;
   /** Page size for GET /sync (contract default 50, max 500). */
   pageSize?: number;
 }
@@ -82,6 +84,7 @@ export function CollabSyncPage({
   tenantId,
   userId,
   projectId,
+  eventId,
   pageSize,
 }: CollabSyncPageProps) {
   const { t } = useT("collab_t06");
@@ -113,9 +116,10 @@ export function CollabSyncPage({
     [tenantId, workspaceId, projectId],
   );
 
+  const resolvedEventId = eventId?.trim() || null;
   const [statusFilter, setStatusFilter] = React.useState("");
   const [objectTypeFilter, setObjectTypeFilter] = React.useState("");
-  const [selectedEventId, setSelectedEventId] = React.useState<string | null>(null);
+  const [selectedEventId, setSelectedEventId] = React.useState<string | null>(resolvedEventId);
   const [selectedSnapshot, setSelectedSnapshot] = React.useState<SyncRecord | null>(null);
   const [retryTarget, setRetryTarget] = React.useState<SyncRecord | null>(null);
   const [retryResults, setRetryResults] = React.useState<Record<string, SyncRetryEnvelope>>({});
@@ -135,13 +139,21 @@ export function CollabSyncPage({
     setPrevStateResetKey(stateResetKey);
     setStatusFilter("");
     setObjectTypeFilter("");
-    setSelectedEventId(null);
+    setSelectedEventId(resolvedEventId);
     setSelectedSnapshot(null);
     setRetryTarget(null);
     setRetryResults({});
   }
   const stateResetKeyRef = React.useRef(stateResetKey);
   stateResetKeyRef.current = stateResetKey;
+
+  React.useEffect(() => {
+    if (!resolvedEventId) return;
+    setSelectedEventId(resolvedEventId);
+    setSelectedSnapshot(null);
+    setStatusFilter("");
+    setObjectTypeFilter("");
+  }, [resolvedEventId]);
 
   // Switching user/tenant/workspace/project/permission context cancels any
   // in-flight request for the previous context; late responses are discarded

@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "Detalles",
     "workbench": "Banco de trabajo",
-    "roles": "Roles"
+    "roles": "Roles",
+    "unsavedSwitchTitle": "¿Descartar los cambios sin guardar y cambiar?",
+    "unsavedSwitchDescription": "Esta pestaña tiene cambios sin guardar. Al cambiar se perderán.",
+    "keepEditing": "Seguir editando",
+    "discardAndSwitch": "Descartar y cambiar"
   }
 }

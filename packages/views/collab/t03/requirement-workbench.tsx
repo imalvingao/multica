@@ -32,6 +32,7 @@ import {
 import { AppLink } from "../../navigation";
 import { useT } from "../../i18n";
 import { useCollabClient, useCollabPaths, useCollabQueryContext, useInvalidateCollab } from "./context";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import { BaselineGatePanel } from "./baseline-gate";
 import { BaselinesPanel } from "./baseline-section";
 import { ChangesPanel } from "./change-section";
@@ -100,6 +101,16 @@ function TransitionDialog({
     setError(null);
     onOpenChange(false);
   };
+
+  useRequirementDraftGuard(
+    "workbench",
+    {
+      dirty: comment.trim() !== "",
+      busy: mutation.isPending,
+      discard: close,
+    },
+    "transition",
+  );
 
   const handleSubmit = async () => {
     if (commentMissing) return;
@@ -287,7 +298,7 @@ export function RequirementWorkbench({
               variant="outline"
               size="sm"
               nativeButton={false}
-              render={<AppLink href={wsPaths.collab()} />}
+              render={<AppLink href={wsPaths.collabRequirements()} />}
             >
               <ArrowLeft />
               {t(($) => $.common.back)}
@@ -308,7 +319,7 @@ export function RequirementWorkbench({
         <div className="flex flex-col gap-2">
           {wsPaths ? (
             <AppLink
-              href={wsPaths.collab()}
+              href={wsPaths.collabRequirements()}
               className="inline-flex items-center gap-1 text-caption text-muted-foreground underline underline-offset-4"
             >
               <ArrowLeft className="size-3" />

@@ -148,7 +148,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
     try {
       await archiveOrg.mutateAsync({ id: org.id, rev: org.rev });
       setArchiveOpen(false);
-      push(p.collab());
+      push(p.collabOverview());
     } catch (error) {
       setArchiveError(error);
     }
@@ -260,7 +260,7 @@ export function CollabOrgDetailPage({ orgId }: { orgId: string }) {
   };
 
   const backLink = (
-    <AppLink href={p.collab()} className="inline-flex items-center gap-1 hover:underline">
+    <AppLink href={p.collabOverview()} className="inline-flex items-center gap-1 hover:underline">
       <ArrowLeft className="size-4" />
       {t(($) => $.common.back)}
     </AppLink>

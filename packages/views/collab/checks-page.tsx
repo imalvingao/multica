@@ -937,6 +937,7 @@ function GateDetailBody({
   onVote,
   onReopen,
   onClose,
+  readOnly = false,
 }: {
   record: GateRecord;
   loading: boolean;
@@ -947,6 +948,7 @@ function GateDetailBody({
   onVote: (action: GateVoteResult) => void;
   onReopen: () => void;
   onClose: () => void;
+  readOnly?: boolean;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -1330,12 +1332,12 @@ function GateDetailBody({
         <Button variant="outline" onClick={onClose}>
           {t(($) => $.checks.detail.close)}
         </Button>
-        {gateCanReopen(record) ? (
+        {!readOnly && gateCanReopen(record) ? (
           <Button variant="outline" onClick={onReopen}>
             {t(($) => $.checks.actions.reopen)}
           </Button>
         ) : null}
-        {eligibility.allowed ? (
+        {!readOnly && eligibility.allowed ? (
           <>
             <Button variant="outline" onClick={() => onVote("return")}>
               {t(($) => $.checks.actions.return)}
@@ -1891,6 +1893,98 @@ function ReopenDialog({
               : t(($) => $.checks.actions.reopenConfirm)}
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export interface CollabGateDetailDialogProps {
+  gateId: string | null;
+  tenantId: string;
+  workspaceId?: string | null;
+  projectId?: string | null;
+  userId?: string | null;
+  permissionVersion?: string | number | null;
+  onClose: () => void;
+}
+
+/**
+ * Read-only stage-gate detail opened from a notice jump link
+ * (`/{slug}/collab/reviews?gate_id=...`). Reuses the checks detail body so the
+ * deep-linked record matches the one shown on the checks page.
+ */
+export function CollabGateDetailDialog({
+  gateId,
+  tenantId,
+  workspaceId,
+  projectId,
+  userId,
+  permissionVersion,
+  onClose,
+}: CollabGateDetailDialogProps) {
+  const { t } = useT("collab");
+  const errorText = useGateErrorText();
+  const authUserId = useAuthStore((s) => s.user?.id ?? null);
+  const resolvedUserId = userId ?? authUserId;
+  const scopes = React.useMemo(
+    () => availableScopes(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
+  const kind = defaultScopeKind(workspaceId, projectId);
+  const scope = React.useMemo(
+    () => scopes.find((item) => item.kind === kind) ?? scopes[0]!,
+    [scopes, kind],
+  );
+  const identity = React.useMemo(
+    () =>
+      identityFor(
+        resolvedUserId,
+        tenantId,
+        workspaceId,
+        projectId,
+        permissionVersion,
+        0,
+      ),
+    [resolvedUserId, tenantId, workspaceId, projectId, permissionVersion],
+  );
+  const detailQuery = useQuery(
+    collabGateOptions(identity, scope, gateId ?? "", !!gateId),
+  );
+
+  return (
+    <Dialog
+      open={!!gateId}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[85%] max-w-3xl overflow-y-auto">
+        {detailQuery.data ? (
+          <GateDetailBody
+            record={detailQuery.data}
+            loading={detailQuery.isFetching}
+            detailError={detailQuery.error}
+            onRetryDetail={() => void detailQuery.refetch()}
+            actorId={resolvedUserId}
+            actorKind="user"
+            onVote={() => {}}
+            onReopen={() => {}}
+            onClose={onClose}
+            readOnly
+          />
+        ) : detailQuery.isLoading ? (
+          <p className="text-caption text-muted-foreground" role="status">
+            {t(($) => $.checks.detail.loading)}
+          </p>
+        ) : detailQuery.error ? (
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>{t(($) => $.checks.detail.loadError)}</AlertTitle>
+            <AlertDescription>
+              <span>{errorText(detailQuery.error)}</span>
+            </AlertDescription>
+          </Alert>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

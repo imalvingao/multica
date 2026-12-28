@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "Detalhes",
     "workbench": "Bancada",
-    "roles": "Papéis"
+    "roles": "Papéis",
+    "unsavedSwitchTitle": "Descartar alterações não salvas e alternar?",
+    "unsavedSwitchDescription": "Esta aba tem entradas não salvas. Alternar irá perdê-las.",
+    "keepEditing": "Continuar editando",
+    "discardAndSwitch": "Descartar e alternar"
   }
 }

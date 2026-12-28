@@ -386,6 +386,10 @@ describe("CollabRequirementDetailPage", () => {
     renderDetail();
 
     await screen.findByText("Collaboration workbench");
+    expect(screen.getByRole("link", { name: "Back to requirements" })).toHaveAttribute(
+      "href",
+      "/acme/collab/requirements",
+    );
     expect(screen.getByText("Teams need a shared intake flow")).toBeVisible();
     expect(screen.getAllByText("Clarifying").length).toBeGreaterThan(0);
     expect(screen.getAllByText(TEST_IDS.owner, { selector: "dd" }).length).toBeGreaterThanOrEqual(2);

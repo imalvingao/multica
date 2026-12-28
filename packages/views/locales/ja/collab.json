@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "詳細",
     "workbench": "ワークベンチ",
-    "roles": "ロール"
+    "roles": "ロール",
+    "unsavedSwitchTitle": "未保存の変更を破棄して切り替えますか？",
+    "unsavedSwitchDescription": "このタブに未保存の入力があります。切り替えると失われます。",
+    "keepEditing": "編集を続ける",
+    "discardAndSwitch": "破棄して切り替え"
   }
 }

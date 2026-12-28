@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "Details",
     "workbench": "Workbench",
-    "roles": "Roles"
+    "roles": "Roles",
+    "unsavedSwitchTitle": "Discard unsaved changes and switch?",
+    "unsavedSwitchDescription": "This tab has unsaved input. Switching will discard it.",
+    "keepEditing": "Keep editing",
+    "discardAndSwitch": "Discard and switch"
   }
 }

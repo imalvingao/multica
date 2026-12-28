@@ -71,6 +71,7 @@ import {
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
 import { SubjectHandoverPanel } from "../../handovers/subject-handover-panel";
+import { useRequirementDraftGuard } from "../requirement-draft-guard";
 
 export interface CollabRequirementDetailPageProps {
   requirementId: string;
@@ -149,6 +150,31 @@ export function CollabRequirementDetailPage({
   const createNote = useCreateNote();
   const createReview = useCreateReview();
   const uploadAttachment = useUploadAttachment();
+
+  const discardDrafts = React.useCallback(() => {
+    setNoteKind("comment");
+    setNoteBody("");
+    setNoteMissing(false);
+    setNoteError(null);
+    setReviewResult("");
+    setReviewOpinion("");
+    setReviewIssues({});
+    setReviewError(null);
+  }, []);
+
+  // Navigating to another requirement must never carry an unsubmitted note or
+  // review into the new object when the route component is reused.
+  React.useEffect(() => {
+    discardDrafts();
+  }, [requirementId, discardDrafts]);
+
+  const detailDraftDirty =
+    noteBody.trim() !== "" || reviewOpinion.trim() !== "" || reviewResult !== "";
+  useRequirementDraftGuard("detail", {
+    dirty: detailDraftDirty,
+    busy: createNote.isPending || createReview.isPending || uploadAttachment.isPending,
+    discard: discardDrafts,
+  });
 
   const envelope = reqQuery.data ?? null;
   const requirement: CollabRequirement | null = envelope?.data ?? null;

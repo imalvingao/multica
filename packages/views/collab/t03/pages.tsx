@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowLeftRight } from "@multica/ui/icons";
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
@@ -49,6 +49,7 @@ import {
 } from "./change-section";
 import { HistoryEventList, HistoryPanel } from "./history-section";
 import { ReviewsPanel } from "./reviews-section";
+import { CollabGateDetailDialog } from "../checks-page";
 import { RequirementWorkbench } from "./requirement-workbench";
 import {
   ChangeStatusBadge,
@@ -197,10 +198,28 @@ export function ReviewsPage({ requirementId }: { requirementId?: string }) {
   const wsPaths = useCollabPaths();
   const { push, searchParams } = useNavigation();
   const id = requirementId ?? searchParams.get("requirement_id") ?? "";
+  const gateParam = searchParams.get("gate_id")?.trim() || null;
+  const [openGateId, setOpenGateId] = useState<string | null>(gateParam);
+  useEffect(() => {
+    if (gateParam) setOpenGateId(gateParam);
+  }, [gateParam]);
   const requirementQuery = useQuery({
     ...collabRequirementOptions(client, ctx, id),
     enabled: !!id,
   });
+  const gateDetail = openGateId ? (
+    <CollabGateDetailDialog
+      gateId={openGateId}
+      tenantId={ctx.scope.tenant_id}
+      workspaceId={ctx.workspaceId}
+      projectId={ctx.scope.project_id ?? null}
+      permissionVersion={ctx.permissionVersion}
+      onClose={() => {
+        setOpenGateId(null);
+        if (gateParam && wsPaths) push(wsPaths.collabReviews());
+      }}
+    />
+  ) : null;
 
   if (!id) {
     return (
@@ -220,6 +239,7 @@ export function ReviewsPage({ requirementId }: { requirementId?: string }) {
             }}
           />
         </section>
+        {gateDetail}
       </div>
     );
   }
@@ -255,6 +275,7 @@ export function ReviewsPage({ requirementId }: { requirementId?: string }) {
       ) : requirement ? (
         <ReviewsPanel requirementId={requirement.id} requirementRev={requirement.rev} />
       ) : null}
+      {gateDetail}
     </div>
   );
 }

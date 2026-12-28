@@ -968,6 +968,10 @@
   "requirementDetailTabs": {
     "detail": "Детали",
     "workbench": "Рабочая область",
-    "roles": "Роли"
+    "roles": "Роли",
+    "unsavedSwitchTitle": "Отменить несохранённые изменения и переключиться?",
+    "unsavedSwitchDescription": "На этой вкладке есть несохранённые данные. При переключении они будут потеряны.",
+    "keepEditing": "Продолжить редактирование",
+    "discardAndSwitch": "Отменить и переключиться"
   }
 }

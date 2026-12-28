@@ -83,6 +83,7 @@ import { projectListOptions } from "@multica/core/projects/queries";
 import { tenantQueryKey, useCurrentTenantId } from "@multica/core/tenant/store";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { useT } from "../i18n";
+import { useOptionalNavigation } from "../navigation";
 import { TenantConsoleShell } from "../tenant/shell";
 import {
   acceptanceKindBadgeVariant,
@@ -145,6 +146,8 @@ export interface CollabAcceptancesPageProps {
   projectListLoading?: boolean;
   onProjectChange?: (projectId: string | null) => void;
   onPermissionRefresh?: () => void | Promise<void>;
+  /** Deep-link selection from a notice jump (`?acceptance_id=`). */
+  initialSelectedId?: string | null;
 }
 
 interface DecideTarget {
@@ -165,6 +168,7 @@ export function CollabAcceptancesPage({
   projectListLoading,
   onProjectChange,
   onPermissionRefresh,
+  initialSelectedId,
 }: CollabAcceptancesPageProps) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -207,7 +211,11 @@ export function CollabAcceptancesPage({
   const [view, setView] = React.useState<AcceptanceListView>("to_me");
   const [statusFilter, setStatusFilter] = React.useState<"all" | AcceptanceResult>("all");
   const [kindFilter, setKindFilter] = React.useState<"all" | AcceptanceKind>("all");
-  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const resolvedInitialSelectedId = initialSelectedId?.trim() || null;
+  const [selectedId, setSelectedId] = React.useState<string | null>(resolvedInitialSelectedId);
+  React.useEffect(() => {
+    if (resolvedInitialSelectedId) setSelectedId(resolvedInitialSelectedId);
+  }, [resolvedInitialSelectedId]);
   const [decideTarget, setDecideTarget] = React.useState<DecideTarget | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [flowInput, setFlowInput] = React.useState("");
@@ -296,8 +304,11 @@ export function CollabAcceptancesPage({
   const decideMutation = useDecideCollabAcceptance(identity, scope);
   const pending = createMutation.isPending || decideMutation.isPending;
 
+  const previousScopeKeyRef = React.useRef(scopeKeyStr);
   React.useEffect(() => {
-    setSelectedId(null);
+    if (previousScopeKeyRef.current === scopeKeyStr) return;
+    previousScopeKeyRef.current = scopeKeyStr;
+    setSelectedId(resolvedInitialSelectedId);
     setDecideTarget(null);
     setCreateOpen(false);
     setStatusFilter("all");
@@ -305,7 +316,7 @@ export function CollabAcceptancesPage({
     setPermissionDenied(false);
     setFlowSubjectId("");
     setFlowValidation(null);
-  }, [scopeKeyStr]);
+  }, [scopeKeyStr, resolvedInitialSelectedId]);
 
   React.useEffect(() => {
     if (isCollabDeniedError(listQuery.error)) setPermissionDenied(true);
@@ -1943,6 +1954,9 @@ export function TenantCollabAcceptancesPage({ tenantId }: { tenantId: string }) 
 }
 
 export function WorkspaceCollabAcceptancesPage() {
+  const navigation = useOptionalNavigation();
+  const initialSelectedId =
+    navigation?.searchParams.get("acceptance_id")?.trim() || null;
   const workspace = useCurrentWorkspace();
   const tenantId = useCurrentTenantId();
   const queryClient = useQueryClient();
@@ -1991,6 +2005,7 @@ export function WorkspaceCollabAcceptancesPage() {
         selectedProjectId={selectedProject?.id ?? null}
         projectListLoading={projectsQuery.isLoading}
         onProjectChange={(nextProjectId) => setProjectId(nextProjectId)}
+        initialSelectedId={initialSelectedId}
         onPermissionRefresh={() => {
           void queryClient.invalidateQueries({
             queryKey: workspaceKeys.members(workspace.id),

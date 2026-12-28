@@ -316,7 +316,7 @@ export function CollabBindingsPage() {
         title={t(($) => $.bindings.title)}
         subtitle={t(($) => $.bindings.subtitle)}
         back={
-          <AppLink href={p.collab()} className="inline-flex items-center gap-1 hover:underline">
+          <AppLink href={p.collabOverview()} className="inline-flex items-center gap-1 hover:underline">
             <ArrowLeft className="size-4" />
             {t(($) => $.common.back)}
           </AppLink>

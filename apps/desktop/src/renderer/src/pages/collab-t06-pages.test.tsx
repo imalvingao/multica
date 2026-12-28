@@ -17,11 +17,19 @@ vi.mock("@multica/views/collab", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@multica/views/collab")>();
   return {
     ...actual,
-    CollabSyncRouteView: ({ projectId }: { projectId?: string }) => (
-      <div data-testid="collab-sync-view" data-project-id={projectId ?? ""} />
+    CollabSyncRouteView: ({ projectId, eventId }: { projectId?: string; eventId?: string }) => (
+      <div
+        data-testid="collab-sync-view"
+        data-project-id={projectId ?? ""}
+        data-event-id={eventId ?? ""}
+      />
     ),
-    CollabHistoryRouteView: ({ projectId }: { projectId?: string }) => (
-      <div data-testid="collab-history-view" data-project-id={projectId ?? ""} />
+    CollabHistoryRouteView: ({ projectId, eventId }: { projectId?: string; eventId?: string }) => (
+      <div
+        data-testid="collab-history-view"
+        data-project-id={projectId ?? ""}
+        data-event-id={eventId ?? ""}
+      />
     ),
   };
 });
@@ -127,5 +135,17 @@ describe("desktop collab routes", () => {
 
     renderCollabRoute("/acme/collab/history?project_id=not-a-uuid");
     expect(screen.getByTestId("collab-history-view")).toHaveAttribute("data-project-id", "");
+  });
+
+  it("forwards event deep-link parameters to sync and history", () => {
+    const sync = renderCollabRoute("/acme/collab/sync?event=evt-sync-1");
+    expect(screen.getByTestId("collab-sync-view")).toHaveAttribute("data-event-id", "evt-sync-1");
+    sync.unmount();
+
+    renderCollabRoute("/acme/collab/history?event=evt-history-1");
+    expect(screen.getByTestId("collab-history-view")).toHaveAttribute(
+      "data-event-id",
+      "evt-history-1",
+    );
   });
 });

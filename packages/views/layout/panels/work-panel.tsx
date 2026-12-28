@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
+import { usePendingHandoverCount } from "@multica/core/collab/t10/queries";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
 import { issueDetailOptions } from "@multica/core/issues/queries";
@@ -15,6 +16,7 @@ import { useShowsProjectActivity } from "@multica/core/projects";
 import { projectListOptions } from "@multica/core/projects/queries";
 import type { Project } from "@multica/core/types";
 import { Layers } from "@multica/ui/icons";
+import { HandoverPendingBadge } from "../../handovers/components/pending-badge";
 import { resolveClickIntent, useHeldUntilArrival, useNavigation } from "../../navigation";
 import { AutoArchivePromptDialog } from "../../inbox/components/auto-archive-prompt-dialog";
 import { inboxTabFromParam } from "../../inbox/components/inbox-view";
@@ -105,7 +107,8 @@ export function WorkPanel() {
   const { t } = useT("layout");
   const p = useWorkspacePaths();
   const { pathname, searchParams, openInNewTab } = useNavigation();
-  const wsId = useCurrentWorkspace()?.id;
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id;
   const userId = useAuthStore((s) => s.user?.id);
   const viewActions = useIssueViewActions();
 
@@ -285,7 +288,14 @@ export function WorkPanel() {
             />
           )}
 
-          {wsId && <CollabSection pathname={pathname} />}
+          {wsId && (
+            <CollabSection
+              pathname={pathname}
+              wsId={wsId}
+              tenantId={workspace?.tenant_id ?? null}
+              userId={userId}
+            />
+          )}
         </PanelBody>
       </IssueContextMenuProvider>
     </>
@@ -293,12 +303,28 @@ export function WorkPanel() {
 }
 
 
-function CollabSection({ pathname }: { pathname: string }) {
+function CollabSection({
+  pathname,
+  wsId,
+  tenantId,
+  userId,
+}: {
+  pathname: string;
+  wsId: string;
+  tenantId: string | null;
+  userId: string | null | undefined;
+}) {
   const p = useWorkspacePaths();
   const { t: tLayout } = useT("layout");
   const { t } = useT("collab_t07");
   const iterationsPath = p.collabIterations();
   const releasesPath = p.collabReleases();
+  const handoversPath = p.handovers();
+  const pendingHandovers = usePendingHandoverCount(
+    { workspaceId: wsId, tenantId, kind: "workspace" },
+    userId,
+    { enabled: !!wsId && !!userId },
+  );
   return (
     <PanelSection label={tLayout(($) => $.nav.collab)} icon={<Layers className="size-4 shrink-0" />}>
       <PanelList>
@@ -311,6 +337,12 @@ function CollabSection({ pathname }: { pathname: string }) {
           href={releasesPath}
           label={t(($) => $.nav.releases)}
           active={isPathWithin(pathname, releasesPath)}
+        />
+        <PanelLink
+          href={handoversPath}
+          label={tLayout(($) => $.nav.handovers)}
+          active={isPathWithin(pathname, handoversPath)}
+          trailing={<HandoverPendingBadge count={pendingHandovers} />}
         />
       </PanelList>
     </PanelSection>

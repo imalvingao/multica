@@ -8,7 +8,8 @@ import { CollabSyncRouteView } from "@multica/views/collab";
 function CollabSyncRouteContent() {
   const searchParams = useSearchParams();
   const projectId = parseCollabProjectId(searchParams);
-  return <CollabSyncRouteView projectId={projectId} />;
+  const eventId = searchParams.get("event") ?? undefined;
+  return <CollabSyncRouteView projectId={projectId} eventId={eventId} />;
 }
 
 export default function CollabSyncRoutePage() {

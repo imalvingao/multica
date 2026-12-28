@@ -8,7 +8,8 @@ import { CollabHistoryRouteView } from "@multica/views/collab";
 function CollabHistoryRouteContent() {
   const searchParams = useSearchParams();
   const projectId = parseCollabProjectId(searchParams);
-  return <CollabHistoryRouteView projectId={projectId} />;
+  const eventId = searchParams.get("event") ?? undefined;
+  return <CollabHistoryRouteView projectId={projectId} eventId={eventId} />;
 }
 
 export default function CollabHistoryRoutePage() {
