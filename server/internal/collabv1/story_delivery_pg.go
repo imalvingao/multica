@@ -224,6 +224,13 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 		if refErr := validateStorySolutionRefsTx(ctx, tx, tenantID, current.EpicID, rec.SolutionRefs); refErr != nil {
 			return refErr
 		}
+		iterIDs, relIDs, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, id)
+		if targetsErr != nil {
+			return targetsErr
+		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
+		}
 		updated, scanErr := scanStory(tx.QueryRow(ctx, `UPDATE collab.story SET
 			type = $3::text, title = $4::text, description = $5::text, state = $6::text,
 			owner_type = NULLIF($7::text, ''), owner_id = $8::uuid,
@@ -248,6 +255,9 @@ func (s *PGStoryStore) Update(ctx context.Context, tenantID, id string, expected
 				}
 			}
 		}
+		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
+		}
 		out = updated
 		return nil
 	})
@@ -269,6 +279,13 @@ func (s *PGStoryStore) Archive(ctx context.Context, tenantID, id string, expecte
 		if _, lockErr := lockStoryForMutationTx(ctx, tx, tenantID, id, expectedRev); lockErr != nil {
 			return lockErr
 		}
+		iterIDs, relIDs, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, id)
+		if targetsErr != nil {
+			return targetsErr
+		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
+		}
 		updated, scanErr := scanStory(tx.QueryRow(ctx, `UPDATE collab.story SET
 			archived_at = $3::timestamptz, archived_by = $4::uuid,
 			rev = rev + 1, updated_by = $4::uuid, updated_at = $3::timestamptz
@@ -276,6 +293,9 @@ func (s *PGStoryStore) Archive(ctx context.Context, tenantID, id string, expecte
 			RETURNING `+storyColumns, id, tenantID, now.UTC(), nullableScopeUUID(actor)))
 		if scanErr != nil {
 			return mapEpicSolutionPGError(scanErr, nil)
+		}
+		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, iterIDs, relIDs); aerr != nil {
+			return aerr
 		}
 		out = updated
 		return nil
@@ -407,6 +427,27 @@ func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string,
 		if lockErr != nil {
 			return lockErr
 		}
+		oldIters, oldRels, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, storyID)
+		if targetsErr != nil {
+			return targetsErr
+		}
+		iterCandidates := map[string]struct{}{}
+		relCandidates := map[string]struct{}{}
+		for _, v := range oldIters {
+			iterCandidates[v] = struct{}{}
+		}
+		for _, v := range oldRels {
+			relCandidates[v] = struct{}{}
+		}
+		if mutation.SetIteration && mutation.IterationID != "" {
+			iterCandidates[mutation.IterationID] = struct{}{}
+		}
+		if mutation.SetRelease && mutation.ReleaseID != "" {
+			relCandidates[mutation.ReleaseID] = struct{}{}
+		}
+		if aerr := lockStoryTargetProjectionsTx(ctx, tx, tenantID, sortedStringKeys(iterCandidates), sortedStringKeys(relCandidates)); aerr != nil {
+			return aerr
+		}
 		if mutation.SetIssue && mutation.IssueID != "" {
 			if err := s.validateStoryIssueTx(ctx, tx, current.Scope, mutation.IssueID, "issue"); err != nil {
 				return err
@@ -455,6 +496,21 @@ func (s *PGStoryStore) ApplyLinks(ctx context.Context, tenantID, storyID string,
 			WHERE id = $1::uuid AND tenant_id = $2::uuid RETURNING `+storyColumns, storyID, tenantID, nullableScopeUUID(actor), now.UTC()))
 		if scanErr != nil {
 			return mapEpicSolutionPGError(scanErr, nil)
+		}
+		newIters, newRels, targetsErr := storyLinkedTargetIDsTx(ctx, tx, tenantID, storyID)
+		if targetsErr != nil {
+			return targetsErr
+		}
+		iterSet := map[string]struct{}{}
+		relSet := map[string]struct{}{}
+		for _, v := range append(oldIters, newIters...) {
+			iterSet[v] = struct{}{}
+		}
+		for _, v := range append(oldRels, newRels...) {
+			relSet[v] = struct{}{}
+		}
+		if aerr := refreshStoryLocalTargets(ctx, tx, tenantID, sortedStringKeys(iterSet), sortedStringKeys(relSet)); aerr != nil {
+			return aerr
 		}
 		out = updated
 		return nil

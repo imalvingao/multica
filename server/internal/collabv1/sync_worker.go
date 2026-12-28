@@ -440,8 +440,15 @@ func (w *SyncWorker) processTx(ctx context.Context, tx pgx.Tx, work syncWorkItem
 func (w *SyncWorker) lockProjectionTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, parsed parsedSyncObject) (syncProjectionState, error) {
 	var state syncProjectionState
 	table := "collab.execution_iteration_projection"
+	objectType := localStoryProjectionObjectIter
 	if parsed.ObjectType == "release" {
 		table = "collab.execution_release_projection"
+		objectType = localStoryProjectionObjectRel
+	}
+	// Serialize with story link/progress/archive mutations before touching or
+	// creating the projection row, including when no projection row exists yet.
+	if aerr := lockLocalStoryProjectionKey(ctx, tx, tenantID.String(), objectType, parsed.ObjectID.String()); aerr != nil {
+		return syncProjectionState{}, aerr
 	}
 	err := tx.QueryRow(ctx, `SELECT applied_source_version, applied_seq, observed_source_version FROM `+table+` WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
 		uuidArg(tenantID), uuidArg(parsed.ObjectID)).Scan(&state.appliedVersion, &state.appliedSeq, &state.observed)
@@ -1035,6 +1042,9 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 			nullableTimeArg(master.ArchivedAt), event.Seq); err != nil {
 			return mapPeoplePGError(err, nil)
 		}
+		if aerr := refreshIterationLocalStoryDataIfLinked(ctx, tx, event.TenantID.String(), parsed.ObjectID.String()); aerr != nil {
+			return aerr
+		}
 	} else if parsed.Release != nil {
 		master := parsed.Release
 		contentViews := make([]ReleaseContentView, 0, len(master.Content))
@@ -1071,6 +1081,9 @@ func (w *SyncWorker) applyProjectionTx(ctx context.Context, tx pgx.Tx, work sync
 			master.MustMerge, string(contentJSON), master.State, nullableTimeArg(master.PublishedAt), nullableTimeArg(master.ClosedAt),
 			master.SourceVersion, master.SourceUpdated, nullableTimeArg(master.ArchivedAt), event.Seq); err != nil {
 			return mapPeoplePGError(err, nil)
+		}
+		if aerr := refreshReleaseLocalStoryDataIfLinked(ctx, tx, event.TenantID.String(), parsed.ObjectID.String()); aerr != nil {
+			return aerr
 		}
 	}
 	scopeKey, err := uuid.Parse(contractScopeFromShared(event.Scope).ScopeKey())

@@ -249,6 +249,13 @@ func RegisterStoryRoutes(rt *Router, deps StoryDeps) *StoryService {
 			pgStore.SetUpstreamPort(port)
 		}
 	}
+	if memStory, ok := deps.Stories.(*MemoryStoryStore); ok {
+		if memPlanning, ok := deps.Planning.(*MemoryPlanningStore); ok {
+			if memSync, ok := memPlanning.SyncStore().(*MemorySyncStore); ok {
+				memStory.SetSyncStore(memSync)
+			}
+		}
+	}
 	if a := rt.Authorizer(); a != nil {
 		svc.authz = a
 		if a.Audit != nil {

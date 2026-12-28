@@ -1031,12 +1031,13 @@ func (s *MemorySolutionStore) Activate(_ context.Context, in SolutionActivateInp
 }
 
 type MemoryStoryStore struct {
-	mu       sync.RWMutex
-	records  map[string]StoryRecord
-	links    map[string]WorkLinkRecord
-	evidence map[string]EvidenceRecord
-	epics    *MemoryEpicStore
-	clock    func() time.Time
+	mu        sync.RWMutex
+	records   map[string]StoryRecord
+	links     map[string]WorkLinkRecord
+	evidence  map[string]EvidenceRecord
+	epics     *MemoryEpicStore
+	syncStore *MemorySyncStore
+	clock     func() time.Time
 }
 
 func NewMemoryStoryStore() *MemoryStoryStore {

@@ -162,6 +162,7 @@ type MemoryPlanningStore struct {
 	mu         sync.Mutex
 	iterations map[uuid.UUID]Iteration
 	releases   map[uuid.UUID]Release
+	mergeBacks map[uuid.UUID]MergeBackRecord
 	events     []StoredPlanningEvent
 	outbox     []StoredOutboxRow
 	seq        map[string]int64
@@ -173,8 +174,26 @@ func NewMemoryPlanningStore() *MemoryPlanningStore {
 	return &MemoryPlanningStore{
 		iterations: map[uuid.UUID]Iteration{},
 		releases:   map[uuid.UUID]Release{},
+		mergeBacks: map[uuid.UUID]MergeBackRecord{},
 		seq:        map[string]int64{},
 		sync:       NewMemorySyncStore(),
+	}
+}
+
+func (s *MemoryPlanningStore) setReleaseMergeBackLocal(rec MergeBackRecord) {
+	relID, err := uuid.Parse(rec.ReleaseID)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mergeBacks == nil {
+		s.mergeBacks = map[uuid.UUID]MergeBackRecord{}
+	}
+	s.mergeBacks[relID] = rec
+	if rel, ok := s.releases[relID]; ok {
+		rel.MergeBackStatus = rec.Status
+		s.releases[relID] = rel
 	}
 }
 
@@ -697,8 +716,11 @@ func (s *MemoryPlanningStore) TransitionRelease(_ context.Context, tenantID, id,
 	if existing.State == to || !validReleaseTransition(existing.State, to) {
 		return Release{}, ErrInvalidEdge("invalid release state transition from " + existing.State + " to " + to)
 	}
-	if to == ReleaseStatusClosed && existing.MustMerge && existing.MergeBackStatus != MergeBackStatusMerged && existing.MergeBackStatus != MergeBackStatusVerified {
-		return Release{}, ErrMergeRequired("release must complete merge-back before closing")
+	if to == ReleaseStatusClosed && existing.MustMerge {
+		mb, ok := s.mergeBacks[existing.ID]
+		if !ok || !mergeBackComplete(mb, existing.Main) {
+			return Release{}, ErrMergeRequired("release must complete merge-back before closing")
+		}
 	}
 	updated := cloneRelease(existing)
 	updated.State = to
