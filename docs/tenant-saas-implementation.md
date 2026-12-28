@@ -868,6 +868,37 @@ changed in the fix.
   still stop the candidate for internal completion. Downstream frontend/QA
   tasks remain unreleased, and final acceptance belongs to the user.
 
+### Fork-only differences (旧分叉差异单列)
+
+- Fork deployment commit `771373c44` (`771373c4477f7840ecfaddfe50453a4c10b1b5f7`,
+  2026-12-22, `chore(selfhost): configure 0.17.2 deployment for alvin-ai-thoru`,
+  19 files) permanently configures the self-hosted build to disable upstream
+  auto-update, GitHub release lookups, analytics, and self-host telemetry, and
+  sets a self-hosted fallback server URL. This is a deliberate fork behavior
+  difference, not an upstream defect. Per the product ruling on `MUL-290` and
+  the user decision `align_tests_to_fork`, the fork behavior is retained and
+  the stale upstream test expectations were aligned (test code only):
+  - `cmd/multica` `TestResolveSelfHostServerURL`: 2 subcases now expect the
+    self-hosted fallback URL with `userProvided=false`; the remaining 6
+    subcases and precedence assertions are unchanged.
+  - `internal/cli` `TestReleaseSourceDefaultsToDisabledReleaseLookups`: asserts
+    that the default release API base is empty and both release lookups return
+    the disabled-self-hosted-build error, while preserving fallback download
+    URL and override behavior.
+  - `internal/selfhosttelemetry`: default `DoNotTrack` handling asserts
+    telemetry disabled for all inputs, startup logs the self-contained-build
+    disabled message, and the default constructor creates no store, collector,
+    or sender and sends nothing.
+- The 13 `pkg/agent` baseline cases were reclassified as test-fixture timing
+  races and stabilized in test code and test fixtures only (fake agent scripts
+  replaced by deterministic test-binary fixtures, widened observation margins
+  relative to production thresholds, and zombie-aware cleanup polling matching
+  the production process scan). Product code, production thresholds, test
+  assertions, and the §3.1 gate were not changed or reduced.
+- Product behavior changes in this follow-up: none. The full §3.1 matrix is
+  rerun after the convergence merge and is not claimed green from this
+  follow-up alone.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired

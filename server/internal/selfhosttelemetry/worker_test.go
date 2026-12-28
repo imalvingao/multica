@@ -122,28 +122,44 @@ func testWorker(state telemetryState, collector *fakeCollector, sender *fakeSend
 	}, session
 }
 
-func TestDefaultConfigCollectsAndSends(t *testing.T) {
+// Deployment customization (fork commit 771373c44): default self-host
+// configuration disables telemetry, so no dependencies are constructed and no
+// collection or delivery can occur.
+func TestDefaultConfigDisablesTelemetry(t *testing.T) {
 	t.Parallel()
-	id := uuid.MustParse("01010101-2222-3333-4444-555555555555")
-	today := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
-	now := scheduledAt(id, today).Add(time.Minute)
-	session := &fakeSession{state: telemetryState{InstanceID: id}}
-	collector := &fakeCollector{}
-	sender := &fakeSender{}
-	worker := newWithFactories(ConfigFromDoNotTrack(""), "v1.2.3", nil, workerFactories{
-		store:     func() leaderStore { return &fakeStore{session: session, leader: true} },
-		collector: func() eventCollector { return collector },
-		sender:    func() eventSender { return sender },
-	})
-	if worker == nil {
-		t.Fatal("default configuration did not construct telemetry worker")
+	constructed := map[string]int{"store": 0, "collector": 0, "sender": 0}
+	factories := workerFactories{
+		store: func() leaderStore {
+			constructed["store"]++
+			return &fakeStore{leader: true}
+		},
+		collector: func() eventCollector {
+			constructed["collector"]++
+			return &fakeCollector{}
+		},
+		sender: func() eventSender {
+			constructed["sender"]++
+			return &fakeSender{}
+		},
 	}
-	if _, err := worker.runOnce(context.Background(), now); err != nil {
-		t.Fatal(err)
+	config := ConfigFromDoNotTrack("")
+	if config.Enabled {
+		t.Fatal("default configuration enabled self-host telemetry")
 	}
-	if collector.calls != 1 || len(sender.bodies) != 1 {
-		t.Fatalf("default collector/sender calls = %d/%d, want 1/1", collector.calls, len(sender.bodies))
+	if worker := newWithFactories(config, "v1.2.3", nil, factories); worker != nil {
+		t.Fatalf("default configuration constructed worker: %#v", worker)
 	}
+	for name, calls := range constructed {
+		if calls != 0 {
+			t.Fatalf("default configuration constructed %s %d times, want 0", name, calls)
+		}
+	}
+	worker := New(nil, "v1.2.3", config, nil)
+	if worker != nil {
+		t.Fatalf("New() with default configuration constructed worker: %#v", worker)
+	}
+	// A nil worker is a safe no-op for callers that start it unconditionally.
+	worker.Run(context.Background())
 }
 
 func TestWorkerGeneratesPersistsAndSendsOneDailySnapshot(t *testing.T) {

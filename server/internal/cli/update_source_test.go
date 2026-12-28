@@ -7,15 +7,26 @@ import (
 	"testing"
 )
 
-func TestReleaseSourceDefaultsToGitHub(t *testing.T) {
+// Deployment customization (fork commit 771373c44): this self-hosted build
+// disables upstream GitHub release lookups by default. Setting
+// MULTICA_RELEASE_API_BASE_URL opts back into a compatible release API mirror.
+func TestReleaseSourceDefaultsToDisabledReleaseLookups(t *testing.T) {
 	t.Setenv(releaseAPIBaseURLEnv, "")
 	t.Setenv(releaseDownloadBaseURLEnv, "")
 
-	if got := releaseAPIBaseURL(); got != defaultReleaseAPIBaseURL {
-		t.Fatalf("release API base URL = %q, want %q", got, defaultReleaseAPIBaseURL)
+	if got := releaseAPIBaseURL(); got != "" {
+		t.Fatalf("release API base URL = %q, want disabled empty base", got)
 	}
 	if got := releaseAssetDownloadURL("archive.tar.gz", "v1.2.3", "https://github.example/archive.tar.gz"); got != "https://github.example/archive.tar.gz" {
 		t.Fatalf("fallback download URL = %q", got)
+	}
+
+	const wantErr = "release checks are disabled in this self-hosted build; set MULTICA_RELEASE_API_BASE_URL to enable them"
+	if release, err := FetchLatestRelease(); err == nil || err.Error() != wantErr {
+		t.Fatalf("FetchLatestRelease() = (%v, %v), want disabled error %q", release, err, wantErr)
+	}
+	if release, err := fetchReleaseByTag("v1.2.3"); err == nil || err.Error() != wantErr {
+		t.Fatalf("fetchReleaseByTag() = (%v, %v), want disabled error %q", release, err, wantErr)
 	}
 }
 

@@ -387,13 +387,10 @@ func TestTraecliUsesSessionLoadForResume(t *testing.T) {
 func TestTraecliDrainsNotificationsAfterPromptResponse(t *testing.T) {
 	t.Parallel()
 
-	fakePath := filepath.Join(t.TempDir(), "trae")
-	writeTestExecutable(t, fakePath, []byte(fakeTraecliACPScript()))
-
 	backend, err := New("traecli", Config{
-		ExecutablePath: fakePath,
+		ExecutablePath: testBinaryPath(t),
 		Logger:         slog.Default(),
-		Env:            map[string]string{"TRAECLI_LATE_CHUNK": "1"},
+		Env:            map[string]string{acpLateFixtureEnv: "traecli"},
 	})
 	if err != nil {
 		t.Fatalf("new traecli backend: %v", err)
