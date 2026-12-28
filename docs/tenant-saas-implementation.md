@@ -789,6 +789,85 @@ fixtures only):
   earlier T-16f QA evidence remains separate and cannot substitute for a resolved
   version run. No screenshots were produced in this resolution run.
 
+### Post-fix rerun on `ff60036c7` and current stop-candidate evidence (2026-12-28)
+
+After the architecture ruling, test-only DDL guard fixes were committed as
+`ff60036c7ed32f1e268ca0bf9020dfaf3e950c5b` (pushed to the same delivery branch)
+and the ARCH §3.1 matrix was rerun on that exact revision. No table structure,
+historical migration, product behavior, guard scan rule, or CI workflow was
+changed in the fix.
+
+- DDL guard fix evidence: seven collab test files were registered in
+  `ownDatabase` only after verifying each test uses a dedicated
+  `collab_*_test` database or independent schema with cleanup; they are
+  `internal/collab/migrations/{planning_migration_integration_test.go,runner_integration_test.go}`,
+  `internal/collab/notice/pg_remediation_integration_test.go`,
+  `internal/collabv1/{acceptance_integration_test.go,handover_integration_test.go,planning_remediation_pg_integration_test.go,requirement_integration_test.go}`.
+  Each collab package was run sequentially against its own isolated database
+  and left zero residual sessions. In `internal/handler/tenant_saas_test.go`,
+  the trigger CREATE/DROP statements now use `testutil.ExecDDL` with checked
+  errors (function DDL remains raw). `TestSharedDatabaseSchemaChangesUseExecDDL`
+  passes; full `internal/testutil` passes (41 pass events, 0 skipped, 4.238s)
+  after legacy triggers were present. The guard test is green with no
+  allowlist widening or assertion weakening.
+- Migrations/build/SQL: fresh migrate up through `1132`, down/up/replay, and
+  concurrent-index failure cleanup pass; `internal/migrations` and
+  `cmd/migrate` pass; migration-number check reports all 109 added migrations
+  free on `upstream/main`; `sqlc generate` produces no diff; `go build ./...`
+  passes.
+- Backend tests: full `internal/handler` passes (146.876s). Collab packages
+  pass with isolated databases: `collab/migrations` 62/0/0,
+  `collab/notice` 136/0/0, `collab/trace` 112/0/0, `collabv1` 559/0/0,
+  `collabimport` 55/0/0 (pass/fail/skip events; zero residual DB sessions).
+  `internal/service` clock attribution was repeated with paired baseline
+  `d03dadc6f` through `1128` vs candidate through `1132`: on the unsynced
+  container both fail the two targeted cases identically (host clock about
+  +77.9 ms); on a container with synchronized clock (host-minus-DB about
+  +0.15 ms) both pass, and full candidate `internal/service` passes (45.742s).
+- Frontend: `pnpm build` passes (7/7 tasks, 48.069s). `pnpm lint` has warnings
+  only (0 errors); `check:ui-tokens` and `check:ui-motion` pass (1863 files).
+  `pnpm typecheck` fails only `@multica/desktop#typecheck` in
+  `src/main/cli-bootstrap.ts:125` and `src/main/updater.ts:256`; both files
+  have zero diff against baseline. Root `pnpm test` fails only the baseline
+  `@multica/web` `cli-section.test.tsx` case (`567 passed, 1 failed, 2 skipped`);
+  `@multica/core` passes 5331 (`43 skipped`); `@multica/views` has 4 baseline
+  failing files (`13031 passed, 4 failed, 27 skipped`); `@multica/desktop` has
+  7 baseline failing files (`1321 passed, 60 failed`); the failing web/views/
+  desktop test files are unchanged against baseline. `ui`, `collab`, `ee`, and
+  `docs` tests pass.
+- Browser E2E on synthetic data: `tenant-legacy.spec.ts` passes 1/1;
+  `tenant-dual.spec.ts` passes 1/1; `tenant-saas.spec.ts` passes 12/13.
+  E2E-04a-UI fails because baseline spec line 492 expects the text
+  `The conversion would add you as a member.` while baseline
+  `packages/views/locales/en/tenant.json` renders
+  `This conversion would add you as a member and cannot be run by your own account...`
+  Both files are unchanged between baseline and this revision; recorded as a
+  baseline test/copy mismatch, not weakened or edited here. Screenshots exist
+  only from the passing legacy/dual/SaaS flows.
+- Reproduced baseline/inherited failures that remain blockers: deployment
+  customization tests fail identically on candidate and baseline —
+  `cmd/multica` `TestResolveSelfHostServerURL` (2 subcases), `internal/cli`
+  `TestReleaseSourceDefaultsToGitHub`, `internal/selfhosttelemetry` (3 tests);
+  `cmd/server` `TestProjectChatRealtimeStopsAtProjectRemoval` fails
+  identically on both (normal WebSocket close after 2 frames before the
+  sentinel), which matches the deliberate
+  `project:access_revoked` disconnect in `RemoveProjectMember`; and the 13
+  individual `pkg/agent` cases show the same timing-sensitive failures on both
+  sides with zero source diff (10 fail on both, three pass on one side only;
+  full run fails 10). These remain unwaived and are tracked as baseline debt /
+  follow-up rulings.
+- Still unrun or not fully covered on this revision: a dedicated end-to-end
+  run of AC-01 (requirements lifecycle/baseline hand-off), AC-29 (default
+  stage flow with role-resolved confirmations), and AC-24 cross-tenant full
+  audit/API matrix; full non-tenant project/issue/workflow/Agent/Autopilot
+  browser regression suite (backend packages and tenant E2E cover slices);
+  AC-18's complete merge-refactor acceptance package; mobile checks; and CI
+  collab database wiring (kept separate in `MUL-289`).
+- Conclusion: the 24 deterministic DDL guard violations are fixed on the
+  pushed revision, but baseline failures and the unrun acceptance checks above
+  still stop the candidate for internal completion. Downstream frontend/QA
+  tasks remain unreleased, and final acceptance belongs to the user.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired
