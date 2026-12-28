@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/tenantctx"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
@@ -160,6 +161,52 @@ func resolveWorkspaceUUID(queries *db.Queries) workspaceResolver {
 	}
 }
 
+// tenantScopePort is the unified scope port used by the workspace and
+// task-token stages. Tests swap it to prove the fail-safe switch falls back to
+// the legacy decision.
+var tenantScopePort tenantctx.ScopePort = tenantctx.NewAdapter()
+
+// legacyWorkspaceTenantDecision is the original tenant-context check kept as
+// the authority in dual mode and as the fail-safe fallback. It must stay
+// behavior-identical to the pre-adapter implementation.
+func legacyWorkspaceTenantDecision(f tenantctx.WorkspaceFacts) tenantctx.Decision {
+	if !f.TenantContextFound {
+		return tenantctx.Deny(http.StatusNotFound, "not_found", "workspace not found")
+	}
+	if f.TenantHint != "" && f.TenantHint != f.WorkspaceTenantID {
+		return tenantctx.Deny(http.StatusForbidden, "forbidden", "tenant does not match workspace")
+	}
+	if f.ActorSource == "task_token" && f.TaskTenantBinding != "" && f.TaskTenantBinding != f.WorkspaceTenantID {
+		return tenantctx.Deny(http.StatusUnauthorized, "token_revoked", "task token is bound to a different tenant")
+	}
+	switch f.TenantStatus {
+	case "suspended":
+		return tenantctx.Deny(http.StatusForbidden, "tenant_suspended", "tenant is suspended")
+	case "active":
+	default:
+		return tenantctx.Deny(http.StatusNotFound, "not_found", "workspace not found")
+	}
+	if f.RestrictedGuest && f.MemberRole != "guest" {
+		return tenantctx.Deny(http.StatusNotFound, "not_found", "workspace not found")
+	}
+	if f.ActorSource != "task_token" &&
+		f.MembershipStatus != "active" &&
+		!(f.RestrictedGuest && f.MemberRole == "guest") {
+		return tenantctx.Deny(http.StatusNotFound, "not_found", "workspace not found")
+	}
+	return tenantctx.Allow
+}
+
+// writeScopeDecision writes a rejected scope decision using the response shape
+// the legacy middleware used for that check.
+func writeScopeDecision(w http.ResponseWriter, d tenantctx.Decision) {
+	if d.Message == "" {
+		w.WriteHeader(d.Status)
+		return
+	}
+	writeErrorCodeJSON(w, d.Status, d.Code, d.Message)
+}
+
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeErrorCodeJSON(w, status, "", msg)
 }
@@ -273,43 +320,33 @@ func buildMiddleware(queries *db.Queries, resolve workspaceResolver, roles []str
 				writeError(w, http.StatusNotFound, "workspace not found")
 				return
 			}
-			if tenantModeEnforced() {
+			if mode := tenantctx.ModeFromEnv(); mode.TenantChecksEnabled() {
 				tctx, terr := queries.GetWorkspaceTenantContext(r.Context(), db.GetWorkspaceTenantContextParams{
 					ID:     wsUUID,
 					UserID: userUUID,
 				})
-				if terr != nil {
-					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
-					return
+				facts := tenantctx.WorkspaceFacts{
+					MemberFound:        true,
+					TenantContextFound: terr == nil,
+					TenantHint:         strings.TrimSpace(r.Header.Get("X-Tenant-ID")),
+					ActorSource:        r.Header.Get("X-Actor-Source"),
+					TaskTenantBinding:  r.Header.Get("X-Task-Tenant-ID"),
+					MemberRole:         member.Role,
 				}
-				workspaceTenantID := util.UUIDToString(tctx.TenantID)
-				if hdr := strings.TrimSpace(r.Header.Get("X-Tenant-ID")); hdr != "" && hdr != workspaceTenantID {
-					writeErrorCodeJSON(w, http.StatusForbidden, "forbidden", "tenant does not match workspace")
-					return
+				if terr == nil {
+					facts.WorkspaceTenantID = util.UUIDToString(tctx.TenantID)
+					facts.TenantStatus = tctx.TenantStatus
+					facts.RestrictedGuest = tctx.RestrictedGuest
+					facts.MembershipStatus = tctx.MembershipStatus
 				}
-				if r.Header.Get("X-Actor-Source") == "task_token" {
-					if bound := r.Header.Get("X-Task-Tenant-ID"); bound != "" && bound != workspaceTenantID {
-						writeErrorCodeJSON(w, http.StatusUnauthorized, "token_revoked", "task token is bound to a different tenant")
-						return
-					}
-				}
-				switch tctx.TenantStatus {
-				case "suspended":
-					writeErrorCodeJSON(w, http.StatusForbidden, "tenant_suspended", "tenant is suspended")
-					return
-				case "active":
-				default:
-					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
-					return
-				}
-				if tctx.RestrictedGuest && member.Role != "guest" {
-					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
-					return
-				}
-				if r.Header.Get("X-Actor-Source") != "task_token" &&
-					tctx.MembershipStatus != "active" &&
-					!(tctx.RestrictedGuest && member.Role == "guest") {
-					writeErrorCodeJSON(w, http.StatusNotFound, "not_found", "workspace not found")
+				// The legacy decision stays authoritative in dual mode and is
+				// the fallback once the shadow switch latches. The unified
+				// scope port is compared against it before it may decide.
+				legacyDecision := legacyWorkspaceTenantDecision(facts)
+				portDecision := tenantScopePort.AuthorizeWorkspace(r.Context(), mode, facts)
+				decision, _ := tenantctx.DefaultGate().Decide(mode, "workspace_tenant", legacyDecision, portDecision)
+				if !decision.Allow {
+					writeScopeDecision(w, decision)
 					return
 				}
 			}

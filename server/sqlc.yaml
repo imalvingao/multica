@@ -47,3 +47,17 @@ sql:
         emit_json_tags: true
         emit_empty_slices: true
         omit_unused_structs: true
+  # Tenant query extension layer: tenant-aware queries live here instead of
+  # modifying upstream query files. Generated code is always produced from
+  # this source via `make sqlc` / `sqlc generate`.
+  - engine: "postgresql"
+    queries: "internal/tenantquery/queries.sql"
+    schema: *migrations
+    gen:
+      go:
+        package: "tenantdb"
+        out: "internal/tenantquery/tenantdb"
+        sql_package: "pgx/v5"
+        emit_json_tags: true
+        emit_empty_slices: true
+        omit_unused_structs: true
