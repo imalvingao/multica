@@ -710,6 +710,85 @@ addition (234 workspace + 1 agent seed failures), which is a baseline harness
 gap, not a candidate regression. Paired run logs are attached to the T-16u
 task delivery comment.
 
+### Resolved integration merge and stop-candidate verification (2026-12-28)
+
+The earlier simulation sections above are retained as history and are
+superseded by this resolution run. The fixed frontend integration input was
+`imalvingao/multica` branch `integration/i74-287-frontend-t16u` at
+`90d4dfc14f37c6c720327d083852fade70152a7e` (ahead 2 of `candidate/t16u`
+`98535cd140ad066f34484191d0285b8e59616d90`; `server/` had zero diff against its
+baseline). It was merged with `upstream/main` `0ab6397e7bcb02bd20421d05b39d40a2ce02a88d`
+in an isolated worktree; merge base was `62f5ebd493922ad107841ee5450c149d7f3d009a`.
+The merge result is branch `resolve/t16u-90d4` commit
+`2ac67652aa67cb04e26a5ac30143a7e126b797d6`.
+
+Conflict resolution (only the approved conflict scope was changed):
+
+- `packages/views/issues/components/execution-log-section.test.tsx`: kept the
+  integration branch version, preserving localized failure/guard-reason
+  assertions (`提供方额度已用尽`, `超出运行时长上限`, `超出 Token 用量上限`,
+  `长时间无进展，运行已停止`) and the tooltip assertion that raw provider
+  errors are not shown.
+- `server/cmd/migrate/main.go`: kept the candidate cleanup map and added
+  `"1132_comment_source_task_id_idx": "idx_comment_source_task_id"`; retained
+  the `1130_tenant_verification_code_lookup_idx` entry and did not add stale
+  upstream historical keys.
+- Upstream migration numbers collided with candidate numbers. Free numbers were
+  confirmed on `upstream/main`; `1058_issue_blocker_skip_unstaged`
+  (`up`/`down`) was renamed to `1131_issue_blocker_skip_unstaged` and
+  `1059_comment_source_task_id_idx` (`up`/`down`) to
+  `1132_comment_source_task_id_idx` with byte-identical checksums to the
+  upstream originals. `1131` hardens the `effective_issue_blocker` view with
+  lock/statement timeouts; `1132` creates `idx_comment_source_task_id`
+  concurrently. `server/internal/handler/issue_blocker_plan_test.go` was updated
+  to read the `1131` down migration. No other table structure or historical
+  migration was changed. `node scripts/check-migration-numbers.mjs --base
+  upstream/main --head HEAD` reported all 109 added migrations free on
+  `upstream/main`; `sqlc generate` produced no diff.
+
+Verification on this resolved version (isolated local PostgreSQL and synthetic
+fixtures only):
+
+- Migrations: fresh database migrated empty-to-latest through `1132`; down/up
+  replay and concurrent-index failure cleanup tests passed; `cmd/migrate`
+  38.947s and `internal/migrations` 1.572s passed.
+- Go build passed. `internal/handler` passed (156.490s). `internal/service`
+  passed in 46.474s after clock attribution below. Core collab packages passed
+  when given an isolated `collab_*_test` database via
+  `COLLAB_TEST_DATABASE_URL`: `collab/migrations` 6.539s,
+  `collab/notice` 2.644s, `collab/trace` 2.611s, `collabv1` 25.903s,
+  `collabimport` 1.450s. Standard CI regular jobs currently export only
+  `DATABASE_URL` with a non-`collab_*_test` name, while these tests fatal unless
+  their name matches or `COLLAB_TEST_DATABASE_URL` is set; CI/test wiring needs
+  a separate alignment.
+- `internal/service` clock-skew attribution: on an unsynchronized container the
+  host clock was 70.16–71.16 ms ahead of PostgreSQL; fresh paired databases
+  (baseline `d03dadc6f` through `1128`, candidate through `1132`) failed both
+  targeted cases identically. On an isolated PostgreSQL with a `+0.071s`
+  container clock offset (measured 0.02–0.39 ms) both targeted cases passed on
+  baseline and candidate, and full candidate `internal/service` passed.
+- Stop-candidate result: deterministic failures remain, so per ARCH-MUL-002
+  §3.1 the candidate is stopped rather than accepted. `internal/testutil`
+  `TestSharedDatabaseSchemaChangesUseExecDDL` fails with 24 raw-DDL guard
+  violations: baseline `d03dadc6f` already has 2 in
+  `internal/handler/tenant_saas_test.go`, and the integration branch adds 22 in
+  the new collab tests (`collab/migrations`, `collab/notice`, `collabv1`).
+  Pre-existing baseline deployment-customization tests also fail identically on
+  baseline and resolved: `cmd/multica` `TestResolveSelfHostServerURL` (2
+  subcases), `internal/cli` `TestReleaseSourceDefaultsToGitHub`, and
+  `internal/selfhosttelemetry` (3 tests). `cmd/server`
+  `TestProjectChatRealtimeStopsAtProjectRemoval` fails identically on baseline
+  and resolved (websocket closes after 2 frames before `issue:updated`).
+  `pkg/agent` full run failed 9 tests; the package source is identical between
+  baseline and resolved, and serial reruns on both show the same timing-sensitive
+  subset failing (notification-drain truncation, short semantic-inactivity
+  timeouts, and process-tree timing). These are not accepted as green: under
+  §3.1 any failure stops the candidate and requires the owning follow-up fixes.
+- Frontend typecheck/build/tests and browser E2E (`tenant-legacy`, `tenant-dual`,
+  `tenant-saas`) were not rerun after the Go gate stopped the candidate; the
+  earlier T-16f QA evidence remains separate and cannot substitute for a resolved
+  version run. No screenshots were produced in this resolution run.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired
