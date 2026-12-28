@@ -285,8 +285,12 @@ func TestPlatformContentReadOnlyAuditAndFailureClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = testutil.ExecDDL(context.Background(), testPool, `DROP TRIGGER IF EXISTS `+fn+` ON audit_event`)
-		_, _ = testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`)
+		if err := testutil.ExecDDL(context.Background(), testPool, `DROP TRIGGER IF EXISTS `+fn+` ON audit_event`); err != nil {
+			t.Errorf("drop audit failure trigger %s: %v", fn, err)
+		}
+		if _, err := testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`); err != nil {
+			t.Errorf("drop audit failure function %s: %v", fn, err)
+		}
 	})
 	failResp := endpoint(testHandler.PlatformContentWorkspaces, http.MethodGet, "/", "tid", fx.tenantID)
 	if failResp.Code == http.StatusOK || strings.Contains(failResp.Text(), "Tenant WS") {
