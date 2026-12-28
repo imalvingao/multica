@@ -97,10 +97,13 @@
     "invitations": "Invitations",
     "workspaces": "Espaces de travail",
     "agents": "Agents",
+    "collabTemplates": "Modèles d’exigences",
     "migration": "Migration",
     "settings": "Paramètres",
     "backToApp": "Retour à l'application",
-    "apply": "Demander une entreprise"
+    "apply": "Demander une entreprise",
+    "collabChecks": "Contrôles d'étape",
+    "collabAcceptances": "Acceptations"
   },
   "config": {
     "logModeBanner": "Un ou plusieurs canaux de vérification fonctionnent en mode journal. Réservé aux essais contrôlés — configurez un vrai canal avant d'ouvrir les inscriptions.",

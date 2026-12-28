@@ -227,6 +227,21 @@ export function TenantConsoleShell({
   navItems.push(
     { key: "workspaces", href: tenantSectionPath(tenantId, "workspaces"), label: t(($) => $.nav.workspaces) },
     { key: "agents", href: tenantSectionPath(tenantId, "agents"), label: t(($) => $.nav.agents) },
+    {
+      key: "collabTemplates",
+      href: tenantSectionPath(tenantId, "collabTemplates"),
+      label: t(($) => $.nav.collabTemplates),
+    },
+    {
+      key: "collabChecks",
+      href: tenantSectionPath(tenantId, "collabChecks"),
+      label: t(($) => $.nav.collabChecks),
+    },
+    {
+      key: "collabAcceptances",
+      href: tenantSectionPath(tenantId, "collabAcceptances"),
+      label: t(($) => $.nav.collabAcceptances),
+    },
   );
   if (isAdmin) {
     navItems.push(

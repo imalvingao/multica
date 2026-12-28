@@ -12,6 +12,9 @@ export const TENANT_CONSOLE_SECTIONS = [
   "members",
   "invitations",
   "workspaces",
+  "collabTemplates",
+  "collabChecks",
+  "collabAcceptances",
   "agents",
   "audit",
   "migration",
@@ -26,6 +29,9 @@ const SECTION_PATHS: Record<TenantConsoleSection, (tenantId: string) => string> 
   members: (tenantId) => paths.tenantMembers(tenantId),
   invitations: (tenantId) => paths.tenantInvitations(tenantId),
   workspaces: (tenantId) => paths.tenantWorkspaces(tenantId),
+  collabTemplates: (tenantId) => paths.tenantCollabTemplates(tenantId),
+  collabChecks: (tenantId) => paths.tenantCollabChecks(tenantId),
+  collabAcceptances: (tenantId) => paths.tenantCollabAcceptances(tenantId),
   agents: (tenantId) => paths.tenantAgents(tenantId),
   audit: (tenantId) => paths.tenantAudit(tenantId),
   migration: (tenantId) => paths.tenantMigration(tenantId),
@@ -86,7 +92,7 @@ export function resolveTenantSurfacePath(path: string): TenantSurfaceRoute | nul
   if (segments[0] === "tenants") {
     if (segments.length === 1) return { kind: "tenants" };
     const tenantId = decodeSegment(segments[1]!);
-    const section = segments[2] ? decodeSegment(segments[2]) : "overview";
+    const section = segments.length > 2 ? segments.slice(2).map(decodeSegment).join("/") : "overview";
     return { kind: "tenant", tenantId, section };
   }
 

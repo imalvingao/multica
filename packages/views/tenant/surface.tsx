@@ -13,6 +13,11 @@ import {
   PlatformTenantDetailPage,
   PlatformTenantsPage,
 } from "../platform-console";
+import {
+  TenantCollabAcceptancesPage,
+  TenantCollabChecksPage,
+  TenantCollabTemplatesPage,
+} from "../collab";
 import { TenantAgentsPage } from "./agents-page";
 import { TenantAuditPage } from "./audit-page";
 import { TenantDirectoryPage } from "./directory-page";
@@ -34,6 +39,12 @@ function TenantSectionContent({ tenantId, section }: { tenantId: string; section
       return <TenantInvitationsPage tenantId={tenantId} />;
     case "workspaces":
       return <TenantWorkspacesPage tenantId={tenantId} />;
+    case "collab/templates":
+      return <TenantCollabTemplatesPage tenantId={tenantId} />;
+    case "collab/checks":
+      return <TenantCollabChecksPage tenantId={tenantId} />;
+    case "collab/acceptances":
+      return <TenantCollabAcceptancesPage tenantId={tenantId} />;
     case "agents":
       return <TenantAgentsPage tenantId={tenantId} />;
     case "audit":

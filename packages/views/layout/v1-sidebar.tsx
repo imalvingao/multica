@@ -42,7 +42,9 @@ import {
   Inbox,
   Layers,
   Link2,
+  ListChecks,
   ListTodo,
+  ShieldCheck,
   Lock,
   MessageSquare,
   Monitor,
@@ -1200,6 +1202,9 @@ function V1WorkspaceSidebarContent({
   const onInbox = isPathWithin(pathname, p.inbox());
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -1896,6 +1901,28 @@ function V1WorkspaceSidebarContent({
               onContextMenu={(event) => openSidebarMenu(event, { kind: "top", item: "automation" })}
             />
           ) : null}
+          {wsId && !layoutLoading && !guest ? (
+            <>
+              <TopNavRow
+                href={p.collabTemplates()}
+                icon={Layers}
+                label={t(($) => $.nav.collab_templates)}
+                active={onCollab}
+              />
+              <TopNavRow
+                href={p.collabChecks()}
+                icon={ListChecks}
+                label={t(($) => $.nav.collab_checks)}
+                active={onCollabChecks}
+              />
+              <TopNavRow
+                href={p.collabAcceptances()}
+                icon={ShieldCheck}
+                label={t(($) => $.nav.collab_acceptances)}
+                active={onCollabAcceptances}
+              />
+            </>
+          ) : null}
         </ul>
 
         {!layoutLoading && readySections(orderedSections, hiddenSectionSet, {
@@ -2222,6 +2249,9 @@ function V1CollapsedRailContent({
   const onIssues = isV1IssuesPath(pathname, p);
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
@@ -2556,6 +2586,40 @@ function V1CollapsedRailContent({
               <Zap aria-hidden="true" className="size-[16px]" />
             </AppLink>
           </TooltipHint>
+        ) : null}
+        {wsId && !layoutLoading && !guest ? (
+          <>
+            <TooltipHint label={t(($) => $.nav.collab_templates)} side="right">
+              <AppLink
+                href={p.collabTemplates()}
+                aria-label={t(($) => $.nav.collab_templates)}
+                aria-current={onCollab ? "page" : undefined}
+                className={railItemClass(onCollab)}
+              >
+                <Layers aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_checks)} side="right">
+              <AppLink
+                href={p.collabChecks()}
+                aria-label={t(($) => $.nav.collab_checks)}
+                aria-current={onCollabChecks ? "page" : undefined}
+                className={railItemClass(onCollabChecks)}
+              >
+                <ListChecks aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_acceptances)} side="right">
+              <AppLink
+                href={p.collabAcceptances()}
+                aria-label={t(($) => $.nav.collab_acceptances)}
+                aria-current={onCollabAcceptances ? "page" : undefined}
+                className={railItemClass(onCollabAcceptances)}
+              >
+                <ShieldCheck aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+          </>
         ) : null}
 
         {!layoutLoading && readySections(orderedRailSections, hiddenSectionSet, {

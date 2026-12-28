@@ -54,6 +54,8 @@ export type NavLabelKey =
   | "projects"
   | "views"
   | "autopilots"
+  | "collab_templates"
+  | "collab_acceptances"
   | "agents"
   | "squads"
   | "usage"
@@ -72,6 +74,7 @@ export type WorkspacePageKey =
   | "projects"
   | "views"
   | "autopilots"
+  | "collabTemplates"
   | "agents"
   | "squads"
   | "usage"
@@ -102,6 +105,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   projects: { segment: "projects", icon: "FolderKanban", navKey: "projects" },
   views: { segment: "views", icon: "Layers", navKey: "views" },
   autopilots: { segment: "autopilots", icon: "Zap", navKey: "autopilots" },
+  collabTemplates: { segment: "collab", icon: "Layers", navKey: "collab_templates" },
   agents: { segment: "agents", icon: "Bot", navKey: "agents" },
   squads: { segment: "squads", icon: "Users", navKey: "squads" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },

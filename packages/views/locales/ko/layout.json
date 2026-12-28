@@ -15,7 +15,10 @@
     "apps": "앱",
     "settings": "설정",
     "views": "뷰",
-    "docs": "문서"
+    "docs": "문서",
+    "collab_templates": "요구사항 템플릿",
+    "collab_checks": "단계 검사",
+    "collab_acceptances": "승인"
   },
   "tab": {
     "issue": "태스크",

@@ -3,7 +3,6 @@ import { TenantSurfaceView } from "@multica/views/tenant";
 import type { WindowOverlay } from "@/stores/window-overlay-store";
 
 type TenantOverlayData = Extract<WindowOverlay, { type: "apply" | "tenants" }>;
-
 /**
  * Full-window host for the self-service apply wizard, enterprise console and
  * platform console. Desktop navigation routes `/apply`, `/tenants/*` and

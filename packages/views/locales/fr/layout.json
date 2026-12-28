@@ -15,7 +15,10 @@
     "apps": "Apps",
     "settings": "Paramètres",
     "views": "Vues",
-    "docs": "Documents"
+    "docs": "Documents",
+    "collab_templates": "Modèles de requirements",
+    "collab_checks": "Contrôles d'étape",
+    "collab_acceptances": "Acceptations"
   },
   "tab": {
     "issue": "Tâche",

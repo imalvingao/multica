@@ -15,7 +15,10 @@
     "apps": "Приложения",
     "settings": "Настройки",
     "views": "Представления",
-    "docs": "Документы"
+    "docs": "Документы",
+    "collab_templates": "Шаблоны требований",
+    "collab_checks": "Проверки этапов",
+    "collab_acceptances": "Приёмки"
   },
   "tab": {
     "issue": "Задача",

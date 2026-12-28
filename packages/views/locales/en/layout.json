@@ -15,7 +15,10 @@
     "apps": "Apps",
     "settings": "Settings",
     "views": "Views",
-    "docs": "Docs"
+    "docs": "Docs",
+    "collab_templates": "Requirement templates",
+    "collab_checks": "Stage checks",
+    "collab_acceptances": "Acceptances"
   },
   "tab": {
     "issue": "Issue",
