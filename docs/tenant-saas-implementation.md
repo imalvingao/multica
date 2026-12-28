@@ -383,6 +383,209 @@ branch `feat/0.17.3.01-frontend` (`3a7683551`, single PR to `main`).
   test/typecheck baseline failures remain in `@multica/web` / `@multica/views`
   tab tests and `@multica/desktop` updater/diagnostic files.
 
+## Upstream upgrade simulation, migration hardening and conflict map (T-16u)
+
+This section records a **simulation only** (`git merge-tree --write-tree`); no
+upstream merge was executed and no branch was rewritten.
+
+### Replay method and snapshots
+
+- Historical replay: fork snapshot `54f8dac1e` merged against upstream snapshot
+  `62f5ebd493` from merge base `b62a76ab02` produced tree
+  `64d8ce77cd6139774e7c95438c2f541ac16bc915` with 29 textual conflict paths
+  (none under the v0.1 extension directories).
+- Current candidate code/test snapshot: `4146fc448d` against
+  `upstream/main` `0ab6397e7` (8 commits after `62f5ebd493`) produced tree
+  `f9be728f27820fa4da016a604fd9c5cf6001fa25` with exactly **2 textual
+  conflicts** and **zero conflicts under extension-owned paths**. Later
+  documentation-only commits leave this conflict set unchanged. Build/test
+  commands below ran on `4146fc448d`.
+- The extension-owned surface is `server/internal/collab*` (including
+  `collab`, `collabv1`, `collabimport`), `server/cmd/collab-import`,
+  `server/internal/collab/migrations`, `packages/core/collab`,
+  `packages/views/collab`, `apps/collab`, collab-specific `e2e/` and
+  `docs/collab-*`. All are disjoint from upstream paths in the simulation.
+- Automatic (non-conflicting) overlaps in the current snapshot touch
+  `CLI_AND_DAEMON.md`, `packages/core/package.json`,
+  `packages/views/chat/components/chat-message-list.test.tsx`,
+  `packages/views/layout/account-menu.test.tsx`,
+  `server/cmd/server/main.go`, `server/cmd/server/runtime_sweeper_test.go`,
+  `server/pkg/db/generated/supplement.sql.go` and
+  `server/pkg/taskfailure/classify_test.go`; these still require re-running the
+  owning tests/builds because auto-merge is not semantic verification.
+
+### Historical replay conflict map (fork `54f8dac1e` vs upstream `62f5ebd493`)
+
+| Path | Fork side | Upstream side | Resolution in replay | Re-verifier |
+|---|---|---|---|---|
+| `apps/desktop/package.json` | package version/dependency edit | package version/dependency edit | Keep upstream dependency updates and fork package metadata; rebuild desktop | Desktop owner |
+| `apps/desktop/src/renderer/src/components/desktop-layout.tsx` | +2 tenant menu/shell hooks | +217/−60 layout refactor | Rebase tenant hooks onto upstream layout shell; run desktop tenant/navigation tests | Desktop + tenant frontend |
+| `packages/core/api/schemas.ts` | +50 tenant/onboarding DTOs | +400/−48 API schema changes | Keep upstream schemas and reapply tenant DTOs; run core schema tests | Core frontend |
+| `packages/core/config/index.ts` | +36 tenant mode/config flags | +15 config flags | Merge both flag sets; run config tests | Core frontend |
+| `packages/core/platform/auth-initializer.tsx` | +9 tenant session bootstrap | +27/−2 auth init refactor | Preserve upstream auth flow plus tenant bootstrap; test logout/switch cleanup | Core frontend |
+| `packages/views/layout/account-menu.tsx` | +58 tenant switcher/menu | +246/−146 account menu refactor | Reapply tenant menu extension to upstream menu; run layout tests | Views frontend |
+| `packages/views/layout/dashboard-layout.tsx` | +2 tenant surface hook | +121/−33 dashboard layout refactor | Reapply tenant surface hook; run layout/sidebar tests | Views frontend |
+| `server/cmd/migrate/main.go` | +109/−6 tenant cleanup map/concurrent entries | +14 upstream cleanup entries | Rebuild union cleanup map using local numbering; run `go test ./cmd/migrate` | Server |
+| `server/cmd/server/router.go` | +94/−27 tenant route groups | +73/−38 route registration changes | Keep upstream route registration shape and call tenant/collab route registration functions; run handler/server tests | Server |
+| `server/internal/auth/verification_code.go` | +31/−2 tenant verification purposes | +8/−1 auth changes | Keep upstream hash/auth logic; tenant purposes live in dedicated tenant storage, reject tenant purposes in upstream path | Server auth |
+| `server/internal/daemon/{client,daemon,types}.go` | +190/−22, +335/−39, +19/−12 execution namespace/claim changes | +33/−11, +227/−57, +1 daemon changes | Reapply namespace/tenant context to upstream daemon; run daemon/execenv tests | Server |
+| `server/internal/handler/{agent,config,daemon}.go` | tenant scope/agent governance and config exposure | upstream agent/config/daemon handler changes | Reapply tenant enforcement on upstream handlers; run handler tests | Server |
+| `server/internal/handler/property_test.go` | +1/−1 fixture alignment | +32/−79 property test updates | Take upstream property tests and retain tenant fixture setup; run handler property tests | Server |
+| `server/internal/service/task_project_access.go` | +1/−1 access helper | +23/−46 project access refactor | Keep upstream access logic with tenant scope predicate; run service tests | Server |
+| `server/pkg/agent/codex.go` | +80/−10 namespace/session changes | +127/−10 codex agent changes | Reapply namespace/session handling to upstream codex; run pkg/agent tests | Server |
+| `server/pkg/db/generated/*.sql.go` (10 files: `account_deletion`, `agent`, `chat`, `issue_notify_cursor`, `issue_workflow`, `models`, `project`, `project_member`, `project_owner_recovery`, `search_index`) | generated from fork queries | generated from upstream queries | Merge SQL definitions first, then regenerate with `sqlc`; never hand-merge generated files | Server |
+
+### Current simulation conflicts and required handling
+
+1. `server/cmd/migrate/main.go` — candidate adds tenant concurrent-index
+   cleanup entries (`994`–`1020`, `1130`) and remapped upstream entries
+   (`1060`–`1128`); upstream adds one cleanup entry for
+   `1059_comment_source_task_id_idx`. Handling: keep the candidate cleanup map,
+   renumber the incoming migration (see below) and register the index under the
+   new number. Verify with `go test ./cmd/migrate` and migration-number check.
+2. `packages/views/issues/components/execution-log-section.test.tsx` — candidate
+   adds `it.each` guard-reason localization assertions
+   (`wall_clock_exceeded`, `token_budget_exceeded`, `no_progress_timeout`);
+   upstream consolidates two locale assertions into one test. Handling: keep
+   both guard-reason cases and the consolidated locale test, then run the views
+   test file (and locale coverage).
+3. **Semantic migration-number collision (not reported as a textual conflict):**
+   upstream adds `1058_issue_blocker_skip_unstaged` and
+   `1059_comment_source_task_id_idx`, while candidate already owns `1058` and
+   `1059` (`issue_view_preference_v1_sidebar`, `comment_reply_actions`). A plain
+   merge-tree auto-adds both files with duplicate numeric prefixes.
+   `node scripts/check-migration-numbers.mjs --head upstream/main` reports both
+   collisions. Handling before any real merge: renumber the incoming pair to
+   the next free numbers after candidate's maximum `1130` —
+   `1131_issue_blocker_skip_unstaged` and `1132_comment_source_task_id_idx` —
+   and register `1132_comment_source_task_id_idx` ->
+   `idx_comment_source_task_id` in `cmd/migrate` cleanup maps (upstream
+   `1059_comment_source_task_id_idx` is the single-statement concurrent index).
+   Re-run migration numbering check, `go test ./cmd/migrate`, migration
+   up/down/replay on an isolated database, and the query-plan/regression tests
+   for the view/index. The `1058` view replacement and `1059` index use
+   existing columns/tables only; no tenant table dependency was found. Re-verify
+   with `go test ./internal/migrations ./cmd/migrate` and full backend regression
+   after renumbering.
+4. **Historical re-verification checklist (ARCH §3.1)**: on any real merge,
+   inspect conflict paths and both sides, resolve non-extension conflicts as
+   above, confirm extension paths remain conflict-free, verify no new core
+   diffs outside the integration anchors, check the migration summary and
+   regenerate SQL, run Go build/tests, Web/Desktop typecheck and build,
+   `e2e/tenant-{legacy,dual,saas}.spec.ts`, and tenant project/issue/workflow/
+   agent/autopilot regressions plus AC-01/18/24/29. If any step fails, stop the
+   candidate, keep the previous package and database snapshot.
+
+### Migration hardening for tenant verification (T-16f/T-16u)
+
+- **Dual tables**: `1129_tenant_verification_storage` creates tenant-owned
+  `tenant_verification_code` (only `code_hash`, channel/purpose checks) and
+  `tenant_verification_throttle`; `1130_tenant_verification_code_lookup_idx` is
+  a single-statement concurrent lookup index with cleanup registered. There is
+  no backfill from upstream `verification_code`; upstream migration `1110`
+  narrows `verification_code.purpose` to login/account deletion/two-factor and
+  `1111` validates that constraint.
+- **Pre-upgrade checks (mandatory before applying `1110`/`1111`)**:
+  - Query upstream `verification_code` for old tenant-purpose rows:
+    `SELECT purpose, count(*) FROM verification_code WHERE purpose IN
+    ('tenant_apply_email','tenant_apply_phone') GROUP BY purpose;` Any row means
+    `1111_verification_code_two_factor_purpose_validate` will fail with SQLSTATE
+    `23514` (check constraint violation). Pause that database upgrade and
+    review migration/cleanup separately; do not edit or delete historical rows
+    silently.
+  - Inspect upstream `verification_throttle` for tenant-purpose active locks and
+    send windows:
+    `SELECT channel, target, purpose, window_start, send_count,
+    consecutive_failures, locked_until, updated_at FROM verification_throttle
+    WHERE purpose IN ('tenant_apply_email','tenant_apply_phone',
+    'tenant_contact_email','tenant_contact_phone') AND (locked_until > now() OR
+    window_start > now() - interval '24 hours');` Either migrate the active
+    state into `tenant_verification_throttle` under an approved procedure or
+    wait until locks/windows expire before cutover; otherwise throttles reset
+    to zero and recent codes/failures are forgotten.
+- **Rollback/replay loss**: `1129` down drops both tenant tables; replaying
+  `1129` up creates empty tables. Rollback/replay loses outstanding tenant
+  verification codes and throttle/lock state (users must request new codes;
+  limits restart). Take a database snapshot before migrating and document this
+  in rollout instructions.
+- **Existing database from old branch (`1129_tenant_verification_code`)**: that
+  table has legacy `email TEXT NOT NULL`, plaintext `code`/backfill semantics
+  and is not compatible with the merged `1129_tenant_verification_storage`.
+  Because the migration filename differs, `IF NOT EXISTS` will not repair the
+  old table. Rebuild the isolated database from empty with the current
+  migration chain, or perform an approved conversion (create the new tables,
+  migrate only `code_hash` rows for unexpired/unused codes if approved, then
+  drop the old table after snapshot/backup). Never stack the new `1129` on top
+  of the old-branch table.
+- **Retention/cleanup before launch (proposal pending architect review)**:
+  - `tenant_verification_code`: delete rows with `created_at < now() - interval
+    '24 hours'` (safe after code TTL 10 minutes and the 24-hour daily send
+    statistics window; only `code_hash` is stored, no plaintext). Retain newer
+    rows for cooldown, daily-cap counting and active verification.
+  - `tenant_verification_throttle`: retain rows with an active lock
+    (`locked_until > now()`) or active 24-hour window/failure state
+    (`window_start >= now() - interval '24 hours'` or
+    `consecutive_failures > 0`); delete only idle rows older than 24 hours
+    after confirming no active window/lock, so lockouts and failure counters
+    are not reset early.
+  - The cleanup job/sweeper is not implemented in this change; it requires an
+    approved retention policy and deployment schedule. Enabling tenant
+    contact-verification purposes also requires contact ownership/authz checks
+    before exposure.
+- **Test-environment reset**: isolated databases that previously applied old
+  branch `1129_tenant_verification_code` or `70c6162e9`/`90111dd95` artifacts
+  must be rebuilt from empty (or approved-converted) before joint tests; rerun
+  T-16f evidence on final deliverable commit `0f9694500` and the T-16u
+  candidate. T-16g's previously observed `verification_code_purpose_check`
+  failure (`TestOnboardingPhoneVerificationSendAndVerify`) is resolved by the
+  dedicated tenant tables: the test passes on the current handler suite.
+
+### Integration points and current candidate verification (2026-12-28)
+
+The candidate diff relative to integration base `d03dadc6f` contains 646
+paths: 462 extension-owned paths, 36 locale resource paths and 148 shared
+integration/harness paths. Shared integration points include:
+
+- Backend anchors: `server/cmd/migrate/main.go` (+ `collab.go`), `server/cmd/server/{main,router}.go`,
+  `server/internal/handler/tenant*.go` and `collabv1_routes.go`,
+  `server/internal/middleware/{auth,workspace}.go`,
+  `server/internal/tenantctx|tenantgov|tenantquery`, verification/dual-table
+  integration and test harness.
+- Frontend shared registration/surface: `packages/core/tenant/*`,
+  `packages/core/paths/*`, `packages/core/diagnostics/diagnostic-context.ts`,
+  `packages/core/platform/session-cleanup*`, `packages/views/tenant/*`,
+  `packages/views/extensions/*`, `packages/views/layout/*`,
+  `packages/views/editor/utils/link-handler.ts`, `packages/views/search`,
+  `apps/web/app/tenants|platform|apply` routes and `apps/web/components`,
+  Desktop `tenant-overlay`/navigation/routes, plus collab pages mounted under
+  existing authenticated route groups.
+- Note: shared registration/bridge edits (`entries.ts`, `diagnostic-context.ts`,
+  `session-cleanup*`, `views/editor/utils/link-handler.ts`, `collab` route
+  wrappers, `e2e/tenant-*`) are outside the narrow ARCH §3.1 anchor list and
+  need architecture classification/acceptance; the simulation did not add any
+  new core diffs outside extension paths.
+
+Verification executed on the candidate (isolated PostgreSQL 17 at
+`127.0.0.1:55499`, fresh empty database migrated through `1130`):
+`go build ./...` passed; `go test -count=1 -p 1 ./internal/collab/...` passed
+(5 packages, including notice/trace migrations); `go test ./internal/collabv1
+./internal/collabimport` passed; `go test ./internal/handler` passed
+(149.730s); `go test ./internal/middleware ./cmd/migrate` passed
+(0.881s/38.359s); `internal/service` had two pre-existing host/container
+clock-skew failures (`TestWakeupTickTouchesScanOrderInBatches`,
+`TestProjectCheckin_TwoMembersStayApart`) with no diff from base; frontend
+`@multica/core` tests 4979 passed (20 skipped), `@multica/views` 13202 passed
+with 3 unchanged baseline failures, `@multica/web` build and
+`@multica/desktop` build passed; `pnpm lint`, `check:ui-tokens`,
+`check:ui-motion` passed. Existing baselines: views/web/desktop test failures
+and desktop typecheck failures (unchanged files). T-16f QA reran E2E-01,
+tenant-switch and E2E-02 (3/3 pass) on `0f9694500`; those E2E specs were not
+re-run on this T-16u candidate, and the seven unmerged frontend slice commits
+(`14f3098fb`, `1b4af56ff`, `e54cbddab`, `d77560e05`, `b94bc4d40`, `9dddafa97`,
+`ca700aa35`) remain a blocker to full cross-slice green verification. No
+screenshots were produced by this server-only simulation; browser/E2E evidence
+remains the T-16f QA evidence above.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired
