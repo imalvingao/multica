@@ -1,0 +1,128 @@
+package handler
+
+import (
+	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/collabv1"
+)
+
+// RegisterCollabV1Routes is the single router integration point for the
+// collaboration domain contract v0.1. It must run inside the standard
+// authenticated REST group so platform credentials, rate limiting and request
+// metadata behave like every other authenticated endpoint.
+//
+// The new domain stays closed in legacy tenant mode (no effective tenant
+// context). Implementation slices register their contract endpoints on the
+// handle kept on the Handler, so router.go changes once.
+func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
+	if !tenantSaaSEnabled() {
+		return
+	}
+	// Upstream wiring dependencies:
+	//   - Requirements: authoritative requirement reader from the requirement
+	//     slice (T-01a). Nil intentionally fails closed, so resolve rejects
+	//     until that reader is injected; nomination routes return an internal
+	//     error instead of trusting client-supplied requirement data.
+	//   - GateConfig: trusted stage-gate config from the template/gate slice.
+	//     Nil means no gate is exempt and resolution evaluates gate.vote.
+	//   - Policies and Planning use the durable collab tables from the slice-05
+	//     migration (collab.policy, collab.iteration, collab.release).
+	//   - Idempotency uses the durable collab.request_key table so replay is
+	//     shared across server instances.
+	policyStore := collabv1.NewPGPolicyStore(h.DB)
+	requirements := h.CollabV1Requirements
+	if requirements == nil {
+		requirements = collabv1.NewPGRequirementReader(h.DB)
+	}
+	auditSink := collabv1.NewDBAuditSink(h.DB)
+	syncStore := collabv1.NewPGSyncStore(h.DB)
+	h.CollabV1 = collabv1.Mount(r, collabv1.Deps{
+		Directory:      collabv1.NewPGDirectory(h.DB),
+		Policies:       policyStore,
+		PolicyAdmin:    policyStore,
+		Idempotency:    collabv1.NewPGIdempotencyStore(h.DB),
+		Audit:          auditSink,
+		People:         collabv1.NewPGPeopleStore(h.DB),
+		Planning:       collabv1.NewPGPlanningStore(h.DB),
+		Sync:           syncStore,
+		GateConfig:     h.CollabV1GateConfig,
+		Requirements:   requirements,
+		ReleaseContent: h.CollabV1ReleaseContent,
+		TenantModeOn:   tenantSaaSEnabled,
+	})
+	templateStore := collabv1.NewPGTemplateStore(h.DB)
+	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
+	noteStore := collabv1.NewPGNoteStore(h.DB)
+	reviewStore := collabv1.NewPGReviewStore(h.DB)
+	attachmentStore := collabv1.NewPGAttachmentStore(h.DB)
+	baselineStore := collabv1.NewPGBaselineStoreWithTx(h.DB, h.TxStarter)
+	changeStore := collabv1.NewPGChangeStoreWithTx(h.DB, h.TxStarter)
+	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
+	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
+	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
+	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
+		Handovers:    collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Notes:        noteStore,
+	})
+	requirementService := collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Notes:        noteStore,
+		Attachments:  attachmentStore,
+		Reviews:      reviewStore,
+		Handover:     handoverService,
+		Baselines:    baselineStore,
+	})
+	gateService := collabv1.RegisterGateRoutes(h.CollabV1, collabv1.GateDeps{
+		Gates:        collabv1.NewPGGateStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Audit:        auditSink,
+	})
+	requirementService.Gates = gateService
+	handoverService.Gates = gateService
+	collabv1.RegisterAcceptanceRoutes(h.CollabV1, collabv1.AcceptanceDeps{
+		Acceptances:  collabv1.NewPGAcceptanceStoreWithTx(h.DB, h.TxStarter),
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Baselines:    baselineStore,
+		Audit:        auditSink,
+	})
+	collabv1.RegisterBaselineRoutes(h.CollabV1, collabv1.BaselineDeps{
+		Requirements: reqStore,
+		Baselines:    baselineStore,
+		Reviews:      reviewStore,
+		Templates:    templateStore,
+	})
+	collabv1.RegisterChangeRoutes(h.CollabV1, collabv1.ChangeDeps{Requirements: reqStore, Baselines: baselineStore, Changes: changeStore})
+	collabv1.RegisterEpicRoutes(h.CollabV1, collabv1.EpicDeps{
+		Epics:        epicStore,
+		Baselines:    baselineStore,
+		Requirements: reqStore,
+		Solutions:    solutionStore,
+		Stories:      storyStore,
+	})
+	collabv1.RegisterSolutionRoutes(h.CollabV1, collabv1.SolutionDeps{
+		Solutions:   solutionStore,
+		Epics:       epicStore,
+		Attachments: attachmentStore,
+		Stories:     storyStore,
+	})
+	collabv1.RegisterStoryRoutes(h.CollabV1, collabv1.StoryDeps{
+		Stories:      storyStore,
+		Epics:        epicStore,
+		Solutions:    solutionStore,
+		Baselines:    baselineStore,
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Planning:     collabv1.NewPGPlanningStore(h.DB),
+		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
+	})
+	h.CollabV1.RegisterPeopleRoutes()
+	h.CollabV1.RegisterPolicyRoutes()
+	h.CollabV1.RegisterPlanningRoutes()
+	h.CollabV1.RegisterSyncRoutes()
+	h.CollabV1SyncWorker = collabv1.NewSyncWorker(syncStore, auditSink, nil)
+}
