@@ -109,7 +109,11 @@ File checks require non-empty base64, at most 50 MB, matching declared size and
 SHA-256, no SVG filename, declared media type, or actual SVG content
 (regardless of extension, a generic `application/octet-stream` declaration, or
 UTF-16/UTF-32 encoding), and a declared content type compatible with sniffed
-content.
+content. SVG inspection streams the full decoded content, so long XML
+declarations, comments, or whitespace cannot hide the root element. Valid
+UTF-16/UTF-32 text is recognized for declared `text/*` types even when generic
+sniffing reports `application/octet-stream`, while binary mismatches remain
+rejected.
 
 ## Commands
 

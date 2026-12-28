@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -1348,7 +1349,7 @@ func (e *engine) stageFiles() error {
 			continue
 		}
 		detected := http.DetectContentType(data)
-		if !contentTypeCompatible(contentType, detected) {
+		if !contentTypeCompatibleWithData(contentType, detected, data) {
 			e.quarantine(kind, file.OldID, QuarantineFileRejected, "content_type", "detected content type "+detected+" does not match declared "+contentType, stage)
 			continue
 		}
@@ -1392,56 +1393,107 @@ func isXMLMediaType(mediaType string) bool {
 	return mediaType == "text/xml" || mediaType == "application/xml" || strings.HasSuffix(mediaType, "+xml")
 }
 
-// looksLikeSVGContent rejects SVG documents by inspecting the actual bytes
-// regardless of the declared content type, filename extension, or Unicode
-// encoding. It checks the raw UTF-8 bytes plus UTF-16/UTF-32 decoded candidates,
-// then evaluates both the XML root element and a bounded head scan.
+var errSVGFound = errors.New("svg markup found")
+
+// looksLikeSVGContent rejects SVG documents by inspecting the full actual
+// content regardless of declared content type, filename extension, or Unicode
+// encoding. It checks the raw UTF-8 bytes plus streaming UTF-16/UTF-32 decoded
+// candidates so long declarations, comments, or whitespace cannot push the
+// root element outside a fixed inspection window.
 func looksLikeSVGContent(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	candidates := [][]byte{
-		data,
-		bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}),
+	if svgStreamLooksLikeSVG(bytes.NewReader(data)) {
+		return true
 	}
-	prefix := data
-	if len(prefix) > 8192 {
-		prefix = prefix[:8192]
+	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		if svgStreamLooksLikeSVG(bytes.NewReader(data[3:])) {
+			return true
+		}
 	}
-	candidates = append(candidates,
-		decodeUTF16Text(prefix, false),
-		decodeUTF16Text(prefix, true),
-		decodeUTF32Text(prefix, false),
-		decodeUTF32Text(prefix, true),
-	)
-	for _, candidate := range candidates {
-		if len(candidate) > 0 && svgBytesLookLikeSVG(candidate) {
+	for _, enc := range []struct {
+		width     int
+		bigEndian bool
+	}{
+		{width: 2, bigEndian: false},
+		{width: 2, bigEndian: true},
+		{width: 4, bigEndian: false},
+		{width: 4, bigEndian: true},
+	} {
+		if svgStreamLooksLikeSVG(newUnicodeDecodeReader(data, enc.width, enc.bigEndian)) {
 			return true
 		}
 	}
 	return false
 }
 
-func svgBytesLookLikeSVG(data []byte) bool {
-	if xmlRootIsSVG(data) {
+func svgStreamLooksLikeSVG(r io.Reader) bool {
+	scanner := &svgMarkupScanner{}
+	tee := io.TeeReader(r, scanner)
+	if xmlRootIsSVG(tee) {
 		return true
 	}
-	head := data
-	if len(head) > 4096 {
-		head = head[:4096]
-	}
-	lower := strings.ToLower(string(bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF})))
-	if strings.Contains(lower, "<!doctype svg") {
+	if scanner.found {
 		return true
 	}
+	_, err := io.Copy(io.Discard, tee)
+	if scanner.found || errors.Is(err, errSVGFound) {
+		return true
+	}
+	return scanner.Finish()
+}
+
+const svgDoctypeNeedle = "<!doctype svg"
+
+type svgMarkupScanner struct {
+	tail  []byte
+	found bool
+}
+
+func (s *svgMarkupScanner) Write(p []byte) (int, error) {
+	if s.found {
+		return len(p), errSVGFound
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	lower := bytes.ToLower(p)
+	combined := make([]byte, 0, len(s.tail)+len(lower))
+	combined = append(combined, s.tail...)
+	combined = append(combined, lower...)
+	if svgMarkupContains(combined, false) {
+		s.found = true
+		return len(p), errSVGFound
+	}
+	keep := len(svgDoctypeNeedle) - 1
+	if len(combined) > keep {
+		combined = combined[len(combined)-keep:]
+	}
+	s.tail = append(s.tail[:0], combined...)
+	return len(p), nil
+}
+
+func (s *svgMarkupScanner) Finish() bool {
+	if !s.found {
+		s.found = svgMarkupContains(s.tail, true)
+	}
+	return s.found
+}
+
+func svgMarkupContains(lower []byte, allowTrailing bool) bool {
+	if bytes.Contains(lower, []byte(svgDoctypeNeedle)) {
+		return true
+	}
+	needle := []byte("<svg")
 	for offset := 0; offset < len(lower); {
-		idx := strings.Index(lower[offset:], "<svg")
+		idx := bytes.Index(lower[offset:], needle)
 		if idx < 0 {
 			return false
 		}
-		next := offset + idx + len("<svg")
+		next := offset + idx + len(needle)
 		if next >= len(lower) {
-			return true
+			return allowTrailing
 		}
 		switch lower[next] {
 		case ' ', '\t', '\r', '\n', '>', '/', ':':
@@ -1452,59 +1504,104 @@ func svgBytesLookLikeSVG(data []byte) bool {
 	return false
 }
 
-func decodeUTF16Text(data []byte, bigEndian bool) []byte {
-	if len(data) < 2 {
-		return nil
+type unicodeDecodeReader struct {
+	data      []byte
+	pos       int
+	width     int
+	bigEndian bool
+	first     bool
+	buf       []byte
+	pending   []byte
+}
+
+func newUnicodeDecodeReader(data []byte, width int, bigEndian bool) *unicodeDecodeReader {
+	return &unicodeDecodeReader{data: data, width: width, bigEndian: bigEndian, first: true}
+}
+
+func (r *unicodeDecodeReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	data = data[:len(data)-len(data)%2]
-	units := make([]uint16, 0, len(data)/2)
-	for i := 0; i < len(data); i += 2 {
+	if len(r.pending) == 0 {
+		if r.buf == nil {
+			r.buf = make([]byte, 0, 4096)
+		}
+		r.buf = r.buf[:0]
+		for r.pos+r.width <= len(r.data) && len(r.buf) < 4096 {
+			r.decodeNext()
+		}
+		r.pending = r.buf
+		if len(r.pending) == 0 {
+			return 0, io.EOF
+		}
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+func (r *unicodeDecodeReader) decodeNext() {
+	offset := r.pos
+	r.pos += r.width
+	var cp rune
+	if r.width == 2 {
 		var unit uint16
-		if bigEndian {
-			unit = uint16(data[i])<<8 | uint16(data[i+1])
+		if r.bigEndian {
+			unit = uint16(r.data[offset])<<8 | uint16(r.data[offset+1])
 		} else {
-			unit = uint16(data[i]) | uint16(data[i+1])<<8
+			unit = uint16(r.data[offset]) | uint16(r.data[offset+1])<<8
 		}
-		if len(units) == 0 && unit == 0xFEFF {
-			continue
+		switch {
+		case unit >= 0xD800 && unit <= 0xDBFF:
+			if r.pos+2 <= len(r.data) {
+				var next uint16
+				if r.bigEndian {
+					next = uint16(r.data[r.pos])<<8 | uint16(r.data[r.pos+1])
+				} else {
+					next = uint16(r.data[r.pos]) | uint16(r.data[r.pos+1])<<8
+				}
+				if next >= 0xDC00 && next <= 0xDFFF {
+					r.pos += 2
+					cp = utf16.DecodeRune(rune(unit), rune(next))
+					break
+				}
+			}
+			cp = utf8.RuneError
+		case unit >= 0xDC00 && unit <= 0xDFFF:
+			cp = utf8.RuneError
+		default:
+			cp = rune(unit)
 		}
-		units = append(units, unit)
+	} else {
+		var raw uint32
+		if r.bigEndian {
+			raw = uint32(r.data[offset])<<24 | uint32(r.data[offset+1])<<16 | uint32(r.data[offset+2])<<8 | uint32(r.data[offset+3])
+		} else {
+			raw = uint32(r.data[offset]) | uint32(r.data[offset+1])<<8 | uint32(r.data[offset+2])<<16 | uint32(r.data[offset+3])<<24
+		}
+		if r.first {
+			r.first = false
+			if raw == 0xFEFF {
+				return
+			}
+		}
+		if raw > utf8.MaxRune || (raw >= 0xD800 && raw <= 0xDFFF) {
+			return
+		}
+		r.buf = utf8.AppendRune(r.buf, rune(raw))
+		return
 	}
-	if len(units) == 0 {
-		return nil
+	if r.first {
+		r.first = false
+		if cp == 0xFEFF {
+			return
+		}
 	}
-	return []byte(string(utf16.Decode(units)))
+	r.buf = utf8.AppendRune(r.buf, cp)
 }
 
-func decodeUTF32Text(data []byte, bigEndian bool) []byte {
-	n := len(data) - len(data)%4
-	if n < 4 {
-		return nil
-	}
-	var out strings.Builder
-	for i := 0; i < n; i += 4 {
-		var cp uint32
-		if bigEndian {
-			cp = uint32(data[i])<<24 | uint32(data[i+1])<<16 | uint32(data[i+2])<<8 | uint32(data[i+3])
-		} else {
-			cp = uint32(data[i]) | uint32(data[i+1])<<8 | uint32(data[i+2])<<16 | uint32(data[i+3])<<24
-		}
-		if i == 0 && cp == 0xFEFF {
-			continue
-		}
-		if cp > utf8.MaxRune || (cp >= 0xD800 && cp <= 0xDFFF) {
-			continue
-		}
-		out.WriteRune(rune(cp))
-	}
-	if out.Len() == 0 {
-		return nil
-	}
-	return []byte(out.String())
-}
-
-func xmlRootIsSVG(data []byte) bool {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+func xmlRootIsSVG(r io.Reader) bool {
+	dec := xml.NewDecoder(r)
 	dec.Strict = false
 	dec.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
 		return input, nil
@@ -1554,6 +1651,148 @@ func contentTypeCompatible(declared, detected string) bool {
 		return true
 	}
 	return false
+}
+
+// contentTypeCompatibleWithData applies the declared-type compatibility rules
+// and recognizes well-formed Unicode text when Go's content sniffer reports a
+// generic octet-stream for UTF-16/UTF-32 data. Binary and SVG mismatches remain
+// rejected.
+func contentTypeCompatibleWithData(declared, detected string, data []byte) bool {
+	if contentTypeCompatible(declared, detected) {
+		return true
+	}
+	declaredBase := mediaTypeBase(declared)
+	detectedBase := mediaTypeBase(detected)
+	if detectedBase != "application/octet-stream" || strings.Contains(declaredBase, "svg") {
+		return false
+	}
+	if !strings.HasPrefix(declaredBase, "text/") || isXMLMediaType(declaredBase) {
+		return false
+	}
+	return isUnicodeTextContent(data)
+}
+
+// isUnicodeTextContent recognizes UTF-16LE/BE and UTF-32LE/BE text without
+// relying on a truncating content sniffer. BOM-marked data must decode strictly
+// in the declared byte order; BOM-less UTF-32 requires valid scalar values with
+// printable text, and BOM-less UTF-16 additionally requires zero-byte evidence
+// in the high-byte positions so arbitrary binaries are not mistaken for text.
+func isUnicodeTextContent(data []byte) bool {
+	if len(data) < 2 {
+		return false
+	}
+	switch {
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE, 0x00, 0x00}):
+		return isStrictUnicodeText(data[4:], 4, false)
+	case bytes.HasPrefix(data, []byte{0x00, 0x00, 0xFE, 0xFF}):
+		return isStrictUnicodeText(data[4:], 4, true)
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}):
+		return isStrictUnicodeText(data[2:], 2, false)
+	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+		return isStrictUnicodeText(data[2:], 2, true)
+	}
+	if len(data)%4 == 0 {
+		if isStrictUnicodeText(data, 4, false) || isStrictUnicodeText(data, 4, true) {
+			return true
+		}
+	}
+	if len(data)%2 == 0 {
+		if utf16NoBOMEvidence(data, false) && isStrictUnicodeText(data, 2, false) {
+			return true
+		}
+		if utf16NoBOMEvidence(data, true) && isStrictUnicodeText(data, 2, true) {
+			return true
+		}
+	}
+	return false
+}
+
+func utf16NoBOMEvidence(data []byte, bigEndian bool) bool {
+	if len(data) < 2 || len(data)%2 != 0 {
+		return false
+	}
+	expectedZero := 0
+	unexpectedZero := 0
+	for i, b := range data {
+		if b != 0 {
+			continue
+		}
+		highByte := i%2 == 1
+		if bigEndian {
+			highByte = i%2 == 0
+		}
+		if highByte {
+			expectedZero++
+		} else {
+			unexpectedZero++
+		}
+	}
+	units := len(data) / 2
+	return expectedZero > 0 && expectedZero*2 >= units && expectedZero > unexpectedZero
+}
+
+func isStrictUnicodeText(data []byte, width int, bigEndian bool) bool {
+	if len(data) == 0 || len(data)%width != 0 {
+		return false
+	}
+	runes := 0
+	for i := 0; i < len(data); {
+		var r rune
+		if width == 2 {
+			unit := uint16(data[i]) | uint16(data[i+1])<<8
+			if bigEndian {
+				unit = uint16(data[i])<<8 | uint16(data[i+1])
+			}
+			i += 2
+			switch {
+			case unit >= 0xD800 && unit <= 0xDBFF:
+				if i+2 > len(data) {
+					return false
+				}
+				next := uint16(data[i]) | uint16(data[i+1])<<8
+				if bigEndian {
+					next = uint16(data[i])<<8 | uint16(data[i+1])
+				}
+				if next < 0xDC00 || next > 0xDFFF {
+					return false
+				}
+				i += 2
+				r = utf16.DecodeRune(rune(unit), rune(next))
+			case unit >= 0xDC00 && unit <= 0xDFFF:
+				return false
+			default:
+				r = rune(unit)
+			}
+		} else {
+			cp := uint32(data[i]) | uint32(data[i+1])<<8 | uint32(data[i+2])<<16 | uint32(data[i+3])<<24
+			if bigEndian {
+				cp = uint32(data[i])<<24 | uint32(data[i+1])<<16 | uint32(data[i+2])<<8 | uint32(data[i+3])
+			}
+			i += 4
+			if cp > utf8.MaxRune || (cp >= 0xD800 && cp <= 0xDFFF) {
+				return false
+			}
+			r = rune(cp)
+		}
+		if !isUnicodeTextRune(r) {
+			return false
+		}
+		runes++
+	}
+	return runes > 0
+}
+
+func isUnicodeTextRune(r rune) bool {
+	switch r {
+	case '\t', '\n', '\r':
+		return true
+	case '\uFEFF':
+		return false
+	}
+	if unicode.IsControl(r) {
+		return false
+	}
+	return unicode.IsPrint(r) || unicode.IsSpace(r)
 }
 
 func (e *engine) totals() KindCount {

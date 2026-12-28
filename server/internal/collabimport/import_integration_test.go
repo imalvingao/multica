@@ -927,6 +927,244 @@ func TestImportIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("long-prefix Unicode SVG content is rejected regardless of declared type", func(t *testing.T) {
+		ids := newFixtureIDs("it-svg-long-prefix")
+		seedImportFixture(t, pool, ids)
+		sample := baseSample()
+		manifest := baseManifest(ids)
+		encoders := []struct {
+			name   string
+			encode func(string, bool) []byte
+		}{
+			{"utf16le", func(s string, bom bool) []byte { return encodeUTF16(s, binary.LittleEndian, bom) }},
+			{"utf16be", func(s string, bom bool) []byte { return encodeUTF16(s, binary.BigEndian, bom) }},
+			{"utf32le", func(s string, bom bool) []byte { return encodeUTF32(s, binary.LittleEndian, bom) }},
+			{"utf32be", func(s string, bom bool) []byte { return encodeUTF32(s, binary.BigEndian, bom) }},
+		}
+		prefixes := []struct {
+			name string
+			text string
+		}{
+			{"long-comment", `<?xml version="1.0" encoding="UTF-16"?><!--` + strings.Repeat("A", 5000) + `--><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`},
+			{"long-whitespace", `<?xml version="1.0" encoding="UTF-16"?>` + strings.Repeat(" \n", 3000) + `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`},
+		}
+		mimes := []struct {
+			name  string
+			value string
+		}{
+			{"octet", "application/octet-stream"},
+			{"text", "text/plain"},
+		}
+		var disguised []SourceFile
+		for _, enc := range encoders {
+			for _, bom := range []bool{false, true} {
+				bomLabel := "nobom"
+				if bom {
+					bomLabel = "bom"
+				}
+				for _, prefix := range prefixes {
+					for _, mime := range mimes {
+						oldID := fmt.Sprintf("legacy-long-svg-%s-%s-%s-%s", enc.name, bomLabel, prefix.name, mime.name)
+						data := enc.encode(prefix.text, bom)
+						if len(data) <= 8192 {
+							t.Fatalf("%s fixture must exceed the old 8192-byte window, got %d", oldID, len(data))
+						}
+						disguised = append(disguised, SourceFile{
+							OldID:          oldID,
+							RequirementRef: "legacy-req-1",
+							Filename:       oldID + ".bin",
+							ContentType:    mime.value,
+							ContentBase64:  base64.StdEncoding.EncodeToString(data),
+						})
+					}
+				}
+			}
+		}
+		sample.Files = append(sample.Files, disguised...)
+		for _, f := range disguised {
+			manifest.Authorized = append(manifest.Authorized, ObjectRef{Kind: KindFile, OldID: f.OldID})
+		}
+		in := marshalInputs(t, sample, manifest)
+		if in.Paused || len(in.Blocking) > 0 {
+			t.Fatalf("long-prefix SVG fixture invalid: paused=%v blocking=%v", in.Paused, in.Blocking)
+		}
+		clock := &testClock{t: time.Date(2026, 12, 27, 15, 50, 0, 0, time.UTC)}
+		svc := newImportService(pool, clock, passingConflicts())
+		apply := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if apply.Checks.Passed || apply.Checks.QuarantineZero {
+			t.Fatalf("long-prefix SVG files must not pass checks: %+v", apply.Checks)
+		}
+		if apply.Totals.Quarantined != len(disguised) {
+			t.Fatalf("long-prefix SVG quarantined = %d, want %d", apply.Totals.Quarantined, len(disguised))
+		}
+		for _, f := range disguised {
+			item := findQuarantine(apply, KindFile, f.OldID)
+			if item == nil || item.Reason != QuarantineFileRejected || item.Field != "content" {
+				t.Fatalf("file %s quarantine = %+v, want file_rejected content", f.OldID, item)
+			}
+			fileID := ObjectID(ids.TenantID, testSource, KindFile, f.OldID)
+			if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid AND id = $2::uuid`, fileID); n != 0 {
+				t.Fatalf("long-prefix SVG %s must not be written to collab.attachment", f.OldID)
+			}
+		}
+		if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid`); n != 1 {
+			t.Fatalf("attachment rows = %d, want only the authorized plain-text file", n)
+		}
+	})
+
+	t.Run("Unicode plain text attachments import for octet-stream and text/plain", func(t *testing.T) {
+		ids := newFixtureIDs("it-unicode-text")
+		seedImportFixture(t, pool, ids)
+		sample := baseSample()
+		manifest := baseManifest(ids)
+		text := "普通文本 sample 123\n"
+		encoders := []struct {
+			name   string
+			encode func(string, bool) []byte
+		}{
+			{"utf16le", func(s string, bom bool) []byte { return encodeUTF16(s, binary.LittleEndian, bom) }},
+			{"utf16be", func(s string, bom bool) []byte { return encodeUTF16(s, binary.BigEndian, bom) }},
+			{"utf32le", func(s string, bom bool) []byte { return encodeUTF32(s, binary.LittleEndian, bom) }},
+			{"utf32be", func(s string, bom bool) []byte { return encodeUTF32(s, binary.BigEndian, bom) }},
+		}
+		mimes := []struct {
+			name  string
+			value string
+		}{
+			{"octet", "application/octet-stream"},
+			{"text", "text/plain"},
+		}
+		var files []SourceFile
+		expected := make(map[string]struct {
+			contentType string
+			content     []byte
+		})
+		for _, enc := range encoders {
+			for _, bom := range []bool{false, true} {
+				bomLabel := "nobom"
+				if bom {
+					bomLabel = "bom"
+				}
+				for _, mime := range mimes {
+					oldID := fmt.Sprintf("legacy-unicode-text-%s-%s-%s", enc.name, bomLabel, mime.name)
+					data := enc.encode(text, bom)
+					files = append(files, SourceFile{
+						OldID:          oldID,
+						RequirementRef: "legacy-req-1",
+						Filename:       oldID + ".bin",
+						ContentType:    mime.value,
+						ContentBase64:  base64.StdEncoding.EncodeToString(data),
+					})
+					expected[oldID] = struct {
+						contentType string
+						content     []byte
+					}{contentType: mime.value, content: data}
+				}
+			}
+		}
+		sample.Files = append(sample.Files, files...)
+		for _, f := range files {
+			manifest.Authorized = append(manifest.Authorized, ObjectRef{Kind: KindFile, OldID: f.OldID})
+		}
+		in := marshalInputs(t, sample, manifest)
+		if in.Paused || len(in.Blocking) > 0 {
+			t.Fatalf("Unicode text fixture invalid: paused=%v blocking=%v", in.Paused, in.Blocking)
+		}
+		clock := &testClock{t: time.Date(2026, 12, 27, 15, 55, 0, 0, time.UTC)}
+		svc := newImportService(pool, clock, passingConflicts())
+		apply := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if !apply.Checks.Passed || !apply.Checks.QuarantineZero {
+			t.Fatalf("Unicode text imports must pass checks: checks=%+v quarantined=%+v", apply.Checks, apply.Quarantined)
+		}
+		if apply.Totals.Quarantined != 0 {
+			t.Fatalf("Unicode text quarantined = %d, want 0 (%+v)", apply.Totals.Quarantined, apply.Quarantined)
+		}
+		if apply.Totals.Created != 15+len(files) {
+			t.Fatalf("Unicode text created = %d, want %d", apply.Totals.Created, 15+len(files))
+		}
+		if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid`); n != 1+len(files) {
+			t.Fatalf("attachment rows = %d, want %d", n, 1+len(files))
+		}
+		for _, f := range files {
+			fileID := ObjectID(ids.TenantID, testSource, KindFile, f.OldID)
+			var filename, contentType string
+			var content []byte
+			if err := pool.QueryRow(ctx, `SELECT filename, content_type, content FROM collab.attachment WHERE tenant_id = $1::uuid AND id = $2::uuid`, ids.TenantID, fileID).Scan(&filename, &contentType, &content); err != nil {
+				t.Fatalf("read Unicode text attachment %s: %v", f.OldID, err)
+			}
+			want := expected[f.OldID]
+			if filename != f.Filename || contentType != want.contentType || string(content) != string(want.content) {
+				t.Fatalf("Unicode text attachment %s mismatch: filename=%q contentType=%q bytes=%d", f.OldID, filename, contentType, len(content))
+			}
+		}
+	})
+
+	t.Run("binary content declared as text remains rejected", func(t *testing.T) {
+		ids := newFixtureIDs("it-binary-mismatch")
+		seedImportFixture(t, pool, ids)
+		sample := baseSample()
+		manifest := baseManifest(ids)
+		pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+		binaryBytes := []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}
+		extra := []SourceFile{
+			{
+				OldID:          "legacy-file-png-as-text",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-image-as-text.bin",
+				ContentType:    "text/plain",
+				ContentBase64:  base64.StdEncoding.EncodeToString(pngBytes),
+			},
+			{
+				OldID:          "legacy-file-binary-as-text",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-binary-as-text.bin",
+				ContentType:    "text/plain",
+				ContentBase64:  base64.StdEncoding.EncodeToString(binaryBytes),
+			},
+			{
+				OldID:          "legacy-file-png-ok",
+				RequirementRef: "legacy-req-1",
+				Filename:       "legacy-image.png",
+				ContentType:    "image/png",
+				ContentBase64:  base64.StdEncoding.EncodeToString(pngBytes),
+			},
+		}
+		sample.Files = append(sample.Files, extra...)
+		for _, f := range extra {
+			manifest.Authorized = append(manifest.Authorized, ObjectRef{Kind: KindFile, OldID: f.OldID})
+		}
+		in := marshalInputs(t, sample, manifest)
+		if in.Paused || len(in.Blocking) > 0 {
+			t.Fatalf("binary mismatch fixture invalid: paused=%v blocking=%v", in.Paused, in.Blocking)
+		}
+		clock := &testClock{t: time.Date(2026, 12, 27, 15, 58, 0, 0, time.UTC)}
+		svc := newImportService(pool, clock, passingConflicts())
+		apply := wantStatus(t, StatusApplied, func() (*Report, error) { return svc.Apply(ctx, in) })
+		if apply.Checks.Passed || apply.Checks.QuarantineZero {
+			t.Fatalf("binary mismatches must not pass checks: %+v", apply.Checks)
+		}
+		if apply.Totals.Quarantined != 2 {
+			t.Fatalf("binary mismatch quarantined = %d, want 2 (%+v)", apply.Totals.Quarantined, apply.Quarantined)
+		}
+		for _, oldID := range []string{"legacy-file-png-as-text", "legacy-file-binary-as-text"} {
+			item := findQuarantine(apply, KindFile, oldID)
+			if item == nil || item.Reason != QuarantineFileRejected || item.Field != "content_type" {
+				t.Fatalf("file %s quarantine = %+v, want file_rejected content_type", oldID, item)
+			}
+			fileID := ObjectID(ids.TenantID, testSource, KindFile, oldID)
+			if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid AND id = $2::uuid`, fileID); n != 0 {
+				t.Fatalf("mismatched binary %s must not be written to collab.attachment", oldID)
+			}
+		}
+		okID := ObjectID(ids.TenantID, testSource, KindFile, "legacy-file-png-ok")
+		if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid AND id = $2::uuid`, okID); n != 1 {
+			t.Fatalf("matching png attachment count = %d, want 1", n)
+		}
+		if n := countTenantSQL(t, pool, ids.TenantID, `SELECT count(*) FROM collab.attachment WHERE tenant_id = $1::uuid`); n != 2 {
+			t.Fatalf("attachment rows = %d, want baseline plus matching png", n)
+		}
+	})
+
 	t.Run("cutover close writes and switch to new read path", func(t *testing.T) {
 		ids := newFixtureIDs("it-cutover")
 		seedImportFixture(t, pool, ids)

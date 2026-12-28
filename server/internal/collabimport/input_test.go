@@ -392,6 +392,7 @@ func TestContentTypeCompatible(t *testing.T) {
 		{"text/plain", "image/svg+xml", false},
 		{"application/xml", "text/xml; charset=utf-8", true},
 		{"text/plain", "text/xml; charset=utf-8", false},
+		{"text/plain", "application/octet-stream", false},
 		{"", "text/plain", false},
 	}
 	for _, tc := range cases {
@@ -474,10 +475,140 @@ func TestLooksLikeSVGContent(t *testing.T) {
 		{"json", []byte(`{"svg":"text"}`), false},
 		{"empty", nil, false},
 	}
+	encoders := []struct {
+		name   string
+		encode func(string, bool) []byte
+	}{
+		{"utf16le", func(s string, bom bool) []byte { return encodeUTF16(s, binary.LittleEndian, bom) }},
+		{"utf16be", func(s string, bom bool) []byte { return encodeUTF16(s, binary.BigEndian, bom) }},
+		{"utf32le", func(s string, bom bool) []byte { return encodeUTF32(s, binary.LittleEndian, bom) }},
+		{"utf32be", func(s string, bom bool) []byte { return encodeUTF32(s, binary.BigEndian, bom) }},
+	}
+	prefixes := []struct {
+		name string
+		text string
+	}{
+		{"long-comment", `<?xml version="1.0" encoding="UTF-16"?><!--` + strings.Repeat("A", 5000) + `--><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`},
+		{"long-whitespace", `<?xml version="1.0" encoding="UTF-16"?>` + strings.Repeat(" \n", 3000) + `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`},
+		{"long-comment-prefixed-root", `<?xml version="1.0" encoding="UTF-16"?><!--` + strings.Repeat("A", 5000) + `--><s:svg xmlns:s="http://www.w3.org/2000/svg"><s:script>alert(1)</s:script></s:svg>`},
+	}
+	for _, enc := range encoders {
+		for _, bom := range []bool{false, true} {
+			bomLabel := "nobom"
+			if bom {
+				bomLabel = "bom"
+			}
+			for _, prefix := range prefixes {
+				data := enc.encode(prefix.text, bom)
+				if len(data) <= 8192 {
+					t.Fatalf("%s %s %s fixture must exceed the old 8192-byte window, got %d", enc.name, bomLabel, prefix.name, len(data))
+				}
+				cases = append(cases, struct {
+					name string
+					data []byte
+					want bool
+				}{enc.name + "-" + bomLabel + "-" + prefix.name, data, true})
+			}
+		}
+	}
+	longPlainText := strings.Repeat("普通文本 sample 123\n", 1200)
+	for _, enc := range encoders {
+		for _, bom := range []bool{false, true} {
+			bomLabel := "nobom"
+			if bom {
+				bomLabel = "bom"
+			}
+			cases = append(cases, struct {
+				name string
+				data []byte
+				want bool
+			}{enc.name + "-" + bomLabel + "-long-plain-text", enc.encode(longPlainText, bom), false})
+		}
+	}
 	for _, tc := range cases {
 		if got := looksLikeSVGContent(tc.data); got != tc.want {
 			t.Errorf("looksLikeSVGContent(%s) = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestContentTypeCompatibleWithData(t *testing.T) {
+	text := "普通文本 sample 123\n"
+	encoders := []struct {
+		name   string
+		encode func(string, bool) []byte
+	}{
+		{"utf16le", func(s string, bom bool) []byte { return encodeUTF16(s, binary.LittleEndian, bom) }},
+		{"utf16be", func(s string, bom bool) []byte { return encodeUTF16(s, binary.BigEndian, bom) }},
+		{"utf32le", func(s string, bom bool) []byte { return encodeUTF32(s, binary.LittleEndian, bom) }},
+		{"utf32be", func(s string, bom bool) []byte { return encodeUTF32(s, binary.BigEndian, bom) }},
+	}
+	for _, enc := range encoders {
+		for _, bom := range []bool{false, true} {
+			name := enc.name
+			if bom {
+				name += "-bom"
+			} else {
+				name += "-nobom"
+			}
+			data := enc.encode(text, bom)
+			if !isUnicodeTextContent(data) {
+				t.Errorf("%s: isUnicodeTextContent = false, want true", name)
+			}
+			if !contentTypeCompatibleWithData("text/plain", "application/octet-stream", data) {
+				t.Errorf("%s: text/plain must be compatible with recognized Unicode text", name)
+			}
+			if !contentTypeCompatibleWithData("text/plain; charset=utf-8", "application/octet-stream", data) {
+				t.Errorf("%s: parametrized text/plain must be compatible with recognized Unicode text", name)
+			}
+			if !contentTypeCompatibleWithData("application/octet-stream", "application/octet-stream", data) {
+				t.Errorf("%s: octet-stream declaration must remain compatible", name)
+			}
+		}
+	}
+	longText := strings.Repeat("普通文本 sample 123\n", 1200)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"long utf16le", encodeUTF16(longText, binary.LittleEndian, false)},
+		{"long utf16be", encodeUTF16(longText, binary.BigEndian, true)},
+		{"long utf32le", encodeUTF32(longText, binary.LittleEndian, false)},
+		{"long utf32be", encodeUTF32(longText, binary.BigEndian, true)},
+	} {
+		if !contentTypeCompatibleWithData("text/plain", "application/octet-stream", tc.data) {
+			t.Errorf("%s: long Unicode text must be compatible", tc.name)
+		}
+	}
+
+	png := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+	negative := []struct {
+		name     string
+		declared string
+		detected string
+		data     []byte
+	}{
+		{"png as text against png sniff", "text/plain", "image/png", png},
+		{"png as text against octet sniff", "text/plain", "application/octet-stream", png},
+		{"control bytes", "text/plain", "application/octet-stream", []byte("hello\x00world")},
+		{"binary bytes", "text/plain", "application/octet-stream", []byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05}},
+		{"unpaired utf16 bom", "text/plain", "application/octet-stream", []byte{0xFF, 0xFE, 0x00, 0xD8, 'A', 0x00}},
+		{"bom only utf32", "text/plain", "application/octet-stream", []byte{0xFF, 0xFE, 0x00, 0x00}},
+		{"invalid utf32 scalar", "text/plain", "application/octet-stream", []byte{0xFF, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00}},
+		{"empty unicode text", "text/plain", "application/octet-stream", nil},
+		{"xml is not relaxed", "text/xml", "application/octet-stream", encodeUTF16("<root/>", binary.LittleEndian, true)},
+		{"svg declared", "text/svg", "application/octet-stream", encodeUTF16("hello", binary.LittleEndian, true)},
+	}
+	for _, tc := range negative {
+		if contentTypeCompatibleWithData(tc.declared, tc.detected, tc.data) {
+			t.Errorf("%s: contentTypeCompatibleWithData = true, want false", tc.name)
+		}
+	}
+	if !contentTypeCompatibleWithData("image/png", "image/png", png) {
+		t.Errorf("matching png declaration must remain compatible")
+	}
+	if !contentTypeCompatibleWithData("application/octet-stream", "image/png", png) {
+		t.Errorf("octet-stream declaration must remain compatible with arbitrary binary")
 	}
 }
 
