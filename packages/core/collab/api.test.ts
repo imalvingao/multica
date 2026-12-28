@@ -304,6 +304,37 @@ describe("collab template API contract (mock fetch)", () => {
     });
   });
 
+  it("creates or gets the default S1–S5 workflow template with scope body", async () => {
+    const scope = mockScope("project", "t1", "ws1", "p1");
+    const config = { ...validConfig(scope), type: "requirement", name: "默认需求流程" };
+    const { requests } = installFetch(
+      Response.json(envelope(record(config, { id: "tpl-default", state: "active", version: 1, rev: 2 }))),
+    );
+    const result = await collabTemplateApi.createDefaultTemplate(scope, {
+      idempotencyKey: "idem-default-1",
+    });
+    expect(result).toMatchObject({
+      id: "tpl-default",
+      type: "requirement",
+      state: "active",
+      version: 1,
+      rev: 2,
+    });
+    const request = requests[0]!;
+    expect(new URL(request.url).pathname).toBe(`${COLLAB_API_BASE}/templates/default`);
+    expect(request.init.method).toBe("POST");
+    expect(request.init.headers?.["Idempotency-Key"]).toBe("idem-default-1");
+    expect(request.init.headers?.["If-Match"]).toBeUndefined();
+    expect(JSON.parse(String(request.init.body))).toEqual({
+      scope: {
+        kind: "project",
+        tenant_id: "t1",
+        workspace_id: "ws1",
+        project_id: "p1",
+      },
+    });
+  });
+
   it("encodes project scope ids and omits irrelevant scope ids", async () => {
     const scope = mockScope("project", "t1", "ws1", "p1");
     const config = validConfig(scope);

@@ -40,8 +40,12 @@ import type {
  * isolation, human-only decisions, evidence/reason validation, rev conflict
  * and round history with `previous_acceptance_id`.
  *
- * It is not a substitute for the live T-12a integration run; T-12b keeps the
- * joint scenario as contract simulation until T-12a passes review.
+ * It mirrors the T-12a remediation rules as well: final acceptance requires
+ * every enabled stage gate to have a passed/exempt latest round, user final
+ * acceptance requires every configured final acceptance to be passed before
+ * creation or decision, and non-assignee/human-only eligibility is checked
+ * before payload validation. It is a contract simulation, not a substitute for
+ * the env-gated live integration suite against the real server.
  */
 
 export interface MockCollabAcceptancePermissions {
@@ -66,9 +70,20 @@ export interface MockAcceptanceRequirement {
   baselineNo?: number;
 }
 
+/** Minimal gate projection used to enforce final-acceptance ordering. */
+export interface MockAcceptanceGate {
+  id?: string;
+  subjectId?: string;
+  stage: string;
+  round?: number;
+  status: string;
+  updatedAt?: string;
+}
+
 export interface MockCollabAcceptanceOptions {
   records?: AcceptanceRecord[];
   templates?: CollabTemplateRecord[];
+  gates?: MockAcceptanceGate[];
   permissions?: Partial<MockCollabAcceptancePermissions>;
   actor?: { kind: "user" | "agent"; id: string; name?: string };
   requirements?: Record<string, MockAcceptanceRequirement>;
@@ -119,6 +134,7 @@ export interface MockCollabAcceptanceApi extends CollabAcceptanceApi {
   setPermissions(permissions: Partial<MockCollabAcceptancePermissions>): void;
   setActor(actor: { kind: "user" | "agent"; id: string; name?: string }): void;
   setRequirements(requirements: Record<string, MockAcceptanceRequirement>): void;
+  setGates(gates: MockAcceptanceGate[]): void;
   /** Simulate another actor changing the record so the next decide hits 409. */
   applyRemoteChange(id: string, patch?: Partial<AcceptanceRecord>): AcceptanceRecord;
   reset(): void;
@@ -329,6 +345,7 @@ export function createMockCollabAcceptanceApi(
     options.roleBlocked ?? {},
   );
   const candidateAllowed: Record<string, boolean> = clone(options.candidateAllowed ?? {});
+  let gates: MockAcceptanceGate[] = clone(options.gates ?? []);
   let permissions: MockCollabAcceptancePermissions = {
     canRead: true,
     canCreate: true,
@@ -393,6 +410,85 @@ export function createMockCollabAcceptanceApi(
       throw apiError(409, "KEY_REUSED", "idempotency key reused with a different request");
     }
     return decorate(find(existing.recordId));
+  }
+
+  function templateForRecord(record: AcceptanceRecord): CollabTemplateRecord | null {
+    const templateId = record.template_id.trim();
+    if (!templateId) return null;
+    return templates.find((template) => template.id === templateId) ?? null;
+  }
+
+  function enabledGateStages(template: CollabTemplateRecord | null): string[] {
+    if (!template) return [];
+    return template.gates
+      .filter((gate) => gate.enabled !== false)
+      .map((gate) => gate.stage.trim())
+      .filter((stage) => stage !== "");
+  }
+
+  function latestGateForStage(stage: string, subjectId: string): MockAcceptanceGate | null {
+    const matches = gates
+      .filter(
+        (gate) =>
+          gate.stage.trim() === stage &&
+          (!gate.subjectId || gate.subjectId === subjectId),
+      )
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.round ?? 1) - (a.round ?? 1) ||
+          (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") ||
+          (b.id ?? "").localeCompare(a.id ?? ""),
+      );
+    return matches[0] ?? null;
+  }
+
+  function validateFinalOrder(template: CollabTemplateRecord | null, subjectId: string): void {
+    const stages = enabledGateStages(template);
+    if (stages.length === 0) return;
+    for (const stage of stages) {
+      const latest = latestGateForStage(stage, subjectId);
+      if (!latest || (latest.status !== "passed" && latest.status !== "exempt")) {
+        throw invalidEdge(
+          `stage gate "${stage}" has not passed; final acceptance requires all enabled stage gates passed or exempt in order`,
+        );
+      }
+    }
+  }
+
+  function configuredFinalDefs(template: CollabTemplateRecord | null): TemplateAcceptance[] {
+    if (!template) return [];
+    return template.acceptances.filter(
+      (definition) =>
+        definition.kind === "final_acceptance" && definition.key.trim() !== "",
+    );
+  }
+
+  function validateUserFinalOrder(template: CollabTemplateRecord | null, subjectId: string): void {
+    const definitions = configuredFinalDefs(template);
+    if (definitions.length === 0) return;
+    for (const definition of definitions) {
+      const key = definition.key.trim();
+      const latest = records
+        .filter(
+          (record) =>
+            record.subject.kind === "requirement" &&
+            record.subject.id === subjectId &&
+            record.key === key,
+        )
+        .slice()
+        .sort(
+          (a, b) =>
+            b.round - a.round ||
+            b.updated_at.localeCompare(a.updated_at) ||
+            b.id.localeCompare(a.id),
+        )[0];
+      if (!latest || latest.kind !== "final_acceptance" || latest.status !== "passed") {
+        throw invalidEdge(
+          `final acceptance "${key}" must pass before user final acceptance`,
+        );
+      }
+    }
   }
 
   function candidateHasPermission(userId: string): boolean {
@@ -621,6 +717,9 @@ export function createMockCollabAcceptanceApi(
     setRequirements(next) {
       requirements = clone(next);
     },
+    setGates(next) {
+      gates = clone(next);
+    },
     applyRemoteChange(id, patch) {
       const record = find(id);
       const updated = normalizeAcceptanceRecord({
@@ -642,6 +741,7 @@ export function createMockCollabAcceptanceApi(
       idempotency.clear();
       counter = 0;
       clock = 0;
+      gates = [];
       permissions = { canRead: true, canCreate: true, canDecide: true, canUserConfirm: true };
       actor = { ...MOCK_ACTOR };
     },
@@ -826,6 +926,11 @@ export function createMockCollabAcceptanceApi(
       }
       const requirement: MockAcceptanceRequirement =
         requirements[subjectId] ?? { id: subjectId };
+      if (kind === "final_acceptance") {
+        validateFinalOrder(template, subjectId);
+      } else if (kind === "user_final") {
+        validateUserFinalOrder(template, subjectId);
+      }
       const resolved = resolveAssignments(
         requirement,
         scope,
@@ -951,13 +1056,17 @@ export function createMockCollabAcceptanceApi(
       });
       const replayed = replay(decideOptions.idempotencyKey, body);
       if (replayed) return replayed;
+      if (!acceptanceIsPending(record)) {
+        throw invalidEdge(`acceptance is already ${record.status}`);
+      }
       if (actor.kind === "agent") {
         throw apiError(403, "HUMAN_REQUIRED", "acceptance decisions require a human principal");
       }
       const permKey = record.kind === "user_final" ? "canUserConfirm" : "canDecide";
       requirePermission(permKey);
-      if (!acceptanceIsPending(record)) {
-        throw invalidEdge(`acceptance is already ${record.status}`);
+      const actorUuid = actorId();
+      if (!record.assignees.includes(actorUuid)) {
+        throw apiError(403, "DENIED", "only a designated acceptance assignee may decide");
       }
       const result = typeof input.result === "string" ? input.result.trim() : "";
       if (!(ACCEPTANCE_DECISION_RESULTS as readonly string[]).includes(result)) {
@@ -994,9 +1103,8 @@ export function createMockCollabAcceptanceApi(
           "proof",
         );
       }
-      const actorUuid = actorId();
-      if (!record.assignees.includes(actorUuid)) {
-        throw apiError(403, "DENIED", "only a designated acceptance assignee may decide");
+      if (record.kind === "user_final") {
+        validateUserFinalOrder(templateForRecord(record), record.subject.id);
       }
       const now = nextTimestamp();
       clock += 1;

@@ -733,6 +733,29 @@ describe("acceptance contract mock (T-12 contract simulation, not live T-12a)", 
         kind: "final_acceptance",
       }),
     );
+    // Contract order rule: user final cannot be started before final passes.
+    await expectApiError(
+      mock.createAcceptance(
+        createInput({
+          subject: { kind: "requirement", id: reqId(1) },
+          key: "user_final_confirmation",
+          kind: "user_final",
+        }),
+      ),
+      422,
+      "INVALID_EDGE",
+    );
+
+    // Passing final acceptance never creates or passes user final confirmation.
+    mock.setActor({ kind: "user", id: OWNER });
+    await mock.decideAcceptance(
+      finalRow.id,
+      { result: "passed", proof: { type: "link", ref: "https://example.test/final", note: "" } },
+      { rev: finalRow.rev },
+    );
+    let list = await mock.listAcceptances({ scope: WS_SCOPE, kind: "user_final", view: "all" });
+    expect(list.items).toHaveLength(0);
+
     const userFinal = await mock.createAcceptance(
       createInput({
         subject: { kind: "requirement", id: reqId(1) },
@@ -748,23 +771,19 @@ describe("acceptance contract mock (T-12 contract simulation, not live T-12a)", 
       evidence_required: false,
     });
     expect(userFinal.assignees).not.toContain(OWNER);
-
-    // Passing final acceptance never passes or creates user final confirmation.
-    mock.setActor({ kind: "user", id: OWNER });
-    await mock.decideAcceptance(
-      finalRow.id,
-      { result: "passed", proof: { type: "link", ref: "https://example.test/final", note: "" } },
-      { rev: finalRow.rev },
-    );
-    let list = await mock.listAcceptances({ scope: WS_SCOPE, kind: "user_final", view: "all" });
+    list = await mock.listAcceptances({ scope: WS_SCOPE, kind: "user_final", view: "all" });
     expect(list.items).toHaveLength(1);
     expect(list.items[0]?.status).toBe("pending");
     list = await mock.listAcceptances({ scope: WS_SCOPE, view: "all" });
     expect(list.items.filter((item) => item.kind === "user_final")).toHaveLength(1);
 
     // Missing creator: ROLE_UNMAPPED; creator lacking permission: ROLE_FORBIDDEN.
+    const missingCreator = makeMock({
+      templates: [templateWith([defaultDefs[2]!])],
+      requirements: { [reqId(2)]: { id: reqId(2), owner: OWNER, projectLead: LEAD } },
+    });
     await expectApiError(
-      mock.createAcceptance(
+      missingCreator.createAcceptance(
         createInput({
           subject: { kind: "requirement", id: reqId(2) },
           key: "user_final_confirmation",
@@ -775,6 +794,7 @@ describe("acceptance contract mock (T-12 contract simulation, not live T-12a)", 
       "ROLE_UNMAPPED",
     );
     const forbidden = makeMock({
+      templates: [templateWith([defaultDefs[2]!])],
       candidateAllowed: { [CREATOR]: false },
       requirements: { [reqId(1)]: { id: reqId(1), createdBy: CREATOR } },
     });
@@ -815,6 +835,116 @@ describe("acceptance contract mock (T-12 contract simulation, not live T-12a)", 
     expect(confirmed.decision_source).toBe("user_final");
     expect(mock.events.at(-1)?.type).toBe("acceptance.passed");
     expect(mock.events.at(-1)?.kind).toBe("user_final");
+  });
+
+  it("enforces final gate order, user-final ordering and decision eligibility precedence", async () => {
+    const gateTemplate = templateWith(defaultDefs);
+    gateTemplate.gates = [
+      ["S1", "Product"],
+      ["S2", "Architecture"],
+      ["S3", "Development"],
+      ["S4", "Test"],
+    ].map(([stage, name]) => ({
+      stage: stage!,
+      name: name!,
+      enabled: true,
+      roles: ["reviewer"],
+      countersign_mode: "all" as const,
+      evidence_required: false,
+      allow_exempt: false,
+      separation_of_duties: true,
+      handover_required: false,
+      return_to: "current" as const,
+    }));
+    const mock = makeMock({ templates: [gateTemplate], gates: [] });
+    const finalInput = createInput({
+      subject: { kind: "requirement", id: reqId(1) },
+      key: "final_overall_acceptance",
+      kind: "final_acceptance",
+    });
+    const userFinalInput = createInput({
+      subject: { kind: "requirement", id: reqId(1) },
+      key: "user_final_confirmation",
+      kind: "user_final",
+    });
+
+    const blockedS1 = await expectApiError(
+      mock.createAcceptance(finalInput),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(blockedS1.message).toContain('"S1"');
+
+    mock.setGates([
+      { id: "g1", subjectId: reqId(1), stage: "S1", status: "passed", round: 1 },
+      { id: "g2", subjectId: reqId(1), stage: "S2", status: "passed", round: 1 },
+      { id: "g3", subjectId: reqId(1), stage: "S3", status: "exempt", round: 1 },
+      { id: "g4", subjectId: reqId(1), stage: "S4", status: "pending", round: 1 },
+    ]);
+    const blockedS4 = await expectApiError(
+      mock.createAcceptance(finalInput),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(blockedS4.message).toContain('"S4"');
+
+    // Gates for another requirement do not satisfy this requirement's order.
+    mock.setGates([
+      { id: "g1", subjectId: reqId(1), stage: "S1", status: "passed", round: 1 },
+      { id: "g2", subjectId: reqId(1), stage: "S2", status: "passed", round: 1 },
+      { id: "g3", subjectId: reqId(1), stage: "S3", status: "exempt", round: 1 },
+      { id: "g4", subjectId: reqId(1), stage: "S4", status: "passed", round: 1 },
+    ]);
+    const finalRow = await mock.createAcceptance(finalInput);
+    await expectApiError(mock.createAcceptance(userFinalInput), 422, "INVALID_EDGE");
+
+    mock.setActor({ kind: "user", id: OWNER });
+    await mock.decideAcceptance(
+      finalRow.id,
+      { result: "passed", proof: { type: "link", ref: "https://example.test/final", note: "" } },
+      { rev: finalRow.rev },
+    );
+    const userFinal = await mock.createAcceptance(userFinalInput);
+
+    // Decide-time order is rechecked: a returned final blocks user confirmation.
+    mock.applyRemoteChange(finalRow.id, {
+      status: "returned",
+      result: "returned",
+      state: "returned",
+    });
+    mock.setActor({ kind: "user", id: CREATOR });
+    await expectApiError(
+      mock.decideAcceptance(userFinal.id, { result: "passed" }, { rev: userFinal.rev }),
+      422,
+      "INVALID_EDGE",
+    );
+    mock.applyRemoteChange(finalRow.id, {
+      status: "passed",
+      result: "passed",
+      state: "passed",
+    });
+    const confirmed = await mock.decideAcceptance(
+      userFinal.id,
+      { result: "passed" },
+      { rev: userFinal.rev },
+    );
+    expect(confirmed.status).toBe("passed");
+
+    // Non-assignee and agent eligibility are checked before payload validation.
+    mock.setActor({ kind: "user", id: QA_A });
+    const stage = await mock.createAcceptance(createInput({ key: "qa_acceptance" }));
+    mock.setActor({ kind: "user", id: REVIEWER_B });
+    await expectApiError(
+      mock.decideAcceptance(stage.id, { result: "" as never }, { rev: stage.rev }),
+      403,
+      "DENIED",
+    );
+    mock.setActor({ kind: "agent", id: AGENT });
+    await expectApiError(
+      mock.decideAcceptance(stage.id, { result: "" as never }, { rev: stage.rev }),
+      403,
+      "HUMAN_REQUIRED",
+    );
   });
 
   it("C02/C07 joint contract simulation: default S1–S4 gates + final + user final stay independent", async () => {

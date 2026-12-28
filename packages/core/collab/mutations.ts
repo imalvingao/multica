@@ -21,6 +21,11 @@ export interface CreateCollabTemplateVariables {
   idempotencyKey?: string;
 }
 
+export interface CreateDefaultCollabTemplateVariables {
+  scope: CollabScope;
+  idempotencyKey?: string;
+}
+
 export interface UpdateCollabTemplateVariables extends CollabUpdateOptions {
   id: string;
   config: CollabTemplateConfig;
@@ -46,6 +51,22 @@ export function useCreateCollabTemplate(identity: CollabIdentity, scope: CollabS
   return useMutation({
     mutationFn: (variables: CreateCollabTemplateVariables) =>
       collabTemplateApi.createTemplate(variables.config, {
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => {
+      const effectiveScope = record.scope.tenant_id ? record.scope : scope;
+      qc.setQueryData(collabKeys.template(identity, effectiveScope, record.id), record);
+    },
+    onSettled: () => invalidate(),
+  });
+}
+
+export function useCreateDefaultCollabTemplate(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  const invalidate = useCollabInvalidate(identity);
+  return useMutation({
+    mutationFn: (variables: CreateDefaultCollabTemplateVariables) =>
+      collabTemplateApi.createDefaultTemplate(variables.scope, {
         idempotencyKey: variables.idempotencyKey,
       }),
     onSuccess: (record) => {

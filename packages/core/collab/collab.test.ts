@@ -784,6 +784,52 @@ describe("contract mock lifecycle and permissions", () => {
     expect((await mock.listTemplates({ scope: WORKSPACE, view: "versions", state: "archived" })).items).toHaveLength(1);
   });
 
+  it("creates the default S1–S5 workflow template idempotently in the exact scope", async () => {
+    const mock = createMockCollabTemplateApi();
+    const created = await mock.createDefaultTemplate(WORKSPACE, { idempotencyKey: "def-1" });
+    expect(created).toMatchObject({
+      scope: WORKSPACE,
+      type: "requirement",
+      name: "默认需求流程",
+      state: "active",
+      version: 1,
+      rev: 2,
+    });
+    expect(created.gates.map((gate) => gate.stage)).toEqual(["S1", "S2", "S3", "S4"]);
+    expect(created.acceptances.map((item) => item.kind)).toEqual([
+      "final_acceptance",
+      "user_final",
+    ]);
+    expect(validateTemplateConfig(templateConfigOf(created))).toEqual([]);
+
+    const again = await mock.createDefaultTemplate(WORKSPACE);
+    expect(again.id).toBe(created.id);
+    expect(again.version).toBe(1);
+    expect(mock.templates).toHaveLength(1);
+    expect(
+      mock.calls.filter((call) => call.method === "createDefaultTemplate"),
+    ).toHaveLength(2);
+
+    // Exact scope only: a wider active template does not satisfy a project and
+    // an existing active requirement template in the same scope is reused.
+    const projectDefault = await mock.createDefaultTemplate(PROJECT);
+    expect(projectDefault.id).not.toBe(created.id);
+    expect(projectDefault.scope).toEqual(PROJECT);
+    expect(projectDefault.state).toBe("active");
+
+    const existing = createMockCollabTemplateApi();
+    const custom = await existing.createTemplate({
+      ...validConfig(WORKSPACE),
+      type: "requirement",
+      name: "Custom requirement flow",
+    });
+    await existing.activateTemplate(custom.id, { rev: custom.rev });
+    const reused = await existing.createDefaultTemplate(WORKSPACE);
+    expect(reused.id).toBe(custom.id);
+    expect(reused.name).toBe("Custom requirement flow");
+    expect(existing.templates).toHaveLength(1);
+  });
+
   it("numbers versions per exact scope/type, keeps scope isolation, and falls back on deactivation", async () => {
     const mock = createMockCollabTemplateApi();
     const tenantV1 = await mock.createTemplate(validConfig(TENANT));

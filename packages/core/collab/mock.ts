@@ -10,12 +10,14 @@ import {
 } from "./inheritance";
 import {
   cloneTemplateConfig,
+  emptyTemplateConfig,
   type CollabScope,
   type CollabTemplateConfig,
   type CollabTemplateList,
   type CollabTemplateListParams,
   type CollabTemplateRecord,
 } from "./schema";
+import { DEFAULT_FLOW_ACCEPTANCES, DEFAULT_FLOW_GATES } from "./acceptances";
 import { validateTemplateConfig } from "./validation";
 
 /**
@@ -40,11 +42,13 @@ export interface MockCollabCall {
     | "listTemplates"
     | "getTemplate"
     | "createTemplate"
+    | "createDefaultTemplate"
     | "updateTemplate"
     | "activateTemplate"
     | "archiveTemplate"
     | "archiveActiveTemplate";
   params?: CollabTemplateListParams;
+  scope?: CollabScope;
   id?: string;
   config?: CollabTemplateConfig;
   options?: CollabUpdateOptions | CollabWriteOptions;
@@ -98,6 +102,95 @@ function serverFieldPath(path: string): string {
 
 function cloneRecord(record: CollabTemplateRecord): CollabTemplateRecord {
   return JSON.parse(JSON.stringify(record)) as CollabTemplateRecord;
+}
+
+function exactScopeMatches(left: CollabScope, right: CollabScope): boolean {
+  return (
+    left.kind === right.kind &&
+    left.tenant_id === right.tenant_id &&
+    (left.workspace_id ?? "") === (right.workspace_id ?? "") &&
+    (left.project_id ?? "") === (right.project_id ?? "")
+  );
+}
+
+/**
+ * The default S1–S5 requirement workflow configuration mirroring the default
+ * template seeded by `POST /api/collab/v1/templates/default`.
+ */
+function defaultRequirementTemplateConfig(scope: CollabScope): CollabTemplateConfig {
+  const config = emptyTemplateConfig(scope);
+  const chain = [
+    "draft",
+    "clarifying",
+    "reviewing",
+    "to_baseline_confirm",
+    "baselined",
+    "handing_over",
+    "in_development",
+    "accepting",
+    "done",
+    "closed",
+  ];
+  const allFields = [
+    "title",
+    "goal",
+    "scope",
+    "acceptance_criteria",
+    "constraints",
+    "priority",
+    "owner",
+    "expected_at",
+  ];
+  config.type = "requirement";
+  config.name = "默认需求流程";
+  config.fields = [
+    { key: "target", label: "目标", type: "text", required: false, options: [] },
+    { key: "scope_boundary", label: "范围边界", type: "textarea", required: false, options: [] },
+  ];
+  config.states = config.states.map((state) => ({
+    ...state,
+    terminal: state.code === "closed",
+    editable_fields: state.code === "closed" ? [] : [...allFields],
+    visible_fields: [...allFields],
+  }));
+  config.edges = chain.slice(0, -1).map((from, index) => ({
+    from,
+    to: chain[index + 1]!,
+    label: "",
+    required_fields: ["title"],
+    defaults: {},
+    editable_fields: [...allFields],
+    comment_required: false,
+    handover_required: false,
+    receiver_scope: { kinds: [], roles: [], user_ids: [] },
+  }));
+  config.gates = DEFAULT_FLOW_GATES.map((gate) => ({
+    stage: gate.stage,
+    name: gate.name,
+    enabled: true,
+    roles: [...gate.roles],
+    countersign_mode: "all",
+    evidence_required: true,
+    allow_exempt: false,
+    separation_of_duties: true,
+    handover_required: false,
+    return_to: "current",
+  }));
+  config.acceptances = DEFAULT_FLOW_ACCEPTANCES.map((acceptance) => ({
+    key: acceptance.key,
+    name: acceptance.name,
+    kind: acceptance.kind,
+    roles: [...acceptance.roles],
+    assignees: [...acceptance.assignees],
+    criteria:
+      acceptance.criteria ||
+      (acceptance.kind === "final_acceptance"
+        ? "整体验收标准全部满足且证据齐全。"
+        : "用户基于原始验收记录完成最终确认。"),
+    evidence_required: acceptance.evidence_required,
+    return_to: acceptance.return_to,
+  }));
+  return normalizeConfig(config);
 }
 
 function nextTimestamp(offsetMs = 0): string {
@@ -377,6 +470,41 @@ export function createMockCollabTemplateApi(options?: {
         gates: normalized.gates,
         acceptances: normalized.acceptances,
         rev: 1,
+        created_by: MOCK_ACTOR,
+        updated_by: MOCK_ACTOR,
+        created_at: now,
+        updated_at: now,
+        allowed_actions: [],
+        inherited: false,
+        source_scope: null,
+        shadowed: [],
+      };
+      templates = [...templates, record];
+      return decorate(record);
+    },
+
+    async createDefaultTemplate(scope, writeOptions) {
+      calls.push({ method: "createDefaultTemplate", scope, options: writeOptions });
+      requirePermission("canCreate");
+      const exact = templates.filter(
+        (item) =>
+          item.type === "requirement" &&
+          exactScopeMatches(item.scope, scope),
+      );
+      const existing = exact
+        .filter((item) => item.state === "active")
+        .sort((a, b) => b.version - a.version || a.id.localeCompare(b.id))[0];
+      if (existing) return existing;
+      const version = Math.max(0, ...exact.map((item) => item.version)) + 1;
+      const now = nextTimestamp();
+      const config = defaultRequirementTemplateConfig(scope);
+      const record: CollabTemplateRecord = {
+        id: nextId(),
+        ...config,
+        scope: { ...scope },
+        version,
+        state: "active",
+        rev: 2,
         created_by: MOCK_ACTOR,
         updated_by: MOCK_ACTOR,
         created_at: now,

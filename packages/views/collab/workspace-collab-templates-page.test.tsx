@@ -99,6 +99,10 @@ vi.mock("@multica/core/collab/api", async (importOriginal) => {
       getTemplate: (id: string) => current().getTemplate(id),
       createTemplate: (config: CollabTemplateConfig, options?: CollabWriteOptions) =>
         current().createTemplate(config, options),
+      createDefaultTemplate: (
+        scope: Parameters<typeof actual.collabTemplateApi.createDefaultTemplate>[0],
+        options?: CollabWriteOptions,
+      ) => current().createDefaultTemplate(scope, options),
       updateTemplate: (id: string, config: CollabTemplateConfig, options: CollabUpdateOptions) =>
         current().updateTemplate(id, config, options),
       activateTemplate: (id: string, options: CollabUpdateOptions) =>

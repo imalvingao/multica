@@ -32,6 +32,14 @@ export interface CollabTemplateApi {
     config: CollabTemplateConfig,
     options?: CollabWriteOptions,
   ): Promise<CollabTemplateRecord>;
+  /**
+   * `POST /templates/default`: idempotently create and activate the default
+   * S1–S5 requirement workflow template in the exact requested scope.
+   */
+  createDefaultTemplate(
+    scope: CollabScope,
+    options?: CollabWriteOptions,
+  ): Promise<CollabTemplateRecord>;
   updateTemplate(
     id: string,
     config: CollabTemplateConfig,
@@ -252,6 +260,20 @@ export const collabTemplateApi: CollabTemplateApi = {
     return normalizeRecordScope(
       mergeAllowedActions(envelope.data, envelope.allowed_actions),
       config.scope,
+    );
+  },
+
+  async createDefaultTemplate(scope, options) {
+    const endpoint = "POST /api/collab/v1/templates/default";
+    const raw = await api.request(`${COLLAB_API_BASE}/templates/default`, {
+      method: "POST",
+      headers: { "Idempotency-Key": options?.idempotencyKey ?? createIdempotencyKey() },
+      ...jsonBody({ scope: encodeScope(scope) }),
+    });
+    const envelope = parseWrite(raw, CollabTemplateEnvelopeSchema, endpoint);
+    return normalizeRecordScope(
+      mergeAllowedActions(envelope.data, envelope.allowed_actions),
+      scope,
     );
   },
 

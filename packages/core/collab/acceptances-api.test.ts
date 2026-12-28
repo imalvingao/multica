@@ -241,6 +241,20 @@ describe("acceptance API contract (mock fetch)", () => {
     });
   });
 
+  it("serializes proof ref when the optional note is omitted", async () => {
+    const { requests } = installFetch(
+      Response.json(envelope(rawRecord({ id: "acc-no-note" }), []), { status: 201 }),
+    );
+    await collabAcceptanceApi.createAcceptance({
+      scope: WORKSPACE_SCOPE,
+      subject: { kind: "requirement", id: REQUIREMENT_ID },
+      kind: "final_acceptance",
+      proof: { type: "link", ref: " https://example.test/evidence " } as never,
+    });
+    const body = JSON.parse(String(requests[0]!.init.body));
+    expect(body.proof).toEqual({ type: "link", ref: "https://example.test/evidence" });
+  });
+
   it("omits blank proof and generates an Idempotency-Key; rejects malformed create responses", async () => {
     const { requests } = installFetch(Response.json(envelope(rawRecord({ id: "acc-new" }))));
     await collabAcceptanceApi.createAcceptance({

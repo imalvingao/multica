@@ -49,6 +49,10 @@ vi.mock("@multica/core/collab/api", async (importOriginal) => {
       getTemplate: (id: string) => current().getTemplate(id),
       createTemplate: (config: CollabTemplateConfig, options?: CollabWriteOptions) =>
         current().createTemplate(config, options),
+      createDefaultTemplate: (
+        scope: Parameters<typeof actual.collabTemplateApi.createDefaultTemplate>[0],
+        options?: CollabWriteOptions,
+      ) => current().createDefaultTemplate(scope, options),
       updateTemplate: (id: string, config: CollabTemplateConfig, options: CollabUpdateOptions) =>
         current().updateTemplate(id, config, options),
       activateTemplate: (id: string, options: CollabUpdateOptions) =>
@@ -813,6 +817,43 @@ describe("CollabTemplatesPage unsaved changes, load errors, and localization", (
     await user.click(screen.getByRole("button", { name: "Refresh permissions" }));
     await waitFor(() => expect(screen.queryByText("Permission denied")).toBeNull());
     expect(screen.getByRole("button", { name: "New template" })).toBeEnabled();
+  });
+
+  it("creates and opens the default S1–S5 workflow template from the templates page", async () => {
+    const user = userEvent.setup();
+    const mock = setMock();
+    renderPage({
+      workspaceId: "ws1",
+      scopePermissions: { tenant: false, workspace: true },
+    });
+
+    expect(await screen.findByText("No templates yet")).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Create default S1–S5 template" });
+    expect(button).toBeEnabled();
+    await user.click(button);
+
+    await waitFor(() =>
+      expect(mock.calls.some((call) => call.method === "createDefaultTemplate")).toBe(true),
+    );
+    const call = mock.calls.find((item) => item.method === "createDefaultTemplate");
+    expect(call?.scope).toEqual({
+      kind: "workspace",
+      tenant_id: "t1",
+      workspace_id: "ws1",
+      project_id: null,
+    });
+    expect(call?.options?.idempotencyKey).toBeTruthy();
+    expect(await screen.findByText("Active template 默认需求流程")).toBeInTheDocument();
+    expect(screen.getAllByText("默认需求流程").length).toBeGreaterThan(0);
+    expect(mock.templates).toHaveLength(1);
+    expect(mock.templates[0]).toMatchObject({
+      type: "requirement",
+      state: "active",
+    });
+
+    await user.click(screen.getByRole("tab", { name: "Acceptances" }));
+    expect(await screen.findByDisplayValue("final_overall_acceptance")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("user_final_confirmation")).toBeInTheDocument();
   });
 
   it("renders localized copy in Simplified Chinese", async () => {

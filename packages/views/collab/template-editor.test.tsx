@@ -794,7 +794,7 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     await user.click(await screen.findByRole("option", { name: "User final acceptance" }));
     expect(screen.queryByText(/needs at least one verification role or named verifier/)).toBeNull();
     expect(
-      screen.getByText(/User final confirmation is a separate record resolved to the original requirement creator/),
+      screen.getByText(/User final confirmation is a separate record that can be created or confirmed only after/),
     ).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText("Verification roles")[1]!, {
       target: { value: "user" },
@@ -846,7 +846,7 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     renderEditor(ownDraftEditor());
     await user.click(screen.getByRole("tab", { name: "Acceptances" }));
     expect(
-      (await screen.findAllByText("Stage acceptance requires at least one role or named acceptor."))
+      (await screen.findAllByText(/Stage acceptance requires at least one role or named acceptor\./))
         .length,
     ).toBeGreaterThan(0);
     expect(validateTemplateConfig(draft())).toEqual([]);
@@ -864,7 +864,7 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     await user.click(await screen.findByRole("option", { name: "Final acceptance" }));
     expect(
       await screen.findByText(
-        /Final overall acceptance may leave roles and acceptors empty: the server resolves requirement owner/,
+        /Final overall acceptance requires every enabled stage gate to have passed or been exempt first/,
       ),
     ).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[1]!, {
@@ -884,7 +884,7 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     await user.click(await screen.findByRole("option", { name: "User final acceptance" }));
     expect(
       await screen.findByText(
-        /User final confirmation is a separate record resolved to the original requirement creator/,
+        /User final confirmation is a separate record that can be created or confirmed only after/,
       ),
     ).toBeInTheDocument();
     fireEvent.change(screen.getAllByLabelText("Acceptance criteria")[2]!, {

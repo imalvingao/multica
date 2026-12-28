@@ -57,7 +57,9 @@
     "retry": "Try again",
     "noCode": "Unnamed type",
     "versionBadge": "v{{version}}",
-    "versionRev": "v{{version}} · rev {{rev}}"
+    "versionRev": "v{{version}} · rev {{rev}}",
+    "defaultTemplate": "Create default S1–S5 template",
+    "defaultReady": "Default S1–S5 workflow template is active"
   },
   "states": {
     "draft": "Draft",
@@ -278,8 +280,8 @@
     "returnToHint": "Return to resubmit or to a configured gate stage.",
     "returnToResubmit": "Resubmit",
     "remove": "Remove acceptance",
-    "finalHint": "L'acceptation finale globale peut laisser rôles et accepteurs vides : le serveur résout responsable du besoin → responsable du projet → créateur du besoin et enregistre la source de repli.",
-    "userFinalHint": "La confirmation finale de l'utilisateur est un enregistrement distinct résolu par défaut vers le créateur du besoin ; l'achèvement interne, les contrôles d'étape et l'acceptation finale ne la confirment jamais.",
+    "finalHint": "Final overall acceptance requires every enabled stage gate to have passed or been exempt first. It may leave roles and acceptors empty: the server resolves requirement owner → project lead → requirement creator and records the fallback source.",
+    "userFinalHint": "User final confirmation is a separate record that can be created or confirmed only after every configured final overall acceptance has passed. It resolves to the original requirement creator by default and is never confirmed by internal completion, stage checks, or final acceptance.",
     "stageHint": "L'acceptation d'étape exige au moins un rôle ou un accepteur désigné."
   },
   "errors": {
@@ -685,7 +687,9 @@
       "userFinalTitle": "User final confirmation is a separate record",
       "userFinalDesc": "Internal completion, stage checks, and a passed final overall acceptance never confirm user final acceptance. Only the original requirement creator (or an explicitly designated user) can confirm it with the user confirmation permission.",
       "permissionDeniedTitle": "You do not have permission to view acceptances",
-      "permissionDeniedDesc": "Acceptance records are filtered by scope and permission. Refresh permissions or contact a project administrator."
+      "permissionDeniedDesc": "Acceptance records are filtered by scope and permission. Refresh permissions or contact a project administrator.",
+      "agentCreateTitle": "Agents need an explicit human acceptor",
+      "agentCreateDesc": "An agent cannot serve as an acceptor or user final confirmer. If the requirement's template configures final overall acceptance or user final confirmation, name a human acceptor when creating or resubmitting it; otherwise the server blocks with ROLE_FORBIDDEN."
     },
     "detail": {
       "loading": "Loading acceptance...",
@@ -763,9 +767,9 @@
       "assignees": "Named acceptors (optional)",
       "assigneesHint": "Comma-separated canonical user UUIDs.",
       "kindHints": {
-        "stage_acceptance": "Stage acceptance requires at least one role or named acceptor.",
-        "final_acceptance": "Final overall acceptance with no roles or acceptors resolves requirement owner → project lead → requirement creator and records the fallback source.",
-        "user_final": "User final confirmation with no roles or acceptors resolves the original requirement creator and stays separate from final overall acceptance."
+        "stage_acceptance": "Stage acceptance requires at least one role or named acceptor. Ad-hoc stage acceptance is allowed only when the pinned template configures zero acceptance definitions.",
+        "final_acceptance": "Final overall acceptance with no roles or acceptors resolves requirement owner → project lead → requirement creator and records the fallback source. All enabled stage gates must already be passed or exempt.",
+        "user_final": "User final confirmation with no roles or acceptors resolves the original requirement creator and stays separate from final overall acceptance. Every configured final overall acceptance must already be passed."
       },
       "submitCreate": "Create acceptance round",
       "createSuccess": "Acceptance round created"
@@ -817,9 +821,9 @@
       "NOT_FOUND": "The acceptance record no longer exists or is outside your scope.",
       "REV_CONFLICT": "This acceptance record changed since you opened it. The latest version has been reloaded.",
       "KEY_REUSED": "This idempotency key was already used for a different request.",
-      "INVALID_EDGE": "This acceptance round cannot be changed in its current state.",
-      "ROLE_UNMAPPED": "No eligible acceptor is mapped for this acceptance. Assign a role or person before retrying.",
-      "ROLE_FORBIDDEN": "The configured acceptor lacks acceptance permission or is not a valid human user.",
+      "INVALID_EDGE": "This acceptance round cannot be changed in its current state (check stage-gate order, final-before-user-final order, duplicate or pending rounds, or prior decisions).",
+      "ROLE_UNMAPPED": "No eligible human acceptor was resolved. Configure a role or person (or ensure requirement owner/lead/creator exists) before retrying.",
+      "ROLE_FORBIDDEN": "The resolved or configured acceptor lacks acceptance permission or is not a valid human user. An agent-created requirement needs an explicit human acceptor.",
       "EVIDENCE_REQUIRED": "Evidence is required before this acceptance can be decided.",
       "SCOPE_MISMATCH": "The requirement is outside the selected scope."
     }

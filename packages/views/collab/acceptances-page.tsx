@@ -115,6 +115,16 @@ function formatTimestamp(value: string | null | undefined): string {
   return date.toISOString().slice(0, 16).replace("T", " ");
 }
 
+function recordUsesFallbackChain(
+  record: Pick<AcceptanceRecord, "kind" | "source" | "fallback_source">,
+): boolean {
+  return (
+    record.kind === "final_acceptance" &&
+    (acceptanceIsFallbackSource(record.source) ||
+      acceptanceIsFallbackSource(record.fallback_source))
+  );
+}
+
 function userLabel(userId: string | null | undefined): string {
   const value = (userId ?? "").trim();
   if (!value) return "—";
@@ -757,9 +767,7 @@ export function CollabAcceptancesPage({
                                   record.source || "—",
                                 )}
                               </span>
-                              {acceptanceIsFallbackSource(record.source) ||
-                              (record.fallback_source &&
-                                record.fallback_source !== record.source) ? (
+                              {recordUsesFallbackChain(record) ? (
                                 <Badge variant="info">
                                   {t(($) => $.acceptances.badges.fallback)}
                                 </Badge>
@@ -882,6 +890,7 @@ export function CollabAcceptancesPage({
       <CreateAcceptanceDialog
         key={createOpen ? "open" : "closed"}
         open={createOpen}
+        actorKind={actorKind}
         pending={createMutation.isPending}
         onClose={() => setCreateOpen(false)}
         onSubmit={handleCreate}
@@ -949,6 +958,7 @@ function AcceptanceDetailBody({
   });
   const isUserFinal = record.kind === "user_final";
   const isFinal = record.kind === "final_acceptance";
+  const usesFallbackChain = recordUsesFallbackChain(record);
   const yesNo = (value: boolean) =>
     value ? t(($) => $.acceptances.detail.yes) : t(($) => $.acceptances.detail.no);
   const sourceLabel = (value: string) =>
@@ -992,7 +1002,7 @@ function AcceptanceDetailBody({
         </Alert>
       ) : null}
 
-      {isFinal ? (
+      {isFinal && usesFallbackChain ? (
         <p className="text-caption text-muted-foreground">
           {t(($) => $.acceptances.detail.fallbackNote)}
         </p>
@@ -1054,15 +1064,14 @@ function AcceptanceDetailBody({
         <DetailField label={t(($) => $.acceptances.detail.source)}>
           {sourceLabel(record.source)}
         </DetailField>
-        <DetailField label={t(($) => $.acceptances.detail.fallbackSource)}>
-          {sourceLabel(record.fallback_source)}
-          {acceptanceIsFallbackSource(record.fallback_source) ||
-          acceptanceIsFallbackSource(record.source) ? (
+        {usesFallbackChain ? (
+          <DetailField label={t(($) => $.acceptances.detail.fallbackSource)}>
+            {sourceLabel(record.fallback_source)}
             <Badge variant="info" className="ml-1">
               {t(($) => $.acceptances.badges.fallback)}
             </Badge>
-          ) : null}
-        </DetailField>
+          </DetailField>
+        ) : null}
         <DetailField label={t(($) => $.acceptances.detail.actualAcceptor)}>
           {record.actual_acceptor ? (
             <span className="font-mono" title={record.actual_acceptor}>
@@ -1443,11 +1452,13 @@ function splitList(value: string): string[] {
 
 function CreateAcceptanceDialog({
   open,
+  actorKind,
   pending,
   onClose,
   onSubmit,
 }: {
   open: boolean;
+  actorKind: "user" | "agent";
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: CreateAcceptanceDraft) => Promise<void>;
@@ -1527,6 +1538,14 @@ function CreateAcceptanceDialog({
           <DialogDescription>{t(($) => $.acceptances.actions.createDesc)}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
+          {actorKind === "agent" ? (
+            <Alert>
+              <AlertTitle>{t(($) => $.acceptances.alerts.agentCreateTitle)}</AlertTitle>
+              <AlertDescription>
+                {t(($) => $.acceptances.alerts.agentCreateDesc)}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex flex-col gap-1">
             <Label htmlFor="acceptance-create-subject">
               {t(($) => $.acceptances.actions.subjectId)}
@@ -1865,7 +1884,9 @@ function FlowProgressCard({
                             })}
                           </span>
                         ) : null}
-                        {step.kind === "final_acceptance" && step.fallbackSource ? (
+                        {step.kind === "final_acceptance" &&
+                        step.isFallback &&
+                        step.fallbackSource ? (
                           <span className="text-caption text-muted-foreground">
                             {t(($) => $.acceptances.flow.fallback, {
                               source: sourceLabel(step.fallbackSource),

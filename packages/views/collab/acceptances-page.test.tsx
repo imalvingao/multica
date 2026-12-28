@@ -30,6 +30,7 @@ const OWNER = "11111111-1111-4111-8111-111111111111";
 const CREATOR = "22222222-2222-4222-8222-222222222222";
 const REQ_ID = "33333333-3333-4333-8333-333333333333";
 const REQ_OTHER = "44444444-4444-4444-8444-444444444444";
+const AGENT_ID = "00000000-0000-4000-8000-000000000777";
 const SCOPE = makeCollabScope("workspace", "t1", "ws1");
 
 const holders = vi.hoisted(() => ({
@@ -645,7 +646,7 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     await user.type(within(dialog).getByLabelText("Requirement ID"), REQ_ID);
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
     expect(
-      (await within(dialog).findAllByText("Stage acceptance requires at least one role or named acceptor.")).length,
+      (await within(dialog).findAllByText(/Stage acceptance requires at least one role or named acceptor\./)).length,
     ).toBeGreaterThan(0);
 
     await user.type(within(dialog).getByLabelText("Acceptance key (optional)"), "qa_round");
@@ -675,7 +676,7 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
     expect(
       await within(dialog).findByText(
-        "This acceptance round cannot be changed in its current state.",
+        /This acceptance round cannot be changed in its current state/,
       ),
     ).toBeInTheDocument();
     expect(mock.records).toHaveLength(1);
@@ -737,6 +738,71 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     expect(screen.getByText("Separate record")).toBeInTheDocument();
     // Unit tests do not appear as a standalone stage.
     expect(screen.queryByText(/unit_test/i)).toBeNull();
+  });
+
+  it("does not label explicitly designated or user-final sources as fallback chain", async () => {
+    const user = userEvent.setup();
+    setup({
+      records: [
+        mockAcceptanceRecord({
+          id: "acc-designated-final",
+          scope: SCOPE,
+          subjectId: REQ_ID,
+          key: "final_overall_acceptance",
+          name: "Designated final",
+          kind: "final_acceptance",
+          assignees: [OWNER],
+          status: "pending",
+          source: "designated",
+          fallbackSource: "designated",
+          updatedAt: "2026-01-02T00:00:00Z",
+        }),
+        mockAcceptanceRecord({
+          id: "acc-user-final",
+          scope: SCOPE,
+          subjectId: REQ_ID,
+          key: "user_final_confirmation",
+          name: "User final",
+          kind: "user_final",
+          assignees: [CREATOR],
+          status: "pending",
+          source: "requirement_creator",
+          fallbackSource: "requirement_creator",
+          updatedAt: "2026-01-01T00:00:00Z",
+        }),
+      ],
+    });
+    renderPage();
+    await user.click(screen.getByRole("tab", { name: "All records" }));
+
+    const finalRow = await waitFor(() => rowWithText("Designated final"));
+    expect(within(finalRow).queryByText("Fallback chain")).toBeNull();
+    expect(within(finalRow).getByText("Designated in request")).toBeInTheDocument();
+    const userFinalRow = rowWithText("User final");
+    expect(within(userFinalRow).queryByText("Fallback chain")).toBeNull();
+
+    await user.click(within(finalRow).getByRole("button", { name: "View" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText("Fallback chain")).toBeNull();
+    expect(within(dialog).queryByText("Fallback source")).toBeNull();
+    expect(within(dialog).queryByText(/No fixed acceptor was designated/)).toBeNull();
+    expect(within(dialog).getByText("Designated in request")).toBeInTheDocument();
+    await closeDialog(user, dialog);
+    await waitFor(() => expect(screen.queryAllByRole("dialog").length).toBe(0));
+  });
+
+  it("shows the agent creation hint requiring an explicit human acceptor", async () => {
+    const user = userEvent.setup();
+    setup({ actor: { kind: "agent", id: AGENT_ID } });
+    renderPage({ actorKind: "agent", userId: AGENT_ID });
+    await user.click(screen.getByRole("button", { name: "Start acceptance" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Agents need an explicit human acceptor"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/cannot serve as an acceptor or user final confirmer/),
+    ).toBeInTheDocument();
   });
 
   it("localizes the workbench and handles list loading/empty states", async () => {

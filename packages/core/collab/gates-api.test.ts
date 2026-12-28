@@ -265,6 +265,20 @@ describe("stage gate API contract (mock fetch)", () => {
     expect(body).not.toHaveProperty("actual_executor_user_id");
   });
 
+  it("serializes proof ref when the optional note is omitted", async () => {
+    const { requests } = installFetch(
+      Response.json(envelope(rawRecord({ id: "gate-no-note" }))),
+    );
+    await collabGateApi.submitGate({
+      scope,
+      subject: { kind: "requirement", id: REQUIREMENT_ID },
+      stage: "arch_review",
+      proof: { type: "pr", ref: " https://example.test/pr/10 " } as never,
+    });
+    const body = JSON.parse(String(requests[0]!.init.body));
+    expect(body.proof).toEqual({ type: "pr", ref: "https://example.test/pr/10" });
+  });
+
   it("votes with If-Match/Idempotency-Key and parses the GateDecisionView gate field", async () => {
     const returnedGate = rawRecord({
       status: "returned",

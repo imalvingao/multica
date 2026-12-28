@@ -76,7 +76,8 @@ function encodeScope(scope: CollabScope): Record<string, string> {
 function serializeProof(proof: GateProof | null | undefined): Record<string, string> | undefined {
   if (!proof || !proof.ref.trim()) return undefined;
   const out: Record<string, string> = { type: proof.type, ref: proof.ref.trim() };
-  if (proof.note.trim()) out.note = proof.note.trim();
+  const note = proof.note?.trim();
+  if (note) out.note = note;
   return out;
 }
 

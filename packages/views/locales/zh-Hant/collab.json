@@ -57,7 +57,9 @@
     "retry": "Try again",
     "noCode": "Unnamed type",
     "versionBadge": "v{{version}}",
-    "versionRev": "v{{version}} · rev {{rev}}"
+    "versionRev": "v{{version}} · rev {{rev}}",
+    "defaultTemplate": "建立預設 S1–S5 流程",
+    "defaultReady": "預設 S1–S5 流程範本已啟用"
   },
   "states": {
     "draft": "Draft",
@@ -278,8 +280,8 @@
     "returnToHint": "Return to resubmit or to a configured gate stage.",
     "returnToResubmit": "Resubmit",
     "remove": "Remove acceptance",
-    "finalHint": "最終整體驗收可留空角色與驗收人：服務端按需求負責人 → 專案負責人 → 需求建立人回退解析，並記錄回退來源。",
-    "userFinalHint": "使用者最終驗收為獨立記錄，預設由需求建立人確認；內部完成、階段檢查與最終整體驗收通過不會自動確認。",
+    "finalHint": "最終整體驗收要求所有啟用的階段檢查均已通過或免檢。角色與驗收人可留空：伺服器按需求負責人 → 專案負責人 → 需求建立人回退解析，並記錄回退來源。",
+    "userFinalHint": "使用者最終驗收為獨立記錄，僅在設定的最終整體驗收均已通過後才可建立或確認；預設由需求建立人確認，內部完成、階段檢查與最終整體驗收通過不會自動確認。",
     "stageHint": "階段驗收必須設定至少一個角色或指定驗收人。"
   },
   "errors": {
@@ -685,7 +687,9 @@
       "userFinalTitle": "使用者最終驗收為獨立記錄",
       "userFinalDesc": "內部完成、階段檢查與最終整體驗收通過均不會自動確認使用者最終驗收。只有需求建立人（或明確指定的使用者）憑使用者確認權限完成確認後才生效。",
       "permissionDeniedTitle": "無權限查看驗收記錄",
-      "permissionDeniedDesc": "驗收記錄按作用域與權限過濾。請重新整理權限或聯絡專案管理員。"
+      "permissionDeniedDesc": "驗收記錄按作用域與權限過濾。請重新整理權限或聯絡專案管理員。",
+      "agentCreateTitle": "Agent 建立需明確指定人工驗收人",
+      "agentCreateDesc": "Agent 不能作為驗收人或使用者最終驗收人。若需求範本設定了最終整體驗收或使用者最終驗收，請在建立或重新提交時明確指定人工驗收人，否則伺服器將以 ROLE_FORBIDDEN 阻斷。"
     },
     "detail": {
       "loading": "正在載入驗收記錄...",
@@ -763,9 +767,9 @@
       "assignees": "指定驗收人（可選）",
       "assigneesHint": "逗號分隔的規範使用者 UUID。",
       "kindHints": {
-        "stage_acceptance": "階段驗收至少需要設定一個角色或指定驗收人。",
-        "final_acceptance": "最終整體驗收未指定角色或驗收人時，按需求負責人 → 專案負責人 → 需求建立人回退解析，並記錄回退來源。",
-        "user_final": "使用者最終驗收未指定角色或驗收人時，預設解析需求建立人，且與最終整體驗收分開記錄。"
+        "stage_acceptance": "階段驗收至少需要設定一個角色或指定驗收人。僅當所固定範本未設定任何驗收定義時允許臨時階段驗收。",
+        "final_acceptance": "最終整體驗收未指定角色或驗收人時，按需求負責人 → 專案負責人 → 需求建立人回退解析並記錄回退來源；所有啟用的階段檢查必須已通過或免檢。",
+        "user_final": "使用者最終驗收未指定角色或驗收人時預設解析需求建立人，且與最終整體驗收分開記錄；設定的最終整體驗收必須已通過。"
       },
       "submitCreate": "建立驗收輪次",
       "createSuccess": "驗收輪次已建立"
@@ -817,9 +821,9 @@
       "NOT_FOUND": "驗收記錄不存在或不在目前作用域內。",
       "REV_CONFLICT": "該驗收記錄在你開啟後已更新，已重新載入最新版本。",
       "KEY_REUSED": "該冪等鍵已用於不同的請求。",
-      "INVALID_EDGE": "目前狀態下無法變更該驗收輪次。",
-      "ROLE_UNMAPPED": "未解析到可用驗收人，請先設定角色或驗收人後重試。",
-      "ROLE_FORBIDDEN": "設定的驗收人缺少驗收權限或不是有效的人工使用者。",
+      "INVALID_EDGE": "目前狀態下無法變更該驗收輪次（請檢查階段檢查順序、最終整體驗收先於使用者最終驗收、重複/待處理輪次或已判定記錄）。",
+      "ROLE_UNMAPPED": "未解析到可用的人工驗收人，請先設定角色或驗收人（或確認需求負責人/專案負責人/需求建立人存在）後重試。",
+      "ROLE_FORBIDDEN": "解析到或設定的驗收人缺少驗收權限或不是有效的人工使用者；Agent 建立的需求需明確指定人工驗收人。",
       "EVIDENCE_REQUIRED": "本驗收需提供證據後才能記錄結論。",
       "SCOPE_MISMATCH": "需求不在所選作用域內。"
     }

@@ -103,6 +103,7 @@ export type {
 } from "./queries";
 export {
   useCreateCollabTemplate,
+  useCreateDefaultCollabTemplate,
   useUpdateCollabTemplate,
   useActivateCollabTemplate,
   useArchiveCollabTemplate,
@@ -114,6 +115,7 @@ export {
   useDecideCollabAcceptance,
 } from "./mutations";
 export type {
+  CreateDefaultCollabTemplateVariables,
   SubmitCollabGateVariables,
   VoteCollabGateVariables,
   ReopenCollabGateVariables,

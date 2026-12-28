@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertCircle, Plus, RefreshCw } from "@multica/ui/icons";
+import { AlertCircle, Plus, RefreshCw, Sparkles } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
@@ -58,6 +58,7 @@ import {
   useArchiveActiveCollabTemplate,
   useArchiveCollabTemplate,
   useCreateCollabTemplate,
+  useCreateDefaultCollabTemplate,
   useUpdateCollabTemplate,
   validateTemplateConfig,
 } from "@multica/core/collab";
@@ -249,12 +250,14 @@ export function CollabTemplatesPage({
   const autoOpenedRef = React.useRef(false);
 
   const createMutation = useCreateCollabTemplate(identity, scope);
+  const defaultTemplateMutation = useCreateDefaultCollabTemplate(identity, scope);
   const updateMutation = useUpdateCollabTemplate(identity, scope);
   const activateMutation = useActivateCollabTemplate(identity, scope);
   const archiveMutation = useArchiveCollabTemplate(identity, scope);
   const archiveActiveMutation = useArchiveActiveCollabTemplate(identity, scope);
   const pending =
     createMutation.isPending ||
+    defaultTemplateMutation.isPending ||
     updateMutation.isPending ||
     activateMutation.isPending ||
     archiveMutation.isPending ||
@@ -504,6 +507,32 @@ export function CollabTemplatesPage({
     setSaveError(err);
   }
 
+  async function createDefaultTemplate() {
+    if (permissionBlocked) return;
+    setSaveError(null);
+    try {
+      const saved = await defaultTemplateMutation.mutateAsync({
+        scope,
+        idempotencyKey: createIdempotencyKey(),
+      });
+      if (scopeKeyRef.current !== scopeKeyStr) return;
+      setEditor(editorFromOwn(saved, scope));
+      setSelectedType(saved.type.trim());
+      setConflict(null);
+      autoOpenedRef.current = true;
+      toast.success(t(($) => $.list.defaultReady));
+    } catch (err) {
+      await handleWriteError(err, null);
+    }
+  }
+
+  function handleDefaultTemplate() {
+    if (permissionBlocked) return;
+    guardUnsaved(() => {
+      void createDefaultTemplate();
+    });
+  }
+
   async function handleSave() {
     if (!editor || !canSubmit) return;
     setSaveError(null);
@@ -750,15 +779,26 @@ export function CollabTemplatesPage({
                   : scopeLabel}
               </CardDescription>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={openNew}
-              disabled={permissionBlocked}
-            >
-              <Plus className="size-4" />
-              {t(($) => $.list.new)}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleDefaultTemplate}
+                disabled={permissionBlocked || defaultTemplateMutation.isPending}
+              >
+                <Sparkles className="size-4" />
+                {t(($) => $.list.defaultTemplate)}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={openNew}
+                disabled={permissionBlocked}
+              >
+                <Plus className="size-4" />
+                {t(($) => $.list.new)}
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
