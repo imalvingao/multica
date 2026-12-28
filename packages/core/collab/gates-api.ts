@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { api } from "../api";
 import { parseWithFallback } from "../api/schema";
 import { createIdempotencyKey, COLLAB_API_BASE } from "./api";
@@ -9,19 +10,20 @@ import {
   parseGateRecord,
   type CollabGateList,
   type CollabGateListParams,
+  type CollabGateReopenInput,
   type CollabGateSubmitInput,
   type CollabGateVoteInput,
   type GateProof,
   type GateRecord,
 } from "./gates";
-import type { CollabScope } from "./schema";
+import { stringList, type CollabScope } from "./schema";
 
 export interface CollabGateWriteOptions {
   idempotencyKey?: string;
 }
 
 export interface CollabGateVoteOptions extends CollabGateWriteOptions {
-  /** Current record revision; sent as `If-Match` per contract §4. */
+  /** Current record revision; sent as `If-Match` per contract §4/§6.11. */
   rev: number;
 }
 
@@ -37,6 +39,12 @@ export interface CollabGateApi {
   voteGate(
     id: string,
     input: CollabGateVoteInput,
+    options: CollabGateVoteOptions,
+  ): Promise<GateRecord>;
+  /** `POST /gates/{id}/reopen`: explicit reopen of the latest paused round. */
+  reopenGate(
+    id: string,
+    input: CollabGateReopenInput | undefined,
     options: CollabGateVoteOptions,
   ): Promise<GateRecord>;
 }
@@ -95,6 +103,64 @@ function fromEnvelope(raw: unknown, endpoint: string): GateRecord {
   };
 }
 
+const DecisionEnvelopeSchema = z
+  .object({
+    data: z.unknown(),
+    allowed_actions: stringList,
+    trace_id: z.string().optional(),
+  })
+  .loose();
+
+/**
+ * `POST /gates/{id}/vote` returns a GateDecisionView: `data.gate` carries the
+ * updated gate record while top-level decision fields repeat result/round/etc.
+ * Older servers returned the gate directly under `data`; accept that fallback.
+ */
+function fromDecisionEnvelope(raw: unknown, endpoint: string): GateRecord {
+  let envelope: z.infer<typeof DecisionEnvelopeSchema>;
+  try {
+    envelope = DecisionEnvelopeSchema.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Malformed response from ${endpoint}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!envelope.data || typeof envelope.data !== "object" || Array.isArray(envelope.data)) {
+    throw new Error(`Malformed response from ${endpoint}: data must be an object`);
+  }
+  const data = envelope.data as Record<string, unknown>;
+  const gate = data.gate;
+  if (gate && typeof gate === "object" && !Array.isArray(gate)) {
+    const record = normalizeGateRecord(GateRecordSchema.parse(gate));
+    return {
+      ...record,
+      allowed_actions:
+        envelope.allowed_actions.length > 0
+          ? envelope.allowed_actions
+          : record.allowed_actions,
+    };
+  }
+  const record = normalizeGateRecord(GateRecordSchema.parse(data));
+  return {
+    ...record,
+    allowed_actions:
+      envelope.allowed_actions.length > 0
+        ? envelope.allowed_actions
+        : record.allowed_actions,
+  };
+}
+
+function serializeStatus(
+  status: CollabGateListParams["status"],
+): string | undefined {
+  if (!status) return undefined;
+  if (Array.isArray(status)) {
+    const values = status.filter(Boolean);
+    return values.length > 0 ? values.join(",") : undefined;
+  }
+  return status;
+}
+
 export const collabGateApi: CollabGateApi = {
   async listGates(params, signal) {
     const query = withQuery(`${COLLAB_API_BASE}/gates`, {
@@ -103,7 +169,7 @@ export const collabGateApi: CollabGateApi = {
       workspace_id: params.scope.kind === "tenant" ? undefined : params.scope.workspace_id,
       project_id: params.scope.kind === "project" ? params.scope.project_id : undefined,
       view: params.view ?? "all",
-      status: params.status,
+      status: serializeStatus(params.status),
       stage: params.stage,
       subject_kind: params.subjectKind,
       subject_id: params.subjectId,
@@ -154,11 +220,13 @@ export const collabGateApi: CollabGateApi = {
     const endpoint = "POST /api/collab/v1/gates";
     const body: Record<string, unknown> = {
       scope: encodeScope(input.scope),
-      subject: { kind: input.subject.kind, id: input.subject.id },
+      subject: { kind: input.subject.kind, id: input.subject.id.trim() },
       stage: input.stage.trim(),
     };
     const proof = serializeProof(input.proof);
     if (proof) body.proof = proof;
+    const executor = input.actualExecutorUserId?.trim();
+    if (executor) body.actual_executor_user_id = executor;
     const raw = await api.request(`${COLLAB_API_BASE}/gates`, {
       method: "POST",
       headers: {
@@ -177,6 +245,24 @@ export const collabGateApi: CollabGateApi = {
     const proof = serializeProof(input.proof);
     if (proof) body.proof = proof;
     const raw = await api.request(`${gatePath(id)}/vote`, {
+      method: "POST",
+      headers: {
+        "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
+        "If-Match": String(options.rev),
+      },
+      body: JSON.stringify(body),
+    });
+    return fromDecisionEnvelope(raw, endpoint);
+  },
+
+  async reopenGate(id, input, options) {
+    const endpoint = `POST /api/collab/v1/gates/${id}/reopen`;
+    const body: Record<string, unknown> = {};
+    const proof = serializeProof(input?.proof);
+    if (proof) body.proof = proof;
+    const executor = input?.actualExecutorUserId?.trim();
+    if (executor) body.actual_executor_user_id = executor;
+    const raw = await api.request(`${gatePath(id)}/reopen`, {
       method: "POST",
       headers: {
         "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),

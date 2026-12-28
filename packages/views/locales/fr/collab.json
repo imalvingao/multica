@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "Les contrôles d'étape s'exécutent uniquement aux limites d'étape, sont activés par défaut et enregistrent qui a vérifié quoi. Une porte désactivée est exemptée et approuvée automatiquement avec sa base de configuration et l'événement enregistrés. Les agents peuvent soumettre des preuves, mais ne peuvent pas confirmer un contrôle d'étape humain."
+    "policySummary": "Les contrôles d'étape s'exécutent uniquement aux limites d'étape, sont activés par défaut et figent par série la configuration du modèle et les vérificateurs résolus. Les étapes désactivées ou non configurées sont refusées au lieu d'être exemptées automatiquement ; seule l'exemption globale du modèle (après validation des preuves) crée un enregistrement exempté. Les agents peuvent soumettre des livrables mais pas confirmer un contrôle humain ; l'ordre séquentiel s'applique aussi aux renvois et rejets."
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "Actualiser",
     "submit": "Soumettre les livrables",
     "views": {
-      "pending": "En attente de mon contrôle",
+      "to_me": "En attente de mon contrôle",
+      "pending": "Tous les contrôles actifs",
+      "submitted": "Soumis par moi",
       "all": "Tous les enregistrements"
     },
     "statusFilter": "Statut",
@@ -415,7 +417,10 @@
       "passed": "Approuvé",
       "returned": "Renvoyé",
       "rejected": "Rejeté",
-      "exempt": "Exempté"
+      "exempt": "Exempté",
+      "partially_passed": "Partiellement approuvé",
+      "paused": "En pause",
+      "superseded": "Remplacé"
     },
     "voteResults": {
       "pass": "Approuver",
@@ -448,7 +453,9 @@
       "binding": "Liaison",
       "nomination": "Désignation",
       "disabled": "Porte désactivée",
-      "template": "Modèle"
+      "template": "Modèle",
+      "votes": "Votes des vérificateurs",
+      "template_allow_exempt": "Exemption du modèle"
     },
     "proofTypes": {
       "file": "Fichier",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Connecté en tant qu'agent : vous pouvez soumettre des livrables et des preuves, mais une personne doit confirmer le contrôle d'étape.",
       "exemptTitle": "Exempté du contrôle d'étape",
-      "exemptBasis": "Cette porte a été approuvée automatiquement. Base : {{basis}}. La base de configuration et l'événement sont conservés dans l'enregistrement.",
+      "exemptBasis": "Cette porte a été exemptée par la configuration d'exemption globale du modèle. Base : {{basis}}. L'événement est conservé dans l'enregistrement.",
       "blockedRoleTitle": "Impossible de résoudre le rôle {{role}}",
       "unmapped": "Aucun contrôleur éligible n'est mappé au rôle {{role}} ; le contrôle ne peut pas continuer tant qu'un mappage n'existe pas.",
       "forbidden": "Le rôle {{role}} n'est pas autorisé à contrôler cette étape ; le contrôle ne peut pas continuer.",
       "sodBlocked": "La séparation des tâches empêche {{name}}, qui a soumis cette étape, de la contrôler.",
-      "sodOff": "La séparation des tâches est désactivée pour cette porte. La personne ayant soumis cette étape peut aussi la contrôler ; le contrôleur réel est enregistré.",
+      "sodOff": "La séparation des tâches est désactivée pour cette porte. L'exécutant réel peut vérifier avec un motif explicite ; le vérificateur réel, le paramètre désactivé et la base de dérogation sont enregistrés.",
       "agentSubmitted": "Soumis par un agent. Un agent ne peut pas confirmer un contrôle d'étape humain.",
-      "evidenceMissing": "Cette porte exige des preuves. Renvoyez la soumission avec un commentaire ou soumettez à nouveau avec des preuves jointes.",
+      "evidenceMissing": "Cette porte exige une preuve. Joignez une preuve lors de la soumission ; une preuve manquante est refusée avant l'ouverture d'un contrôle.",
       "notResolver": "Vous n'êtes mappé à aucun rôle de contrôle pour cette étape.",
       "alreadyVoted": "Vous avez déjà voté sur cette étape.",
       "permissionDeniedTitle": "Autorisation requise",
-      "permissionDeniedDesc": "Les actions de contrôle d'étape nécessitent que le rôle actuel autorise la lecture ou le vote. Actualisez les autorisations après un changement de rôle."
+      "permissionDeniedDesc": "Les actions de contrôle d'étape nécessitent que le rôle actuel autorise la lecture ou le vote. Actualisez les autorisations après un changement de rôle.",
+      "pausedTitle": "Contrôle d'étape en pause",
+      "pausedDesc": "Un vérificateur a perdu son éligibilité pendant le contrôle. Un utilisateur autorisé peut rouvrir une nouvelle série avec des vérificateurs actualisés ; les séries et votes précédents restent dans l'historique.",
+      "sequentialTitle": "Visa séquentiel",
+      "sequentialDesc": "Les vérificateurs doivent agir dans l'ordre séquentiel figé. Cet ordre s'applique aux décisions d'approbation, de renvoi et de rejet.",
+      "sequentialWait": "Ce n'est pas encore votre tour dans l'ordre de visa séquentiel.",
+      "sodOverride": "La séparation des tâches est désactivée ; vous êtes l'exécutant réel",
+      "sodOverrideDesc": "Un motif explicite est requis. Le vote enregistre le vérificateur réel, la séparation des tâches désactivée et la base de dérogation."
     },
     "detail": {
       "title": "Détails du contrôle d'étape",
@@ -513,7 +527,13 @@
       "submissionRound": "Tour {{round}}",
       "noSubmissions": "Aucun historique de soumission.",
       "close": "Fermer",
-      "noRoles": "Aucun rôle de contrôle sur cet enregistrement."
+      "noRoles": "Aucun rôle de contrôle sur cet enregistrement.",
+      "effectiveUser": "Utilisateur effectif",
+      "actualExecutor": "Exécutant réel",
+      "notRecorded": "Non enregistré",
+      "returnedStage": "Étape renvoyée",
+      "previousRound": "Série précédente",
+      "sodOverride": "Dérogation à la séparation des tâches"
     },
     "actions": {
       "pass": "Approuver",
@@ -531,7 +551,7 @@
       "proofType": "Type de preuve",
       "proofRef": "Référence de preuve",
       "proofNote": "Note de preuve",
-      "proofHint": "Facultatif pour approuver ; requis lorsque la porte exige des preuves et qu'aucune preuve n'est jointe.",
+      "proofHint": "Référence de preuve facultative pour cette décision.",
       "proofRequiredError": "Joignez une référence de preuve ou renvoyez la soumission.",
       "submitVote": "Envoyer la décision",
       "submitting": "Envoi",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "Saisissez un ID d'objet.",
       "stageRequired": "Saisissez un identifiant d'étape.",
       "submit": "Soumettre au contrôle",
-      "submitSuccess": "Livrables soumis pour contrôle d'étape"
+      "submitSuccess": "Livrables soumis pour contrôle d'étape",
+      "sequentialHint": "L'ordre séquentiel s'applique aux décisions d'approbation, de renvoi et de rejet ; les actions hors ordre sont refusées.",
+      "sodOverrideReasonRequiredError": "Un motif est requis lorsque l'exécutant réel confirme avec la séparation des tâches désactivée.",
+      "actualExecutor": "ID utilisateur de l'exécutant réel (facultatif)",
+      "actualExecutorHint": "Les soumissions d'agent peuvent désigner la personne ayant exécuté le travail. Laissez vide pour ne pas enregistrer d'exécutant humain ; l'agent n'est jamais déduit comme exécutant.",
+      "actualExecutorInvalid": "Saisissez un UUID canonique en minuscules pour l'exécutant réel.",
+      "subjectIdInvalid": "Saisissez un UUID canonique en minuscules pour l'exigence.",
+      "reopen": "Rouvrir le contrôle d'étape",
+      "reopenTitle": "Rouvrir une série de contrôle d'étape",
+      "reopenDesc": "Ouvrir une nouvelle série pour {{stage}} avec des vérificateurs actualisés.",
+      "reopenHint": "L'exécutant réel existant est conservé et les séries et votes précédents restent un historique immuable.",
+      "reopenConfirm": "Rouvrir la série",
+      "reopenSuccess": "Contrôle d'étape rouvert dans une nouvelle série"
     },
     "errors": {
       "generic": "Une erreur s'est produite. Réessayez.",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "Le contrôle d'étape est introuvable.",
       "REV_CONFLICT": "L'enregistrement a changé. Actualisez et vérifiez avant de réessayer.",
       "KEY_REUSED": "Cette clé de requête a déjà été utilisée pour une autre soumission.",
-      "INVALID_EDGE": "Cette étape ne peut pas être contrôlée dans son état actuel.",
-      "ROLE_UNMAPPED": "Aucune personne éligible n'est mappée à un rôle de contrôle.",
+      "INVALID_EDGE": "Ce contrôle d'étape ne peut pas être soumis ou décidé dans son état actuel (vérifiez l'ordre des étapes, la pause, la double soumission ou la configuration).",
+      "ROLE_UNMAPPED": "Un rôle de vérification n'a aucune personne éligible associée ; résolvez l'affectation avant de soumettre.",
       "ROLE_FORBIDDEN": "Un rôle de contrôle n'est pas autorisé à contrôler cette étape.",
-      "EVIDENCE_REQUIRED": "Des preuves sont requises avant d'approuver cette étape.",
+      "EVIDENCE_REQUIRED": "Une preuve est requise avant de soumettre ce contrôle d'étape.",
       "GATE_PENDING": "Le contrôle d'étape attend encore une décision.",
       "RATE_LIMIT": "Trop de requêtes. Patientez un instant et réessayez.",
       "SYNC_UNAVAILABLE": "Les contrôles d'étape sont temporairement indisponibles. Réessayez plus tard."
-    }
+    },
+    "emptyActive": "Aucun contrôle d'étape actif",
+    "emptyActiveDesc": "Les contrôles d'étape actifs en attente d'un vérificateur apparaissent ici.",
+    "emptySubmitted": "Vous n'avez soumis aucun contrôle d'étape",
+    "emptySubmittedDesc": "Les contrôles d'étape que vous avez soumis directement ou via un agent apparaissent ici."
   }
 }

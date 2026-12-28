@@ -57,6 +57,11 @@ vi.mock("@multica/core/collab/gates-api", async (importOriginal) => {
         current().submitGate(input, options),
       voteGate: (id: string, input: CollabGateVoteInput, options: Parameters<typeof actual.collabGateApi.voteGate>[2]) =>
         current().voteGate(id, input, options),
+      reopenGate: (
+        id: string,
+        input: Parameters<typeof actual.collabGateApi.reopenGate>[1],
+        options: Parameters<typeof actual.collabGateApi.reopenGate>[2],
+      ) => current().reopenGate(id, input, options),
     },
   };
 });
@@ -74,6 +79,7 @@ function role(
     candidates: [],
     source: "project",
     mode: "all",
+    policy_rev: 0,
     exempt: false,
     blocked_reason: null,
     votes: [],
@@ -83,15 +89,22 @@ function role(
 
 function vote(overrides: Partial<GateVote> = {}): GateVote {
   return {
-    actor_id: QA_USER_ID,
-    actor_kind: "user",
-    actor_name: "QA User",
+    id: "vote-1",
+    gate_id: "gate-1",
+    user_id: QA_USER_ID,
+    actual_checker: QA_USER_ID,
     role: "tech_manager",
     result: "pass",
     reason: "",
     return_to: "",
     round: 1,
+    separation_of_duties: true,
+    separation_of_duties_override: false,
+    separation_of_duties_override_basis: null,
     voted_at: "2026-01-01T00:00:00.000Z",
+    actor_id: QA_USER_ID,
+    actor_kind: "user",
+    actor_name: "QA User",
     ...overrides,
   };
 }
@@ -218,6 +231,8 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
     ]);
     renderPage({ actorKind: "agent", userId: AGENT_ID });
 
+    expect(await screen.findByText("No stage checks await you")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "All records" }));
     expect(await screen.findByText("Architecture review")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pass" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Return" })).toBeNull();
@@ -236,7 +251,7 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
     ).toBeInTheDocument();
     expect(
       within(dialog).getByText(
-        "Evidence is required for this gate. Return the submission with a comment or resubmit with evidence attached.",
+        "This gate requires evidence. Attach evidence when submitting; a missing proof is rejected before a check opens.",
       ),
     ).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Pass" })).toBeNull();
@@ -299,7 +314,7 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
     expect(within(dialog).getByText("Exempt from stage check")).toBeInTheDocument();
     expect(
       within(dialog).getByText(
-        "This gate passed automatically. Basis: Exempt. The configuration basis and event are kept on the record.",
+        "This gate was exempted by whole-gate template configuration. Basis: Template exemption. The event is kept on the record.",
       ),
     ).toBeInTheDocument();
     await closeDialog(dialog);
@@ -337,6 +352,8 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
     ]);
     const view = renderPage();
 
+    expect(await screen.findByText("No stage checks await you")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "All records" }));
     expect(await screen.findByText("SOD stage")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pass" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "View" }));
@@ -367,18 +384,48 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
     await user.click(screen.getByRole("button", { name: "Pass" }));
     dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Pass stage check")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Separation of duties is disabled; you are the actual executor"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "An explicit reason is required. The vote records the actual checker, the disabled separation-of-duties setting, and the override basis.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Submit decision" }));
+    expect(
+      await within(dialog).findByText(
+        "A reason is required when the actual executor confirms with separation of duties disabled.",
+      ),
+    ).toBeInTheDocument();
+    expect(mock.calls.some((call) => call.method === "voteGate")).toBe(false);
+    await user.type(
+      within(dialog).getByLabelText("Comment"),
+      "Explicit same-person confirmation",
+    );
     await user.click(within(dialog).getByRole("button", { name: "Submit decision" }));
     await waitFor(() =>
       expect(mock.calls.some((call) => call.method === "voteGate")).toBe(true),
     );
+    const voteCall = mock.calls.find((call) => call.method === "voteGate")!;
+    expect(voteCall.input).toEqual({
+      result: "pass",
+      reason: "Explicit same-person confirmation",
+    });
     const saved = mock.records.find((record) => record.id === "id-sod-off")!;
     expect(saved.result).toBe("passed");
     expect(saved.decided_by).toBe(QA_USER_ID);
     expect(saved.roles[0]!.votes).toHaveLength(1);
+    expect(saved.roles[0]!.votes[0]).toMatchObject({
+      actual_checker: QA_USER_ID,
+      separation_of_duties: false,
+      separation_of_duties_override: true,
+      separation_of_duties_override_basis: "stage_gate.separation_of_duties=false",
+    });
     await waitFor(() =>
       expect(
         screen.getByText(
-          "Separation of duties is disabled for this gate. The person who submitted this stage may also check it; the actual checker is recorded.",
+          "Separation of duties is disabled for this gate. The actual executor may check it with an explicit reason; the actual checker and override basis are recorded.",
         ),
       ).toBeInTheDocument(),
     );
@@ -386,7 +433,7 @@ describe("CollabChecksPage identity, evidence and role alerts", () => {
 });
 
 describe("CollabChecksPage vote actions", () => {
-  it("requires evidence for pass when the gate requires it and records the pass proof", async () => {
+  it("allows passing with optional decision evidence and shows the missing-evidence alert", async () => {
     const user = userEvent.setup();
     const mock = makeMock({ nextStage: "development" });
     mock.seed([
@@ -395,41 +442,36 @@ describe("CollabChecksPage vote actions", () => {
         stage: "arch_review",
         stageName: "Architecture review",
         roles: [role("tech_manager", [QA_USER_ID])],
-        snapshot: { evidence_required: true },
+        snapshot: {
+          evidence_required: true,
+          stage_order: ["arch_review", "development"],
+        },
       }),
     ]);
     renderPage();
 
     expect(await screen.findByText("Architecture review")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Pass" }));
-    const dialog = await screen.findByRole("dialog");
+    await user.click(screen.getByRole("button", { name: "View" }));
+    let dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByText(
-        "Evidence is required for this gate. Return the submission with a comment or resubmit with evidence attached.",
+        "This gate requires evidence. Attach evidence when submitting; a missing proof is rejected before a check opens.",
       ),
     ).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Submit decision" }));
-    expect(
-      await within(dialog).findByText(
-        "Attach an evidence reference or return the submission.",
-      ),
-    ).toBeInTheDocument();
-    expect(mock.calls.some((call) => call.method === "voteGate")).toBe(false);
+    const closeButtons = within(dialog).getAllByRole("button", { name: "Close" });
+    await user.click(closeButtons[closeButtons.length - 1]!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    await user.type(
-      within(dialog).getByLabelText("Evidence reference"),
-      "https://example.test/evidence/1",
-    );
+    await user.click(screen.getByRole("button", { name: "Pass" }));
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Comment (optional)")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Submit decision" }));
 
     await waitFor(() =>
       expect(mock.calls.some((call) => call.method === "voteGate")).toBe(true),
     );
     const call = mock.calls.find((entry) => entry.method === "voteGate")!;
-    expect(call.input).toEqual({
-      result: "pass",
-      proof: { type: "link", ref: "https://example.test/evidence/1", note: "" },
-    });
+    expect(call.input).toEqual({ result: "pass" });
     expect(call.options).toMatchObject({ rev: 1 });
     expect(call.options?.idempotencyKey).toBeTruthy();
     const saved = mock.records.find((record) => record.id === "id-evidence")!;
@@ -440,7 +482,6 @@ describe("CollabChecksPage vote actions", () => {
       expect(screen.getByText("Next stage")).toBeInTheDocument(),
     );
     expect(screen.getByText("development")).toBeInTheDocument();
-    expect(screen.getAllByText("https://example.test/evidence/1").length).toBeGreaterThan(0);
   });
 
   it("validates return comments, supports returning to the previous stage, and records a proof", async () => {
@@ -590,6 +631,8 @@ describe("CollabChecksPage vote actions", () => {
     ]);
     renderPage();
 
+    expect(await screen.findByText("No stage checks await you")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "All records" }));
     expect(await screen.findByText("Architecture review")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pass" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "View" }));
@@ -606,6 +649,7 @@ describe("CollabChecksPage submit deliverables", () => {
   it("validates submit fields and lets an agent submit while leaving the human check pending", async () => {
     const user = userEvent.setup();
     const scope = SCOPE;
+    const reqId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const config = {
       ...emptyTemplateConfig(scope),
       type: "feature",
@@ -647,9 +691,29 @@ describe("CollabChecksPage submit deliverables", () => {
 
     await user.type(within(dialog).getByLabelText("Subject ID"), "req-1");
     await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
-    expect(await within(dialog).findByText("Enter a stage identifier.")).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText("Enter a canonical lowercase requirement UUID."),
+    ).toBeInTheDocument();
+
+    const subjectInput = within(dialog).getByLabelText("Subject ID");
+    await user.clear(subjectInput);
+    await user.type(subjectInput, reqId);
+    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
+    expect(
+      await within(dialog).findByText("Enter a stage identifier."),
+    ).toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText("Stage"), "arch_review");
+    const executorInput = within(dialog).getByLabelText("Actual executor user ID (optional)");
+    await user.type(executorInput, "not-a-uuid");
+    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
+    expect(
+      await within(dialog).findByText(
+        "Enter a canonical lowercase UUID for the actual executor.",
+      ),
+    ).toBeInTheDocument();
+    await user.clear(executorInput);
+
     await user.type(
       within(dialog).getByLabelText("Evidence reference"),
       "https://example.test/pr/42",
@@ -663,7 +727,7 @@ describe("CollabChecksPage submit deliverables", () => {
     const call = mock.calls.find((entry) => entry.method === "submitGate")!;
     expect(call.input).toEqual({
       scope: { kind: "workspace", tenant_id: "t1", workspace_id: "ws1", project_id: null },
-      subject: { kind: "requirement", id: "req-1" },
+      subject: { kind: "requirement", id: reqId },
       stage: "arch_review",
       proof: { type: "link", ref: "https://example.test/pr/42", note: "PR 42" },
     } as CollabGateSubmitInput);
@@ -673,11 +737,12 @@ describe("CollabChecksPage submit deliverables", () => {
     const created = mock.records[0]!;
     expect(created.result).toBe("pending");
     expect(created.submitted_by).toMatchObject({ kind: "agent", id: AGENT_ID });
+    expect(created.actual_executor_user_id).toBeNull();
     expect(created.evidence).toHaveLength(1);
     expect(created.roles[0]).toMatchObject({ role: "tech_manager", users: [QA_USER_ID] });
 
     const detail = await screen.findByRole("dialog");
-    expect(within(detail).getByText("Agent submitted")).toBeInTheDocument();
+    expect(within(detail).getByText("Not recorded")).toBeInTheDocument();
     expect(within(detail).queryByRole("button", { name: "Pass" })).toBeNull();
   });
 });
@@ -719,3 +784,130 @@ describe("CollabChecksPage permissions", () => {
   });
 });
 
+
+describe("CollabChecksPage sequential order and paused rounds", () => {
+  it("shows sequential order hints and the late-turn wait alert", async () => {
+    const user = userEvent.setup();
+    const mock = makeMock();
+    mock.seed([
+      mockGateRecord("id-seq-ready", {
+        scope: SCOPE,
+        stage: "arch_review",
+        stageName: "Seq ready",
+        roles: [
+          role("tech_manager", [QA_USER_ID], { mode: "sequential" }),
+          role("dev_lead", [OTHER_USER_ID], { mode: "sequential" }),
+        ],
+        snapshot: { countersign_mode: "sequential" },
+      }),
+      mockGateRecord("id-seq-wait", {
+        scope: SCOPE,
+        stage: "design_review",
+        stageName: "Seq wait",
+        roles: [
+          role("tech_manager", [OTHER_USER_ID, QA_USER_ID], { mode: "sequential" }),
+        ],
+        snapshot: { countersign_mode: "sequential" },
+      }),
+    ]);
+    renderPage();
+
+    expect(await screen.findByText("Seq ready")).toBeInTheDocument();
+    expect(screen.queryByText("Seq wait")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "View" }));
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Sequential countersign")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "Checkers must act in the frozen sequential order. This order applies to pass, return, and reject decisions.",
+      ),
+    ).toBeInTheDocument();
+    const closeButtons = within(dialog).getAllByRole("button", { name: "Close" });
+    await user.click(closeButtons[closeButtons.length - 1]!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Return" }));
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Return submission")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "Sequential order applies to pass, return, and reject decisions; late-order actions are rejected.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByRole("tab", { name: "All records" }));
+    expect(await screen.findByText("Seq wait")).toBeInTheDocument();
+    const waitRow = screen.getByText("Seq wait").closest("tr")!;
+    expect(within(waitRow).queryByRole("button", { name: "Pass" })).toBeNull();
+    await user.click(within(waitRow).getByRole("button", { name: "View" }));
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("It is not your turn in the sequential countersign order yet."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the paused alert and reopens a new round when allowed", async () => {
+    const user = userEvent.setup();
+    const mock = makeMock({ roleUsers: { tech_manager: [QA_USER_ID] } });
+    mock.seed([
+      mockGateRecord("id-paused", {
+        scope: SCOPE,
+        stage: "arch_review",
+        stageName: "Architecture review",
+        result: "paused",
+        submittedBy: { kind: "user", id: OTHER_USER_ID, name: "Other User" },
+        actualExecutorUserId: OTHER_USER_ID,
+        rolesConfig: ["tech_manager"],
+        roleUsers: { tech_manager: [QA_USER_ID] },
+        snapshot: { stage_order: ["arch_review"] },
+      }),
+    ]);
+    renderPage();
+
+    expect(await screen.findByText("No stage checks await you")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "All records" }));
+    expect(await screen.findByText("Architecture review")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const detail = await screen.findByRole("dialog");
+    expect(within(detail).getByText("Stage check paused")).toBeInTheDocument();
+    expect(
+      within(detail).getByText(
+        "A checker lost eligibility while this check was active. An authorized user can reopen a new round with a refreshed checker roster; old rounds and votes stay as history.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      await within(detail).findByRole("button", { name: "Reopen stage check" }),
+    );
+    const reopen = await screen.findByText("Reopen stage check round");
+    const reopenDialog = reopen.closest("[role='dialog']") as HTMLElement;
+    expect(
+      within(reopenDialog).getByText(
+        "Open a new round for Architecture review with a refreshed checker roster.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(reopenDialog).getByText(
+        "The preserved actual executor is kept, and previous rounds and votes remain immutable history.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(reopenDialog).getByRole("button", { name: "Reopen round" }));
+
+    await waitFor(() =>
+      expect(mock.calls.some((call) => call.method === "reopenGate")).toBe(true),
+    );
+    const call = mock.calls.find((entry) => entry.method === "reopenGate")!;
+    expect(call.id).toBe("id-paused");
+    expect(call.options).toMatchObject({ rev: 1 });
+    expect(call.options?.idempotencyKey).toBeTruthy();
+    await waitFor(() => expect(mock.records).toHaveLength(2));
+    const reopened = mock.records.find((record) => record.id !== "id-paused")!;
+    expect(reopened.round).toBe(2);
+    expect(reopened.previous_gate_id).toBe("id-paused");
+    expect(reopened.actual_executor_user_id).toBe(OTHER_USER_ID);
+    expect(reopened.status).toBe("pending");
+    const old = mock.records.find((record) => record.id === "id-paused")!;
+    expect(old.status).toBe("paused");
+  });
+});

@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "ステージチェックはステージ境界でのみ実行され、既定で有効になり、確認者と内容を記録します。無効なゲートは免除として自動承認され、設定根拠とイベントが記録されます。Agent は証跡を提出できますが、人が行うステージチェックを確認できません。"
+    "policySummary": "ステージチェックはステージ境界でのみ実行され、既定で有効になり、ラウンドごとにテンプレート設定と解決済み確認者を凍結します。無効または未設定のステージは自動免除されず拒否されます。テンプレートのゲート全体免除（証跡検証後）のみが免除記録を作成します。Agent は成果物を提出できますが、人の確認は代行できません。順次回覧の順序は差し戻しと却下にも適用されます。"
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "更新",
     "submit": "成果物を提出",
     "views": {
-      "pending": "自分の確認待ち",
+      "to_me": "自分の確認待ち",
+      "pending": "進行中のすべて",
+      "submitted": "自分が提出したもの",
       "all": "すべての記録"
     },
     "statusFilter": "ステータス",
@@ -415,7 +417,10 @@
       "passed": "承認済み",
       "returned": "差し戻し済み",
       "rejected": "却下済み",
-      "exempt": "免除"
+      "exempt": "免除",
+      "partially_passed": "一部承認",
+      "paused": "一時停止",
+      "superseded": "置き換え済み"
     },
     "voteResults": {
       "pass": "承認",
@@ -448,7 +453,9 @@
       "binding": "バインディング",
       "nomination": "指名",
       "disabled": "ゲート無効",
-      "template": "テンプレート"
+      "template": "テンプレート",
+      "votes": "確認者の投票",
+      "template_allow_exempt": "テンプレートによる免除"
     },
     "proofTypes": {
       "file": "ファイル",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Agent としてサインインしています。成果物と証跡は提出できますが、ステージチェックの確認は担当者が行う必要があります。",
       "exemptTitle": "ステージチェック免除",
-      "exemptBasis": "このゲートは自動的に承認されました。根拠: {{basis}}。設定根拠とイベントは記録に保持されます。",
+      "exemptBasis": "このゲートはテンプレートのゲート全体免除設定により免除されました。根拠: {{basis}}。イベントは記録に保持されます。",
       "blockedRoleTitle": "ロール {{role}} を解決できません",
       "unmapped": "ロール {{role}} に利用可能な確認者が割り当てられていません。割り当てができるまでチェックを続行できません。",
       "forbidden": "ロール {{role}} はこのステージを確認できません。チェックを続行できません。",
       "sodBlocked": "職務分離により、このステージを提出した {{name}} は確認できません。",
-      "sodOff": "このゲートでは職務分離が無効です。提出者が確認することもできますが、実際の確認者は記録されます。",
+      "sodOff": "このゲートでは職務分離が無効です。実際の実行者も明確な理由を入力すれば確認できます。実際の確認者、無効化された職務分離設定、兼務根拠が記録されます。",
       "agentSubmitted": "Agent による提出です。Agent は人が行うステージチェックを確認できません。",
-      "evidenceMissing": "このゲートには証跡が必要です。コメントを付けて差し戻すか、証跡を添えて再提出してください。",
+      "evidenceMissing": "このゲートには証跡が必要です。提出時に証跡を添付してください。欠落している場合はチェック開始前に拒否されます。",
       "notResolver": "このステージの確認ロールに割り当てられていません。",
       "alreadyVoted": "このステージにはすでに投票済みです。",
       "permissionDeniedTitle": "権限が必要です",
-      "permissionDeniedDesc": "ステージチェック操作には、現在のロールで閲覧または投票が許可されている必要があります。ロール変更後に権限を更新してください。"
+      "permissionDeniedDesc": "ステージチェック操作には、現在のロールで閲覧または投票が許可されている必要があります。ロール変更後に権限を更新してください。",
+      "pausedTitle": "ステージチェックは一時停止中です",
+      "pausedDesc": "確認者の資格が変わったため、このチェックは一時停止しました。権限のあるユーザーは確認者を再解決した新しいラウンドを再開できます。以前のラウンドと投票は履歴として保持されます。",
+      "sequentialTitle": "順次回覧",
+      "sequentialDesc": "確認者は凍結された順序で操作する必要があります。承認、差し戻し、却下のいずれにも適用されます。",
+      "sequentialWait": "まだ順次回覧の順番ではありません。",
+      "sodOverride": "職務分離が無効です。あなたが実際の実行者です",
+      "sodOverrideDesc": "明確な理由が必要です。投票には実際の確認者、無効化された職務分離設定、兼務根拠が記録されます。"
     },
     "detail": {
       "title": "ステージチェック詳細",
@@ -513,7 +527,13 @@
       "submissionRound": "ラウンド {{round}}",
       "noSubmissions": "提出履歴はありません。",
       "close": "閉じる",
-      "noRoles": "この記録には確認ロールがありません。"
+      "noRoles": "この記録には確認ロールがありません。",
+      "effectiveUser": "有効ユーザー",
+      "actualExecutor": "実際の実行者",
+      "notRecorded": "未記録",
+      "returnedStage": "差し戻し先ステージ",
+      "previousRound": "前のラウンド",
+      "sodOverride": "職務分離の兼務"
     },
     "actions": {
       "pass": "承認",
@@ -531,7 +551,7 @@
       "proofType": "証跡の種類",
       "proofRef": "証跡参照",
       "proofNote": "証跡メモ",
-      "proofHint": "承認時は任意です。ゲートで証跡が必須で、証跡が未添付の場合は必須です。",
+      "proofHint": "この判断に対する任意の証跡参照です。",
       "proofRequiredError": "証跡参照を添付するか、提出を差し戻してください。",
       "submitVote": "判断を送信",
       "submitting": "送信中",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "対象 ID を入力してください。",
       "stageRequired": "ステージ識別子を入力してください。",
       "submit": "チェックに提出",
-      "submitSuccess": "ステージチェックに成果物を提出しました"
+      "submitSuccess": "ステージチェックに成果物を提出しました",
+      "sequentialHint": "順次回覧の順序は承認、差し戻し、却下にも適用されます。順序外の操作は拒否されます。",
+      "sodOverrideReasonRequiredError": "職務分離が無効の状態で実際の実行者が確認するには理由が必要です。",
+      "actualExecutor": "実際の実行者ユーザー ID（任意）",
+      "actualExecutorHint": "Agent 提出時に作業を実行した人を指定できます。空欄の場合は人手実行者を記録せず、Agent を実行者として推定しません。",
+      "actualExecutorInvalid": "実際の実行者には小文字の正規 UUID を入力してください。",
+      "subjectIdInvalid": "要件の小文字正規 UUID を入力してください。",
+      "reopen": "再チェック",
+      "reopenTitle": "ステージチェックのラウンドを再開",
+      "reopenDesc": "{{stage}} の新しいラウンドを開き、確認者を再解決します。",
+      "reopenHint": "元の実際の実行者は保持され、以前のラウンドと投票は不変の履歴として残ります。",
+      "reopenConfirm": "ラウンドを再開",
+      "reopenSuccess": "新しいラウンドでステージチェックを再開しました"
     },
     "errors": {
       "generic": "操作に失敗しました。もう一度お試しください。",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "ステージチェックが見つかりませんでした。",
       "REV_CONFLICT": "記録が変更されました。更新して確認してから再試行してください。",
       "KEY_REUSED": "このリクエストキーは別の提出で使用済みです。",
-      "INVALID_EDGE": "現在の状態ではこのステージをチェックできません。",
-      "ROLE_UNMAPPED": "確認ロールに利用可能な担当者が割り当てられていません。",
+      "INVALID_EDGE": "現在の状態ではこのステージチェックを提出または判断できません（ステージ順序、一時停止、重複提出、設定を確認してください）。",
+      "ROLE_UNMAPPED": "確認ロールに有効な担当者が割り当てられていません。割り当てを解決してから提出してください。",
       "ROLE_FORBIDDEN": "確認ロールはこのステージを確認できません。",
-      "EVIDENCE_REQUIRED": "このステージを承認するには証跡が必要です。",
+      "EVIDENCE_REQUIRED": "このステージチェックを提出する前に証跡が必要です。",
       "GATE_PENDING": "ステージチェックはまだ判断待ちです。",
       "RATE_LIMIT": "リクエストが多すぎます。少し待って再試行してください。",
       "SYNC_UNAVAILABLE": "ステージチェックは一時的に利用できません。後でもう一度お試しください。"
-    }
+    },
+    "emptyActive": "進行中のステージチェックはありません",
+    "emptyActiveDesc": "確認者待ちの進行中のステージチェックがここに表示されます。",
+    "emptySubmitted": "提出したステージチェックはありません",
+    "emptySubmittedDesc": "直接または Agent 経由で提出したステージチェックがここに表示されます。"
   }
 }

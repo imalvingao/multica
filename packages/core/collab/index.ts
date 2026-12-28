@@ -29,8 +29,10 @@ export {
   useArchiveActiveCollabTemplate,
   useSubmitCollabGate,
   useVoteCollabGate,
+  useReopenCollabGate,
 } from "./mutations";
 export type {
   SubmitCollabGateVariables,
   VoteCollabGateVariables,
+  ReopenCollabGateVariables,
 } from "./mutations";

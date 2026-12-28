@@ -30,7 +30,11 @@ export function gateResultBadgeVariant(result: GateRecord["result"]): GateBadgeV
     case "rejected":
       return "destructive";
     case "returned":
+    case "partially_passed":
+    case "paused":
       return "warning";
+    case "superseded":
+      return "neutral";
     case "pending":
     default:
       return "warning";
@@ -63,7 +67,15 @@ export function gateRoleStatusLabel(
   role: GateRoleState,
 ): string {
   const status = gateRoleStatus(record, role);
-  if (status === "pending" && record.result === "returned" && role.votes.some((vote) => vote.result === "return")) {
+  if (
+    status === "pending" &&
+    (record.result === "returned" || record.result === "rejected") &&
+    role.votes.some(
+      (vote) =>
+        vote.round === record.round &&
+        (vote.result === "return" || vote.result === "reject"),
+    )
+  ) {
     return text("checks.roleStatus.failed");
   }
   return text(`checks.roleStatus.${status}`);

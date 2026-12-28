@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "階段檢查僅在階段邊界觸發，預設啟用，並記錄檢查人與結論。停用的階段檢查按免檢查自動通過，並保留設定依據與事件。Agent 可提交證據，但不能代替人工確認階段檢查。"
+    "policySummary": "階段檢查僅在階段邊界觸發，預設啟用，並依輪次凍結範本設定與解析出的檢查人。停用或未設定的階段會被拒絕，不會自動免檢查；只有範本整門顯式免檢查（且通過證據檢核）才會產生免檢查記錄。Agent 可提交產出，但不能代替人工確認；順序會簽同樣約束退回和拒絕。"
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "重新整理",
     "submit": "提交階段產出",
     "views": {
-      "pending": "待我檢查",
+      "to_me": "待我檢查",
+      "pending": "全部進行中",
+      "submitted": "我提交的",
       "all": "全部記錄"
     },
     "statusFilter": "狀態",
@@ -415,7 +417,10 @@
       "passed": "已通過",
       "returned": "已退回",
       "rejected": "已拒絕",
-      "exempt": "免檢查"
+      "exempt": "免檢查",
+      "partially_passed": "部分通過",
+      "paused": "已暫停",
+      "superseded": "已被替代"
     },
     "voteResults": {
       "pass": "通過",
@@ -448,7 +453,9 @@
       "binding": "綁定關係",
       "nomination": "提名",
       "disabled": "階段檢查已停用",
-      "template": "範本"
+      "template": "範本",
+      "votes": "檢查人投票",
+      "template_allow_exempt": "範本免檢查"
     },
     "proofTypes": {
       "file": "檔案",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "目前為 Agent 身分：可以提交產出和證據，但階段檢查必須由人工確認。",
       "exemptTitle": "免檢查通過",
-      "exemptBasis": "此階段檢查已自動通過。依據：{{basis}}。設定依據與事件已保留在記錄中。",
+      "exemptBasis": "此階段檢查依範本整門免檢查設定豁免。依據：{{basis}}。事件已保留在記錄中。",
       "blockedRoleTitle": "角色 {{role}} 無法解析",
       "unmapped": "角色 {{role}} 沒有可用的檢查人對應，檢查暫時無法繼續。",
       "forbidden": "角色 {{role}} 不允許檢查此階段，檢查暫時無法繼續。",
       "sodBlocked": "職責分離限制：提交人 {{name}} 不能檢查自己提交的階段。",
-      "sodOff": "此階段檢查關閉了職責分離。提交人可以同時檢查，系統會記錄實際檢查人。",
+      "sodOff": "此階段檢查關閉了職責分離。實際執行人可以檢查，但必須填寫明確原因；系統會記錄實際檢查人、關閉的職責分離設定及兼任依據。",
       "agentSubmitted": "由 Agent 提交。Agent 不能代替人工確認階段檢查。",
-      "evidenceMissing": "此階段檢查要求提交證據。請附意見退回，或要求補充證據後重新提交。",
+      "evidenceMissing": "此階段檢查要求提交證據。提交時必須附帶證據；缺少證據會在建立檢查前被拒絕。",
       "notResolver": "你未被對應到該階段的任何檢查角色。",
       "alreadyVoted": "你已在此階段完成投票。",
       "permissionDeniedTitle": "需要權限",
-      "permissionDeniedDesc": "執行階段檢查操作需要目前角色具備讀取或投票權限。角色變更後請重新整理權限。"
+      "permissionDeniedDesc": "執行階段檢查操作需要目前角色具備讀取或投票權限。角色變更後請重新整理權限。",
+      "pausedTitle": "階段檢查已暫停",
+      "pausedDesc": "檢查人資格發生變化，目前檢查已暫停。有權限的使用者可重新檢查並建立新一輪檢查，重新解析檢查人；舊輪次和投票保留為不可變歷史。",
+      "sequentialTitle": "順序會簽",
+      "sequentialDesc": "檢查人必須依凍結順序操作；通過、退回和拒絕均受順序約束。",
+      "sequentialWait": "尚未輪到你依順序會簽。",
+      "sodOverride": "職責分離已關閉；你同時是實際執行人",
+      "sodOverrideDesc": "必須填寫明確原因。投票會記錄實際檢查人、關閉的職責分離設定及兼任依據。"
     },
     "detail": {
       "title": "階段檢查詳情",
@@ -513,7 +527,13 @@
       "submissionRound": "第 {{round}} 輪",
       "noSubmissions": "暫無提交歷史。",
       "close": "關閉",
-      "noRoles": "此記錄沒有檢查角色。"
+      "noRoles": "此記錄沒有檢查角色。",
+      "effectiveUser": "生效使用者",
+      "actualExecutor": "實際執行人",
+      "notRecorded": "未記錄",
+      "returnedStage": "退回到階段",
+      "previousRound": "上一輪次",
+      "sodOverride": "職責分離兼任"
     },
     "actions": {
       "pass": "通過",
@@ -531,7 +551,7 @@
       "proofType": "證據類型",
       "proofRef": "證據參照",
       "proofNote": "證據說明",
-      "proofHint": "通過時選填；階段檢查要求證據且目前未附證據時必填。",
+      "proofHint": "本次結論的選填證據參照。",
       "proofRequiredError": "請附證據參照，或將本次提交退回。",
       "submitVote": "提交結論",
       "submitting": "提交中",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "請輸入對象 ID。",
       "stageRequired": "請輸入階段識別碼。",
       "submit": "提交檢查",
-      "submitSuccess": "已提交階段產出，等待階段檢查"
+      "submitSuccess": "已提交階段產出，等待階段檢查",
+      "sequentialHint": "順序會簽同樣適用於通過、退回和拒絕；未依順序的操作會被拒絕。",
+      "sodOverrideReasonRequiredError": "實際執行人在職責分離關閉時確認，必須填寫原因。",
+      "actualExecutor": "實際執行人使用者 ID（選填）",
+      "actualExecutorHint": "Agent 提交時可填寫實際執行工作的人員。留空表示不記錄人工執行人；不會把 Agent 推斷為執行人。",
+      "actualExecutorInvalid": "請輸入規範的小寫 UUID 作為實際執行人。",
+      "subjectIdInvalid": "請輸入規範的小寫需求 UUID。",
+      "reopen": "重新檢查",
+      "reopenTitle": "重新開啟階段檢查輪次",
+      "reopenDesc": "為 {{stage}} 開啟新一輪檢查並重新解析檢查人。",
+      "reopenHint": "保留原實際執行人；之前輪次和投票維持不可變歷史。",
+      "reopenConfirm": "重新開啟",
+      "reopenSuccess": "已重新開啟新一輪階段檢查"
     },
     "errors": {
       "generic": "操作失敗，請重試。",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "找不到此階段檢查記錄。",
       "REV_CONFLICT": "記錄已變更，請重新整理並核對後重試。",
       "KEY_REUSED": "此請求鍵已用於其他提交，請重新整理後重試。",
-      "INVALID_EDGE": "目前狀態下不能執行此階段檢查操作。",
-      "ROLE_UNMAPPED": "檢查角色沒有可用的檢查人對應。",
+      "INVALID_EDGE": "目前狀態下無法提交或判定此階段檢查（請檢查階段順序、暫停狀態、重複提交或設定）。",
+      "ROLE_UNMAPPED": "檢查角色沒有可用的檢查人對應；請先補齊對應再提交。",
       "ROLE_FORBIDDEN": "檢查角色不允許檢查此階段。",
-      "EVIDENCE_REQUIRED": "通過此階段前必須提交證據。",
+      "EVIDENCE_REQUIRED": "提交此階段檢查前必須提供證據。",
       "GATE_PENDING": "階段檢查仍在等待結論。",
       "RATE_LIMIT": "請求過於頻繁，請稍後重試。",
       "SYNC_UNAVAILABLE": "階段檢查暫時不可用，請稍後重試。"
-    }
+    },
+    "emptyActive": "暫無進行中的階段檢查",
+    "emptyActiveDesc": "所有等待檢查人處理的進行中階段檢查會顯示在這裡。",
+    "emptySubmitted": "你尚未提交過階段檢查",
+    "emptySubmittedDesc": "你直接提交或透過 Agent 提交的階段檢查會顯示在這裡。"
   }
 }

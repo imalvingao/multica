@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "Los controles de etapa se ejecutan solo en los límites de etapa, están habilitados de forma predeterminada y registran quién revisó qué. Una compuerta desactivada queda exenta y se aprueba automáticamente registrando su base de configuración y el evento. Los agentes pueden enviar evidencias, pero no confirmar un control de etapa humano."
+    "policySummary": "Los controles de etapa solo se ejecutan en los límites de etapa, están habilitados por defecto y congelan por ronda la configuración de plantilla y los revisores resueltos. Las etapas deshabilitadas o no configuradas se rechazan en lugar de exentarse automáticamente; solo la exención total de plantilla (tras validar la evidencia) crea un registro exento. Los agentes pueden enviar entregables pero no confirmar un control humano; el orden secuencial también aplica a devolver y rechazar."
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "Actualizar",
     "submit": "Enviar entregables",
     "views": {
-      "pending": "Pendientes de mi control",
+      "to_me": "Pendiente de mi revisión",
+      "pending": "Todos activos",
+      "submitted": "Enviados por mí",
       "all": "Todos los registros"
     },
     "statusFilter": "Estado",
@@ -415,7 +417,10 @@
       "passed": "Aprobado",
       "returned": "Devuelto",
       "rejected": "Rechazado",
-      "exempt": "Exento"
+      "exempt": "Exento",
+      "partially_passed": "Aprobado parcialmente",
+      "paused": "Pausado",
+      "superseded": "Reemplazado"
     },
     "voteResults": {
       "pass": "Aprobar",
@@ -448,7 +453,9 @@
       "binding": "Vinculación",
       "nomination": "Nominación",
       "disabled": "Compuerta desactivada",
-      "template": "Plantilla"
+      "template": "Plantilla",
+      "votes": "Votos de revisores",
+      "template_allow_exempt": "Exención de plantilla"
     },
     "proofTypes": {
       "file": "Archivo",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Sesión iniciada como agente: puedes enviar entregables y evidencias, pero una persona debe confirmar el control de etapa.",
       "exemptTitle": "Exento de control de etapa",
-      "exemptBasis": "Esta compuerta se aprobó automáticamente. Base: {{basis}}. La base de configuración y el evento se conservan en el registro.",
+      "exemptBasis": "Esta compuerta fue exenta por la configuración de exención total de la plantilla. Base: {{basis}}. El evento se conserva en el registro.",
       "blockedRoleTitle": "No se puede resolver el rol {{role}}",
       "unmapped": "Ningún revisor elegible está asignado al rol {{role}}; el control no puede continuar hasta que exista una asignación.",
       "forbidden": "El rol {{role}} no puede revisar esta etapa; el control no puede continuar.",
       "sodBlocked": "La separación de funciones impide que {{name}}, quien envió esta etapa, la revise.",
-      "sodOff": "La separación de funciones está desactivada para esta compuerta. Quien envió esta etapa también puede revisarla; se registra el revisor real.",
+      "sodOff": "La separación de funciones está desactivada para esta compuerta. El ejecutor real puede revisar con un motivo explícito; se registran el revisor real, la configuración desactivada y la base de la excepción.",
       "agentSubmitted": "Enviado por un agente. Un agente no puede confirmar un control de etapa humano.",
-      "evidenceMissing": "Esta compuerta requiere evidencia. Devuelve el envío con un comentario o vuelve a enviarlo con evidencia adjunta.",
+      "evidenceMissing": "Esta compuerta requiere evidencia. Adjunta evidencia al enviar; una prueba faltante se rechaza antes de crear el control.",
       "notResolver": "No estás asignado a ningún rol de control para esta etapa.",
       "alreadyVoted": "Ya votaste en esta etapa.",
       "permissionDeniedTitle": "Permiso requerido",
-      "permissionDeniedDesc": "Las acciones de control de etapa requieren que el rol actual permita leer o votar. Actualiza los permisos después de cambiar de rol."
+      "permissionDeniedDesc": "Las acciones de control de etapa requieren que el rol actual permita leer o votar. Actualiza los permisos después de cambiar de rol.",
+      "pausedTitle": "Control de etapa pausado",
+      "pausedDesc": "Un revisor perdió elegibilidad mientras el control estaba activo. Un usuario autorizado puede reabrir una nueva ronda con revisores actualizados; las rondas y votos anteriores se conservan como historial.",
+      "sequentialTitle": "Firma secuencial",
+      "sequentialDesc": "Los revisores deben actuar en el orden secuencial congelado. Este orden se aplica a las decisiones de aprobar, devolver y rechazar.",
+      "sequentialWait": "Aún no es tu turno en el orden de firma secuencial.",
+      "sodOverride": "La separación de funciones está desactivada; eres el ejecutor real",
+      "sodOverrideDesc": "Se requiere un motivo explícito. El voto registra el revisor real, la configuración de separación de funciones desactivada y la base de la excepción."
     },
     "detail": {
       "title": "Detalles del control de etapa",
@@ -513,7 +527,13 @@
       "submissionRound": "Ronda {{round}}",
       "noSubmissions": "No hay historial de envíos.",
       "close": "Cerrar",
-      "noRoles": "Este registro no tiene roles de control."
+      "noRoles": "Este registro no tiene roles de control.",
+      "effectiveUser": "Usuario efectivo",
+      "actualExecutor": "Ejecutor real",
+      "notRecorded": "No registrado",
+      "returnedStage": "Etapa devuelta",
+      "previousRound": "Ronda anterior",
+      "sodOverride": "Excepción de separación de funciones"
     },
     "actions": {
       "pass": "Aprobar",
@@ -531,7 +551,7 @@
       "proofType": "Tipo de evidencia",
       "proofRef": "Referencia de evidencia",
       "proofNote": "Nota de evidencia",
-      "proofHint": "Opcional al aprobar; obligatorio cuando la compuerta requiere evidencia y no hay evidencia adjunta.",
+      "proofHint": "Referencia de evidencia opcional para esta decisión.",
       "proofRequiredError": "Adjunta una referencia de evidencia o devuelve el envío.",
       "submitVote": "Enviar decisión",
       "submitting": "Enviando",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "Introduce un ID de objeto.",
       "stageRequired": "Introduce un identificador de etapa.",
       "submit": "Enviar a control",
-      "submitSuccess": "Entregables enviados para control de etapa"
+      "submitSuccess": "Entregables enviados para control de etapa",
+      "sequentialHint": "El orden secuencial se aplica a aprobar, devolver y rechazar; las acciones fuera de orden se rechazan.",
+      "sodOverrideReasonRequiredError": "Se requiere un motivo cuando el ejecutor real confirma con la separación de funciones desactivada.",
+      "actualExecutor": "ID de usuario del ejecutor real (opcional)",
+      "actualExecutorHint": "Los envíos de agentes pueden indicar a la persona que ejecutó el trabajo. Déjalo vacío para no registrar ejecutor humano; el agente nunca se infiere como ejecutor.",
+      "actualExecutorInvalid": "Introduce un UUID canónico en minúsculas para el ejecutor real.",
+      "subjectIdInvalid": "Introduce un UUID canónico en minúsculas del requisito.",
+      "reopen": "Reabrir control de etapa",
+      "reopenTitle": "Reabrir ronda de control de etapa",
+      "reopenDesc": "Abrir una nueva ronda para {{stage}} con revisores actualizados.",
+      "reopenHint": "Se conserva el ejecutor real existente y las rondas y votos anteriores permanecen como historial inmutable.",
+      "reopenConfirm": "Reabrir ronda",
+      "reopenSuccess": "Control de etapa reabierto en una nueva ronda"
     },
     "errors": {
       "generic": "Algo salió mal. Inténtalo de nuevo.",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "No se encontró el control de etapa.",
       "REV_CONFLICT": "El registro cambió. Actualiza y revisa antes de intentarlo de nuevo.",
       "KEY_REUSED": "Esta clave de solicitud ya se usó para otro envío.",
-      "INVALID_EDGE": "Esta etapa no se puede revisar en su estado actual.",
-      "ROLE_UNMAPPED": "Un rol de control no tiene una persona elegible asignada.",
+      "INVALID_EDGE": "Este control de etapa no puede enviarse ni decidirse en su estado actual (revisa el orden de etapas, la pausa, el envío duplicado o la configuración).",
+      "ROLE_UNMAPPED": "Un rol de revisión no tiene una persona elegible asignada; resuelve la asignación antes de enviar.",
       "ROLE_FORBIDDEN": "Un rol de control no puede revisar esta etapa.",
-      "EVIDENCE_REQUIRED": "Se requiere evidencia antes de aprobar esta etapa.",
+      "EVIDENCE_REQUIRED": "Se requiere evidencia antes de enviar este control de etapa.",
       "GATE_PENDING": "El control de etapa aún espera una decisión.",
       "RATE_LIMIT": "Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.",
       "SYNC_UNAVAILABLE": "Los controles de etapa no están disponibles temporalmente. Inténtalo más tarde."
-    }
+    },
+    "emptyActive": "No hay controles de etapa activos",
+    "emptyActiveDesc": "Los controles de etapa activos que esperan un revisor aparecen aquí.",
+    "emptySubmitted": "No has enviado controles de etapa",
+    "emptySubmittedDesc": "Los controles de etapa que enviaste directamente o mediante un agente aparecen aquí."
   }
 }

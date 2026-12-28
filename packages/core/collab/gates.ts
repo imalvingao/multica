@@ -15,12 +15,11 @@ import {
 /**
  * Collaboration v1 stage gate (stage check) types and lenient Zod schemas.
  *
- * Endpoint surface, enums, permissions and human-only rules follow T-00b
- * `docs/collab-v1-contract.md` (§5, §6.1, §8, §9): `GET /gates`,
- * `POST /gates`, `GET /gates/{id}`, `POST /gates/{id}/vote`. Record field
- * inventory follows REQ-MUL-002 §6.2 (Stage Check record) and §7.2. Parsing is
- * lenient on reads so an older/newer server degrades gracefully; writes
- * serialize only documented request fields.
+ * Endpoint surface, enums, permissions and human-only rules follow T-11a
+ * `docs/collab-v1-contract.md` §6.11 (`GET /gates`, `POST /gates`,
+ * `GET /gates/{id}`, `POST /gates/{id}/vote`, `POST /gates/{id}/reopen`).
+ * Parsing is lenient on reads so an older/newer server degrades gracefully;
+ * writes serialize only documented request fields.
  */
 
 export const GATE_VOTE_RESULTS = ["pass", "return", "reject"] as const;
@@ -29,15 +28,23 @@ const GateVoteResultSchema = z.enum(GATE_VOTE_RESULTS).catch("pass");
 
 export const GATE_RECORD_RESULTS = [
   "pending",
+  "partially_passed",
   "passed",
   "returned",
   "rejected",
   "exempt",
+  "paused",
+  "superseded",
 ] as const;
 export type GateRecordResult = (typeof GATE_RECORD_RESULTS)[number];
 const GateRecordResultSchema = z.enum(GATE_RECORD_RESULTS).catch("pending");
 
-export const GATE_SUBJECT_KINDS = ["requirement", "epic", "story"] as const;
+export const GATE_ACTIVE_STATUSES: ReadonlyArray<GateRecordResult> = [
+  "pending",
+  "partially_passed",
+];
+
+export const GATE_SUBJECT_KINDS = ["requirement"] as const;
 export type GateSubjectKind = (typeof GATE_SUBJECT_KINDS)[number];
 const GateSubjectKindSchema = z.enum(GATE_SUBJECT_KINDS).catch("requirement");
 
@@ -57,11 +64,14 @@ export const GATE_ACTOR_KINDS = ["user", "agent"] as const;
 export type GateActorKind = (typeof GATE_ACTOR_KINDS)[number];
 const GateActorKindSchema = z.enum(GATE_ACTOR_KINDS).catch("user");
 
-export const GATE_LIST_VIEWS = ["pending", "all"] as const;
+export const GATE_LIST_VIEWS = ["to_me", "pending", "all", "submitted"] as const;
 export type GateListView = (typeof GATE_LIST_VIEWS)[number];
 
 export const GATE_RETURN_TARGET_OPTIONS = ["current", "previous"] as const;
 export type GateReturnTargetOption = (typeof GATE_RETURN_TARGET_OPTIONS)[number];
+
+export const GATE_EXEMPT_BASIS = "template_allow_exempt";
+export const GATE_SOD_OVERRIDE_BASIS = "stage_gate.separation_of_duties=false";
 
 export const GateProofSchema = z
   .object({
@@ -89,27 +99,53 @@ export const GateSubjectSchema = z
   .loose();
 export type GateSubject = z.infer<typeof GateSubjectSchema>;
 
+const GateConfigSnapshotSchema = TemplateGateSchema.extend({
+  stage_order: stringList,
+});
+export type GateConfigSnapshot = z.infer<typeof GateConfigSnapshotSchema>;
+
+const optionalProofSchema = z
+  .preprocess(
+    (value) =>
+      value && typeof value === "object" && !Array.isArray(value) ? value : undefined,
+    GateProofSchema.optional(),
+  )
+  .optional();
+
 export const GateVoteSchema = z
   .object({
-    actor_id: stringWithDefault(""),
-    actor_kind: GateActorKindSchema,
-    actor_name: stringWithDefault(""),
+    id: stringWithDefault(""),
+    gate_id: stringWithDefault(""),
+    user_id: stringWithDefault(""),
+    actual_checker: stringWithDefault(""),
     role: stringWithDefault(""),
     result: GateVoteResultSchema,
     reason: stringWithDefault(""),
     return_to: stringWithDefault(""),
-    proof: z
-      .preprocess(
-        (value) =>
-          value && typeof value === "object" && !Array.isArray(value) ? value : null,
-        GateProofSchema.nullable(),
-      )
-      .optional(),
+    proof: optionalProofSchema,
     round: numberWithDefault(1),
+    separation_of_duties: boolWithDefault(true),
+    separation_of_duties_override: boolWithDefault(false),
+    separation_of_duties_override_basis: nullableString.optional(),
     voted_at: stringWithDefault(""),
+    // Compatibility aliases filled by normalizeGateVote for the workbench UI.
+    actor_id: stringWithDefault(""),
+    actor_kind: GateActorKindSchema,
+    actor_name: stringWithDefault(""),
   })
   .loose();
 export type GateVote = z.infer<typeof GateVoteSchema>;
+
+export const GateRosterRoleSchema = z
+  .object({
+    role: stringWithDefault(""),
+    users: stringList,
+    source: stringWithDefault(""),
+    mode: stringWithDefault(""),
+    policy_rev: numberWithDefault(0),
+  })
+  .loose();
+export type GateRosterRole = z.infer<typeof GateRosterRoleSchema>;
 
 export const GateRoleStateSchema = z
   .object({
@@ -118,6 +154,7 @@ export const GateRoleStateSchema = z
     candidates: stringList,
     source: stringWithDefault(""),
     mode: stringWithDefault(""),
+    policy_rev: numberWithDefault(0),
     exempt: boolWithDefault(false),
     blocked_reason: nullableString,
     votes: listOf(GateVoteSchema),
@@ -136,13 +173,7 @@ export const GateSubmissionSchema = z
       )
       .optional(),
     submitted_at: stringWithDefault(""),
-    proof: z
-      .preprocess(
-        (value) =>
-          value && typeof value === "object" && !Array.isArray(value) ? value : null,
-        GateProofSchema.nullable(),
-      )
-      .optional(),
+    proof: optionalProofSchema,
     proofs: listOf(GateProofSchema),
   })
   .loose();
@@ -152,6 +183,7 @@ export const GateRecordSchema = z
   .object({
     id: stringWithDefault(""),
     scope: CollabScopeSchema,
+    rev: numberWithDefault(0),
     subject: z.preprocess(
       (value) =>
         value && typeof value === "object" && !Array.isArray(value)
@@ -159,18 +191,52 @@ export const GateRecordSchema = z
           : { kind: "requirement", id: "" },
       GateSubjectSchema,
     ),
-    subject_title: stringWithDefault(""),
     stage: stringWithDefault(""),
+    name: stringWithDefault(""),
     stage_name: stringWithDefault(""),
+    subject_title: stringWithDefault(""),
     requirement_id: nullableString.optional(),
     template_id: stringWithDefault(""),
     template_version: numberWithDefault(0),
     template_rev: numberWithDefault(0),
+    status: z.preprocess(
+      (value) => selectorString(value, "status") ?? "pending",
+      GateRecordResultSchema,
+    ),
+    config: z.preprocess(
+      (value) =>
+        value && typeof value === "object" && !Array.isArray(value) ? value : {},
+      GateConfigSnapshotSchema,
+    ),
     snapshot: z.preprocess(
       (value) =>
         value && typeof value === "object" && !Array.isArray(value) ? value : {},
-      TemplateGateSchema,
+      GateConfigSnapshotSchema,
     ),
+    roster: listOf(GateRosterRoleSchema),
+    checkers: stringList,
+    votes: listOf(GateVoteSchema),
+    proof: optionalProofSchema,
+    submitted_by: z
+      .preprocess(
+        (value) => actorFromUnknown(value),
+        GateActorSchema.nullable(),
+      )
+      .optional(),
+    submitted_by_kind: GateActorKindSchema,
+    submitted_by_user: nullableString.optional(),
+    actual_executor_user_id: nullableString.optional(),
+    return_to: stringWithDefault(""),
+    returned_stage: stringWithDefault(""),
+    next_executable_stage: stringWithDefault(""),
+    outcome_reason: stringWithDefault(""),
+    previous_gate_id: nullableString.optional(),
+    decided_by: nullableString,
+    decided_at: nullableString,
+    created_by: stringWithDefault(""),
+    updated_by: stringWithDefault(""),
+    created_at: stringWithDefault(""),
+    updated_at: stringWithDefault(""),
     round: z.preprocess(
       (value) =>
         typeof value === "number" && Number.isFinite(value)
@@ -185,7 +251,9 @@ export const GateRecordSchema = z
       GateRecordResultSchema,
     ),
     source: stringWithDefault(""),
+    basis: stringWithDefault(""),
     allow_basis: stringWithDefault(""),
+    exempt: boolWithDefault(false),
     roles: listOf(
       z.preprocess(
         (value) => (typeof value === "string" ? { role: value } : value),
@@ -196,28 +264,16 @@ export const GateRecordSchema = z
       (value) => (Array.isArray(value) ? value : []),
       z.array(GateSubmissionSchema).default([]),
     ),
-    submitted_by: z
-      .preprocess(
-        (value) => actorFromUnknown(value),
-        GateActorSchema.nullable(),
-      )
-      .optional(),
     submitted_at: nullableString,
-    decided_by: nullableString,
-    decided_at: nullableString,
     reason: stringWithDefault(""),
     opinion: stringWithDefault(""),
-    return_to: stringWithDefault(""),
     next_stage: stringWithDefault(""),
     separation_of_duties: boolWithDefault(true),
     evidence: z.preprocess(
       (value) => evidenceFromUnknown(value),
       z.array(GateProofSchema).default([]),
     ),
-    rev: numberWithDefault(0),
     allowed_actions: stringList,
-    created_at: stringWithDefault(""),
-    updated_at: stringWithDefault(""),
   })
   .loose();
 export type GateRecord = z.infer<typeof GateRecordSchema>;
@@ -243,7 +299,7 @@ export type CollabGateList = z.infer<typeof CollabGateListSchema>;
 export interface CollabGateListParams {
   scope: CollabScope;
   view?: GateListView;
-  status?: GateRecordResult;
+  status?: GateRecordResult | GateRecordResult[];
   stage?: string;
   subjectKind?: GateSubjectKind;
   subjectId?: string;
@@ -256,6 +312,8 @@ export interface CollabGateSubmitInput {
   subject: GateSubject;
   stage: string;
   proof?: GateProof | null;
+  /** Optional executor UUID for agent submissions; never inferred from the agent. */
+  actualExecutorUserId?: string | null;
 }
 
 export interface CollabGateVoteInput {
@@ -263,6 +321,12 @@ export interface CollabGateVoteInput {
   reason?: string;
   returnTo?: GateReturnTargetOption | null;
   proof?: GateProof | null;
+}
+
+export interface CollabGateReopenInput {
+  proof?: GateProof | null;
+  /** May only repeat the paused round's preserved executor; never replace it. */
+  actualExecutorUserId?: string | null;
 }
 
 function selectorString(value: unknown, key: string): string | undefined {
@@ -329,12 +393,15 @@ function parseRawGateRecord(raw: unknown): GateRecord {
   }
   const source = raw as Record<string, unknown>;
   const shaped: Record<string, unknown> = { ...source };
-  if (shaped.snapshot === undefined) {
-    shaped.snapshot =
-      source.snapshot ?? source.gate ?? source.gate_config ?? source.config ?? undefined;
+  const configRaw =
+    source.config ?? source.gate_config ?? source.snapshot ?? source.gate ?? undefined;
+  if (configRaw !== undefined) shaped.config = configRaw;
+  if (shaped.snapshot === undefined) shaped.snapshot = configRaw ?? undefined;
+  if (shaped.status === undefined) {
+    shaped.status = source.status ?? source.result ?? source.conclusion ?? source.outcome;
   }
   if (shaped.result === undefined) {
-    shaped.result = source.result ?? source.conclusion ?? source.status ?? source.outcome;
+    shaped.result = source.result ?? source.status ?? source.conclusion ?? source.outcome;
   }
   if (shaped.round === undefined) {
     shaped.round = source.round ?? source.current_round;
@@ -342,8 +409,14 @@ function parseRawGateRecord(raw: unknown): GateRecord {
   if (shaped.submitted_by === undefined) {
     shaped.submitted_by = source.submitted_by ?? source.submitter ?? null;
   }
+  if (shaped.submitted_by_kind === undefined) {
+    const fromSource = source.submitted_by_kind;
+    const fromActor = rawField(source.submitted_by ?? source.submitter, ["kind", "type"]);
+    if (fromSource === "agent" || fromSource === "user") shaped.submitted_by_kind = fromSource;
+    else if (fromActor === "agent" || fromActor === "user") shaped.submitted_by_kind = fromActor;
+  }
   if (shaped.submitted_at === undefined) {
-    shaped.submitted_at = source.submitted_at ?? source.submitter_at ?? null;
+    shaped.submitted_at = source.submitted_at ?? source.submitter_at ?? source.created_at ?? null;
   }
   if (shaped.decided_by === undefined) {
     shaped.decided_by =
@@ -355,96 +428,245 @@ function parseRawGateRecord(raw: unknown): GateRecord {
   if (shaped.return_to === undefined) {
     shaped.return_to = source.return_to ?? source.return_target ?? "";
   }
+  if (shaped.next_stage === undefined) {
+    shaped.next_stage = source.next_stage ?? source.next_executable_stage ?? "";
+  }
+  if (shaped.allow_basis === undefined) {
+    shaped.allow_basis = source.allow_basis ?? source.basis ?? "";
+  }
+  if (shaped.reason === undefined) {
+    shaped.reason = source.reason ?? source.outcome_reason ?? source.opinion ?? "";
+  }
+  if (shaped.proof === undefined && source.proof) shaped.proof = source.proof;
   if (shaped.evidence === undefined) {
     shaped.evidence = source.evidence ?? source.proofs ?? source.proof ?? [];
   }
-  if (shaped.separation_of_duties === undefined && source.snapshot) {
-    const snapshotMode = rawField(source.snapshot, ["separation_of_duties"]);
+  if (shaped.separation_of_duties === undefined && configRaw) {
+    const snapshotMode = rawField(configRaw, ["separation_of_duties"]);
     if (typeof snapshotMode === "boolean") shaped.separation_of_duties = snapshotMode;
   }
   return GateRecordSchema.parse(shaped);
 }
 
+function normalizeGateVote(vote: GateVote): GateVote {
+  const actorId = (vote.actual_checker || vote.user_id || vote.actor_id).trim();
+  return {
+    ...vote,
+    actor_id: actorId,
+    actor_kind: "user",
+    actor_name: vote.actor_name.trim(),
+    user_id: vote.user_id.trim() || actorId,
+    actual_checker: vote.actual_checker.trim() || actorId,
+    role: vote.role.trim(),
+    reason: vote.reason.trim(),
+    separation_of_duties_override_basis:
+      vote.separation_of_duties_override_basis ?? null,
+  };
+}
+
+function voteRoles(vote: GateVote): string[] {
+  return vote.role
+    .split(",")
+    .map((role) => role.trim())
+    .filter(Boolean);
+}
+
 /**
- * Fill derived fields on a parsed record: snapshot defaults, role states from
- * the snapshot or raw role list, flattened evidence and submitter fallback.
+ * Fill derived fields on a parsed record: config snapshot defaults, role
+ * states from the frozen roster and votes, flattened evidence, submitter and
+ * executor attribution.
  */
 export function normalizeGateRecord(record: GateRecord): GateRecord {
-  const snapshot: TemplateGate = { ...record.snapshot };
-  const snapshotStage = snapshot.stage.trim();
-  if (!snapshotStage) snapshot.stage = record.stage.trim();
-  if (!snapshot.name.trim()) {
-    snapshot.name = record.stage_name.trim() || snapshot.stage || record.stage.trim();
+  const configSource =
+    record.config.stage ||
+    record.config.name ||
+    record.config.roles.length > 0 ||
+    record.config.stage_order.length > 0
+      ? record.config
+      : record.snapshot;
+  const config: GateConfigSnapshot = { ...configSource };
+  const stage = record.stage.trim() || config.stage.trim();
+  config.stage = config.stage.trim() || stage;
+  config.name =
+    config.name.trim() ||
+    record.name.trim() ||
+    record.stage_name.trim() ||
+    config.stage;
+  if (config.stage_order.length === 0 && config.stage) {
+    config.stage_order = [config.stage];
   }
-  const configRoles = snapshot.roles.map((role) => role.trim()).filter(Boolean);
-  let roles: GateRoleState[] = (
-    record.roles as unknown as GateRoleState[]
-  )
-    .map((role) => ({ ...role, role: role.role.trim() }))
-    .filter((role) => role.role.length > 0);
-  if (configRoles.length === 0 && roles.length > 0) {
-    snapshot.roles = [...new Set(roles.map((role) => role.role))];
-  }
-  if (roles.length === 0) {
-    const stageExempt =
-      record.result === "exempt" || record.source === "exempt" || !snapshot.enabled;
-    roles = snapshot.roles
-      .map((role) => role.trim())
-      .filter(Boolean)
-      .map((role) => ({
-        role,
-        users: [] as string[],
-        candidates: [] as string[],
-        source: stageExempt ? "exempt" : record.source,
-        mode: snapshot.countersign_mode,
-        exempt: stageExempt,
-        blocked_reason: null as string | null,
-        votes: [] as GateVote[],
-      }));
-  }
-  roles = roles.map((role) => ({
-    ...role,
-    exempt: role.exempt || record.result === "exempt",
-    mode: role.mode || snapshot.countersign_mode,
-    source: role.source || record.source,
-    blocked_reason: role.blocked_reason ?? null,
-  }));
+  config.stage_order = config.stage_order.map((item) => item.trim()).filter(Boolean);
 
-  const submissions = record.submissions.map((submission) => ({
-    ...submission,
-    round: submission.round > 0 ? submission.round : record.round,
-  }));
+  const status = record.status;
+  const isExempt = status === "exempt" || record.source.trim() === "exempt";
+  const source = record.source.trim() || (isExempt ? "exempt" : "votes");
+
+  const rawVotes =
+    record.votes.length > 0 ? record.votes : record.roles.flatMap((role) => role.votes);
+  const votes = rawVotes.map(normalizeGateVote);
+
+  let roles: GateRoleState[];
+  if (record.roster.length > 0) {
+    roles = record.roster
+      .map((rosterRole) => ({
+        role: rosterRole.role.trim(),
+        users: rosterRole.users,
+        candidates: [] as string[],
+        source: rosterRole.source.trim(),
+        mode: rosterRole.mode.trim() || config.countersign_mode,
+        policy_rev: rosterRole.policy_rev,
+        exempt: false,
+        blocked_reason: null as string | null,
+        votes: votes.filter((vote) => voteRoles(vote).includes(rosterRole.role.trim())),
+      }))
+      .filter((role) => role.role.length > 0);
+  } else {
+    roles = record.roles
+      .map((role) => ({
+        ...role,
+        role: role.role.trim(),
+        mode: role.mode.trim() || config.countersign_mode,
+        source: role.source.trim() || source,
+        exempt: role.exempt || isExempt,
+        blocked_reason: role.blocked_reason ?? null,
+        votes:
+          role.votes.length > 0
+            ? role.votes.map(normalizeGateVote)
+            : votes.filter((vote) => voteRoles(vote).includes(role.role.trim())),
+      }))
+      .filter((role) => role.role.length > 0);
+    if (roles.length === 0 && !isExempt && config.roles.length > 0) {
+      roles = config.roles
+        .map((role) => role.trim())
+        .filter(Boolean)
+        .map((role) => ({
+          role,
+          users: [] as string[],
+          candidates: [] as string[],
+          source: "none",
+          mode: config.countersign_mode,
+          policy_rev: 0,
+          exempt: false,
+          blocked_reason: "ROLE_UNMAPPED" as string | null,
+          votes: [] as GateVote[],
+        }));
+    }
+  }
+
+  let submittedBy = record.submitted_by ?? null;
+  if (submittedBy) {
+    const kind =
+      record.submitted_by_kind === "agent" || record.submitted_by_kind === "user"
+        ? record.submitted_by_kind
+        : submittedBy.kind;
+    submittedBy = {
+      ...submittedBy,
+      kind,
+      id: submittedBy.id.trim(),
+    };
+  } else if (record.created_by.trim()) {
+    submittedBy = {
+      kind: record.submitted_by_kind === "agent" ? "agent" : "user",
+      id: record.created_by.trim(),
+      name: "",
+    };
+  }
+  const submittedByKind: GateActorKind =
+    submittedBy?.kind ?? (record.submitted_by_kind === "agent" ? "agent" : "user");
+  const submittedByUser =
+    (record.submitted_by_user ?? "").trim() ||
+    (submittedByKind === "user" ? (submittedBy?.id ?? "") : "");
+
+  const actualExecutor = (record.actual_executor_user_id ?? "").trim();
+
+  const submissions =
+    record.submissions.length > 0
+      ? record.submissions.map((submission) => ({
+          ...submission,
+          round: submission.round > 0 ? submission.round : record.round,
+        }))
+      : submittedBy
+        ? [
+            {
+              id: `${record.id || "gate"}-r${record.round}`,
+              round: record.round,
+              submitted_by: submittedBy,
+              submitted_at: record.created_at || (record.submitted_at ?? ""),
+              proof: record.proof ?? undefined,
+              proofs: record.proof && record.proof.ref.trim() ? [record.proof] : [],
+            },
+          ]
+        : [];
 
   const submissionEvidence = submissions.flatMap((submission) => {
     const proofs = [...submission.proofs];
     if (submission.proof && submission.proof.ref.trim()) proofs.push(submission.proof);
     return proofs;
   });
-  const voteEvidence = roles.flatMap((role) =>
-    role.votes.flatMap((vote) => (vote.proof && vote.proof.ref.trim() ? [vote.proof] : [])),
+  const voteEvidence = votes.flatMap((vote) =>
+    vote.proof && vote.proof.ref.trim() ? [vote.proof] : [],
   );
-  const evidence = [...record.evidence, ...submissionEvidence, ...voteEvidence].filter(
+  const gateProof = record.proof && record.proof.ref.trim() ? [record.proof] : [];
+  const evidence = [...gateProof, ...record.evidence, ...submissionEvidence, ...voteEvidence].filter(
     (proof, index, all) =>
+      proof.ref.trim() !== "" &&
       all.findIndex((item) => item.type === proof.type && item.ref === proof.ref) === index,
   );
 
-  const lastSubmission = [...submissions]
-    .reverse()
-    .find((submission) => submission.submitted_by)?.submitted_by;
-  const submittedBy = record.submitted_by ?? lastSubmission ?? null;
+  const reason = (record.outcome_reason || record.reason || record.opinion).trim();
+  const basis = (record.basis || record.allow_basis).trim();
+  const nextStage = (record.next_executable_stage || record.next_stage).trim();
+  const stageName =
+    record.stage_name.trim() ||
+    record.name.trim() ||
+    config.name ||
+    stage;
 
   return {
     ...record,
-    stage_name: record.stage_name.trim() || snapshot.name || snapshot.stage || record.stage,
-    snapshot,
+    stage,
+    name: record.name.trim() || stageName,
+    stage_name: stageName,
+    status,
+    result: status,
+    config,
+    snapshot: config,
+    roster:
+      record.roster.length > 0
+        ? record.roster
+        : isExempt
+          ? []
+          : roles.map((role) => ({
+              role: role.role,
+              users: role.users,
+              source: role.source,
+              mode: role.mode,
+              policy_rev: role.policy_rev,
+            })),
+    checkers:
+      record.checkers.length > 0
+        ? record.checkers
+        : roles.flatMap((role) => gateRoleUsers(role)),
+    votes,
     roles,
     submissions,
     submitted_by: submittedBy,
-    reason: record.reason.trim() || record.opinion.trim(),
+    submitted_by_kind: submittedByKind,
+    submitted_by_user: submittedByUser || null,
+    actual_executor_user_id: actualExecutor || null,
+    decided_by: record.decided_by?.trim() || null,
+    decided_at: record.decided_at?.trim() || null,
+    previous_gate_id: record.previous_gate_id?.trim() || null,
+    outcome_reason: reason,
+    reason,
+    basis,
+    allow_basis: basis,
+    next_executable_stage: nextStage,
+    next_stage: nextStage,
+    source,
+    exempt: isExempt,
+    separation_of_duties: config.separation_of_duties,
     evidence,
-    source: record.source || (record.result === "exempt" ? "exempt" : ""),
-    allow_basis:
-      record.allow_basis || (record.result === "exempt" ? "exempt" : ""),
   };
 }
 
@@ -452,7 +674,7 @@ export function makeGateSubject(
   kind: GateSubjectKind,
   id: string,
 ): GateSubject {
-  return { kind, id };
+  return { kind, id: id.trim() };
 }
 
 export function gateProofOf(
@@ -469,18 +691,42 @@ export function isBlankProof(proof: GateProof | null | undefined): boolean {
 
 export function gateIsExempt(record: GateRecord): boolean {
   return (
+    record.status === "exempt" ||
     record.result === "exempt" ||
     record.source === "exempt" ||
-    (record.allow_basis !== "" && record.allow_basis === "exempt")
+    record.exempt
   );
 }
 
 export function gateIsAgentSubmitted(record: GateRecord): boolean {
-  return record.submitted_by?.kind === "agent";
+  return (
+    record.submitted_by_kind === "agent" || record.submitted_by?.kind === "agent"
+  );
 }
 
 export function gateIsPending(record: GateRecord): boolean {
-  return record.result === "pending";
+  return (
+    record.status === "pending" ||
+    record.status === "partially_passed" ||
+    record.result === "pending" ||
+    record.result === "partially_passed"
+  );
+}
+
+export function gateIsPaused(record: GateRecord): boolean {
+  return record.status === "paused" || record.result === "paused";
+}
+
+export function gateIsSequential(record: GateRecord): boolean {
+  return record.config.countersign_mode === "sequential";
+}
+
+export function gateCanReopen(record: GateRecord): boolean {
+  return gateIsPaused(record) && record.allowed_actions.includes("reopen");
+}
+
+export function gateActualExecutor(record: GateRecord): string {
+  return (record.actual_executor_user_id ?? "").trim();
 }
 
 export function gateRoleUsers(role: GateRoleState): string[] {
@@ -494,23 +740,32 @@ export function gateRoleBlockedReason(
 ): string | null {
   if (gateRoleIsExempt(record, role)) return null;
   const reported = role.blocked_reason?.trim();
-  if (reported && reported !== "ROLE_UNMAPPED") return reported;
+  if (reported) return reported;
   if (gateRoleUsers(role).length === 0) return "ROLE_UNMAPPED";
   return null;
 }
 
 export function gateRoleIsExempt(record: GateRecord, role: GateRoleState): boolean {
-  return role.exempt || gateIsExempt(record) || !record.snapshot.enabled;
+  return role.exempt || gateIsExempt(record);
 }
 
 function currentRoundVotes(record: GateRecord, role: GateRoleState): GateVote[] {
   return role.votes.filter((vote) => vote.round === record.round);
 }
 
+function gateAllVotes(record: GateRecord): GateVote[] {
+  if (record.votes.length > 0) return record.votes;
+  return record.roles.flatMap((role) => role.votes);
+}
+
+function currentRoundAllVotes(record: GateRecord): GateVote[] {
+  return gateAllVotes(record).filter((vote) => vote.round === record.round);
+}
+
 export function gateRolePassed(record: GateRecord, role: GateRoleState): boolean {
   if (gateRoleIsExempt(record, role)) return true;
-  if (record.result === "passed") return true;
-  const mode = role.mode || record.snapshot.countersign_mode;
+  if (record.status === "passed" || record.status === "exempt") return true;
+  const mode = role.mode || record.config.countersign_mode;
   const users = gateRoleUsers(role);
   const passVotes = currentRoundVotes(record, role).filter((vote) => vote.result === "pass");
   if (mode === "any") {
@@ -554,31 +809,48 @@ export function gateBlockedRoles(
 }
 
 export function gateMissingEvidence(record: GateRecord): boolean {
-  if (!record.snapshot.evidence_required) return false;
+  if (!record.config.evidence_required) return false;
+  if (record.proof && record.proof.ref.trim() !== "") return false;
   return !record.evidence.some((proof) => proof.ref.trim() !== "");
 }
 
 export function gateSamePersonRestriction(record: GateRecord): boolean {
-  const submitter = record.submitted_by;
-  if (!submitter || submitter.kind !== "user" || !submitter.id) return false;
-  if (!record.snapshot.separation_of_duties) return false;
-  return record.roles.some((role) => gateRoleUsers(role).includes(submitter.id));
+  const executor = gateActualExecutor(record);
+  if (!executor) return false;
+  if (!record.config.separation_of_duties) return false;
+  return record.roles.some((role) => gateRoleUsers(role).includes(executor));
 }
 
 export function gateSelfCheckAllowed(record: GateRecord): boolean {
-  const submitter = record.submitted_by;
-  if (!submitter || submitter.kind !== "user" || !submitter.id) return false;
-  if (record.snapshot.separation_of_duties) return false;
-  return record.roles.some((role) => gateRoleUsers(role).includes(submitter.id));
+  const executor = gateActualExecutor(record);
+  if (!executor) return false;
+  if (record.config.separation_of_duties) return false;
+  return record.roles.some((role) => gateRoleUsers(role).includes(executor));
+}
+
+export function gateVoteIsSodOverride(
+  record: GateRecord,
+  actorId: string | null | undefined,
+): boolean {
+  const actor = (actorId ?? "").trim();
+  const executor = gateActualExecutor(record);
+  return (
+    !!actor &&
+    !!executor &&
+    actor === executor &&
+    !record.config.separation_of_duties
+  );
 }
 
 export type GateVoteBlockReason =
   | "finalized"
   | "exempt"
+  | "paused"
   | "agent"
   | "not_resolver"
   | "role_blocked"
   | "already_voted"
+  | "sequential"
   | "sod";
 
 export interface GateVoteEligibility {
@@ -597,7 +869,8 @@ export function gateVoteEligibility(
   actor: GateVoteActor,
 ): GateVoteEligibility {
   if (gateIsExempt(recordInput)) return { allowed: false, reason: "exempt" };
-  if (recordInput.result !== "pending") return { allowed: false, reason: "finalized" };
+  if (gateIsPaused(recordInput)) return { allowed: false, reason: "paused" };
+  if (!gateIsPending(recordInput)) return { allowed: false, reason: "finalized" };
   if (actor.kind !== "user") return { allowed: false, reason: "agent" };
   if (
     recordInput.allowed_actions.length > 0 &&
@@ -609,30 +882,40 @@ export function gateVoteEligibility(
   if (blocked.length > 0) {
     return { allowed: false, reason: "role_blocked", role: blocked[0]!.role };
   }
-  const role = recordInput.roles.find(
-    (item) =>
-      !gateRolePassed(recordInput, item) &&
-      gateRoleUsers(item).includes(actor.id),
+  const actorId = actor.id.trim();
+  const rosterRoles = recordInput.roles.filter((item) =>
+    gateRoleUsers(item).includes(actorId),
   );
-  if (!role) return { allowed: false, reason: "not_resolver" };
-  const voted = currentRoundVotes(recordInput, role).some(
-    (vote) => vote.actor_id === actor.id,
-  );
-  if (voted) return { allowed: false, reason: "already_voted", role: role.role };
-  if (
-    recordInput.snapshot.separation_of_duties &&
-    recordInput.submitted_by?.kind === "user" &&
-    recordInput.submitted_by.id === actor.id
-  ) {
-    return { allowed: false, reason: "sod", role: role.role };
+  if (rosterRoles.length === 0) return { allowed: false, reason: "not_resolver" };
+  const roleLabel = rosterRoles.map((item) => item.role).join(",");
+  const currentVotes = currentRoundAllVotes(recordInput);
+  const voted = currentVotes.some((vote) => vote.actor_id === actorId);
+  if (voted) return { allowed: false, reason: "already_voted", role: roleLabel };
+  if (recordInput.config.countersign_mode === "sequential") {
+    for (const role of rosterRoles) {
+      const users = gateRoleUsers(role);
+      const next = users.find(
+        (user) => !currentVotes.some((vote) => vote.actor_id === user),
+      );
+      if (next !== actorId) {
+        return { allowed: false, reason: "sequential", role: roleLabel };
+      }
+    }
   }
-  return { allowed: true, role: role.role };
+  if (gateSamePersonRestriction(recordInput) && gateActualExecutor(recordInput) === actorId) {
+    return { allowed: false, reason: "sod", role: roleLabel };
+  }
+  return { allowed: true, role: roleLabel };
 }
 
 export function gateSnapshotOf(record: GateRecord): TemplateGate {
-  return record.snapshot;
+  return record.config;
 }
 
 export function parseCollabGateList(raw: unknown): CollabGateList {
-  return CollabGateListSchema.parse(raw);
+  const parsed = CollabGateListSchema.parse(raw);
+  return {
+    ...parsed,
+    items: parsed.items.map(normalizeGateRecord),
+  };
 }

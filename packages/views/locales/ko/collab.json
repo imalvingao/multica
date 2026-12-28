@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "단계 검사는 단계 경계에서만 실행되고 기본적으로 활성화되며 검사자와 내용을 기록합니다. 비활성화된 게이트는 면제되어 구성 근거와 이벤트를 기록한 채 자동으로 통과합니다. Agent는 증빙을 제출할 수 있지만 사람의 단계 검사를 확인할 수 없습니다."
+    "policySummary": "단계 검사는 단계 경계에서만 실행되고 기본적으로 활성화되며 라운드별로 템플릿 설정과 확인된 검사자를 고정합니다. 비활성화되거나 설정되지 않은 단계는 자동 면제되지 않고 거부됩니다. 템플릿의 전체 게이트 면제(증거 검증 후)만 면제 기록을 생성합니다. Agent는 산출물을 제출할 수 있지만 사람의 확인을 대신할 수 없으며 순차 회람 순서는 반려와 거부에도 적용됩니다."
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,8 +383,10 @@
     "refresh": "새로 고침",
     "submit": "산출물 제출",
     "views": {
-      "pending": "내 검사 대기",
-      "all": "모든 기록"
+      "to_me": "내 확인 대기",
+      "pending": "전체 진행 중",
+      "submitted": "내가 제출한 항목",
+      "all": "전체 기록"
     },
     "statusFilter": "상태",
     "allStatuses": "모든 상태",
@@ -415,7 +417,10 @@
       "passed": "통과",
       "returned": "반려",
       "rejected": "거절",
-      "exempt": "면제"
+      "exempt": "면제",
+      "partially_passed": "부분 통과",
+      "paused": "일시 중지",
+      "superseded": "대체됨"
     },
     "voteResults": {
       "pass": "통과",
@@ -448,7 +453,9 @@
       "binding": "바인딩",
       "nomination": "지명",
       "disabled": "게이트 비활성화",
-      "template": "템플릿"
+      "template": "템플릿",
+      "votes": "검사자 투표",
+      "template_allow_exempt": "템플릿 면제"
     },
     "proofTypes": {
       "file": "파일",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Agent로 로그인했습니다. 산출물과 증빙은 제출할 수 있지만 단계 검사는 사람이 확인해야 합니다.",
       "exemptTitle": "단계 검사 면제",
-      "exemptBasis": "이 게이트는 자동으로 통과되었습니다. 근거: {{basis}}. 구성 근거와 이벤트가 기록에 보관됩니다.",
+      "exemptBasis": "이 게이트는 템플릿의 전체 게이트 면제 설정으로 면제되었습니다. 근거: {{basis}}. 이벤트는 기록에 보존됩니다.",
       "blockedRoleTitle": "역할 {{role}}을(를) 확인할 수 없습니다",
       "unmapped": "역할 {{role}}에 매핑된 적격 검사자가 없어 매핑이 생길 때까지 검사를 계속할 수 없습니다.",
       "forbidden": "역할 {{role}}은(는) 이 단계를 검사할 수 없어 검사를 계속할 수 없습니다.",
       "sodBlocked": "직무 분리로 인해 이 단계를 제출한 {{name}}은(는) 검사할 수 없습니다.",
-      "sodOff": "이 게이트는 직무 분리가 비활성화되어 있습니다. 제출자가 검사할 수도 있으며 실제 검사자가 기록됩니다.",
+      "sodOff": "이 게이트에서는 직무 분리가 비활성화되었습니다. 실제 실행자가 명시적 사유를 입력하면 검사할 수 있으며 실제 검사자, 비활성화된 직무 분리 설정, 겸임 근거가 기록됩니다.",
       "agentSubmitted": "Agent가 제출했습니다. Agent는 사람의 단계 검사를 확인할 수 없습니다.",
-      "evidenceMissing": "이 게이트는 증빙이 필요합니다. 의견과 함께 반려하거나 증빙을 첨부해 다시 제출하세요.",
+      "evidenceMissing": "이 게이트에는 증거가 필요합니다. 제출 시 증거를 첨부하세요. 증거가 없으면 검사 생성 전에 거부됩니다.",
       "notResolver": "이 단계의 어떤 검사 역할에도 매핑되지 않았습니다.",
       "alreadyVoted": "이 단계에 이미 투표했습니다.",
       "permissionDeniedTitle": "권한 필요",
-      "permissionDeniedDesc": "단계 검사 작업은 현재 역할에 읽기 또는 투표 권한이 있어야 합니다. 역할이 바뀌면 권한을 새로 고치세요."
+      "permissionDeniedDesc": "단계 검사 작업은 현재 역할에 읽기 또는 투표 권한이 있어야 합니다. 역할이 바뀌면 권한을 새로 고치세요.",
+      "pausedTitle": "단계 검사가 일시 중지되었습니다",
+      "pausedDesc": "검사자 자격이 변경되어 이 검사가 일시 중지되었습니다. 권한 있는 사용자는 검사자를 다시 확인하여 새 라운드를 재개할 수 있으며 이전 라운드와 투표는 변경 불가 기록으로 유지됩니다.",
+      "sequentialTitle": "순차 회람",
+      "sequentialDesc": "검사자는 고정된 순서대로 처리해야 합니다. 이 순서는 통과, 반려, 거부 모두에 적용됩니다.",
+      "sequentialWait": "아직 순차 회람 순서가 아닙니다.",
+      "sodOverride": "직무 분리가 비활성화되었습니다. 당신이 실제 실행자입니다",
+      "sodOverrideDesc": "명시적 사유가 필요합니다. 투표에는 실제 검사자, 비활성화된 직무 분리 설정 및 겸임 근거가 기록됩니다."
     },
     "detail": {
       "title": "단계 검사 상세",
@@ -513,7 +527,13 @@
       "submissionRound": "{{round}}회차",
       "noSubmissions": "제출 이력이 없습니다.",
       "close": "닫기",
-      "noRoles": "이 기록에 검사 역할이 없습니다."
+      "noRoles": "이 기록에 검사 역할이 없습니다.",
+      "effectiveUser": "유효 사용자",
+      "actualExecutor": "실제 실행자",
+      "notRecorded": "기록 없음",
+      "returnedStage": "반려된 단계",
+      "previousRound": "이전 라운드",
+      "sodOverride": "직무 분리 겸임"
     },
     "actions": {
       "pass": "통과",
@@ -531,7 +551,7 @@
       "proofType": "증빙 유형",
       "proofRef": "증빙 참조",
       "proofNote": "증빙 메모",
-      "proofHint": "통과 시 선택 사항이며, 게이트에 증빙이 필요하고 첨부된 증빙이 없으면 필수입니다.",
+      "proofHint": "이 결정에 대한 선택적 증거 참조입니다.",
       "proofRequiredError": "증빙 참조를 첨부하거나 제출을 반려하세요.",
       "submitVote": "결정 제출",
       "submitting": "제출 중",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "대상 ID를 입력하세요.",
       "stageRequired": "단계 식별자를 입력하세요.",
       "submit": "검사 요청",
-      "submitSuccess": "단계 검사를 위해 산출물을 제출했습니다"
+      "submitSuccess": "단계 검사를 위해 산출물을 제출했습니다",
+      "sequentialHint": "순차 순서는 통과, 반려, 거부 결정에도 적용되며 순서를 벗어난 작업은 거부됩니다.",
+      "sodOverrideReasonRequiredError": "직무 분리가 비활성화된 상태에서 실제 실행자가 확인하려면 사유가 필요합니다.",
+      "actualExecutor": "실제 실행자 사용자 ID(선택)",
+      "actualExecutorHint": "Agent 제출 시 작업을 실제로 수행한 사람을 지정할 수 있습니다. 비워 두면 사람 실행자를 기록하지 않으며 Agent를 실행자로 추정하지 않습니다.",
+      "actualExecutorInvalid": "실제 실행자에는 소문자 정규 UUID를 입력하세요.",
+      "subjectIdInvalid": "요구사항의 소문자 정규 UUID를 입력하세요.",
+      "reopen": "다시 검사",
+      "reopenTitle": "단계 검사 라운드 다시 열기",
+      "reopenDesc": "{{stage}}의 새 라운드를 열고 검사자를 다시 확인합니다.",
+      "reopenHint": "기존 실제 실행자는 보존되며 이전 라운드와 투표는 변경 불가 기록으로 남습니다.",
+      "reopenConfirm": "라운드 다시 열기",
+      "reopenSuccess": "새 라운드로 단계 검사를 다시 열었습니다"
     },
     "errors": {
       "generic": "문제가 발생했습니다. 다시 시도하세요.",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "단계 검사를 찾을 수 없습니다.",
       "REV_CONFLICT": "기록이 변경되었습니다. 새로 고쳐 확인한 뒤 다시 시도하세요.",
       "KEY_REUSED": "이 요청 키는 다른 제출에 이미 사용되었습니다.",
-      "INVALID_EDGE": "현재 상태에서는 이 단계를 검사할 수 없습니다.",
-      "ROLE_UNMAPPED": "검사 역할에 매핑된 적격자가 없습니다.",
+      "INVALID_EDGE": "현재 상태에서는 이 단계 검사를 제출하거나 판정할 수 없습니다(단계 순서, 일시 중지, 중복 제출 또는 설정 확인).",
+      "ROLE_UNMAPPED": "검사 역할에 사용 가능한 검사자가 매핑되지 않았습니다. 매핑을 해결한 후 제출하세요.",
       "ROLE_FORBIDDEN": "검사 역할이 이 단계를 검사할 수 없습니다.",
-      "EVIDENCE_REQUIRED": "이 단계를 통과하기 전에 증빙이 필요합니다.",
+      "EVIDENCE_REQUIRED": "이 단계 검사를 제출하기 전에 증거가 필요합니다.",
       "GATE_PENDING": "단계 검사가 아직 결정을 기다리고 있습니다.",
       "RATE_LIMIT": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
       "SYNC_UNAVAILABLE": "단계 검사를 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요."
-    }
+    },
+    "emptyActive": "진행 중인 단계 검사가 없습니다",
+    "emptyActiveDesc": "검사자 처리를 기다리는 진행 중 단계 검사가 여기에 표시됩니다.",
+    "emptySubmitted": "제출한 단계 검사가 없습니다",
+    "emptySubmittedDesc": "직접 또는 Agent를 통해 제출한 단계 검사가 여기에 표시됩니다."
   }
 }

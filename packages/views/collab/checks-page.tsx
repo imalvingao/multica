@@ -49,10 +49,15 @@ import {
   collabGateOptions,
   collabKeys,
   createIdempotencyKey,
+  COLLAB_UUID_PATTERN,
+  gateActualExecutor,
   gateBlockedRoles,
+  gateCanReopen,
   gateIsAgentSubmitted,
   gateIsExempt,
+  gateIsPaused,
   gateIsPending,
+  gateIsSequential,
   gateMissingEvidence,
   gateProofOf,
   gateRoleStatus,
@@ -60,9 +65,11 @@ import {
   gateSamePersonRestriction,
   gateSelfCheckAllowed,
   gateVoteEligibility,
+  gateVoteIsSodOverride,
   isCollabDeniedError,
   isCollabRevConflictError,
   makeGateSubject,
+  useReopenCollabGate,
   useSubmitCollabGate,
   useVoteCollabGate,
   type CollabGateSubmitInput,
@@ -106,10 +113,13 @@ type LooseText = (key: string, options?: Record<string, unknown>) => string;
 const WORKSPACE_ONLY_PROJECT = "__workspace_only__";
 const RESULT_FILTERS: GateRecordResult[] = [
   "pending",
+  "partially_passed",
   "passed",
   "returned",
   "rejected",
   "exempt",
+  "paused",
+  "superseded",
 ];
 
 function labelFrom(text: LooseText, key: string, fallback: string): string {
@@ -129,11 +139,6 @@ function actorLabel(actor: GateActor | null | undefined): string {
   const name = actor.name?.trim();
   if (name) return name;
   return actor.id ? shortId(actor.id) : "—";
-}
-
-function actorIsResolver(record: GateRecord, userId: string | null | undefined): boolean {
-  if (!userId) return false;
-  return record.roles.some((role) => gateRoleUsers(role).includes(userId));
 }
 
 function proofTypeLabel(text: LooseText, proof: GateProof): string {
@@ -218,17 +223,18 @@ export function CollabChecksPage({
     [resolvedUserId, tenantId, workspaceId, projectId, permissionVersion, permissionEpoch],
   );
 
-  const [view, setView] = React.useState<GateListView>("pending");
+  const [view, setView] = React.useState<GateListView>("to_me");
   const [statusFilter, setStatusFilter] = React.useState<"all" | GateRecordResult>("all");
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [voteTarget, setVoteTarget] = React.useState<VoteTarget | null>(null);
+  const [reopenTarget, setReopenTarget] = React.useState<GateRecord | null>(null);
   const [submitOpen, setSubmitOpen] = React.useState(false);
 
   const listParams = React.useMemo(
     () => ({
       view,
       status:
-        view === "all" && statusFilter !== "all" ? statusFilter : undefined,
+        view !== "to_me" && statusFilter !== "all" ? statusFilter : undefined,
       enabled: !permissionBlocked,
     }),
     [view, statusFilter, permissionBlocked],
@@ -237,27 +243,24 @@ export function CollabChecksPage({
   const detailQuery = useQuery(
     collabGateOptions(identity, scope, selectedId ?? "", !!selectedId && !permissionBlocked),
   );
-  const rawRecords = React.useMemo(() => listQuery.data ?? [], [listQuery.data]);
-  const records = React.useMemo(() => {
-    if (view !== "pending") return rawRecords;
-    return rawRecords.filter(
-      (record) => gateIsPending(record) && actorIsResolver(record, resolvedUserId),
-    );
-  }, [rawRecords, view, resolvedUserId]);
+  const records = React.useMemo(() => listQuery.data ?? [], [listQuery.data]);
   const selectedRecord = React.useMemo(() => {
     if (!selectedId) return null;
     return (
-      detailQuery.data ?? rawRecords.find((record) => record.id === selectedId) ?? null
+      detailQuery.data ?? records.find((record) => record.id === selectedId) ?? null
     );
-  }, [selectedId, detailQuery.data, rawRecords]);
+  }, [selectedId, detailQuery.data, records]);
 
   const submitMutation = useSubmitCollabGate(identity, scope);
   const voteMutation = useVoteCollabGate(identity, scope);
-  const pending = submitMutation.isPending || voteMutation.isPending;
+  const reopenMutation = useReopenCollabGate(identity, scope);
+  const pending =
+    submitMutation.isPending || voteMutation.isPending || reopenMutation.isPending;
 
   React.useEffect(() => {
     setSelectedId(null);
     setVoteTarget(null);
+    setReopenTarget(null);
     setSubmitOpen(false);
     setStatusFilter("all");
     setPermissionDenied(false);
@@ -318,6 +321,26 @@ export function CollabChecksPage({
     toast.success(t(($) => $.checks.actions.submitSuccess));
   }
 
+  async function handleReopen(record: GateRecord): Promise<void> {
+    try {
+      const saved = await reopenMutation.mutateAsync({
+        id: record.id,
+        rev: record.rev,
+        idempotencyKey: createIdempotencyKey(),
+      });
+      if (scopeKeyRef.current !== scopeKeyStr) return;
+      setReopenTarget(null);
+      setSelectedId(saved.id);
+      toast.success(t(($) => $.checks.actions.reopenSuccess));
+    } catch (err) {
+      if (isCollabRevConflictError(err)) {
+        void listQuery.refetch();
+        void detailQuery.refetch();
+      }
+      throw err;
+    }
+  }
+
   const scopeLabel = text(`scopeLabel.${scope.kind}`);
   const scopeItems = scopes.map((item) => ({
     value: item.kind,
@@ -339,13 +362,21 @@ export function CollabChecksPage({
   ];
   const empty = records.length === 0;
   const emptyTitle =
-    view === "pending"
+    view === "to_me"
       ? t(($) => $.checks.emptyPending)
-      : t(($) => $.checks.emptyAll);
+      : view === "submitted"
+        ? t(($) => $.checks.emptySubmitted)
+        : view === "pending"
+          ? t(($) => $.checks.emptyActive)
+          : t(($) => $.checks.emptyAll);
   const emptyDescription =
-    view === "pending"
+    view === "to_me"
       ? t(($) => $.checks.emptyPendingDesc)
-      : t(($) => $.checks.emptyAllDesc);
+      : view === "submitted"
+        ? t(($) => $.checks.emptySubmittedDesc)
+        : view === "pending"
+          ? t(($) => $.checks.emptyActiveDesc)
+          : t(($) => $.checks.emptyAllDesc);
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
@@ -469,16 +500,26 @@ export function CollabChecksPage({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <Tabs
                 value={view}
-                onValueChange={(value) => setView(value as GateListView)}
+                onValueChange={(value) => {
+                  const next = value as GateListView;
+                  setView(next);
+                  if (next === "to_me") setStatusFilter("all");
+                }}
               >
                 <TabsList>
+                  <TabsTrigger value="to_me">
+                    {t(($) => $.checks.views.to_me)}
+                  </TabsTrigger>
                   <TabsTrigger value="pending">
                     {t(($) => $.checks.views.pending)}
+                  </TabsTrigger>
+                  <TabsTrigger value="submitted">
+                    {t(($) => $.checks.views.submitted)}
                   </TabsTrigger>
                   <TabsTrigger value="all">{t(($) => $.checks.views.all)}</TabsTrigger>
                 </TabsList>
               </Tabs>
-              {view === "all" ? (
+              {view !== "to_me" ? (
                 <div className="flex items-center gap-2">
                   <span className="text-caption text-muted-foreground">
                     {t(($) => $.checks.statusFilter)}
@@ -698,6 +739,7 @@ export function CollabChecksPage({
               onVote={(action) =>
                 setVoteTarget({ record: selectedRecord, action })
               }
+              onReopen={() => setReopenTarget(selectedRecord)}
               onClose={() => setSelectedId(null)}
             />
           ) : detailQuery.isLoading ? (
@@ -721,15 +763,27 @@ export function CollabChecksPage({
           key={`${voteTarget.record.id}:${voteTarget.action}`}
           record={voteTarget.record}
           action={voteTarget.action}
+          actorId={resolvedUserId}
           pending={voteMutation.isPending}
           onClose={() => setVoteTarget(null)}
           onSubmit={(input) => handleVote(voteTarget.record, input)}
         />
       ) : null}
 
+      {reopenTarget ? (
+        <ReopenDialog
+          key={reopenTarget.id}
+          record={reopenTarget}
+          pending={reopenMutation.isPending}
+          onClose={() => setReopenTarget(null)}
+          onSubmit={() => handleReopen(reopenTarget)}
+        />
+      ) : null}
+
       <SubmitGateDialog
         key={submitOpen ? "open" : "closed"}
         open={submitOpen}
+        actorKind={actorKind}
         pending={submitMutation.isPending}
         onClose={() => setSubmitOpen(false)}
         onSubmit={handleSubmit}
@@ -761,15 +815,29 @@ function GateAlertList({
   }
   if (gateIsExempt(record)) {
     const basis =
+      record.basis.trim() ||
       record.allow_basis.trim() ||
-      record.source.trim() ||
-      (record.snapshot.enabled ? "exempt" : "disabled");
+      record.source.trim();
     alerts.push({
       key: "exempt",
       title: t(($) => $.checks.alerts.exemptTitle),
       description: t(($) => $.checks.alerts.exemptBasis, {
         basis: sourceLabel(text, basis),
       }),
+    });
+  }
+  if (gateIsPaused(record)) {
+    alerts.push({
+      key: "paused",
+      title: t(($) => $.checks.alerts.pausedTitle),
+      description: t(($) => $.checks.alerts.pausedDesc),
+    });
+  }
+  if (gateIsSequential(record) && gateIsPending(record)) {
+    alerts.push({
+      key: "sequential",
+      title: t(($) => $.checks.alerts.sequentialTitle),
+      description: t(($) => $.checks.alerts.sequentialDesc),
     });
   }
   for (const blocked of gateBlockedRoles(record)) {
@@ -783,10 +851,14 @@ function GateAlertList({
     });
   }
   if (gateSamePersonRestriction(record)) {
+    const executorName =
+      record.submitted_by?.kind === "user"
+        ? actorLabel(record.submitted_by)
+        : shortId(gateActualExecutor(record));
     alerts.push({
       key: "sod",
       title: t(($) => $.checks.alerts.sodBlocked, {
-        name: actorLabel(record.submitted_by),
+        name: executorName,
       }),
     });
   }
@@ -824,6 +896,11 @@ function GateAlertList({
           key: "not-resolver",
           title: t(($) => $.checks.alerts.notResolver),
         });
+      } else if (eligibility.reason === "sequential") {
+        alerts.push({
+          key: "sequential-wait",
+          title: t(($) => $.checks.alerts.sequentialWait),
+        });
       }
     }
   }
@@ -858,6 +935,7 @@ function GateDetailBody({
   actorId,
   actorKind,
   onVote,
+  onReopen,
   onClose,
 }: {
   record: GateRecord;
@@ -867,6 +945,7 @@ function GateDetailBody({
   actorId: string | null | undefined;
   actorKind: GateActorKind;
   onVote: (action: GateVoteResult) => void;
+  onReopen: () => void;
   onClose: () => void;
 }) {
   const { t } = useT("collab");
@@ -957,11 +1036,11 @@ function GateDetailBody({
         </DetailField>
         <DetailField label={t(($) => $.checks.detail.source)}>
           {sourceLabel(text, record.source || (gateIsExempt(record) ? "exempt" : ""))}
-          {record.allow_basis && record.allow_basis !== record.source ? (
+          {record.basis && record.basis !== record.source ? (
             <>
               {" "}
               · {t(($) => $.checks.detail.resolutionBasis)}:{" "}
-              {sourceLabel(text, record.allow_basis)}
+              {sourceLabel(text, record.basis)}
             </>
           ) : null}
         </DetailField>
@@ -977,6 +1056,18 @@ function GateDetailBody({
               {formatTimestamp(record.submitted_at)}
             </span>
           ) : null}
+        </DetailField>
+        {record.submitted_by_user ? (
+          <DetailField label={t(($) => $.checks.detail.effectiveUser)}>
+            <span className="font-mono">{record.submitted_by_user}</span>
+          </DetailField>
+        ) : null}
+        <DetailField label={t(($) => $.checks.detail.actualExecutor)}>
+          {record.actual_executor_user_id ? (
+            <span className="font-mono">{record.actual_executor_user_id}</span>
+          ) : (
+            t(($) => $.checks.detail.notRecorded)
+          )}
         </DetailField>
         <DetailField label={t(($) => $.checks.detail.actualChecker)}>
           {record.decided_by ? (
@@ -1004,6 +1095,16 @@ function GateDetailBody({
               `gatesTab.returnToOptions.${record.return_to}`,
               record.return_to,
             )}
+          </DetailField>
+        ) : null}
+        {record.returned_stage ? (
+          <DetailField label={t(($) => $.checks.detail.returnedStage)}>
+            {record.returned_stage}
+          </DetailField>
+        ) : null}
+        {record.previous_gate_id ? (
+          <DetailField label={t(($) => $.checks.detail.previousRound)}>
+            <span className="font-mono">{record.previous_gate_id}</span>
           </DetailField>
         ) : null}
         <DetailField label={t(($) => $.checks.detail.round)}>
@@ -1125,6 +1226,13 @@ function GateDetailBody({
                           {vote.reason ? (
                             <p className="text-caption">{vote.reason}</p>
                           ) : null}
+                          {vote.separation_of_duties_override ? (
+                            <p className="text-caption text-muted-foreground">
+                              {t(($) => $.checks.detail.sodOverride)}:{" "}
+                              {vote.separation_of_duties_override_basis ||
+                                "stage_gate.separation_of_duties=false"}
+                            </p>
+                          ) : null}
                           {vote.return_to ? (
                             <p className="text-caption text-muted-foreground">
                               {t(($) => $.checks.detail.returnTo)}:{" "}
@@ -1222,6 +1330,11 @@ function GateDetailBody({
         <Button variant="outline" onClick={onClose}>
           {t(($) => $.checks.detail.close)}
         </Button>
+        {gateCanReopen(record) ? (
+          <Button variant="outline" onClick={onReopen}>
+            {t(($) => $.checks.actions.reopen)}
+          </Button>
+        ) : null}
         {eligibility.allowed ? (
           <>
             <Button variant="outline" onClick={() => onVote("return")}>
@@ -1273,12 +1386,14 @@ function ProofLine({ proof }: { proof: GateProof }) {
 function VoteDialog({
   record,
   action,
+  actorId,
   pending,
   onClose,
   onSubmit,
 }: {
   record: GateRecord;
   action: GateVoteResult;
+  actorId: string | null | undefined;
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: CollabGateVoteInput) => Promise<void>;
@@ -1295,8 +1410,9 @@ function VoteDialog({
   const [validation, setValidation] = React.useState<string | null>(null);
   const [error, setError] = React.useState<unknown>(null);
 
-  const reasonRequired = action !== "pass";
-  const evidenceRequired = action === "pass" && gateMissingEvidence(record);
+  const sodOverride = gateVoteIsSodOverride(record, actorId);
+  const sequential = gateIsSequential(record);
+  const reasonRequired = action !== "pass" || sodOverride;
   const returnOptions: GateReturnTarget[] =
     configReturnTo === "previous" ? ["current", "previous"] : ["current"];
   const proofTypeItems = GATE_PROOF_TYPES.map((type) => ({
@@ -1318,11 +1434,11 @@ function VoteDialog({
     setValidation(null);
     setError(null);
     if (reasonRequired && !reason.trim()) {
-      setValidation(t(($) => $.checks.actions.commentRequiredError));
-      return;
-    }
-    if (evidenceRequired && !proofRef.trim()) {
-      setValidation(t(($) => $.checks.actions.proofRequiredError));
+      setValidation(
+        sodOverride && action === "pass"
+          ? t(($) => $.checks.actions.sodOverrideReasonRequiredError)
+          : t(($) => $.checks.actions.commentRequiredError),
+      );
       return;
     }
     const input: CollabGateVoteInput = {
@@ -1356,10 +1472,18 @@ function VoteDialog({
             })}
           </DialogDescription>
         </DialogHeader>
-        {evidenceRequired ? (
+        {sodOverride ? (
           <Alert>
-            <AlertTitle>{t(($) => $.checks.alerts.evidenceMissing)}</AlertTitle>
+            <AlertTitle>{t(($) => $.checks.alerts.sodOverride)}</AlertTitle>
+            <AlertDescription>
+              {t(($) => $.checks.alerts.sodOverrideDesc)}
+            </AlertDescription>
           </Alert>
+        ) : null}
+        {sequential ? (
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.checks.actions.sequentialHint)}
+          </p>
         ) : null}
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
@@ -1483,11 +1607,13 @@ function VoteDialog({
 
 function SubmitGateDialog({
   open,
+  actorKind,
   pending,
   onClose,
   onSubmit,
 }: {
   open: boolean;
+  actorKind: GateActorKind;
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: GateSubmitDraft) => Promise<void>;
@@ -1498,6 +1624,7 @@ function SubmitGateDialog({
   const [subjectKind, setSubjectKind] = React.useState<GateSubjectKind>("requirement");
   const [subjectId, setSubjectId] = React.useState("");
   const [stage, setStage] = React.useState("");
+  const [actualExecutor, setActualExecutor] = React.useState("");
   const [proofType, setProofType] = React.useState<GateProofType>("link");
   const [proofRef, setProofRef] = React.useState("");
   const [proofNote, setProofNote] = React.useState("");
@@ -1520,14 +1647,29 @@ function SubmitGateDialog({
       setValidation(t(($) => $.checks.actions.subjectIdRequired));
       return;
     }
+    if (!COLLAB_UUID_PATTERN.test(subjectId.trim().toLowerCase())) {
+      setValidation(t(($) => $.checks.actions.subjectIdInvalid));
+      return;
+    }
     if (!stage.trim()) {
       setValidation(t(($) => $.checks.actions.stageRequired));
       return;
     }
+    if (
+      actorKind === "agent" &&
+      actualExecutor.trim() &&
+      !COLLAB_UUID_PATTERN.test(actualExecutor.trim().toLowerCase())
+    ) {
+      setValidation(t(($) => $.checks.actions.actualExecutorInvalid));
+      return;
+    }
     const input: GateSubmitDraft = {
-      subject: makeGateSubject(subjectKind, subjectId.trim()),
+      subject: makeGateSubject(subjectKind, subjectId.trim().toLowerCase()),
       stage: stage.trim(),
     };
+    if (actorKind === "agent" && actualExecutor.trim()) {
+      input.actualExecutorUserId = actualExecutor.trim().toLowerCase();
+    }
     if (proofRef.trim()) {
       input.proof = gateProofOf(proofType, proofRef, proofNote);
     }
@@ -1603,6 +1745,21 @@ function SubmitGateDialog({
               onChange={(event) => setStage(event.target.value)}
             />
           </div>
+          {actorKind === "agent" ? (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="gate-submit-actual-executor">
+                {t(($) => $.checks.actions.actualExecutor)}
+              </Label>
+              <Input
+                id="gate-submit-actual-executor"
+                value={actualExecutor}
+                onChange={(event) => setActualExecutor(event.target.value)}
+              />
+              <p className="text-caption text-muted-foreground">
+                {t(($) => $.checks.actions.actualExecutorHint)}
+              </p>
+            </div>
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <Label htmlFor="gate-submit-proof-type">
@@ -1669,6 +1826,69 @@ function SubmitGateDialog({
             {pending
               ? t(($) => $.checks.actions.submitting)
               : t(($) => $.checks.actions.submit)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReopenDialog({
+  record,
+  pending,
+  onClose,
+  onSubmit,
+}: {
+  record: GateRecord;
+  pending: boolean;
+  onClose: () => void;
+  onSubmit: () => Promise<void>;
+}) {
+  const { t } = useT("collab");
+  const errorText = useGateErrorText();
+  const [error, setError] = React.useState<unknown>(null);
+
+  async function submit() {
+    setError(null);
+    try {
+      await onSubmit();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending) onClose();
+      }}
+    >
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{t(($) => $.checks.actions.reopenTitle)}</DialogTitle>
+          <DialogDescription>
+            {t(($) => $.checks.actions.reopenDesc, {
+              stage: record.stage_name || record.stage,
+            })}
+          </DialogDescription>
+        </DialogHeader>
+        <p className="text-caption text-muted-foreground">
+          {t(($) => $.checks.actions.reopenHint)}
+        </p>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>{errorText(error)}</AlertDescription>
+          </Alert>
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" disabled={pending} onClick={onClose}>
+            {t(($) => $.checks.actions.cancel)}
+          </Button>
+          <Button disabled={pending} onClick={() => void submit()}>
+            {pending
+              ? t(($) => $.checks.actions.submitting)
+              : t(($) => $.checks.actions.reopenConfirm)}
           </Button>
         </DialogFooter>
       </DialogContent>

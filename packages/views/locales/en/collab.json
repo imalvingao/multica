@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "Stage checks run at stage boundaries only, are enabled by default, and record who checked what. A disabled gate is exempt and auto-passes with its configuration basis and event recorded. Agents may submit evidence but cannot confirm a human stage check."
+    "policySummary": "Stage checks run at stage boundaries only, are enabled by default, and freeze template configuration and resolved checkers per round. Disabled or unconfigured stages are rejected rather than auto-exempt; only whole-gate template exemption (after evidence validation) creates an exempt record. Agents may submit deliverables but cannot confirm a human check; sequential countersign order also applies to return and reject decisions."
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "Refresh",
     "submit": "Submit deliverables",
     "views": {
-      "pending": "Pending my check",
+      "to_me": "Awaiting my check",
+      "pending": "All active checks",
+      "submitted": "Submitted by me",
       "all": "All records"
     },
     "statusFilter": "Status",
@@ -415,7 +417,10 @@
       "passed": "Passed",
       "returned": "Returned",
       "rejected": "Rejected",
-      "exempt": "Exempt"
+      "exempt": "Exempt",
+      "partially_passed": "Partially passed",
+      "paused": "Paused",
+      "superseded": "Superseded"
     },
     "voteResults": {
       "pass": "Pass",
@@ -448,7 +453,9 @@
       "binding": "Binding",
       "nomination": "Nomination",
       "disabled": "Gate disabled",
-      "template": "Template"
+      "template": "Template",
+      "votes": "Checker votes",
+      "template_allow_exempt": "Template exemption"
     },
     "proofTypes": {
       "file": "File",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Signed in as an agent: you can submit deliverables and evidence, but a person must confirm the stage check.",
       "exemptTitle": "Exempt from stage check",
-      "exemptBasis": "This gate passed automatically. Basis: {{basis}}. The configuration basis and event are kept on the record.",
+      "exemptBasis": "This gate was exempted by whole-gate template configuration. Basis: {{basis}}. The event is kept on the record.",
       "blockedRoleTitle": "Role {{role}} cannot be resolved",
       "unmapped": "No eligible checker is mapped to role {{role}}; the check cannot continue until a mapping exists.",
       "forbidden": "Role {{role}} is not allowed to check this stage; the check cannot continue.",
       "sodBlocked": "Separation of duties prevents {{name}}, who submitted this stage, from checking it.",
-      "sodOff": "Separation of duties is disabled for this gate. The person who submitted this stage may also check it; the actual checker is recorded.",
+      "sodOff": "Separation of duties is disabled for this gate. The actual executor may check it with an explicit reason; the actual checker and override basis are recorded.",
       "agentSubmitted": "Submitted by an agent. An agent cannot confirm a human stage check.",
-      "evidenceMissing": "Evidence is required for this gate. Return the submission with a comment or resubmit with evidence attached.",
+      "evidenceMissing": "This gate requires evidence. Attach evidence when submitting; a missing proof is rejected before a check opens.",
       "notResolver": "You are not mapped to any check role for this stage.",
       "alreadyVoted": "You have already voted on this stage.",
       "permissionDeniedTitle": "Permission required",
-      "permissionDeniedDesc": "Stage check actions need the current role to allow reading or voting. Refresh permissions after your role changes."
+      "permissionDeniedDesc": "Stage check actions need the current role to allow reading or voting. Refresh permissions after your role changes.",
+      "pausedTitle": "Stage check paused",
+      "pausedDesc": "A checker lost eligibility while this check was active. An authorized user can reopen a new round with a refreshed checker roster; old rounds and votes stay as history.",
+      "sequentialTitle": "Sequential countersign",
+      "sequentialDesc": "Checkers must act in the frozen sequential order. This order applies to pass, return, and reject decisions.",
+      "sequentialWait": "It is not your turn in the sequential countersign order yet.",
+      "sodOverride": "Separation of duties is disabled; you are the actual executor",
+      "sodOverrideDesc": "An explicit reason is required. The vote records the actual checker, the disabled separation-of-duties setting, and the override basis."
     },
     "detail": {
       "title": "Stage check details",
@@ -513,7 +527,13 @@
       "submissionRound": "Round {{round}}",
       "noSubmissions": "No submission history.",
       "close": "Close",
-      "noRoles": "No check roles on this record."
+      "noRoles": "No check roles on this record.",
+      "effectiveUser": "Effective user",
+      "actualExecutor": "Actual executor",
+      "notRecorded": "Not recorded",
+      "returnedStage": "Returned stage",
+      "previousRound": "Previous round",
+      "sodOverride": "Separation-of-duties override"
     },
     "actions": {
       "pass": "Pass",
@@ -531,7 +551,7 @@
       "proofType": "Evidence type",
       "proofRef": "Evidence reference",
       "proofNote": "Evidence note",
-      "proofHint": "Optional for pass; required when the gate requires evidence and no evidence is attached.",
+      "proofHint": "Optional evidence reference for this decision.",
       "proofRequiredError": "Attach an evidence reference or return the submission.",
       "submitVote": "Submit decision",
       "submitting": "Submitting",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "Enter a subject ID.",
       "stageRequired": "Enter a stage identifier.",
       "submit": "Submit for check",
-      "submitSuccess": "Deliverables submitted for stage check"
+      "submitSuccess": "Deliverables submitted for stage check",
+      "sequentialHint": "Sequential order applies to pass, return, and reject decisions; late-order actions are rejected.",
+      "sodOverrideReasonRequiredError": "A reason is required when the actual executor confirms with separation of duties disabled.",
+      "actualExecutor": "Actual executor user ID (optional)",
+      "actualExecutorHint": "Agent submissions may identify the person who executed the work. Leave empty to record no human executor; the agent is never inferred as the executor.",
+      "actualExecutorInvalid": "Enter a canonical lowercase UUID for the actual executor.",
+      "subjectIdInvalid": "Enter a canonical lowercase requirement UUID.",
+      "reopen": "Reopen stage check",
+      "reopenTitle": "Reopen stage check round",
+      "reopenDesc": "Open a new round for {{stage}} with a refreshed checker roster.",
+      "reopenHint": "The preserved actual executor is kept, and previous rounds and votes remain immutable history.",
+      "reopenConfirm": "Reopen round",
+      "reopenSuccess": "Stage check reopened in a new round"
     },
     "errors": {
       "generic": "Something went wrong. Try again.",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "The stage check was not found.",
       "REV_CONFLICT": "The record changed. Refresh and review before trying again.",
       "KEY_REUSED": "This request key was already used for a different submission.",
-      "INVALID_EDGE": "This stage cannot be checked in its current state.",
-      "ROLE_UNMAPPED": "A check role has no eligible person mapped.",
+      "INVALID_EDGE": "This stage gate cannot be submitted or decided in its current state (check stage order, paused state, duplicate submission, or configuration).",
+      "ROLE_UNMAPPED": "A check role has no eligible person mapped; resolve the mapping before submitting.",
       "ROLE_FORBIDDEN": "A check role is not allowed to check this stage.",
-      "EVIDENCE_REQUIRED": "Evidence is required before passing this stage.",
+      "EVIDENCE_REQUIRED": "Evidence is required before submitting this stage gate.",
       "GATE_PENDING": "The stage check is still waiting for a decision.",
       "RATE_LIMIT": "Too many requests. Wait a moment and try again.",
       "SYNC_UNAVAILABLE": "Stage checks are temporarily unavailable. Try again later."
-    }
+    },
+    "emptyActive": "No active stage checks",
+    "emptyActiveDesc": "Active stage checks awaiting any checker appear here.",
+    "emptySubmitted": "You have not submitted any stage checks",
+    "emptySubmittedDesc": "Stage checks you submitted directly or through an agent appear here."
   }
 }

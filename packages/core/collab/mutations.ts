@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { collabTemplateApi, type CollabUpdateOptions } from "./api";
 import { collabGateApi } from "./gates-api";
 import type {
+  CollabGateReopenInput,
   CollabGateSubmitInput,
   CollabGateVoteInput,
   GateRecord,
@@ -147,6 +148,13 @@ export interface VoteCollabGateVariables {
   idempotencyKey?: string;
 }
 
+export interface ReopenCollabGateVariables {
+  id: string;
+  input?: CollabGateReopenInput;
+  rev: number;
+  idempotencyKey?: string;
+}
+
 export function useSubmitCollabGate(identity: CollabIdentity, scope: CollabScope) {
   const qc = useQueryClient();
   return useMutation({
@@ -163,6 +171,18 @@ export function useVoteCollabGate(identity: CollabIdentity, scope: CollabScope) 
   return useMutation({
     mutationFn: (variables: VoteCollabGateVariables) =>
       collabGateApi.voteGate(variables.id, variables.input, {
+        rev: variables.rev,
+        idempotencyKey: variables.idempotencyKey,
+      }),
+    onSuccess: (record) => cacheGateRecord(qc, identity, scope, record),
+  });
+}
+
+export function useReopenCollabGate(identity: CollabIdentity, scope: CollabScope) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: ReopenCollabGateVariables) =>
+      collabGateApi.reopenGate(variables.id, variables.input, {
         rev: variables.rev,
         idempotencyKey: variables.idempotencyKey,
       }),

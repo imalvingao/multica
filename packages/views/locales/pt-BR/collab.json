@@ -252,7 +252,7 @@
     "allowExempt": "Exemption allowed",
     "separationOfDuties": "Separation of duties",
     "remove": "Remove stage gate",
-    "policySummary": "As verificações de etapa são executadas apenas nos limites de etapa, ficam habilitadas por padrão e registram quem verificou o quê. Um portão desativado é isento e aprovado automaticamente, registrando sua base de configuração e o evento. Agentes podem enviar evidências, mas não confirmar uma verificação de etapa humana."
+    "policySummary": "As verificações de etapa são executadas apenas nos limites de etapa, ficam ativadas por padrão e congelam a configuração do modelo e os verificadores resolvidos por rodada. Etapas desativadas ou não configuradas são rejeitadas em vez de isentadas automaticamente; apenas a isenção total do modelo (após validação de evidências) cria um registro isento. Agentes podem enviar entregáveis, mas não confirmar uma verificação humana; a ordem sequencial também se aplica a devoluções e rejeições."
   },
   "acceptancesTab": {
     "title": "Acceptance stages",
@@ -383,7 +383,9 @@
     "refresh": "Atualizar",
     "submit": "Enviar entregas",
     "views": {
-      "pending": "Pendentes para minha verificação",
+      "to_me": "Aguardando minha verificação",
+      "pending": "Todos ativos",
+      "submitted": "Enviados por mim",
       "all": "Todos os registros"
     },
     "statusFilter": "Status",
@@ -415,7 +417,10 @@
       "passed": "Aprovado",
       "returned": "Devolvido",
       "rejected": "Rejeitado",
-      "exempt": "Isento"
+      "exempt": "Isento",
+      "partially_passed": "Parcialmente aprovado",
+      "paused": "Pausado",
+      "superseded": "Substituído"
     },
     "voteResults": {
       "pass": "Aprovar",
@@ -448,7 +453,9 @@
       "binding": "Vinculação",
       "nomination": "Indicação",
       "disabled": "Portão desativado",
-      "template": "Modelo"
+      "template": "Modelo",
+      "votes": "Votos dos verificadores",
+      "template_allow_exempt": "Isenção do modelo"
     },
     "proofTypes": {
       "file": "Arquivo",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "Sessão iniciada como agente: você pode enviar entregas e evidências, mas uma pessoa deve confirmar a verificação de etapa.",
       "exemptTitle": "Isento da verificação de etapa",
-      "exemptBasis": "Este portão foi aprovado automaticamente. Base: {{basis}}. A base de configuração e o evento são mantidos no registro.",
+      "exemptBasis": "Este gate foi isentado pela configuração de isenção total do modelo. Base: {{basis}}. O evento é mantido no registro.",
       "blockedRoleTitle": "Não é possível resolver o papel {{role}}",
       "unmapped": "Nenhum verificador elegível está mapeado para o papel {{role}}; a verificação não pode continuar até existir um mapeamento.",
       "forbidden": "O papel {{role}} não pode verificar esta etapa; a verificação não pode continuar.",
       "sodBlocked": "A separação de funções impede que {{name}}, que enviou esta etapa, a verifique.",
-      "sodOff": "A separação de funções está desativada para este portão. Quem enviou esta etapa também pode verificá-la; o verificador real é registrado.",
+      "sodOff": "A separação de funções está desativada para este gate. O executor real pode verificar com um motivo explícito; o verificador real, a configuração desativada e a base da exceção são registrados.",
       "agentSubmitted": "Enviado por um agente. Um agente não pode confirmar uma verificação de etapa humana.",
-      "evidenceMissing": "Este portão exige evidências. Devolva o envio com um comentário ou reenvie com evidências anexadas.",
+      "evidenceMissing": "Este gate exige evidência. Anexe evidência ao enviar; uma prova ausente é rejeitada antes de abrir uma verificação.",
       "notResolver": "Você não está mapeado a nenhum papel de verificação para esta etapa.",
       "alreadyVoted": "Você já votou nesta etapa.",
       "permissionDeniedTitle": "Permissão necessária",
-      "permissionDeniedDesc": "As ações de verificação de etapa exigem que o papel atual permita leitura ou votação. Atualize as permissões após alterar o papel."
+      "permissionDeniedDesc": "As ações de verificação de etapa exigem que o papel atual permita leitura ou votação. Atualize as permissões após alterar o papel.",
+      "pausedTitle": "Verificação de etapa pausada",
+      "pausedDesc": "Um verificador perdeu elegibilidade enquanto a verificação estava ativa. Um usuário autorizado pode reabrir uma nova rodada com verificadores atualizados; rodadas e votos anteriores permanecem como histórico.",
+      "sequentialTitle": "Assinatura sequencial",
+      "sequentialDesc": "Os verificadores devem agir na ordem sequencial congelada. Essa ordem se aplica às decisões de aprovar, devolver e rejeitar.",
+      "sequentialWait": "Ainda não é sua vez na ordem de assinatura sequencial.",
+      "sodOverride": "A separação de funções está desativada; você é o executor real",
+      "sodOverrideDesc": "Um motivo explícito é obrigatório. O voto registra o verificador real, a separação de funções desativada e a base da exceção."
     },
     "detail": {
       "title": "Detalhes da verificação de etapa",
@@ -513,7 +527,13 @@
       "submissionRound": "Rodada {{round}}",
       "noSubmissions": "Sem histórico de envios.",
       "close": "Fechar",
-      "noRoles": "Nenhum papel de verificação neste registro."
+      "noRoles": "Nenhum papel de verificação neste registro.",
+      "effectiveUser": "Usuário efetivo",
+      "actualExecutor": "Executor real",
+      "notRecorded": "Não registrado",
+      "returnedStage": "Etapa devolvida",
+      "previousRound": "Rodada anterior",
+      "sodOverride": "Exceção de separação de funções"
     },
     "actions": {
       "pass": "Aprovar",
@@ -531,7 +551,7 @@
       "proofType": "Tipo de evidência",
       "proofRef": "Referência da evidência",
       "proofNote": "Nota da evidência",
-      "proofHint": "Opcional ao aprovar; obrigatório quando o portão exige evidência e nenhuma evidência está anexada.",
+      "proofHint": "Referência de evidência opcional para esta decisão.",
       "proofRequiredError": "Anexe uma referência de evidência ou devolva o envio.",
       "submitVote": "Enviar decisão",
       "submitting": "Enviando",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "Informe um ID de objeto.",
       "stageRequired": "Informe um identificador de etapa.",
       "submit": "Enviar para verificação",
-      "submitSuccess": "Entregas enviadas para verificação de etapa"
+      "submitSuccess": "Entregas enviadas para verificação de etapa",
+      "sequentialHint": "A ordem sequencial se aplica a aprovar, devolver e rejeitar; ações fora de ordem são rejeitadas.",
+      "sodOverrideReasonRequiredError": "Um motivo é obrigatório quando o executor real confirma com a separação de funções desativada.",
+      "actualExecutor": "ID do usuário executor real (opcional)",
+      "actualExecutorHint": "Envios de agentes podem identificar a pessoa que executou o trabalho. Deixe vazio para não registrar executor humano; o agente nunca é inferido como executor.",
+      "actualExecutorInvalid": "Informe um UUID canônico em minúsculas para o executor real.",
+      "subjectIdInvalid": "Informe um UUID canônico em minúsculas do requisito.",
+      "reopen": "Reabrir verificação de etapa",
+      "reopenTitle": "Reabrir rodada da verificação de etapa",
+      "reopenDesc": "Abrir uma nova rodada para {{stage}} com verificadores atualizados.",
+      "reopenHint": "O executor real existente é preservado e rodadas e votos anteriores permanecem como histórico imutável.",
+      "reopenConfirm": "Reabrir rodada",
+      "reopenSuccess": "Verificação de etapa reaberta em uma nova rodada"
     },
     "errors": {
       "generic": "Algo deu errado. Tente novamente.",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "A verificação de etapa não foi encontrada.",
       "REV_CONFLICT": "O registro mudou. Atualize e revise antes de tentar novamente.",
       "KEY_REUSED": "Esta chave de solicitação já foi usada em outro envio.",
-      "INVALID_EDGE": "Esta etapa não pode ser verificada no estado atual.",
-      "ROLE_UNMAPPED": "Um papel de verificação não tem pessoa elegível mapeada.",
+      "INVALID_EDGE": "Esta verificação de etapa não pode ser enviada ou decidida no estado atual (verifique a ordem das etapas, pausa, envio duplicado ou configuração).",
+      "ROLE_UNMAPPED": "Uma função de verificação não tem pessoa elegível mapeada; resolva o mapeamento antes de enviar.",
       "ROLE_FORBIDDEN": "Um papel de verificação não pode verificar esta etapa.",
-      "EVIDENCE_REQUIRED": "Evidência obrigatória antes de aprovar esta etapa.",
+      "EVIDENCE_REQUIRED": "Uma evidência é obrigatória antes de enviar esta verificação de etapa.",
       "GATE_PENDING": "A verificação de etapa ainda aguarda uma decisão.",
       "RATE_LIMIT": "Muitas solicitações. Aguarde um momento e tente novamente.",
       "SYNC_UNAVAILABLE": "As verificações de etapa estão temporariamente indisponíveis. Tente mais tarde."
-    }
+    },
+    "emptyActive": "Nenhuma verificação de etapa ativa",
+    "emptyActiveDesc": "As verificações de etapa ativas aguardando um verificador aparecem aqui.",
+    "emptySubmitted": "Você não enviou nenhuma verificação de etapa",
+    "emptySubmittedDesc": "As verificações de etapa enviadas diretamente ou por um agente aparecem aqui."
   }
 }

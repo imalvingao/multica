@@ -252,7 +252,7 @@
     "allowExempt": "允许免检查",
     "separationOfDuties": "职责分离要求",
     "remove": "移除阶段检查",
-    "policySummary": "阶段检查仅在阶段边界触发，默认启用，并记录检查人与结论。停用的阶段检查按免检查自动通过，并保留配置依据与事件。Agent 可提交证据，但不能代替人工确认阶段检查。"
+    "policySummary": "阶段检查仅在阶段边界触发，默认启用，并按轮次冻结模板配置与解析出的检查人。停用或未配置的阶段会被拒绝，不会自动免检查；只有模板整门显式免检查（且通过证据校验）才会生成免检查记录。Agent 可提交产物，但不能代替人工确认；顺序会签同样约束退回和拒绝。"
   },
   "acceptancesTab": {
     "title": "验收环节",
@@ -383,7 +383,9 @@
     "refresh": "刷新",
     "submit": "提交阶段产物",
     "views": {
-      "pending": "待我检查",
+      "to_me": "待我检查",
+      "pending": "全部进行中",
+      "submitted": "我提交的",
       "all": "全部记录"
     },
     "statusFilter": "状态",
@@ -415,7 +417,10 @@
       "passed": "已通过",
       "returned": "已退回",
       "rejected": "已拒绝",
-      "exempt": "免检查"
+      "exempt": "免检查",
+      "partially_passed": "部分通过",
+      "paused": "已暂停",
+      "superseded": "已被替代"
     },
     "voteResults": {
       "pass": "通过",
@@ -448,7 +453,9 @@
       "binding": "绑定关系",
       "nomination": "提名",
       "disabled": "阶段检查已停用",
-      "template": "模板"
+      "template": "模板",
+      "votes": "检查人投票",
+      "template_allow_exempt": "模板免检查"
     },
     "proofTypes": {
       "file": "文件",
@@ -462,18 +469,25 @@
     "alerts": {
       "agentIdentity": "当前为 Agent 身份：可以提交产物和证据，但阶段检查必须由人工确认。",
       "exemptTitle": "免检查通过",
-      "exemptBasis": "该阶段检查已自动通过。依据：{{basis}}。配置依据与事件已保留在记录中。",
+      "exemptBasis": "该阶段检查依据模板整门免检查配置豁免。依据：{{basis}}。事件已保留在记录中。",
       "blockedRoleTitle": "角色 {{role}} 无法解析",
       "unmapped": "角色 {{role}} 没有可用的检查人映射，检查暂时无法继续。",
       "forbidden": "角色 {{role}} 不允许检查此阶段，检查暂时无法继续。",
       "sodBlocked": "职责分离限制：提交人 {{name}} 不能检查自己提交的阶段。",
-      "sodOff": "该阶段检查关闭了职责分离。提交人可以同时检查，系统会记录实际检查人。",
+      "sodOff": "该阶段检查关闭了职责分离。实际执行人可以检查，但必须填写明确原因；系统会记录实际检查人、关闭的职责分离设置及兼任依据。",
       "agentSubmitted": "由 Agent 提交。Agent 不能代替人工确认阶段检查。",
-      "evidenceMissing": "该阶段检查要求提交证据。请附带意见退回，或要求补充证据后重新提交。",
+      "evidenceMissing": "该阶段检查要求提交证据。提交时必须附带证据；缺少证据会在创建检查前被拒绝。",
       "notResolver": "你未被映射到该阶段的任何检查角色。",
       "alreadyVoted": "你已在该阶段完成投票。",
       "permissionDeniedTitle": "需要权限",
-      "permissionDeniedDesc": "执行阶段检查操作需要当前角色具备读取或投票权限。角色变更后请刷新权限。"
+      "permissionDeniedDesc": "执行阶段检查操作需要当前角色具备读取或投票权限。角色变更后请刷新权限。",
+      "pausedTitle": "阶段检查已暂停",
+      "pausedDesc": "检查人资格发生变化，当前检查已暂停。有权限的用户可重新检查并创建新一轮检查，重新解析检查人；旧轮次和投票保留为不可变历史。",
+      "sequentialTitle": "顺序会签",
+      "sequentialDesc": "检查人必须按冻结的顺序操作；通过、退回和拒绝均受顺序约束。",
+      "sequentialWait": "尚未轮到你按顺序会签。",
+      "sodOverride": "职责分离已关闭；你同时是实际执行人",
+      "sodOverrideDesc": "必须填写明确原因。投票会记录实际检查人、关闭的职责分离设置及兼任依据。"
     },
     "detail": {
       "title": "阶段检查详情",
@@ -513,7 +527,13 @@
       "submissionRound": "第 {{round}} 轮",
       "noSubmissions": "暂无提交历史。",
       "close": "关闭",
-      "noRoles": "该记录没有检查角色。"
+      "noRoles": "该记录没有检查角色。",
+      "effectiveUser": "生效用户",
+      "actualExecutor": "实际执行人",
+      "notRecorded": "未记录",
+      "returnedStage": "退回到阶段",
+      "previousRound": "上一轮次",
+      "sodOverride": "职责分离兼任"
     },
     "actions": {
       "pass": "通过",
@@ -531,7 +551,7 @@
       "proofType": "证据类型",
       "proofRef": "证据引用",
       "proofNote": "证据说明",
-      "proofHint": "通过时可选；阶段检查要求证据且当前未附证据时必填。",
+      "proofHint": "本次结论的可选证据引用。",
       "proofRequiredError": "请附证据引用，或将本次提交退回。",
       "submitVote": "提交结论",
       "submitting": "提交中",
@@ -548,7 +568,19 @@
       "subjectIdRequired": "请输入对象 ID。",
       "stageRequired": "请输入阶段标识。",
       "submit": "提交检查",
-      "submitSuccess": "已提交阶段产物，等待阶段检查"
+      "submitSuccess": "已提交阶段产物，等待阶段检查",
+      "sequentialHint": "顺序会签同样适用于通过、退回和拒绝；未按顺序的操作会被拒绝。",
+      "sodOverrideReasonRequiredError": "实际执行人在职责分离关闭时确认，必须填写原因。",
+      "actualExecutor": "实际执行人用户 ID（可选）",
+      "actualExecutorHint": "Agent 提交时可填写实际执行工作的人员。留空表示不记录人工执行人；不会把 Agent 推断为执行人。",
+      "actualExecutorInvalid": "请输入规范的小写 UUID 作为实际执行人。",
+      "subjectIdInvalid": "请输入规范的小写需求 UUID。",
+      "reopen": "重新检查",
+      "reopenTitle": "重新开启阶段检查轮次",
+      "reopenDesc": "为 {{stage}} 开启新一轮检查并重新解析检查人。",
+      "reopenHint": "保留原实际执行人；之前轮次和投票保持不可变历史。",
+      "reopenConfirm": "重新开启",
+      "reopenSuccess": "已重新开启新一轮阶段检查"
     },
     "errors": {
       "generic": "操作失败，请重试。",
@@ -560,13 +592,17 @@
       "NOT_FOUND": "未找到该阶段检查记录。",
       "REV_CONFLICT": "记录已变更，请刷新并核对后重试。",
       "KEY_REUSED": "该请求键已用于其他提交，请刷新后重试。",
-      "INVALID_EDGE": "当前状态下不能执行该阶段检查操作。",
-      "ROLE_UNMAPPED": "检查角色没有可用的检查人映射。",
+      "INVALID_EDGE": "当前状态下无法提交或判定该阶段检查（请检查阶段顺序、暂停状态、重复提交或配置）。",
+      "ROLE_UNMAPPED": "检查角色没有可用的检查人映射；请先补齐映射再提交。",
       "ROLE_FORBIDDEN": "检查角色不允许检查此阶段。",
-      "EVIDENCE_REQUIRED": "通过此阶段前必须提交证据。",
+      "EVIDENCE_REQUIRED": "提交该阶段检查前必须提供证据。",
       "GATE_PENDING": "阶段检查仍在等待结论。",
       "RATE_LIMIT": "请求过于频繁，请稍后重试。",
       "SYNC_UNAVAILABLE": "阶段检查暂时不可用，请稍后重试。"
-    }
+    },
+    "emptyActive": "暂无进行中的阶段检查",
+    "emptyActiveDesc": "所有等待检查人处理的进行中阶段检查会显示在这里。",
+    "emptySubmitted": "你尚未提交过阶段检查",
+    "emptySubmittedDesc": "你直接提交或通过 Agent 提交的阶段检查会显示在这里。"
   }
 }

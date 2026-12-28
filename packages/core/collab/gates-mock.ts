@@ -6,41 +6,48 @@ import type {
 } from "./gates-api";
 import {
   GATE_ACTOR_KINDS,
+  GATE_EXEMPT_BASIS,
   GATE_PROOF_TYPES,
   GATE_RECORD_RESULTS,
+  GATE_SOD_OVERRIDE_BASIS,
   GATE_SUBJECT_KINDS,
   GATE_VOTE_RESULTS,
-  gateRolePassed,
+  GateRecordSchema,
+  gateIsPending,
   gateRoleUsers,
   gateVoteEligibility,
   normalizeGateRecord,
   type CollabGateList,
   type CollabGateListParams,
+  type CollabGateReopenInput,
   type CollabGateSubmitInput,
   type CollabGateVoteInput,
   type GateActor,
+  type GateConfigSnapshot,
+  type GateListView,
   type GateProof,
   type GateRecord,
   type GateRoleState,
-  type GateSubmission,
+  type GateRosterRole,
+  type GateSubjectKind,
   type GateVote,
 } from "./gates";
 import type {
   CollabScope,
   CollabTemplateRecord,
+  GateCountersignMode,
   TemplateGate,
 } from "./schema";
 
 /**
- * In-memory contract mock for `docs/collab-v1-contract.md` stage gate
+ * In-memory contract mock for `docs/collab-v1-contract.md` §6.11 stage gate
  * endpoints (`GET /gates`, `POST /gates`, `GET /gates/{id}`,
- * `POST /gates/{id}/vote`). It implements the documented envelopes, strict
- * request decoding, permission and human-only checks, idempotency, `If-Match`
- * revision conflicts, role resolution blocking (ROLE_UNMAPPED /
- * ROLE_FORBIDDEN), countersign modes, return/reject with re-submission rounds,
- * separation of duties, required evidence and explicit exemption so frontend
- * contract-mock tests can exercise the workbench. It is not a substitute for
- * the real T-11a integration run.
+ * `POST /gates/{id}/vote`, `POST /gates/{id}/reopen`). It mirrors the T-11a
+ * server semantics: frozen templates, enabled stage order, explicit whole-gate
+ * exemption after evidence validation, role resolution errors, countersign
+ * modes per role group, sequential order (including return/reject), SoD based
+ * on `actual_executor_user_id`, pause/reopen, and decision/return superseding.
+ * It is not a substitute for the live T-11a integration run.
  */
 
 export interface MockCollabGatePermissions {
@@ -56,17 +63,21 @@ export interface MockCollabGateOptions {
   templates?: CollabTemplateRecord[];
   /** Role key -> resolved human checker UUIDs (project/workspace/tenant binding). */
   roleUsers?: Record<string, string[]>;
-  /** Role key -> blocked resolution reason. */
+  /** Role key -> resolution outcome error. */
   roleBlocked?: Record<string, "ROLE_UNMAPPED" | "ROLE_FORBIDDEN">;
-  /** Stage reported as the next executable stage after a passed gate. */
+  /** Role key -> resolution source label. */
+  roleSources?: Record<string, string>;
+  /** Legacy fallback next stage when a template has no later enabled stage. */
   nextStage?: string;
+  /** Effective user attribution for agent principals (audit/notifications only). */
+  effectiveUserId?: string;
 }
 
 export interface MockCollabGateCall {
-  method: "listGates" | "getGate" | "submitGate" | "voteGate";
+  method: "listGates" | "getGate" | "submitGate" | "voteGate" | "reopenGate";
   params?: CollabGateListParams;
   id?: string;
-  input?: CollabGateSubmitInput | CollabGateVoteInput;
+  input?: CollabGateSubmitInput | CollabGateVoteInput | CollabGateReopenInput;
   options?: CollabGateWriteOptions | CollabGateVoteOptions;
 }
 
@@ -87,9 +98,17 @@ const MOCK_ACTOR: GateActor = {
   name: "",
 };
 
-const STAGE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const SUBMIT_KEYS = new Set(["scope", "subject", "stage", "proof"]);
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SUBMIT_KEYS = new Set([
+  "scope",
+  "subject",
+  "stage",
+  "proof",
+  "actualExecutorUserId",
+]);
 const VOTE_KEYS = new Set(["result", "reason", "returnTo", "proof"]);
+const REOPEN_KEYS = new Set(["proof", "actualExecutorUserId"]);
 
 function traceId(prefix: string): string {
   return `mock-${prefix}-${Date.now().toString(36)}`;
@@ -121,6 +140,10 @@ function apiError(
   return new ApiError(message, status, statusText, body);
 }
 
+function invalidEdge(message: string): ApiError {
+  return apiError(422, "INVALID_EDGE", message);
+}
+
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -135,6 +158,14 @@ function nextId(counter: number): string {
 
 function fingerprint(value: unknown): string {
   return JSON.stringify(value ?? null);
+}
+
+function canonicalUuid(value: string): boolean {
+  return UUID_PATTERN.test(value) && value === value.toLowerCase();
+}
+
+function dedupe(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }
 
 function scopeCovers(outer: CollabScope, inner: CollabScope): boolean {
@@ -224,11 +255,12 @@ function findGateConfig(
   scope: CollabScope,
   stage: string,
 ): { template: CollabTemplateRecord; gate: TemplateGate } | null {
+  const target = stage.trim();
   const candidates = templates
     .filter((template) => template.state === "active")
     .filter((template) => scopeCovers(template.scope, scope))
     .flatMap((template) => {
-      const gate = template.gates.find((item) => item.stage.trim() === stage);
+      const gate = template.gates.find((item) => item.stage.trim() === target);
       return gate ? [{ template, gate }] : [];
     })
     .sort((a, b) => {
@@ -239,50 +271,171 @@ function findGateConfig(
   return candidates[0] ?? null;
 }
 
-function emptyRecord(id: string): GateRecord {
-  return normalizeGateRecord({
-    id,
-    scope: { kind: "tenant", tenant_id: "", workspace_id: null, project_id: null },
-    subject: { kind: "requirement", id: "" },
-    subject_title: "",
-    stage: "",
-    stage_name: "",
-    template_id: "",
-    template_version: 0,
-    template_rev: 0,
-    snapshot: {
-      stage: "",
-      name: "",
-      enabled: true,
-      roles: [],
-      countersign_mode: "all",
-      evidence_required: false,
-      allow_exempt: false,
-      separation_of_duties: true,
-      handover_required: false,
-      return_to: "current",
-    },
-    round: 1,
-    result: "pending",
-    source: "",
-    allow_basis: "",
-    roles: [],
-    submissions: [],
-    submitted_by: null,
-    submitted_at: null,
-    decided_by: null,
-    decided_at: null,
-    reason: "",
-    opinion: "",
-    return_to: "",
-    next_stage: "",
-    separation_of_duties: true,
-    evidence: [],
-    rev: 0,
-    allowed_actions: [],
-    created_at: "",
-    updated_at: "",
-  });
+function snapshotFor(
+  template: CollabTemplateRecord,
+  gate: TemplateGate,
+): GateConfigSnapshot {
+  const stageOrder = dedupe(
+    template.gates
+      .filter((item) => item.enabled !== false)
+      .map((item) => item.stage),
+  );
+  return {
+    stage: gate.stage.trim(),
+    name: gate.name.trim() || gate.stage.trim(),
+    enabled: gate.enabled !== false,
+    roles: dedupe(gate.roles),
+    countersign_mode: gate.countersign_mode,
+    evidence_required: gate.evidence_required,
+    allow_exempt: gate.allow_exempt,
+    separation_of_duties: gate.separation_of_duties,
+    handover_required: gate.handover_required,
+    return_to: gate.return_to,
+    stage_order: stageOrder,
+  };
+}
+
+function nextExecutableStage(
+  snapshot: GateConfigSnapshot,
+  status: string,
+  returnTo: string,
+  fallback = "",
+): string {
+  const order =
+    snapshot.stage_order.length > 0 ? snapshot.stage_order : [snapshot.stage];
+  const current = snapshot.stage;
+  const idx = order.indexOf(current);
+  switch (status) {
+    case "passed":
+    case "exempt": {
+      if (idx >= 0 && idx + 1 < order.length) return order[idx + 1]!;
+      return fallback;
+    }
+    case "returned":
+      if (returnTo === "previous" && idx > 0) return order[idx - 1]!;
+      return current;
+    case "rejected":
+    default:
+      return current;
+  }
+}
+
+function supersededStages(
+  snapshot: GateConfigSnapshot,
+  returnedStage: string,
+  currentStage: string,
+): string[] {
+  if (!returnedStage || returnedStage === currentStage) return [];
+  const order = snapshot.stage_order;
+  const start = order.indexOf(returnedStage);
+  if (start < 0) return [];
+  return order.slice(start).filter((stage) => stage !== currentStage);
+}
+
+function roleGroupSatisfied(
+  users: string[],
+  mode: GateCountersignMode,
+  votes: GateVote[],
+): boolean {
+  if (users.length === 0) return false;
+  const hasPass = (user: string) =>
+    votes.some((vote) => vote.actor_id === user && vote.result === "pass");
+  if (mode === "any") return users.some((user) => hasPass(user));
+  return users.every((user) => hasPass(user));
+}
+
+function countersignSatisfied(
+  roster: GateRosterRole[],
+  mode: GateCountersignMode,
+  votes: GateVote[],
+): boolean {
+  if (roster.length === 0) return false;
+  return roster.every((role) => roleGroupSatisfied(role.users, mode, votes));
+}
+
+function checkerVoted(votes: GateVote[], actorId: string): boolean {
+  return votes.some((vote) => vote.actor_id === actorId);
+}
+
+function checkerSequentialReady(
+  roster: GateRosterRole[],
+  mode: GateCountersignMode,
+  actorId: string,
+  votes: GateVote[],
+): boolean {
+  if (mode !== "sequential") return true;
+  let member = false;
+  for (const role of roster) {
+    if (!role.users.includes(actorId)) continue;
+    member = true;
+    const next = role.users.find((user) => !checkerVoted(votes, user));
+    if (next !== actorId) return false;
+  }
+  return member;
+}
+
+function rosterSatisfiable(
+  snapshot: GateConfigSnapshot,
+  roster: GateRosterRole[],
+  executor: string,
+): void {
+  if (snapshot.separation_of_duties && executor) {
+    for (const role of roster) {
+      let eligible = 0;
+      let containsExec = false;
+      for (const user of role.users) {
+        if (user === executor) containsExec = true;
+        else eligible += 1;
+      }
+      if (snapshot.countersign_mode === "any") {
+        if (eligible === 0) {
+          throw invalidEdge(
+            "检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任",
+          );
+        }
+      } else if (containsExec || eligible === 0) {
+        throw invalidEdge(
+          "检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任",
+        );
+      }
+    }
+  }
+  if (snapshot.countersign_mode === "sequential") {
+    const nodes = new Set<string>();
+    const adj = new Map<string, string[]>();
+    const indegree = new Map<string, number>();
+    for (const role of roster) {
+      for (const user of role.users) {
+        nodes.add(user);
+        if (!indegree.has(user)) indegree.set(user, 0);
+      }
+      for (let index = 0; index + 1 < role.users.length; index += 1) {
+        const from = role.users[index]!;
+        const to = role.users[index + 1]!;
+        if (!from || !to || from === to) continue;
+        adj.set(from, [...(adj.get(from) ?? []), to]);
+        indegree.set(to, (indegree.get(to) ?? 0) + 1);
+      }
+    }
+    const queue = [...nodes].filter((node) => (indegree.get(node) ?? 0) === 0);
+    let processed = 0;
+    while (queue.length > 0) {
+      const node = queue.pop()!;
+      processed += 1;
+      for (const next of adj.get(node) ?? []) {
+        const deg = (indegree.get(next) ?? 0) - 1;
+        indegree.set(next, deg);
+        if (deg === 0) queue.push(next);
+      }
+    }
+    if (processed < nodes.size) {
+      throw invalidEdge("stage gate sequential role order is not jointly satisfiable");
+    }
+  }
+}
+
+function buildRecord(raw: Record<string, unknown>): GateRecord {
+  return normalizeGateRecord(GateRecordSchema.parse(raw));
 }
 
 export function createMockCollabGateApi(
@@ -303,7 +456,9 @@ export function createMockCollabGateApi(
   );
   const roleUsers = options?.roleUsers ?? {};
   const roleBlocked = options?.roleBlocked ?? {};
-  const nextStage = options?.nextStage ?? "";
+  const roleSources = options?.roleSources ?? {};
+  const nextStageFallback = options?.nextStage ?? "";
+  const effectiveUserId = options?.effectiveUserId ?? "";
   const calls: MockCollabGateCall[] = [];
   const idempotency = new Map<string, { fingerprint: string; recordId: string }>();
   let counter = records.length;
@@ -320,6 +475,15 @@ export function createMockCollabGateApi(
     return record;
   }
 
+  function actorId(): string {
+    return actor.id.trim();
+  }
+
+  function submittedByUserFor(nextActor: GateActor): string {
+    if (nextActor.kind === "agent") return effectiveUserId.trim();
+    return nextActor.id.trim();
+  }
+
   function eligibilityFor(record: GateRecord) {
     return gateVoteEligibility(record, {
       id: actor.id,
@@ -329,11 +493,21 @@ export function createMockCollabGateApi(
 
   function decorate(record: GateRecord): GateRecord {
     const normalized = normalizeGateRecord(clone(record));
+    if (normalized.status === "paused") {
+      return {
+        ...normalized,
+        allowed_actions: permissions.canCreate ? ["reopen"] : [],
+      };
+    }
     const eligible = eligibilityFor(normalized).allowed;
     return {
       ...normalized,
-      allowed_actions: eligible ? ["vote"] : [],
+      allowed_actions: eligible && permissions.canVote ? ["vote"] : [],
     };
+  }
+
+  function listItem(record: GateRecord): GateRecord {
+    return { ...normalizeGateRecord(clone(record)), allowed_actions: [] };
   }
 
   function replay(key: string | undefined, body: unknown, endpoint: string): GateRecord | null {
@@ -354,51 +528,213 @@ export function createMockCollabGateApi(
     return decorate(stored);
   }
 
-  function buildRolesFromSnapshot(
-    snapshot: TemplateGate,
-    record: { result: string; source: string },
-  ): GateRoleState[] {
-    const stageExempt =
-      record.result === "exempt" || record.source === "exempt" || !snapshot.enabled;
-    return snapshot.roles.map((rawRole) => {
+  function resolveRoster(snapshot: GateConfigSnapshot): GateRosterRole[] {
+    if (snapshot.roles.length === 0) {
+      throw apiError(
+        422,
+        "ROLE_UNMAPPED",
+        "角色未分配：stage gate has no configured check roles",
+      );
+    }
+    const roster: GateRosterRole[] = [];
+    for (const rawRole of snapshot.roles) {
       const role = rawRole.trim();
+      if (!role) continue;
       const blocked = roleBlocked[role];
-      if (stageExempt) {
-        return {
-          role,
-          users: [] as string[],
-          candidates: [] as string[],
-          source: "exempt",
-          mode: snapshot.countersign_mode,
-          exempt: true,
-          blocked_reason: null,
-          votes: [] as GateVote[],
-        };
+      if (blocked === "ROLE_FORBIDDEN") {
+        throw apiError(
+          422,
+          "ROLE_FORBIDDEN",
+          `checker lacks human gate.vote permission for role "${role}"`,
+        );
       }
-      if (blocked) {
-        return {
-          role,
-          users: [] as string[],
-          candidates: [] as string[],
-          source: "none",
-          mode: snapshot.countersign_mode,
-          exempt: false,
-          blocked_reason: blocked,
-          votes: [] as GateVote[],
-        };
+      if (blocked === "ROLE_UNMAPPED") {
+        throw apiError(
+          422,
+          "ROLE_UNMAPPED",
+          `角色未分配：role "${role}" has no eligible checker`,
+        );
       }
-      const users = (roleUsers[role] ?? []).map((user) => user.trim()).filter(Boolean);
-      return {
+      const users = dedupe(roleUsers[role] ?? []);
+      if (users.length === 0) {
+        throw apiError(
+          422,
+          "ROLE_UNMAPPED",
+          `角色未分配：role "${role}" has no eligible checker`,
+        );
+      }
+      roster.push({
         role,
         users,
-        candidates: [],
-        source: users.length > 0 ? "project" : "none",
+        source: roleSources[role] ?? "project",
         mode: snapshot.countersign_mode,
-        exempt: false,
-        blocked_reason: users.length > 0 ? null : "ROLE_UNMAPPED",
-        votes: [] as GateVote[],
-      };
+        policy_rev: 1,
+      });
+    }
+    if (roster.length === 0) {
+      throw apiError(
+        422,
+        "ROLE_UNMAPPED",
+        "角色未分配：stage gate resolved no eligible checker",
+      );
+    }
+    return roster;
+  }
+
+  function resolveSubmitExecutor(rawExecutor: string | undefined): string {
+    const raw = (rawExecutor ?? "").trim();
+    if (actor.kind === "agent") {
+      if (!raw) return "";
+      if (!canonicalUuid(raw)) {
+        throw apiError(
+          400,
+          "INVALID_FIELD",
+          "actual_executor_user_id must be a canonical UUID",
+          "actual_executor_user_id",
+        );
+      }
+      return raw;
+    }
+    const human = actor.id.trim();
+    if (!UUID_PATTERN.test(human)) {
+      throw apiError(400, "INVALID_FIELD", "submitter user id is required");
+    }
+    const canonicalHuman = human.toLowerCase();
+    if (raw) {
+      if (!canonicalUuid(raw)) {
+        throw apiError(
+          400,
+          "INVALID_FIELD",
+          "actual_executor_user_id must be a canonical UUID",
+          "actual_executor_user_id",
+        );
+      }
+      if (raw !== canonicalHuman) {
+        throw apiError(
+          400,
+          "INVALID_FIELD",
+          "actual_executor_user_id is only valid for agent submissions",
+          "actual_executor_user_id",
+        );
+      }
+    }
+    return canonicalHuman;
+  }
+
+  function latestByStage(subjectId: string, tenantId: string): Map<string, GateRecord> {
+    const map = new Map<string, GateRecord>();
+    for (const record of records) {
+      if (record.scope.tenant_id !== tenantId) continue;
+      if (record.subject.kind !== "requirement" || record.subject.id !== subjectId) {
+        continue;
+      }
+      const current = map.get(record.stage);
+      if (!current || record.round > current.round) map.set(record.stage, record);
+    }
+    return map;
+  }
+
+  function checkPriorStages(
+    snapshot: GateConfigSnapshot,
+    byStage: Map<string, GateRecord>,
+  ): void {
+    const order = snapshot.stage_order;
+    for (const candidate of order) {
+      if (candidate === snapshot.stage) break;
+      const latest = byStage.get(candidate);
+      if (!latest || (latest.status !== "passed" && latest.status !== "exempt")) {
+        throw invalidEdge(`prior stage gate "${candidate}" has not passed; 前序阶段尚未通过`);
+      }
+    }
+  }
+
+  function makeSubmissionRecord(args: {
+    id: string;
+    scope: CollabScope;
+    subjectId: string;
+    snapshot: GateConfigSnapshot;
+    template: { id: string; version: number; rev: number } | null;
+    status: "pending" | "exempt";
+    source: "votes" | "exempt";
+    basis: string;
+    roster: GateRosterRole[];
+    proof: GateProof | null;
+    actualExecutor: string;
+    round: number;
+    previousGateId: string;
+    now: string;
+  }): GateRecord {
+    const {
+      id,
+      scope,
+      subjectId,
+      snapshot,
+      template,
+      status,
+      source,
+      basis,
+      roster,
+      proof,
+      actualExecutor,
+      round,
+      previousGateId,
+      now,
+    } = args;
+    const exempt = status === "exempt";
+    const nextStage = nextExecutableStage(
+      snapshot,
+      status,
+      "",
+      nextStageFallback,
+    );
+    const record = buildRecord({
+      id,
+      scope,
+      rev: 1,
+      subject: { kind: "requirement", id: subjectId },
+      stage: snapshot.stage,
+      name: snapshot.name,
+      stage_name: snapshot.name,
+      template_id: template?.id ?? "",
+      template_version: template?.version ?? 0,
+      template_rev: template?.rev ?? 0,
+      status,
+      result: status,
+      config: snapshot,
+      snapshot,
+      roster,
+      checkers: roster.flatMap((role) => role.users),
+      votes: [],
+      proof: proof ?? undefined,
+      submitted_by: { ...actor },
+      submitted_by_kind: actor.kind,
+      submitted_by_user: submittedByUserFor(actor) || null,
+      actual_executor_user_id: actualExecutor || null,
+      source,
+      basis,
+      allow_basis: basis,
+      exempt,
+      round,
+      previous_gate_id: previousGateId || null,
+      return_to: "",
+      returned_stage: "",
+      next_executable_stage: nextStage,
+      next_stage: nextStage,
+      outcome_reason: "",
+      reason: "",
+      decided_by: null,
+      decided_at: null,
+      created_by: actor.id,
+      updated_by: actor.id,
+      created_at: now,
+      updated_at: now,
+      allowed_actions: [],
+      submissions: [],
+      roles: [],
+      evidence: [],
+      separation_of_duties: snapshot.separation_of_duties,
     });
+    return record;
   }
 
   const mock: MockCollabGateApi = {
@@ -419,13 +755,13 @@ export function createMockCollabGateApi(
     },
     applyRemoteChange(id, patch) {
       const record = find(id);
-      const updated: GateRecord = {
+      const updated: GateRecord = normalizeGateRecord({
         ...clone(record),
         ...(patch ? clone(patch) : {}),
         id: record.id,
         rev: (patch?.rev ?? record.rev) + 1,
         updated_at: nextTimestamp(),
-      };
+      });
       records = records.map((item) => (item.id === id ? updated : item));
       return clone(updated);
     },
@@ -441,26 +777,61 @@ export function createMockCollabGateApi(
     async listGates(params: CollabGateListParams): Promise<CollabGateList> {
       calls.push({ method: "listGates", params });
       requirePermission("canRead");
-      const view = params.view ?? "all";
-      if (!["pending", "all"].includes(view)) {
-        throw apiError(400, "INVALID_FIELD", "view must be pending or all", "view");
+      const view = (params.view ?? "all") as GateListView;
+      if (!["to_me", "pending", "all", "submitted"].includes(view)) {
+        throw apiError(400, "INVALID_FIELD", "view must be all, pending, to_me or submitted", "view");
       }
-      if (params.status && !GATE_RECORD_RESULTS.includes(params.status)) {
-        throw apiError(400, "INVALID_FIELD", "status is invalid", "status");
+      const statuses = params.status
+        ? Array.isArray(params.status)
+          ? params.status
+          : [params.status]
+        : [];
+      for (const status of statuses) {
+        if (!GATE_RECORD_RESULTS.includes(status)) {
+          throw apiError(400, "INVALID_FIELD", "status is invalid", "status");
+        }
       }
+      if (
+        params.limit !== undefined &&
+        (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 500)
+      ) {
+        throw apiError(400, "INVALID_FIELD", "limit must be between 1 and 500", "limit");
+      }
+      const currentActor = actorId().toLowerCase();
       const filtered = records
         .filter((record) => scopeCovers(params.scope, record.scope))
-        .filter((record) => (view === "pending" ? record.result === "pending" : true))
-        .filter((record) => !params.status || record.result === params.status)
+        .filter((record) => {
+          if (statuses.length > 0 && !statuses.includes(record.status)) return false;
+          return true;
+        })
+        .filter((record) => {
+          if (view === "all") return true;
+          if (view === "pending") return gateIsPending(record);
+          if (view === "to_me") {
+            return gateVoteEligibility(record, {
+              id: actor.id,
+              kind: actor.kind === "agent" ? "agent" : "user",
+            }).allowed;
+          }
+          if (!currentActor) return false;
+          return (
+            record.created_by.toLowerCase() === currentActor ||
+            (record.submitted_by_user ?? "").toLowerCase() === currentActor ||
+            (record.submitted_by?.id ?? "").toLowerCase() === currentActor
+          );
+        })
         .filter((record) => !params.stage || record.stage === params.stage)
-        .filter((record) => !params.subjectKind || record.subject.kind === params.subjectKind)
+        .filter(
+          (record) =>
+            !params.subjectKind || record.subject.kind === params.subjectKind,
+        )
         .filter((record) => !params.subjectId || record.subject.id === params.subjectId)
         .sort((a, b) => {
           if (a.updated_at !== b.updated_at) return b.updated_at.localeCompare(a.updated_at);
           return b.id.localeCompare(a.id);
         })
-        .map((record) => decorate(record));
-      const limit = params.limit && params.limit > 0 ? params.limit : 100;
+        .map(listItem);
+      const limit = params.limit ?? 50;
       const offset = params.cursor ? Number.parseInt(params.cursor, 10) || 0 : 0;
       const page = filtered.slice(offset, offset + limit);
       const nextOffset = offset + limit;
@@ -482,106 +853,108 @@ export function createMockCollabGateApi(
       requirePermission("canCreate");
       assertKnownKeys(input, SUBMIT_KEYS);
       const scope = assertScope(input.scope);
-      if (
-        !input.subject ||
-        typeof input.subject !== "object" ||
-        !GATE_SUBJECT_KINDS.includes(input.subject.kind as (typeof GATE_SUBJECT_KINDS)[number]) ||
-        typeof input.subject.id !== "string" ||
-        !input.subject.id.trim()
-      ) {
+      if (!input.subject || typeof input.subject !== "object") {
         throw apiError(400, "INVALID_FIELD", "subject is invalid", "subject");
       }
+      if (
+        !GATE_SUBJECT_KINDS.includes(input.subject.kind as (typeof GATE_SUBJECT_KINDS)[number])
+      ) {
+        throw apiError(400, "INVALID_FIELD", "subject.kind must be requirement", "subject.kind");
+      }
+      const subjectId = typeof input.subject.id === "string" ? input.subject.id.trim() : "";
+      if (!canonicalUuid(subjectId)) {
+        throw apiError(400, "INVALID_FIELD", "subject id must be a canonical UUID", "subject.id");
+      }
       const stage = typeof input.stage === "string" ? input.stage.trim() : "";
-      if (!stage || !STAGE_PATTERN.test(stage)) {
-        throw apiError(400, "INVALID_FIELD", "stage is invalid", "stage");
+      if (!stage) {
+        throw apiError(400, "INVALID_FIELD", "stage is required", "stage");
       }
       const proof = assertProof(input.proof);
+      const rawExecutor =
+        typeof input.actualExecutorUserId === "string"
+          ? input.actualExecutorUserId
+          : undefined;
       const body = clone({
         scope: input.scope,
-        subject: input.subject,
+        subject: { ...input.subject, id: subjectId },
         stage,
         proof: proof ?? undefined,
+        actual_executor_user_id: rawExecutor?.trim() || undefined,
       });
       const replayed = replay(writeOptions?.idempotencyKey, body, "submitGate");
       if (replayed) return replayed;
 
       const configured = findGateConfig(templates, scope, stage);
       if (!configured) {
-        throw apiError(
-          400,
-          "INVALID_FIELD",
-          "No stage gate is configured for this stage.",
-          "stage",
-        );
+        throw invalidEdge(`stage "${stage}" is not configured as a stage gate in the pinned template`);
       }
       const { template, gate } = configured;
-      const snapshot: TemplateGate = clone(gate);
-      const exempt = !snapshot.enabled;
-      const priorRounds = records
-        .filter(
-          (record) =>
-            record.subject.kind === input.subject.kind &&
-            record.subject.id === input.subject.id &&
-            record.stage === stage,
-        )
-        .map((record) => record.round);
-      const round = Math.max(0, ...priorRounds) + 1;
+      if (gate.enabled === false) {
+        throw invalidEdge(`stage gate "${stage}" is disabled in the pinned template`);
+      }
+      const snapshot = snapshotFor(template, gate);
+      if (snapshot.evidence_required && !proof) {
+        throw apiError(
+          422,
+          "EVIDENCE_REQUIRED",
+          "evidence is required for this stage gate",
+          "proof",
+        );
+      }
+      const actualExecutor = resolveSubmitExecutor(rawExecutor);
+      let roster: GateRosterRole[] = [];
+      let exempt = false;
+      if (snapshot.allow_exempt) {
+        exempt = true;
+      } else {
+        roster = resolveRoster(snapshot);
+        rosterSatisfiable(snapshot, roster, actualExecutor);
+      }
+      const byStage = latestByStage(subjectId, scope.tenant_id);
+      checkPriorStages(snapshot, byStage);
+      const latest = byStage.get(snapshot.stage);
+      let round = 1;
+      let previousGateId = "";
+      if (latest) {
+        if (gateIsPending(latest)) {
+          throw invalidEdge("stage gate already has an in-flight check");
+        }
+        if (latest.status === "passed" || latest.status === "exempt") {
+          throw invalidEdge("stage gate has already passed");
+        }
+        if (latest.status === "paused") {
+          throw invalidEdge("stage gate is paused after checker eligibility changed; reopen a new round");
+        }
+        round = latest.round + 1;
+        previousGateId = latest.id;
+      }
       const now = nextTimestamp();
       counter += 1;
       const id = nextId(counter);
-      const base: GateRecord = {
-        ...emptyRecord(id),
+      const created = makeSubmissionRecord({
+        id,
         scope,
-        subject: { kind: input.subject.kind, id: input.subject.id },
-        subject_title: "",
-        stage,
-        stage_name: snapshot.name || stage,
-        template_id: template.id,
-        template_version: template.version,
-        template_rev: template.rev,
+        subjectId,
         snapshot,
+        template,
+        status: exempt ? "exempt" : "pending",
+        source: exempt ? "exempt" : "votes",
+        basis: exempt ? GATE_EXEMPT_BASIS : "",
+        roster: exempt ? [] : roster,
+        proof,
+        actualExecutor,
         round,
-        result: exempt ? "exempt" : "pending",
-        source: exempt ? "exempt" : "",
-        allow_basis: exempt ? "exempt" : "",
-        roles: [] as GateRoleState[],
-        submissions: [] as GateSubmission[],
-        submitted_by: { ...actor },
-        submitted_at: now,
-        decided_by: null,
-        decided_at: null,
-        reason: "",
-        opinion: "",
-        return_to: "",
-        next_stage: "",
-        separation_of_duties: snapshot.separation_of_duties,
-        evidence: proof ? [proof] : [],
-        rev: 1,
-        allowed_actions: [],
-        created_at: now,
-        updated_at: now,
-      };
-      base.roles = buildRolesFromSnapshot(snapshot, {
-        result: String(base.result),
-        source: String(base.source),
+        previousGateId,
+        now,
       });
-      const submission: GateSubmission = {
-        id: `${id}-s${round}`,
-        round,
-        submitted_by: { ...actor },
-        submitted_at: now,
-        proof: proof ?? undefined,
-        proofs: proof ? [proof] : [],
-      };
-      base.submissions = [submission];
-      records = [...records, base];
+      records = [...records, created];
       if (writeOptions?.idempotencyKey) {
         idempotency.set(writeOptions.idempotencyKey, {
           fingerprint: fingerprint(body),
           recordId: id,
         });
       }
-      return decorate(base);
+      return decorate(created);
     },
 
     async voteGate(id, input, voteOptions) {
@@ -595,12 +968,13 @@ export function createMockCollabGateApi(
       }
       requirePermission("canVote");
       assertKnownKeys(input, VOTE_KEYS);
-      if (
-        !GATE_VOTE_RESULTS.includes(input.result as (typeof GATE_VOTE_RESULTS)[number])
-      ) {
+      if (!GATE_VOTE_RESULTS.includes(input.result as (typeof GATE_VOTE_RESULTS)[number])) {
         throw apiError(400, "INVALID_FIELD", "result must be pass, return or reject", "result");
       }
       const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      if (reason.length > 4000) {
+        throw apiError(400, "INVALID_FIELD", "reason must be at most 4000 characters", "reason");
+      }
       if ((input.result === "return" || input.result === "reject") && !reason) {
         throw apiError(400, "INVALID_FIELD", "reason is required", "reason");
       }
@@ -609,12 +983,7 @@ export function createMockCollabGateApi(
         input.returnTo !== null &&
         !["current", "previous"].includes(input.returnTo)
       ) {
-        throw apiError(
-          400,
-          "INVALID_FIELD",
-          "return_to must be current or previous",
-          "return_to",
-        );
+        throw apiError(400, "INVALID_FIELD", "return_to must be current or previous", "return_to");
       }
       const proof = assertProof(input.proof);
       const body = clone({
@@ -626,134 +995,339 @@ export function createMockCollabGateApi(
       const record = find(id);
       const replayed = replay(voteOptions?.idempotencyKey, body, "voteGate");
       if (replayed) return replayed;
+      if (record.status === "paused") {
+        throw invalidEdge("stage gate is paused after checker eligibility changed; reopen a new round");
+      }
       if (record.rev !== voteOptions.rev) {
-        throw apiError(
-          409,
-          "REV_CONFLICT",
-          "The stage check record was changed by someone else.",
-          "If-Match",
-        );
+        throw apiError(409, "REV_CONFLICT", "The stage check record was changed by someone else.");
       }
       const normalized = normalizeGateRecord(clone(record));
-      if (normalized.result !== "pending") {
-        throw apiError(
-          422,
-          "INVALID_EDGE",
-          `stage check in state "${normalized.result}" cannot be voted on`,
-        );
+      if (!gateIsPending(normalized)) {
+        throw invalidEdge(`stage gate is already ${normalized.status}`);
       }
-      const blocked = normalized.roles.find((role) => role.blocked_reason);
-      if (blocked?.blocked_reason) {
-        const code = blocked.blocked_reason === "ROLE_FORBIDDEN" ? "ROLE_FORBIDDEN" : "ROLE_UNMAPPED";
-        throw apiError(
-          422,
-          code,
-          code === "ROLE_FORBIDDEN"
-            ? "A resolved checker lacks permission for the role action."
-            : "A configured role has no human checker mapped.",
-        );
+      const voter = actorId();
+      const roster = normalized.roster;
+      const inRoster = roster.some((role) => role.users.includes(voter));
+      if (!inRoster) {
+        throw apiError(403, "DENIED", "only a checker in the frozen stage gate roster may vote");
       }
-      const eligibility = eligibilityFor(normalized);
-      if (!eligibility.allowed) {
-        switch (eligibility.reason) {
-          case "sod":
-            throw apiError(
-              422,
-              "INVALID_FIELD",
-              "Submitter cannot check the same stage under separation of duties.",
-              "separation_of_duties",
-            );
-          case "already_voted":
-            throw apiError(422, "INVALID_EDGE", "You already voted on this stage check round.");
-          case "agent":
-            throw apiError(403, "HUMAN_REQUIRED", "Stage checks must be confirmed by a human checker.");
-          case "exempt":
-          case "finalized":
-          default:
-            throw apiError(403, "DENIED", "You are not a resolved checker for this stage.");
-        }
+      const currentVotes = normalized.votes;
+      if (checkerVoted(currentVotes, voter)) {
+        throw invalidEdge("checker has already voted in this round");
       }
-      const role = normalized.roles.find((item) => item.role === eligibility.role);
-      if (!role) {
-        throw apiError(403, "DENIED", "You are not a resolved checker for this stage.");
-      }
-      if (input.result === "pass" && normalized.snapshot.evidence_required) {
-        const hasEvidence =
-          (proof && proof.ref.trim() !== "") ||
-          normalized.evidence.some((item) => item.ref.trim() !== "");
-        if (!hasEvidence) {
-          throw apiError(
-            422,
-            "EVIDENCE_REQUIRED",
-            "Required proof or evidence is missing.",
-            "proof",
-          );
-        }
-      }
-      const configReturnTo = normalized.snapshot.return_to;
-      const requestedReturnTo = input.returnTo ?? null;
       if (
-        input.result === "return" &&
-        requestedReturnTo === "previous" &&
-        configReturnTo !== "previous"
+        !checkerSequentialReady(
+          roster,
+          normalized.config.countersign_mode,
+          voter,
+          currentVotes,
+        )
       ) {
+        throw apiError(403, "DENIED", "checkers must vote in the frozen sequential order");
+      }
+      const executor = (normalized.actual_executor_user_id ?? "").trim();
+      const sameAsExecutor = !!executor && voter === executor;
+      if (sameAsExecutor && normalized.config.separation_of_duties) {
+        throw apiError(
+          403,
+          "DENIED",
+          "separation of duties prohibits the executor from checking their own stage gate",
+        );
+      }
+      const sodOverride = sameAsExecutor && !normalized.config.separation_of_duties;
+      if (sodOverride && !reason) {
         throw apiError(
           400,
           "INVALID_FIELD",
-          "return_to previous is not allowed by this stage gate configuration",
-          "return_to",
+          "reason is required when separation_of_duties override is used",
+          "reason",
         );
       }
-      const returnTo =
-        input.result === "return" ? (requestedReturnTo ?? configReturnTo) : "";
+      let returnTo = "";
+      if (input.result === "return") {
+        const raw = (
+          input.returnTo ?? normalized.config.return_to ?? "current"
+        ).toLowerCase();
+        if (raw !== "current" && raw !== "previous") {
+          throw apiError(400, "INVALID_FIELD", "return_to must be current or previous", "return_to");
+        }
+        if (raw === "previous" && normalized.config.return_to !== "previous") {
+          throw invalidEdge("return_to=previous is not allowed by the stage gate configuration");
+        }
+        returnTo = raw;
+      }
+      const role = roster
+        .filter((item) => item.users.includes(voter))
+        .map((item) => item.role)
+        .join(",");
       const now = nextTimestamp();
       const vote: GateVote = {
-        actor_id: actor.id,
+        id: nextId((counter += 1)),
+        gate_id: normalized.id,
+        user_id: voter,
+        actual_checker: voter,
+        actor_id: voter,
         actor_kind: "user",
         actor_name: actor.name ?? "",
-        role: role.role,
+        role,
+        round: normalized.round,
         result: input.result,
         reason,
         return_to: returnTo,
         proof: proof ?? undefined,
-        round: normalized.round,
         voted_at: now,
+        separation_of_duties: normalized.config.separation_of_duties,
+        separation_of_duties_override: sodOverride,
+        separation_of_duties_override_basis: sodOverride
+          ? GATE_SOD_OVERRIDE_BASIS
+          : null,
       };
-      role.votes = [...role.votes, vote];
-      const updated: GateRecord = {
-        ...normalized,
-        roles: normalized.roles,
-        rev: normalized.rev + 1,
-        updated_at: now,
-        decided_by: actor.id,
-        decided_at: now,
-      };
+      const votes = [...currentVotes, vote];
+      let status = normalized.status;
+      let returnToRecord = normalized.return_to;
+      let returnedStage = normalized.returned_stage;
+      let outcomeReason = normalized.outcome_reason;
+      let decidedBy: string | null = null;
+      let decidedAt: string | null = null;
+      let nextStage = nextExecutableStage(
+        normalized.config,
+        status,
+        returnToRecord,
+        nextStageFallback,
+      );
       if (input.result === "return") {
-        updated.result = "returned";
-        updated.return_to = returnTo;
-        updated.reason = reason;
-        updated.next_stage = "";
-      } else if (input.result === "reject") {
-        updated.result = "rejected";
-        updated.reason = reason;
-        updated.next_stage = "";
-      } else {
-        const allPassed = updated.roles.every((item) =>
-          gateRolePassed({ ...updated, result: "pending" }, item),
+        status = "returned";
+        returnToRecord = returnTo;
+        returnedStage = nextExecutableStage(
+          normalized.config,
+          "returned",
+          returnTo,
+          nextStageFallback,
         );
-        if (allPassed) {
-          updated.result = "passed";
-          updated.next_stage = nextStage;
+        nextStage = returnedStage;
+        outcomeReason = reason;
+        decidedBy = voter;
+        decidedAt = now;
+      } else if (input.result === "reject") {
+        status = "rejected";
+        outcomeReason = reason;
+        decidedBy = voter;
+        decidedAt = now;
+        nextStage = nextExecutableStage(
+          normalized.config,
+          "rejected",
+          returnToRecord,
+          nextStageFallback,
+        );
+      } else if (
+        countersignSatisfied(
+          roster,
+          normalized.config.countersign_mode,
+          votes,
+        )
+      ) {
+        status = "passed";
+        outcomeReason = "";
+        decidedBy = voter;
+        decidedAt = now;
+        nextStage = nextExecutableStage(
+          normalized.config,
+          "passed",
+          returnToRecord,
+          nextStageFallback,
+        );
+      } else {
+        status = "partially_passed";
+        nextStage = nextExecutableStage(
+          normalized.config,
+          "partially_passed",
+          returnToRecord,
+          nextStageFallback,
+        );
+      }
+      let nextRecords = records;
+      const supersededIds: string[] = [];
+      if (status === "returned" && returnTo === "previous") {
+        const stages = supersededStages(normalized.config, returnedStage, normalized.stage);
+        if (stages.length > 0) {
+          nextRecords = nextRecords.map((other) => {
+            if (
+              other.id === normalized.id ||
+              other.scope.tenant_id !== normalized.scope.tenant_id ||
+              other.subject.kind !== normalized.subject.kind ||
+              other.subject.id !== normalized.subject.id ||
+              !stages.includes(other.stage)
+            ) {
+              return other;
+            }
+            if (
+              other.status !== "passed" &&
+              other.status !== "exempt" &&
+              !gateIsPending(other)
+            ) {
+              return other;
+            }
+            supersededIds.push(other.id);
+            return normalizeGateRecord({
+              ...clone(other),
+              status: "superseded",
+              result: "superseded",
+              rev: other.rev + 1,
+              updated_by: voter,
+              updated_at: now,
+            });
+          });
         }
       }
-      records = records.map((item) => (item.id === id ? updated : item));
+      const updated = normalizeGateRecord({
+        ...clone(normalized),
+        votes,
+        status,
+        result: status,
+        return_to: returnToRecord,
+        returned_stage: returnedStage,
+        next_executable_stage: nextStage,
+        next_stage: nextStage,
+        outcome_reason: outcomeReason,
+        reason: outcomeReason,
+        decided_by: decidedBy,
+        decided_at: decidedAt,
+        rev: normalized.rev + 1,
+        updated_by: voter,
+        updated_at: now,
+      });
+      records = [
+        ...nextRecords.filter((item) => item.id !== updated.id),
+        updated,
+      ];
       if (voteOptions.idempotencyKey) {
         idempotency.set(voteOptions.idempotencyKey, {
           fingerprint: fingerprint(body),
-          recordId: id,
+          recordId: updated.id,
         });
       }
       return decorate(updated);
+    },
+
+    async reopenGate(id, input, reopenOptions) {
+      calls.push({ method: "reopenGate", id, input, options: reopenOptions });
+      requirePermission("canCreate");
+      const payload = input ?? {};
+      assertKnownKeys(payload, REOPEN_KEYS);
+      const previous = find(id);
+      if (previous.rev !== reopenOptions.rev) {
+        throw apiError(409, "REV_CONFLICT", "The stage check record was changed by someone else.");
+      }
+      if (previous.status !== "paused") {
+        throw invalidEdge("only a paused stage gate can be reopened as a new round");
+      }
+      let proof: GateProof | null = null;
+      if (payload.proof !== undefined && payload.proof !== null) {
+        proof = assertProof(payload.proof);
+      } else {
+        proof = previous.proof ?? null;
+      }
+      const rawExecutor = (
+        typeof payload.actualExecutorUserId === "string"
+          ? payload.actualExecutorUserId
+          : ""
+      ).trim();
+      const preserved = (previous.actual_executor_user_id ?? "").trim();
+      if (rawExecutor) {
+        if (!canonicalUuid(rawExecutor)) {
+          throw apiError(
+            400,
+            "INVALID_FIELD",
+            "actual_executor_user_id must be a canonical UUID",
+            "actual_executor_user_id",
+          );
+        }
+        if (!preserved || rawExecutor !== preserved) {
+          throw apiError(
+            400,
+            "INVALID_FIELD",
+            "actual_executor_user_id cannot change when reopening a paused round",
+            "actual_executor_user_id",
+          );
+        }
+      }
+      const body = clone({
+        proof: proof ?? undefined,
+        actual_executor_user_id: rawExecutor || undefined,
+      });
+      const replayed = replay(reopenOptions.idempotencyKey, body, "reopenGate");
+      if (replayed) return replayed;
+
+      let configured: { template: CollabTemplateRecord; gate: TemplateGate } | null = null;
+      let snapshot: GateConfigSnapshot;
+      if (templates.length === 0) {
+        snapshot = clone(previous.config);
+      } else {
+        configured = findGateConfig(templates, previous.scope, previous.stage);
+        if (!configured) {
+          throw invalidEdge(
+            `stage "${previous.stage}" is not configured as a stage gate in the pinned template`,
+          );
+        }
+        if (configured.gate.enabled === false) {
+          throw invalidEdge(
+            `stage gate "${previous.stage}" is disabled in the pinned template`,
+          );
+        }
+        snapshot = snapshotFor(configured.template, configured.gate);
+      }
+      if (snapshot.evidence_required && !proof) {
+        throw apiError(
+          422,
+          "EVIDENCE_REQUIRED",
+          "evidence is required for this stage gate",
+          "proof",
+        );
+      }
+      const byStage = latestByStage(previous.subject.id, previous.scope.tenant_id);
+      const latest = byStage.get(previous.stage);
+      if (!latest || latest.id !== previous.id) {
+        throw invalidEdge("stage gate to reopen is no longer the latest round");
+      }
+      if (latest.rev !== reopenOptions.rev) {
+        throw apiError(409, "REV_CONFLICT", "The stage check record was changed by someone else.");
+      }
+      checkPriorStages(snapshot, byStage);
+      let roster: GateRosterRole[] = [];
+      let exempt = false;
+      if (snapshot.allow_exempt) {
+        exempt = true;
+      } else {
+        roster = resolveRoster(snapshot);
+        rosterSatisfiable(snapshot, roster, preserved);
+      }
+      const now = nextTimestamp();
+      counter += 1;
+      const newId = nextId(counter);
+      const created = makeSubmissionRecord({
+        id: newId,
+        scope: previous.scope,
+        subjectId: previous.subject.id,
+        snapshot,
+        template: configured?.template ?? null,
+        status: exempt ? "exempt" : "pending",
+        source: exempt ? "exempt" : "votes",
+        basis: exempt ? GATE_EXEMPT_BASIS : "",
+        roster: exempt ? [] : roster,
+        proof,
+        actualExecutor: preserved,
+        round: previous.round + 1,
+        previousGateId: previous.id,
+        now,
+      });
+      records = [...records, created];
+      if (reopenOptions.idempotencyKey) {
+        idempotency.set(reopenOptions.idempotencyKey, {
+          fingerprint: fingerprint(body),
+          recordId: newId,
+        });
+      }
+      return decorate(created);
     },
   };
 
@@ -762,22 +1336,29 @@ export function createMockCollabGateApi(
 
 export interface MockGateRecordOptions {
   scope: CollabScope;
-  subject?: { kind: "requirement" | "epic" | "story"; id: string };
+  subject?: { kind: GateSubjectKind; id: string };
   stage?: string;
   stageName?: string;
   roles?: GateRecord["roles"];
-  snapshot?: Partial<TemplateGate>;
+  snapshot?: Partial<GateConfigSnapshot>;
+  stageOrder?: string[];
   result?: GateRecord["result"];
   source?: string;
   round?: number;
   submittedBy?: GateActor | null;
+  submittedByUser?: string | null;
+  actualExecutorUserId?: string | null;
   evidence?: GateProof[];
+  proof?: GateProof | null;
   rev?: number;
   rolesConfig?: string[];
   roleUsers?: Record<string, string[]>;
   roleBlocked?: Record<string, "ROLE_UNMAPPED" | "ROLE_FORBIDDEN">;
   separationOfDuties?: boolean;
   allowedActions?: string[];
+  nextStage?: string;
+  returnedStage?: string;
+  previousGateId?: string | null;
 }
 
 /** Build a normalized gate record for seeding mocks; not used in production paths. */
@@ -786,7 +1367,8 @@ export function mockGateRecord(
   options: MockGateRecordOptions,
 ): GateRecord {
   const stage = options.stage ?? "arch_review";
-  const snapshot: TemplateGate = {
+  const stageOrder = options.stageOrder ?? options.snapshot?.stage_order ?? [stage];
+  const snapshot: GateConfigSnapshot = {
     stage,
     name: options.stageName ?? "Architecture review",
     enabled: true,
@@ -798,83 +1380,108 @@ export function mockGateRecord(
     handover_required: false,
     return_to: "current",
     ...(options.snapshot ?? {}),
+    stage_order: stageOrder,
   };
   const result = options.result ?? "pending";
+  const isExempt =
+    result === "exempt" || options.source === "exempt";
   const roles: GateRecord["roles"] =
     options.roles ??
-    snapshot.roles.map((role) => {
-      const users = options.roleUsers?.[role] ?? [];
-      const blocked = options.roleBlocked?.[role] ?? null;
-      const exempt = result === "exempt" || !snapshot.enabled;
-      return {
-        role,
-        users,
-        candidates: [],
-        source: exempt ? "exempt" : blocked ? "none" : users.length > 0 ? "project" : "none",
-        mode: snapshot.countersign_mode,
-        exempt,
-        blocked_reason: exempt ? null : blocked ?? (users.length > 0 ? null : "ROLE_UNMAPPED"),
-        votes: [],
-      };
-    });
+    (isExempt
+      ? []
+      : snapshot.roles.map((role) => {
+          const users = options.roleUsers?.[role] ?? [];
+          const blocked = options.roleBlocked?.[role] ?? null;
+          return {
+            role,
+            users,
+            candidates: [],
+            source: blocked ? "none" : users.length > 0 ? "project" : "none",
+            mode: snapshot.countersign_mode,
+            policy_rev: 0,
+            exempt: false,
+            blocked_reason: blocked ?? (users.length > 0 ? null : "ROLE_UNMAPPED"),
+            votes: [],
+          };
+        }));
+  const submittedBy =
+    options.submittedBy === null
+      ? null
+      : (options.submittedBy ?? {
+          kind: "agent",
+          id: "00000000-0000-4000-8000-000000000777",
+          name: "Dev Agent",
+        });
+  const submittedByKind = submittedBy?.kind ?? "user";
+  const explicitExecutor = options.actualExecutorUserId;
+  const actualExecutor =
+    explicitExecutor !== undefined
+      ? (explicitExecutor ?? "")
+      : submittedByKind === "user" && submittedBy
+        ? submittedBy.id
+        : "";
   const now = "2026-01-01T00:00:00.000Z";
-  return normalizeGateRecord({
-    id,
-    scope: options.scope,
-    subject: options.subject ?? {
-      kind: "requirement",
-      id: "00000000-0000-4000-8000-000000000111",
-    },
-    subject_title: "",
-    stage,
-    stage_name: snapshot.name,
-    template_id: "00000000-0000-4000-8000-000000000555",
-    template_version: 1,
-    template_rev: 1,
-    snapshot,
-    round: options.round ?? 1,
-    result,
-    source: options.source ?? (result === "exempt" ? "exempt" : ""),
-    allow_basis: result === "exempt" ? "exempt" : "",
-    roles,
-    submissions:
-      options.submittedBy === null
-        ? []
-        : [
-            {
-              id: `${id}-s1`,
-              round: options.round ?? 1,
-              submitted_by: options.submittedBy ?? {
-                kind: "agent",
-                id: "00000000-0000-4000-8000-000000000777",
-                name: "Dev Agent",
-              },
-              submitted_at: now,
-              proofs: options.evidence ?? [],
-            },
-          ],
-    submitted_by:
-      options.submittedBy === null
-        ? null
-        : (options.submittedBy ?? {
-            kind: "agent",
-            id: "00000000-0000-4000-8000-000000000777",
-            name: "Dev Agent",
-          }),
-    submitted_at: options.submittedBy === null ? null : now,
-    decided_by: null,
-    decided_at: null,
-    reason: "",
-    opinion: "",
-    return_to: "",
-    next_stage: result === "passed" ? "development" : "",
-    separation_of_duties: snapshot.separation_of_duties,
-    evidence: options.evidence ?? [],
-    rev: options.rev ?? 1,
-    allowed_actions: options.allowedActions ?? [],
-    created_at: now,
-    updated_at: now,
-  });
+  const proof = options.proof ?? options.evidence?.[0] ?? null;
+  const nextStage =
+    options.nextStage ??
+    nextExecutableStage(snapshot, result, "", "");
+  return normalizeGateRecord(
+    GateRecordSchema.parse({
+      id,
+      scope: options.scope,
+      rev: options.rev ?? 1,
+      subject: options.subject ?? {
+        kind: "requirement",
+        id: "00000000-0000-4000-8000-000000000111",
+      },
+      stage,
+      name: snapshot.name,
+      stage_name: snapshot.name,
+      template_id: "00000000-0000-4000-8000-000000000555",
+      template_version: 1,
+      template_rev: 1,
+      config: snapshot,
+      snapshot,
+      roster: [],
+      votes: [],
+      proof: proof ?? undefined,
+      roles,
+      round: options.round ?? 1,
+      status: result,
+      result,
+      source: options.source ?? (isExempt ? "exempt" : "votes"),
+      basis: isExempt ? GATE_EXEMPT_BASIS : "",
+      allow_basis: isExempt ? GATE_EXEMPT_BASIS : "",
+      exempt: isExempt,
+      submissions: [],
+      submitted_by: submittedBy,
+      submitted_by_kind: submittedByKind,
+      submitted_by_user:
+        options.submittedByUser !== undefined
+          ? options.submittedByUser
+          : submittedByKind === "user" && submittedBy
+            ? submittedBy.id
+            : null,
+      actual_executor_user_id: actualExecutor || null,
+      return_to: "",
+      returned_stage: options.returnedStage ?? "",
+      next_executable_stage: nextStage,
+      next_stage: nextStage,
+      outcome_reason: "",
+      reason: "",
+      opinion: "",
+      decided_by: null,
+      decided_at: null,
+      previous_gate_id: options.previousGateId ?? null,
+      separation_of_duties: snapshot.separation_of_duties,
+      evidence: options.evidence ?? [],
+      allowed_actions: options.allowedActions ?? [],
+      created_by: submittedBy?.id ?? "",
+      updated_by: submittedBy?.id ?? "",
+      created_at: now,
+      updated_at: now,
+    }),
+  );
 }
 
 /** Unused helper kept next to the mock to mirror role helpers. */

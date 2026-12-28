@@ -97,6 +97,11 @@ vi.mock("@multica/core/collab/gates-api", async (importOriginal) => {
         input: CollabGateVoteInput,
         options: Parameters<typeof actual.collabGateApi.voteGate>[2],
       ) => current().voteGate(id, input, options),
+      reopenGate: (
+        id: string,
+        input: Parameters<typeof actual.collabGateApi.reopenGate>[1],
+        options: Parameters<typeof actual.collabGateApi.reopenGate>[2],
+      ) => current().reopenGate(id, input, options),
     },
   };
 });
@@ -110,6 +115,7 @@ function role(name: string, users: string[]): GateRoleState {
     candidates: [],
     source: "project",
     mode: "all",
+    policy_rev: 0,
     exempt: false,
     blocked_reason: null,
     votes: [],

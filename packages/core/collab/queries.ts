@@ -83,8 +83,10 @@ export const collabKeys = {
   ) =>
     [
       ...collabKeys.gatesBase(identity, scope),
-      params?.view ?? "pending",
-      params?.status ?? "all",
+      params?.view ?? "to_me",
+      Array.isArray(params?.status)
+        ? params.status.join(",")
+        : (params?.status ?? "all"),
       params?.stage ?? "all",
       params?.subjectKind ?? "all",
       params?.subjectId ?? "all",
@@ -95,7 +97,7 @@ export const collabKeys = {
 
 export interface CollabGateListQueryParams {
   view?: GateListView;
-  status?: GateRecordResult;
+  status?: GateRecordResult | GateRecordResult[];
   stage?: string;
   subjectKind?: GateSubjectKind;
   subjectId?: string;
@@ -147,7 +149,7 @@ export function collabGateListOptions(
   scope: CollabScope,
   params?: CollabGateListQueryParams,
 ) {
-  const view = params?.view ?? "pending";
+  const view = params?.view ?? "to_me";
   return queryOptions<GateRecord[]>({
     queryKey: collabKeys.gates(identity, scope, {
       view,

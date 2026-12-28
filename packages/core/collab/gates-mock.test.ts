@@ -1,9 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { ApiError } from "../api/errors";
-import { errorCode } from "../api/errors";
+import { ApiError, errorCode } from "../api/errors";
 import {
-  gateBlockedRoles,
   gateIsExempt,
   type CollabGateSubmitInput,
   type GateActor,
@@ -16,6 +14,7 @@ import type { CollabScope, TemplateGate } from "./schema";
 const ACTOR_A = "00000000-0000-4000-8000-000000000001";
 const ACTOR_B = "00000000-0000-4000-8000-000000000002";
 const SUBMITTER = "00000000-0000-4000-8000-000000000003";
+const EFFECTIVE_USER = "00000000-0000-4000-8000-000000000005";
 const AGENT: GateActor = {
   kind: "agent",
   id: "00000000-0000-4000-8000-000000000777",
@@ -23,10 +22,15 @@ const AGENT: GateActor = {
 };
 const USER_A: GateActor = { kind: "user", id: ACTOR_A, name: "Alice" };
 const USER_B: GateActor = { kind: "user", id: ACTOR_B, name: "Bob" };
+const USER_SUBMITTER: GateActor = { kind: "user", id: SUBMITTER, name: "Submitter" };
 
 const PROJECT_SCOPE = mockScope("project", "t1", "ws1", "p1");
 const WORKSPACE_SCOPE = mockScope("workspace", "t1", "ws1");
 const TENANT_SCOPE = mockScope("tenant", "t1");
+
+function reqId(n: number): string {
+  return `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`;
+}
 
 function gate(overrides: Partial<TemplateGate> = {}): TemplateGate {
   return {
@@ -69,10 +73,11 @@ function template(
 function submitInput(
   scope = PROJECT_SCOPE,
   stage = "arch_review",
+  subjectId = reqId(1),
 ): CollabGateSubmitInput {
   return {
     scope,
-    subject: { kind: "requirement", id: "req-1" },
+    subject: { kind: "requirement", id: subjectId },
     stage,
   };
 }
@@ -103,6 +108,7 @@ describe("stage gate contract mock", () => {
   it("submits a pending check from the most specific active template snapshot", async () => {
     const api = createMockCollabGateApi({
       actor: AGENT,
+      effectiveUserId: EFFECTIVE_USER,
       roleUsers: { tech_manager: [ACTOR_A], dev_lead: [ACTOR_B] },
       templates: [
         template("tpl-tenant", TENANT_SCOPE, [
@@ -116,16 +122,21 @@ describe("stage gate contract mock", () => {
           PROJECT_SCOPE,
           [
             gate({
+              stage: "arch_review",
               roles: ["tech_manager", "dev_lead"],
               name: "Project review",
               evidence_required: true,
             }),
+            gate({ stage: "development", name: "Development review" }),
           ],
           { version: 3, rev: 7 },
         ),
-        template("tpl-draft", PROJECT_SCOPE, [
-          gate({ roles: ["tech_manager"], name: "Draft review" }),
-        ], { state: "draft", version: 9 }),
+        template(
+          "tpl-draft",
+          PROJECT_SCOPE,
+          [gate({ roles: ["tech_manager"], name: "Draft review" })],
+          { state: "draft", version: 9 },
+        ),
       ],
     });
 
@@ -138,6 +149,7 @@ describe("stage gate contract mock", () => {
     );
 
     expect(created.id).toBeTruthy();
+    expect(created.status).toBe("pending");
     expect(created.result).toBe("pending");
     expect(created.template_id).toBe("tpl-project");
     expect(created.template_version).toBe(3);
@@ -147,8 +159,12 @@ describe("stage gate contract mock", () => {
       name: "Project review",
       roles: ["tech_manager", "dev_lead"],
       evidence_required: true,
+      stage_order: ["arch_review", "development"],
     });
     expect(created.submitted_by).toEqual(AGENT);
+    expect(created.submitted_by_kind).toBe("agent");
+    expect(created.submitted_by_user).toBe(EFFECTIVE_USER);
+    expect(created.actual_executor_user_id).toBeNull();
     expect(created.submissions).toHaveLength(1);
     expect(created.submissions[0]?.proofs).toEqual([
       { type: "pr", ref: "https://example.test/pr/8", note: "Ready" },
@@ -156,19 +172,21 @@ describe("stage gate contract mock", () => {
     expect(created.evidence).toEqual([
       { type: "pr", ref: "https://example.test/pr/8", note: "Ready" },
     ]);
-    expect(created.roles.map((role) => [role.role, role.users])).toEqual([
-      ["tech_manager", [ACTOR_A]],
-      ["dev_lead", [ACTOR_B]],
+    expect(created.roles.map((role) => [role.role, role.users, role.mode])).toEqual([
+      ["tech_manager", [ACTOR_A], "all"],
+      ["dev_lead", [ACTOR_B], "all"],
     ]);
+    expect(created.checkers).toEqual([ACTOR_A, ACTOR_B]);
+    expect(created.source).toBe("votes");
+    expect(created.next_executable_stage).toBe("arch_review");
     expect(created.allowed_actions).toEqual([]);
     expect(api.records).toHaveLength(1);
 
     const workspace = await api.submitGate({
-      ...submitInput(WORKSPACE_SCOPE),
-      subject: { kind: "epic", id: "epic-1" },
+      ...submitInput(WORKSPACE_SCOPE, "arch_review", reqId(2)),
     });
     expect(workspace.template_id).toBe("tpl-workspace");
-    expect(workspace.result).toBe("pending");
+    expect(workspace.status).toBe("pending");
   });
 
   it("keeps agent evidence submission separate from human confirmation", async () => {
@@ -182,7 +200,7 @@ describe("stage gate contract mock", () => {
       proof: { type: "test", ref: "run/55", note: "" },
     });
     expect(created.submitted_by?.kind).toBe("agent");
-    expect(created.result).toBe("pending");
+    expect(created.status).toBe("pending");
 
     await expectApiError(
       api.voteGate(created.id, { result: "pass" }, { rev: created.rev }),
@@ -190,7 +208,7 @@ describe("stage gate contract mock", () => {
       "HUMAN_REQUIRED",
     );
     const after = await api.getGate(created.id);
-    expect(after.result).toBe("pending");
+    expect(after.status).toBe("pending");
     expect(after.roles[0]?.votes).toEqual([]);
     expect(after.decided_by).toBeNull();
   });
@@ -198,8 +216,12 @@ describe("stage gate contract mock", () => {
   it("rejects client supplied exemption and invalid request fields", async () => {
     const api = createMockCollabGateApi({
       actor: USER_A,
-      roleUsers: { tech_manager: [ACTOR_A] },
-      templates: [template("tpl-1", PROJECT_SCOPE, [gate()])],
+      roleUsers: { tech_manager: [ACTOR_A, ACTOR_B] },
+      templates: [
+        template("tpl-1", PROJECT_SCOPE, [
+          gate({ countersign_mode: "any", roles: ["tech_manager"] }),
+        ]),
+      ],
     });
 
     await expectApiError(
@@ -218,13 +240,34 @@ describe("stage gate contract mock", () => {
       "scope.project_id",
     );
     await expectApiError(
-      api.submitGate({ ...submitInput(), subject: { kind: "epic", id: " " } }),
+      api.submitGate({
+        ...submitInput(),
+        subject: { kind: "epic", id: reqId(1) },
+      } as never),
       400,
       "INVALID_FIELD",
-      "subject",
+      "subject.kind",
     );
     await expectApiError(
-      api.submitGate({ ...submitInput(), stage: "bad stage!" }),
+      api.submitGate({ ...submitInput(), subject: { kind: "requirement", id: " " } }),
+      400,
+      "INVALID_FIELD",
+      "subject.id",
+    );
+    await expectApiError(
+      api.submitGate({
+        ...submitInput(),
+        subject: {
+          kind: "requirement",
+          id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+        },
+      }),
+      400,
+      "INVALID_FIELD",
+      "subject.id",
+    );
+    await expectApiError(
+      api.submitGate({ ...submitInput(), stage: " " }),
       400,
       "INVALID_FIELD",
       "stage",
@@ -249,12 +292,30 @@ describe("stage gate contract mock", () => {
     );
     await expectApiError(
       api.submitGate({ ...submitInput(PROJECT_SCOPE, "unknown_stage") }),
+      422,
+      "INVALID_EDGE",
+    );
+    await expectApiError(
+      api.submitGate({
+        ...submitInput(),
+        actualExecutorUserId: "not-a-uuid",
+      }),
       400,
       "INVALID_FIELD",
-      "stage",
+      "actual_executor_user_id",
     );
 
     const created = await api.submitGate(submitInput());
+    // Human submissions persist the submitter as actual executor; differing values fail.
+    expect(created.actual_executor_user_id).toBe(ACTOR_A);
+    await expectApiError(
+      api.submitGate(
+        { ...submitInput(PROJECT_SCOPE, "arch_review", reqId(3)), actualExecutorUserId: ACTOR_B },
+      ),
+      400,
+      "INVALID_FIELD",
+      "actual_executor_user_id",
+    );
     await expectApiError(
       api.voteGate(created.id, { result: "approve" } as never, { rev: created.rev }),
       400,
@@ -297,11 +358,17 @@ describe("stage gate contract mock", () => {
       404,
       "NOT_FOUND",
     );
+    await expectApiError(
+      api.reopenGate("missing-id", {}, { rev: 1 }),
+      404,
+      "NOT_FOUND",
+    );
   });
 
   it("enforces read, create, and vote permissions", async () => {
     const seeded = mockGateRecord("gate-1", {
       scope: PROJECT_SCOPE,
+      subject: { kind: "requirement", id: reqId(1) },
       rolesConfig: ["tech_manager"],
       roleUsers: { tech_manager: [ACTOR_A] },
     });
@@ -316,7 +383,11 @@ describe("stage gate contract mock", () => {
     await expectApiError(api.listGates({ scope: PROJECT_SCOPE }), 403, "DENIED");
     await expectApiError(api.getGate("gate-1"), 403, "DENIED");
     api.setPermissions({ canRead: true, canCreate: false });
-    await expectApiError(api.submitGate(submitInput()), 403, "DENIED");
+    await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "arch_review", reqId(2))),
+      403,
+      "DENIED",
+    );
     api.setPermissions({ canCreate: true, canVote: false });
     await expectApiError(
       api.voteGate("gate-1", { result: "pass" }, { rev: seeded.rev }),
@@ -325,29 +396,37 @@ describe("stage gate contract mock", () => {
     );
   });
 
-  it("auto-passes disabled gates as exempt with source, basis, and empty users", async () => {
+  it("creates explicit whole-gate exemption only after evidence validation", async () => {
     const api = createMockCollabGateApi({
       actor: USER_A,
       roleUsers: { tech_manager: [ACTOR_A] },
       templates: [
-        template("tpl-disabled", PROJECT_SCOPE, [
-          gate({ enabled: false, roles: ["tech_manager"] }),
+        template("tpl-exempt", PROJECT_SCOPE, [
+          gate({ stage: "arch_review", evidence_required: true, allow_exempt: true }),
+          gate({ stage: "development", name: "Development review", evidence_required: false }),
         ]),
       ],
     });
-    const created = await api.submitGate(submitInput());
+    await expectApiError(api.submitGate(submitInput()), 422, "EVIDENCE_REQUIRED", "proof");
+    expect(api.records).toHaveLength(0);
+
+    const created = await api.submitGate({
+      ...submitInput(),
+      proof: { type: "link", ref: "https://example.test/evidence", note: "" },
+    });
+    expect(created.status).toBe("exempt");
     expect(created.result).toBe("exempt");
     expect(created.source).toBe("exempt");
-    expect(created.allow_basis).toBe("exempt");
+    expect(created.basis).toBe("template_allow_exempt");
+    expect(created.allow_basis).toBe("template_allow_exempt");
+    expect(created.exempt).toBe(true);
     expect(created.decided_by).toBeNull();
+    expect(created.decided_at).toBeNull();
+    expect(created.roster).toEqual([]);
+    expect(created.checkers).toEqual([]);
+    expect(created.roles).toEqual([]);
+    expect(created.next_executable_stage).toBe("development");
     expect(gateIsExempt(created)).toBe(true);
-    expect(created.roles).toHaveLength(1);
-    expect(created.roles[0]).toMatchObject({
-      role: "tech_manager",
-      users: [],
-      source: "exempt",
-      exempt: true,
-    });
     expect(created.allowed_actions).toEqual([]);
 
     await expectApiError(
@@ -361,55 +440,96 @@ describe("stage gate contract mock", () => {
     expect(all.items.map((item) => item.result)).toEqual(["exempt"]);
   });
 
-  it("requires evidence for pass decisions when configured", async () => {
+  it("rejects disabled or unconfigured stages instead of auto-exempting them", async () => {
     const api = createMockCollabGateApi({
       actor: AGENT,
       roleUsers: { tech_manager: [ACTOR_A] },
       templates: [
-        template("tpl-evidence", PROJECT_SCOPE, [
-          gate({ evidence_required: true }),
+        template("tpl-disabled", PROJECT_SCOPE, [
+          gate({ stage: "release_review", enabled: false }),
         ]),
       ],
     });
-    const created = await api.submitGate(submitInput());
-    api.setActor(USER_A);
-    expect(created.evidence).toEqual([]);
-    await expectApiError(
-      api.voteGate(created.id, { result: "pass" }, { rev: created.rev }),
+    const error = await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "release_review")),
       422,
-      "EVIDENCE_REQUIRED",
-      "proof",
+      "INVALID_EDGE",
     );
-
-    const provided = await api.voteGate(
-      created.id,
-      {
-        result: "pass",
-        proof: { type: "test", ref: "run/56", note: "Tests pass" },
-      },
-      { rev: created.rev },
+    expect(error.message).toContain("disabled");
+    await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "missing_stage")),
+      422,
+      "INVALID_EDGE",
     );
-    expect(provided.result).toBe("passed");
-    expect(provided.evidence).toEqual([
-      { type: "test", ref: "run/56", note: "Tests pass" },
-    ]);
-
-    api.setActor(AGENT);
-    const withSubmitProof = await api.submitGate({
-      ...submitInput(),
-      subject: { kind: "requirement", id: "req-2" },
-      proof: { type: "link", ref: "https://example.test/evidence", note: "" },
-    });
-    api.setActor(USER_A);
-    const passed = await api.voteGate(
-      withSubmitProof.id,
-      { result: "pass" },
-      { rev: withSubmitProof.rev },
-    );
-    expect(passed.result).toBe("passed");
+    expect(api.records).toHaveLength(0);
   });
 
-  it("blocks voting when configured roles are unmapped or forbidden", async () => {
+  it("enforces stage order, in-flight duplicates, terminal rounds and resubmission chains", async () => {
+    const api = createMockCollabGateApi({
+      actor: AGENT,
+      roleUsers: { tech_manager: [ACTOR_A] },
+      templates: [
+        template("tpl-order", PROJECT_SCOPE, [
+          gate({ stage: "S1", name: "Product confirmation" }),
+          gate({ stage: "S2", name: "Architecture approval" }),
+          gate({ stage: "S3", name: "Development check" }),
+        ]),
+      ],
+    });
+    const s2Early = await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "S2")),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(s2Early.message).toContain("prior stage gate");
+
+    const s1 = await api.submitGate(submitInput(PROJECT_SCOPE, "S1"));
+    expect(s1.status).toBe("pending");
+    expect(s1.next_executable_stage).toBe("S1");
+    await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "S1")),
+      422,
+      "INVALID_EDGE",
+    );
+
+    api.setActor(USER_A);
+    const s1Passed = await api.voteGate(s1.id, { result: "pass" }, { rev: s1.rev });
+    expect(s1Passed.status).toBe("passed");
+    expect(s1Passed.next_executable_stage).toBe("S2");
+    await expectApiError(
+      api.submitGate(submitInput(PROJECT_SCOPE, "S1")),
+      422,
+      "INVALID_EDGE",
+    );
+
+    api.setActor(AGENT);
+    const s2 = await api.submitGate(submitInput(PROJECT_SCOPE, "S2"));
+    expect(s2.status).toBe("pending");
+    api.setActor(USER_A);
+    const s2Returned = await api.voteGate(
+      s2.id,
+      { result: "return", reason: "Revise architecture" },
+      { rev: s2.rev },
+    );
+    expect(s2Returned.status).toBe("returned");
+    expect(s2Returned.next_executable_stage).toBe("S2");
+    expect(s2Returned.returned_stage).toBe("S2");
+
+    api.setActor(AGENT);
+    const s2Rework = await api.submitGate(
+      {
+        ...submitInput(PROJECT_SCOPE, "S2"),
+        proof: { type: "link", ref: "https://example.test/rework", note: "" },
+      },
+    );
+    expect(s2Rework.status).toBe("pending");
+    expect(s2Rework.round).toBe(2);
+    expect(s2Rework.previous_gate_id).toBe(s2.id);
+    expect(s2Rework.votes).toEqual([]);
+    expect(api.records.find((item) => item.id === s2.id)?.status).toBe("returned");
+  });
+
+  it("reports role resolution errors before creating any gate row", async () => {
     const unmapped = createMockCollabGateApi({
       actor: USER_A,
       roleUsers: { tech_manager: [ACTOR_A] },
@@ -419,16 +539,13 @@ describe("stage gate contract mock", () => {
         ]),
       ],
     });
-    const unmappedRecord = await unmapped.submitGate(submitInput());
-    expect(gateBlockedRoles(unmappedRecord)).toEqual([
-      { role: "dev_lead", reason: "ROLE_UNMAPPED" },
-    ]);
-    expect(unmappedRecord.allowed_actions).toEqual([]);
-    await expectApiError(
-      unmapped.voteGate(unmappedRecord.id, { result: "pass" }, { rev: unmappedRecord.rev }),
+    const unmappedError = await expectApiError(
+      unmapped.submitGate(submitInput()),
       422,
       "ROLE_UNMAPPED",
     );
+    expect(unmappedError.message).toContain("角色未分配");
+    expect(unmapped.records).toHaveLength(0);
 
     const forbidden = createMockCollabGateApi({
       actor: USER_A,
@@ -436,47 +553,44 @@ describe("stage gate contract mock", () => {
       roleBlocked: { tech_manager: "ROLE_FORBIDDEN" },
       templates: [template("tpl-forbidden", PROJECT_SCOPE, [gate()])],
     });
-    const forbiddenRecord = await forbidden.submitGate(submitInput());
-    expect(gateBlockedRoles(forbiddenRecord)).toEqual([
-      { role: "tech_manager", reason: "ROLE_FORBIDDEN" },
-    ]);
     await expectApiError(
-      forbidden.voteGate(forbiddenRecord.id, { result: "pass" }, { rev: forbiddenRecord.rev }),
+      forbidden.submitGate(submitInput()),
       422,
       "ROLE_FORBIDDEN",
     );
+    expect(forbidden.records).toHaveLength(0);
+
+    const noRoles = createMockCollabGateApi({
+      actor: USER_A,
+      templates: [template("tpl-no-roles", PROJECT_SCOPE, [gate({ roles: [] })])],
+    });
+    await expectApiError(noRoles.submitGate(submitInput()), 422, "ROLE_UNMAPPED");
   });
 
   it("evaluates all, any, sequential, and multi-role countersign modes", async () => {
     const all = createMockCollabGateApi({
       actor: AGENT,
       roleUsers: { reviewer: [ACTOR_A, ACTOR_B] },
-      nextStage: "development",
       templates: [
         template("tpl-all", PROJECT_SCOPE, [
           gate({ roles: ["reviewer"], countersign_mode: "all" }),
+          gate({ stage: "development", name: "Development" }),
         ]),
       ],
     });
     const allRecord = await all.submitGate({
-      ...submitInput(),
-      subject: { kind: "requirement", id: "req-all" },
+      ...submitInput(PROJECT_SCOPE, "arch_review", reqId(10)),
     });
     all.setActor(USER_A);
-    const afterA = await all.voteGate(
-      allRecord.id,
-      { result: "pass" },
-      { rev: allRecord.rev },
-    );
-    expect(afterA.result).toBe("pending");
+    const afterA = await all.voteGate(allRecord.id, { result: "pass" }, { rev: allRecord.rev });
+    expect(afterA.status).toBe("partially_passed");
+    expect(afterA.result).toBe("partially_passed");
     expect(afterA.allowed_actions).toEqual([]);
+    expect(afterA.decided_by).toBeNull();
     all.setActor(USER_B);
-    const afterB = await all.voteGate(
-      allRecord.id,
-      { result: "pass" },
-      { rev: afterA.rev },
-    );
-    expect(afterB.result).toBe("passed");
+    const afterB = await all.voteGate(afterA.id, { result: "pass" }, { rev: afterA.rev });
+    expect(afterB.status).toBe("passed");
+    expect(afterB.next_executable_stage).toBe("development");
     expect(afterB.next_stage).toBe("development");
     expect(afterB.decided_by).toBe(ACTOR_B);
 
@@ -489,17 +603,10 @@ describe("stage gate contract mock", () => {
         ]),
       ],
     });
-    const anyRecord = await any.submitGate({
-      ...submitInput(),
-      subject: { kind: "requirement", id: "req-any" },
-    });
+    const anyRecord = await any.submitGate(submitInput(PROJECT_SCOPE, "arch_review", reqId(11)));
     any.setActor(USER_A);
-    const anyPassed = await any.voteGate(
-      anyRecord.id,
-      { result: "pass" },
-      { rev: anyRecord.rev },
-    );
-    expect(anyPassed.result).toBe("passed");
+    const anyPassed = await any.voteGate(anyRecord.id, { result: "pass" }, { rev: anyRecord.rev });
+    expect(anyPassed.status).toBe("passed");
 
     const sequential = createMockCollabGateApi({
       actor: AGENT,
@@ -510,24 +617,74 @@ describe("stage gate contract mock", () => {
         ]),
       ],
     });
-    const seqRecord = await sequential.submitGate({
-      ...submitInput(),
-      subject: { kind: "requirement", id: "req-seq" },
-    });
+    const seqRecord = await sequential.submitGate(
+      submitInput(PROJECT_SCOPE, "arch_review", reqId(12)),
+    );
+    sequential.setActor(USER_B);
+    await expectApiError(
+      sequential.voteGate(seqRecord.id, { result: "pass" }, { rev: seqRecord.rev }),
+      403,
+      "DENIED",
+    );
+    await expectApiError(
+      sequential.voteGate(
+        seqRecord.id,
+        { result: "return", reason: "Late return" },
+        { rev: seqRecord.rev },
+      ),
+      403,
+      "DENIED",
+    );
+    await expectApiError(
+      sequential.voteGate(
+        seqRecord.id,
+        { result: "reject", reason: "Late reject" },
+        { rev: seqRecord.rev },
+      ),
+      403,
+      "DENIED",
+    );
     sequential.setActor(USER_A);
     const seqA = await sequential.voteGate(
       seqRecord.id,
       { result: "pass" },
       { rev: seqRecord.rev },
     );
-    expect(seqA.result).toBe("pending");
+    expect(seqA.status).toBe("partially_passed");
     sequential.setActor(USER_B);
-    const seqB = await sequential.voteGate(
-      seqRecord.id,
-      { result: "pass" },
-      { rev: seqA.rev },
+    const seqB = await sequential.voteGate(seqA.id, { result: "pass" }, { rev: seqA.rev });
+    expect(seqB.status).toBe("passed");
+
+    // Sequential return/reject are allowed only for the next expected checker.
+    const seqReturnApi = createMockCollabGateApi({
+      actor: AGENT,
+      roleUsers: { reviewer: [ACTOR_A, ACTOR_B] },
+      templates: [
+        template("tpl-seq-return", PROJECT_SCOPE, [
+          gate({ roles: ["reviewer"], countersign_mode: "sequential" }),
+        ]),
+      ],
+    });
+    const seqReturnRecord = await seqReturnApi.submitGate(
+      submitInput(PROJECT_SCOPE, "arch_review", reqId(13)),
     );
-    expect(seqB.result).toBe("passed");
+    seqReturnApi.setActor(USER_B);
+    await expectApiError(
+      seqReturnApi.voteGate(
+        seqReturnRecord.id,
+        { result: "return", reason: "Out of order" },
+        { rev: seqReturnRecord.rev },
+      ),
+      403,
+      "DENIED",
+    );
+    seqReturnApi.setActor(USER_A);
+    const seqReturned = await seqReturnApi.voteGate(
+      seqReturnRecord.id,
+      { result: "return", reason: "Out of order check" },
+      { rev: seqReturnRecord.rev },
+    );
+    expect(seqReturned.status).toBe("returned");
 
     const multiRole = createMockCollabGateApi({
       actor: AGENT,
@@ -538,36 +695,31 @@ describe("stage gate contract mock", () => {
         ]),
       ],
     });
-    const multiRecord = await multiRole.submitGate({
-      ...submitInput(),
-      subject: { kind: "requirement", id: "req-multi" },
-    });
+    const multiRecord = await multiRole.submitGate(
+      submitInput(PROJECT_SCOPE, "arch_review", reqId(14)),
+    );
     multiRole.setActor(USER_A);
     const techPass = await multiRole.voteGate(
       multiRecord.id,
       { result: "pass" },
       { rev: multiRecord.rev },
     );
-    expect(techPass.result).toBe("pending");
+    expect(techPass.status).toBe("partially_passed");
     multiRole.setActor(USER_B);
     const finalPass = await multiRole.voteGate(
       multiRecord.id,
       { result: "pass" },
       { rev: techPass.rev },
     );
-    expect(finalPass.result).toBe("passed");
+    expect(finalPass.status).toBe("passed");
     expect(finalPass.roles.every((role) => role.votes.length === 1)).toBe(true);
   });
 
-  it("records return targets and blocks previous returns disabled by configuration", async () => {
+  it("records return targets, rejects disabled previous returns, and supersedes later rounds", async () => {
     const currentApi = createMockCollabGateApi({
       actor: AGENT,
       roleUsers: { tech_manager: [ACTOR_A] },
-      templates: [
-        template("tpl-current", PROJECT_SCOPE, [
-          gate({ return_to: "current" }),
-        ]),
-      ],
+      templates: [template("tpl-current", PROJECT_SCOPE, [gate({ return_to: "current" })])],
     });
     const record = await currentApi.submitGate(submitInput());
     currentApi.setActor(USER_A);
@@ -577,18 +729,18 @@ describe("stage gate contract mock", () => {
         { result: "return", reason: "Missing rollback plan", returnTo: "previous" },
         { rev: record.rev },
       ),
-      400,
-      "INVALID_FIELD",
-      "return_to",
+      422,
+      "INVALID_EDGE",
     );
     const returned = await currentApi.voteGate(
       record.id,
       { result: "return", reason: "Missing rollback plan", returnTo: "current" },
       { rev: record.rev },
     );
-    expect(returned.result).toBe("returned");
+    expect(returned.status).toBe("returned");
     expect(returned.return_to).toBe("current");
-    expect(returned.reason).toBe("Missing rollback plan");
+    expect(returned.returned_stage).toBe("arch_review");
+    expect(returned.outcome_reason).toBe("Missing rollback plan");
     expect(returned.decided_by).toBe(ACTOR_A);
     expect(returned.decided_at).toBeTruthy();
 
@@ -597,120 +749,138 @@ describe("stage gate contract mock", () => {
       roleUsers: { tech_manager: [ACTOR_A] },
       templates: [
         template("tpl-previous", PROJECT_SCOPE, [
-          gate({ return_to: "previous" }),
+          gate({ stage: "S1", name: "Product confirmation", return_to: "current" }),
+          gate({ stage: "S2", name: "Architecture approval", return_to: "previous" }),
         ]),
       ],
     });
-    const previousRecord = await previousApi.submitGate(submitInput());
+    const s1 = await previousApi.submitGate(submitInput(PROJECT_SCOPE, "S1"));
     previousApi.setActor(USER_A);
-    const returnedPrevious = await previousApi.voteGate(
-      previousRecord.id,
+    const s1Passed = await previousApi.voteGate(s1.id, { result: "pass" }, { rev: s1.rev });
+    previousApi.setActor(AGENT);
+    const s2 = await previousApi.submitGate(submitInput(PROJECT_SCOPE, "S2"));
+    previousApi.setActor(USER_A);
+    const s2Returned = await previousApi.voteGate(
+      s2.id,
       { result: "return", reason: "Revise requirements", returnTo: "previous" },
-      { rev: previousRecord.rev },
+      { rev: s2.rev },
     );
-    expect(returnedPrevious.result).toBe("returned");
-    expect(returnedPrevious.return_to).toBe("previous");
+    expect(s2Returned.status).toBe("returned");
+    expect(s2Returned.return_to).toBe("previous");
+    expect(s2Returned.returned_stage).toBe("S1");
+    expect(s2Returned.next_executable_stage).toBe("S1");
+    expect(previousApi.records.find((item) => item.id === s1Passed.id)?.status).toBe(
+      "superseded",
+    );
+
+    previousApi.setActor(AGENT);
+    const blocked = await expectApiError(
+      previousApi.submitGate(submitInput(PROJECT_SCOPE, "S2")),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(blocked.message).toContain("S1");
+    const s1Rework = await previousApi.submitGate(
+      submitInput(PROJECT_SCOPE, "S1", reqId(1)),
+    );
+    expect(s1Rework.status).toBe("pending");
+    expect(s1Rework.round).toBe(2);
+    expect(s1Rework.previous_gate_id).toBe(s1Passed.id);
   });
 
-  it("starts a new round on resubmission and keeps the returned record immutable", async () => {
-    const api = createMockCollabGateApi({
-      actor: AGENT,
-      roleUsers: { tech_manager: [ACTOR_A] },
-      templates: [template("tpl-1", PROJECT_SCOPE, [gate()])],
-    });
-    const first = await api.submitGate(submitInput());
-    api.setActor(USER_A);
-    const returned = await api.voteGate(
-      first.id,
-      { result: "return", reason: "Add evidence" },
-      { rev: first.rev },
-    );
-    expect(returned.result).toBe("returned");
-    const snapshotOfReturned = JSON.stringify(returned);
-
-    api.setActor(AGENT);
-    const second = await api.submitGate({
-      ...submitInput(),
-      proof: { type: "link", ref: "https://example.test/new-proof", note: "" },
-    });
-    api.setActor(USER_A);
-    expect(second.id).not.toBe(first.id);
-    expect(second.round).toBe(2);
-    expect(second.result).toBe("pending");
-    expect(second.submissions).toHaveLength(1);
-    expect(second.submissions[0]?.round).toBe(2);
-    expect(second.roles[0]?.votes).toEqual([]);
-
-    const storedFirst = api.records.find((item) => item.id === first.id);
-    expect(JSON.stringify(storedFirst)).toBe(snapshotOfReturned);
-    expect(strimmedResults(api.records)).toEqual(["pending", "returned"]);
-
-    const passed = await api.voteGate(
-      second.id,
-      { result: "pass" },
-      { rev: second.rev },
-    );
-    expect(passed.result).toBe("passed");
-    expect(passed.round).toBe(2);
-    // The prior immutable record remains untouched by the later round decision.
-    expect(api.records.find((item) => item.id === first.id)).toEqual(storedFirst);
-  });
-
-  it("rejects a gate and allows a new submission round", async () => {
-    const api = createMockCollabGateApi({
-      actor: AGENT,
-      roleUsers: { tech_manager: [ACTOR_A] },
-      templates: [template("tpl-1", PROJECT_SCOPE, [gate()])],
-    });
-    const first = await api.submitGate(submitInput());
-    api.setActor(USER_A);
-    const rejected = await api.voteGate(
-      first.id,
-      { result: "reject", reason: "Out of scope" },
-      { rev: first.rev },
-    );
-    expect(rejected.result).toBe("rejected");
-    expect(rejected.return_to).toBe("");
-    expect(rejected.reason).toBe("Out of scope");
-    api.setActor(AGENT);
-    const second = await api.submitGate(submitInput());
-    expect(second.round).toBe(2);
-    expect(second.result).toBe("pending");
-  });
-
-  it("enforces separation of duties and records the actual checker when explicitly disabled", async () => {
-    const enforced = createMockCollabGateApi({
-      actor: { kind: "user", id: SUBMITTER, name: "Tech Lead" },
+  it("enforces separation of duties with the actual executor and records explicit overrides", async () => {
+    const anyEnforced = createMockCollabGateApi({
+      actor: USER_SUBMITTER,
       roleUsers: { tech_manager: [SUBMITTER, ACTOR_A] },
       templates: [
-        template("tpl-sod", PROJECT_SCOPE, [gate({ countersign_mode: "any" })]),
+        template("tpl-sod-any", PROJECT_SCOPE, [
+          gate({ roles: ["tech_manager"], countersign_mode: "any" }),
+        ]),
       ],
     });
-    const enforcedRecord = await enforced.submitGate(submitInput());
+    const enforcedRecord = await anyEnforced.submitGate(submitInput());
+    expect(enforcedRecord.actual_executor_user_id).toBe(SUBMITTER);
     await expectApiError(
-      enforced.voteGate(
-        enforcedRecord.id,
-        { result: "pass" },
-        { rev: enforcedRecord.rev },
-      ),
-      422,
-      "INVALID_FIELD",
-      "separation_of_duties",
+      anyEnforced.voteGate(enforcedRecord.id, { result: "pass" }, { rev: enforcedRecord.rev }),
+      403,
+      "DENIED",
     );
-    const stillPending = await enforced.getGate(enforcedRecord.id);
-    expect(stillPending.result).toBe("pending");
+    const stillPending = await anyEnforced.getGate(enforcedRecord.id);
+    expect(stillPending.status).toBe("pending");
     expect(stillPending.roles[0]?.votes).toEqual([]);
-    enforced.setActor(USER_A);
-    const checkedByOther = await enforced.voteGate(
+    anyEnforced.setActor(USER_A);
+    const checkedByOther = await anyEnforced.voteGate(
       enforcedRecord.id,
       { result: "pass" },
       { rev: stillPending.rev },
     );
-    expect(checkedByOther.result).toBe("passed");
+    expect(checkedByOther.status).toBe("passed");
     expect(checkedByOther.decided_by).toBe(ACTOR_A);
 
+    const impossible = createMockCollabGateApi({
+      actor: USER_SUBMITTER,
+      roleUsers: { tech_manager: [SUBMITTER, ACTOR_A] },
+      templates: [template("tpl-sod-all", PROJECT_SCOPE, [gate()])],
+    });
+    const impossibleError = await expectApiError(
+      impossible.submitGate(submitInput()),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(impossibleError.message).toBe(
+      "检查人与执行人相同且职责分离已开启，请改派检查人或显式配置兼任",
+    );
+    expect(impossible.records).toHaveLength(0);
+
+    const agentNoExecutor = createMockCollabGateApi({
+      actor: AGENT,
+      effectiveUserId: ACTOR_A,
+      roleUsers: { tech_manager: [ACTOR_A] },
+      templates: [template("tpl-agent", PROJECT_SCOPE, [gate()])],
+    });
+    const agentRecord = await agentNoExecutor.submitGate(submitInput());
+    expect(agentRecord.actual_executor_user_id).toBeNull();
+    expect(agentRecord.submitted_by_user).toBe(ACTOR_A);
+    agentNoExecutor.setActor(USER_A);
+    const agentPassed = await agentNoExecutor.voteGate(
+      agentRecord.id,
+      { result: "pass" },
+      { rev: agentRecord.rev },
+    );
+    expect(agentPassed.status).toBe("passed");
+    expect(agentPassed.decided_by).toBe(ACTOR_A);
+
+    const agentWithExecutor = createMockCollabGateApi({
+      actor: AGENT,
+      roleUsers: { tech_manager: [ACTOR_B, ACTOR_A] },
+      templates: [
+        template("tpl-agent-exec", PROJECT_SCOPE, [
+          gate({
+            roles: ["tech_manager"],
+            countersign_mode: "any",
+            evidence_required: false,
+          }),
+        ]),
+      ],
+    });
+    const agentExecRecord = await agentWithExecutor.submitGate({
+      ...submitInput(),
+      actualExecutorUserId: ACTOR_B,
+    });
+    expect(agentExecRecord.actual_executor_user_id).toBe(ACTOR_B);
+    agentWithExecutor.setActor(USER_B);
+    await expectApiError(
+      agentWithExecutor.voteGate(
+        agentExecRecord.id,
+        { result: "pass" },
+        { rev: agentExecRecord.rev },
+      ),
+      403,
+      "DENIED",
+    );
+
     const disabled = createMockCollabGateApi({
-      actor: { kind: "user", id: SUBMITTER, name: "Tech Lead" },
+      actor: USER_SUBMITTER,
       roleUsers: { tech_manager: [SUBMITTER] },
       templates: [
         template("tpl-sod-off", PROJECT_SCOPE, [
@@ -721,14 +891,26 @@ describe("stage gate contract mock", () => {
     const disabledRecord = await disabled.submitGate(submitInput());
     expect(disabledRecord.snapshot.separation_of_duties).toBe(false);
     expect(disabledRecord.separation_of_duties).toBe(false);
+    await expectApiError(
+      disabled.voteGate(disabledRecord.id, { result: "pass" }, { rev: disabledRecord.rev }),
+      400,
+      "INVALID_FIELD",
+      "reason",
+    );
     const selfChecked = await disabled.voteGate(
       disabledRecord.id,
-      { result: "pass" },
+      { result: "pass", reason: "Explicit same-person confirmation" },
       { rev: disabledRecord.rev },
     );
-    expect(selfChecked.result).toBe("passed");
+    expect(selfChecked.status).toBe("passed");
     expect(selfChecked.decided_by).toBe(SUBMITTER);
-    expect(selfChecked.roles[0]?.votes[0]?.actor_id).toBe(SUBMITTER);
+    expect(selfChecked.roles[0]?.votes[0]).toMatchObject({
+      actor_id: SUBMITTER,
+      actual_checker: SUBMITTER,
+      separation_of_duties: false,
+      separation_of_duties_override: true,
+      separation_of_duties_override_basis: "stage_gate.separation_of_duties=false",
+    });
   });
 
   it("detects stale If-Match revisions and accepts the refreshed revision", async () => {
@@ -739,12 +921,11 @@ describe("stage gate contract mock", () => {
     });
     const created = await api.submitGate(submitInput());
     api.setActor(USER_A);
-    api.applyRemoteChange(created.id, { reason: "Remote note" });
+    api.applyRemoteChange(created.id, { outcome_reason: "Remote note" });
     await expectApiError(
       api.voteGate(created.id, { result: "pass" }, { rev: created.rev }),
       409,
       "REV_CONFLICT",
-      "If-Match",
     );
     const refreshed = await api.getGate(created.id);
     expect(refreshed.rev).toBe(created.rev + 1);
@@ -754,7 +935,7 @@ describe("stage gate contract mock", () => {
       { result: "pass" },
       { rev: refreshed.rev },
     );
-    expect(passed.result).toBe("passed");
+    expect(passed.status).toBe("passed");
   });
 
   it("replays idempotent writes and reports key reuse with different content", async () => {
@@ -769,7 +950,9 @@ describe("stage gate contract mock", () => {
     expect(api.records).toHaveLength(1);
     await expectApiError(
       api.submitGate(
-        { ...submitInput(), stage: "arch_review", subject: { kind: "epic", id: "epic-9" } },
+        {
+          ...submitInput(PROJECT_SCOPE, "arch_review", reqId(2)),
+        },
         { idempotencyKey: "submit-key" },
       ),
       409,
@@ -782,13 +965,13 @@ describe("stage gate contract mock", () => {
       { result: "pass" },
       { rev: first.rev, idempotencyKey: "vote-key" },
     );
-    expect(voted.result).toBe("passed");
+    expect(voted.status).toBe("passed");
     const voteReplay = await api.voteGate(
       first.id,
       { result: "pass" },
       { rev: first.rev, idempotencyKey: "vote-key" },
     );
-    expect(voteReplay.result).toBe("passed");
+    expect(voteReplay.status).toBe("passed");
     expect(voteReplay.rev).toBe(voted.rev);
     await expectApiError(
       api.voteGate(
@@ -801,41 +984,165 @@ describe("stage gate contract mock", () => {
     );
   });
 
-  it("lists records with view, status, stage, subject, scope containment, and cursor filters", async () => {
+  it("reopens the latest paused round preserving the executor and never infers the operator", async () => {
+    const pausedEmpty = mockGateRecord("gate-paused-empty", {
+      scope: PROJECT_SCOPE,
+      subject: { kind: "requirement", id: reqId(20) },
+      stage: "S2",
+      stageName: "Architecture approval",
+      rolesConfig: ["tech_manager"],
+      roleUsers: { tech_manager: [ACTOR_A, ACTOR_B] },
+      result: "paused",
+      submittedBy: AGENT,
+      actualExecutorUserId: null,
+    });
+    const api = createMockCollabGateApi({
+      actor: USER_A,
+      records: [pausedEmpty],
+      roleUsers: { tech_manager: [ACTOR_A, ACTOR_B] },
+    });
+    const detail = await api.getGate("gate-paused-empty");
+    expect(detail.allowed_actions).toEqual(["reopen"]);
+    await expectApiError(
+      api.reopenGate(pausedEmpty.id, {}, { rev: pausedEmpty.rev - 1 }),
+      409,
+      "REV_CONFLICT",
+    );
+    const reopened = await api.reopenGate(
+      pausedEmpty.id,
+      {},
+      { rev: detail.rev, idempotencyKey: "reopen-1" },
+    );
+    expect(reopened.id).not.toBe(pausedEmpty.id);
+    expect(reopened.status).toBe("pending");
+    expect(reopened.round).toBe(2);
+    expect(reopened.previous_gate_id).toBe(pausedEmpty.id);
+    expect(reopened.actual_executor_user_id).toBeNull();
+    expect(reopened.submitted_by_kind).toBe("user");
+    expect(reopened.submitted_by?.id).toBe(ACTOR_A);
+    expect(reopened.submitted_by_user).toBe(ACTOR_A);
+    expect(reopened.roles[0]?.users).toEqual([ACTOR_A, ACTOR_B]);
+    expect(api.records.find((item) => item.id === pausedEmpty.id)?.status).toBe("paused");
+    const replay = await api.reopenGate(
+      pausedEmpty.id,
+      {},
+      { rev: detail.rev, idempotencyKey: "reopen-1" },
+    );
+    expect(replay.id).toBe(reopened.id);
+
+    // The reopening operator is not inferred as executor and may vote when the
+    // preserved executor is empty.
+    const passed = await api.voteGate(
+      reopened.id,
+      { result: "pass" },
+      { rev: reopened.rev },
+    );
+    expect(passed.status).toBe("partially_passed");
+    expect(passed.roles[0]?.votes[0]?.actor_id).toBe(ACTOR_A);
+
+    const pausedWithExecutor = mockGateRecord("gate-paused-exec", {
+      scope: PROJECT_SCOPE,
+      subject: { kind: "requirement", id: reqId(21) },
+      stage: "S2",
+      stageName: "Architecture approval",
+      rolesConfig: ["tech_manager"],
+      roleUsers: { tech_manager: [SUBMITTER, ACTOR_A] },
+      snapshot: { countersign_mode: "any" },
+      result: "paused",
+      submittedBy: AGENT,
+      actualExecutorUserId: SUBMITTER,
+    });
+    const preserveApi = createMockCollabGateApi({
+      actor: USER_A,
+      records: [pausedWithExecutor],
+      roleUsers: { tech_manager: [SUBMITTER, ACTOR_A] },
+    });
+    await expectApiError(
+      preserveApi.reopenGate(
+        pausedWithExecutor.id,
+        { actualExecutorUserId: ACTOR_B },
+        { rev: pausedWithExecutor.rev },
+      ),
+      400,
+      "INVALID_FIELD",
+      "actual_executor_user_id",
+    );
+    const preserved = await preserveApi.reopenGate(
+      pausedWithExecutor.id,
+      { actualExecutorUserId: SUBMITTER },
+      { rev: pausedWithExecutor.rev },
+    );
+    expect(preserved.actual_executor_user_id).toBe(SUBMITTER);
+    await expectApiError(
+      preserveApi.voteGate(
+        pausedWithExecutor.id,
+        { result: "pass" },
+        { rev: pausedWithExecutor.rev },
+      ),
+      422,
+      "INVALID_EDGE",
+    );
+    expect(preserved.status).toBe("pending");
+  });
+
+  it("lists records with to_me/pending/submitted/all views, comma status, scope and pagination", async () => {
+    // Mirrors the mock API's derived record fields for seeded rows.
+    const p1Scope = PROJECT_SCOPE;
+    const p2Scope = mockScope("project", "t1", "ws1", "p2");
     const records: GateRecord[] = [
       mockGateRecord("gate-p1-pending", {
-        scope: PROJECT_SCOPE,
+        scope: p1Scope,
         stage: "arch_review",
-        subject: { kind: "requirement", id: "req-1" },
+        subject: { kind: "requirement", id: reqId(30) },
         rolesConfig: ["reviewer"],
         roleUsers: { reviewer: [ACTOR_A] },
       }),
       mockGateRecord("gate-p1-passed", {
-        scope: PROJECT_SCOPE,
+        scope: p1Scope,
         stage: "arch_review",
-        subject: { kind: "epic", id: "epic-1" },
+        subject: { kind: "requirement", id: reqId(31) },
         result: "passed",
         rolesConfig: ["reviewer"],
         roleUsers: { reviewer: [ACTOR_A] },
       }),
+      mockGateRecord("gate-p1-partial", {
+        scope: p1Scope,
+        stage: "design_review",
+        subject: { kind: "requirement", id: reqId(32) },
+        result: "partially_passed",
+        rolesConfig: ["reviewer"],
+        roleUsers: { reviewer: [ACTOR_A, ACTOR_B] },
+        submittedBy: AGENT,
+        submittedByUser: ACTOR_A,
+      }),
       mockGateRecord("gate-p2-pending", {
-        scope: mockScope("project", "t1", "ws1", "p2"),
+        scope: p2Scope,
         stage: "code_review",
-        subject: { kind: "requirement", id: "req-1" },
+        subject: { kind: "requirement", id: reqId(30) },
         rolesConfig: ["reviewer"],
         roleUsers: { reviewer: [ACTOR_A] },
       }),
       mockGateRecord("gate-workspace-pending", {
         scope: WORKSPACE_SCOPE,
         stage: "arch_review",
-        subject: { kind: "story", id: "story-1" },
+        subject: { kind: "requirement", id: reqId(33) },
         rolesConfig: ["reviewer"],
         roleUsers: { reviewer: [ACTOR_A] },
+        submittedBy: AGENT,
+        submittedByUser: ACTOR_A,
       }),
       mockGateRecord("gate-tenant-pending", {
         scope: TENANT_SCOPE,
         stage: "arch_review",
-        subject: { kind: "requirement", id: "req-tenant" },
+        subject: { kind: "requirement", id: reqId(34) },
+        rolesConfig: ["reviewer"],
+        roleUsers: { reviewer: [ACTOR_A] },
+      }),
+      mockGateRecord("gate-paused", {
+        scope: p1Scope,
+        stage: "paused_stage",
+        subject: { kind: "requirement", id: reqId(35) },
+        result: "paused",
         rolesConfig: ["reviewer"],
         roleUsers: { reviewer: [ACTOR_A] },
       }),
@@ -844,51 +1151,82 @@ describe("stage gate contract mock", () => {
 
     const project = await api.listGates({ scope: PROJECT_SCOPE, view: "all" });
     expect(project.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-partial",
       "gate-p1-passed",
       "gate-p1-pending",
+      "gate-paused",
     ]);
-    const workspacePending = await api.listGates({
-      scope: WORKSPACE_SCOPE,
-      view: "pending",
-    });
-    expect(workspacePending.items.map((item) => item.id).sort()).toEqual([
+    expect(project.items.every((item) => item.allowed_actions.length === 0)).toBe(true);
+
+    const toMe = await api.listGates({ scope: TENANT_SCOPE, view: "to_me" });
+    expect(toMe.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-partial",
       "gate-p1-pending",
       "gate-p2-pending",
+      "gate-tenant-pending",
       "gate-workspace-pending",
     ]);
-    const tenantAll = await api.listGates({ scope: TENANT_SCOPE, view: "all" });
-    expect(tenantAll.items).toHaveLength(5);
 
-    const passed = await api.listGates({ scope: TENANT_SCOPE, status: "passed" });
-    expect(passed.items.map((item) => item.id)).toEqual(["gate-p1-passed"]);
-    const byStage = await api.listGates({
+    const active = await api.listGates({ scope: TENANT_SCOPE, view: "pending" });
+    expect(active.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-partial",
+      "gate-p1-pending",
+      "gate-p2-pending",
+      "gate-tenant-pending",
+      "gate-workspace-pending",
+    ]);
+
+    const submitted = await api.listGates({ scope: TENANT_SCOPE, view: "submitted" });
+    expect(submitted.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-partial",
+      "gate-workspace-pending",
+    ]);
+
+    const statusFiltered = await api.listGates({
       scope: TENANT_SCOPE,
-      stage: "arch_review",
+      status: ["passed", "partially_passed"],
     });
-    expect(byStage.items).toHaveLength(4);
+    expect(statusFiltered.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-partial",
+      "gate-p1-passed",
+    ]);
+
+    const byStage = await api.listGates({ scope: TENANT_SCOPE, stage: "arch_review" });
+    expect(byStage.items.map((item) => item.id).sort()).toEqual([
+      "gate-p1-passed",
+      "gate-p1-pending",
+      "gate-tenant-pending",
+      "gate-workspace-pending",
+    ]);
     const bySubject = await api.listGates({
       scope: WORKSPACE_SCOPE,
       subjectKind: "requirement",
-      subjectId: "req-1",
+      subjectId: reqId(30),
     });
     expect(bySubject.items.map((item) => item.id).sort()).toEqual([
       "gate-p1-pending",
       "gate-p2-pending",
     ]);
+    await expectApiError(
+      api.listGates({ scope: TENANT_SCOPE, view: "todo" as never }),
+      400,
+      "INVALID_FIELD",
+      "view",
+    );
 
-    const page1 = await api.listGates({ scope: TENANT_SCOPE, limit: 2 });
-    expect(page1.items).toHaveLength(2);
-    expect(page1.next_cursor).toBe("2");
+    const page1 = await api.listGates({ scope: TENANT_SCOPE, limit: 3 });
+    expect(page1.items).toHaveLength(3);
+    expect(page1.next_cursor).toBe("3");
     const page2 = await api.listGates({
       scope: TENANT_SCOPE,
-      limit: 2,
+      limit: 3,
       cursor: page1.next_cursor,
     });
-    expect(page2.items).toHaveLength(2);
-    expect(page2.next_cursor).toBe("4");
+    expect(page2.items).toHaveLength(3);
+    expect(page2.next_cursor).toBe("6");
     const page3 = await api.listGates({
       scope: TENANT_SCOPE,
-      limit: 2,
+      limit: 3,
       cursor: page2.next_cursor,
     });
     expect(page3.items).toHaveLength(1);
@@ -896,23 +1234,6 @@ describe("stage gate contract mock", () => {
     const seen = new Set(
       [...page1.items, ...page2.items, ...page3.items].map((item) => item.id),
     );
-    expect(seen.size).toBe(5);
-
-    await expectApiError(
-      api.listGates({ scope: TENANT_SCOPE, view: "mine" as never }),
-      400,
-      "INVALID_FIELD",
-      "view",
-    );
-    await expectApiError(
-      api.listGates({ scope: TENANT_SCOPE, status: "unknown" as never }),
-      400,
-      "INVALID_FIELD",
-      "status",
-    );
+    expect(seen.size).toBe(7);
   });
 });
-
-function strimmedResults(records: GateRecord[]): string[] {
-  return records.map((record) => record.result).sort();
-}
