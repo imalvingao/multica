@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/audit"
-	"github.com/multica-ai/multica/server/internal/authz"
+	"github.com/multica-ai/multica/server/internal/tenantgov"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -94,38 +94,34 @@ func (h *Handler) acceptTenantInvitation(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusInternalServerError, "failed to accept invitation")
 		return
 	}
-	if !sameInvitee(userID, user.Email, inviteeEmail, inviteeUserID) {
-		writeErrorCode(w, http.StatusForbidden, "invitation_wrong_account", "invitation does not belong to you")
-		return
+	same := sameInvitee(userID, user.Email, inviteeEmail, inviteeUserID)
+	expired := expires.Before(time.Now())
+	membershipExists := false
+	if same && status == "accepted" {
+		_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid)`, tenantID, userID).Scan(&membershipExists)
 	}
-	if status != "pending" {
-		if status == "accepted" {
-			var membership bool
-			_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenant_membership WHERE tenant_id=$1::uuid AND user_id=$2::uuid)`, tenantID, userID).Scan(&membership)
-			if membership {
-				_ = tx.Commit(ctx)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"status": "accepted", "tenant_id": tenantID, "tenant_name": tenantName,
-					"role": role, "user_id": userID, "idempotent": true,
-				})
-				return
-			}
+	pre := tenantgov.DecideInvitationAccept(tenantgov.InvitationFacts{
+		SameInvitee:      same,
+		InvitationStatus: status,
+		MembershipExists: membershipExists,
+		Expired:          expired,
+		TenantStatus:     tenantStatus,
+		InvitationRole:   role,
+	})
+	if !pre.Allow || pre.Idempotent {
+		if pre.PersistExpired {
+			_, _ = tx.Exec(ctx, `UPDATE tenant_invitation SET status='expired', updated_at=now() WHERE id=$1::uuid AND status='pending'`, invitationUUID)
+			_ = tx.Commit(ctx)
 		}
-		writeErrorCode(w, http.StatusConflict, "invitation_not_pending", "invitation is not pending")
-		return
-	}
-	if expires.Before(time.Now()) {
-		_, _ = tx.Exec(ctx, `UPDATE tenant_invitation SET status='expired', updated_at=now() WHERE id=$1::uuid AND status='pending'`, invitationUUID)
-		_ = tx.Commit(ctx)
-		writeErrorCode(w, http.StatusGone, "invitation_expired", "invitation has expired")
-		return
-	}
-	switch tenantStatus {
-	case authz.TenantSuspended:
-		writeSAASError(w, authz.ErrTenantSuspended)
-		return
-	case authz.TenantPendingVerification, authz.TenantRejected:
-		writeSAASError(w, authz.ErrTenantNotReady)
+		if pre.Idempotent {
+			_ = tx.Commit(ctx)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": "accepted", "tenant_id": tenantID, "tenant_name": tenantName,
+				"role": role, "user_id": userID, "idempotent": true,
+			})
+			return
+		}
+		writeSAASError(w, tenantGovError(pre.Decision))
 		return
 	}
 
@@ -137,8 +133,19 @@ func (h *Handler) acceptTenantInvitation(w http.ResponseWriter, r *http.Request,
 	}
 	// A migrated restricted guest stays restricted until a tenant admin (or
 	// platform admin) confirms promotion in the migration conflict report.
-	if tmErr == nil && tmRole == authz.TenantRoleGuest && tmStatus == authz.MembershipRestricted {
-		writeSAASError(w, authz.ErrGuestConfirm)
+	d := tenantgov.DecideInvitationAccept(tenantgov.InvitationFacts{
+		SameInvitee:      same,
+		InvitationStatus: status,
+		MembershipExists: membershipExists,
+		Expired:          expired,
+		TenantStatus:     tenantStatus,
+		MembershipFound:  tmErr == nil,
+		MembershipRole:   tmRole,
+		MembershipStatus: tmStatus,
+		InvitationRole:   role,
+	})
+	if !d.Allow {
+		writeSAASError(w, tenantGovError(d.Decision))
 		return
 	}
 	if tmErr == nil {
@@ -169,7 +176,7 @@ func (h *Handler) acceptTenantInvitation(w http.ResponseWriter, r *http.Request,
 	}
 	// Accepting the first admin invitation of a pending_admin tenant activates
 	// that tenant in the same transaction.
-	if tenantStatus == authz.TenantPendingAdmin && role == authz.TenantRoleAdmin {
+	if d.ActivateTenant {
 		if _, err := tx.Exec(ctx, `
 			UPDATE tenant SET status='active', activated_at=COALESCE(activated_at, now()), updated_at=now()
 			WHERE id=$1::uuid AND status='pending_admin'
@@ -182,7 +189,7 @@ func (h *Handler) acceptTenantInvitation(w http.ResponseWriter, r *http.Request,
 			ActorType: audit.ActorUser, ActorID: userID, TargetType: "tenant", TargetID: tenantID,
 			Metadata: map[string]any{"via": "admin_invitation_accept", "invitation_id": uuidToString(invitationUUID)},
 		})
-		tenantStatus = authz.TenantActive
+		tenantStatus = "active"
 	}
 	if err := bumpUserAuthzEpoch(ctx, tx, userID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to accept invitation")
@@ -236,8 +243,8 @@ func (h *Handler) declineTenantInvitation(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to decline invitation")
 		return
 	}
-	if !sameInvitee(userID, user.Email, inviteeEmail, inviteeUserID) {
-		writeErrorCode(w, http.StatusForbidden, "invitation_wrong_account", "invitation does not belong to you")
+	if d := tenantgov.DecideInvitationDecline(sameInvitee(userID, user.Email, inviteeEmail, inviteeUserID)); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	if status == "pending" {
