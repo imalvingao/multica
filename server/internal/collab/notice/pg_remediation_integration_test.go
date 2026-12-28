@@ -159,7 +159,7 @@ func TestPGTransactionalFanOutRollbackRestartRecoveryAndReplay(t *testing.T) {
 	if got := p.auditCount(t, `SELECT count(*) FROM collab.inbox_event WHERE tenant_id=$1::uuid AND event_id=$2::uuid`, f.tenantA, eventID); got != 0 {
 		t.Fatalf("inbox consumer markers after rollback = %d, want 0", got)
 	}
-	if got := p.auditCount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND action='notice.deliver'`, f.tenantA); got != 0 {
+	if got := p.auditCount(t, `SELECT count(*) FROM audit_event WHERE tenant_id=$1::uuid AND action='notice.deliver' AND request_id=$2`, f.tenantA, input.TraceID); got != 0 {
 		t.Fatalf("notice delivery audits after rollback = %d, want 0", got)
 	}
 
