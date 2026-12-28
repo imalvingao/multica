@@ -27,6 +27,19 @@ type EventStore interface {
 	ListEvents(ctx context.Context, filter EventFilter, afterKey, afterID string, limit int) ([]EventEnvelope, bool, error)
 }
 
+// EventReader loads immutable events by tenant and ID. It is separate from
+// EventStore so read-side consumers such as notices can resolve an event
+// referenced by an outbox row without widening the append/list port.
+type EventReader interface {
+	GetEvent(ctx context.Context, tenantID, eventID string) (EventEnvelope, bool, error)
+}
+
+// EventBatchReader optionally batch-loads events for a tenant. Missing IDs are
+// omitted from the returned map.
+type EventBatchReader interface {
+	GetEvents(ctx context.Context, tenantID string, eventIDs []string) (map[string]EventEnvelope, error)
+}
+
 // DBQuerier is satisfied by *pgxpool.Pool and pgx.Tx.
 type DBQuerier interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
@@ -100,6 +113,41 @@ func (s *MemoryEventStore) Append(_ context.Context, input EventInput) (EventEnv
 
 func streamSeqKey(tenantID, source, stream string) string {
 	return tenantID + "\x00" + source + "\x00" + stream
+}
+
+// GetEvent returns one immutable event when it belongs to tenantID.
+func (s *MemoryEventStore) GetEvent(_ context.Context, tenantID, eventID string) (EventEnvelope, bool, error) {
+	if s == nil || tenantID == "" || eventID == "" {
+		return EventEnvelope{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ev := range s.events {
+		if ev.TenantID == tenantID && ev.EventID == eventID {
+			return cloneEnvelope(ev), true, nil
+		}
+	}
+	return EventEnvelope{}, false, nil
+}
+
+// GetEvents batch-loads immutable events for tenantID.
+func (s *MemoryEventStore) GetEvents(_ context.Context, tenantID string, eventIDs []string) (map[string]EventEnvelope, error) {
+	out := make(map[string]EventEnvelope, len(eventIDs))
+	if s == nil || tenantID == "" || len(eventIDs) == 0 {
+		return out, nil
+	}
+	wanted := make(map[string]bool, len(eventIDs))
+	for _, id := range eventIDs {
+		wanted[id] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ev := range s.events {
+		if ev.TenantID == tenantID && wanted[ev.EventID] {
+			out[ev.EventID] = cloneEnvelope(ev)
+		}
+	}
+	return out, nil
 }
 
 // ListEvents applies filters, per-item cursor pagination and stable ordering.
@@ -432,6 +480,77 @@ func loadEventByID(ctx context.Context, q DBQuerier, eventID string) (EventEnvel
 		return EventEnvelope{}, false, err
 	}
 	return ev, true, nil
+}
+
+// GetEvent returns one immutable event when it belongs to tenantID.
+func (s *PGEventStore) GetEvent(ctx context.Context, tenantID, eventID string) (EventEnvelope, bool, error) {
+	if s == nil || s.DB == nil {
+		return EventEnvelope{}, false, fmt.Errorf("event store database is required")
+	}
+	if !canonicalUUID(tenantID) || !canonicalUUID(eventID) {
+		return EventEnvelope{}, false, nil
+	}
+	ev, found, err := loadEventByID(ctx, s.DB, eventID)
+	if err != nil {
+		return EventEnvelope{}, false, fmt.Errorf("load event: %w", err)
+	}
+	if !found || ev.TenantID != tenantID {
+		return EventEnvelope{}, false, nil
+	}
+	return ev, true, nil
+}
+
+// GetEvents batch-loads immutable events for tenantID.
+func (s *PGEventStore) GetEvents(ctx context.Context, tenantID string, eventIDs []string) (map[string]EventEnvelope, error) {
+	out := make(map[string]EventEnvelope, len(eventIDs))
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("event store database is required")
+	}
+	if !canonicalUUID(tenantID) || len(eventIDs) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(eventIDs))
+	seen := map[string]bool{}
+	for _, id := range eventIDs {
+		if !canonicalUUID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, tenantID)
+	placeholders := make([]string, len(ids))
+	for i, id := range ids {
+		args = append(args, id)
+		placeholders[i] = fmt.Sprintf("$%d::uuid", i+2)
+	}
+	rows, err := s.DB.Query(ctx, `
+		SELECT id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''),
+		       COALESCE(project_id::text, ''), source, stream, seq, type, actor::text,
+		       COALESCE(refs, '{}'::jsonb)::text, COALESCE(payload, '{}'::jsonb)::text,
+		       at, COALESCE(trace_id, '')
+		  FROM collab.event
+		 WHERE tenant_id = $1::uuid AND id IN (`+strings.Join(placeholders, ", ")+`)
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load events: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ev, scanErr := scanEvent(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan event: %w", scanErr)
+		}
+		out[ev.EventID] = ev
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate events: %w", err)
+	}
+	return out, nil
 }
 
 type rowScanner interface {

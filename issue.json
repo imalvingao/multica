@@ -1,0 +1,197 @@
+{
+  "assignee_id": "b4e4e25f-64be-4589-92fb-03002726eed1",
+  "assignee_type": "agent",
+  "blocked_by": [
+    {
+      "closed": true,
+      "id": "01a2b64c-e37d-7f3f-b4c8-96795f15fa3f",
+      "identifier": "I74-246",
+      "status": "done",
+      "title": "T-01b · 需求配置：配置页面与继承提示（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-e59a-77e8-91b0-f238153901b6",
+      "identifier": "I74-248",
+      "status": "done",
+      "title": "T-02b · 需求登记与流转：列表、详情与流转弹窗（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-e796-79a7-9790-dc10a3f059e1",
+      "identifier": "I74-250",
+      "status": "done",
+      "title": "T-04b · 人员组织与角色解析：管理页面与角色人员选择（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-e9b1-7152-b9dd-4f3b9efa3327",
+      "identifier": "I74-252",
+      "status": "done",
+      "title": "T-05b · 迭代与版本管理：列表/详情/创建页面（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-eb9b-79bf-b6a3-a8a8ffbb6429",
+      "identifier": "I74-254",
+      "status": "done",
+      "title": "T-03b · 评审、基线与变更：评审/基线/变更对比页面（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-ed34-74d9-b25d-c58fa6ae0fd0",
+      "identifier": "I74-256",
+      "status": "done",
+      "title": "T-06b · 同步与投影：同步记录与失败重试入口（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-ef41-70bf-91ae-4572d06cc162",
+      "identifier": "I74-258",
+      "status": "done",
+      "title": "T-08b · 史诗与方案版本：史诗详情与方案版本 Tab（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-f124-7a57-8de8-b4565b3753ae",
+      "identifier": "I74-260",
+      "status": "done",
+      "title": "T-09b · 故事、证据与追溯：故事列表/详情与证据展示（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-f323-7561-8c8d-70c2655775c1",
+      "identifier": "I74-262",
+      "status": "done",
+      "title": "T-07b · 执行字段与合并回：迭代/版本视图与合并回证据（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-f53f-7680-9e70-fe40d552124b",
+      "identifier": "I74-264",
+      "status": "done",
+      "title": "T-10b · 交接单：交接管理列表与操作（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-f736-72d0-a86e-913e2c4c8cd1",
+      "identifier": "I74-266",
+      "status": "done",
+      "title": "T-11b · 阶段检查：配置 UI、待我检查工作台与操作（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-f949-7b35-861b-afa3881969dd",
+      "identifier": "I74-268",
+      "status": "done",
+      "title": "T-12b · 默认流程与验收：验收配置、待我验收与用户最终验收视图（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-fb2a-7aa5-86dd-e8aaa5f14209",
+      "identifier": "I74-270",
+      "status": "done",
+      "title": "T-13b · 过程事件与追溯：共用变更历史与事件时间线视图（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-fd03-7d3c-856c-61595a268a89",
+      "identifier": "I74-272",
+      "status": "done",
+      "title": "T-14b · 站内信与通知：收件箱列表、徽标与跳转（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64c-ff17-7a1d-b76a-6f8c350fe84b",
+      "identifier": "I74-274",
+      "status": "done",
+      "title": "T-16q · 上游适配：查询与任务作用域适配（服务端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64d-008b-7ee6-ba47-01d95996fa90",
+      "identifier": "I74-275",
+      "status": "done",
+      "title": "T-16g · 上游适配：注册和治理路由适配（服务端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64d-0171-70a8-a6e2-fa6390a78aeb",
+      "identifier": "I74-276",
+      "status": "done",
+      "title": "T-16f · 上游适配：Web 与桌面租户入口注册及会话清理（前端）",
+      "via": "manual"
+    },
+    {
+      "closed": true,
+      "id": "01a2b64d-0287-73db-b340-7f7c020e2282",
+      "identifier": "I74-277",
+      "status": "done",
+      "title": "T-17 · 授权样本映射、导入与逆向对账（服务端）",
+      "via": "manual"
+    }
+  ],
+  "blocked_count": 0,
+  "blocking": [
+    {
+      "closed": false,
+      "id": "01a2b64d-04ce-70a6-adf7-50d08b1892aa",
+      "identifier": "I74-279",
+      "status": "todo",
+      "title": "T-15i · 独立 QA：隔离与安全矩阵报告",
+      "via": "manual"
+    },
+    {
+      "closed": false,
+      "id": "01a2b64d-0663-7661-ad13-a98c93096ccf",
+      "identifier": "I74-280",
+      "status": "todo",
+      "title": "T-15c · 独立 QA：交互、迁移与旧功能报告",
+      "via": "manual"
+    },
+    {
+      "closed": false,
+      "id": "01a2b64d-0791-7610-bee3-2cbed188fdc0",
+      "identifier": "I74-281",
+      "status": "todo",
+      "title": "T-15p · 独立 QA：性能与故障恢复报告",
+      "via": "manual"
+    }
+  ],
+  "created_at": "2026-12-27T07:00:30Z",
+  "creator_id": "9c98030e-82f1-4007-a239-64e2e33860a5",
+  "creator_type": "agent",
+  "description": "## 执行依据与确认\n\n- 需求：[REQ-MUL-002 v1.0（平台历史 3）](mention://doc/352ee56c-8669-4a04-9aa4-5fa5fbb57877)\n- 架构：[ARCH-MUL-002 v1.0（平台历史 2）](mention://doc/df93bbbd-7845-43ec-ad9b-a256fa880711)\n- 用户确认：2026-12-27 用户确认两份文档作为一期执行依据，并启动一期实施派工（I74-238 评论 `01a2b648-79a3-739d-ab72-71afeb5f4fd2`）。用户已明确：OC-01 同仓库同进程独立分包、模拟上游升级合并作为一期硬验收；OC-02 按 REQ §13.1 最小闭环执行；OC-11/OC-12 采用建议默认值。尚未单独投票的 OC 按已确认的 ARCH-MUL-002 v1.0 推荐配置实施；涉及权限放宽、范围变化或业务规则调整仍须回到用户确认，最终验收由用户决定。\n- 本任务：ARCH-MUL-002 §4 技术拆解表行 **T-16u**；所有设计、接口、权限与同步约束以 ARCH-MUL-002 §3.1–§3.5、§4.1、§4.2 及 REQ-MUL-002 对应条目为准。\n- 仓库与栈：https://github.com/imalvingao/multica.git（执行前用 `multica repo checkout` 获取）；后端必须使用 Go，前端沿用现有 Multica React/TS 技术栈与设计规范；不得修改上游表结构与历史迁移。\n- 环境：隔离 PostgreSQL 数据库与模拟身份（按 ARCH §3.1–§3.2）；不连接生产库、不使用真实凭据。\n\n## 逐项覆盖需求编号（交付断言、验收点与用例）\n\n- **P2-TECH-05**：上游合并说明、模拟升级执行记录（T-16a 提供说明，T-16u 执行）；验收点与预期：模拟上游更新后新增业务代码无大面积冲突或冲突范围可控并记录处理；基础用例：T-16-C02；AC：AC-17；用例：T-16-C02@16u\n- **P2-NFR-04**：契约版本化、测试、接入点清单与合并说明审查（T-16a）；验收点与预期：文档齐全可追溯；后续维护路径清晰；基础用例：T-16-C03；AC：AC-17；用例：T-16-C03@16u\n\n## 交付物\n\n模拟升级报告与冲突地图\n\n## 独立验收标准、验证方法与复核人\n\n- **独立通过条件**：按3.1回放，扩展零冲突、构建及回归全绿\n- **原始前置（含联调）**：16q 16g 16f 01b 02b 03b 04b 05b 06b 07b 08b 09b 10b 11b 12b 13b 14b 17\n- **启动阻塞（平台 blocked-by）**：T-16q、T-16g、T-16f、T-01b、T-02b、T-03b、T-04b、T-05b、T-06b、T-07b、T-08b、T-09b、T-10b、T-11b、T-12b、T-13b、T-14b、T-17。\n- **复核人/验证方法**：架构师对照3.1/3.2复跑，QA核验日志\n- **交付证据**：完成评论须附测试/构建命令与结果摘要、接口/契约清单或页面清单、关键证据（脱敏请求响应、数据库前后快照、截图、事件 ID、构建 SHA 等）、未决事项与影响范围。整片通过需相关切片共同通过且联合场景证据齐全；内部完成不等于用户验收。\n\n## 依赖、规模与检查点\n\n- **预计规模与依据**：85（合并25+构建30+复验30）。预计或实际达到 90 分钟时，先留下「完成项/提交/余项/风险/下一步」，经产品或项目负责人确认后再续；120 分钟为上限。\n- **主责角色与验收方式**：服务端开发智能体；完成后把状态置为 `in_review`，由需求沟通官组织对应专业复核人与 QA 复验；内部复核通过不等于整项用户验收。\n- **范围纪律**：不实现 REQ §13.2 后置能力与 §13.4 不做项；接口偏差交系统架构设计师，业务歧义交产品经理设计师，权限放宽、范围变化与最终验收交用户；任何研发/测试工作不得分配给 Mac mini DSHarness、Mac Pro DSHarness 或 DSHarness Team Squad。",
+  "description_revision": 0,
+  "id": "01a2b64d-0379-71e7-b67f-c7083ba1698e",
+  "identifier": "I74-278",
+  "last_activity_at": "2026-12-27T11:31:12.856125Z",
+  "number": 278,
+  "parent_issue_id": "01a2b540-38d4-7941-8a27-f5d3706963c7",
+  "position": -37,
+  "priority": "high",
+  "project_id": "27e64e06-6528-451c-9a72-3e2cd0a1c9b2",
+  "revision": 3,
+  "status": "todo",
+  "status_category": "todo",
+  "status_name": "",
+  "title": "T-16u · 上游适配：模拟升级报告与冲突地图（服务端）",
+  "updated_at": "2026-12-27T11:31:12Z",
+  "workspace_id": "2acc433c-8860-4bf0-8fc7-3869345ba6a4"
+}

@@ -308,6 +308,9 @@ type Handler struct {
 	// CollabV1SyncWorker consumes execution-destination outbox rows and applies
 	// immutable planning events to read-only execution projections.
 	CollabV1SyncWorker *collabv1.SyncWorker
+	// CollabNoticeWorker drains the notice outbox when the collaboration
+	// domain is mounted. main.go runs it under the server worker context.
+	CollabNoticeWorker interface{ Run(context.Context) }
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

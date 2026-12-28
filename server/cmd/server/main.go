@@ -992,6 +992,9 @@ func main() {
 	if h.CollabV1SyncWorker != nil {
 		go h.CollabV1SyncWorker.Run(sweepCtx)
 	}
+	if h.CollabNoticeWorker != nil {
+		go h.CollabNoticeWorker.Run(sweepCtx)
+	}
 	if h.SeatCapacityWorker != nil {
 		go h.SeatCapacityWorker.Run(sweepCtx)
 	}
