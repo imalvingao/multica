@@ -563,12 +563,10 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrNotFound())
 		return
 	}
-	if !ScopeCovers(scope, current.Scope) {
-		WriteError(w, r, ErrScopeMismatch("scope does not cover the subject scope"))
-		return
-	}
-	// Authorize against the loaded requirement's actual scope so a broader
-	// requested scope cannot bypass object-level visibility or permissions.
+	// Authorize against the loaded requirement's actual scope so a broader or
+	// non-covering requested scope cannot bypass object-level visibility or
+	// permissions. AuthorizeObject validates the requested scope only after
+	// visibility and action permission pass, keeping hidden objects 404.
 	if s.authz == nil {
 		WriteError(w, r, ErrInternal())
 		return
