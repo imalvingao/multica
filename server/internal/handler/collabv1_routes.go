@@ -49,7 +49,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		ReleaseContent: h.CollabV1ReleaseContent,
 		TenantModeOn:   tenantSaaSEnabled,
 	})
-	templateStore := collabv1.NewPGTemplateStore(h.DB)
+	templateStore := collabv1.NewPGTemplateStoreWithTx(h.DB, h.TxStarter)
 	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
 	noteStore := collabv1.NewPGNoteStore(h.DB)
 	reviewStore := collabv1.NewPGReviewStore(h.DB)
@@ -75,8 +75,9 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Handover:     handoverService,
 		Baselines:    baselineStore,
 	})
+	gateStore := collabv1.NewPGGateStoreWithTx(h.DB, h.TxStarter)
 	gateService := collabv1.RegisterGateRoutes(h.CollabV1, collabv1.GateDeps{
-		Gates:        collabv1.NewPGGateStoreWithTx(h.DB, h.TxStarter),
+		Gates:        gateStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Audit:        auditSink,
@@ -87,6 +88,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Acceptances:  collabv1.NewPGAcceptanceStoreWithTx(h.DB, h.TxStarter),
 		Requirements: reqStore,
 		Templates:    templateStore,
+		Gates:        gateStore,
 		Baselines:    baselineStore,
 		Audit:        auditSink,
 	})

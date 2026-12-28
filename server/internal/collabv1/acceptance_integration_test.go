@@ -29,6 +29,7 @@ func newPGAcceptanceHarness(t *testing.T, pool *pgxpool.Pool, ctx context.Contex
 		Acceptances:  h.pgAcceptance,
 		Requirements: h.pgReq,
 		Templates:    h.pgTemplates,
+		Gates:        h.pgGate,
 		People:       h.rt.people,
 		Audit:        h.audit,
 	})

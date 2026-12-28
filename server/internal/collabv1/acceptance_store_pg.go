@@ -197,6 +197,76 @@ func (s *PGAcceptanceStore) List(ctx context.Context, tenantID string, scope Sco
 	return out, nil
 }
 
+func loadAcceptanceOrderConfigPG(ctx context.Context, q PGExecutor, tenantID, templateID string) (TemplateConfig, *Error) {
+	templateID = strings.TrimSpace(templateID)
+	if templateID == "" {
+		return TemplateConfig{}, nil
+	}
+	var gatesJSON, acceptancesJSON []byte
+	err := q.QueryRow(ctx, `SELECT gates_json, acceptances_json FROM collab.template
+		WHERE tenant_id = $1::uuid AND id = $2::uuid`, tenantID, templateID).Scan(&gatesJSON, &acceptancesJSON)
+	if err != nil {
+		return TemplateConfig{}, ErrInternal()
+	}
+	cfg := TemplateConfig{}
+	if len(gatesJSON) > 0 && string(gatesJSON) != "null" {
+		if err := json.Unmarshal(gatesJSON, &cfg.Gates); err != nil {
+			return TemplateConfig{}, ErrInternal()
+		}
+	}
+	if len(acceptancesJSON) > 0 && string(acceptancesJSON) != "null" {
+		if err := json.Unmarshal(acceptancesJSON, &cfg.Acceptances); err != nil {
+			return TemplateConfig{}, ErrInternal()
+		}
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func loadLatestGateRecordsPG(ctx context.Context, q PGExecutor, tenantID, subjectID string) ([]GateRecord, *Error) {
+	rows, err := q.Query(ctx, `SELECT id::text, stage, round, status, updated_at FROM collab.gate
+		WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid`,
+		tenantID, GateSubjectRequirement, subjectID)
+	if err != nil {
+		return nil, ErrInternal()
+	}
+	defer rows.Close()
+	out := make([]GateRecord, 0)
+	for rows.Next() {
+		var rec GateRecord
+		if err := rows.Scan(&rec.ID, &rec.Stage, &rec.Round, &rec.Status, &rec.UpdatedAt); err != nil {
+			return nil, ErrInternal()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal()
+	}
+	return out, nil
+}
+
+func loadLatestFinalAcceptancesPG(ctx context.Context, q PGExecutor, tenantID, subjectID string) ([]AcceptanceRecord, *Error) {
+	rows, err := q.Query(ctx, `SELECT id::text, key, kind, status, round, updated_at FROM collab.acceptance
+		WHERE tenant_id = $1::uuid AND subject_kind = $2::text AND subject_id = $3::uuid AND kind = $4::text`,
+		tenantID, AcceptanceSubjectRequirement, subjectID, AcceptanceKindFinal)
+	if err != nil {
+		return nil, ErrInternal()
+	}
+	defer rows.Close()
+	out := make([]AcceptanceRecord, 0)
+	for rows.Next() {
+		var rec AcceptanceRecord
+		if err := rows.Scan(&rec.ID, &rec.Key, &rec.Kind, &rec.Status, &rec.Round, &rec.UpdatedAt); err != nil {
+			return nil, ErrInternal()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal()
+	}
+	return out, nil
+}
+
 func (s *PGAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord, actorKind, actorID string, now time.Time) (AcceptanceCreateResult, *Error) {
 	if s == nil || s.db == nil || s.tx == nil {
 		return AcceptanceCreateResult{}, ErrInternal()
@@ -205,6 +275,10 @@ func (s *PGAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord, ac
 		now = time.Now().UTC()
 	}
 	now = now.UTC()
+	rec.Kind = strings.ToLower(strings.TrimSpace(rec.Kind))
+	if !acceptanceKindValid(rec.Kind) {
+		return AcceptanceCreateResult{}, ErrInvalidField("kind", "kind must be stage_acceptance, final_acceptance or user_final")
+	}
 	if rec.ID == "" {
 		rec.ID = uuid.NewString()
 	}
@@ -216,10 +290,10 @@ func (s *PGAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord, ac
 
 	var reqState string
 	var archived bool
-	var handoverLock string
-	err = tx.QueryRow(ctx, `SELECT state, archived_at IS NOT NULL, COALESCE(handover_lock_id::text, '')
+	var handoverLock, reqTemplateID string
+	err = tx.QueryRow(ctx, `SELECT state, archived_at IS NOT NULL, COALESCE(handover_lock_id::text, ''), COALESCE(template_id::text, '')
 		FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
-		rec.Scope.TenantID, rec.SubjectID).Scan(&reqState, &archived, &handoverLock)
+		rec.Scope.TenantID, rec.SubjectID).Scan(&reqState, &archived, &handoverLock, &reqTemplateID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return AcceptanceCreateResult{}, ErrNotFound()
@@ -237,6 +311,33 @@ func (s *PGAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord, ac
 	}
 	if isClosedRequirementState(reqState) {
 		return AcceptanceCreateResult{}, ErrInvalidEdge("requirement is closed and cannot open an acceptance stage")
+	}
+	if rec.Kind == AcceptanceKindFinal || rec.Kind == AcceptanceKindUserFinal {
+		templateID := strings.TrimSpace(reqTemplateID)
+		if templateID == "" {
+			templateID = strings.TrimSpace(rec.TemplateID)
+		}
+		cfg, cfgErr := loadAcceptanceOrderConfigPG(ctx, tx, rec.Scope.TenantID, templateID)
+		if cfgErr != nil {
+			return AcceptanceCreateResult{}, cfgErr
+		}
+		if rec.Kind == AcceptanceKindFinal {
+			gates, gateErr := loadLatestGateRecordsPG(ctx, tx, rec.Scope.TenantID, rec.SubjectID)
+			if gateErr != nil {
+				return AcceptanceCreateResult{}, gateErr
+			}
+			if orderErr := validateFinalAcceptanceOrder(cfg, latestGateRecordsByStage(gates)); orderErr != nil {
+				return AcceptanceCreateResult{}, orderErr
+			}
+		} else {
+			finals, finalErr := loadLatestFinalAcceptancesPG(ctx, tx, rec.Scope.TenantID, rec.SubjectID)
+			if finalErr != nil {
+				return AcceptanceCreateResult{}, finalErr
+			}
+			if orderErr := validateUserFinalAcceptanceOrder(cfg, latestAcceptanceRecordsByKey(finals)); orderErr != nil {
+				return AcceptanceCreateResult{}, orderErr
+			}
+		}
 	}
 
 	var latestID, latestStatus string
@@ -356,9 +457,9 @@ func (s *PGAcceptanceStore) Decide(ctx context.Context, in AcceptanceDecisionInp
 		}
 	}
 	var archived bool
-	var handoverLock string
-	if qerr := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL, COALESCE(handover_lock_id::text, '')
-		FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, subjectID).Scan(&archived, &handoverLock); qerr != nil {
+	var handoverLock, reqTemplateID string
+	if qerr := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL, COALESCE(handover_lock_id::text, ''), COALESCE(template_id::text, '')
+		FROM collab.requirement WHERE tenant_id = $1::uuid AND id = $2::uuid FOR UPDATE`, tenantID, subjectID).Scan(&archived, &handoverLock, &reqTemplateID); qerr != nil {
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			return AcceptanceDecideResult{}, ErrNotFound()
 		}
@@ -389,6 +490,23 @@ func (s *PGAcceptanceStore) Decide(ctx context.Context, in AcceptanceDecisionInp
 	plan, perr := planAcceptanceDecision(rec, in)
 	if perr != nil {
 		return AcceptanceDecideResult{}, perr
+	}
+	if rec.Kind == AcceptanceKindUserFinal {
+		templateID := strings.TrimSpace(reqTemplateID)
+		if templateID == "" {
+			templateID = strings.TrimSpace(rec.TemplateID)
+		}
+		cfg, cfgErr := loadAcceptanceOrderConfigPG(ctx, tx, rec.Scope.TenantID, templateID)
+		if cfgErr != nil {
+			return AcceptanceDecideResult{}, cfgErr
+		}
+		finals, finalErr := loadLatestFinalAcceptancesPG(ctx, tx, rec.Scope.TenantID, rec.SubjectID)
+		if finalErr != nil {
+			return AcceptanceDecideResult{}, finalErr
+		}
+		if orderErr := validateUserFinalAcceptanceOrder(cfg, latestAcceptanceRecordsByKey(finals)); orderErr != nil {
+			return AcceptanceDecideResult{}, orderErr
+		}
 	}
 	hrow := tx.QueryRow(ctx, `UPDATE collab.acceptance SET
 		status = $1::text, reason = $2::text, proof = $3::jsonb, return_to = $4::text,

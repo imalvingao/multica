@@ -149,6 +149,10 @@ type TemplateStore interface {
 	UpdateConfig(ctx context.Context, tenantID, id string, expectedRev int64, name string, cfg TemplateConfig, actor string, now time.Time) (TemplateRecord, *Error)
 	// UpdateState moves a version from fromState to toState with rev check.
 	UpdateState(ctx context.Context, tenantID, id string, expectedRev int64, fromState, toState, actor string, now time.Time) (TemplateRecord, *Error)
+	// SeedDefaultWorkflowTemplate atomically creates and activates the default
+	// S1-S5 requirement template when the exact scope has no active requirement
+	// template, returning the existing active template unchanged otherwise.
+	SeedDefaultWorkflowTemplate(ctx context.Context, scope Scope, actor string, now time.Time) (TemplateRecord, bool, *Error)
 }
 
 // MemoryTemplateStore is a concurrency-safe in-memory TemplateStore for unit
@@ -308,6 +312,72 @@ func (s *MemoryTemplateStore) UpdateState(_ context.Context, tenantID, id string
 	return cloneTemplateRecord(rec), nil
 }
 
+func (s *MemoryTemplateStore) SeedDefaultWorkflowTemplate(_ context.Context, scope Scope, actor string, now time.Time) (TemplateRecord, bool, *Error) {
+	if s == nil {
+		return TemplateRecord{}, false, ErrInternal()
+	}
+	if err := scope.Validate(); err != nil {
+		return TemplateRecord{}, false, err
+	}
+	actor = strings.ToLower(strings.TrimSpace(actor))
+	if !ValidUUID(actor) {
+		return TemplateRecord{}, false, ErrInvalidField("actor", "actor must be a canonical UUID")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC()
+	cfg := DefaultWorkflowTemplateConfig()
+	if verr := cfg.Validate(); verr != nil {
+		return TemplateRecord{}, false, verr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var existing *TemplateRecord
+	var maxVersion int64
+	for _, rec := range s.records {
+		if rec.Scope.TenantID != scope.TenantID || !sameScope(rec.Scope, scope) || rec.Type != DefaultWorkflowTemplateType {
+			continue
+		}
+		if rec.Version > maxVersion {
+			maxVersion = rec.Version
+		}
+		if rec.State != TemplateVersionActive {
+			continue
+		}
+		if existing == nil || rec.Version > existing.Version ||
+			(rec.Version == existing.Version && rec.ID < existing.ID) {
+			cp := rec
+			existing = &cp
+		}
+	}
+	if existing != nil {
+		return cloneTemplateRecord(*existing), false, nil
+	}
+	draft := TemplateRecord{
+		ID:        uuid.NewString(),
+		Scope:     scope,
+		Type:      DefaultWorkflowTemplateType,
+		Name:      DefaultWorkflowTemplateName,
+		Version:   maxVersion + 1,
+		State:     TemplateVersionDraft,
+		Rev:       1,
+		CreatedBy: actor,
+		UpdatedBy: actor,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	draft.ApplyTemplateConfig(cfg)
+	s.records[draft.ID] = cloneTemplateRecord(draft)
+	active := cloneTemplateRecord(draft)
+	active.State = TemplateVersionActive
+	active.Rev = 2
+	active.UpdatedBy = actor
+	active.UpdatedAt = now
+	s.records[active.ID] = cloneTemplateRecord(active)
+	return cloneTemplateRecord(active), true, nil
+}
+
 // ---- PostgreSQL store ----
 
 // PGExecutor is satisfied by *pgxpool.Pool and the handler database executor.
@@ -320,9 +390,22 @@ type PGExecutor interface {
 // PGTemplateStore persists templates in the isolated collab.template table.
 type PGTemplateStore struct {
 	db PGExecutor
+	tx PGTxBeginner
 }
 
-func NewPGTemplateStore(db PGExecutor) *PGTemplateStore { return &PGTemplateStore{db: bindTxDB(db)} }
+func NewPGTemplateStore(db PGExecutor) *PGTemplateStore {
+	return NewPGTemplateStoreWithTx(db, nil)
+}
+
+func NewPGTemplateStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGTemplateStore {
+	db = bindTxDB(db)
+	if tx == nil {
+		if beginner, ok := db.(PGTxBeginner); ok {
+			tx = beginner
+		}
+	}
+	return &PGTemplateStore{db: db, tx: bindTxStarter(tx)}
+}
 
 const templateColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
 	rev, created_by::text, updated_by::text, created_at, updated_at,
@@ -410,10 +493,7 @@ func nullableScopeUUID(id string) any {
 	return id
 }
 
-func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor string, now time.Time) (TemplateRecord, *Error) {
-	if s == nil || s.db == nil {
-		return TemplateRecord{}, ErrInternal()
-	}
+func insertTemplateRecordPG(ctx context.Context, q PGExecutor, rec TemplateRecord, actor string, now time.Time) (TemplateRecord, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -421,7 +501,7 @@ func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor 
 	cfg.Normalize()
 	fields, states, edges, gates, acceptances, linkage, err := encodeTemplateConfigJSON(cfg)
 	if err != nil {
-		return TemplateRecord{}, ErrInternal()
+		return TemplateRecord{}, err
 	}
 	state := rec.State
 	if state == "" {
@@ -439,28 +519,43 @@ func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor 
 	FROM collab.template
 	WHERE tenant_id = $1::uuid AND scope_kind = $2::text AND scope_key = $5::uuid AND type = $8::text
 	RETURNING ` + templateColumns
+	row := q.QueryRow(ctx, query,
+		rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
+		actor, now.UTC(), rec.Type, rec.Name, state,
+		fields, states, edges, gates, acceptances, linkage,
+	)
+	var out TemplateRecord
+	var scopeKey string
+	var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON []byte
+	scanErr := row.Scan(
+		&out.ID, &out.Scope.TenantID, &out.Scope.Kind, &out.Scope.WorkspaceID, &out.Scope.ProjectID, &scopeKey,
+		&out.Rev, &out.CreatedBy, &out.UpdatedBy, &out.CreatedAt, &out.UpdatedAt,
+		&out.Type, &out.Name, &out.Version, &out.State,
+		&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON, &linkageJSON,
+	)
+	if scanErr != nil {
+		return TemplateRecord{}, scanErr
+	}
+	if decodeErr := decodeTemplateConfigJSON(&out, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON); decodeErr != nil {
+		return TemplateRecord{}, decodeErr
+	}
+	return out, nil
+}
+
+func (s *PGTemplateStore) Create(ctx context.Context, rec TemplateRecord, actor string, now time.Time) (TemplateRecord, *Error) {
+	if s == nil || s.db == nil {
+		return TemplateRecord{}, ErrInternal()
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC()
 	for attempt := 0; attempt < 8; attempt++ {
-		row := s.db.QueryRow(ctx, query,
-			rec.Scope.TenantID, string(rec.Scope.Kind), nullableScopeUUID(rec.Scope.WorkspaceID), nullableScopeUUID(rec.Scope.ProjectID), rec.Scope.ScopeKey(),
-			actor, now.UTC(), rec.Type, rec.Name, state,
-			fields, states, edges, gates, acceptances, linkage,
-		)
-		var out TemplateRecord
-		var scopeKey string
-		var fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON []byte
-		scanErr := row.Scan(
-			&out.ID, &out.Scope.TenantID, &out.Scope.Kind, &out.Scope.WorkspaceID, &out.Scope.ProjectID, &scopeKey,
-			&out.Rev, &out.CreatedBy, &out.UpdatedBy, &out.CreatedAt, &out.UpdatedAt,
-			&out.Type, &out.Name, &out.Version, &out.State,
-			&fieldsJSON, &statesJSON, &edgesJSON, &gatesJSON, &acceptancesJSON, &linkageJSON,
-		)
-		if scanErr == nil {
-			if decodeErr := decodeTemplateConfigJSON(&out, fieldsJSON, statesJSON, edgesJSON, gatesJSON, acceptancesJSON, linkageJSON); decodeErr != nil {
-				return TemplateRecord{}, ErrInternal()
-			}
+		out, rawErr := insertTemplateRecordPG(ctx, s.db, rec, actor, now)
+		if rawErr == nil {
 			return out, nil
 		}
-		if !isUniqueViolation(scanErr) {
+		if !isUniqueViolation(rawErr) {
 			return TemplateRecord{}, ErrInternal()
 		}
 		if attempt == 7 {
@@ -579,10 +674,7 @@ func (s *PGTemplateStore) UpdateConfig(ctx context.Context, tenantID, id string,
 	return TemplateRecord{}, ErrRevConflict("")
 }
 
-func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, expectedRev int64, fromState, toState, actor string, now time.Time) (TemplateRecord, *Error) {
-	if s == nil || s.db == nil {
-		return TemplateRecord{}, ErrInternal()
-	}
+func updateTemplateStatePG(ctx context.Context, q PGExecutor, tenantID, id string, expectedRev int64, fromState, toState, actor string, now time.Time) (TemplateRecord, *Error) {
 	if !ValidUUID(id) {
 		return TemplateRecord{}, ErrNotFound()
 	}
@@ -592,7 +684,7 @@ func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, 
 	query := `UPDATE collab.template SET state = $1::text, rev = rev + 1, updated_by = $2::uuid, updated_at = $3::timestamptz
 	WHERE tenant_id = $4::uuid AND id = $5::uuid AND rev = $6 AND state = $7::text
 	RETURNING ` + templateColumns
-	row := s.db.QueryRow(ctx, query, toState, actor, now.UTC(), tenantID, id, expectedRev, fromState)
+	row := q.QueryRow(ctx, query, toState, actor, now.UTC(), tenantID, id, expectedRev, fromState)
 	rec, recErr := scanTemplateRow(row)
 	if recErr == nil {
 		return rec, nil
@@ -600,7 +692,7 @@ func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, 
 	if recErr.Code != CodeNotFound {
 		return TemplateRecord{}, recErr
 	}
-	current, getErr := s.GetByID(ctx, id)
+	current, getErr := scanTemplateRow(q.QueryRow(ctx, `SELECT `+templateColumns+` FROM collab.template WHERE id = $1::uuid`, id))
 	if getErr != nil {
 		return TemplateRecord{}, getErr
 	}
@@ -611,6 +703,114 @@ func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, 
 		return TemplateRecord{}, ErrInvalidEdge(fmt.Sprintf("template is in state %q, not %q", current.State, fromState))
 	}
 	return TemplateRecord{}, ErrRevConflict("")
+}
+
+func (s *PGTemplateStore) UpdateState(ctx context.Context, tenantID, id string, expectedRev int64, fromState, toState, actor string, now time.Time) (TemplateRecord, *Error) {
+	if s == nil || s.db == nil {
+		return TemplateRecord{}, ErrInternal()
+	}
+	return updateTemplateStatePG(ctx, s.db, tenantID, id, expectedRev, fromState, toState, actor, now)
+}
+
+func (s *PGTemplateStore) SeedDefaultWorkflowTemplate(ctx context.Context, scope Scope, actor string, now time.Time) (TemplateRecord, bool, *Error) {
+	if s == nil || s.db == nil || s.tx == nil {
+		return TemplateRecord{}, false, ErrInternal()
+	}
+	if err := scope.Validate(); err != nil {
+		return TemplateRecord{}, false, err
+	}
+	actor = strings.ToLower(strings.TrimSpace(actor))
+	if !ValidUUID(actor) {
+		return TemplateRecord{}, false, ErrInvalidField("actor", "actor must be a canonical UUID")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC()
+	cfg := DefaultWorkflowTemplateConfig()
+	if verr := cfg.Validate(); verr != nil {
+		return TemplateRecord{}, false, verr
+	}
+	lockKey := "collab.template.default:" + scope.TenantID + ":" + string(scope.Kind) + ":" + scope.ScopeKey()
+	for attempt := 0; attempt < 8; attempt++ {
+		active, created, retry, seedErr := s.seedDefaultWorkflowTemplateAttempt(ctx, scope, actor, now, cfg, lockKey)
+		if seedErr != nil {
+			return TemplateRecord{}, false, seedErr
+		}
+		if !retry {
+			return active, created, nil
+		}
+		select {
+		case <-ctx.Done():
+			return TemplateRecord{}, false, ErrInternal()
+		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+		}
+	}
+	return TemplateRecord{}, false, ErrRevConflict("concurrent default template seeding did not settle; retry")
+}
+
+func (s *PGTemplateStore) seedDefaultWorkflowTemplateAttempt(ctx context.Context, scope Scope, actor string, now time.Time, cfg TemplateConfig, lockKey string) (TemplateRecord, bool, bool, *Error) {
+	tx, err := s.tx.Begin(ctx)
+	if err != nil {
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, lockKey); err != nil {
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	rows, err := tx.Query(ctx, `SELECT `+templateColumns+` FROM collab.template
+		WHERE tenant_id = $1::uuid AND scope_kind = $2::text AND scope_key = $3::uuid
+			AND type = $4::text AND state = $5::text
+		ORDER BY version DESC, id::text ASC`,
+		scope.TenantID, string(scope.Kind), scope.ScopeKey(), DefaultWorkflowTemplateType, TemplateVersionActive)
+	if err != nil {
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	var existing *TemplateRecord
+	for rows.Next() {
+		rec, scanErr := scanTemplateRow(rows)
+		if scanErr != nil {
+			rows.Close()
+			return TemplateRecord{}, false, false, ErrInternal()
+		}
+		if existing == nil {
+			cp := rec
+			existing = &cp
+		}
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	rows.Close()
+	if existing != nil {
+		if err := tx.Commit(ctx); err != nil {
+			return TemplateRecord{}, false, false, ErrInternal()
+		}
+		return cloneTemplateRecord(*existing), false, false, nil
+	}
+	draft := TemplateRecord{
+		Scope: scope,
+		Type:  DefaultWorkflowTemplateType,
+		Name:  DefaultWorkflowTemplateName,
+		State: TemplateVersionDraft,
+	}
+	draft.ApplyTemplateConfig(cfg)
+	created, rawErr := insertTemplateRecordPG(ctx, tx, draft, actor, now)
+	if rawErr != nil {
+		if isUniqueViolation(rawErr) {
+			return TemplateRecord{}, false, true, nil
+		}
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	active, stateErr := updateTemplateStatePG(ctx, tx, scope.TenantID, created.ID, created.Rev, TemplateVersionDraft, TemplateVersionActive, actor, now)
+	if stateErr != nil {
+		return TemplateRecord{}, false, false, stateErr
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TemplateRecord{}, false, false, ErrInternal()
+	}
+	return active, true, false, nil
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

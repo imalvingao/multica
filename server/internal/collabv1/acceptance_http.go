@@ -20,6 +20,7 @@ type AcceptanceDeps struct {
 	Acceptances  AcceptanceStore
 	Requirements RequirementStore
 	Templates    TemplateStore
+	Gates        GateStore
 	People       AcceptanceRoleResolver
 	Baselines    BaselineStore
 	Audit        AuditSink
@@ -31,6 +32,7 @@ type AcceptanceService struct {
 	Acceptances  AcceptanceStore
 	Requirements RequirementStore
 	Templates    TemplateStore
+	Gates        GateStore
 	People       AcceptanceRoleResolver
 	Baselines    BaselineStore
 	Audit        AuditSink
@@ -43,6 +45,7 @@ func NewAcceptanceService(deps AcceptanceDeps) *AcceptanceService {
 		Acceptances:  deps.Acceptances,
 		Requirements: deps.Requirements,
 		Templates:    deps.Templates,
+		Gates:        deps.Gates,
 		People:       deps.People,
 		Baselines:    deps.Baselines,
 		Audit:        deps.Audit,
@@ -86,8 +89,16 @@ func RegisterAcceptanceRoutes(rt *Router, deps AcceptanceDeps) *AcceptanceServic
 	rt.RegisterEndpoint(http.MethodPost, "/acceptances", nil, func() any { return &acceptanceCreateRequest{} }, svc.handleCreate)
 	rt.RegisterEndpoint(http.MethodGet, "/acceptances/{id}", loader, nil, svc.handleGet)
 	rt.RegisterEndpoint(http.MethodPost, "/acceptances/{id}/decide", loader, func() any { return &acceptanceDecideRequest{} }, svc.handleDecide)
-	if mem, ok := deps.Acceptances.(*MemoryAcceptanceStore); ok && mem.Requirements == nil {
-		mem.Requirements = deps.Requirements
+	if mem, ok := deps.Acceptances.(*MemoryAcceptanceStore); ok {
+		if mem.Requirements == nil {
+			mem.Requirements = deps.Requirements
+		}
+		if mem.Templates == nil {
+			mem.Templates = deps.Templates
+		}
+		if mem.Gates == nil {
+			mem.Gates = deps.Gates
+		}
 	}
 	return svc
 }
@@ -224,7 +235,18 @@ func (s *AcceptanceService) allowedActions(ctx context.Context, ident Identity, 
 }
 
 func (s *AcceptanceService) loadPinnedConfig(ctx context.Context, rec RequirementRecord) (TemplateConfig, *Error) {
-	tpl, err := s.Templates.GetByID(ctx, rec.TemplateID)
+	return s.loadTemplateConfig(ctx, rec.TemplateID)
+}
+
+func (s *AcceptanceService) loadTemplateConfig(ctx context.Context, templateID string) (TemplateConfig, *Error) {
+	templateID = strings.TrimSpace(templateID)
+	if templateID == "" {
+		return TemplateConfig{}, nil
+	}
+	if s == nil || s.Templates == nil {
+		return TemplateConfig{}, ErrInternal()
+	}
+	tpl, err := s.Templates.GetByID(ctx, templateID)
 	if err != nil {
 		if err.Code == CodeNotFound {
 			return TemplateConfig{}, ErrInternal()
@@ -234,6 +256,45 @@ func (s *AcceptanceService) loadPinnedConfig(ctx context.Context, rec Requiremen
 	cfg := tpl.TemplateConfig()
 	cfg.Normalize()
 	return cfg, nil
+}
+
+// validateAcceptanceOrder enforces the pinned-template order constraints for
+// final overall acceptance and user final confirmation. It runs in the HTTP
+// layer for early, clear errors and again inside both acceptance stores under
+// their subject locks so direct store callers cannot bypass it.
+func (s *AcceptanceService) validateAcceptanceOrder(ctx context.Context, scope Scope, subjectID string, cfg TemplateConfig, kind string) *Error {
+	switch strings.TrimSpace(kind) {
+	case AcceptanceKindFinal:
+		if len(enabledGateStages(cfg)) == 0 {
+			return nil
+		}
+		if s == nil || s.Gates == nil {
+			return ErrInternal()
+		}
+		gates, err := s.Gates.List(ctx, scope.TenantID, scope, GateFilter{
+			SubjectKind: GateSubjectRequirement,
+			SubjectID:   subjectID,
+		})
+		if err != nil {
+			return err
+		}
+		return validateFinalAcceptanceOrder(cfg, latestGateRecordsByStage(gates))
+	case AcceptanceKindUserFinal:
+		if len(configuredFinalAcceptanceDefs(cfg)) == 0 {
+			return nil
+		}
+		records, err := s.Acceptances.List(ctx, scope.TenantID, scope, AcceptanceFilter{
+			SubjectKind: AcceptanceSubjectRequirement,
+			SubjectID:   subjectID,
+			Kinds:       []string{AcceptanceKindFinal},
+		})
+		if err != nil {
+			return err
+		}
+		return validateUserFinalAcceptanceOrder(cfg, latestAcceptanceRecordsByKey(records))
+	default:
+		return nil
+	}
 }
 
 func acceptanceCanonicalSingle(field, raw string) (string, *Error) {
@@ -394,19 +455,21 @@ func (s *AcceptanceService) resolveAssignments(ctx context.Context, ident Identi
 
 func (s *AcceptanceService) buildAcceptance(ctx context.Context, ident Identity, current RequirementRecord, cfg TemplateConfig, req acceptanceCreateRequest, proof Proof) (AcceptanceRecord, *Error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	if kind != "" {
-		switch kind {
-		case AcceptanceKindStage, AcceptanceKindFinal, AcceptanceKindUserFinal:
-		default:
-			return AcceptanceRecord{}, ErrInvalidField("kind", "kind must be stage_acceptance, final_acceptance or user_final")
-		}
+	if kind != "" && !acceptanceKindValid(kind) {
+		return AcceptanceRecord{}, ErrInvalidField("kind", "kind must be stage_acceptance, final_acceptance or user_final")
 	}
 	key := strings.TrimSpace(req.Key)
 	if key != "" && !configSlugRe.MatchString(key) {
 		return AcceptanceRecord{}, ErrInvalidField("key", "key must match ^[a-z][a-z0-9_-]{0,63}$")
 	}
 	var def *AcceptanceDef
-	if key != "" {
+	if len(cfg.Acceptances) == 0 {
+		// Ad-hoc acceptance is allowed only when the pinned template defines
+		// zero acceptance stages. kind is required and validated above.
+		if kind == "" {
+			return AcceptanceRecord{}, ErrInvalidField("kind", "kind is required for an ad-hoc acceptance when no acceptance definitions are configured")
+		}
+	} else if key != "" {
 		for i := range cfg.Acceptances {
 			if cfg.Acceptances[i].Key == key {
 				cp := cfg.Acceptances[i]
@@ -414,7 +477,7 @@ func (s *AcceptanceService) buildAcceptance(ctx context.Context, ident Identity,
 				break
 			}
 		}
-		if def == nil && len(cfg.Acceptances) > 0 {
+		if def == nil {
 			return AcceptanceRecord{}, ErrInvalidField("key", "key is not configured in the pinned template")
 		}
 	} else {
@@ -432,7 +495,7 @@ func (s *AcceptanceService) buildAcceptance(ctx context.Context, ident Identity,
 			cp := matches[0]
 			def = &cp
 		case 0:
-			// Ad-hoc acceptance not defined in the pinned template.
+			return AcceptanceRecord{}, ErrInvalidField("key", "key is required because no configured acceptance definition matches kind")
 		default:
 			return AcceptanceRecord{}, ErrInvalidField("key", "multiple acceptance definitions match kind; key is required")
 		}
@@ -511,6 +574,9 @@ func (s *AcceptanceService) buildAcceptance(ctx context.Context, ident Identity,
 	}
 	if len(req.Roles) > 0 {
 		requestAssigned = true
+	}
+	if orderErr := s.validateAcceptanceOrder(ctx, current.Scope, current.ID, cfg, kind); orderErr != nil {
+		return AcceptanceRecord{}, orderErr
 	}
 	assignees = dedupeStrings(assignees)
 	assignment, aerr := s.resolveAssignments(ctx, ident, current, key, kind, roles, assignees, requestAssigned)
@@ -599,6 +665,17 @@ func (s *AcceptanceService) handleCreate(w http.ResponseWriter, r *http.Request)
 	}
 	if !ScopeCovers(scope, current.Scope) {
 		WriteError(w, r, ErrScopeMismatch("scope does not cover the subject scope"))
+		return
+	}
+	// The requested scope may be broader than the requirement's actual scope.
+	// Authorize against the loaded requirement's own scope before reading any
+	// pinned configuration or writing an acceptance record.
+	if s.authz == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermAcceptanceCreate, scope, requirementResourceMeta(current)); authErr != nil {
+		WriteError(w, r, authErr)
 		return
 	}
 	if current.Archived() {
@@ -861,6 +938,17 @@ func (s *AcceptanceService) handleDecide(w http.ResponseWriter, r *http.Request)
 		}
 		WriteError(w, r, planErr)
 		return
+	}
+	if strings.TrimSpace(current.Kind) == AcceptanceKindUserFinal {
+		cfg, cfgErr := s.loadTemplateConfig(r.Context(), current.TemplateID)
+		if cfgErr != nil {
+			WriteError(w, r, cfgErr)
+			return
+		}
+		if orderErr := s.validateAcceptanceOrder(r.Context(), current.Scope, current.SubjectID, cfg, current.Kind); orderErr != nil {
+			WriteError(w, r, orderErr)
+			return
+		}
 	}
 	result, decideErr := s.Acceptances.Decide(r.Context(), in)
 	if decideErr != nil {

@@ -73,6 +73,7 @@ var EndpointCatalog = []Endpoint{
 	// 01: templates and requirements.
 	ep(http.MethodGet, "/templates", PermTemplateRead, ScopeFromQuery, "List templates (nearest complete version inherited project → workspace → tenant)"),
 	ep(http.MethodPost, "/templates", PermTemplateCreate, ScopeFromBody, "Create template version"),
+	ep(http.MethodPost, "/templates/default", PermTemplateCreate, ScopeFromBody, "Create or get the default S1-S5 workflow template (idempotent)"),
 	ep(http.MethodGet, "/templates/{id}", PermTemplateRead, ScopeFromResource, "Get template"),
 	ep(http.MethodPatch, "/templates/{id}", PermTemplateUpdate, ScopeFromResource, "Update template config (fields, states, transitions, stage gates, acceptance, custom fields)"),
 	ep(http.MethodDelete, "/templates/{id}", PermTemplateArchive, ScopeFromResource, "Archive an unreferenced template draft"),

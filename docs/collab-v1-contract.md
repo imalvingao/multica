@@ -1630,7 +1630,16 @@ resolution and cannot be edited, activated, or archived again. Calling
 also returns `422 INVALID_EDGE`. Archiving an active version does not rewrite
 requirements pinned to that version.
 
-Create request (`POST /templates`, body scope):
+Create request (`POST /templates`, body scope). `POST /templates/default`
+(body scope, permission `template.create`) is the authorized runtime entry for
+the default S1–S5 workflow template described in section 6.12. It validates the
+requested exact scope and creates a draft then activates it atomically with an
+advisory lock and unique-version retry: the first call returns `201` with the
+active template, and repeated or concurrent calls for the same exact scope
+return `200` with the existing active template unchanged, without creating a
+new version or audit success record. It does not inspect inherited
+wider-scope templates. Unauthorized callers receive `403 DENIED` and no
+template or audit success record.
 
 ```json
 {
@@ -3474,22 +3483,55 @@ stage gates, final acceptance, and user final acceptance are layered: an
 internal completion state, a gate pass, an exemption, or a passed final
 acceptance never creates or passes a user final confirmation record.
 
-Endpoints (all mounted under `/api/v1`, as listed in the endpoint table):
+Endpoints (all mounted under `/api/collab/v1`, as listed in the endpoint table):
 
 - `POST /acceptances` creates a pending acceptance round. Request fields:
   `scope` (required), `subject` (`{kind: "requirement", id}`), optional `key`,
   `kind`, `name`, `criteria`, `assignee`, `assignees`, `roles`, and `proof`.
-  When the pinned template configures acceptances, `key` selects the definition;
-  when `key` is omitted, exactly one matching `kind` definition must exist, and
-  an unknown key while definitions exist is `400 INVALID_FIELD`. With zero
-  configured acceptance definitions, ad-hoc `key`/`kind` acceptances are
-  allowed. `stage_acceptance` requires at least one configured role or explicit
-  assignee; `final_acceptance` and `user_final` accept optional explicit
-  `roles`/`assignees` and otherwise use the server resolution rules below.
+  Creation requires `acceptance.create` on the request scope and also passes
+  object-level authorization against the loaded requirement's actual scope, so
+  a broad request scope that covers a hidden project never creates a record or
+  leaks template, criteria, or assignee data from that project; the denial is
+  `403 DENIED` (or the standard hidden-object `404 NOT_FOUND` when visibility
+  rules require it) and records a denied audit row. `POST /gates` and
+  `POST /handovers` apply the same object-level authorization.
+  When the pinned template configures acceptances (`len(acceptances) > 0`),
+  `key` selects the definition; when `key` is omitted, exactly one matching
+  `kind` definition must exist, and an unknown key or omitted key that does not
+  resolve to exactly one matching definition is `400 INVALID_FIELD` (with the
+  offending field name). Ad-hoc acceptances are allowed only when the pinned
+  template configures zero acceptance definitions (`len(acceptances) == 0`);
+  in that case `kind` is required and must be one of `stage_acceptance`,
+  `final_acceptance`, or `user_final`, and `key` defaults to `kind` when
+  omitted. Missing or invalid `kind` returns `400 INVALID_FIELD` and creates no
+  row in either the memory or PostgreSQL store. `stage_acceptance` requires at
+  least one configured role or explicit assignee; `final_acceptance` and
+  `user_final` accept optional explicit `roles`/`assignees` and otherwise use
+  the server resolution rules below.
+  Creating or resubmitting `final_acceptance` validates the pinned template's
+  enabled stage gates in template order: every enabled stage gate (S1–S4 in the
+  default template) must have its latest effective round `passed` or `exempt`,
+  otherwise the request returns `422 INVALID_EDGE` naming the earliest
+  unpassed stage. When the pinned template configures any `final_acceptance`
+  definition, `user_final` cannot be created or confirmed until every
+  configured `final_acceptance` definition has a latest `passed` round;
+  otherwise the request returns `422 INVALID_EDGE` naming the final key. This
+  ordering is enforced both in the HTTP service and authoritatively inside
+  both store implementations, so direct store calls cannot bypass it.
+  Acceptance creation never auto-creates, auto-passes, or rewrites another
+  acceptance, gate, or requirement row.
   Creating a key that already has a pending round, or already passed/exempt,
   returns `422 INVALID_EDGE`. A returned or rejected key can be resubmitted:
   the store allocates the next `round` (starting at 1) and links
-  `previous_acceptance_id` to the latest round. The response `data` is the
+  `previous_acceptance_id` to the latest round. Returning or rejecting is
+  record-only: `return_to` is the configured target, `returned_to` reports the
+  recorded target on the decided round, and the same key may be resubmitted;
+  it never automatically moves the requirement back to a prior state, resets
+  or supersedes stage-gate rows, or changes requirement lifecycle state. The
+  `rejected` acceptance result is the non-passing terminal decision of that
+  round aligned with the ARCH §3.3/FSM acceptance result enum; like `returned`
+  it leaves gates and requirement state untouched and allows a new round for
+  the same key. The response `data` is the
   `AcceptanceView` with `id`, `scope`, `rev`, `subject`, `key`, `name`, `kind`,
   `round`, `template_id`, `template_version`, `template_rev`, `status`,
   `result`, `state`, `source`, `fallback_source`, `decision_source`,
@@ -3514,11 +3556,15 @@ Endpoints (all mounted under `/api/v1`, as listed in the endpoint table):
   `returned`, or `rejected`; `reason` (or `opinion`) is required for
   `returned`/`rejected` and both are stored as the decision reason. When
   `evidence_required` is true, either the decision proof or the submission
-  proof must be present (`422 EVIDENCE_REQUIRED`). A non-assignee human is
-  `403 DENIED`; an agent principal is `403 HUMAN_REQUIRED` (the decision is
-  never accepted from an agent even if the agent is delegated to an eligible
-  human effective user). Stale `If-Match` returns `409 REV_CONFLICT`; deciding
-  an already-decided round returns `422 INVALID_EDGE`. A successful decision
+  proof must be present (`422 EVIDENCE_REQUIRED`). Eligibility is checked
+  before result, reason, or proof validation: a non-assignee human always
+  receives `403 DENIED` regardless of payload and the attempt is audited with
+  `result: "denied"`; an agent principal always receives `403 HUMAN_REQUIRED`
+  (the decision is never accepted from an agent even if the agent is delegated
+  to an eligible human effective user). Stale `If-Match` returns
+  `409 REV_CONFLICT`; deciding an already-decided round returns
+  `422 INVALID_EDGE`. Deciding a `user_final` acceptance before its configured
+  `final_acceptance` is passed returns `422 INVALID_EDGE`. A successful decision
   increments `rev` and returns `AcceptanceDecisionView` with top-level
   `status`, `result`, `actual_acceptor`, `decided_by`, `round`, `source`,
   `fallback_source`, `decision_source`, `returned_to`, `reason`, `opinion`,
@@ -3536,13 +3582,18 @@ Assignment resolution and sources:
   came from the request, otherwise `configured_role` or
   `configured_assignee`.
 - `final_acceptance` with no roles/assignees resolves the fallback chain
-  requirement owner → project lead → requirement creator. `source` and
-  `fallback_source` record which candidate was used (`requirement_owner`,
-  `project_lead`, `requirement_creator`). A candidate that is specified but
-  lacks acceptance permission (or is not a valid human candidate) blocks with
-  `422 ROLE_FORBIDDEN` and does not fall through to the next candidate. When no
-  candidate exists the request blocks with `422 ROLE_UNMAPPED`. The decided
-  record stores both the actual human acceptor and the fallback source.
+  requirement owner → project lead → requirement creator. `source` records how
+  the human acceptor was resolved (`designated`, `configured_role`,
+  `configured_assignee`, or for the chain `requirement_owner`,
+  `project_lead`, `requirement_creator`). `fallback_source` currently mirrors
+  `source` on every view/decision/event for compatibility, including explicit
+  and configured sources that did not use fallback resolution; consumers must
+  not infer that a fallback occurred solely from `fallback_source` being set.
+  A candidate that is specified but lacks acceptance permission (or is not a
+  valid human candidate) blocks with `422 ROLE_FORBIDDEN` and does not fall
+  through to the next candidate. When no candidate exists the request blocks
+  with `422 ROLE_UNMAPPED`. The decided record stores both the actual human
+  acceptor and the resolution source.
 - `user_final` with no roles/assignees resolves only the original requirement
   creator (`source=requirement_creator`); a missing creator is
   `422 ROLE_UNMAPPED` and an unauthorized creator is `422 ROLE_FORBIDDEN`.
@@ -3566,11 +3617,21 @@ Events, notices, audit, and default template:
   `source`/`fallback_source`, `decision_source`, `evidence_required`,
   `proof_present`, `assignee_count`, `return_to`, `rev`, and decision result/
   actual acceptor/return target); raw proof content is not recorded in audit.
-  Denied decide attempts record `result: "denied"` with the error code.
-- `DefaultWorkflowTemplateConfig` describes the default S1–S5 flow and
-  `SeedDefaultWorkflowTemplate` seeds it into a scope only when that exact
-  scope has no active requirement template; an existing active template is
-  returned unchanged with `created=false`. The seeded template is type
+  Events and outbox payloads likewise carry only `proof_present` and never the
+  raw `proof` object; the raw proof remains only on the acceptance record and
+  its authorized view. Denied create/decide attempts record
+  `result: "denied"` with the error code.
+- `DefaultWorkflowTemplateConfig` describes the default S1–S5 flow.
+  `POST /templates/default` (body `{scope}`, permission `template.create` on the
+  requested scope) is the authorized runtime entry; `SeedDefaultWorkflowTemplate`
+  is the underlying atomic operation. It checks only that exact `(tenant,
+  scope, type)` has no active requirement template (it does not inspect
+  inherited wider-scope templates), returns an existing active template
+  unchanged with `200` and no new write, and otherwise creates a draft and
+  activates it transactionally under a scope advisory lock with unique-version
+  retry, returning `201`. Concurrent or repeated calls therefore yield exactly
+  one active template (the highest-version active row, ties by lowest ID) and
+  the first creator is audited for `template.create`. The seeded template is type
   `requirement`, name `默认需求流程`, created as a draft and activated. Its four
   stage gates are S1 产品确认 (`product_manager`), S2 架构确认 (`tech_manager`),
   S3 开发确认（含单元测试） (`developer`), and S4 测试确认 (`tester`), all
@@ -3585,6 +3646,10 @@ Events, notices, audit, and default template:
   creating and deciding the final acceptance (S5) never creates or passes the
   separate user final confirmation, which is only recorded by an explicit
   human confirmation.
+
+- `exempt` is a reserved acceptance status: the enum and read paths expose it
+  and template gates may exempt gate rows, but there is no acceptance
+  exemption configuration or write path today; humans cannot submit it.
 
 ## 7. Acceptance decision mapping
 
@@ -3763,7 +3828,7 @@ project lead. Scope admins receive every permission on default.
 | Create release | `release.create` | `POST /releases` | Primary permission on the requested scope. |
 | Edit release fields | `release.update` | `PATCH /releases/{id}` | Primary on the target. If the body includes `scope`, it is the target new scope (not a requested visibility scope); the public guard checks the independent `release.scope_change` on the old and new scopes, same tenant, sync lock, and all associated edge scopes; audits distinguish authorized and applied phases. |
 | Decide acceptance | `acceptance.decide` or `acceptance.user_confirm` | `POST /acceptances/{id}/decide` | Primary on the target. For a `user_final` acceptance, `acceptance.user_confirm` replaces `acceptance.decide` (section 7). |
-| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `PATCH /templates/{id}`, `POST /templates/{id}/activate`, `DELETE /templates/{id}`, `POST /templates/{id}/archive` | Primary on the template scope; `PATCH` and `activate` use `template.update`; `DELETE` (draft) and `POST /archive` (active) use `template.archive`. Configuration content and lifecycle transitions are validated by the handler and audited (`template.create`, `template.update`, `template.activate`, `template.archive`). |
+| Configure templates | `template.create`, `template.update`, `template.archive` | `POST /templates`, `POST /templates/default`, `PATCH /templates/{id}`, `POST /templates/{id}/activate`, `DELETE /templates/{id}`, `POST /templates/{id}/archive` | Primary on the template scope; `PATCH` and `activate` use `template.update`; `DELETE` (draft) and `POST /archive` (active) use `template.archive`. Configuration content and lifecycle transitions are validated by the handler and audited (`template.create`, `template.update`, `template.activate`, `template.archive`). |
 | Read resources and lists | The resource's `.read` key, for example `requirement.read`, `iteration.read`, `release.read` | Corresponding `GET` endpoints | Primary on scope; object reads check visibility first; list endpoints filter unauthorized items before pagination. |
 | Read or export events | `event.read` | `GET /events` and `GET /events?format=csv` | Primary; returns authorized change/process history only. |
 | Read audit | `audit.read` | `GET /audit` | Primary; audit data only. |
@@ -3843,6 +3908,7 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | --- | --- | --- | --- | --- |
 | GET | `/templates` | `template.read` | query | List templates (nearest complete version inherited project → workspace → tenant) |
 | POST | `/templates` | `template.create` | body | Create template version |
+| POST | `/templates/default` | `template.create` | body | Create or get the default S1-S5 workflow template (idempotent) |
 | GET | `/templates/{id}` | `template.read` | resource | Get template |
 | PATCH | `/templates/{id}` | `template.update` | resource | Update template config (fields, states, transitions, stage gates, acceptance, custom fields) |
 | DELETE | `/templates/{id}` | `template.archive` | resource | Archive an unreferenced template draft |

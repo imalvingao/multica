@@ -45,6 +45,12 @@ type templateCreateRequest struct {
 
 func (r *templateCreateRequest) RequestScope() *Scope { return r.Scope }
 
+type templateDefaultRequest struct {
+	Scope *Scope `json:"scope"`
+}
+
+func (r *templateDefaultRequest) RequestScope() *Scope { return r.Scope }
+
 type templatePatchRequest struct {
 	Name              *string            `json:"name,omitempty"`
 	Fields            *[]FieldDef        `json:"fields,omitempty"`
@@ -151,6 +157,7 @@ func RegisterTemplateRoutes(rt *Router, store TemplateStore) *TemplateService {
 	}
 	rt.RegisterEndpoint(http.MethodGet, "/templates", nil, nil, svc.handleList)
 	rt.RegisterEndpoint(http.MethodPost, "/templates", nil, func() any { return &templateCreateRequest{} }, svc.handleCreate)
+	rt.RegisterEndpoint(http.MethodPost, "/templates/default", nil, func() any { return &templateDefaultRequest{} }, svc.handleSeedDefault)
 	rt.RegisterEndpoint(http.MethodGet, "/templates/{id}", loader, nil, svc.handleGet)
 	rt.RegisterEndpoint(http.MethodPatch, "/templates/{id}", loader, nil, svc.handlePatch)
 	rt.RegisterEndpoint(http.MethodPost, "/templates/{id}/activate", loader, nil, svc.handleActivate)
@@ -249,6 +256,31 @@ func (s *TemplateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditConfigChange(r.Context(), r, id, "template.create", created, "")
 	WriteData(w, r, http.StatusCreated, created.View(), s.allowedActions(r.Context(), id, created))
+}
+
+func (s *TemplateService) handleSeedDefault(w http.ResponseWriter, r *http.Request) {
+	id, _ := IdentityFromContext(r.Context())
+	scope, ok := ScopeFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	var req templateDefaultRequest
+	if err := DecodeBody(r, &req); err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	rec, created, err := SeedDefaultWorkflowTemplate(r.Context(), s.Store, scope, id.ActorID(), s.now())
+	if err != nil {
+		WriteError(w, r, err)
+		return
+	}
+	if created {
+		s.auditConfigChange(r.Context(), r, id, "template.create", rec, "")
+		WriteData(w, r, http.StatusCreated, rec.View(), s.allowedActions(r.Context(), id, rec))
+		return
+	}
+	WriteData(w, r, http.StatusOK, rec.View(), s.allowedActions(r.Context(), id, rec))
 }
 
 func (s *TemplateService) handleGet(w http.ResponseWriter, r *http.Request) {

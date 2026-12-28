@@ -567,6 +567,16 @@ func (s *GateService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ErrScopeMismatch("scope does not cover the subject scope"))
 		return
 	}
+	// Authorize against the loaded requirement's actual scope so a broader
+	// requested scope cannot bypass object-level visibility or permissions.
+	if s.authz == nil {
+		WriteError(w, r, ErrInternal())
+		return
+	}
+	if _, authErr := s.authz.AuthorizeObject(r.Context(), ident, PermGateCreate, scope, requirementResourceMeta(current)); authErr != nil {
+		WriteError(w, r, authErr)
+		return
+	}
 	if current.Archived() {
 		WriteError(w, r, requirementArchivedError())
 		return
