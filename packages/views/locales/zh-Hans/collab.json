@@ -288,7 +288,7 @@
     "stageHint": "阶段验收必须配置至少一个角色或指定验收人。"
   },
   "errors": {
-    "generic": "发生错误，请重试。",
+    "generic": "操作失败，请重试。",
     "network": "网络错误，请检查连接后重试。",
     "INVALID_FIELD": "服务端拒绝了某个模板字段，请检查标出的值。",
     "UNAUTHENTICATED": "请重新登录后继续。",
@@ -307,7 +307,7 @@
     "ROLE_FORBIDDEN": "解析到的负责人缺少所需权限。",
     "EVIDENCE_REQUIRED": "缺少必需的证据。",
     "RATE_LIMIT": "请求过于频繁，请稍后重试。",
-    "SYNC_UNAVAILABLE": "同步暂不可用，请稍后重试。"
+    "SYNC_UNAVAILABLE": "同步服务暂不可用，请稍后重试。"
   },
   "validation": {
     "type_code_required": "请填写类型编码。",

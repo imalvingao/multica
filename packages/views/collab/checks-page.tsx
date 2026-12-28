@@ -727,7 +727,7 @@ export function CollabChecksPage({
           if (!open) setSelectedId(null);
         }}
       >
-        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+        <DialogContent className="max-h-[85%] max-w-3xl overflow-y-auto">
           {selectedRecord ? (
             <GateDetailBody
               record={selectedRecord}

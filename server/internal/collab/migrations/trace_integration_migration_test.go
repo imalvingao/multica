@@ -10,11 +10,12 @@ import (
 )
 
 // These integration tests cover the architecture decision for the T-13a trace
-// slice merged into the T-03a/T-05a baseline: v01.0055_planning_master owns the
-// event trace_id column and per-source sequence constraint, and the trace
-// increments 0027/0028 are not replayed.
+// slice merged into the integrated v01 migration line: v01.0063_planning_master
+// owns the event trace_id column and per-source sequence constraint, the
+// baseline/change tables arrive in v01.0058, and the planning increments span
+// v01.0063..v01.0072. The trace increments 0027/0028 are not replayed.
 
-const traceIntegrationBaseVersion = "v01.0054_change_requirement_list_idx"
+const traceIntegrationBaseVersion = "v01.0062_change_requirement_list_idx"
 
 func seedTraceIntegrationRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenant uuid.UUID) (testScope, uuid.UUID, uuid.UUID) {
 	t.Helper()
@@ -66,10 +67,10 @@ func insertTraceEvent(ctx context.Context, pool *pgxpool.Pool, scope testScope, 
 	return insertCollabRow(ctx, pool, "event", scope, 1, cols, vals)
 }
 
-func TestV01TraceIntegrationUpgradeFrom0054WithData(t *testing.T) {
+func TestV01TraceIntegrationUpgradeFrom0062WithData(t *testing.T) {
 	pool, ctx := newCollabTestPool(t)
 	if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: traceIntegrationBaseVersion}); err != nil {
-		t.Fatalf("Run(up to 0054) error = %v", err)
+		t.Fatalf("Run(up to 0062) error = %v", err)
 	}
 	tenant := uuid.New()
 	scope, reqID, _ := seedTraceIntegrationRows(t, ctx, pool, tenant)
@@ -84,10 +85,10 @@ func TestV01TraceIntegrationUpgradeFrom0054WithData(t *testing.T) {
 
 	res, err := Run(ctx, pool, Options{Direction: Up})
 	if err != nil {
-		t.Fatalf("Run(up to latest from 0054 with data) error = %v", err)
+		t.Fatalf("Run(up to latest from 0062 with data) error = %v", err)
 	}
-	if len(res.Applied) != 10 || res.Applied[0] != "v01.0055_planning_master" || res.Applied[9] != "v01.0064_release_content_ref_idx" {
-		t.Fatalf("up from 0054 applied = %v, want 10 versions 0055..0064", res.Applied)
+	if len(res.Applied) != 45 || res.Applied[0] != "v01.0063_planning_master" || res.Applied[44] != "v01.0107_acceptance" {
+		t.Fatalf("up from 0062 applied = %v, want 45 versions 0063..0107", res.Applied)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.requirement WHERE tenant_id = '`+tenant.String()+`'`); n != 1 {
 		t.Errorf("requirement rows after upgrade = %d, want 1", n)
@@ -123,10 +124,10 @@ func TestV01TraceIntegrationUpgradeFrom0054WithData(t *testing.T) {
 	}
 }
 
-func TestV01TraceIntegrationGapAt0054RefusesAndPreservesData(t *testing.T) {
+func TestV01TraceIntegrationGapAt0062RefusesAndPreservesData(t *testing.T) {
 	pool, ctx := newCollabTestPool(t)
 	if _, err := Run(ctx, pool, Options{Direction: Up, TargetVersion: traceIntegrationBaseVersion}); err != nil {
-		t.Fatalf("Run(up to 0054) error = %v", err)
+		t.Fatalf("Run(up to 0062) error = %v", err)
 	}
 	tenant := uuid.New()
 	scope, reqID, _ := seedTraceIntegrationRows(t, ctx, pool, tenant)
@@ -145,11 +146,11 @@ func TestV01TraceIntegrationGapAt0054RefusesAndPreservesData(t *testing.T) {
 	}
 	var appliedCount int
 	var lastVersion string
-	if e := pool.QueryRow(ctx, `SELECT count(*), max(version) FROM collab.schema_version`).Scan(&appliedCount, &lastVersion); e != nil || appliedCount != 54 || lastVersion != traceIntegrationBaseVersion {
-		t.Errorf("ledger after refused upgrade = count:%d max:%q err=%v, want 54 / %s", appliedCount, lastVersion, e, traceIntegrationBaseVersion)
+	if e := pool.QueryRow(ctx, `SELECT count(*), max(version) FROM collab.schema_version`).Scan(&appliedCount, &lastVersion); e != nil || appliedCount != 62 || lastVersion != traceIntegrationBaseVersion {
+		t.Errorf("ledger after refused upgrade = count:%d max:%q err=%v, want 62 / %s", appliedCount, lastVersion, e, traceIntegrationBaseVersion)
 	}
-	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version WHERE version = 'v01.0055_planning_master'`); n != 0 {
-		t.Errorf("0055 ledger rows after refused upgrade = %d, want 0", n)
+	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version WHERE version = 'v01.0063_planning_master'`); n != 0 {
+		t.Errorf("0063 ledger rows after refused upgrade = %d, want 0", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.event WHERE tenant_id = '`+tenant.String()+`'`); n != 2 {
 		t.Errorf("event rows after refused upgrade = %d, want 2 unchanged", n)
@@ -174,7 +175,7 @@ func TestV01TraceIntegrationGapAt0054RefusesAndPreservesData(t *testing.T) {
 	}
 }
 
-func TestV01TraceIntegrationRollbackFrom0064To0054AndReupgrade(t *testing.T) {
+func TestV01TraceIntegrationRollbackFrom0107To0062AndReupgrade(t *testing.T) {
 	pool, ctx := newCollabTestPool(t)
 	if _, err := Run(ctx, pool, Options{Direction: Up}); err != nil {
 		t.Fatalf("Run(up) error = %v", err)
@@ -195,49 +196,49 @@ func TestV01TraceIntegrationRollbackFrom0064To0054AndReupgrade(t *testing.T) {
 
 	down, err := Run(ctx, pool, Options{Direction: Down, TargetVersion: traceIntegrationBaseVersion})
 	if err != nil {
-		t.Fatalf("Run(down to 0054) error = %v", err)
+		t.Fatalf("Run(down to 0062) error = %v", err)
 	}
-	if len(down.RolledBack) != 10 || down.RolledBack[0] != "v01.0064_release_content_ref_idx" || down.RolledBack[9] != "v01.0055_planning_master" {
-		t.Fatalf("down to 0054 rolled back = %v, want 10 versions 0064..0055", down.RolledBack)
+	if len(down.RolledBack) != 45 || down.RolledBack[0] != "v01.0107_acceptance" || down.RolledBack[44] != "v01.0063_planning_master" {
+		t.Fatalf("down to 0062 rolled back = %v, want 45 versions 0107..0063", down.RolledBack)
 	}
-	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 54 {
-		t.Errorf("ledger rows after down to 0054 = %d, want 54", n)
+	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 62 {
+		t.Errorf("ledger rows after down to 0062 = %d, want 62", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM information_schema.tables WHERE table_schema = 'collab' AND table_name IN ('iteration', 'release', 'iteration_requirement', 'release_content')`); n != 0 {
-		t.Errorf("planning tables after down to 0054 = %d, want 0", n)
+		t.Errorf("planning tables after down to 0062 = %d, want 0", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.requirement WHERE tenant_id = '`+tenant.String()+`' AND id = '`+reqID.String()+`'`); n != 1 {
-		t.Errorf("requirement rows after down to 0054 = %d, want 1 preserved", n)
+		t.Errorf("requirement rows after down to 0062 = %d, want 1 preserved", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.baseline WHERE tenant_id = '`+tenant.String()+`'`); n != 1 {
-		t.Errorf("baseline rows after down to 0054 = %d, want 1 preserved", n)
+		t.Errorf("baseline rows after down to 0062 = %d, want 1 preserved", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.change_req WHERE tenant_id = '`+tenant.String()+`'`); n != 1 {
-		t.Errorf("change_req rows after down to 0054 = %d, want 1 preserved", n)
+		t.Errorf("change_req rows after down to 0062 = %d, want 1 preserved", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.policy WHERE tenant_id = '`+tenant.String()+`'`); n != 1 {
-		t.Errorf("policy rows after down to 0054 = %d, want 1 preserved", n)
+		t.Errorf("policy rows after down to 0062 = %d, want 1 preserved", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.event WHERE tenant_id = '`+tenant.String()+`' AND trace_id IN ('trace-1','trace-2')`); n != 2 {
-		t.Errorf("event rows after down to 0054 = %d, want 2 preserved with trace_id", n)
+		t.Errorf("event rows after down to 0062 = %d, want 2 preserved with trace_id", n)
 	}
-	// 0055 down leaves trace_id and the per-source sequence constraint in place.
+	// 0063 down leaves trace_id and the per-source sequence constraint in place.
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'collab' AND table_name = 'event' AND column_name = 'trace_id'`); n != 1 {
-		t.Errorf("event.trace_id columns after down to 0054 = %d, want 1", n)
+		t.Errorf("event.trace_id columns after down to 0062 = %d, want 1", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM pg_constraint WHERE connamespace = 'collab'::regnamespace AND conname = 'event_source_stream_seq_unique'`); n != 1 {
-		t.Errorf("event_source_stream_seq_unique after down to 0054 = %d, want 1", n)
+		t.Errorf("event_source_stream_seq_unique after down to 0062 = %d, want 1", n)
 	}
 
 	up, err := Run(ctx, pool, Options{Direction: Up})
 	if err != nil {
 		t.Fatalf("Run(re-upgrade) error = %v", err)
 	}
-	if len(up.Applied) != 10 || up.Applied[0] != "v01.0055_planning_master" || up.Applied[9] != "v01.0064_release_content_ref_idx" {
-		t.Fatalf("re-upgrade applied = %v, want 10 versions 0055..0064", up.Applied)
+	if len(up.Applied) != 45 || up.Applied[0] != "v01.0063_planning_master" || up.Applied[44] != "v01.0107_acceptance" {
+		t.Fatalf("re-upgrade applied = %v, want 45 versions 0063..0107", up.Applied)
 	}
-	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 64 {
-		t.Errorf("ledger rows after re-upgrade = %d, want 64", n)
+	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 107 {
+		t.Errorf("ledger rows after re-upgrade = %d, want 107", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.event WHERE tenant_id = '`+tenant.String()+`' AND trace_id IN ('trace-1','trace-2')`); n != 2 {
 		t.Errorf("event rows after re-upgrade = %d, want 2 preserved", n)

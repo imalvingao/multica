@@ -288,7 +288,7 @@
     "stageHint": "A aceitação de etapa exige ao menos um papel ou aceitador designado."
   },
   "errors": {
-    "generic": "Something went wrong. Try again.",
+    "generic": "A operação falhou. Tente novamente.",
     "network": "Network error. Check your connection and try again.",
     "INVALID_FIELD": "The server rejected a template field. Check the highlighted values.",
     "UNAUTHENTICATED": "Sign in again to continue.",
@@ -307,7 +307,7 @@
     "ROLE_FORBIDDEN": "A resolved assignee lacks the required permission.",
     "EVIDENCE_REQUIRED": "Required evidence is missing.",
     "RATE_LIMIT": "Too many requests. Wait a moment and try again.",
-    "SYNC_UNAVAILABLE": "Sync is unavailable right now. Try again later."
+    "SYNC_UNAVAILABLE": "O serviço de sincronização está indisponível. Tente novamente em breve."
   },
   "validation": {
     "type_code_required": "Type code is required.",

@@ -288,7 +288,7 @@
     "stageHint": "단계 승인에는 최소 하나의 역할 또는 지정 승인자가 필요합니다."
   },
   "errors": {
-    "generic": "Something went wrong. Try again.",
+    "generic": "작업에 실패했습니다. 다시 시도하세요.",
     "network": "Network error. Check your connection and try again.",
     "INVALID_FIELD": "The server rejected a template field. Check the highlighted values.",
     "UNAUTHENTICATED": "Sign in again to continue.",
@@ -307,7 +307,7 @@
     "ROLE_FORBIDDEN": "A resolved assignee lacks the required permission.",
     "EVIDENCE_REQUIRED": "Required evidence is missing.",
     "RATE_LIMIT": "Too many requests. Wait a moment and try again.",
-    "SYNC_UNAVAILABLE": "Sync is unavailable right now. Try again later."
+    "SYNC_UNAVAILABLE": "동기화 서비스를 사용할 수 없습니다. 잠시 후 다시 시도하세요."
   },
   "validation": {
     "type_code_required": "Type code is required.",

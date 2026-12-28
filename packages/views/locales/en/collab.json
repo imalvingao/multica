@@ -288,7 +288,7 @@
     "stageHint": "Stage acceptance requires at least one role or named acceptor."
   },
   "errors": {
-    "generic": "Something went wrong. Try again.",
+    "generic": "The operation failed. Try again.",
     "network": "Network error. Check your connection and try again.",
     "INVALID_FIELD": "The server rejected a template field. Check the highlighted values.",
     "UNAUTHENTICATED": "Sign in again to continue.",
@@ -307,7 +307,7 @@
     "ROLE_FORBIDDEN": "A resolved assignee lacks the required permission.",
     "EVIDENCE_REQUIRED": "Required evidence is missing.",
     "RATE_LIMIT": "Too many requests. Wait a moment and try again.",
-    "SYNC_UNAVAILABLE": "Sync is unavailable right now. Try again later."
+    "SYNC_UNAVAILABLE": "The sync service is unavailable. Try again shortly."
   },
   "validation": {
     "type_code_required": "Type code is required.",

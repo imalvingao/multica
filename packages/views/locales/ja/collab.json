@@ -288,7 +288,7 @@
     "stageHint": "ステージ受入には少なくとも 1 つのロールまたは担当者の設定が必要です。"
   },
   "errors": {
-    "generic": "Something went wrong. Try again.",
+    "generic": "操作に失敗しました。再試行してください。",
     "network": "Network error. Check your connection and try again.",
     "INVALID_FIELD": "The server rejected a template field. Check the highlighted values.",
     "UNAUTHENTICATED": "Sign in again to continue.",
@@ -307,7 +307,7 @@
     "ROLE_FORBIDDEN": "A resolved assignee lacks the required permission.",
     "EVIDENCE_REQUIRED": "Required evidence is missing.",
     "RATE_LIMIT": "Too many requests. Wait a moment and try again.",
-    "SYNC_UNAVAILABLE": "Sync is unavailable right now. Try again later."
+    "SYNC_UNAVAILABLE": "同期サービスを利用できません。しばらくしてから再試行してください。"
   },
   "validation": {
     "type_code_required": "Type code is required.",

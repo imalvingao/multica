@@ -87,6 +87,8 @@ const WORKSPACE_ROUTES: readonly RoutePattern[] = [
   ["skills"],
   ["skills", ":id"],
   ["collab", "templates"],
+  ["collab", "checks"],
+  ["collab", "acceptances"],
   ["apps"],
   ["apps", ":id"],
   ["settings"],
@@ -101,6 +103,8 @@ const GLOBAL_ROUTES: readonly RoutePattern[] = [
   ["invite", ":id"],
   ["invitations"],
   ["tenants", ":tenantId", "collab", "templates"],
+  ["tenants", ":tenantId", "collab", "checks"],
+  ["tenants", ":tenantId", "collab", "acceptances"],
   ["onboarding"],
   ["auth", "callback"],
 ];

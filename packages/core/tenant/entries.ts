@@ -92,7 +92,12 @@ export function resolveTenantSurfacePath(path: string): TenantSurfaceRoute | nul
   if (segments[0] === "tenants") {
     if (segments.length === 1) return { kind: "tenants" };
     const tenantId = decodeSegment(segments[1]!);
-    const section = segments.length > 2 ? segments.slice(2).map(decodeSegment).join("/") : "overview";
+    const section =
+      segments[2] === "collab"
+        ? segments.slice(2).map(decodeSegment).join("/")
+        : segments.length > 2
+          ? decodeSegment(segments[2]!)
+          : "overview";
     return { kind: "tenant", tenantId, section };
   }
 

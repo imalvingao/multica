@@ -217,9 +217,10 @@ func TestClaimCandidatesReadOnlyTheirRuntimesQueue(t *testing.T) {
 		`INSERT INTO agent_runtime (id, workspace_id, name, runtime_mode, provider, status, visibility)
 		 SELECT ('00000000-0000-0000-0001-' || lpad(to_hex(g), 12, '0'))::uuid, gen_random_uuid(), 'runtime', 'local', 'claude', 'online', 'private'
 		 FROM generate_series(0, 22) g`,
-		`INSERT INTO agent (id, workspace_id, name, runtime_mode, runtime_id)
-		 SELECT ('00000000-0000-0000-0002-' || lpad(to_hex(g * 4 + k), 12, '0'))::uuid, gen_random_uuid(), 'agent', 'local',
-		        ('00000000-0000-0000-0001-' || lpad(to_hex(g), 12, '0'))::uuid
+		`INSERT INTO agent (id, workspace_id, tenant_id, scope_type, scope_id, name, runtime_mode, runtime_id)
+		 SELECT ('00000000-0000-0000-0002-' || lpad(to_hex(g * 4 + k), 12, '0'))::uuid,
+		        md5('workspace-' || g || '-' || k)::uuid, '00000000-0000-0000-0000-0000000000aa', 'workspace', md5('workspace-' || g || '-' || k)::uuid,
+		        'agent', 'local', ('00000000-0000-0000-0001-' || lpad(to_hex(g), 12, '0'))::uuid
 		 FROM generate_series(0, 22) g, generate_series(0, 2) k`,
 		`INSERT INTO agent_task_queue (agent_id, runtime_id, status, priority, created_at, completed_at)
 		 SELECT ('00000000-0000-0000-0002-' || lpad(to_hex((g % 20 + 3) * 4 + g % 3), 12, '0'))::uuid,

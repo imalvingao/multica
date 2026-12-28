@@ -841,7 +841,7 @@ export function CollabAcceptancesPage({
           if (!open) setSelectedId(null);
         }}
       >
-        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+        <DialogContent className="max-h-[85%] max-w-3xl overflow-y-auto">
           {selectedRecord ? (
             <AcceptanceDetailBody
               record={selectedRecord}
@@ -1532,7 +1532,7 @@ function CreateAcceptanceDialog({
         if (!next && !pending) onClose();
       }}
     >
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[85%] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t(($) => $.acceptances.actions.createTitle)}</DialogTitle>
           <DialogDescription>{t(($) => $.acceptances.actions.createDesc)}</DialogDescription>
