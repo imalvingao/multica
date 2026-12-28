@@ -21,10 +21,17 @@ var sharedSchemaChange = regexp.MustCompile(`(?i)\b(CREATE|DROP)\s+(OR\s+REPLACE
 var ownDatabase = map[string]bool{
 	"cmd/migrate":         true, // migration fixtures, own databases
 	"internal/migrations": true, // migration fixtures, own databases
-	"internal/attributionbackfill/backfill_test.go":               true, // own schema
-	"internal/maintenance/job_test.go":                            true, // own schema
-	"internal/service/delegated_failure_recovery_settled_test.go": true, // IsolatedDB
-	"internal/service/task_claim_trigger_test.go":                 true, // IsolatedDB
+	"internal/attributionbackfill/backfill_test.go":                     true, // own schema
+	"internal/collab/migrations/planning_migration_integration_test.go": true, // collab_*_test database
+	"internal/collab/migrations/runner_integration_test.go":             true, // collab_*_test database
+	"internal/collab/notice/pg_remediation_integration_test.go":         true, // collab_*_test database
+	"internal/collabv1/acceptance_integration_test.go":                  true, // collab_*_test database
+	"internal/collabv1/handover_integration_test.go":                    true, // collab_*_test database
+	"internal/collabv1/planning_remediation_pg_integration_test.go":     true, // collab_*_test database
+	"internal/collabv1/requirement_integration_test.go":                 true, // collab_*_test database
+	"internal/maintenance/job_test.go":                                  true, // own schema
+	"internal/service/delegated_failure_recovery_settled_test.go":       true, // IsolatedDB
+	"internal/service/task_claim_trigger_test.go":                       true, // IsolatedDB
 }
 
 // rawExec are the pgx and Fixture methods that send SQL without ExecDDL's
