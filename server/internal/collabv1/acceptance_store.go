@@ -98,11 +98,9 @@ func acceptanceEventPayload(rec AcceptanceRecord) map[string]any {
 	if rec.SubjectKind == AcceptanceSubjectRequirement {
 		payload["requirement_id"] = rec.SubjectID
 	}
-	if p := proofPointer(rec.Proof); p != nil {
-		payload["proof"] = *p
-	} else {
-		payload["proof"] = nil
-	}
+	// Event and outbox payloads carry only the desensitized proof_present flag;
+	// raw proof content remains on the acceptance record and is never copied
+	// into process events, outbox rows, or audit metadata.
 	return payload
 }
 
@@ -212,6 +210,34 @@ func sortAcceptanceRecords(records []AcceptanceRecord) {
 	})
 }
 
+func loadAcceptanceTemplateConfig(ctx context.Context, store TemplateStore, templateID string) (TemplateConfig, *Error) {
+	if store == nil {
+		return TemplateConfig{}, ErrInternal()
+	}
+	tpl, err := store.GetByID(ctx, templateID)
+	if err != nil {
+		if err.Code == CodeNotFound {
+			return TemplateConfig{}, ErrInternal()
+		}
+		return TemplateConfig{}, err
+	}
+	cfg := tpl.TemplateConfig()
+	cfg.Normalize()
+	return cfg, nil
+}
+
+func latestFinalAcceptanceRecordsFromMap(records map[string]AcceptanceRecord, tenantID, subjectID string) map[string]AcceptanceRecord {
+	filtered := make([]AcceptanceRecord, 0)
+	for _, rec := range records {
+		if rec.Scope.TenantID != tenantID || rec.SubjectKind != AcceptanceSubjectRequirement ||
+			rec.SubjectID != subjectID || rec.Kind != AcceptanceKindFinal {
+			continue
+		}
+		filtered = append(filtered, rec)
+	}
+	return latestAcceptanceRecordsByKey(filtered)
+}
+
 // ---- in-memory store ----
 
 // MemoryAcceptanceStore is a concurrency-safe in-memory AcceptanceStore used
@@ -223,6 +249,8 @@ type MemoryAcceptanceStore struct {
 	notices      []AcceptanceNotice
 	outbox       []map[string]any
 	Requirements RequirementStore
+	Templates    TemplateStore
+	Gates        GateStore
 }
 
 func NewMemoryAcceptanceStore() *MemoryAcceptanceStore {
@@ -285,11 +313,19 @@ func (s *MemoryAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord
 	now = now.UTC()
 	unlock := lockRequirementSubject(rec.Scope.TenantID, rec.SubjectID)
 	defer unlock()
+	rec.Kind = strings.ToLower(strings.TrimSpace(rec.Kind))
+	if !acceptanceKindValid(rec.Kind) {
+		return AcceptanceCreateResult{}, ErrInvalidField("kind", "kind must be stage_acceptance, final_acceptance or user_final")
+	}
+	var req RequirementRecord
+	hasReq := false
 	if s.Requirements != nil && ValidUUID(rec.SubjectID) {
-		req, reqErr := s.Requirements.GetByID(ctx, rec.SubjectID)
+		loaded, reqErr := s.Requirements.GetByID(ctx, rec.SubjectID)
 		if reqErr != nil {
 			return AcceptanceCreateResult{}, reqErr
 		}
+		req = loaded
+		hasReq = true
 		if req.Scope.TenantID != rec.Scope.TenantID {
 			return AcceptanceCreateResult{}, ErrNotFound()
 		}
@@ -306,8 +342,51 @@ func (s *MemoryAcceptanceStore) Create(ctx context.Context, rec AcceptanceRecord
 			return AcceptanceCreateResult{}, ErrInvalidEdge("requirement is closed and cannot open an acceptance stage")
 		}
 	}
+	var cfg TemplateConfig
+	if rec.Kind == AcceptanceKindFinal || rec.Kind == AcceptanceKindUserFinal {
+		templateID := strings.TrimSpace(rec.TemplateID)
+		if hasReq && strings.TrimSpace(req.TemplateID) != "" {
+			templateID = req.TemplateID
+		}
+		if strings.TrimSpace(templateID) != "" {
+			if s.Templates == nil {
+				return AcceptanceCreateResult{}, ErrInternal()
+			}
+			loadedCfg, tplErr := loadAcceptanceTemplateConfig(ctx, s.Templates, templateID)
+			if tplErr != nil {
+				return AcceptanceCreateResult{}, tplErr
+			}
+			cfg = loadedCfg
+		}
+	}
+	var gates []GateRecord
+	if rec.Kind == AcceptanceKindFinal && len(enabledGateStages(cfg)) > 0 {
+		if s.Gates == nil {
+			return AcceptanceCreateResult{}, ErrInternal()
+		}
+		gateScope := rec.Scope
+		if hasReq {
+			gateScope = req.Scope
+		}
+		loadedGates, gateErr := s.Gates.List(ctx, rec.Scope.TenantID, gateScope, GateFilter{
+			SubjectKind: GateSubjectRequirement,
+			SubjectID:   rec.SubjectID,
+		})
+		if gateErr != nil {
+			return AcceptanceCreateResult{}, gateErr
+		}
+		gates = loadedGates
+		if orderErr := validateFinalAcceptanceOrder(cfg, latestGateRecordsByStage(gates)); orderErr != nil {
+			return AcceptanceCreateResult{}, orderErr
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rec.Kind == AcceptanceKindUserFinal {
+		if orderErr := validateUserFinalAcceptanceOrder(cfg, latestFinalAcceptanceRecordsFromMap(s.records, rec.Scope.TenantID, rec.SubjectID)); orderErr != nil {
+			return AcceptanceCreateResult{}, orderErr
+		}
+	}
 	var latest *AcceptanceRecord
 	for _, existing := range s.records {
 		if existing.Scope.TenantID != rec.Scope.TenantID || existing.SubjectKind != rec.SubjectKind ||
@@ -450,6 +529,18 @@ func (s *MemoryAcceptanceStore) Decide(ctx context.Context, in AcceptanceDecisio
 	plan, perr := planAcceptanceDecision(existing, in)
 	if perr != nil {
 		return AcceptanceDecideResult{}, perr
+	}
+	if existing.Kind == AcceptanceKindUserFinal && strings.TrimSpace(existing.TemplateID) != "" {
+		if s.Templates == nil {
+			return AcceptanceDecideResult{}, ErrInternal()
+		}
+		cfg, cfgErr := loadAcceptanceTemplateConfig(ctx, s.Templates, existing.TemplateID)
+		if cfgErr != nil {
+			return AcceptanceDecideResult{}, cfgErr
+		}
+		if orderErr := validateUserFinalAcceptanceOrder(cfg, latestFinalAcceptanceRecordsFromMap(s.records, existing.Scope.TenantID, existing.SubjectID)); orderErr != nil {
+			return AcceptanceDecideResult{}, orderErr
+		}
 	}
 	updated := cloneAcceptanceRecord(existing)
 	updated.Status = plan.Status

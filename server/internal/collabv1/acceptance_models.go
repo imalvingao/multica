@@ -342,6 +342,9 @@ func planAcceptanceDecision(rec AcceptanceRecord, in AcceptanceDecisionInput) (a
 	if strings.EqualFold(strings.TrimSpace(in.ActorKind), "agent") {
 		return acceptanceDecisionPlan{}, ErrHumanRequired("acceptance decisions require a human principal")
 	}
+	if !acceptanceAssigneeContains(rec, actor) {
+		return acceptanceDecisionPlan{}, ErrDenied("only a designated acceptance assignee may decide")
+	}
 	result := strings.ToLower(strings.TrimSpace(in.Result))
 	switch result {
 	case AcceptanceResultPassed, AcceptanceResultReturned, AcceptanceResultRejected:
@@ -372,9 +375,6 @@ func planAcceptanceDecision(rec AcceptanceRecord, in AcceptanceDecisionInput) (a
 	if rec.EvidenceRequired && proofPointer(effectiveProof) == nil {
 		return acceptanceDecisionPlan{}, ErrEvidenceRequired("evidence is required for this acceptance")
 	}
-	if !acceptanceAssigneeContains(rec, actor) {
-		return acceptanceDecisionPlan{}, ErrDenied("only a designated acceptance assignee may decide")
-	}
 	plan := acceptanceDecisionPlan{
 		Status:    result,
 		Reason:    reason,
@@ -402,6 +402,103 @@ func planAcceptanceDecision(rec AcceptanceRecord, in AcceptanceDecisionInput) (a
 		plan.NoticeUsers = []string{strings.ToLower(strings.TrimSpace(rec.CreatedBy))}
 	}
 	return plan, nil
+}
+
+// ---- acceptance ordering rules ----
+
+// enabledGateStages lists enabled stage gates in pinned template order.
+func enabledGateStages(cfg TemplateConfig) []string {
+	stages := make([]string, 0, len(cfg.Gates))
+	for _, gate := range cfg.Gates {
+		if !gateDefEnabled(gate) {
+			continue
+		}
+		stage := strings.TrimSpace(gate.Stage)
+		if stage == "" {
+			continue
+		}
+		stages = append(stages, stage)
+	}
+	return stages
+}
+
+func latestGateRecordsByStage(records []GateRecord) map[string]GateRecord {
+	out := make(map[string]GateRecord, len(records))
+	for _, rec := range records {
+		stage := strings.TrimSpace(rec.Stage)
+		if stage == "" {
+			continue
+		}
+		current, ok := out[stage]
+		if !ok || rec.Round > current.Round ||
+			(rec.Round == current.Round && rec.UpdatedAt.After(current.UpdatedAt)) {
+			out[stage] = rec
+		}
+	}
+	return out
+}
+
+func latestAcceptanceRecordsByKey(records []AcceptanceRecord) map[string]AcceptanceRecord {
+	out := make(map[string]AcceptanceRecord, len(records))
+	for _, rec := range records {
+		key := strings.TrimSpace(rec.Key)
+		if key == "" {
+			continue
+		}
+		current, ok := out[key]
+		if !ok || rec.Round > current.Round ||
+			(rec.Round == current.Round && rec.UpdatedAt.After(current.UpdatedAt)) {
+			out[key] = rec
+		}
+	}
+	return out
+}
+
+func configuredFinalAcceptanceDefs(cfg TemplateConfig) []AcceptanceDef {
+	out := make([]AcceptanceDef, 0, 1)
+	for _, def := range cfg.Acceptances {
+		if strings.TrimSpace(def.Kind) == AcceptanceKindFinal && strings.TrimSpace(def.Key) != "" {
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+// validateFinalAcceptanceOrder requires every enabled stage gate in the pinned
+// template to have an effective passed/exempt latest round before a final
+// overall acceptance round can be created or resubmitted. The first stage in
+// template order that has not passed is named in the error.
+func validateFinalAcceptanceOrder(cfg TemplateConfig, latestGates map[string]GateRecord) *Error {
+	for _, stage := range enabledGateStages(cfg) {
+		latest, ok := latestGates[stage]
+		if !ok || (latest.Status != GateStatusPassed && latest.Status != GateStatusExempt) {
+			return ErrInvalidEdge(fmt.Sprintf("stage gate %q has not passed; final acceptance requires all enabled stage gates passed or exempt in order", stage))
+		}
+	}
+	return nil
+}
+
+// validateUserFinalAcceptanceOrder requires every configured final overall
+// acceptance definition in the pinned template to have a passed latest round
+// before user final confirmation can be created or decided.
+func validateUserFinalAcceptanceOrder(cfg TemplateConfig, latestAcceptances map[string]AcceptanceRecord) *Error {
+	for _, def := range configuredFinalAcceptanceDefs(cfg) {
+		key := strings.TrimSpace(def.Key)
+		latest, ok := latestAcceptances[key]
+		if !ok || latest.Kind != AcceptanceKindFinal || latest.Status != AcceptanceResultPassed {
+			return ErrInvalidEdge(fmt.Sprintf("final acceptance %q must pass before user final acceptance", key))
+		}
+	}
+	return nil
+}
+
+func acceptanceKindValid(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case AcceptanceKindStage, AcceptanceKindFinal, AcceptanceKindUserFinal:
+		return true
+	default:
+		return false
+	}
 }
 
 // ---- default workflow template ----
@@ -531,33 +628,7 @@ func SeedDefaultWorkflowTemplate(ctx context.Context, store TemplateStore, scope
 		now = time.Now().UTC()
 	}
 	now = now.UTC()
-	existing, err := store.List(ctx, scope.TenantID, []Scope{scope}, DefaultWorkflowTemplateType, []string{TemplateVersionActive})
-	if err != nil {
-		return TemplateRecord{}, false, err
-	}
-	if len(existing) > 0 {
-		return existing[0], false, nil
-	}
-	cfg := DefaultWorkflowTemplateConfig()
-	if verr := cfg.Validate(); verr != nil {
-		return TemplateRecord{}, false, verr
-	}
-	rec := TemplateRecord{
-		Scope: scope,
-		Type:  DefaultWorkflowTemplateType,
-		Name:  DefaultWorkflowTemplateName,
-		State: TemplateVersionDraft,
-	}
-	rec.ApplyTemplateConfig(cfg)
-	created, createErr := store.Create(ctx, rec, actor, now)
-	if createErr != nil {
-		return TemplateRecord{}, false, createErr
-	}
-	active, stateErr := store.UpdateState(ctx, scope.TenantID, created.ID, created.Rev, TemplateVersionDraft, TemplateVersionActive, actor, now)
-	if stateErr != nil {
-		return TemplateRecord{}, false, stateErr
-	}
-	return active, true, nil
+	return store.SeedDefaultWorkflowTemplate(ctx, scope, actor, now)
 }
 
 // ---- resolution helpers ----

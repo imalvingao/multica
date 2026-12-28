@@ -28,6 +28,7 @@ func newAcceptanceHarness(t *testing.T) *acceptanceHarness {
 		Acceptances:  h.acceptances,
 		Requirements: h.reqStore,
 		Templates:    h.store,
+		Gates:        h.gates,
 		People:       h.rt.people,
 		Audit:        h.audit,
 	})
@@ -670,12 +671,8 @@ func TestAcceptanceHTTPAgentCannotConfirmAndHumanValidationConsistent(t *testing
 	final := h.createAcceptance(t, h.memberA, map[string]any{
 		"scope": h.proj1Scope(), "subject": map[string]any{"kind": AcceptanceSubjectRequirement, "id": reqID}, "key": "final_check",
 	})
-	userFinal := h.createAcceptance(t, h.memberA, map[string]any{
-		"scope": h.proj1Scope(), "subject": map[string]any{"kind": AcceptanceSubjectRequirement, "id": reqID}, "key": "user_confirm",
-	})
 	stageID := stage["id"].(string)
 	finalID := final["id"].(string)
-	userFinalID := userFinal["id"].(string)
 
 	agentID := testUUID(t, 901)
 	taskID := testUUID(t, 902)
@@ -684,13 +681,29 @@ func TestAcceptanceHTTPAgentCannotConfirmAndHumanValidationConsistent(t *testing
 	if actions := gateActionsFromBody(t, detailBody); len(actions) != 0 {
 		t.Errorf("agent allowed_actions = %v, want []", actions)
 	}
-	for _, id := range []string{stageID, finalID, userFinalID} {
+	for _, id := range []string{stageID, finalID} {
 		rec := h.doAsPrincipal(http.MethodPost, APIPrefix+"/acceptances/"+id+"/decide", jsonBody(map[string]any{
 			"result": AcceptanceResultPassed,
 			"reason": "agent decision",
 		}), writeHeaders(h.nextKey("acc-agent-decide"), "1"), agentP)
 		assertError(t, rec, http.StatusForbidden, CodeHumanRequired)
 	}
+	failFast := requirementData(t, decodeSuccess(t, h.decideAcceptanceRecorder(t, h.memberA, finalID, map[string]any{
+		"result": AcceptanceResultPassed,
+		"reason": "final accepted before user confirmation",
+	}, "1"), http.StatusOK))
+	if failFast["status"] != AcceptanceResultPassed {
+		t.Fatalf("final acceptance decision = %#v", failFast)
+	}
+	userFinal := h.createAcceptance(t, h.memberA, map[string]any{
+		"scope": h.proj1Scope(), "subject": map[string]any{"kind": AcceptanceSubjectRequirement, "id": reqID}, "key": "user_confirm",
+	})
+	userFinalID := userFinal["id"].(string)
+	finalAgent := h.doAsPrincipal(http.MethodPost, APIPrefix+"/acceptances/"+userFinalID+"/decide", jsonBody(map[string]any{
+		"result": AcceptanceResultPassed,
+		"reason": "agent user final decision",
+	}), writeHeaders(h.nextKey("acc-agent-decide"), "1"), agentP)
+	assertError(t, finalAgent, http.StatusForbidden, CodeHumanRequired)
 
 	assertError(t, h.decideAcceptanceRecorder(t, h.leadA, stageID, map[string]any{
 		"result": AcceptanceResultPassed,
@@ -728,6 +741,7 @@ func TestAcceptanceHTTPAgentCannotConfirmAndHumanValidationConsistent(t *testing
 
 	h2 := newAcceptanceHarness(t)
 	h2.createActiveConfig(t, h2.adminA, h2.proj1Scope(), "workflow", "Agent assignment workflow", acceptanceWorkflowConfig(
+		AcceptanceDef{Key: "agent_stage", Name: "Agent stage", Kind: AcceptanceKindStage, Assignees: []string{h2.memberA}, Criteria: "stage criteria"},
 		AcceptanceDef{Key: "final_check", Name: "Final check", Kind: AcceptanceKindFinal, Criteria: "final criteria"},
 	))
 	req2 := h2.newAcceptanceRequirement(t, h2.memberA, h2.leadA, h2.proj1Scope(), "Agent assignment requirement", nil)
@@ -735,9 +749,7 @@ func TestAcceptanceHTTPAgentCannotConfirmAndHumanValidationConsistent(t *testing
 	assertError(t, h2.createAcceptanceRecorder(t, h2.memberA, map[string]any{
 		"scope":     h2.proj1Scope(),
 		"subject":   map[string]any{"kind": AcceptanceSubjectRequirement, "id": req2ID},
-		"kind":      AcceptanceKindStage,
-		"name":      "Agent assigned stage",
-		"criteria":  "agent must not be assignee",
+		"key":       "agent_stage",
 		"assignees": []string{agentID},
 	}), HTTPStatusUnprocessable, CodeRoleForbidden)
 
