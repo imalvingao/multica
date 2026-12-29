@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -31,6 +33,13 @@ type RequirementDeps struct {
 	Handover     *HandoverService
 	Baselines    BaselineStore
 	Gates        GatePendingChecker
+	// Events appends requirement lifecycle process events atomically with the
+	// requirement write. When nil, lifecycle events are not emitted (legacy
+	// fixtures).
+	Events RequirementEventAppender
+	// Tx supplies the outer transaction wrapping requirement writes and their
+	// lifecycle events. When nil, PG requirement stores supply their own.
+	Tx PGTxBeginner
 }
 
 // GatePendingChecker reports whether a requirement has unfinished required
@@ -52,12 +61,14 @@ type RequirementService struct {
 	Baselines    BaselineStore
 	Gates        GatePendingChecker
 	Audit        AuditSink
+	Events       RequirementEventAppender
+	Tx           PGTxBeginner
 	Now          func() time.Time
 	authz        *Authorizer
 }
 
 func NewRequirementService(deps RequirementDeps) *RequirementService {
-	return &RequirementService{
+	svc := &RequirementService{
 		Requirements: deps.Requirements,
 		Templates:    deps.Templates,
 		Notes:        deps.Notes,
@@ -67,8 +78,15 @@ func NewRequirementService(deps RequirementDeps) *RequirementService {
 		Baselines:    deps.Baselines,
 		Gates:        deps.Gates,
 		Audit:        NopAuditSink{},
+		Events:       deps.Events,
 		Now:          time.Now,
 	}
+	if deps.Tx != nil {
+		svc.Tx = bindTxStarter(deps.Tx)
+	} else if provider, ok := deps.Requirements.(interface{ TxStarter() PGTxBeginner }); ok {
+		svc.Tx = provider.TxStarter()
+	}
+	return svc
 }
 
 func (s *RequirementService) now() time.Time {
@@ -76,6 +94,36 @@ func (s *RequirementService) now() time.Time {
 		return s.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// runEventedWrite runs a requirement mutation in a transaction that also
+// carries its lifecycle event, outbox and notice fan-out. The boolean reports
+// whether the write owned (and committed) its transaction so post-commit
+// delivery runs after the event is visible; writes joining an outer request
+// transaction skip immediate delivery and rely on the durable outbox worker.
+func (s *RequirementService) runEventedWrite(ctx context.Context, fn func(txCtx context.Context, tx pgx.Tx) *Error) (bool, *Error) {
+	if s.Events == nil {
+		return false, fn(ctx, nil)
+	}
+	if existing := contextTxFrom(ctx); existing != nil {
+		return false, fn(ctx, existing)
+	}
+	if s.Tx == nil {
+		return true, fn(ctx, nil)
+	}
+	tx, err := s.Tx.Begin(ctx)
+	if err != nil {
+		return false, ErrInternal()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	txCtx := withContextTx(ctx, tx)
+	if ferr := fn(txCtx, tx); ferr != nil {
+		return false, ferr
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, ErrInternal()
+	}
+	return true, nil
 }
 
 type requirementCreateRequest struct {
@@ -632,13 +680,45 @@ func (s *RequirementService) handleCreate(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, err)
 		return
 	}
-	created, err := s.Requirements.Create(r.Context(), rec, ident.ActorID(), s.now())
+	created, _, err := s.createRequirementWithEvent(r.Context(), ident, rec)
 	if err != nil {
 		WriteError(w, r, err)
 		return
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.create", created, map[string]any{"template_id": created.TemplateID, "template_version": created.TemplateVersion})
 	WriteData(w, r, http.StatusCreated, created.View(initial), s.allowedActions(r.Context(), ident, created, initial, &cfg))
+}
+
+func (s *RequirementService) createRequirementWithEvent(ctx context.Context, ident Identity, rec RequirementRecord) (RequirementRecord, []RequirementEventReceipt, *Error) {
+	var created RequirementRecord
+	var receipts []RequirementEventReceipt
+	now := s.now()
+	deliver, err := s.runEventedWrite(ctx, func(txCtx context.Context, tx pgx.Tx) *Error {
+		out, createErr := s.Requirements.Create(txCtx, rec, ident.ActorID(), now)
+		if createErr != nil {
+			return createErr
+		}
+		created = out
+		ev := newRequirementCreatedEvent(created, ident, traceFromContext(txCtx), now)
+		receipt, evErr := appendRequirementEvent(txCtx, s.Events, tx, ev)
+		if evErr != nil {
+			if undo := requirementUndoFor(s.Requirements); undo != nil {
+				undo.DeleteRecord(created.ID)
+			}
+			return evErr
+		}
+		if receipt.EventID != "" {
+			receipts = append(receipts, receipt)
+		}
+		return nil
+	})
+	if err != nil {
+		return RequirementRecord{}, nil, err
+	}
+	if deliver {
+		deliverRequirementEvents(ctx, s.Events, receipts)
+	}
+	return created, receipts, nil
 }
 
 func (s *RequirementService) loadPinnedTemplate(ctx context.Context, rec RequirementRecord) (TemplateConfig, *Error) {
@@ -804,10 +884,38 @@ func (s *RequirementService) handlePatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	candidate.State = current.State
-	updated, err := s.Requirements.Update(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now())
-	if err != nil {
-		WriteError(w, r, err)
+	var updated RequirementRecord
+	var receipts []RequirementEventReceipt
+	now := s.now()
+	var restore func()
+	deliver, updateErr := s.runEventedWrite(r.Context(), func(txCtx context.Context, tx pgx.Tx) *Error {
+		if undo := requirementUndoFor(s.Requirements); undo != nil {
+			restore = undo.SnapshotRecord(current.ID)
+		}
+		out, err := s.Requirements.Update(txCtx, scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), now)
+		if err != nil {
+			return err
+		}
+		updated = out
+		ev := newRequirementUpdatedEvent(updated, changed, ident, traceFromContext(txCtx), now)
+		receipt, evErr := appendRequirementEvent(txCtx, s.Events, tx, ev)
+		if evErr != nil {
+			if restore != nil {
+				restore()
+			}
+			return evErr
+		}
+		if receipt.EventID != "" {
+			receipts = append(receipts, receipt)
+		}
+		return nil
+	})
+	if updateErr != nil {
+		WriteError(w, r, updateErr)
 		return
+	}
+	if deliver {
+		deliverRequirementEvents(r.Context(), s.Events, receipts)
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.update", updated, map[string]any{"fields": changed})
 	WriteData(w, r, http.StatusOK, updated.View(st), s.allowedActions(r.Context(), ident, updated, st, &cfg))
@@ -854,10 +962,38 @@ func (s *RequirementService) handleArchive(w http.ResponseWriter, r *http.Reques
 			return s.Gates.CheckRequirementGateGuard(gctx, locked, cfg)
 		}
 	}
-	archived, err := s.Requirements.ArchiveGuarded(r.Context(), scope.TenantID, current.ID, meta.Rev, ident.ActorID(), s.now(), guard)
-	if err != nil {
-		WriteError(w, r, err)
+	var archived RequirementRecord
+	var receipts []RequirementEventReceipt
+	now := s.now()
+	var restore func()
+	deliver, archiveErr := s.runEventedWrite(r.Context(), func(txCtx context.Context, tx pgx.Tx) *Error {
+		if undo := requirementUndoFor(s.Requirements); undo != nil {
+			restore = undo.SnapshotRecord(current.ID)
+		}
+		out, err := s.Requirements.ArchiveGuarded(txCtx, scope.TenantID, current.ID, meta.Rev, ident.ActorID(), now, guard)
+		if err != nil {
+			return err
+		}
+		archived = out
+		ev := newRequirementArchivedEvent(archived, ident, traceFromContext(txCtx), now)
+		receipt, evErr := appendRequirementEvent(txCtx, s.Events, tx, ev)
+		if evErr != nil {
+			if restore != nil {
+				restore()
+			}
+			return evErr
+		}
+		if receipt.EventID != "" {
+			receipts = append(receipts, receipt)
+		}
+		return nil
+	})
+	if archiveErr != nil {
+		WriteError(w, r, archiveErr)
 		return
+	}
+	if deliver {
+		deliverRequirementEvents(r.Context(), s.Events, receipts)
 	}
 	s.auditRequirement(r.Context(), r, ident, "requirement.archive", archived, nil)
 	WriteData(w, r, http.StatusOK, archived.View(st), s.allowedActions(r.Context(), ident, archived, st, &cfg))
@@ -1169,10 +1305,60 @@ func (s *RequirementService) handleTransition(w http.ResponseWriter, r *http.Req
 			Body:          prep.Comment,
 		}
 	}
-	updated, createdNote, err := s.Requirements.ApplyTransitionGuarded(r.Context(), scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), s.now(), transitionNote, s.Notes, writeGuard)
-	if err != nil {
-		WriteError(w, r, err)
+	var updated RequirementRecord
+	var createdNote *NoteRecord
+	var receipts []RequirementEventReceipt
+	now := s.now()
+	var restore func()
+	deliver, transErr := s.runEventedWrite(r.Context(), func(txCtx context.Context, tx pgx.Tx) *Error {
+		if undo := requirementUndoFor(s.Requirements); undo != nil {
+			restore = undo.SnapshotRecord(current.ID)
+		}
+		out, note, err := s.Requirements.ApplyTransitionGuarded(txCtx, scope.TenantID, current.ID, meta.Rev, candidate, ident.ActorID(), now, transitionNote, s.Notes, writeGuard)
+		if err != nil {
+			return err
+		}
+		updated = out
+		createdNote = note
+		noteID := ""
+		if createdNote != nil {
+			noteID = createdNote.ID
+		}
+		reopen := false
+		if fromState := findStateDef(cfg, current.State); fromState != nil && !targetState.Terminal && (fromState.Terminal || isClosedRequirementState(fromState.Code)) {
+			reopen = true
+		}
+		ev := newRequirementTransitionedEvent(
+			updated,
+			current.State,
+			updated.State,
+			noteID,
+			"",
+			reopen,
+			requirementChangedFields(current, updated),
+			requirementActorFromIdentity(ident),
+			traceFromContext(txCtx),
+			now,
+		)
+		receipt, evErr := appendRequirementEvent(txCtx, s.Events, tx, ev)
+		if evErr != nil {
+			if restore != nil {
+				restore()
+			}
+			undoCreatedNote(s.Notes, createdNote)
+			return evErr
+		}
+		if receipt.EventID != "" {
+			receipts = append(receipts, receipt)
+		}
+		return nil
+	})
+	if transErr != nil {
+		WriteError(w, r, transErr)
 		return
+	}
+	if deliver {
+		deliverRequirementEvents(r.Context(), s.Events, receipts)
 	}
 	noteID := ""
 	if createdNote != nil {

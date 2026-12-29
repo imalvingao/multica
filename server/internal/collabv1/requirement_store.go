@@ -664,6 +664,15 @@ func NewPGRequirementStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGRequirementS
 	return &PGRequirementStore{db: db, tx: bindTxStarter(tx)}
 }
 
+// TxStarter exposes the transaction beginner used by the store so requirement
+// services can wrap a store write and its process event in one transaction.
+func (s *PGRequirementStore) TxStarter() PGTxBeginner {
+	if s == nil {
+		return nil
+	}
+	return s.tx
+}
+
 func (s *PGRequirementStore) Create(ctx context.Context, rec RequirementRecord, actor string, now time.Time) (RequirementRecord, *Error) {
 	if s == nil || s.db == nil {
 		return RequirementRecord{}, ErrInternal()

@@ -26,6 +26,7 @@ type HandoverDecisionInput struct {
 	Action      string
 	ActorKind   string
 	ActorID     string
+	ActorTaskID string
 	Reason      string
 	Now         time.Time
 }
@@ -347,13 +348,14 @@ func buildHandoverDecisionEvent(rec HandoverRecord, plan handoverDecisionPlan, a
 // contract and handler tests. It coordinates requirement lock transitions with
 // the injected RequirementStore and NoteStore.
 type MemoryHandoverStore struct {
-	mu           sync.Mutex
-	records      map[string]HandoverRecord
-	events       []HandoverEvent
-	notices      []HandoverNotice
-	outbox       []map[string]any
-	requirements RequirementStore
-	notes        NoteStore
+	mu                sync.Mutex
+	records           map[string]HandoverRecord
+	events            []HandoverEvent
+	notices           []HandoverNotice
+	outbox            []map[string]any
+	requirements      RequirementStore
+	notes             NoteStore
+	requirementEvents RequirementEventAppender
 }
 
 func NewMemoryHandoverStore(requirements RequirementStore, notes NoteStore) *MemoryHandoverStore {
@@ -362,6 +364,15 @@ func NewMemoryHandoverStore(requirements RequirementStore, notes NoteStore) *Mem
 		requirements: requirements,
 		notes:        notes,
 	}
+}
+
+func (s *MemoryHandoverStore) SetRequirementEventAppender(appender RequirementEventAppender) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.requirementEvents = appender
+	s.mu.Unlock()
 }
 
 func (s *MemoryHandoverStore) nextEventSeqLocked(tenantID, stream string) int64 {
@@ -576,6 +587,7 @@ func (s *MemoryHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDe
 	}
 	updated := cloneHandoverRecord(existing)
 	var updatedReq *RequirementRecord
+	var requirementEventReceipt *RequirementEventReceipt
 	switch plan.Action {
 	case HandoverActionAccept:
 		if plan.Complete {
@@ -597,6 +609,10 @@ func (s *MemoryHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDe
 					return HandoverDecisionResult{}, guardErr
 				}
 			}
+			var restore func()
+			if undo := requirementUndoFor(s.requirements); undo != nil {
+				restore = undo.SnapshotRecord(current.ID)
+			}
 			candidate := cloneRequirementRecord(current)
 			candidate.Title = existing.Candidate.Title
 			candidate.Owner = existing.Candidate.Owner
@@ -607,9 +623,39 @@ func (s *MemoryHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDe
 			if strings.TrimSpace(existing.Comment) != "" {
 				note = &NoteRecord{Kind: NoteKindTransition, Body: existing.Comment}
 			}
-			completed, _, completeErr := s.requirements.CompleteHandover(ctx, existing.Scope.TenantID, existing.SubjectID, existing.ID, candidate, in.ActorID, now, note, s.notes)
+			completed, createdNote, completeErr := s.requirements.CompleteHandover(ctx, existing.Scope.TenantID, existing.SubjectID, existing.ID, candidate, in.ActorID, now, note, s.notes)
 			if completeErr != nil {
 				return HandoverDecisionResult{}, completeErr
+			}
+			if s.requirementEvents != nil {
+				noteID := ""
+				if createdNote != nil {
+					noteID = createdNote.ID
+				}
+				reopen := isClosedRequirementState(existing.FromState) && !isClosedRequirementState(existing.ToState)
+				ev := newRequirementTransitionedEvent(
+					completed,
+					existing.FromState,
+					existing.ToState,
+					noteID,
+					existing.ID,
+					reopen,
+					requirementChangedFields(current, completed),
+					requirementActorFromParts(in.ActorKind, in.ActorID, in.ActorTaskID),
+					traceFromContext(ctx),
+					now,
+				)
+				receipt, evErr := appendRequirementEvent(ctx, s.requirementEvents, nil, ev)
+				if evErr != nil {
+					if restore != nil {
+						restore()
+					}
+					undoCreatedNote(s.notes, createdNote)
+					return HandoverDecisionResult{}, evErr
+				}
+				if receipt.EventID != "" {
+					requirementEventReceipt = &receipt
+				}
 			}
 			updatedReq = &completed
 		}
@@ -653,6 +699,9 @@ func (s *MemoryHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDe
 	event := buildHandoverDecisionEvent(updated, plan, eventActorKind, in.ActorID, updatedReq, now)
 	event = s.appendEventLocked(event, plan.NoticeUsers)
 	s.records[updated.ID] = cloneHandoverRecord(updated)
+	if requirementEventReceipt != nil {
+		deliverRequirementEvents(ctx, s.requirementEvents, []RequirementEventReceipt{*requirementEventReceipt})
+	}
 	return HandoverDecisionResult{
 		Record:             cloneHandoverRecord(updated),
 		Event:              event,

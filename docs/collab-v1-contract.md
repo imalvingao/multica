@@ -4169,6 +4169,61 @@ Event envelope v0.1:
 | `refs` | object | yes | Authorized reference IDs relevant to the event; values are UUID strings, arrays of UUID strings, or `null`; never contains data beyond identifiers needed for correlation. |
 | `payload` | object | yes | Event-type-specific payload defined below. |
 
+### Requirement lifecycle events
+
+Requirement create, content update, archive, and workflow transition emit
+immutable process events on stream `requirement:<id>` with source `demand`:
+
+| Source action | Event type | `payload.action` | Notes |
+| --- | --- | --- | --- |
+| `POST /requirements` | `demand.requirement.updated` | `created` | Emits the initial requirement snapshot; `from_state` is empty and `to_state` is the initial state. |
+| `PATCH /requirements/{id}` | `demand.requirement.updated` | `updated` | Emits the updated snapshot, the sorted `changed_fields` paths, and the new `rev`. |
+| `DELETE /requirements/{id}` | `demand.requirement.updated` | `archived` | Emits `changed_fields: ["archived"]` and a snapshot with `archived: true`. |
+| `POST /requirements/{id}/transition` | `demand.requirement.transitioned` | `transitioned` | Emits `from_state`, `to_state`, `reopen`, `state_category`, changed fields, and `note_id` when a transition comment note was created. |
+| Final handover acceptance | `demand.requirement.transitioned` | `transitioned` | Emits one transition event in the same transaction as the final acceptance, including `handover_id` and `note_id` when present. Handover create, partial acceptance, rejection, and revoke do not emit a requirement lifecycle event; they emit their existing `handover.*` events only. |
+
+Lifecycle events use the envelope above and allocate `seq` per
+`(tenant_id, source, stream_id)` under the same advisory lock as other process
+events on the stream. The requirement/note/revision write, the event row, the
+event coverage refs, the notice consumer marker, and any notice outbox rows
+commit or roll back in one transaction. A failed requirement write or failed
+event append leaves no event row, no orphan outbox row, and no sequence gap.
+`GET /events?entity=requirement:<id>` returns these events through the normal
+`event.read` authorization, tenant/scope filtering, pagination, and ordering.
+The requirement detail change-history view depends on this entity stream.
+
+Requirement event payload fields:
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `action` | string | yes | `created`, `updated`, `archived`, or `transitioned`. |
+| `schema_version` | string | yes | Requirement event payload schema version; `"v0.1"`. |
+| `requirement_id` | uuid | yes | Requirement stable ID. |
+| `requirement_type` | string | yes | Requirement template/type identifier. |
+| `state` | string | yes | Requirement state after the write. |
+| `from_state` | string | yes | State before the write; empty for `created`. |
+| `to_state` | string | yes | State after the write. |
+| `rev` | int | yes | ≥ 1; requirement revision after the write. |
+| `title` | string | yes | Requirement title summary. |
+| `changed_fields` | string[] | yes | Sorted changed field paths; never `null`. Creation lists populated fields, update lists changed content paths, archive is `["archived"]`, and transition lists changed fields such as `state`. |
+| `requirement` | object | yes | Complete requirement snapshot with `id`, `type`, `scope`, `title`, `owner`, `priority`, `values`, `state`, `rev`, template refs (`template_id`, `template_version`, `template_rev`), `created_by`, `updated_by`, `created_at`, `updated_at`, `archived`, and `archived_at`. Nested under `requirement` so top-level keys stay limited to identifiers/state/action and do not act as explicit notice recipient fields. |
+| `reopen` | boolean | transitioned only | `true` when transitioning out of a terminal or closed-class state into a non-terminal state. |
+| `state_category` | string | transitioned only | Notice classification hint: `returned`, `review_pending`, `baseline_pending`, `handover_pending`, `acceptance_pending`, or `status_changed`. |
+| `note_id` | uuid | no | Transition comment note created for the transition; also in `refs.note_id`. |
+| `handover_id` | uuid | no | Final-accept handover transition; also in `refs.handover_id`. |
+
+`refs` carries `requirement_id`, `entity_id`, empty `before`/`after`/`evidence`
+arrays required by the event coverage manifest, plus optional `note_id` and
+`handover_id` identifiers. `demand.requirement.updated` events do not trigger
+notice fan-out. `demand.requirement.transitioned` events are classified per
+`collab-notice-v1.md`: explicit recipient fields in the event may notify
+recipients, pending/returned categories without an explicit recipient are
+skipped with a desensitized `missing_recipient` audit, and a `status_changed`
+transition by a human actor may fall back to the actor. Final handover
+acceptance still emits `handover.accepted` for handover receivers, so consumers
+may receive both a handover notice and a requirement transition notice for the
+same final acceptance.
+
 `demand.baseline.confirmed` payload:
 
 | Field | Type | Required | Rule |

@@ -562,9 +562,18 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     const dbAfterConfirm = dbSnapshot(reqId);
     evidence.db_after_confirm = dbAfterConfirm;
     const eventsAfterConfirm = (dbAfterConfirm as { events: Array<Record<string, unknown>> }).events;
-    expect(eventsAfterConfirm).toHaveLength(1);
-    expect(eventsAfterConfirm[0]?.type).toBe("demand.baseline.confirmed");
-    expect(eventsAfterConfirm[0]?.id).toBe(confirmed.data.event_id);
+    expect(eventsAfterConfirm).toHaveLength(2);
+    expect(eventsAfterConfirm.map((event) => event.type)).toEqual([
+      "demand.requirement.updated",
+      "demand.baseline.confirmed",
+    ]);
+    expect(eventsAfterConfirm[0]?.payload).toMatchObject({
+      action: "created",
+      requirement_id: reqId,
+      state: "draft",
+      rev: requirement.rev,
+    });
+    expect(eventsAfterConfirm[1]?.id).toBe(confirmed.data.event_id);
     expect((dbAfterConfirm as typeof dbBeforeConfirm).outbox).toHaveLength(1);
     expect((dbAfterConfirm as typeof dbBeforeConfirm).outbox[0]).toMatchObject({
       event_id: confirmed.data.event_id,
@@ -798,9 +807,14 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     const dbAfterApprove = dbSnapshot(reqId);
     evidence.db_after_approve = dbAfterApprove;
     const eventsAfterApprove = (dbAfterApprove as { events: Array<Record<string, unknown>> }).events;
-    expect(eventsAfterApprove).toHaveLength(2);
-    expect(eventsAfterApprove[1]?.id).toBe(approved.data.event_id);
-    expect(eventsAfterApprove[1]?.type).toBe("demand.baseline.confirmed");
+    expect(eventsAfterApprove).toHaveLength(3);
+    expect(eventsAfterApprove.map((event) => event.type)).toEqual([
+      "demand.requirement.updated",
+      "demand.baseline.confirmed",
+      "demand.baseline.confirmed",
+    ]);
+    expect(eventsAfterApprove[2]?.id).toBe(approved.data.event_id);
+    expect(eventsAfterApprove[2]?.type).toBe("demand.baseline.confirmed");
     expect((dbAfterApprove as typeof dbBeforeApprove).outbox).toHaveLength(2);
     expect((dbAfterApprove as typeof dbBeforeApprove).outbox[1]).toMatchObject({
       event_id: approved.data.event_id,
@@ -1111,8 +1125,40 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     );
     expect((dbAfterReopen as typeof dbBeforeIllegal).baselines).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).baselines);
     expect((dbAfterReopen as typeof dbBeforeIllegal).changes).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).changes);
-    expect((dbAfterReopen as typeof dbBeforeIllegal).events).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).events);
-    expect((dbAfterReopen as typeof dbBeforeIllegal).outbox).toEqual((dbBeforeIllegal as typeof dbBeforeIllegal).outbox);
+    const eventsBeforeIllegal = (dbBeforeIllegal as typeof dbBeforeIllegal).events as Array<Record<string, unknown>>;
+    const eventsAfterReopen = (dbAfterReopen as typeof dbBeforeIllegal).events as Array<Record<string, unknown>>;
+    expect(eventsBeforeIllegal.map((event) => event.type)).toEqual([
+      "demand.requirement.updated",
+      "demand.baseline.confirmed",
+      "demand.baseline.confirmed",
+      "demand.requirement.transitioned",
+      "demand.requirement.transitioned",
+      "demand.requirement.transitioned",
+    ]);
+    expect(eventsAfterReopen).toHaveLength(eventsBeforeIllegal.length + 1);
+    const reopenEvent = eventsAfterReopen[eventsAfterReopen.length - 1];
+    expect(reopenEvent?.type).toBe("demand.requirement.transitioned");
+    expect(reopenEvent?.seq).toBe(7);
+    expect(reopenEvent?.payload).toMatchObject({
+      action: "transitioned",
+      requirement_id: reqId,
+      from_state: "closed",
+      to_state: "in_development",
+      state: "in_development",
+      reopen: true,
+      state_category: "status_changed",
+      note_id: reopenNote?.id,
+    });
+    expect(reopenEvent?.refs).toMatchObject({ requirement_id: reqId, note_id: reopenNote?.id });
+    const outboxBeforeReopen = (dbBeforeIllegal as typeof dbBeforeIllegal).outbox as Array<Record<string, unknown>>;
+    const outboxAfterReopen = (dbAfterReopen as typeof dbBeforeIllegal).outbox as Array<Record<string, unknown>>;
+    expect(outboxAfterReopen).toHaveLength(outboxBeforeReopen.length + 1);
+    const reopenOutboxRows = outboxAfterReopen.filter((row) => row.event_id === reopenEvent?.id);
+    expect(reopenOutboxRows).toHaveLength(1);
+    expect(reopenOutboxRows[0]).toMatchObject({
+      event_id: reopenEvent?.id,
+      destination: "notice:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    });
     expect((dbAfterReopen as typeof dbBeforeIllegal).baselines).toHaveLength(3);
     evidence.c06_reopen = {
       path: [
@@ -1149,10 +1195,12 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
           state: c.state,
         })),
         notes: notesAfterReopen,
-        business_timeline_events_outbox_unchanged: true,
+        business_timeline_events_appended: 1,
+        reopen_event: reopenEvent ?? null,
+        reopen_outbox_rows: reopenOutboxRows,
       },
       audit_vs_business_timeline:
-        "audit_event records requirement.transition with metadata.reopen=true; collab.event/outbox timeline stays unchanged because requirement transitions do not emit sync events",
+        "audit_event records requirement.transition with metadata.reopen=true; collab.event/outbox also appends one demand.requirement.transitioned event with reopen=true and its notice outbox row",
     };
 
     const eventsRequired = process.env.COLLAB_REAL_EVENTS_REQUIRED === "1";
@@ -1229,11 +1277,19 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       const mainEventsResult = await clients.owner.listEvents({ requirementId: reqId, scope });
       const mainEvents = mainEventsResult.items;
       const mainEventIds = mainEvents.map((event) => event.event_id);
-      const expectedMainEventIds = [confirmed.data.event_id, approved.data.event_id];
-      expect(mainEventIds).toHaveLength(2);
+      const expectedMainEventIds = eventsAfterReopen.map((event) => event.id as string);
+      expect(mainEventIds).toHaveLength(7);
       expect(new Set(mainEventIds)).toEqual(new Set(expectedMainEventIds));
-      expect(mainEvents.map((event) => event.seq)).toEqual([1, 2]);
-      expect(mainEvents.every((event) => event.type === "demand.baseline.confirmed")).toBe(true);
+      expect(mainEvents.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(mainEvents.map((event) => event.type)).toEqual([
+        "demand.requirement.updated",
+        "demand.baseline.confirmed",
+        "demand.baseline.confirmed",
+        "demand.requirement.transitioned",
+        "demand.requirement.transitioned",
+        "demand.requirement.transitioned",
+        "demand.requirement.transitioned",
+      ]);
       expect(mainEvents.every((event) => event.stream_id === `requirement:${reqId}`)).toBe(true);
       expect(mainEvents.some((event) => event.refs?.requirement_id === isolatedReq.id)).toBe(false);
       expect(mainEventIds).not.toContain(isolatedConfirmed.data.event_id);
@@ -1242,9 +1298,15 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
         entity: `requirement:${isolatedReq.id}`,
         scope,
       });
-      expect(isolatedEventsResult.items.map((event) => event.event_id)).toEqual([
-        isolatedConfirmed.data.event_id,
+      const isolatedEventsSnapshot = (dbSnapshot(isolatedReq.id) as { events: Array<Record<string, unknown>> }).events;
+      expect(isolatedEventsSnapshot).toHaveLength(2);
+      expect(isolatedEventsSnapshot.map((event) => event.type)).toEqual([
+        "demand.requirement.updated",
+        "demand.baseline.confirmed",
       ]);
+      expect(isolatedEventsResult.items.map((event) => event.event_id)).toEqual(
+        isolatedEventsSnapshot.map((event) => event.id as string),
+      );
 
       const ownerEventsRequest = [...exchanges]
         .reverse()
@@ -1281,8 +1343,11 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
         main_event_seqs: mainEvents.map((event) => event.seq),
         main_event_types: mainEvents.map((event) => event.type),
         main_stream_ids: mainEvents.map((event) => event.stream_id),
-        rejected_change_added_no_event: mainEventIds.length === 2,
+        rejected_change_added_no_event:
+          (dbAfterReject as typeof dbBeforeReject).events.length ===
+          (dbBeforeReject as typeof dbBeforeReject).events.length,
         isolated_requirement_id: isolatedReq.id,
+        isolated_create_event_id: isolatedEventsSnapshot[0]?.id,
         isolated_event_id: isolatedConfirmed.data.event_id,
         isolated_event_absent_from_main: true,
         isolated_query_event_ids: isolatedEventsResult.items.map((event) => event.event_id),

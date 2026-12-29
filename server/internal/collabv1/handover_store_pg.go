@@ -17,8 +17,9 @@ import (
 // collab.recipient tables and appends immutable events, outbox rows and
 // in-app notices in the same transaction.
 type PGHandoverStore struct {
-	db PGExecutor
-	tx PGTxBeginner
+	db                PGExecutor
+	tx                PGTxBeginner
+	requirementEvents RequirementEventAppender
 }
 
 func NewPGHandoverStore(db PGExecutor) *PGHandoverStore {
@@ -32,6 +33,13 @@ func NewPGHandoverStoreWithTx(db PGExecutor, tx PGTxBeginner) *PGHandoverStore {
 		}
 	}
 	return &PGHandoverStore{db: db, tx: tx}
+}
+
+func (s *PGHandoverStore) SetRequirementEventAppender(appender RequirementEventAppender) {
+	if s == nil {
+		return
+	}
+	s.requirementEvents = appender
 }
 
 const handoverSelectColumns = `id::text, tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,
@@ -271,11 +279,14 @@ func pgAppendHandoverEvent(ctx context.Context, q PGExecutor, ev HandoverEvent, 
 	if len(payloadJSON) == 0 || string(payloadJSON) == "null" {
 		payloadJSON = []byte("{}")
 	}
-	streamLock := ev.TenantID + ":" + ev.Stream
+	// Sequences are allocated per (tenant, source, stream) under the same
+	// transaction-scoped advisory lock as the shared event store so handover
+	// and requirement lifecycle events on one stream stay strictly ordered.
+	streamLock := ev.TenantID + "|" + ev.Source + "|" + ev.Stream
 	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))`, streamLock); err != nil {
 		return HandoverEvent{}, ErrInternal()
 	}
-	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND stream = $2::text`, ev.TenantID, ev.Stream).Scan(&ev.Seq); err != nil {
+	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM collab.event WHERE tenant_id = $1::uuid AND source = $2::text AND stream = $3::text`, ev.TenantID, ev.Source, ev.Stream).Scan(&ev.Seq); err != nil {
 		return HandoverEvent{}, ErrInternal()
 	}
 	_, err = q.Exec(ctx, `INSERT INTO collab.event (
@@ -515,6 +526,7 @@ func (s *PGHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisi
 		return HandoverDecisionResult{}, perr
 	}
 	var updatedReq *RequirementRecord
+	var requirementEventReceipt *RequirementEventReceipt
 	switch plan.Action {
 	case HandoverActionAccept:
 		if plan.Complete {
@@ -544,6 +556,7 @@ func (s *PGHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisi
 			if cErr != nil {
 				return HandoverDecisionResult{}, cErr
 			}
+			noteID := ""
 			if strings.TrimSpace(rec.Comment) != "" {
 				note := NoteRecord{
 					Scope:         completed.Scope,
@@ -551,8 +564,32 @@ func (s *PGHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisi
 					Kind:          NoteKindTransition,
 					Body:          rec.Comment,
 				}
-				if _, nErr := insertNoteWith(ctx, tx, note, in.ActorID, now); nErr != nil {
+				createdNote, nErr := insertNoteWith(ctx, tx, note, in.ActorID, now)
+				if nErr != nil {
 					return HandoverDecisionResult{}, nErr
+				}
+				noteID = createdNote.ID
+			}
+			if s.requirementEvents != nil {
+				reopen := isClosedRequirementState(rec.FromState) && !isClosedRequirementState(rec.ToState)
+				ev := newRequirementTransitionedEvent(
+					completed,
+					rec.FromState,
+					rec.ToState,
+					noteID,
+					rec.ID,
+					reopen,
+					requirementChangedFields(current, completed),
+					requirementActorFromParts(in.ActorKind, in.ActorID, in.ActorTaskID),
+					traceFromContext(ctx),
+					now,
+				)
+				receipt, evErr := appendRequirementEvent(withContextTx(ctx, tx), s.requirementEvents, tx, ev)
+				if evErr != nil {
+					return HandoverDecisionResult{}, evErr
+				}
+				if receipt.EventID != "" {
+					requirementEventReceipt = &receipt
 				}
 			}
 			updatedReq = &completed
@@ -646,6 +683,9 @@ func (s *PGHandoverStore) DecideWithGuard(ctx context.Context, in HandoverDecisi
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return HandoverDecisionResult{}, ErrInternal()
+	}
+	if requirementEventReceipt != nil {
+		deliverRequirementEvents(ctx, s.requirementEvents, []RequirementEventReceipt{*requirementEventReceipt})
 	}
 	return HandoverDecisionResult{
 		Record:             cloneHandoverRecord(stored),

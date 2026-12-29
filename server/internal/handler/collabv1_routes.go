@@ -53,6 +53,24 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		ReleaseContent: h.CollabV1ReleaseContent,
 		TenantModeOn:   tenantSaaSEnabled,
 	})
+	eventStore := trace.NewPGEventStore(h.DB, h.TxStarter)
+	traceSvc := trace.NewService(
+		eventStore,
+		trace.NewPGRelationStore(h.DB),
+		trace.NewPGAuditQuery(h.DB),
+		auditSink,
+		nil,
+	)
+	traceSvc.Now = time.Now
+	traceSvc.Tx = h.TxStarter
+	noticeSvc := notice.NewService(notice.NewPGStore(h.DB), eventStore, h.CollabV1.Authorizer(), auditSink)
+	noticeSvc.Now = time.Now
+	// Subscriber handles both regular and failure events inside the event
+	// transaction, writing the consumer marker and all recipient outbox rows
+	// atomically with the immutable event.
+	traceSvc.Subscriber = noticeSvc
+	h.CollabNoticeWorker = noticeSvc
+	requirementEventAppender := trace.NewRequirementEventAdapter(traceSvc)
 	templateStore := collabv1.NewPGTemplateStoreWithTx(h.DB, h.TxStarter)
 	reqStore := collabv1.NewPGRequirementStoreWithTx(h.DB, h.TxStarter)
 	noteStore := collabv1.NewPGNoteStore(h.DB)
@@ -69,6 +87,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
+		Events:       requirementEventAppender,
 	})
 	requirementService := collabv1.RegisterRequirementRoutes(h.CollabV1, collabv1.RequirementDeps{
 		Requirements: reqStore,
@@ -78,6 +97,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Reviews:      reviewStore,
 		Handover:     handoverService,
 		Baselines:    baselineStore,
+		Events:       requirementEventAppender,
+		Tx:           h.TxStarter,
 	})
 	gateStore := collabv1.NewPGGateStoreWithTx(h.DB, h.TxStarter)
 	gateService := collabv1.RegisterGateRoutes(h.CollabV1, collabv1.GateDeps{
@@ -131,23 +152,6 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	h.CollabV1.RegisterPlanningRoutes()
 	h.CollabV1.RegisterSyncRoutes()
 	h.CollabV1SyncWorker = collabv1.NewSyncWorker(syncStore, auditSink, nil)
-	eventStore := trace.NewPGEventStore(h.DB, h.TxStarter)
-	traceSvc := trace.NewService(
-		eventStore,
-		trace.NewPGRelationStore(h.DB),
-		trace.NewPGAuditQuery(h.DB),
-		auditSink,
-		nil,
-	)
-	traceSvc.Now = time.Now
-	traceSvc.Tx = h.TxStarter
-	noticeSvc := notice.NewService(notice.NewPGStore(h.DB), eventStore, h.CollabV1.Authorizer(), auditSink)
-	noticeSvc.Now = time.Now
-	// Subscriber handles both regular and failure events inside the event
-	// transaction, writing the consumer marker and all recipient outbox rows
-	// atomically with the immutable event.
-	traceSvc.Subscriber = noticeSvc
-	h.CollabNoticeWorker = noticeSvc
 	trace.RegisterHandlers(h.CollabV1, traceSvc)
 	notice.RegisterHandlers(h.CollabV1, noticeSvc)
 }
