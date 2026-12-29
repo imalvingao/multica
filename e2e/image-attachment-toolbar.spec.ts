@@ -2,6 +2,13 @@ import { expect, test, type Page } from "@playwright/test";
 import type { TestApiClient } from "./fixtures";
 import { createTestApi, loginAsDefault } from "./helpers";
 
+const apiBase = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
+// A 24x18 opaque PNG. Uploading it records pixel dimensions on the attachment,
+// so the comment renders it as a known-size small image instead of the fixed
+// 40rem box used for unknown-size read-only images (MUL-12226).
+const SMALL_IMAGE_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAABgAAAASCAYAAABB7B6eAAAAIElEQVR4nGNwy7vzn5aYYdSCUQtGLRi1YNSCUQvoYQEA/ENRjQIhOcIAAAAASUVORK5CYII=";
+
 async function imageMarkdown(page: Page, alt: string, width: number, height: number) {
   const url = `https://fixture-images.invalid/${width}x${height}.svg`;
   await page.route(url, (route) => route.fulfill({
@@ -17,7 +24,6 @@ test.describe("image attachment toolbar", () => {
 
   test.beforeEach(async ({ page, baseURL }) => {
     const local = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
     test.skip(!baseURL || !local(baseURL) || !local(apiBase), "Local fixtures only");
     api = await createTestApi();
     workspaceSlug = await loginAsDefault(page);
@@ -54,14 +60,39 @@ test.describe("image attachment toolbar", () => {
   });
 
   test("keeps the table width when a small image toolbar is hidden", async ({ page }) => {
-    const image = await imageMarkdown(page, "Small table image", 24, 18);
     const issue = await api.createIssue("Table image toolbar");
-    const comment = await api.createComment(issue.id, `| Text | Image |\n| --- | --- |\n| Content | ${image} |`);
+    const comment = await api.createComment(issue.id, "| Text | Image |\n| --- | --- |\n| Content |  |");
+    const form = new FormData();
+    form.append("file", new Blob([Buffer.from(SMALL_IMAGE_PNG, "base64")], { type: "image/png" }), "small.png");
+    form.append("issue_id", issue.id);
+    form.append("comment_id", comment.id);
+    const uploaded = await fetch(`${apiBase}/api/upload-file`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${api.getToken()}`, "X-Workspace-Slug": workspaceSlug },
+      body: form,
+    });
+    expect(uploaded.status).toBe(200);
+    const attachment = await uploaded.json() as { id: string; markdown_url: string; width?: number; height?: number };
+    expect({ width: attachment.width, height: attachment.height }).toEqual({ width: 24, height: 18 });
+    const updated = await fetch(`${apiBase}/api/comments/${comment.id}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${api.getToken()}`,
+        "Content-Type": "application/json",
+        "X-Workspace-Slug": workspaceSlug,
+      },
+      body: JSON.stringify({
+        content: `| Text | Image |\n| --- | --- |\n| Content | ![Small table image](${attachment.markdown_url}) |`,
+        attachment_ids: [attachment.id],
+      }),
+    });
+    expect(updated.ok).toBeTruthy();
     await page.goto(`/${workspaceSlug}/issues/${issue.identifier}`);
 
     const tableWrapper = page.locator(`[data-comment-content="${comment.id}"] .tableWrapper`);
     const thumbnail = tableWrapper.getByAltText("Small table image");
     await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(24);
+    await expect(thumbnail.locator("xpath=ancestor::span[contains(@class,'image-figure')]")).not.toHaveAttribute("data-boxed");
     await tableWrapper.evaluate((wrapper) => {
       wrapper.style.width = "340px";
       wrapper.querySelector("table")!.style.tableLayout = "fixed";

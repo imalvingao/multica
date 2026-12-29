@@ -18,6 +18,7 @@ import {
   DEFAULT_SIDEBAR_PROJECT_SETTINGS,
   useSidebarTreeStore,
 } from "@multica/core/issues/stores/sidebar-tree-store";
+import { configStore } from "@multica/core/config";
 import { spaceForPath } from "@multica/core/paths";
 import { pinListOptions } from "@multica/core/pins/queries";
 import { isProjectActivityShown } from "@multica/core/projects";
@@ -51,10 +52,6 @@ const actions = vi.hoisted(() => ({
   canManage: () => true,
 }));
 
-vi.mock("@multica/core/config", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@multica/core/config")>()),
-  useTenantMode: () => "tenant",
-}));
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
   api: apiMock,
@@ -267,6 +264,8 @@ const allIssues = () => screen.getByRole("link", { name: "All issues" });
 const noProjectLocated = () => !!screen.getByRole("button", { name: "No project" }).closest("[data-located]");
 
 beforeEach(() => {
+  configStore.getState().setTenantConfig({ tenant_mode: "legacy" });
+  apiMock.request.mockClear();
   useSidebarTreeStore.setState({
     expanded: ["builtin:my_work"],
     viewsCollapsed: false,
@@ -325,6 +324,7 @@ describe("WorkPanel sections", () => {
   });
 
   it("links handovers with the pending-for-me badge in the classic work panel", async () => {
+    configStore.getState().setTenantConfig({ tenant_mode: "tenant" });
     const handover = (suffix: string) => ({
       id: `11111111-1111-4111-8111-11111111111${suffix}`,
       scope: {
@@ -366,6 +366,19 @@ describe("WorkPanel sections", () => {
     expect(url.searchParams.get("limit")).toBe("100");
     expect(url.searchParams.get("scope_kind")).toBe("workspace");
     expect(url.searchParams.get("workspace_id")).toBe("ws-1");
+  });
+
+  it("does not probe handovers when the server runs in legacy mode", async () => {
+    renderPanel("/acme/my-issues", [], [PROJECT]);
+
+    const link = await screen.findByRole("link", { name: /^Handovers/ });
+    expect(link).toHaveAttribute("href", "/acme/handovers");
+    expect(within(link).queryByRole("status")).toBeNull();
+    const probed = apiMock.request.mock.calls.some(
+      ([requestPath]) =>
+        typeof requestPath === "string" && requestPath.includes("/api/collab/v1/handovers?"),
+    );
+    expect(probed).toBe(false);
   });
 
   // The panel body drops the top margin of a section that is its first child.
