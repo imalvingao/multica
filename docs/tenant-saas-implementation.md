@@ -868,6 +868,61 @@ changed in the fix.
   still stop the candidate for internal completion. Downstream frontend/QA
   tasks remain unreleased, and final acceptance belongs to the user.
 
+### Fork-only differences (旧分叉差异单列)
+
+- Fork deployment commit `771373c44` (`771373c4477f7840ecfaddfe50453a4c10b1b5f7`,
+  2026-12-22, `chore(selfhost): configure 0.17.2 deployment for alvin-ai-thoru`,
+  19 files) permanently configures the self-hosted build to disable upstream
+  auto-update, GitHub release lookups, analytics, and self-host telemetry, and
+  sets a self-hosted fallback server URL. This is a deliberate fork behavior
+  difference, not an upstream defect. Per the product ruling on `MUL-290` and
+  the user decision `align_tests_to_fork`, the fork behavior is retained and
+  the stale upstream test expectations were aligned (test code only):
+  - `cmd/multica` `TestResolveSelfHostServerURL`: 2 subcases now expect the
+    self-hosted fallback URL with `userProvided=false`; the remaining 6
+    subcases and precedence assertions are unchanged.
+  - `internal/cli` `TestReleaseSourceDefaultsToDisabledReleaseLookups`: asserts
+    that the default release API base is empty and both release lookups return
+    the disabled-self-hosted-build error, while preserving fallback download
+    URL and override behavior.
+  - `internal/selfhosttelemetry`: default `DoNotTrack` handling asserts
+    telemetry disabled for all inputs, startup logs the self-contained-build
+    disabled message, and the default constructor creates no store, collector,
+    or sender and sends nothing.
+- The 13 `pkg/agent` baseline cases were first stabilized in test code and
+  test fixtures (fake agent scripts replaced by deterministic test-binary
+  fixtures, widened observation margins relative to production thresholds, and
+  zombie-aware cleanup polling matching the production process scan). Product
+  thresholds and test assertions were not changed or reduced.
+- Review of that revision exposed a production run-scope cleanup defect in the
+  Darwin lineage tracker (`pkg/agent/run_scope_lineage_darwin.go`), reproduced
+  and diagnosed from `TestWaitOwnedProcessTreeStopsDetachedSystemBinaries`. A
+  followed parent could fork a child after the listing snapshot that first saw
+  the parent but before its kqueue watch was installed. If the parent then
+  exited, the tracker could drop the parent before the next listing. The child
+  had been reparented to launchd but kept the parent's process group, so the
+  run-scope scan no longer had a followed process group linking it to the run.
+  The same loss could occur when an already-exiting parent could not be watched
+  and was dropped in the listing where it first appeared. With the user's
+  `allow_prod_fix` authorization on `MUL-290`, the minimal production fix:
+  - requests a process listing on `NOTE_EXIT` before forgetting the exited
+    process, and
+  - keeps an unwatched process for one more listing before forgetting it, so a
+    child forked after the prior listing's snapshot can still link through the
+    parent's process group.
+
+  No production thresholds, ownership checks, or test assertions were weakened.
+  A deterministic regression test,
+  `TestLineageKeepsUnwatchedParentForNextListing`, fails on the previous
+  revision and passes with the fix; the existing process-tree stop test is
+  unchanged. The fix revision was reverified with the deployment packages, the
+  13 targeted `pkg/agent` cases (including `-race`), the `cmd/server`
+  project-removal realtime tests against a real database, and consecutive
+  unmodified full-package `pkg/agent` rounds; results are recorded on `MUL-290`.
+- Product behavior changes beyond fixing this Darwin run-scope cleanup race:
+  none. The full §3.1 matrix is rerun after the convergence merge and is not
+  claimed green from this follow-up alone.
+
 ## Known limitations / not yet verified
 
 - Web/desktop surfaces for `/apply`, `/tenants/*` and `/platform/*` are wired

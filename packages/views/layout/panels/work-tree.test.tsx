@@ -573,7 +573,12 @@ describe("ProjectsSection", () => {
       fireEvent.pointerMove(document, { ...pointer, clientY: fromY + 10 });
       fireEvent.pointerMove(document, { ...pointer, clientY: toY });
       fireEvent.pointerUp(document, { ...pointer, clientY: toY });
-      await act(async () => {});
+      // dnd-kit keeps a document-level capture click listener for 50ms after
+      // the drag detaches, so a click fired inside that window is swallowed.
+      // Wait past that window before tests interact with the drop result.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      });
     };
 
     beforeEach(() => {

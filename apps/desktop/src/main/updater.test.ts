@@ -255,6 +255,25 @@ describe("setupAutoUpdater", () => {
     expect(ctx.checkForUpdates).toHaveBeenCalledTimes(1);
   });
 
+  it("stays inert when the self-hosted build disables auto-update", async () => {
+    const controller = setupAutoUpdater(() => [], { autoUpdateDisabled: true });
+
+    expect(ctx.ipcHandle).not.toHaveBeenCalled();
+    await expect(controller.checkForUpdates()).resolves.toEqual({
+      ok: false,
+      error: "Auto-update is disabled in this self-contained build",
+      reason: "unavailable",
+    });
+    await expect(controller.installUpdate()).rejects.toThrow(
+      /Auto-update is disabled/,
+    );
+    expect(controller.getDownloadState()).toEqual({ status: "idle" });
+    expect(controller.quitUpdate()).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 + 5_000);
+    expect(ctx.checkForUpdates).not.toHaveBeenCalled();
+  });
+
   it("skips startup and periodic checks when automatic updates are disabled", async () => {
     writeFileSync(
       updaterPreferencesPath(ctx.userDataPath),

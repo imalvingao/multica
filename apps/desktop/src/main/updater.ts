@@ -98,6 +98,12 @@ export interface SetupAutoUpdaterOptions {
   platform?: NodeJS.Platform;
   onDownloadStateChange?: (state: UpdaterDownloadState) => void;
   getPreferredPromptWindow?: () => BrowserWindow | null;
+  /**
+   * SELF-HOSTED BUILD: production passes true because this build has no
+   * official update feed. The full updater implementation stays reachable for
+   * official builds and tests that pass the option as false/omitted.
+   */
+  autoUpdateDisabled?: boolean;
 }
 
 export interface AutoUpdaterController {
@@ -242,30 +248,41 @@ function sendToLiveRenderer(
   }
 }
 
+function unavailableAutoUpdater(error: string): AutoUpdaterController {
+  return {
+    quitUpdate: () => undefined,
+    quitAfterConfirmation: () => {
+      app.quit();
+    },
+    checkForUpdates: async () => ({ ok: false, error, reason: "unavailable" }),
+    installUpdate: async () => {
+      throw new Error(error);
+    },
+    getDownloadState: () => ({ status: "idle" }),
+  };
+}
+
 export function setupAutoUpdater(
   getMainWindows: () => readonly BrowserWindow[],
   options: SetupAutoUpdaterOptions = {},
 ): AutoUpdaterController {
-  // SELF-HOSTED BUILD: auto-update is hard-disabled at the code level. This
-  // build is served from the self-hosted artifacts server and there is no
-  // official update feed, so we never create check timers, never download
-  // anything, and report a stable disabled result for manual checks. The
-  // rest of the original implementation below is intentionally unreachable.
-  void getMainWindows;
-  void options;
-  return {
-    checkForUpdates: async () => ({
-      ok: false,
-      error: "Auto-update is disabled in this self-contained build",
-      reason: "unavailable",
-    }),
-    installUpdate: async () => {
-      throw new Error(
-        "Auto-update is disabled in this self-contained build",
-      );
-    },
-    getDownloadState: () => ({ status: "idle" }),
-  };
+  // SELF-HOSTED BUILD: the production caller passes autoUpdateDisabled so
+  // this build never creates check timers, never downloads anything, and
+  // reports a stable disabled result for manual checks. The full updater
+  // remains available for official builds and the unit tests that cover it.
+  if (options.autoUpdateDisabled) {
+    return unavailableAutoUpdater(
+      "Auto-update is disabled in this self-contained build",
+    );
+  }
+  // electron-updater's AppUpdater constructor throws for non-semver versions
+  // (self-hosted four-part builds); keep those inert here too when the caller
+  // did not already disable auto-update.
+  if (!isSemverVersion(app.getVersion())) {
+    return unavailableAutoUpdater(
+      `Auto-update is unavailable for non-semver version "${app.getVersion()}"`,
+    );
+  }
   configureAutoUpdaterDefaults();
   // Every main window mounts the update banner, so each one hears progress.
   const broadcast = (channel: RendererChannel, payload: unknown) => {

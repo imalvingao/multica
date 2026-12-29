@@ -483,15 +483,47 @@ test.describe("multi-tenant SaaS frontend", () => {
     await markProjectLegacy(legacy.id as string, { legacy: true, visibility: "workspace" });
     await removeProjectMember(legacy.id as string, admin.getUserId());
 
+    const memberIdsBefore = await withDb(async (db) => {
+      const res = await db.query(
+        `SELECT user_id::text AS user_id FROM project_member WHERE project_id = $1::uuid ORDER BY user_id`,
+        [legacy.id],
+      );
+      return res.rows.map((row) => row.user_id as string);
+    });
+
     await openAuthed(page, admin.getToken()!, `/${workspace.slug}/projects/${legacy.id}`);
     await page.getByRole("button", { name: "Project access" }).click();
     const legacyDialog = page.getByRole("dialog");
     await expect(legacyDialog.getByText("Legacy access").first()).toBeVisible();
     await legacyDialog.getByRole("button", { name: "Preview conversion" }).click();
     const previewDialog = page.getByRole("dialog").filter({ hasText: "Access conversion" }).last();
-    await expect(previewDialog.getByText("The conversion would add you as a member.")).toBeVisible();
+    await expect(
+      previewDialog.getByText(
+        "This conversion would add you as a member and cannot be run by your own account. Have another enterprise administrator run the conversion, or choose Keep legacy access.",
+      ),
+    ).toBeVisible();
     await expect(previewDialog.getByRole("button", { name: "Convert to members-only" })).toBeDisabled();
     await saveScreenshot(page, "e2e-04a-legacy-self-grant-blocked");
+
+    // The blocked preview must not have altered membership or project access state.
+    const stateAfterBlockedPreview = await withDb(async (db) => {
+      const membersRes = await db.query(
+        `SELECT user_id::text AS user_id FROM project_member WHERE project_id = $1::uuid ORDER BY user_id`,
+        [legacy.id],
+      );
+      const projectRes = await db.query(
+        `SELECT visibility, legacy_access FROM project WHERE id = $1::uuid`,
+        [legacy.id],
+      );
+      return {
+        memberIds: membersRes.rows.map((row) => row.user_id as string),
+        project: projectRes.rows[0] as { visibility: string; legacy_access: boolean },
+      };
+    });
+    expect(stateAfterBlockedPreview.memberIds).toEqual(memberIdsBefore);
+    expect(stateAfterBlockedPreview.memberIds).not.toContain(admin.getUserId());
+    expect(stateAfterBlockedPreview.project.visibility).toBe("workspace");
+    expect(stateAfterBlockedPreview.project.legacy_access).toBe(true);
   });
 
   test("E2E-04b agent governance supports pause/resume, scope change approvals, and transfers", async ({

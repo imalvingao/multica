@@ -40,9 +40,8 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%%s,"result":{"configOptions":[]}}\n' "$id"
       ;;
     *'"method":"session/prompt"'*)
-      printf '{"jsonrpc":"2.0","id":%%s,"result":{"stopReason":"end_turn"}}\n' "$id"
-      sleep 0.05
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mcode-session-new","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MCode completed the task"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"stopReason":"end_turn"}}\n' "$id"
       ;;
     *)
       printf '{"jsonrpc":"2.0","id":%%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id"
@@ -54,7 +53,12 @@ done
 	return bin, requests, args
 }
 
-func writeFakeMcodeACPReadyAfterInitialize(t *testing.T, readyAfter time.Duration) (string, string) {
+// writeFakeMcodeACPReadyAfterInitialize makes session/new fail unless the
+// readiness marker exists. The marker is created synchronously right after
+// initialize is answered, removing the scheduler race a background sleep had;
+// the caller asserts it waited at least mcodeSessionStartupReadyDelay before
+// sending session/new.
+func writeFakeMcodeACPReadyAfterInitialize(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "mcode")
@@ -67,7 +71,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
-      ( sleep %.3f; : > %q ) &
+      : > %q
       ;;
     *'"method":"session/new"'*)
       if [ ! -f %q ]; then
@@ -84,7 +88,7 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, requests, readyAfter.Seconds(), ready, ready)
+`, requests, ready, ready)
 	writeTestExecutable(t, bin, []byte(script))
 	return bin, requests
 }
@@ -325,11 +329,12 @@ func TestMcodeFreshSessionUsesACPAndForwardsMCP(t *testing.T) {
 
 func TestMcodeWaitsForSessionNewReadinessAfterInitialize(t *testing.T) {
 	t.Parallel()
-	bin, requestsFile := writeFakeMcodeACPReadyAfterInitialize(t, 50*time.Millisecond)
+	bin, requestsFile := writeFakeMcodeACPReadyAfterInitialize(t)
 	backend, err := New("mcode", Config{ExecutablePath: bin, Logger: slog.Default()})
 	if err != nil {
 		t.Fatalf("New(mcode): %v", err)
 	}
+	started := time.Now()
 	session, err := backend.Execute(context.Background(), "ship it", ExecOptions{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -339,6 +344,9 @@ func TestMcodeWaitsForSessionNewReadinessAfterInitialize(t *testing.T) {
 	result := <-session.Result
 	if result.Status != "completed" || result.SessionID != "mcode-ready-session" {
 		t.Fatalf("result = %+v", result)
+	}
+	if elapsed := time.Since(started); elapsed < mcodeSessionStartupReadyDelay {
+		t.Fatalf("session/new was sent after %s, want at least the %s mcode startup wait", elapsed, mcodeSessionStartupReadyDelay)
 	}
 	requests, err := os.ReadFile(requestsFile)
 	if err != nil {
@@ -751,10 +759,14 @@ done
 
 func TestMcodeDiscoveryWaitsForSessionStartup(t *testing.T) {
 	t.Parallel()
-	bin, _ := writeFakeMcodeACPReadyAfterInitialize(t, 50*time.Millisecond)
+	bin, _ := writeFakeMcodeACPReadyAfterInitialize(t)
+	started := time.Now()
 	models, err := discoverMcodeModels(context.Background(), Command{Path: bin})
 	if err != nil {
 		t.Fatalf("discoverMcodeModels: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < mcodeSessionStartupReadyDelay {
+		t.Fatalf("model discovery completed in %s, want it to wait at least the %s mcode startup delay", elapsed, mcodeSessionStartupReadyDelay)
 	}
 	if len(models) != 1 {
 		t.Fatalf("models = %+v, want discovery to wait for the session startup the execution path waits for", models)

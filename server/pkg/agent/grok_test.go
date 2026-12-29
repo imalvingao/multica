@@ -881,12 +881,10 @@ func TestGrokUsesAdvertisedAPIKeyMethod(t *testing.T) {
 }
 
 func TestGrokDrainsNotificationsAfterPromptResponse(t *testing.T) {
-	fakePath := filepath.Join(t.TempDir(), "grok")
-	writeTestExecutable(t, fakePath, []byte(fakeGrokACPScript()))
 	backend, err := New("grok", Config{
-		ExecutablePath: fakePath,
+		ExecutablePath: testBinaryPath(t),
 		Logger:         slog.Default(),
-		Env:            map[string]string{"GROK_LATE_CHUNK": "1"},
+		Env:            map[string]string{acpLateFixtureEnv: "grok"},
 	})
 	if err != nil {
 		t.Fatalf("new grok backend: %v", err)
