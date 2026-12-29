@@ -410,6 +410,9 @@ upstream merge was executed and no branch was rewritten.
   Later documentation-only commits keep the same two conflict paths; the
   exact tree hash for the commit that contains this file is recorded in the
   delivery comment, because embedding it here would itself change the hash.
+  This two-conflict snapshot is historical: after the resolution merge and
+  convergence commits the final branch has `upstream/main` as an ancestor and
+  replay is conflict-free; see the final convergence rerun below.
   Build/test commands below ran on `4146fc448d`; after the final import-order
   `gofmt` fix (`05da6ce1c`), `go build ./...` and `collabv1` integration tests
   were rerun and passed.
@@ -867,6 +870,117 @@ changed in the fix.
   pushed revision, but baseline failures and the unrun acceptance checks above
   still stop the candidate for internal completion. Downstream frontend/QA
   tasks remain unreleased, and final acceptance belongs to the user.
+
+### Final convergence rerun on `53c6f8ec9` (2026-12-29)
+
+This section records the final T-16u convergence rerun on the pushed delivery
+branch. Earlier simulation and post-fix sections above are retained as history;
+where their status statements differ, this section is authoritative for
+`53c6f8ec9054ca112b1af040531deba1c47966b8`.
+
+**Delivered revision, merge replay and conflict map**
+
+- Repository `imalvingao/multica`, branch `resolve/t16u-90d4`, commit
+  `53c6f8ec9054ca112b1af040531deba1c47966b8`. `upstream/main`
+  `0ab6397e7bcb02bd20421d05b39d40a2ce02a88d` is an ancestor
+  (`git merge-base --is-ancestor` rc 0); the branch is ahead by 205 commits and
+  behind by 0 (`git rev-list --left-right --count upstream/main...HEAD` =
+  `0 205`). Before the documentation commit,
+  `git ls-remote --exit-code origin refs/heads/resolve/t16u-90d4` returned the
+  same `53c6f8ec9054ca112b1af040531deba1c47966b8`.
+- Historical replay reproduced the documented `29` textual conflict paths and
+  tree `64d8ce77cd6139774e7c95438c2f541ac16bc915` with the two-parent command
+  recorded above. None of those paths belong to the extension-owned surface.
+- Current/final replay:
+  `git merge-tree --write-tree --messages HEAD upstream/main` exits 0 with
+  **zero conflicts** and produces tree
+  `6254ab6020cc9f721f4e19a21606b51e7799f94b`, which equals `HEAD^{tree}`.
+  There are no open conflict-map entries at the final revision and no conflicts
+  under extension-owned paths (`server/internal/collab*`,
+  `server/cmd/collab-import`, `packages/core/collab`,
+  `packages/views/collab`, `apps/collab`, collab-specific `e2e/` and
+  `docs/collab-*`). The earlier `05da6ce1c` two-conflict tree and the
+  `ff60036c7` stop-candidate evidence are superseded history.
+- Final convergence commits after the initial resolution merge
+  `2ac67652a` contain the reviewed frontend/desktop baseline remediation and
+  tenant E2E alignment, the authorized Darwin process-lineage fix
+  (`server/pkg/agent/run_scope_lineage_darwin.go`), the T-16u test/fixture
+  stabilizations, and documentation. No new upstream migration or table schema
+  changes were introduced in this convergence series.
+
+**Environment and gate results**
+
+Isolated local PostgreSQL 17 (`127.0.0.1:55521`, container `t16u-final-pg`,
+synthetic test data only) with a tuned `libfaketime` offset; measured
+host-minus-database offset averaged `138.68µs` over 25 samples. Toolchains:
+Go `1.23.12`, Node `26.15.0`, pnpm `10.28.2`, Git `2.54.0`. No production
+database or real credentials were used.
+
+| Gate | Result |
+|---|---|
+| Fresh migration up | Passed through `1132_comment_source_task_id_idx`; tenant verification tables, `idx_comment_source_task_id`, `idx_tenant_verification_code_lookup` present; 1097 schema migrations recorded |
+| Down to `1128` then replay up | Passed (`rc=0`); replay recreated the final migration state |
+| Migration tests | `go test -count=1 ./internal/migrations ./cmd/migrate` passed (`1.034s`, `39.165s`) |
+| Migration numbering | `node scripts/check-migration-numbers.mjs --base upstream/main --head HEAD` passed; 109 added migrations free |
+| SQL regeneration | `sqlc generate` (`v1.31.1`) exited 0 with no diff |
+| Go build | `go build ./...` exited 0 at `53c6f8ec9` |
+| `internal/handler` | Passed (`147.586s`; 156s wall), including project, issue, workflow, agent, autopilot, tenant/platform and deployment tests |
+| `internal/service`, `internal/testutil` | Passed (`45.452s`, `5.759s`) |
+| Collab integration (isolated `collab_*_test` databases) | `collab/migrations` 62 pass, `collab/notice` 136 pass, `collab/trace` 112 pass, `collabv1` 559 pass, `collabimport` 55 pass; 0 fail, 0 skip, 0 residual sessions |
+| Regular Go packages | 134 packages run; 133 passed (including `cmd/server`, `cmd/multica`, `internal/cli`, `internal/selfhosttelemetry`). `internal/daemon/repocache` failed only under the default long workdir temp path (clone-copy/hardlink test errors); identical package source passes and `TMPDIR=/tmp/t16u_rc go test -count=1 ./internal/daemon/repocache` passed in `46.506s` |
+| `pkg/agent` | Full package passed (`TMPDIR=/tmp/t16u_agent`, `-p 2 -parallel 2`, `325.047s`); targeted Darwin lineage/process-tree tests with `-race -count=3` passed (`25.288s`) |
+| Frontend typecheck | `pnpm typecheck --force` passed, 14/14 tasks, `13s`, 0 cached |
+| Frontend lint | `pnpm lint --force` passed, 8/8 tasks, `17s`, 0 errors, 26 warnings |
+| Frontend tests | `pnpm test --force` passed, 9/9 tasks, `157s`, 0 cached: `@multica/ui` 591/1 skip, `@multica/ee` 31, `@multica/collab` 52, `@multica/docs` 1437, `@multica/web` 568/2 skip, `@multica/core` 5331/43 skip, `@multica/desktop` 1382, `@multica/views` 13040/27 skip |
+| Frontend build | `pnpm build --force` passed, 7/7 tasks, `50s`, 0 cached (web 70/70 static pages, docs 915/915) |
+| UI token/motion checks | `pnpm check:ui-tokens` and `pnpm check:ui-motion` clean on 1863 files |
+| Tenant browser E2E | Final production web build plus final server binary on isolated legacy/dual/SaaS databases: `tenant-legacy.spec.ts` 1/1, `tenant-dual.spec.ts` 1/1, `tenant-saas.spec.ts` 13/13 (including E2E-04a-UI and the tenant-switcher focus repair) |
+| Core legacy browser regression | `e2e/agent-mcp.spec.ts` 2/2, `e2e/issues.spec.ts` 10/10, `e2e/project-creator-deletion.spec.ts` 1/1, `e2e/project-resource-ref.spec.ts` 1/1 (14/14, `24.5s`) |
+
+For the SaaS E2E run, the auth rate limiter defaults to 5 sends/minute per IP;
+the isolated test server used `RATE_LIMIT_AUTH=1000` and
+`RATE_LIMIT_AUTH_VERIFY=1000` so the 13-test fixture could create its many
+synthetic users. The first attempt hit HTTP 429 in test setup; the rerun above
+passed with all 13 tests, without changing product code. Playwright screenshots
+from the passing runs contain synthetic fixtures only and are attached to the
+I74-278 delivery evidence rather than committed to the repository.
+
+**AC-01 / AC-18 / AC-24 / AC-29 materials on `53c6f8ec9`**
+
+| Criterion | Evidence now available | Remaining acceptance material / gap |
+|---|---|---|
+| AC-01 | Requirement lifecycle, baseline confirmation/change, handover, delivery-binding and acceptance flows pass against real PostgreSQL/HTTP in `collabv1` (559 pass), including `TestRequirementPostgresHTTPIntegration`, `TestBaselineChangePostgresIntegration`, `TestHandoverPostgresHTTPIntegration`, `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`, and `TestDefaultWorkflowTemplateS1ToS5Flow`. Tests assert persisted rows, events, outbox rows and notices. | No dedicated browser recording or page screenshot of the requirement-management lifecycle was produced in this rerun; API/DB integration evidence is complete, page evidence remains an acceptance gap. |
+| AC-18 | Final merge replay is conflict-free with `upstream/main` as an ancestor; historical replay map preserved; extension-owned paths remain disjoint; migration numbering, SQL regeneration, Go/frontend builds and full regressions pass; tenant E2E passes in all three modes. The integration-point inventory and prior architecture classifications are retained above. | A final path-by-path acceptance-package refresh for the complete 1624-file branch diff and independent QA verification are still required; the code/test gates above are not a substitute for that review. |
+| AC-24 | Cross-tenant read/write/isolation and audit coverage passes in full `internal/handler`, `collab/trace` (112), `collab/notice` (136) and `collabv1`; key cases include `TestPlatformContentReadOnlyAuditAndFailureClosed`, `TestPlatformContentReadOnlyRoutes`, `TestPlatformContentIssuesCommentsAndSearch`, `TestTenantQueryScopeIsolationAndTaskColumns`, `TestTenantGovernanceReplaySixFlows`, `TestTenantGovernanceRevokedMembershipDenied`, `TestProjectAndTenantScopeAuthorization`, `TestTenantTaskTokenRealBindingAndRevocation`, and trace FDM/read-without-widening tests. SaaS E2E covers platform read-only views, restricted guest, tenant switching and invitation boundaries. | No single exported cross-tenant endpoint matrix report was generated in this rerun; the evidence is the passing test suites and E2E screenshots above. |
+| AC-29 | `TestDefaultWorkflowTemplateS1ToS5Flow`, `TestAcceptancePostgresHTTPIntegrationLifecycle`, `TestAcceptancePostgresHTTPIntegrationFinalFallbackUserFinalAgent`, `TestAcceptanceHTTPFinalFallbackChainAndBlocks`, agent-confirmation rejection tests, separation-of-duties/gate tests and people-resolver tests all pass in `collabv1`; full `collabv1` 559 pass and `internal/handler`/`internal/service` pass. | No browser recording of the full product-to-final-acceptance stage flow was produced in this rerun; backend integration/HTTP evidence is green and user final acceptance remains with the user. |
+
+**Push gate, unresolved items and acceptance gaps**
+
+- Push gate: the delivered branch head before this documentation commit was
+  `53c6f8ec9054ca112b1af040531deba1c47966b8` and matched `git ls-remote
+  --exit-code origin refs/heads/resolve/t16u-90d4`. The documentation commit
+  adding this section is pushed to the same branch; its exact commit SHA and
+  remote equality check are recorded in the I74-278 delivery comment (embedding
+  them here would change that SHA). No PR is currently open for this branch.
+- Independent QA re-verification of the final branch and architecture re-review
+  are still pending; they must not be inferred from this developer rerun.
+- CI collab database wiring (`MUL-289`) remains separate: CI exports only a
+  non-`collab_*_test` `DATABASE_URL`, so collab integration suites skip unless
+  `COLLAB_TEST_DATABASE_URL` or a matching database name is provided.
+- Full non-tenant browser regression remains limited to the 14 selected core
+  specs above; project/issue/workflow/agent/autopilot coverage is otherwise in
+  the full Go and frontend unit suites. There is no dedicated browser spec for
+  workflow or autopilot in this repository.
+- Mobile checks, real external email/SMS provider delivery, long-running soak,
+  and desktop installer packaging were not run in this rerun (existing scope
+  limitations). The `repocache` gate needs a short temporary directory in this
+  host environment; it passed with that environment override and no source
+  change.
+- I74-292 (PDF test locale locator compatibility) is a separate frontend test
+  task and was not modified by this server convergence rerun.
+- No baseline failure that previously blocked the gate remains failing in the
+  packages recorded above on `53c6f8ec9`; any future acceptance decision,
+  including final user acceptance, remains outside this developer report.
 
 ### Fork-only differences (旧分叉差异单列)
 
