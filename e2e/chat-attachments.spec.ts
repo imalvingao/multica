@@ -267,8 +267,26 @@ test.describe("Chat attachments", () => {
       scrollerBox.x + scrollerBox.width / 2,
       scrollerBox.y + scrollerBox.height / 2,
     );
-    await page.mouse.wheel(0, -700);
-    await expect.poll(() => small.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    // A wheel sent while the list is still settling can be dropped, and a tile
+    // clipped out of the scroll viewport stays `loading="lazy"` unloaded. Keep
+    // wheeling like a reader until the tile itself is inside the visible scroll
+    // area, then let the thumbnail decode before asserting its pixels.
+    await expect(async () => {
+      const tileState = await small.evaluate((el: HTMLImageElement) => {
+        const rect = el.getBoundingClientRect();
+        const scroller = el.closest("[data-tab-scroll-root]");
+        const bounds = scroller?.getBoundingClientRect();
+        const top = bounds ? Math.max(0, bounds.top) : 0;
+        const bottom = bounds ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight;
+        return {
+          visible: rect.top >= top - 4 && rect.bottom <= bottom + 4,
+          naturalWidth: el.naturalWidth,
+        };
+      });
+      if (!tileState.visible) await page.mouse.wheel(0, -700);
+      expect(tileState.visible).toBe(true);
+      expect(tileState.naturalWidth).toBeGreaterThan(0);
+    }).toPass({ timeout: 15_000 });
     expect(requests).toContain(`/api/attachments/${tile.id}/thumbnail`);
     expect(requests).not.toContain(`/api/attachments/${tile.id}/download`);
     expect(requests).not.toContain(`/api/attachments/${detail.id}/thumbnail`);
