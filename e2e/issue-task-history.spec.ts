@@ -20,8 +20,8 @@ test("issue loads compact runs until Runs requests full own or subtree history",
       VALUES ($1,'History test runtime','cloud','test','offline','Test','{}',$2) RETURNING id
     `, [workspace.id, userId])).rows[0].id;
     agentId = (await db.query(`
-      INSERT INTO agent (workspace_id,name,description,instructions,runtime_mode,runtime_config,runtime_id,visibility,permission_mode,max_concurrent_tasks,owner_id)
-      VALUES ($1,'History test agent','','','cloud','{}',$2,'private','private',1,$3) RETURNING id
+      INSERT INTO agent (workspace_id,tenant_id,scope_type,scope_id,name,description,instructions,runtime_mode,runtime_config,runtime_id,visibility,permission_mode,max_concurrent_tasks,owner_id)
+      VALUES ($1,(SELECT tenant_id FROM workspace WHERE id=$1),'workspace',$1,'History test agent','','','cloud','{}',$2,'private','private',1,$3) RETURNING id
     `, [workspace.id, runtimeId, userId])).rows[0].id;
     for (const issueId of [issue.id, child.id]) {
       await db.query(`

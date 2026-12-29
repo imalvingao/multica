@@ -73,8 +73,15 @@ test.describe("Issue filter: search, due date, advanced", () => {
     await expect.poll(() => visibleIssueTitles(page, all)).toEqual([urgentLate, urgentUndated].sort());
 
     await page.getByRole("button", { name: "1 filter" }).click();
-    await page.getByRole("menuitem", { name: /^Due date/ }).click();
-    await page.getByRole("menuitemcheckbox", { name: "Overdue" }).click();
+    const dueDate = page.getByRole("menuitem", { name: /^Due date/ });
+    await expect(dueDate).toBeVisible();
+    // Let the menu finish its open transition before clicking the submenu.
+    await page.waitForTimeout(250);
+    await dueDate.click();
+    const overdue = page.getByRole("menuitemcheckbox", { name: "Overdue" });
+    await expect(overdue).toBeVisible();
+    await page.waitForTimeout(250);
+    await overdue.click();
     await shot(page, "02-due-date");
     await closeMenus(page);
     await expect.poll(() => visibleIssueTitles(page, all)).toEqual([urgentLate]);
@@ -85,8 +92,14 @@ test.describe("Issue filter: search, due date, advanced", () => {
 
     // Start from a simple filter: due date is overdue.
     await page.getByRole("button", { name: "Filter", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Due date/ }).click();
-    await page.getByRole("menuitemcheckbox", { name: "Overdue" }).click();
+    const dueDate = page.getByRole("menuitem", { name: /^Due date/ });
+    await expect(dueDate).toBeVisible();
+    await page.waitForTimeout(250);
+    await dueDate.click();
+    const overdue = page.getByRole("menuitemcheckbox", { name: "Overdue" });
+    await expect(overdue).toBeVisible();
+    await page.waitForTimeout(250);
+    await overdue.click();
     await closeMenus(page);
     await expect.poll(() => visibleIssueTitles(page, all)).toEqual([lowLate, mediumLate, urgentLate].sort());
 

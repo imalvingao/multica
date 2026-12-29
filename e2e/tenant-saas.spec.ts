@@ -189,6 +189,10 @@ test.describe("multi-tenant SaaS frontend", () => {
     await expect(page.getByRole("heading", { name: "Enterprises" })).toBeVisible();
     await page.getByRole("button", { name: "Create enterprise" }).click();
     const dialog = page.getByRole("dialog");
+    // Base UI Dialog moves initial focus to the first field asynchronously after
+    // opening. Filling before that settles lets the focus move steal focus
+    // mid-fill and append the administrator email to the enterprise name.
+    await expect(dialog.getByLabel("Enterprise name")).toBeFocused();
     await dialog.getByLabel("Enterprise name").fill(enterprise);
     await dialog.getByLabel("Administrator email").fill(tenantAdminEmail);
     await dialog.getByRole("button", { name: "Create" }).click();

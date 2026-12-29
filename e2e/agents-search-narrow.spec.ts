@@ -78,9 +78,25 @@ async function openFilteredList(page: Page, width: number, agents = AGENTS) {
 }
 
 async function box(locator: Locator) {
-  const b = await locator.boundingBox();
-  if (!b) throw new Error("Could not measure a header control");
-  return b;
+  // The search field expands with a width animation when opened. Measure
+  // only after two consecutive samples agree so the assertion sees the
+  // settled layout instead of a frame mid-transition.
+  let previous: { x: number; y: number; width: number; height: number } | null = null;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const current = await locator.boundingBox();
+    if (!current) throw new Error("Could not measure a header control");
+    if (
+      previous &&
+      Math.abs(current.x - previous.x) < 0.01 &&
+      Math.abs(current.width - previous.width) < 0.01 &&
+      Math.abs(current.height - previous.height) < 0.01
+    ) {
+      return current;
+    }
+    previous = current;
+    await locator.page().waitForTimeout(20);
+  }
+  throw new Error("Could not measure a settled header control");
 }
 
 function overlaps(a: { x: number; width: number }, b: { x: number; width: number }) {
