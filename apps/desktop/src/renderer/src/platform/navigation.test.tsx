@@ -525,6 +525,36 @@ describe("apply and tenant console overlays", () => {
     expect(getActiveTab(useTabStore.getState())?.url).toBe("/acme/issues");
   });
 
+  it("opens the platform console overlay for push, replace, and new-tab links", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/platform/tenants"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/tenants",
+    });
+
+    overlay.open.mockReset();
+    act(() => adapter().replace("/platform/tenants/ten-1"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/tenants/ten-1",
+    });
+
+    overlay.open.mockReset();
+    act(() => adapter().openInNewTab!("/platform/tenants"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/tenants",
+    });
+  });
+
+  it("does not route platform console paths into the workspace tab store", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/platform/tenants"));
+    act(() => adapter().push("/platform/audit?tenant_id=ten-1"));
+    expect(acmeGroup().tabs.map((tab) => tab.url)).toEqual(["/acme/issues"]);
+  });
+
   it("does not route tenant console paths into the workspace tab store", () => {
     const adapter = renderProvider();
     act(() => adapter().push("/tenants"));

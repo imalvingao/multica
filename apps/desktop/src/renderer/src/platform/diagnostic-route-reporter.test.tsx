@@ -131,3 +131,22 @@ describe("DiagnosticRouteReporter", () => {
     expect(getDiagnosticRoute()).toBe("/:slug/inbox");
   });
 });
+
+describe("tenant and apply overlays", () => {
+  it.each([
+    [{ type: "apply" }, "/apply"],
+    [{ type: "tenants", path: "/tenants" }, "/tenants"],
+    [{ type: "tenants", path: "/tenants/ten-1/members?tab=pending" }, "/tenants/:id/:section"],
+    [{ type: "tenants", path: "/platform/tenants" }, "/platform/tenants"],
+    [{ type: "tenants", path: "/platform/tenants/ten-1" }, "/platform/tenants/:id"],
+    [{ type: "tenants", path: "/platform/audit?tenant_id=ten-1" }, "/platform/audit"],
+  ])("reports %o without throwing", (overlay, expected) => {
+    overlayState.overlay = overlay as { type: string };
+    render(<DiagnosticRouteReporter />);
+    expect(setRendererRouteContext).toHaveBeenCalledWith({
+      surface: "overlay",
+      path: expected,
+    });
+    expect(getDiagnosticRoute()).toBe(expected);
+  });
+});

@@ -101,6 +101,20 @@ const GLOBAL_ROUTES: readonly RoutePattern[] = [
   ["invitations"],
   ["onboarding"],
   ["auth", "callback"],
+  ["apply"],
+  ["tenants"],
+  ["tenants", ":id"],
+  ["tenants", ":id", ":section"],
+  ["platform"],
+  ["platform", "tenants"],
+  ["platform", "tenants", ":id"],
+  ["platform", "applications"],
+  ["platform", "applications", ":id"],
+  ["platform", "audit"],
+  ["platform", "content", ":tenantId"],
+  ["platform", "content", ":tenantId", "workspaces", ":workspaceId"],
+  ["platform", "content", ":tenantId", "agents", ":agentId"],
+  ["platform", "content", ":tenantId", "personal-agents", ":agentId"],
 ];
 
 const WORKSPACE_SECTIONS = new Set(WORKSPACE_ROUTES.map((route) => route[0]!));
