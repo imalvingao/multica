@@ -99,6 +99,28 @@ describe("bucketDiagnosticPath", () => {
     expect(bucketDiagnosticPath("/invite/plain-token")).toBe("/invite/:id");
   });
 
+  it("keeps tenant and platform console routes, templating their ids", () => {
+    expect(bucketDiagnosticPath("/apply")).toBe("/apply");
+    expect(bucketDiagnosticPath("/tenants")).toBe("/tenants");
+    expect(bucketDiagnosticPath("/tenants/ten-1/members?tab=pending")).toBe(
+      "/tenants/:id/:section",
+    );
+    expect(bucketDiagnosticPath("/platform")).toBe("/platform");
+    expect(bucketDiagnosticPath("/platform/tenants")).toBe("/platform/tenants");
+    expect(bucketDiagnosticPath("/platform/tenants/ten-1")).toBe(
+      "/platform/tenants/:id",
+    );
+    expect(bucketDiagnosticPath("/platform/applications/app-1")).toBe(
+      "/platform/applications/:id",
+    );
+    expect(bucketDiagnosticPath("/platform/audit?tenant_id=ten-1")).toBe(
+      "/platform/audit",
+    );
+    expect(bucketDiagnosticPath("/platform/content/ten-1/agents/agt-1")).toBe(
+      "/platform/content/:tenantId/agents/:agentId",
+    );
+  });
+
   it("drops query string and hash — they can carry resource ids", () => {
     expect(bucketDiagnosticPath("/acme/issues?issue=MUL-1#comment-3")).toBe(
       "/:slug/issues",
@@ -139,6 +161,27 @@ describe("route coverage stays in step with paths.ts", () => {
       onboarding: paths.onboarding,
       authCallback: paths.authCallback,
       root: paths.root,
+      apply: paths.apply,
+      platform: paths.platform,
+      platformTenants: paths.platformTenants,
+      platformTenant: paths.platformTenant,
+      platformApplications: paths.platformApplications,
+      platformApplication: paths.platformApplication,
+      platformAudit: paths.platformAudit,
+      platformContent: paths.platformContent,
+      platformContentWorkspace: paths.platformContentWorkspace,
+      platformContentAgent: paths.platformContentAgent,
+      platformContentPersonalAgent: paths.platformContentPersonalAgent,
+      tenants: paths.tenants,
+      tenant: paths.tenant,
+      tenantDirectory: paths.tenantDirectory,
+      tenantMembers: paths.tenantMembers,
+      tenantInvitations: paths.tenantInvitations,
+      tenantWorkspaces: paths.tenantWorkspaces,
+      tenantAgents: paths.tenantAgents,
+      tenantAudit: paths.tenantAudit,
+      tenantMigration: paths.tenantMigration,
+      tenantSettings: paths.tenantSettings,
     } as Record<string, (...args: string[]) => string>;
 
     return [...Object.values(scoped), ...Object.values(global)].map((build) =>

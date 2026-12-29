@@ -51,7 +51,12 @@ function tryRouteToTenantOverlay(path: string): boolean {
     overlay.open({ type: "apply" });
     return true;
   }
-  if (pathname === "/tenants" || pathname.startsWith("/tenants/")) {
+  if (
+    pathname === "/tenants" ||
+    pathname.startsWith("/tenants/") ||
+    pathname === "/platform" ||
+    pathname.startsWith("/platform/")
+  ) {
     overlay.open({ type: "tenants", path });
     return true;
   }
