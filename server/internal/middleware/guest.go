@@ -193,6 +193,18 @@ func GuestMayRequest(r *http.Request) bool {
 	return false
 }
 
+// guestEmptyReadResponse applies the empty-result read allowlist used by
+// RefuseGuest. It reports false when the request gets a 403 instead.
+func guestEmptyReadResponse(r *http.Request) bool {
+	segments := splitPath(r.URL.Path)
+	for _, read := range guestEmptyReads {
+		if read.route.matches(r.Method, segments) {
+			return true
+		}
+	}
+	return false
+}
+
 // RefuseGuest answers a guest request GuestMayRequest rejected: an empty
 // result for the shell's background reads, 403 for everything else.
 func RefuseGuest(w http.ResponseWriter, r *http.Request) {

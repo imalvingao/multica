@@ -951,8 +951,30 @@ I74-278 delivery evidence rather than committed to the repository.
 |---|---|---|
 | AC-01 | Requirement lifecycle, baseline confirmation/change, handover, delivery-binding and acceptance flows pass against real PostgreSQL/HTTP in `collabv1` (559 pass), including `TestRequirementPostgresHTTPIntegration`, `TestBaselineChangePostgresIntegration`, `TestHandoverPostgresHTTPIntegration`, `TestExecutionLocalAcceptanceAndStatesPostgresIntegration`, and `TestDefaultWorkflowTemplateS1ToS5Flow`. Tests assert persisted rows, events, outbox rows and notices. | No dedicated browser recording or page screenshot of the requirement-management lifecycle was produced in this rerun; API/DB integration evidence is complete, page evidence remains an acceptance gap. |
 | AC-18 | Final merge replay is conflict-free with `upstream/main` as an ancestor; historical replay map preserved; extension-owned paths remain disjoint; migration numbering, SQL regeneration, Go/frontend builds and full regressions pass; tenant E2E passes in all three modes. The integration-point inventory and prior architecture classifications are retained above. | A final path-by-path acceptance-package refresh for the complete 1624-file branch diff and independent QA verification are still required; the code/test gates above are not a substitute for that review. |
-| AC-24 | Cross-tenant read/write/isolation and audit coverage passes in full `internal/handler`, `collab/trace` (112), `collab/notice` (136) and `collabv1`; key cases include `TestCrossTenantSearchCollectionIsolation` (cross-tenant issue/project/doc workspace search rejection with no identifier leak and no audit; positive controls for both tenants), `TestPlatformContentIssuesCommentsAndSearch` (same-tenant issue/project/doc results and read audit, no cross-tenant leakage, non-platform tenant admin denial), `TestPlatformContentReadOnlyAuditAndFailureClosed`, `TestPlatformContentReadOnlyRoutes`, `TestTenantQueryScopeIsolationAndTaskColumns`, `TestTenantGovernanceReplaySixFlows`, `TestTenantGovernanceRevokedMembershipDenied`, `TestProjectAndTenantScopeAuthorization`, `TestTenantTaskTokenRealBindingAndRevocation`, and trace FDM/read-without-widening tests. SaaS E2E covers platform read-only views, restricted guest, tenant switching and invitation boundaries. | No single exported cross-tenant endpoint matrix report was generated in this rerun; the evidence is the passing test suites and E2E screenshots above. |
+| AC-24 | Cross-tenant read/write/isolation and audit coverage passes in full `internal/handler`, `collab/trace` (112), `collab/notice` (136) and `collabv1`; key cases include `TestCrossTenantSearchCollectionIsolation` (cross-tenant issue/project/doc workspace search rejection with no identifier leak and positive controls for both tenants), `TestCrossTenantSearchDenialAuditThroughProductionRouter` (`server/cmd/server`: six cross-tenant issue/project/doc search requests from tenant A member and tenant admin against tenant B through the full production router, asserting generic 404 parity with a missing workspace, no target identifier leakage, response/audit request-ID correlation, desensitized denied audit rows, and no `platform_access` audit row), `TestRequireWorkspaceMemberAuditedRecordsDesensitizedDenial`, `TestRequireWorkspaceRoleFromURLAuditedRecordsRoleDenial`, `TestRequireWorkspaceMemberAuditedKeepsDenialWhenAuditFails`, `TestPlatformContentIssuesCommentsAndSearch` (same-tenant issue/project/doc results and read audit, no cross-tenant leakage, non-platform tenant admin denial), `TestPlatformContentReadOnlyAuditAndFailureClosed`, `TestPlatformContentReadOnlyRoutes`, `TestTenantQueryScopeIsolationAndTaskColumns`, `TestTenantGovernanceReplaySixFlows`, `TestTenantGovernanceRevokedMembershipDenied`, `TestProjectAndTenantScopeAuthorization`, `TestTenantTaskTokenRealBindingAndRevocation`, and trace FDM/read-without-widening tests. SaaS E2E covers platform read-only views, restricted guest, tenant switching and invitation boundaries. | No single exported cross-tenant endpoint matrix report was generated in this rerun; the evidence is the passing test suites and E2E screenshots above. |
 | AC-29 | `TestDefaultWorkflowTemplateS1ToS5Flow`, `TestAcceptancePostgresHTTPIntegrationLifecycle`, `TestAcceptancePostgresHTTPIntegrationFinalFallbackUserFinalAgent`, `TestAcceptanceHTTPFinalFallbackChainAndBlocks`, agent-confirmation rejection tests, separation-of-duties/gate tests and people-resolver tests all pass in `collabv1`; full `collabv1` 559 pass and `internal/handler`/`internal/service` pass. | No browser recording of the full product-to-final-acceptance stage flow was produced in this rerun; backend integration/HTTP evidence is green and user final acceptance remains with the user. |
+
+**P0 denial-audit rectification (2026-12-29, ARCH-MUL-002 rev7 / REQ-MUL-002 rev13)**
+
+- Architecture review found that the prior cross-tenant search isolation test
+  pinned zero denial audit rows for rejected workspace-search requests. The
+  unified workspace auth boundary now records desensitized denial audit events
+  through the audited middleware constructors wired into every production
+  workspace route group (including the public MCP backend router): category
+  `auth`, action `authz.workspace_access_denied`, result `denied`, target type
+  `workspace_access`, with actor identity, reason code, route template, method,
+  source, request ID and source IP. Denied responses remain generic 404/403
+  responses and add `X-Request-ID` for correlation; tenant/workspace/project/
+  target scope IDs are intentionally omitted from the denial event to avoid
+  leaking a foreign target. Audit insert failures are logged and never change
+  the denial response. The zero-audit expectation was removed from
+  `TestCrossTenantSearchCollectionIsolation`; six cross-tenant issue/project/doc
+  search requests from a tenant A ordinary member and tenant admin against a
+  tenant B workspace are verified end to end through the full production router
+  in `TestCrossTenantSearchDenialAuditThroughProductionRouter`, preserving the
+  generic 404, no identifier leakage, positive own-tenant search controls and
+  platform `platform_access` audit isolation. Verification evidence is recorded
+  in the delivery report for this change.
 
 **Push gate, unresolved items and acceptance gaps**
 
@@ -1053,12 +1075,21 @@ I74-278 delivery evidence rather than committed to the repository.
   workspace socket after a project-only membership change relies on that
   disconnect, not a separate payload filter.
 - Search and some legacy endpoints honor project visibility/tenant membership
-  via shared queries. Cross-tenant collection search isolation for issues,
-  projects and docs is covered by `TestCrossTenantSearchCollectionIsolation`
-  (workspace search routes reject cross-tenant callers before any handler runs
-  and write no audit event) and by the two-tenant negative assertions in
-  `TestPlatformContentIssuesCommentsAndSearch` (platform content results and
-  their `platform.content.read` audit stay tenant-scoped).
+  via shared queries. Cross-tenant collection search for issues, projects and
+  docs is rejected at the shared workspace auth boundary before any handler
+  runs: the response remains the generic 404 without exposing whether the target
+  workspace exists, while the audited middleware constructors used by the
+  production router record a desensitized denial event (category `auth`,
+  action `authz.workspace_access_denied`, result `denied`, empty
+  tenant/workspace/project/target IDs, route-template metadata and request ID
+  correlation via the response `X-Request-ID`). Collection query isolation is
+  covered by `TestCrossTenantSearchCollectionIsolation`; the full production
+  router, six cross-tenant requests, denial audit correlation and platform
+  audit isolation are covered by
+  `TestCrossTenantSearchDenialAuditThroughProductionRouter` and the two-tenant
+  negative assertions in `TestPlatformContentIssuesCommentsAndSearch` (platform
+  content results and their `platform.content.read` audit stay
+  tenant-scoped).
 - Real SMTP delivery was verified against an isolated test server and database
   for STARTTLS and implicit TLS (credentials were supplied only via test
   environment variables and were not stored or logged). Resend, Aliyun/Tencent

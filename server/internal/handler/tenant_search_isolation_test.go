@@ -21,11 +21,11 @@ import (
 //
 // The workspace search routes are mounted behind RequireWorkspaceMember. A
 // caller who is not a member of the target workspace is rejected with 404
-// {"error":"workspace not found"} before any handler runs, and workspace search
-// routes do not write audit events for either allowed or denied caller. The
-// test also runs the same queries against the caller's own workspace and the
-// tenant B owner's workspace so the fixture is demonstrably searchable when the
-// tenant boundary is respected.
+// {"error":"workspace not found"} before any handler runs. The test also runs
+// the same queries against the caller's own workspace and the tenant B owner's
+// workspace so the fixture is demonstrably searchable when the tenant boundary
+// is respected. Boundary denial audit recording is verified through the full
+// production router in server/cmd/server.
 func TestCrossTenantSearchCollectionIsolation(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -188,19 +188,6 @@ func TestCrossTenantSearchCollectionIsolation(t *testing.T) {
 					t.Fatalf("%s %s rejected response leaked %q: %s", tc.name, path, forbidden, body)
 				}
 			}
-		}
-	}
-
-	// Workspace search routes do not write audit rows for allowed or denied
-	// callers. Platform content reads are audited separately; this assertion
-	// records the implementation's audit behavior for the collection routes.
-	for _, uid := range []string{memberA, adminA, adminB} {
-		var count int
-		if err := testPool.QueryRow(context.Background(), `SELECT count(*) FROM audit_event WHERE actor_id=$1::uuid`, uid).Scan(&count); err != nil {
-			t.Fatalf("count audit rows: %v", err)
-		}
-		if count != 0 {
-			t.Fatalf("workspace search unexpectedly wrote %d audit rows for actor %s", count, uid)
 		}
 	}
 

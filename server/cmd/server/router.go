@@ -22,6 +22,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
+	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/collab"
@@ -1995,7 +1996,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	})
 
 	mcpService := publicmcp.New(publicmcp.Config{
-		Backend: newPublicMCPBackendRouter(h, queries),
+		Backend: newPublicMCPBackendRouter(h, queries, pool),
 		AppURL:  appURLFromEnv(),
 		Queries: queries,
 	})
@@ -2161,7 +2162,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				h.RegisterTenantWorkspaceRoutes(r)
 				// Member-level access
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Get("/", h.GetWorkspace)
 					r.With(h.RequireTrigger).Put("/pin", h.SetWorkspacePinned)
 					r.Get("/members", h.ListMembersWithUser)
@@ -2208,7 +2209,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 				// Admin-level access
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					r.Use(middleware.RequireWorkspaceRoleFromURLAudited(queries, pool, "id", "owner", "admin"))
 					// Workspace settings, the shared MCP library and runtime
 					// profiles decide what every agent runs, so only a human
 					// changes them: a run of an admin's own agent may be
@@ -2275,13 +2276,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Delete("/plugins/{installationId}", h.UninstallPlugin)
 				})
 				// Owner-only access
-				r.With(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner")).Delete("/", h.DeleteWorkspace)
+				r.With(middleware.RequireWorkspaceRoleFromURLAudited(queries, pool, "id", "owner")).Delete("/", h.DeleteWorkspace)
 
 				// GitHub integration — connect / disconnect remain admin-only;
 				// the read-only list endpoint lives in the member-level group
 				// above so non-admins can see the workspace's connection state.
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					r.Use(middleware.RequireWorkspaceRoleFromURLAudited(queries, pool, "id", "owner", "admin"))
 					// Connecting a code host hands the workspace its credentials
 					// and webhooks; only a human does that.
 					r.Use(handler.RequireHumanActor)
@@ -2319,7 +2320,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				//     run canManageAgent (status gates on the session
 				//     initiator or an admin) before doing anything.
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Use(handler.RequireHumanActor)
 					r.Get("/lark/installations", h.ListLarkInstallations)
 					r.Delete("/lark/installations/{installationId}", h.RevokeLarkInstallation)
@@ -2337,7 +2338,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// install and revoke enforce per-agent canManageAgent (with an
 				// owner/admin fallback for orphaned installations).
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Use(handler.RequireHumanActor)
 					r.Get("/slack/installations", h.ListSlackInstallations)
 					r.Delete("/slack/installations/{installationId}", h.RevokeSlackInstallation)
@@ -2345,7 +2346,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/wecom/installations", h.ListWecomInstallations)
 				})
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					r.Use(middleware.RequireWorkspaceRoleFromURLAudited(queries, pool, "id", "owner", "admin"))
 					r.Use(handler.RequireHumanActor)
 					r.Delete("/wecom/installations/{installationId}", h.RevokeWecomInstallation)
 					r.Post("/wecom/install/byo", h.RegisterWecomBYO)
@@ -2357,7 +2358,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Use(handler.RequireHumanActor)
 					r.Get("/dingtalk/installations", h.ListDingTalkInstallations)
 					r.Get("/dingtalk/groups", h.ListDingTalkGroups)
@@ -2367,7 +2368,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Use(handler.RequireHumanActor)
 					r.Get("/weixin/installations", h.ListWeixinInstallations)
 					r.Post("/weixin/logins", h.BeginWeixinLogin)
@@ -2379,12 +2380,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// Telegram integration. Same admin/member split as Slack:
 				// listing is member-visible; install + revoke are admin-only.
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(middleware.RequireWorkspaceMemberFromURLAudited(queries, pool, "id"))
 					r.Use(handler.RequireHumanActor)
 					r.Get("/telegram/installations", h.ListTelegramInstallations)
 				})
 				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					r.Use(middleware.RequireWorkspaceRoleFromURLAudited(queries, pool, "id", "owner", "admin"))
 					r.Use(handler.RequireHumanActor)
 					r.Delete("/telegram/installations/{installationId}", h.RevokeTelegramInstallation)
 					r.Post("/telegram/install", h.RegisterTelegramBot)
@@ -2524,12 +2525,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Route("/api/cloud-subscriptions", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireWorkspaceMember(queries))
+				r.Use(middleware.RequireWorkspaceMemberAudited(queries, pool))
 				r.Get("/summary", h.GetCloudWorkspaceSubscriptionSummary)
 				r.Get("/prices", h.GetCloudWorkspaceSubscriptionPrices)
 			})
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireWorkspaceRole(queries, "owner", "admin"))
+				r.Use(middleware.RequireWorkspaceRoleAudited(queries, pool, "owner", "admin"))
 				r.Post("/checkout-sessions", h.CreateCloudWorkspaceSubscriptionCheckout)
 				r.Post("/seats/purchase-preview", h.PreviewCloudWorkspaceSubscriptionSeatPurchase)
 				r.Post("/seats/purchases", h.PurchaseCloudWorkspaceSubscriptionSeats)
@@ -2546,7 +2547,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 		// --- Workspace-scoped routes (all require workspace membership) ---
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireWorkspaceMember(queries))
+			r.Use(middleware.RequireWorkspaceMemberAudited(queries, pool))
 
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
@@ -3417,13 +3418,13 @@ func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.
 // newPublicMCPBackendRouter builds the strictly allowlisted in-process router
 // invoked by the public MCP gateway. Sensitive routes (billing, PAT minting,
 // agent secrets, member admin, destructive deletes) are intentionally absent.
-func newPublicMCPBackendRouter(h *handler.Handler, queries *db.Queries) http.Handler {
+func newPublicMCPBackendRouter(h *handler.Handler, queries *db.Queries, auditDB audit.Execer) http.Handler {
 	r := chi.NewRouter()
 	r.Get("/api/workspaces", h.ListWorkspaces)
-	r.With(middleware.RequireWorkspaceMemberFromURL(queries, "id")).Get("/api/workspaces/{id}/members", h.ListMembersWithUser)
+	r.With(middleware.RequireWorkspaceMemberFromURLAudited(queries, auditDB, "id")).Get("/api/workspaces/{id}/members", h.ListMembersWithUser)
 
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.RequireWorkspaceMember(queries))
+		r.Use(middleware.RequireWorkspaceMemberAudited(queries, auditDB))
 
 		r.Route("/api/issues", func(r chi.Router) {
 			r.Get("/search", h.SearchIssues)
