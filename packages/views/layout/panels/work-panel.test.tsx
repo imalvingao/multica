@@ -51,6 +51,10 @@ const actions = vi.hoisted(() => ({
   canManage: () => true,
 }));
 
+vi.mock("@multica/core/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/config")>()),
+  useTenantMode: () => "tenant",
+}));
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
   api: apiMock,

@@ -67,6 +67,7 @@ import { copyText } from "@multica/ui/lib/clipboard";
 import { useReducedMotion } from "@multica/core/appearance";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import { useAuthStore } from "@multica/core/auth";
+import { useTenantMode } from "@multica/core/config";
 import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import {
@@ -990,6 +991,7 @@ function V1WorkspaceSidebarContent({
   const wsId = workspace?.id ?? "";
   const workbenchEnabled = workspace?.feature_flags?.[MULTICA_V1_FLAG] === true;
   const userId = useAuthStore((s) => s.user?.id);
+  const tenantMode = useTenantMode();
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
@@ -997,7 +999,7 @@ function V1WorkspaceSidebarContent({
   const handoversPending = usePendingHandoverCount(
     wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
     userId,
-    { enabled: !guest && !!wsId && !!userId && !roleLoading },
+    { enabled: tenantMode !== "legacy" && !guest && !!wsId && !!userId && !roleLoading },
   );
 
   const prefs = useV1SidebarPrefs(wsId, { projects: !guest && !roleLoading });
@@ -2147,13 +2149,14 @@ function V1CollapsedRailContent({
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id ?? "";
   const userId = useAuthStore((s) => s.user?.id ?? null);
+  const tenantMode = useTenantMode();
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
   const handoversPending = usePendingHandoverCount(
     wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
     userId,
-    { enabled: !guest && !!wsId && !!userId && !roleLoading },
+    { enabled: tenantMode !== "legacy" && !guest && !!wsId && !!userId && !roleLoading },
   );
   const inSettingsMode = isV1SettingsPath(pathname, p);
 

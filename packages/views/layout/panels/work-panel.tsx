@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
+import { useTenantMode } from "@multica/core/config";
 import { usePendingHandoverCount } from "@multica/core/collab/t10/queries";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
@@ -317,13 +318,16 @@ function CollabSection({
   const p = useWorkspacePaths();
   const { t: tLayout } = useT("layout");
   const { t } = useT("collab_t07");
+  const tenantMode = useTenantMode();
   const iterationsPath = p.collabIterations();
   const releasesPath = p.collabReleases();
   const handoversPath = p.handovers();
+  // Collab v1 routes are only mounted for dual/tenant servers; legacy mode
+  // intentionally has no effective tenant context, so do not probe them.
   const pendingHandovers = usePendingHandoverCount(
     { workspaceId: wsId, tenantId, kind: "workspace" },
     userId,
-    { enabled: !!wsId && !!userId },
+    { enabled: tenantMode !== "legacy" && !!wsId && !!userId },
   );
   return (
     <PanelSection label={tLayout(($) => $.nav.collab)} icon={<Layers className="size-4 shrink-0" />}>

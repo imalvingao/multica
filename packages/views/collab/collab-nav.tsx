@@ -11,6 +11,7 @@ import { useWorkspaceSlug } from "@multica/core/paths";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../i18n";
 import { AppLink, useOptionalNavigation } from "../navigation";
+import { CollapsedNavTrigger } from "../layout/page-header";
 import {
   PANEL_ROW_CLASS,
   PanelBody,
@@ -106,6 +107,9 @@ export function CollabNav() {
       data-slot="collab-nav"
       className="flex flex-wrap items-center gap-1 border-b border-border px-6 py-2"
     >
+      {/* Collab pages draw their own top chrome instead of PageHeader, so they
+          own the compact-layout nav trigger the shell would otherwise supply. */}
+      <CollapsedNavTrigger />
       {COLLAB_NAV_DESTINATIONS.map((destination) => {
         const active = destination.key === activeKey;
         const destinationLabel = label(destination.labelKey);
