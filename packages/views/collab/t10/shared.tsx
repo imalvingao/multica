@@ -322,7 +322,7 @@ export function CollabLoadingBlock({ className }: { className?: string }) {
 }
 
 export function InlineSpinner({ className }: { className?: string }) {
-  return <Loader2 className={cn("size-4 animate-spin", className)} />;
+  return <Loader2 className={cn("size-4 animate-spin motion-reduce:animate-none", className)} />;
 }
 
 export function CollabEmpty({

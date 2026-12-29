@@ -296,7 +296,7 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
                 onClick={() => void query.refetch()}
                 disabled={query.isFetching}
               >
-                <RefreshCw className={query.isFetching ? "size-4 animate-spin" : "size-4"} />
+                <RefreshCw className={query.isFetching ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} />
                 {t(($) => $.common.refresh)}
               </Button>
               <Button
