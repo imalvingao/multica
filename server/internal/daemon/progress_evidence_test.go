@@ -37,8 +37,15 @@ func runGitTest(t *testing.T, dir string, args ...string) {
 
 func initEvidenceGitRepo(t *testing.T) string {
 	t.Helper()
+	return initEvidenceGitRepoAt(t, t.TempDir())
+}
+
+func initEvidenceGitRepoAt(t *testing.T, dir string) string {
+	t.Helper()
 	requireGit(t)
-	dir := t.TempDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
 	runGitTest(t, dir, "init", "-q")
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.txt\n"), 0o644); err != nil {
 		t.Fatalf("write gitignore: %v", err)
@@ -487,5 +494,303 @@ func TestParsePorcelainStatus(t *testing.T) {
 	}
 	if got := parsePorcelainStatus(""); got != nil {
 		t.Fatalf("empty parse = %+v, want nil", got)
+	}
+}
+
+// Regression (I74-294): a non-git workdir root with verification artifacts
+// written to subdirectories counts as progress when content actually changes.
+// Repeated polls, same-content rewrites, mtime-only touches and reverts to an
+// earlier tree state never count.
+func TestProgressEvidenceNonGitRootArtifactsInSubdirectory(t *testing.T) {
+	root := t.TempDir()
+	p := newEvidenceProgress(t, root, progressEvidenceConfig{})
+
+	evidenceDir := filepath.Join(root, "t16u-rerun-evidence")
+	report := filepath.Join(evidenceDir, "verification-report.md")
+	logPath := filepath.Join(evidenceDir, "go-test.log")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	write(report, "report v1\n")
+	write(logPath, "--- PASS: TestA\n")
+	result := tickAt(p, 20*time.Minute)
+	if result.Cancel {
+		t.Fatalf("cancelled despite new subdirectory artifacts: %+v", result)
+	}
+	if p.evidenceCount != 1 || p.effectiveEvidenceKind != evidenceKindArtifact {
+		t.Fatalf("after subdirectory artifacts: count=%d kind=%q, want 1/%q", p.evidenceCount, p.effectiveEvidenceKind, evidenceKindArtifact)
+	}
+	if p.lastEffectiveWall.Before(testWallBase.Add(20 * time.Minute)) {
+		t.Fatalf("last effective = %v, want >= 20m", p.lastEffectiveWall)
+	}
+
+	// Polling the same tree state again is not new progress.
+	result = tickAt(p, 25*time.Minute)
+	if result.Cancel || p.evidenceCount != 1 || result.Strike != 0 {
+		t.Fatalf("duplicate snapshot: count=%d strike=%d cancel=%v, want 1/0/false", p.evidenceCount, result.Strike, result.Cancel)
+	}
+
+	// Rewriting the same content and touching mtime are not new progress.
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat log: %v", err)
+	}
+	if err := os.Chtimes(logPath, info.ModTime().Add(time.Minute), info.ModTime().Add(time.Minute)); err != nil {
+		t.Fatalf("chtimes log: %v", err)
+	}
+	write(logPath, "--- PASS: TestA\n")
+	result = tickAt(p, 30*time.Minute)
+	if result.Cancel || p.evidenceCount != 1 {
+		t.Fatalf("no-op rewrite: count=%d cancel=%v, want 1/false", p.evidenceCount, result.Cancel)
+	}
+
+	// A real content change counts as new artifact evidence.
+	write(logPath, "--- PASS: TestA\n--- PASS: TestB\n")
+	result = tickAt(p, 35*time.Minute)
+	if result.Cancel || p.evidenceCount != 2 || p.effectiveEvidenceKind != evidenceKindArtifact {
+		t.Fatalf("real log update: count=%d kind=%q cancel=%v, want 2/%q/false", p.evidenceCount, p.effectiveEvidenceKind, result.Cancel, evidenceKindArtifact)
+	}
+
+	// Reverting to the 20m tree state replays a seen digest and is not progress.
+	write(logPath, "--- PASS: TestA\n")
+	result = tickAt(p, 40*time.Minute)
+	if result.Cancel || p.evidenceCount != 2 {
+		t.Fatalf("reverted tree: count=%d cancel=%v, want 2/false", p.evidenceCount, result.Cancel)
+	}
+
+	// Fresh artifacts at the 45m mark start a new segment instead of cancelling.
+	write(report, "report v2\n")
+	result = tickAt(p, 45*time.Minute)
+	if result.Cancel {
+		t.Fatalf("cancelled at 45m despite real artifact change: %+v", result)
+	}
+	if p.evidenceCount != 3 || p.effectiveEvidenceKind != evidenceKindArtifact {
+		t.Fatalf("fresh report: count=%d kind=%q, want 3/%q", p.evidenceCount, p.effectiveEvidenceKind, evidenceKindArtifact)
+	}
+	if strings.Contains(strings.Join(eventMessages(result), " "), "report v2") ||
+		strings.Contains(strings.Join(eventMessages(result), " "), "--- PASS") {
+		t.Fatalf("events leaked artifact content: %+v", result.Events)
+	}
+	result = tickAt(p, 50*time.Minute)
+	if result.Cancel || p.evidenceCount != 3 || result.Strike != 0 {
+		t.Fatalf("after accepted artifact: count=%d strike=%d cancel=%v, want 3/0/false", p.evidenceCount, result.Strike, result.Cancel)
+	}
+}
+
+// Regression (I74-294): a non-git workdir root can contain a nested git
+// worktree next to verification outputs. Real nested worktree changes and
+// commits count, while clean polls and ignored nested outputs do not.
+func TestProgressEvidenceNestedWorktreeUnderNonGitRoot(t *testing.T) {
+	requireGit(t)
+	root := t.TempDir()
+	nested := filepath.Join(root, "t16u-resolved")
+	initEvidenceGitRepoAt(t, nested)
+	evidenceDir := filepath.Join(root, "t16u-rerun-evidence")
+	report := filepath.Join(evidenceDir, "verification-report.md")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	write(report, "report v1\n")
+
+	p := newEvidenceProgress(t, root, progressEvidenceConfig{})
+	result := tickAt(p, 5*time.Minute)
+	if result.Cancel || p.evidenceCount != 0 {
+		t.Fatalf("clean baseline: count=%d cancel=%v, want 0/false", p.evidenceCount, result.Cancel)
+	}
+
+	// Ignored nested files are excluded by the worktree scanner and nested
+	// worktree contents are not re-counted by the artifact scanner.
+	write(filepath.Join(nested, "ignored.txt"), "ignored\n")
+	result = tickAt(p, 10*time.Minute)
+	if result.Cancel || p.evidenceCount != 0 {
+		t.Fatalf("ignored nested file: count=%d cancel=%v, want 0/false", p.evidenceCount, result.Cancel)
+	}
+
+	// A real nested worktree change counts.
+	write(filepath.Join(nested, "src", "generated.go"), "package generated\n")
+	result = tickAt(p, 15*time.Minute)
+	if result.Cancel || p.evidenceCount != 1 || p.effectiveEvidenceKind != evidenceKindWorktreeChange {
+		t.Fatalf("nested worktree change: count=%d kind=%q cancel=%v, want 1/%q/false", p.evidenceCount, p.effectiveEvidenceKind, result.Cancel, evidenceKindWorktreeChange)
+	}
+
+	// Polling the same nested state is not new progress.
+	result = tickAt(p, 20*time.Minute)
+	if result.Cancel || p.evidenceCount != 1 || result.Strike != 0 {
+		t.Fatalf("duplicate nested poll: count=%d strike=%d cancel=%v, want 1/0/false", p.evidenceCount, result.Strike, result.Cancel)
+	}
+
+	// A commit in the nested worktree counts as commit evidence.
+	write(filepath.Join(nested, "src", "generated.go"), "package generated\n\nconst V = 1\n")
+	runGitTest(t, nested, "add", "src/generated.go")
+	runGitTest(t, nested, "commit", "-q", "-m", "generate")
+	result = tickAt(p, 25*time.Minute)
+	if result.Cancel || p.evidenceCount != 2 || p.effectiveEvidenceKind != evidenceKindCommit {
+		t.Fatalf("nested commit: count=%d kind=%q cancel=%v, want 2/%q/false", p.evidenceCount, p.effectiveEvidenceKind, result.Cancel, evidenceKindCommit)
+	}
+
+	// Root-level verification artifacts still count while the nested worktree
+	// stays clean.
+	write(report, "report v2\n")
+	result = tickAt(p, 30*time.Minute)
+	if result.Cancel || p.evidenceCount != 3 || p.effectiveEvidenceKind != evidenceKindArtifact {
+		t.Fatalf("root artifact beside nested worktree: count=%d kind=%q cancel=%v, want 3/%q/false", p.evidenceCount, p.effectiveEvidenceKind, result.Cancel, evidenceKindArtifact)
+	}
+	result = tickAt(p, 35*time.Minute)
+	if result.Cancel || p.evidenceCount != 3 {
+		t.Fatalf("clean repeat: count=%d cancel=%v, want 3/false", p.evidenceCount, result.Cancel)
+	}
+}
+
+// Regression (I74-294): unchanged non-git workdirs and failed or unconfirmed
+// write-tool mutations never count as progress and still cancel at the 45m
+// hard ceiling.
+func TestProgressEvidenceNonGitRootNoActualChangeCancels(t *testing.T) {
+	root := t.TempDir()
+	reportDir := filepath.Join(root, "existing")
+	if err := os.MkdirAll(reportDir, 0o755); err != nil {
+		t.Fatalf("mkdir report dir: %v", err)
+	}
+	report := filepath.Join(reportDir, "report.md")
+	if err := os.WriteFile(report, []byte("baseline report\n"), 0o644); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+	p := newEvidenceProgress(t, root, progressEvidenceConfig{})
+
+	info, err := os.Stat(report)
+	if err != nil {
+		t.Fatalf("stat baseline: %v", err)
+	}
+	if err := os.Chtimes(report, info.ModTime().Add(time.Minute), info.ModTime().Add(time.Minute)); err != nil {
+		t.Fatalf("chtimes baseline: %v", err)
+	}
+	tickAt(p, 10*time.Minute)
+
+	if err := os.WriteFile(report, []byte("baseline report\n"), 0o644); err != nil {
+		t.Fatalf("rewrite same content: %v", err)
+	}
+	tickAt(p, 20*time.Minute)
+	if p.evidenceCount != 0 {
+		t.Fatalf("touch/same-content rewrite advanced evidence count to %d", p.evidenceCount)
+	}
+
+	// A failed write materializes new content but must not count through the
+	// artifact scanner on the next poll.
+	p.recordToolUse("Write", "failed-write", map[string]any{"file_path": report}, 30*time.Minute, testWallBase.Add(30*time.Minute))
+	if err := os.WriteFile(report, []byte("FAILED_SECRET\n"), 0o644); err != nil {
+		t.Fatalf("write failed content: %v", err)
+	}
+	if ok, reason := p.recordToolResult("Write", "failed-write", true, "failed", 30*time.Minute, testWallBase.Add(30*time.Minute)); ok || reason != "write_failed" {
+		t.Fatalf("failed write: ok=%v reason=%q", ok, reason)
+	}
+	result := tickAt(p, 30*time.Minute)
+	if result.Cancel || p.evidenceCount != 0 {
+		t.Fatalf("failed write artifact: count=%d cancel=%v, want 0/false", p.evidenceCount, result.Cancel)
+	}
+
+	// An unconfirmed tool result behaves the same way.
+	other := filepath.Join(root, "new", "output.txt")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatalf("mkdir other dir: %v", err)
+	}
+	p.recordToolUse("Write", "unknown-write", map[string]any{"file_path": other}, 35*time.Minute, testWallBase.Add(35*time.Minute))
+	if err := os.WriteFile(other, []byte("UNKNOWN_SECRET\n"), 0o644); err != nil {
+		t.Fatalf("write unknown content: %v", err)
+	}
+	if ok, reason := p.recordToolResult("Write", "unknown-write", false, "some_new_status", 35*time.Minute, testWallBase.Add(35*time.Minute)); ok || reason != "write_unconfirmed" {
+		t.Fatalf("unknown write: ok=%v reason=%q", ok, reason)
+	}
+	result = tickAt(p, 35*time.Minute)
+	if result.Cancel || p.evidenceCount != 0 {
+		t.Fatalf("unconfirmed write artifact: count=%d cancel=%v, want 0/false", p.evidenceCount, result.Cancel)
+	}
+
+	for minute := 36; minute <= 45; minute++ {
+		result = tickAt(p, time.Duration(minute)*time.Minute)
+		if minute < 45 && result.Cancel {
+			t.Fatalf("cancelled early at %dm", minute)
+		}
+	}
+	if !result.Cancel {
+		t.Fatalf("non-git workdir with no real change was not cancelled at 45m")
+	}
+	if p.evidenceCount != 0 {
+		t.Fatalf("no-change run recorded %d evidence events", p.evidenceCount)
+	}
+	if msgs := strings.Join(eventMessages(result), " "); strings.Contains(msgs, "SECRET") {
+		t.Fatalf("events leaked file content: %+v", result.Events)
+	}
+}
+
+// Regression (I74-294): checkpoints in a non-git root keep the existing schema
+// validation and extension behavior, and the checkpoint file itself never
+// counts as artifact evidence.
+func TestProgressEvidenceNonGitRootCheckpointSchemaValidation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "evidence"), 0o755); err != nil {
+		t.Fatalf("mkdir evidence: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "evidence", "report.md"), []byte("baseline\n"), 0o644); err != nil {
+		t.Fatalf("write baseline artifact: %v", err)
+	}
+	p := newRunProgress(15*time.Minute, 0, testWallBase)
+	p.configureEvidence(progressEvidenceConfig{})
+	p.configure(progressguard.Policy{Grace: 15 * time.Minute, MaxStrikes: 3, MaxCheckpointExtensions: 1}, root, true)
+
+	invalidFields := checkpointFields()
+	invalidFields["status"] = "paused"
+	invalidFields["updated_at"] = testWallBase.Add(16 * time.Minute).Format(time.RFC3339)
+	writeCheckpointFile(t, root, checkpointJSON(t, invalidFields))
+	result := tickAt(p, 16*time.Minute)
+	if result.Cancel {
+		t.Fatalf("cancelled on invalid checkpoint tick: %+v", result)
+	}
+	if !hasEvent(result, "checkpoint_rejected") || eventAttr(result, "checkpoint_rejected", "reason") != "invalid_status" {
+		t.Fatalf("invalid checkpoint schema not rejected with invalid_status: %+v", result.Events)
+	}
+	if p.evidenceCount != 0 || p.extensionsUsed != 0 {
+		t.Fatalf("invalid checkpoint advanced state: count=%d extensions=%d", p.evidenceCount, p.extensionsUsed)
+	}
+	result = tickAt(p, 18*time.Minute)
+	if result.Cancel || p.evidenceCount != 0 {
+		t.Fatalf("invalid checkpoint file counted as artifact: count=%d cancel=%v", p.evidenceCount, result.Cancel)
+	}
+
+	validFields := checkpointFields()
+	validFields["updated_at"] = testWallBase.Add(21 * time.Minute).Format(time.RFC3339)
+	writeCheckpointFile(t, root, checkpointJSON(t, validFields))
+	result = tickAt(p, 21*time.Minute)
+	if result.Cancel {
+		t.Fatalf("cancelled on valid checkpoint tick: %+v", result)
+	}
+	if !hasEvent(result, "checkpoint_accepted") || eventAttr(result, "checkpoint_accepted", "extension_granted") != true {
+		t.Fatalf("valid checkpoint not accepted with extension: %+v", result.Events)
+	}
+	if p.evidenceCount != 1 || p.effectiveEvidenceKind != evidenceKindCheckpoint || p.extensionsUsed != 1 {
+		t.Fatalf("valid checkpoint state: count=%d kind=%q extensions=%d, want 1/%q/1", p.evidenceCount, p.effectiveEvidenceKind, p.extensionsUsed, evidenceKindCheckpoint)
+	}
+
+	writeCheckpointFile(t, root, []byte("{not json"))
+	result = tickAt(p, 24*time.Minute)
+	if result.Cancel {
+		t.Fatalf("cancelled on malformed checkpoint tick: %+v", result)
+	}
+	if !hasEvent(result, "checkpoint_rejected") || eventAttr(result, "checkpoint_rejected", "reason") != "invalid_json" {
+		t.Fatalf("malformed checkpoint not rejected with invalid_json: %+v", result.Events)
+	}
+	if p.evidenceCount != 1 {
+		t.Fatalf("malformed checkpoint file counted as artifact: count=%d, want 1", p.evidenceCount)
 	}
 }

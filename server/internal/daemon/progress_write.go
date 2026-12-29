@@ -433,11 +433,70 @@ func (p *runProgress) recordToolUse(tool, callID string, input map[string]any, a
 			before: snapshotFileFingerprint(path),
 		})
 	}
+	accounted := writeToolAccountedPaths(paths, workDir)
 	p.mu.Lock()
 	if !p.stopped {
 		p.storePendingLocked(pending)
+		p.recordAccountedWritePathsLocked(accounted)
 	}
 	p.mu.Unlock()
+}
+
+// writeToolAccountedPaths canonicalizes write-tool target paths so artifact
+// scanning can attribute changes to the tool call instead of counting them a
+// second time or laundering failed writes. Checkpoint and stop-state
+// bookkeeping aliases are excluded.
+func writeToolAccountedPaths(paths []string, workDir string) []string {
+	out := make([]string, 0, len(paths)*2)
+	seen := map[string]struct{}{}
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		path = filepath.Clean(path)
+		if _, ok := seen[path]; ok {
+			return
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	for _, path := range paths {
+		if path == "" || sameCheckpointPath(path, "", workDir) || sameStopStatePath(path, workDir) {
+			continue
+		}
+		add(path)
+		add(resolveSymlinksBestEffort(path))
+	}
+	return out
+}
+
+func pendingTargetPaths(pending pendingToolWrite) []string {
+	out := make([]string, 0, len(pending.targets))
+	for _, target := range pending.targets {
+		out = append(out, target.path)
+	}
+	return out
+}
+
+func (p *runProgress) recordAccountedWritePathsLocked(paths []string) {
+	if p.stopped || len(paths) == 0 {
+		return
+	}
+	if p.accountedWritePaths == nil {
+		p.accountedWritePaths = map[string]struct{}{}
+	}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if len(p.accountedWritePaths) >= maxAccountedWritePaths {
+			if _, exists := p.accountedWritePaths[path]; !exists {
+				continue
+			}
+		}
+		p.accountedWritePaths[path] = struct{}{}
+	}
 }
 
 func (p *runProgress) storePendingLocked(pending pendingToolWrite) {
@@ -521,6 +580,14 @@ func (p *runProgress) recordToolResult(tool, callID string, isError bool, status
 	p.mu.Unlock()
 	if !ok {
 		return false, ""
+	}
+	accounted := writeToolAccountedPaths(pendingTargetPaths(pending), pending.workDir)
+	if len(accounted) > 0 {
+		p.mu.Lock()
+		if !p.stopped {
+			p.recordAccountedWritePathsLocked(accounted)
+		}
+		p.mu.Unlock()
 	}
 	if pending.checkpointOnly {
 		return false, "checkpoint_write_ignored"

@@ -148,6 +148,9 @@ type runProgress struct {
 	evidenceRootsAt       time.Time
 	rootDigests           map[string]string
 	rootHeads             map[string]string
+	rootGitDigests        map[string]string
+	artifactFiles         map[string]map[string]string
+	accountedWritePaths   map[string]struct{}
 	ledger                *evidenceLedger
 	evidenceScan          func(root string) (evidenceSnapshot, bool, error)
 	evidenceCount         int
