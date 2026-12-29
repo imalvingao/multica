@@ -29,7 +29,10 @@ import {
   type RuntimeModelFrame,
 } from './protocol.js'
 import { resolveSelection, selectRunModel } from './model-selection.js'
-import { installMulticaTerminalEnvironment } from './environment.js'
+import {
+  installElectronRunAsNodeSanitizer,
+  installMulticaTerminalEnvironment,
+} from './environment.js'
 import { settleCancelled as settleCancelledAgent, waitForQuiescence, type SubagentLifecycle } from './lifecycle.js'
 import { OutputWriter } from './output.js'
 
@@ -434,6 +437,12 @@ async function execute(ctx: Context, active: ActiveRun): Promise<number> {
 }
 
 async function stdio(ctx: Context): Promise<number> {
+  const sanitization = await installElectronRunAsNodeSanitizer(ctx)
+  if (sanitization.patched === 0) {
+    writeDiagnostic(
+      'ELECTRON_RUN_AS_NODE sanitization could not reach a DSH local subprocess runtime; shell subprocesses may inherit it',
+    )
+  }
   const forwarding = await installMulticaTerminalEnvironment(ctx)
   if (forwarding !== undefined && !forwarding.forwarded) {
     // Fail loudly at boot instead of twenty seconds later, as an opaque

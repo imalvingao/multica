@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
-import { exemptTaskTokenOn, installMulticaTerminalEnvironment } from '../src/environment.js'
+import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
+import {
+  exemptTaskTokenOn,
+  installElectronRunAsNodeSanitizer,
+  installMulticaTerminalEnvironment,
+  sanitizeElectronRunAsNodeOn,
+  type SanitizableRuntime,
+  type SubprocessSpec,
+} from '../src/environment.js'
 
 /** DSH's own credential-name matcher, cloned so a test never patches the real one. */
 function scrubPattern(): RegExp {
@@ -25,8 +33,155 @@ function fakeContext(): { context: Context, disposers: (() => void)[], dispose: 
   }
 }
 
+
+/** A minimal runtime class whose spawn methods record the specs they receive. */
+function recordingRuntime(): {
+  runtime: SanitizableRuntime
+  create: () => { spawn: (spec: SubprocessSpec) => unknown, spawnTerminal: (spec: SubprocessSpec) => unknown }
+  spawned: SubprocessSpec[]
+  terminals: SubprocessSpec[]
+} {
+  const spawned: SubprocessSpec[] = []
+  const terminals: SubprocessSpec[] = []
+  class FakeRuntime {
+    spawn(spec: SubprocessSpec): unknown {
+      spawned.push(spec)
+      return 'spawned'
+    }
+
+    spawnTerminal(spec: SubprocessSpec): unknown {
+      terminals.push(spec)
+      return 'terminal'
+    }
+  }
+  return {
+    runtime: FakeRuntime as unknown as SanitizableRuntime,
+    create: () => new FakeRuntime(),
+    spawned,
+    terminals,
+  }
+}
+
 afterEach(() => {
   vi.unstubAllEnvs()
+})
+
+describe('sanitizeElectronRunAsNodeOn', () => {
+  it('tombstones ELECTRON_RUN_AS_NODE for every runtime copy and deduplicates repeated classes', () => {
+    const first = recordingRuntime()
+    const second = recordingRuntime()
+    const { patched, dispose } = sanitizeElectronRunAsNodeOn([
+      first.runtime,
+      second.runtime,
+      first.runtime,
+    ])
+
+    // Two separate loaded copies of dsh-subprocess-local must both be patched;
+    // resolving the same class twice must not install a second wrapper.
+    expect(patched).toBe(2)
+    const firstInstance = first.create()
+    const secondInstance = second.create()
+    const spec: SubprocessSpec = {
+      argv: ['bash', '-c', 'env'],
+      env: {
+        KEEP_ME: 'yes',
+        ELECTRON_RUN_AS_NODE: '1',
+        electron_run_as_node: 'legacy-case',
+      },
+    }
+
+    firstInstance.spawn(spec)
+    secondInstance.spawnTerminal(spec)
+
+    for (const received of [first.spawned[0], second.terminals[0]]) {
+      expect(received?.env?.KEEP_ME).toBe('yes')
+      expect(Object.hasOwn(received?.env ?? {}, 'ELECTRON_RUN_AS_NODE')).toBe(true)
+      expect(received?.env?.ELECTRON_RUN_AS_NODE).toBeUndefined()
+      expect(Object.entries(received?.env ?? {}).filter(
+        ([key]) => key.toUpperCase() === 'ELECTRON_RUN_AS_NODE',
+      )).toEqual([['ELECTRON_RUN_AS_NODE', undefined]])
+    }
+    // The caller's spec is not mutated.
+    expect(spec.env?.ELECTRON_RUN_AS_NODE).toBe('1')
+
+    dispose()
+    firstInstance.spawn(spec)
+    expect(first.spawned[1]?.env?.ELECTRON_RUN_AS_NODE).toBe('1')
+    expect(Object.is(first.spawned[1]?.env, spec.env)).toBe(true)
+  })
+
+  it('adds the tombstone when the spawn spec has no explicit environment', () => {
+    const runtime = recordingRuntime()
+    const { dispose } = sanitizeElectronRunAsNodeOn([runtime.runtime])
+
+    runtime.create().spawn({ argv: ['bash'] })
+
+    expect(runtime.spawned[0]?.env).toEqual({ ELECTRON_RUN_AS_NODE: undefined })
+    dispose()
+  })
+})
+
+describe('installElectronRunAsNodeSanitizer', () => {
+  it('patches the loaded local subprocess runtime even without a task token', async () => {
+    vi.stubEnv('MULTICA_TOKEN', '')
+    const ctx = fakeContext()
+
+    const report = await installElectronRunAsNodeSanitizer(ctx.context)
+
+    expect(report.patched).toBeGreaterThanOrEqual(1)
+    expect(ctx.disposers).toHaveLength(1)
+    ctx.dispose()
+  })
+
+  it('strips an inherited ELECTRON_RUN_AS_NODE from a real DSH subprocess while preserving the task token and unrelated variables', async () => {
+    vi.stubEnv('ELECTRON_RUN_AS_NODE', '1')
+    vi.stubEnv('MULTICA_TOKEN', 'mat_task-token')
+    vi.stubEnv('DEEPSEEK_API_KEY', 'provider-secret')
+    vi.stubEnv('MULTICA_TEST_UNRELATED', 'keep-me')
+    const installCtx = fakeContext()
+    const runtimeCtx = new Context()
+    try {
+      const sanitization = await installElectronRunAsNodeSanitizer(installCtx.context)
+      expect(sanitization.patched).toBeGreaterThanOrEqual(1)
+      const forwarding = await installMulticaTerminalEnvironment(installCtx.context)
+      expect(forwarding?.forwarded).toBe(true)
+
+      const runtime = new LocalSubprocessRuntime(runtimeCtx)
+      const program = [
+        'console.log(JSON.stringify({',
+        '  electron: process.env.ELECTRON_RUN_AS_NODE ?? null,',
+        '  token: process.env.MULTICA_TOKEN ?? null,',
+        '  unrelated: process.env.MULTICA_TEST_UNRELATED ?? null,',
+        '  secret: process.env.DEEPSEEK_API_KEY ?? null,',
+        '  explicit: process.env.MULTICA_INTEGRATION_EXPLICIT ?? null,',
+        '}))',
+      ].join('\n')
+      const handle = runtime.spawn({
+        argv: [process.execPath, '-e', program],
+        cwd: process.cwd(),
+        stdio: {
+          stdin: 'ignore',
+          stdout: { maxBytes: 64 * 1024, spill: { maxBytes: 128 * 1024 } },
+          stderr: { maxBytes: 64 * 1024, spill: { maxBytes: 128 * 1024 } },
+        },
+        graceMs: 5000,
+        env: { MULTICA_INTEGRATION_EXPLICIT: 'explicit' },
+      })
+      const exit = await handle.done
+      expect(exit.exitCode).toBe(0)
+      const output = handle.collected.stdout?.readFrom(0).text ?? ''
+      expect(JSON.parse(output.trim())).toEqual({
+        electron: null,
+        token: 'mat_task-token',
+        unrelated: 'keep-me',
+        secret: null,
+        explicit: 'explicit',
+      })
+    } finally {
+      installCtx.dispose()
+      await runtimeCtx.fiber.dispose()
+    }
+  })
 })
 
 describe('exemptTaskTokenOn', () => {

@@ -67,7 +67,10 @@ The runtime contract includes:
 - headless one-shot approvals, with no interactive question surface.
 - narrowly forwards only Multica's server-minted `mat_` task token into DSH's
   otherwise credential-scrubbed shell, so in-task `multica` commands retain
-  task attribution without exposing model-provider credentials.
+  task attribution without exposing model-provider credentials;
+- strips an inherited `ELECTRON_RUN_AS_NODE` from DSH's shell and PTY
+  subprocesses, so applications launched from an agent shell are not forced
+  into Electron's Node mode by the DSH CLI wrapper's own environment.
 
 The local `.local/` tree is ignored. It may hold an isolated DSH home and a
 development launcher, but neither belongs in source control.
