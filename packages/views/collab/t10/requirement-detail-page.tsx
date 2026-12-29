@@ -29,10 +29,12 @@ import {
   collabReviewsOptions,
   collabTemplateOptions,
 } from "@multica/core/collab/t10/queries";
-import type {
-  CollabAttachment,
-  CollabRequirement,
-  RequirementEnvelope,
+import {
+  eventTypeActionLabel,
+  eventTypeKey,
+  type CollabAttachment,
+  type CollabRequirement,
+  type RequirementEnvelope,
 } from "@multica/core/collab/t10/schema";
 import {
   NOTE_KINDS,
@@ -952,35 +954,51 @@ export function CollabRequirementDetailPage({
               </p>
             ) : (
               <ul className="flex flex-col gap-3">
-                {events.map((event) => (
-                  <li
-                    key={event.id}
-                    className="flex flex-col gap-1 rounded-md border border-border p-3"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <History className="size-3.5 text-muted-foreground" />
-                      <span className="text-body">{event.action || "—"}</span>
-                      {event.from_state || event.to_state ? (
-                        <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
-                          <RequirementStateBadge state={event.from_state} />
-                          <span aria-hidden="true">→</span>
-                          <RequirementStateBadge state={event.to_state} />
+                {events.map((event, index) => {
+                  const typeKey = eventTypeKey(event.event_type);
+                  const actionKey = typeKey ? `eventType.${typeKey}` : "";
+                  const translatedAction =
+                    actionKey &&
+                    event.action === eventTypeActionLabel(event.event_type)
+                      ? label(actionKey)
+                      : "";
+                  const actionText =
+                    translatedAction && translatedAction !== actionKey
+                      ? translatedAction
+                      : event.action || event.event_type || "—";
+                  return (
+                    <li
+                      key={
+                        event.id ||
+                        `${event.action}:${event.created_at ?? ""}:${index}`
+                      }
+                      className="flex flex-col gap-1 rounded-md border border-border p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <History className="size-3.5 text-muted-foreground" />
+                        <span className="text-body">{actionText}</span>
+                        {event.from_state || event.to_state ? (
+                          <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
+                            <RequirementStateBadge state={event.from_state} />
+                            <span aria-hidden="true">→</span>
+                            <RequirementStateBadge state={event.to_state} />
+                          </span>
+                        ) : null}
+                        <span className="text-caption text-muted-foreground">
+                          {event.actor_name || event.actor_id || "—"}
                         </span>
+                        <span className="text-caption text-muted-foreground">
+                          {formatDateTime(event.created_at)}
+                        </span>
+                      </div>
+                      {event.summary ? (
+                        <p className="whitespace-pre-wrap break-words text-body">
+                          {event.summary}
+                        </p>
                       ) : null}
-                      <span className="text-caption text-muted-foreground">
-                        {event.actor_name || event.actor_id || "—"}
-                      </span>
-                      <span className="text-caption text-muted-foreground">
-                        {formatDateTime(event.created_at)}
-                      </span>
-                    </div>
-                    {event.summary ? (
-                      <p className="whitespace-pre-wrap break-words text-body">
-                        {event.summary}
-                      </p>
-                    ) : null}
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </CollabSection>

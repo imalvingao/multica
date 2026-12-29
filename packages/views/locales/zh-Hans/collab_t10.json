@@ -226,6 +226,28 @@
     "empty": "暂无变更记录。",
     "unavailable": "变更历史暂不可用。"
   },
+  "eventType": {
+    "demandBaselineConfirmed": "基线已确认",
+    "handoverAccepted": "交接已接受",
+    "planningIterationChanged": "迭代已变更",
+    "planningReleaseChanged": "版本已变更",
+    "deliveryProgressChanged": "交付进度已变更",
+    "deliveryAcceptanceChanged": "验收已变更",
+    "deliveryMergeChanged": "合并状态已变更",
+    "syncFailed": "同步失败",
+    "agentBlocked": "Agent 已阻塞",
+    "agentFailed": "Agent 失败",
+    "unknown": "事件",
+    "demandRequirementUpdated": "需求已更新",
+    "demandRequirementTransitioned": "需求状态已流转",
+    "deliverySolutionChanged": "方案已变更",
+    "deliverySolutionActivated": "方案已激活",
+    "handoverDecided": "交接已决定",
+    "gateVoted": "阶段门禁已投票",
+    "deliveryGateChanged": "阶段门禁已变更",
+    "blockingRoleUnmapped": "角色未分配（阻断）",
+    "eventCorrected": "事件已更正"
+  },
   "fields": {
     "title": "标题",
     "description": "描述",

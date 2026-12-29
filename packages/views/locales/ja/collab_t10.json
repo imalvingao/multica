@@ -226,6 +226,28 @@
     "empty": "履歴はまだありません。",
     "unavailable": "変更履歴はまだ利用できません。"
   },
+  "eventType": {
+    "demandBaselineConfirmed": "ベースライン確定",
+    "handoverAccepted": "引き継ぎ受諾",
+    "planningIterationChanged": "イテレーション変更",
+    "planningReleaseChanged": "リリース変更",
+    "deliveryProgressChanged": "デリバリー進捗変更",
+    "deliveryAcceptanceChanged": "受入変更",
+    "deliveryMergeChanged": "マージ状態変更",
+    "syncFailed": "同期失敗",
+    "agentBlocked": "Agent ブロック",
+    "agentFailed": "Agent 失敗",
+    "unknown": "イベント",
+    "demandRequirementUpdated": "要件が更新されました",
+    "demandRequirementTransitioned": "要件の状態が遷移しました",
+    "deliverySolutionChanged": "ソリューションが変更されました",
+    "deliverySolutionActivated": "ソリューションが有効化されました",
+    "handoverDecided": "ハンドオーバーが決定されました",
+    "gateVoted": "ステージゲートで投票されました",
+    "deliveryGateChanged": "ステージゲートが変更されました",
+    "blockingRoleUnmapped": "ロールが未割り当て（ブロック）",
+    "eventCorrected": "イベントが訂正されました"
+  },
   "fields": {
     "title": "タイトル",
     "description": "説明",

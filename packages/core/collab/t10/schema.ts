@@ -715,28 +715,133 @@ export const TemplateListSchema = z
 
 export type TemplateList = z.infer<typeof TemplateListSchema>;
 
+// Trace event envelope types and their readable action copy. Keys mirror the
+// `eventType.*` entries in the collab_t10 locale resources so views can
+// localize known types while unknown types fall back to the raw event type.
+const EVENT_TYPE_KEYS: Record<string, string> = {
+  "demand.requirement.updated": "demandRequirementUpdated",
+  "demand.requirement.transitioned": "demandRequirementTransitioned",
+  "demand.baseline.confirmed": "demandBaselineConfirmed",
+  "delivery.solution.changed": "deliverySolutionChanged",
+  "delivery.solution.activated": "deliverySolutionActivated",
+  "handover.accepted": "handoverAccepted",
+  "handover.decided": "handoverDecided",
+  "gate.voted": "gateVoted",
+  "delivery.gate.changed": "deliveryGateChanged",
+  "delivery.acceptance.changed": "deliveryAcceptanceChanged",
+  "planning.iteration.changed": "planningIterationChanged",
+  "planning.release.changed": "planningReleaseChanged",
+  "delivery.progress.changed": "deliveryProgressChanged",
+  "delivery.merge.changed": "deliveryMergeChanged",
+  "sync.failed": "syncFailed",
+  "blocking.role_unmapped": "blockingRoleUnmapped",
+  "agent.blocked": "agentBlocked",
+  "agent.failed": "agentFailed",
+  "event.corrected": "eventCorrected",
+};
+
+const EVENT_TYPE_ACTIONS: Record<string, string> = {
+  "demand.requirement.updated": "Requirement updated",
+  "demand.requirement.transitioned": "Requirement transitioned",
+  "demand.baseline.confirmed": "Baseline confirmed",
+  "delivery.solution.changed": "Solution changed",
+  "delivery.solution.activated": "Solution activated",
+  "handover.accepted": "Handover accepted",
+  "handover.decided": "Handover decided",
+  "gate.voted": "Stage gate voted",
+  "delivery.gate.changed": "Stage gate changed",
+  "delivery.acceptance.changed": "Acceptance changed",
+  "planning.iteration.changed": "Iteration changed",
+  "planning.release.changed": "Release changed",
+  "delivery.progress.changed": "Delivery progress changed",
+  "delivery.merge.changed": "Merge status changed",
+  "sync.failed": "Sync failed",
+  "blocking.role_unmapped": "Role unmapped (blocked)",
+  "agent.blocked": "Agent blocked",
+  "agent.failed": "Agent failed",
+  "event.corrected": "Event corrected",
+};
+
+export function eventTypeKey(type: string | null | undefined): string | null {
+  if (!type) return null;
+  return EVENT_TYPE_KEYS[type] ?? null;
+}
+
+export function eventTypeActionLabel(type: string | null | undefined): string {
+  if (!type) return "";
+  return EVENT_TYPE_ACTIONS[type] ?? type;
+}
+
+const firstString = (...values: unknown[]): string | null => {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim() !== "") return value;
+    if (typeof value === "number" || typeof value === "boolean") {
+      return String(value);
+    }
+  }
+  return null;
+};
+
 export const EventSchema = z.preprocess(
   (raw) => {
     const obj = asRecord(raw);
     if (!obj) return raw;
-    const actor = asRecord(obj.actor) ?? asRecord(obj.operator);
-    const action = obj.action ?? obj.event_type ?? obj.type ?? obj.summary ?? "";
+    const payload = asRecord(obj.payload) ?? {};
+    const actor =
+      asRecord(obj.actor) ?? asRecord(obj.operator) ?? asRecord(payload.actor);
+    const actionSource = firstString(
+      obj.action,
+      obj.event_type,
+      obj.type,
+      obj.summary,
+    );
+    const action = actionSource ? eventTypeActionLabel(actionSource) : "";
+    const eventType = firstString(obj.event_type, obj.type);
+    const actorId = firstString(
+      obj.actor_id,
+      actor?.id,
+      payload.actor_id,
+      obj.user_id,
+      obj.created_by,
+    );
+    const actorName =
+      firstString(
+        obj.actor_name,
+        actor?.name,
+        payload.actor_name,
+        typeof obj.actor === "string" ? obj.actor : null,
+      ) ?? actorId;
     return {
       ...obj,
+      id: firstString(obj.event_id, obj.id) ?? "",
       action,
-      actor_id: obj.actor_id ?? actor?.id ?? obj.user_id ?? obj.created_by ?? null,
-      actor_name:
-        obj.actor_name ??
-        actor?.name ??
-        (typeof obj.actor === "string" ? obj.actor : null),
-      actor_type: obj.actor_type ?? actor?.type ?? null,
-      created_at: obj.created_at ?? obj.occurred_at ?? obj.at ?? null,
+      event_type: eventType,
+      summary: firstString(
+        obj.summary,
+        payload.summary,
+        payload.description,
+        payload.comment,
+        payload.message,
+        payload.note,
+        payload.reason,
+      ),
+      from_state: firstString(
+        obj.from_state,
+        payload.from_state,
+        payload.source_state,
+      ),
+      to_state: firstString(obj.to_state, payload.to_state),
+      actor_id: actorId,
+      actor_name: actorName,
+      actor_type: firstString(obj.actor_type, actor?.type, payload.actor_type),
+      created_at: firstString(obj.created_at, obj.occurred_at, obj.at),
     };
   },
   z
     .object({
       id: str(""),
       action: str(""),
+      event_type: nullableStr,
       summary: nullableStr,
       entity_type: nullableStr,
       entity_id: nullableStr,

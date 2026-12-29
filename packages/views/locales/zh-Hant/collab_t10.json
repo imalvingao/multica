@@ -226,6 +226,28 @@
     "empty": "暫無變更記錄。",
     "unavailable": "變更歷史暫不可用。"
   },
+  "eventType": {
+    "demandBaselineConfirmed": "基線已確認",
+    "handoverAccepted": "交接已接受",
+    "planningIterationChanged": "迭代已變更",
+    "planningReleaseChanged": "版本已變更",
+    "deliveryProgressChanged": "交付進度已變更",
+    "deliveryAcceptanceChanged": "驗收已變更",
+    "deliveryMergeChanged": "合併狀態已變更",
+    "syncFailed": "同步失敗",
+    "agentBlocked": "Agent 已阻斷",
+    "agentFailed": "Agent 失敗",
+    "unknown": "事件",
+    "demandRequirementUpdated": "需求已更新",
+    "demandRequirementTransitioned": "需求狀態已流轉",
+    "deliverySolutionChanged": "方案已變更",
+    "deliverySolutionActivated": "方案已啟用",
+    "handoverDecided": "交接已決定",
+    "gateVoted": "階段閘門已投票",
+    "deliveryGateChanged": "階段閘門已變更",
+    "blockingRoleUnmapped": "角色未指派（阻斷）",
+    "eventCorrected": "事件已更正"
+  },
   "fields": {
     "title": "標題",
     "description": "描述",
