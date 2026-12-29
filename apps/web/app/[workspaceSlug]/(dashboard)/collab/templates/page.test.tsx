@@ -211,5 +211,9 @@ describe("web collab templates page entry", () => {
     expect(mockHolder.current!.calls.some((call) => call.method === "createTemplate")).toBe(
       false,
     );
-  });
+    // Multi-step select + unsaved-changes dialog flow. It runs in ~400ms alone,
+    // but jsdom/user-event CPU contention during the parallel turbo test run
+    // stretches it near/over Vitest's 5s default (observed 3.9s in one forced
+    // run, >5s in another). Keep the same assertions with explicit headroom.
+  }, 15_000);
 });
