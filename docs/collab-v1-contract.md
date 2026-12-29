@@ -389,6 +389,27 @@ Audit records:
   `TargetType`, and therefore produce identical audit shape as well as
   identical `404 NOT_FOUND` responses. Loader miss never guesses
   `cross_tenant`.
+- Static association rejections write a `collab` `denied` audit record with
+  `Action` set to the operation or associated-read permission
+  (`iteration.create`, `iteration.update`, `iteration.scope_change`,
+  `release.create`, `release.update`, `release.scope_change`, `epic.read`,
+  `epic.create`, `baseline.read`, `requirement.read`, `solution.create`,
+  `story.create`, `story.update`, or `attachment.create`) and metadata
+  `relation` identifying the rejected association (`requirement`, `baseline`,
+  `content`, `parent`, `edge`, `epic`,
+  `iteration`, or `release`), plus `field` when the rejection is exposed as a
+  field error. Same-tenant scope or readability rejections keep the caller's
+  requested scope and target object only; they never include the related
+  object ID, its hidden scope key, or its workspace/project identifier.
+  Cross-tenant association rejections follow the `cross_tenant` rules above:
+  `reason_code` is `not_found`, `cross_tenant: true` is set, `TargetID`,
+  workspace/project fields, and foreign identifiers are cleared. Rejections
+  still roll back all master, association, revision, event, outbox, and
+  content writes. Failures already rejected by the initial loader, object
+  authorization, or requested-scope check keep their single existing denial
+  audit and are not duplicated by an association audit. Read-side filtering of
+  associated IDs that are hidden or outside the requested scope on list,
+  detail, and write responses does not emit a rejection audit.
 - Events without trusted tenant attribution use the platform-level security
   audit: category `collab_security`, empty `TenantID`, no target/scope
   identifiers, attempted action, actor, result `denied`, selection reason as

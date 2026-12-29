@@ -97,18 +97,25 @@ func requirementContractScope(info RequirementInfo) Scope {
 // validateRequirementRefs rechecks every requirement reference for tenant,
 // scope containment, shared authorization and readability. It is called from
 // the store's transactional validation callback so any failure rolls back the
-// whole mutation.
-func (s *PlanningService) validateRequirementRefs(ctx context.Context, id Identity, scope Scope, ids []uuid.UUID, tx PlanningTx) *Error {
+// whole mutation. Every association rejection writes a desensitized denial
+// audit under the caller's tenant.
+func (s *PlanningService) validateRequirementRefs(ctx context.Context, id Identity, perm Permission, scope Scope, target *ResourceMeta, ids []uuid.UUID, tx PlanningTx) *Error {
 	for _, reqID := range ids {
 		info, aerr := s.requirementInfo(ctx, tx, reqID)
 		if aerr != nil {
+			if aerr.Code != CodeInternal {
+				auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, Scope{}, target, aerr, map[string]any{"relation": "requirement"})
+			}
 			return aerr
 		}
 		reqScope := requirementContractScope(info)
 		if reqScope.TenantID != scope.TenantID {
-			return ErrNotFound()
+			assocErr := ErrNotFound()
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, reqScope, target, assocErr, map[string]any{"relation": "requirement"})
+			return assocErr
 		}
 		if aerr := ValidateAssociationScopes(scope, reqScope); aerr != nil {
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, reqScope, target, aerr, map[string]any{"relation": "requirement"})
 			return aerr
 		}
 		if s.authz != nil {
@@ -126,17 +133,23 @@ func (s *PlanningService) validateRequirementRefs(ctx context.Context, id Identi
 // validateRequirementCoverage checks scope containment for already stored
 // references during a scope change. Readability is not required for refs the
 // caller is not replacing.
-func (s *PlanningService) validateRequirementCoverage(ctx context.Context, scope Scope, ids []uuid.UUID, tx PlanningTx) *Error {
+func (s *PlanningService) validateRequirementCoverage(ctx context.Context, id Identity, perm Permission, scope Scope, target *ResourceMeta, ids []uuid.UUID, tx PlanningTx) *Error {
 	for _, reqID := range ids {
 		info, aerr := s.requirementInfo(ctx, tx, reqID)
 		if aerr != nil {
+			if aerr.Code != CodeInternal {
+				auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, Scope{}, target, aerr, map[string]any{"relation": "requirement"})
+			}
 			return aerr
 		}
 		reqScope := requirementContractScope(info)
 		if reqScope.TenantID != scope.TenantID {
-			return ErrNotFound()
+			assocErr := ErrNotFound()
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, reqScope, target, assocErr, map[string]any{"relation": "requirement"})
+			return assocErr
 		}
 		if aerr := ValidateAssociationScopes(scope, reqScope); aerr != nil {
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, reqScope, target, aerr, map[string]any{"relation": "requirement"})
 			return aerr
 		}
 	}
@@ -146,18 +159,22 @@ func (s *PlanningService) validateRequirementCoverage(ctx context.Context, scope
 // ensureExistingRequirementsReadable blocks replacement of requirement_ids
 // when the current stored set is not fully readable, preventing accidental
 // deletion of associations the caller cannot see.
-func (s *PlanningService) ensureExistingRequirementsReadable(ctx context.Context, id Identity, scope Scope, ids []uuid.UUID, tx PlanningTx) *Error {
+func (s *PlanningService) ensureExistingRequirementsReadable(ctx context.Context, id Identity, perm Permission, scope Scope, target *ResourceMeta, ids []uuid.UUID, tx PlanningTx) *Error {
 	for _, reqID := range ids {
 		info, aerr := s.requirementInfo(ctx, tx, reqID)
 		if aerr != nil {
 			if aerr.Code == CodeInternal {
 				return aerr
 			}
-			return ErrDenied("existing requirement references are not fully readable")
+			denied := ErrDenied("existing requirement references are not fully readable")
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, Scope{}, target, denied, map[string]any{"relation": "requirement"})
+			return denied
 		}
 		reqScope := requirementContractScope(info)
 		if reqScope.TenantID != scope.TenantID || ValidateAssociationScopes(scope, reqScope) != nil {
-			return ErrDenied("existing requirement references are not fully readable")
+			denied := ErrDenied("existing requirement references are not fully readable")
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, scope, reqScope, target, denied, map[string]any{"relation": "requirement"})
+			return denied
 		}
 		if s.authz != nil {
 			if _, aerr := s.authz.AuthorizeObject(ctx, id, PermRequirementRead, reqScope, requirementMeta(info)); aerr != nil {
@@ -172,7 +189,9 @@ func (s *PlanningService) ensureExistingRequirementsReadable(ctx context.Context
 }
 
 // filterReadableRequirementIDs drops references the caller cannot read or
-// that no longer belong to a valid, covered requirement scope.
+// that no longer belong to a valid, covered requirement scope. Read filtering
+// is not an association rejection: it returns a filtered read response and
+// intentionally writes no denial audit.
 func (s *PlanningService) filterReadableRequirementIDs(ctx context.Context, id Identity, scope Scope, ids []uuid.UUID) ([]uuid.UUID, *Error) {
 	if len(ids) == 0 {
 		return []uuid.UUID{}, nil
@@ -464,8 +483,9 @@ func (s *PlanningService) CreateIteration(ctx context.Context, id Identity, scop
 		Actor:   eventActorFromIdentity(id, actor),
 		TraceID: traceFromContext(ctx),
 	}
+	target := &ResourceMeta{Kind: "iteration", Subtype: "iteration", Scope: scope}
 	created, aerr := s.store.CreateIteration(ctx, iter, eventSpec, func(tx PlanningTx) *Error {
-		return s.validateRequirementRefs(ctx, id, scope, reqIDs, tx)
+		return s.validateRequirementRefs(ctx, id, PermIterationCreate, scope, target, reqIDs, tx)
 	})
 	if aerr != nil {
 		return IterationView{}, aerr
@@ -640,12 +660,17 @@ func (s *PlanningService) validateIterationUpdateTx(ctx context.Context, id Iden
 		if aerr := s.authoriseIterationUpdateTx(ctx, id, currentScope, newScope, scopeChanged); aerr != nil {
 			return aerr
 		}
+		updatePerm := PermIterationUpdate
+		if scopeRequested || scopeChanged {
+			updatePerm = PermIterationScopeChange
+		}
+		auditTarget := &ResourceMeta{ID: current.ID.String(), Kind: "iteration", Subtype: "iteration", Scope: currentScope}
 		// When scope and associations change in the same request, the new scope
 		// must cover every stored edge first, including requirements being
 		// removed and reverse release edges. An old edge outside the new scope
 		// rejects the request even when the replacement set is empty.
 		if scopeChanged {
-			if aerr := s.validateRequirementCoverage(ctx, newScope, current.RequirementIDs, tx); aerr != nil {
+			if aerr := s.validateRequirementCoverage(ctx, id, updatePerm, newScope, auditTarget, current.RequirementIDs, tx); aerr != nil {
 				return aerr
 			}
 			releases, aerr := tx.ListReleasesReferencing(ctx, current.TenantID, "iteration", iterID)
@@ -660,17 +685,19 @@ func (s *PlanningService) validateIterationUpdateTx(ctx context.Context, id Iden
 				if aerr != nil {
 					return ErrInternal()
 				}
-				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(relShared)); aerr != nil {
+				relScope := contractScopeFromShared(relShared)
+				if aerr := ValidateAssociationScopes(newScope, relScope); aerr != nil {
+					auditAssociationDenied(ctx, s.authz, nil, id, updatePerm, newScope, relScope, auditTarget, aerr, map[string]any{"relation": "edge"})
 					return aerr
 				}
 			}
 			impact.Content = len(releases)
 		}
 		if replaceRequirements {
-			if aerr := s.ensureExistingRequirementsReadable(ctx, id, currentScope, current.RequirementIDs, tx); aerr != nil {
+			if aerr := s.ensureExistingRequirementsReadable(ctx, id, updatePerm, currentScope, auditTarget, current.RequirementIDs, tx); aerr != nil {
 				return aerr
 			}
-			if aerr := s.validateRequirementRefs(ctx, id, newScope, newReqIDs, tx); aerr != nil {
+			if aerr := s.validateRequirementRefs(ctx, id, updatePerm, newScope, auditTarget, newReqIDs, tx); aerr != nil {
 				return aerr
 			}
 		}
@@ -686,7 +713,7 @@ func (s *PlanningService) validateIterationUpdateTx(ctx context.Context, id Iden
 	}, impact
 }
 
-func (s *PlanningService) validateReleaseParentTx(ctx context.Context, id Identity, relTenant uuid.UUID, relID uuid.UUID, relScope Scope, parentID *uuid.UUID, requireReadable bool, tx PlanningTx) (Scope, *Error) {
+func (s *PlanningService) validateReleaseParentTx(ctx context.Context, id Identity, perm Permission, target *ResourceMeta, relTenant uuid.UUID, relID uuid.UUID, relScope Scope, parentID *uuid.UUID, requireReadable bool, tx PlanningTx) (Scope, *Error) {
 	if parentID == nil {
 		return Scope{}, nil
 	}
@@ -696,18 +723,22 @@ func (s *PlanningService) validateReleaseParentTx(ctx context.Context, id Identi
 	parent, aerr := tx.LockReleaseForShare(ctx, *parentID)
 	if aerr != nil {
 		if aerr.Code == CodeNotFound {
-			return Scope{}, ErrNotFound()
+			assocErr := ErrNotFound()
+			auditAssociationDenied(ctx, s.authz, nil, id, perm, relScope, Scope{}, target, assocErr, map[string]any{"relation": "parent"})
+			return Scope{}, assocErr
 		}
 		return Scope{}, aerr
-	}
-	if parent.TenantID != relTenant {
-		return Scope{}, ErrNotFound()
 	}
 	parentShared, aerr := releaseSharedScope(parent)
 	if aerr != nil {
 		return Scope{}, ErrInternal()
 	}
 	parentScope := contractScopeFromShared(parentShared)
+	if parent.TenantID != relTenant {
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, nil, id, perm, relScope, parentScope, target, assocErr, map[string]any{"relation": "parent"})
+		return Scope{}, assocErr
+	}
 	// Readability is checked before scope containment so an unreadable parent
 	// in another scope is indistinguishable from a missing parent. An unchanged
 	// stored parent keeps its containment edge without blocking unrelated edits,
@@ -722,6 +753,7 @@ func (s *PlanningService) validateReleaseParentTx(ctx context.Context, id Identi
 		}
 	}
 	if aerr := ValidateAssociationScopes(relScope, parentScope); aerr != nil {
+		auditAssociationDenied(ctx, s.authz, nil, id, perm, relScope, parentScope, target, aerr, map[string]any{"relation": "parent"})
 		return Scope{}, aerr
 	}
 	return parentScope, nil
@@ -737,10 +769,11 @@ func (s *PlanningService) validateReleaseCreateTx(ctx context.Context, id Identi
 			return ErrInternal()
 		}
 		relScope := contractScopeFromShared(relShared)
-		if _, aerr := s.validateReleaseParentTx(ctx, id, rel.TenantID, rel.ID, relScope, rel.ParentID, true, tx); aerr != nil {
+		target := &ResourceMeta{Kind: "release", Subtype: "release", Scope: relScope}
+		if _, aerr := s.validateReleaseParentTx(ctx, id, PermReleaseCreate, target, rel.TenantID, rel.ID, relScope, rel.ParentID, true, tx); aerr != nil {
 			return aerr
 		}
-		_, aerr = s.validateReleaseContentRefsTx(ctx, id, rel.TenantID, relScope, rel.Content, tx)
+		_, aerr = s.validateReleaseContentRefsTx(ctx, id, rel.TenantID, relScope, rel.Content, tx, PermReleaseCreate, target)
 		return aerr
 	}
 }
@@ -785,6 +818,11 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 		if aerr := s.authoriseReleaseUpdateTx(ctx, id, currentScope, newScope, scopeChanged); aerr != nil {
 			return aerr
 		}
+		updatePerm := PermReleaseUpdate
+		if scopeRequested || scopeChanged {
+			updatePerm = PermReleaseScopeChange
+		}
+		auditTarget := &ResourceMeta{ID: current.ID.String(), Kind: "release", Subtype: "release", Scope: currentScope}
 		// When scope and content/parent change in the same request, the new
 		// scope must cover every stored edge first: old parent, old content
 		// (including items being removed) and child releases.
@@ -805,11 +843,13 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 				if aerr != nil {
 					return ErrInternal()
 				}
-				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(oldParentShared)); aerr != nil {
+				oldParentScope := contractScopeFromShared(oldParentShared)
+				if aerr := ValidateAssociationScopes(newScope, oldParentScope); aerr != nil {
+					auditAssociationDenied(ctx, s.authz, nil, id, updatePerm, newScope, oldParentScope, auditTarget, aerr, map[string]any{"relation": "edge"})
 					return aerr
 				}
 			}
-			if _, aerr := s.validateReleaseContentCoverageTx(ctx, id, current.TenantID, newScope, current.Content, tx); aerr != nil {
+			if _, aerr := s.validateReleaseContentCoverageTx(ctx, id, current.TenantID, newScope, current.Content, tx, updatePerm, auditTarget); aerr != nil {
 				return aerr
 			}
 			children, aerr = tx.ListChildReleases(ctx, current.TenantID, relID)
@@ -824,16 +864,18 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 				if aerr != nil {
 					return ErrInternal()
 				}
-				if aerr := ValidateAssociationScopes(newScope, contractScopeFromShared(childShared)); aerr != nil {
+				childScope := contractScopeFromShared(childShared)
+				if aerr := ValidateAssociationScopes(newScope, childScope); aerr != nil {
+					auditAssociationDenied(ctx, s.authz, nil, id, updatePerm, newScope, childScope, auditTarget, aerr, map[string]any{"relation": "edge"})
 					return aerr
 				}
 			}
 		}
 		if replaceContent {
-			if aerr := s.ensureExistingReleaseContentReadable(ctx, id, current.TenantID, currentScope, current.Content, tx); aerr != nil {
+			if aerr := s.ensureExistingReleaseContentReadable(ctx, id, current.TenantID, currentScope, current.Content, tx, updatePerm, auditTarget); aerr != nil {
 				return aerr
 			}
-			if _, aerr := s.validateReleaseContentRefsTx(ctx, id, current.TenantID, newScope, newContent, tx); aerr != nil {
+			if _, aerr := s.validateReleaseContentRefsTx(ctx, id, current.TenantID, newScope, newContent, tx, updatePerm, auditTarget); aerr != nil {
 				return aerr
 			}
 		}
@@ -843,10 +885,16 @@ func (s *PlanningService) validateReleaseUpdateTx(ctx context.Context, id Identi
 				return aerr
 			}
 			if aerr == nil && (oldParent.TenantID != current.TenantID || !s.canReadReleaseParent(ctx, id, oldParent)) {
+				if oldParent.TenantID != current.TenantID {
+					oldParentShared, sharedErr := releaseSharedScope(oldParent)
+					if sharedErr == nil {
+						auditAssociationDenied(ctx, s.authz, nil, id, updatePerm, newScope, contractScopeFromShared(oldParentShared), auditTarget, ErrNotFound(), map[string]any{"relation": "parent"})
+					}
+				}
 				return ErrDenied("existing parent release is not readable")
 			}
 		}
-		if _, aerr := s.validateReleaseParentTx(ctx, id, current.TenantID, relID, newScope, parentID, parentReplacement || parentChanged(oldParentID, parentID), tx); aerr != nil {
+		if _, aerr := s.validateReleaseParentTx(ctx, id, updatePerm, auditTarget, current.TenantID, relID, newScope, parentID, parentReplacement || parentChanged(oldParentID, parentID), tx); aerr != nil {
 			return aerr
 		}
 		if !scopeChanged {

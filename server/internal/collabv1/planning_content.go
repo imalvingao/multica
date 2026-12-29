@@ -177,25 +177,47 @@ func (s *PlanningService) loadReleaseContentTarget(ctx context.Context, ref Rele
 	return info, true, nil
 }
 
+// releaseContentAuditContext carries the operation permission and primary
+// target for association denial audits on write paths. Nil disables auditing
+// for read-side filtering, which returns a filtered response rather than a
+// rejection.
+type releaseContentAuditContext struct {
+	perm   Permission
+	target *ResourceMeta
+}
+
 // resolveReleaseContentRef validates tenant, scope containment and optionally
 // caller readability for one release content reference. strictReader makes a
 // missing external reader an internal error for writes; read filtering treats
-// unverifiable references as hidden.
-func (s *PlanningService) resolveReleaseContentRef(ctx context.Context, id Identity, relTenant uuid.UUID, relScope Scope, ref ReleaseContent, tx PlanningTx, requireRead, strictReader bool) (ReleaseContentInfo, bool, *Error) {
+// unverifiable references as hidden. Write paths pass audit context so
+// association rejections emit a desensitized denial audit.
+func (s *PlanningService) resolveReleaseContentRef(ctx context.Context, id Identity, relTenant uuid.UUID, relScope Scope, ref ReleaseContent, tx PlanningTx, requireRead, strictReader bool, audit *releaseContentAuditContext) (ReleaseContentInfo, bool, *Error) {
 	info, available, aerr := s.loadReleaseContentTarget(ctx, ref, tx)
 	if aerr != nil {
 		return ReleaseContentInfo{}, available, aerr
 	}
 	if !available {
 		if strictReader {
+			if audit != nil {
+				err := ErrInternal()
+				auditAssociationDenied(ctx, s.authz, nil, id, audit.perm, relScope, Scope{}, audit.target, err, map[string]any{"relation": "content"})
+				return ReleaseContentInfo{}, false, err
+			}
 			return ReleaseContentInfo{}, false, ErrInternal()
 		}
 		return ReleaseContentInfo{}, false, nil
 	}
 	if info.Scope.TenantID != relTenant.String() {
-		return ReleaseContentInfo{}, true, ErrNotFound()
+		assocErr := ErrNotFound()
+		if audit != nil {
+			auditAssociationDenied(ctx, s.authz, nil, id, audit.perm, relScope, info.Scope, audit.target, assocErr, map[string]any{"relation": "content"})
+		}
+		return ReleaseContentInfo{}, true, assocErr
 	}
 	if aerr := ValidateAssociationScopes(relScope, info.Scope); aerr != nil {
+		if audit != nil {
+			auditAssociationDenied(ctx, s.authz, nil, id, audit.perm, relScope, info.Scope, audit.target, aerr, map[string]any{"relation": "content"})
+		}
 		return ReleaseContentInfo{}, true, aerr
 	}
 	if requireRead && s.authz != nil {
@@ -209,10 +231,11 @@ func (s *PlanningService) resolveReleaseContentRef(ctx context.Context, id Ident
 // validateReleaseContentRefsTx rechecks every new/replacement release content
 // reference inside the write transaction for tenant, scope containment and
 // readability.
-func (s *PlanningService) validateReleaseContentRefsTx(ctx context.Context, id Identity, relTenant uuid.UUID, relScope Scope, content []ReleaseContent, tx PlanningTx) ([]Scope, *Error) {
+func (s *PlanningService) validateReleaseContentRefsTx(ctx context.Context, id Identity, relTenant uuid.UUID, relScope Scope, content []ReleaseContent, tx PlanningTx, perm Permission, target *ResourceMeta) ([]Scope, *Error) {
 	scopes := make([]Scope, 0, len(content))
+	audit := &releaseContentAuditContext{perm: perm, target: target}
 	for _, ref := range content {
-		info, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, relScope, ref, tx, true, true)
+		info, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, relScope, ref, tx, true, true, audit)
 		if aerr != nil {
 			return nil, aerr
 		}
@@ -224,10 +247,11 @@ func (s *PlanningService) validateReleaseContentRefsTx(ctx context.Context, id I
 // validateReleaseContentCoverageTx resolves every stored or replacement content
 // reference inside the transaction for tenant and scope containment; it is
 // used for scope-change edge coverage and impact recording.
-func (s *PlanningService) validateReleaseContentCoverageTx(ctx context.Context, id Identity, relTenant uuid.UUID, newScope Scope, content []ReleaseContent, tx PlanningTx) ([]Scope, *Error) {
+func (s *PlanningService) validateReleaseContentCoverageTx(ctx context.Context, id Identity, relTenant uuid.UUID, newScope Scope, content []ReleaseContent, tx PlanningTx, perm Permission, target *ResourceMeta) ([]Scope, *Error) {
 	scopes := make([]Scope, 0, len(content))
+	audit := &releaseContentAuditContext{perm: perm, target: target}
 	for _, ref := range content {
-		info, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, newScope, ref, tx, false, true)
+		info, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, newScope, ref, tx, false, true, audit)
 		if aerr != nil {
 			return nil, aerr
 		}
@@ -239,9 +263,10 @@ func (s *PlanningService) validateReleaseContentCoverageTx(ctx context.Context, 
 // ensureExistingReleaseContentReadable blocks replacement of the content array
 // when the stored set is not fully readable by the caller, preventing
 // accidental deletion of hidden references.
-func (s *PlanningService) ensureExistingReleaseContentReadable(ctx context.Context, id Identity, relTenant uuid.UUID, oldScope Scope, content []ReleaseContent, tx PlanningTx) *Error {
+func (s *PlanningService) ensureExistingReleaseContentReadable(ctx context.Context, id Identity, relTenant uuid.UUID, oldScope Scope, content []ReleaseContent, tx PlanningTx, perm Permission, target *ResourceMeta) *Error {
+	audit := &releaseContentAuditContext{perm: perm, target: target}
 	for _, ref := range content {
-		_, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, oldScope, ref, tx, true, true)
+		_, _, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, oldScope, ref, tx, true, true, audit)
 		if aerr == nil {
 			continue
 		}
@@ -254,11 +279,12 @@ func (s *PlanningService) ensureExistingReleaseContentReadable(ctx context.Conte
 }
 
 // filterReadableReleaseContent drops references the caller cannot read or
-// that no longer satisfy tenant/scope checks.
+// that no longer satisfy tenant/scope checks. Read filtering is not an
+// association rejection and writes no denial audit.
 func (s *PlanningService) filterReadableReleaseContent(ctx context.Context, id Identity, relTenant uuid.UUID, relScope Scope, content []ReleaseContent) ([]ReleaseContent, *Error) {
 	out := make([]ReleaseContent, 0, len(content))
 	for _, ref := range content {
-		_, available, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, relScope, ref, nil, true, false)
+		_, available, aerr := s.resolveReleaseContentRef(ctx, id, relTenant, relScope, ref, nil, true, false, nil)
 		if aerr != nil {
 			if aerr.Code == CodeInternal {
 				return nil, aerr

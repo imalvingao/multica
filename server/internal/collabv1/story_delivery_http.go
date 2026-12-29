@@ -328,7 +328,9 @@ func (s *StoryService) authorizeParentEpic(ctx context.Context, ident Identity, 
 		return withEpicNotFoundField(authErr)
 	}
 	if s.authz == nil && epic.Scope.TenantID != requested.TenantID {
-		return withEpicNotFoundField(ErrNotFound())
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermEpicRead, requested, epic.Scope, epicResourceMeta(epic), assocErr, map[string]any{"relation": "epic"})
+		return withEpicNotFoundField(assocErr)
 	}
 	return nil
 }
@@ -357,7 +359,7 @@ func (s *StoryService) loadParentEpic(ctx context.Context, ident Identity, story
 // story delivery writes. A pinned baseline remains usable after a confirmed
 // change supersedes it, as long as it was confirmed by a human (confirmed_at
 // is set) and its requirement is still readable and unarchived.
-func (s *StoryService) loadPinnedBaseline(ctx context.Context, ident Identity, baselineID string, scope Scope) (BaselineRecord, RequirementRecord, *Error) {
+func (s *StoryService) loadPinnedBaseline(ctx context.Context, ident Identity, perm Permission, baselineID string, scope Scope) (BaselineRecord, RequirementRecord, *Error) {
 	if s.Baselines == nil || s.Requirements == nil {
 		return BaselineRecord{}, RequirementRecord{}, ErrInternal()
 	}
@@ -368,13 +370,17 @@ func (s *StoryService) loadPinnedBaseline(ctx context.Context, ident Identity, b
 		}
 		return BaselineRecord{}, RequirementRecord{}, err
 	}
+	target := &ResourceMeta{Kind: "story", Subtype: "story", Scope: scope}
 	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermBaselineRead, scope, baselineResourceMeta(baseline)); authErr != nil {
 		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
 	}
 	if s.authz == nil && baseline.Scope.TenantID != scope.TenantID {
-		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermBaselineRead, scope, baseline.Scope, baselineResourceMeta(baseline), assocErr, map[string]any{"relation": "baseline"})
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(assocErr, "baseline")
 	}
 	if assocErr := ValidateAssociationScopes(scope, baseline.Scope); assocErr != nil {
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, perm, scope, baseline.Scope, target, assocErr, map[string]any{"relation": "baseline"})
 		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	pinnedStateOK := baseline.State == "confirmed" || baseline.State == "superseded"
@@ -392,12 +398,23 @@ func (s *StoryService) loadPinnedBaseline(ctx context.Context, ident Identity, b
 		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
 	}
 	if baseline.Scope.TenantID != scope.TenantID || requirement.Scope.TenantID != scope.TenantID {
-		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
+		assocErr := ErrNotFound()
+		if s.authz == nil {
+			if requirement.Scope.TenantID != scope.TenantID {
+				auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermRequirementRead, scope, requirement.Scope, requirementResourceMeta(requirement), assocErr, map[string]any{"relation": "requirement"})
+			} else {
+				auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermBaselineRead, scope, baseline.Scope, baselineResourceMeta(baseline), assocErr, map[string]any{"relation": "baseline"})
+			}
+		}
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(assocErr, "baseline")
 	}
 	if !baselineScopeMatches(baseline.Scope, requirement.Scope) {
-		return BaselineRecord{}, RequirementRecord{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+		assocErr := ErrScopeMismatch("baseline scope does not match the requirement scope")
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, perm, scope, requirement.Scope, target, assocErr, map[string]any{"relation": "baseline"})
+		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	if assocErr := ValidateAssociationScopes(scope, requirement.Scope); assocErr != nil {
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, perm, scope, requirement.Scope, target, assocErr, map[string]any{"relation": "requirement"})
 		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	if requirement.Archived() {
@@ -545,10 +562,11 @@ func (s *StoryService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if assocErr := ValidateAssociationScopes(epicRec.Scope, scope); assocErr != nil {
+		auditAssociationDenied(r.Context(), s.authz, s.Audit, ident, PermStoryCreate, scope, epicRec.Scope, &ResourceMeta{Kind: "story", Subtype: "story", Scope: scope}, assocErr, map[string]any{"relation": "epic"})
 		WriteError(w, r, assocErr)
 		return
 	}
-	baseline, requirement, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope)
+	baseline, requirement, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryCreate, epicRec.BaselineID, epicRec.Scope)
 	if baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
@@ -961,12 +979,15 @@ func (s *StoryService) validateIterationForStory(ctx context.Context, ident Iden
 		}
 		return Iteration{}, err
 	}
-	if iter.TenantID.String() != requested.TenantID {
-		return Iteration{}, ErrNotFoundWithField("iteration", "iteration not found")
-	}
 	meta, metaErr := iterationMetaFor(iter)
 	if metaErr != nil {
 		return Iteration{}, metaErr
+	}
+	target := &ResourceMeta{Kind: "story", Subtype: "story", Scope: storyScope}
+	if iter.TenantID.String() != requested.TenantID {
+		assocErr := ErrNotFoundWithField("iteration", "iteration not found")
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, requested, meta.Scope, target, assocErr, map[string]any{"relation": "iteration"})
+		return Iteration{}, assocErr
 	}
 	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermIterationRead, requested, meta); authErr != nil {
 		if authErr.Code == CodeNotFound {
@@ -975,10 +996,13 @@ func (s *StoryService) validateIterationForStory(ctx context.Context, ident Iden
 		return Iteration{}, authErr
 	}
 	if s.authz == nil && meta.Scope.TenantID != storyScope.TenantID {
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, storyScope, meta.Scope, target, assocErr, map[string]any{"relation": "iteration"})
 		return Iteration{}, ErrNotFoundWithField("iteration", "iteration not found")
 	}
 	if assocErr := ValidateAssociationScopes(meta.Scope, storyScope); assocErr != nil {
 		assocErr.Field = "iteration"
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, requested, meta.Scope, target, assocErr, map[string]any{"relation": "iteration"})
 		return Iteration{}, assocErr
 	}
 	if iter.ArchivedAt != nil {
@@ -1002,12 +1026,15 @@ func (s *StoryService) validateReleaseForStory(ctx context.Context, ident Identi
 		}
 		return Release{}, err
 	}
-	if rel.TenantID.String() != requested.TenantID {
-		return Release{}, ErrNotFoundWithField("release", "release not found")
-	}
 	meta, metaErr := releaseMetaFor(rel)
 	if metaErr != nil {
 		return Release{}, metaErr
+	}
+	target := &ResourceMeta{Kind: "story", Subtype: "story", Scope: storyScope}
+	if rel.TenantID.String() != requested.TenantID {
+		assocErr := ErrNotFoundWithField("release", "release not found")
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, requested, meta.Scope, target, assocErr, map[string]any{"relation": "release"})
+		return Release{}, assocErr
 	}
 	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermReleaseRead, requested, meta); authErr != nil {
 		if authErr.Code == CodeNotFound {
@@ -1016,10 +1043,13 @@ func (s *StoryService) validateReleaseForStory(ctx context.Context, ident Identi
 		return Release{}, authErr
 	}
 	if s.authz == nil && meta.Scope.TenantID != storyScope.TenantID {
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, storyScope, meta.Scope, target, assocErr, map[string]any{"relation": "release"})
 		return Release{}, ErrNotFoundWithField("release", "release not found")
 	}
 	if assocErr := ValidateAssociationScopes(meta.Scope, storyScope); assocErr != nil {
 		assocErr.Field = "release"
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermStoryUpdate, requested, meta.Scope, target, assocErr, map[string]any{"relation": "release"})
 		return Release{}, assocErr
 	}
 	if rel.ArchivedAt != nil {
@@ -1183,7 +1213,7 @@ func (s *StoryService) handleLinks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, storyArchivedError())
 		return
 	}
-	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryUpdate, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
 	}
@@ -1330,7 +1360,7 @@ func (s *StoryService) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, storyArchivedError())
 		return
 	}
-	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
+	if _, _, baseErr := s.loadPinnedBaseline(r.Context(), ident, PermStoryDispatch, epicRec.BaselineID, epicRec.Scope); baseErr != nil {
 		WriteError(w, r, baseErr)
 		return
 	}
