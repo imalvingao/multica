@@ -1,12 +1,42 @@
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { SENSITIVE_ENV_PATTERN, scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { multicaTerminalEnvironment } from './task-env.js'
 
 /** The one credential name Multica forwards through DSH's scrub. */
 const TASK_TOKEN_KEY = 'MULTICA_TOKEN'
+
+/**
+ * Electron switches to Node mode when this variable is present. DSH's CLI
+ * wrapper sets it for its own process (`ELECTRON_RUN_AS_NODE=1 exec ...`), so
+ * every child spawned by the runtime would otherwise inherit it and a desktop
+ * application launched from an agent shell would exit silently.
+ */
+const ELECTRON_RUN_AS_NODE_KEY = 'ELECTRON_RUN_AS_NODE'
+
+/** The subset of a subprocess spawn spec this module rewrites. */
+export interface SubprocessSpec {
+  env?: Record<string, string | undefined>
+  [key: string]: unknown
+}
+
+type SubprocessSpawn = (spec: SubprocessSpec) => unknown
+
+/** The prototype surface patched on a local subprocess runtime. */
+export interface SanitizableRuntime {
+  prototype: {
+    spawn?: SubprocessSpawn
+    spawnTerminal?: SubprocessSpawn
+  }
+}
+
+/** The slice of `@deepseek-ai/dsh-subprocess-local` this module patches. */
+interface SubprocessRuntimeModule {
+  LocalSubprocessRuntime?: SanitizableRuntime
+  default?: SanitizableRuntime
+}
 
 /** The slice of `@deepseek-ai/dsh-subprocess` this module patches and probes. */
 interface ScrubModule {
@@ -20,6 +50,12 @@ export interface TerminalEnvironmentReport {
   patched: number
   /** Whether the task token survives the scrub DSH is going to apply. */
   forwarded: boolean
+}
+
+/** What {@link installElectronRunAsNodeSanitizer} actually achieved. */
+export interface ElectronRunAsNodeSanitizationReport {
+  /** How many distinct local subprocess runtime prototypes strip the variable. */
+  patched: number
 }
 
 /**
@@ -95,6 +131,135 @@ async function hostScrubModule(entrypoint: string | undefined): Promise<ScrubMod
   } catch {
     return undefined
   }
+}
+
+/**
+ * Remove Electron's Node-mode switch from a spawn spec's environment.
+ *
+ * A tombstone is deliberate rather than an omitted key: DSH merges the spec's
+ * explicit environment over `scrubbedParentEnv()` inside `targetEnvironment`
+ * (and filters undefined values afterwards). Setting the key to `undefined`
+ * therefore cancels an inherited value from the runtime process while leaving
+ * every unrelated ambient and explicit variable untouched. Deleting it from
+ * `process.env` or from the scrub itself is not safe: DSH launches its own
+ * containment runner through the current Electron executable on some
+ * platforms, and that runner requires `ELECTRON_RUN_AS_NODE=1`.
+ * @param spec - the spawn request handed to the local subprocess runtime.
+ * @returns a copy of the spec whose environment tombstones the variable.
+ */
+function sanitizeSubprocessSpec(spec: SubprocessSpec): SubprocessSpec {
+  const env: Record<string, string | undefined> = {}
+  for (const [key, value] of Object.entries(spec.env ?? {})) {
+    if (key.toUpperCase() === ELECTRON_RUN_AS_NODE_KEY) continue
+    env[key] = value
+  }
+  env[ELECTRON_RUN_AS_NODE_KEY] = undefined
+  return { ...spec, env }
+}
+
+/**
+ * Strip `ELECTRON_RUN_AS_NODE` from every child spawned through each supplied
+ * local subprocess runtime, including PTY terminals.
+ *
+ * Patching the prototype (not a service instance) matters for the same reason
+ * as the scrub exemption above: agent-local PTY realms resolve the subprocess
+ * service through a scoped proxy, and every instance of a loaded runtime class
+ * shares its prototype. The wrapper sits at the `spawn`/`spawnTerminal`
+ * boundary rather than changing the ambient scrub, so DSH's internal runner
+ * still receives the variable it needs. Instances are deduplicated by
+ * prototype identity so multiple resolutions of the same module are safe.
+ * @param runtimes - runtime classes to patch; duplicates are patched once.
+ * @returns the prototype count and a disposer restoring every patched method.
+ */
+export function sanitizeElectronRunAsNodeOn(
+  runtimes: Iterable<SanitizableRuntime>,
+): { patched: number, dispose: () => void } {
+  const prototypes = new Map<object, SanitizableRuntime['prototype']>()
+  for (const runtime of runtimes) {
+    if (runtime?.prototype !== undefined) prototypes.set(runtime.prototype, runtime.prototype)
+  }
+  const disposers: (() => void)[] = []
+  const patchedPrototypes = new Set<object>()
+  for (const prototype of prototypes.values()) {
+    for (const method of ['spawn', 'spawnTerminal'] as const) {
+      const original = prototype[method]
+      if (typeof original !== 'function') continue
+      const wrapped = function (this: unknown, spec: SubprocessSpec): unknown {
+        return original.call(this, sanitizeSubprocessSpec(spec))
+      } as SubprocessSpawn
+      prototype[method] = wrapped
+      patchedPrototypes.add(prototype)
+      disposers.push(() => {
+        if (prototype[method] === wrapped) prototype[method] = original
+      })
+    }
+  }
+  return {
+    patched: patchedPrototypes.size,
+    dispose: () => {
+      for (const dispose of disposers) dispose()
+    },
+  }
+}
+
+/**
+ * Import every reachable copy of `@deepseek-ai/dsh-subprocess-local`.
+ *
+ * DSH's launcher copy is resolved from its entrypoint; the plugin's own
+ * resolution chain is included as well because a local installation may carry
+ * a second copy. In the DSH desktop runtime both resolve to the code the host
+ * actually loaded.
+ * @param entrypoint - the launcher script, normally `process.argv[1]`.
+ * @returns every loaded runtime module.
+ */
+async function subprocessRuntimeModules(
+  entrypoint: string | undefined,
+): Promise<SubprocessRuntimeModule[]> {
+  const bases: string[] = []
+  if (entrypoint !== undefined && entrypoint.trim() !== '') {
+    try {
+      bases.push(realpathSync(entrypoint))
+    } catch {
+      // A missing or unreadable launcher simply yields no host resolution.
+    }
+  }
+  bases.push(fileURLToPath(import.meta.url))
+
+  const seen = new Set<string>()
+  const modules: SubprocessRuntimeModule[] = []
+  for (const base of bases) {
+    try {
+      const specifier = createRequire(base).resolve('@deepseek-ai/dsh-subprocess-local')
+      if (seen.has(specifier)) continue
+      seen.add(specifier)
+      modules.push(await import(pathToFileURL(specifier).href) as SubprocessRuntimeModule)
+    } catch {
+      // The package is optional for non-DSH hosts and older DSH versions.
+    }
+  }
+  return modules
+}
+
+/**
+ * Keep `ELECTRON_RUN_AS_NODE` out of shell and PTY subprocesses launched by
+ * the DSH runtime, on every reachable local subprocess runtime copy.
+ * @param ctx - the Cordis context whose disposal restores the runtime methods.
+ * @param entrypoint - the launcher script to resolve DSH's own copy from.
+ * @returns how many runtime prototypes were patched.
+ */
+export async function installElectronRunAsNodeSanitizer(
+  ctx: Context,
+  entrypoint: string | undefined = process.argv[1],
+): Promise<ElectronRunAsNodeSanitizationReport> {
+  const modules = await subprocessRuntimeModules(entrypoint)
+  const runtimes: SanitizableRuntime[] = []
+  for (const module of modules) {
+    const runtime = module.LocalSubprocessRuntime ?? module.default
+    if (runtime !== undefined) runtimes.push(runtime)
+  }
+  const { patched, dispose } = sanitizeElectronRunAsNodeOn(runtimes)
+  ctx.effect(() => dispose, 'multica electron run-as-node sanitization')
+  return { patched }
 }
 
 /**
