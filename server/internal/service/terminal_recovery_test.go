@@ -386,6 +386,7 @@ func TestSkipGenericTerminalRecovery(t *testing.T) {
 		{name: "no issue", task: db.AgentTaskQueue{AgentID: agentID, Status: "failed"}, skip: true},
 		{name: "no agent", task: db.AgentTaskQueue{IssueID: issueID, Status: "failed"}, skip: true},
 		{name: "delegated failure keeps legacy recovery", task: db.AgentTaskQueue{IssueID: issueID, AgentID: agentID, Status: "failed", DelegatedFromTaskID: otherAgent}, skip: true},
+		{name: "queued expired before start", task: db.AgentTaskQueue{IssueID: issueID, AgentID: agentID, Status: "failed", FailureReason: pgtype.Text{String: "queued_expired", Valid: true}}, skip: true},
 		{name: "cancelled delegated task can use generic recovery", task: db.AgentTaskQueue{IssueID: issueID, AgentID: agentID, Status: "cancelled", DelegatedFromTaskID: otherAgent}, skip: false},
 		{name: "delegated_failure recovery run", task: db.AgentTaskQueue{IssueID: issueID, AgentID: agentID, Status: "failed", TriggerEvidenceKind: pgtype.Text{String: "delegated_failure", Valid: true}}, skip: true},
 		{name: "autopilot run", task: db.AgentTaskQueue{IssueID: issueID, AgentID: agentID, Status: "failed", AutopilotRunID: otherAgent}, skip: true},
