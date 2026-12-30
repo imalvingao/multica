@@ -1,6 +1,7 @@
 package collabv1
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -567,5 +568,105 @@ func TestDefaultSplitPolicyConfigIsFreshCopy(t *testing.T) {
 	second := DefaultSplitPolicyConfig()
 	if _, ok := second.StoryToEpic["custom"]; ok {
 		t.Fatal("DefaultSplitPolicyConfig returned shared map state")
+	}
+}
+
+// TestSplitOptionsAvailabilitySamples validates the additive split.v1
+// availability fields while keeping the frozen options_response.json sample
+// untouched. agent_available is always emitted as a JSON boolean; only
+// agent_unavailable_reason may be omitted when the layer is available.
+func TestSplitOptionsAvailabilitySamples(t *testing.T) {
+	// The frozen sample remains decodable without the additive fields.
+	var frozen SplitOptionsResponse
+	if err := DecodeStrict(readSplitSample(t, "options_response.json"), &frozen); err != nil {
+		t.Fatalf("decode frozen options sample: %+v", err)
+	}
+	if len(frozen.Steps) != 3 {
+		t.Fatalf("frozen options steps = %+v", frozen.Steps)
+	}
+
+	samples := []struct {
+		file        string
+		available   bool
+		reason      string
+		hasDefaults bool
+	}{
+		{"options_response_agent_available.json", true, "", true},
+		{"options_response_agent_disabled.json", false, "NO_ELIGIBLE_AGENT", false},
+	}
+	for _, tc := range samples {
+		t.Run(tc.file, func(t *testing.T) {
+			raw := readSplitSample(t, tc.file)
+			var options SplitOptionsResponse
+			if err := DecodeStrict(raw, &options); err != nil {
+				t.Fatalf("decode %s: %+v", tc.file, err)
+			}
+			if !options.Allowed || len(options.Steps) != 3 {
+				t.Fatalf("%s allowed=%v steps=%+v", tc.file, options.Allowed, options.Steps)
+			}
+			for _, step := range options.Steps {
+				if step.AgentAvailable != tc.available {
+					t.Fatalf("%s step %s agent_available=%v, want %v", tc.file, step.Kind, step.AgentAvailable, tc.available)
+				}
+				if step.AgentUnavailableReason != tc.reason {
+					t.Fatalf("%s step %s reason=%q, want %q", tc.file, step.Kind, step.AgentUnavailableReason, tc.reason)
+				}
+				if tc.hasDefaults != (step.DefaultAgentID != nil) {
+					t.Fatalf("%s step %s default_agent_id=%v, want defaults=%v", tc.file, step.Kind, step.DefaultAgentID, tc.hasDefaults)
+				}
+				if !step.ManualAllowed {
+					t.Fatalf("%s step %s must keep manual fallback", tc.file, step.Kind)
+				}
+			}
+			// Verify the wire shape: agent_available is always present, and the
+			// reason is emitted only for unavailable layers.
+			var wire struct {
+				Steps []map[string]json.RawMessage `json:"steps"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatalf("decode %s wire: %v", tc.file, err)
+			}
+			for _, step := range wire.Steps {
+				available, ok := step["agent_available"]
+				if !ok {
+					t.Fatalf("%s step missing agent_available: %+v", tc.file, step)
+				}
+				var got bool
+				if err := json.Unmarshal(available, &got); err != nil || got != tc.available {
+					t.Fatalf("%s agent_available raw=%s err=%v, want %v", tc.file, available, err, tc.available)
+				}
+				_, hasReason := step["agent_unavailable_reason"]
+				if hasReason != (tc.reason != "") {
+					t.Fatalf("%s reason presence=%v, want %v: %+v", tc.file, hasReason, tc.reason != "", step)
+				}
+			}
+		})
+	}
+
+	// Marshaling a disabled step always emits agent_available:false even when
+	// the zero value is used, while the empty reason stays omitted.
+	encoded, err := json.Marshal(SplitOptionsResponse{
+		Blockers: []SplitBlocker{},
+		Steps:    []SplitOptionStep{{Kind: SplitKindEpic}},
+		Prefill:  map[string]any{},
+		Existing: []SplitExisting{},
+	})
+	if err != nil {
+		t.Fatalf("marshal options response: %v", err)
+	}
+	var wire struct {
+		Steps []map[string]json.RawMessage `json:"steps"`
+	}
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		t.Fatalf("decode marshaled options: %v", err)
+	}
+	if len(wire.Steps) != 1 {
+		t.Fatalf("marshaled steps = %+v", wire.Steps)
+	}
+	if got, ok := wire.Steps[0]["agent_available"]; !ok || string(got) != "false" {
+		t.Fatalf("agent_available = %s (present=%v), want false", got, ok)
+	}
+	if _, ok := wire.Steps[0]["agent_unavailable_reason"]; ok {
+		t.Fatalf("empty agent_unavailable_reason must be omitted: %+v", wire.Steps[0])
 	}
 }

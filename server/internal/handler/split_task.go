@@ -154,16 +154,16 @@ func (h *Handler) buildSplitCandidateClaimResponse(r *http.Request, task *db.Age
 			taskfailure.ReasonInvalidTaskIdentity,
 			"error_split_attempt_link", http.StatusConflict, "split attempt is missing, cancelled, superseded or linked to another task")
 	}
-	guard := &collabv1.SplitClaimGuard{
-		Directory:  collabv1.NewPGSplitAgentDirectory(h.DB),
-		Capability: collabv1.NewPGSplitAgentCapabilityChecker(h.DB),
-		Config:     collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
-		DB:         h.DB,
-	}
+	guard := collabv1.NewPGSplitClaimGuard(h.DB, h.TxStarter, h.splitClaimAuthorizer())
 	claimErr := guard.AuthorizeClaim(ctx, collabv1.SplitClaimInput{
 		TenantID:    sc.TenantID,
 		WorkspaceID: sc.WorkspaceID,
 		ProjectID:   sc.ProjectID,
+		ScopeKind:   sc.ScopeKind,
+		ScopeKey:    sc.ScopeKey,
+		BatchID:     sc.BatchID,
+		Step:        sc.Step,
+		Attempt:     sc.Attempt,
 		AgentID:     uuidToString(agent.ID),
 		InitiatorID: uuidToString(task.OriginatorUserID),
 	})
@@ -175,9 +175,9 @@ func (h *Handler) buildSplitCandidateClaimResponse(r *http.Request, task *db.Age
 			return resp, nil, nil, 0, 0, &claimBuildFailure{outcome: "error_split_claim_check", status: http.StatusInternalServerError, message: "failed to verify split eligibility"}
 		}
 		return resp, nil, nil, 0, 0, h.failClaimedTaskBeforeLaunch(ctx, task,
-			"The selected agent or initiator is no longer eligible for restricted split generation. Reselect an agent and try again.",
+			"The split source, step permission, selected agent or initiator is no longer eligible for restricted split generation. Refresh the split and try again.",
 			taskfailure.ReasonRuntimeAccessDenied,
-			"error_split_agent_revoked", http.StatusForbidden, "split agent eligibility or initiator membership revoked")
+			"error_split_agent_revoked", http.StatusForbidden, "split source, step, agent eligibility or initiator membership revoked")
 	}
 
 	resp.SplitCandidate = cloneSplitCandidateContext(sc)
@@ -195,6 +195,23 @@ func (h *Handler) buildSplitCandidateClaimResponse(r *http.Request, task *db.Age
 		RuntimeConfig: runtimeConfig,
 	}
 	return resp, []pgtype.UUID{}, nil, 0, 0, nil
+}
+
+// splitClaimAuthorizer reuses the mounted collaboration authorizer when the
+// domain is registered, and otherwise builds the same PostgreSQL-backed
+// authorizer so claim-time source and step checks always run through B7.
+func (h *Handler) splitClaimAuthorizer() *collabv1.Authorizer {
+	if h.CollabV1 != nil {
+		if authz := h.CollabV1.Authorizer(); authz != nil {
+			return authz
+		}
+	}
+	return &collabv1.Authorizer{
+		Directory:    collabv1.NewPGDirectory(h.DB),
+		Policies:     collabv1.NewPGPolicyStore(h.DB),
+		Audit:        collabv1.NewDBAuditSink(h.DB),
+		TenantModeOn: true,
+	}
 }
 
 func (h *Handler) requeueSplitClaimAfterBuildError(ctx context.Context, task *db.AgentTaskQueue) {

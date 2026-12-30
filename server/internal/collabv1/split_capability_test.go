@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,41 @@ func (r splitStubRow) Scan(dest ...any) error {
 	return nil
 }
 
+type splitStubBatchRow struct {
+	values [7]string
+	err    error
+}
+
+func (r splitStubBatchRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) != len(r.values) {
+		return errors.New("unexpected batch scan destination count")
+	}
+	for i := range dest {
+		p, ok := dest[i].(*string)
+		if !ok {
+			return errors.New("unexpected batch scan destination type")
+		}
+		*p = r.values[i]
+	}
+	return nil
+}
+
 type splitStubDB struct {
 	memberExists bool
+	batch        splitStubBatchRow
+	batchMissing bool
 	err          error
+}
+
+type splitClaimSourceStub struct {
+	err *Error
+}
+
+func (s *splitClaimSourceStub) AuthorizeClaimSource(context.Context, Identity, string, string, string) *Error {
+	return s.err
 }
 
 func (s *splitStubDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
@@ -39,7 +72,13 @@ func (s *splitStubDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errors.New("not supported")
 }
 
-func (s *splitStubDB) QueryRow(context.Context, string, ...any) pgx.Row {
+func (s *splitStubDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	if strings.Contains(sql, "FROM collab.split_batch") {
+		if s.batchMissing {
+			return splitStubBatchRow{err: pgx.ErrNoRows}
+		}
+		return s.batch
+	}
 	return splitStubRow{exists: s.memberExists, err: s.err}
 }
 
@@ -237,7 +276,6 @@ func TestSplitOptionsCapabilityPortUnavailableIsReported(t *testing.T) {
 func TestSplitClaimGuardRevocation(t *testing.T) {
 	tenant := testUUID(t, 50300)
 	workspace := testUUID(t, 50301)
-	project := testUUID(t, 50302)
 	initiator := testUUID(t, 50303)
 	otherOwner := testUUID(t, 50304)
 
@@ -286,10 +324,21 @@ func TestSplitClaimGuardRevocation(t *testing.T) {
 		BannedAgents:  []string{banned},
 		BannedGroups:  []string{explicitBannedGroup},
 	})
-	db := &splitStubDB{memberExists: true}
-	guard := &SplitClaimGuard{Directory: dir, Capability: capability, Config: cfg, DB: db}
+	batchID := testUUID(t, 50350)
+	sourceID := testUUID(t, 50351)
+	source := &splitClaimSourceStub{}
+	db := &splitStubDB{
+		memberExists: true,
+		batch: splitStubBatchRow{values: [7]string{
+			"workspace", workspace, "", workspace, initiator, SplitSourceRequirement, sourceID,
+		}},
+	}
+	guard := &SplitClaimGuard{Directory: dir, Capability: capability, Config: cfg, Source: source, DB: db}
 	input := func(agentID string) SplitClaimInput {
-		return SplitClaimInput{TenantID: tenant, WorkspaceID: workspace, ProjectID: project, AgentID: agentID, InitiatorID: initiator}
+		return SplitClaimInput{
+			TenantID: tenant, WorkspaceID: workspace, ScopeKind: "workspace", ScopeKey: workspace,
+			BatchID: batchID, Step: SplitKindEpic, Attempt: 1, AgentID: agentID, InitiatorID: initiator,
+		}
 	}
 	if err := guard.AuthorizeClaim(context.Background(), input(allowed)); err != nil {
 		t.Fatalf("eligible agent denied: %+v", err)
@@ -315,6 +364,30 @@ func TestSplitClaimGuardRevocation(t *testing.T) {
 		}
 	}
 
+	// Losing read access to the source while retaining workspace membership
+	// blocks dispatch even though the agent is still eligible.
+	source.err = ErrNotFound()
+	if err := guard.AuthorizeClaim(context.Background(), input(allowed)); err == nil || err.Code != CodeNotFound {
+		t.Fatalf("revoked source err = %+v, want NOT_FOUND", err)
+	}
+	// Losing the step permission also blocks dispatch.
+	source.err = ErrDenied("permission denied: epic.create")
+	if err := guard.AuthorizeClaim(context.Background(), input(allowed)); err == nil || err.Code != CodeDenied {
+		t.Fatalf("revoked step permission err = %+v, want DENIED", err)
+	}
+	source.err = nil
+	// A mismatched task context cannot substitute its own source/scope; the
+	// batch row is authoritative.
+	badScope := input(allowed)
+	badScope.ScopeKey = testUUID(t, 50352)
+	if err := guard.AuthorizeClaim(context.Background(), badScope); err == nil || err.Code != CodeDenied {
+		t.Fatalf("scope mismatch err = %+v, want DENIED", err)
+	}
+	badInitiator := input(allowed)
+	badInitiator.InitiatorID = otherOwner
+	if err := guard.AuthorizeClaim(context.Background(), badInitiator); err == nil || err.Code != CodeDenied {
+		t.Fatalf("initiator mismatch err = %+v, want DENIED", err)
+	}
 	db.memberExists = false
 	if err := guard.AuthorizeClaim(context.Background(), input(allowed)); err == nil || err.Code != CodeDenied {
 		t.Fatalf("removed initiator err = %+v, want DENIED", err)
@@ -325,6 +398,11 @@ func TestSplitClaimGuardRevocation(t *testing.T) {
 		t.Fatalf("member lookup error = %+v, want INTERNAL", err)
 	}
 	db.err = nil
+	db.batchMissing = true
+	if err := guard.AuthorizeClaim(context.Background(), input(allowed)); err == nil || err.Code != CodeDenied {
+		t.Fatalf("missing batch err = %+v, want DENIED", err)
+	}
+	db.batchMissing = false
 	if err := guard.AuthorizeClaim(context.Background(), SplitClaimInput{TenantID: "bad"}); err == nil || err.Code != CodeInvalidField {
 		t.Fatalf("invalid input err = %+v, want INVALID_FIELD", err)
 	}

@@ -399,6 +399,30 @@ func (g *SplitGuard) userCanBeAssigned(ctx context.Context, ident Identity, src 
 	return g.Authz.CandidateAllowed(ctx, src.Scope.TenantID, userID, readPerm, src.Scope)
 }
 
+// AuthorizeClaimSource revalidates the current source read permission and
+// the target step permission for a split candidate claim. It recovers the
+// source from the server-side batch, loads the current source header through
+// the B7 resolver, and runs the same source/step authorization path as split
+// writes. A source that disappeared, changed scope or lost read/step
+// permission is denied before any candidate input is dispatched.
+func (g *SplitGuard) AuthorizeClaimSource(ctx context.Context, ident Identity, sourceKind, sourceID, step string) *Error {
+	if g == nil || g.Resolver == nil || g.Authz == nil {
+		return ErrInternal()
+	}
+	base, err := g.Resolver.LoadBase(ctx, ident, sourceKind, sourceID)
+	if err != nil {
+		return err
+	}
+	// Claim dispatch checks source/step authorization only; issue creation is
+	// deferred to the confirm slice, so the issue port gate does not apply here.
+	return g.AuthorizeWrite(ctx, ident, SplitWriteInput{
+		Source:         &base,
+		Steps:          []SplitStep{{Kind: step}},
+		IssueSupported: true,
+		Operation:      "split_claim",
+	})
+}
+
 // AuthorizeDraftMutation enforces the initiator-only human draft rule for
 // editing, generating, cancelling and confirming a batch. Agents and any user
 // other than the recorded human initiator are rejected with an audited denial

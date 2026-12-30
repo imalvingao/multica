@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -258,53 +259,156 @@ func (c *MemorySplitAgentCapabilityChecker) SupportsRestrictedTask(_ context.Con
 }
 
 // SplitClaimInput is the trusted identity of a claimed split candidate task.
+// BatchID/Step/Attempt identify the associated attempt; the batch row is the
+// authoritative source of the source object, initiator and scope.
 type SplitClaimInput struct {
 	TenantID    string
 	WorkspaceID string
 	ProjectID   string
+	ScopeKind   string
+	ScopeKey    string
+	BatchID     string
+	Step        string
+	Attempt     int
 	AgentID     string
 	InitiatorID string
 }
 
-// SplitClaimGuard revalidates Agent eligibility, workspace configuration and
-// initiator membership right before a split candidate run is dispatched. It is
-// the claim-time half of the "revocation blocks the run" requirement.
+// SplitClaimSourceAuthorizer revalidates the current source read permission
+// and step permission for a claim. SplitGuard implements it through the B7
+// resolver and authorization path.
+type SplitClaimSourceAuthorizer interface {
+	AuthorizeClaimSource(ctx context.Context, ident Identity, sourceKind, sourceID, step string) *Error
+}
+
+// SplitClaimGuard revalidates the associated batch, current source/step
+// permissions, Agent eligibility, workspace configuration and initiator
+// membership right before a split candidate run is dispatched. It is the
+// claim-time half of the "revocation blocks the run" requirement.
 type SplitClaimGuard struct {
 	Directory    SplitAgentDirectory
 	Capability   SplitAgentCapabilityChecker
 	Config       SplitWorkspaceConfigReader
+	Source       SplitClaimSourceAuthorizer
 	BannedAgents []string
 	BannedGroups []string
 	DB           PGExecutor
 }
 
-// AuthorizeClaim returns nil only when the Agent is still an eligible
-// restricted-task candidate for the initiator and the initiator is still an
-// active workspace member.
+// loadClaimBatch loads the trusted source, actor and scope from the batch row.
+// The task context only supplies identifiers; any mismatch with the batch is
+// denied rather than trusted.
+func (g *SplitClaimGuard) loadClaimBatch(ctx context.Context, in SplitClaimInput) (splitClaimBatch, *Error) {
+	if g == nil || g.DB == nil {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	var (
+		scopeKind, workspaceID, projectID, scopeKey, actor, sourceKind, sourceID string
+	)
+	err := g.DB.QueryRow(ctx, `
+		SELECT scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''),
+		       scope_key::text, actor::text, source_kind, source_id::text
+		FROM collab.split_batch
+		WHERE id = $1::uuid AND tenant_id = $2::uuid
+	`, in.BatchID, in.TenantID).Scan(&scopeKind, &workspaceID, &projectID, &scopeKey, &actor, &sourceKind, &sourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return splitClaimBatch{}, ErrDenied("split batch is not available for this claim")
+	}
+	if err != nil {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	scope := Scope{Kind: ScopeKind(scopeKind), TenantID: in.TenantID, WorkspaceID: workspaceID, ProjectID: projectID}
+	if scope.Validate() != nil || scope.ScopeKey() != scopeKey {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	if in.ScopeKind != string(scope.Kind) || in.ScopeKey != scope.ScopeKey() || in.ProjectID != scope.ProjectID {
+		return splitClaimBatch{}, ErrDenied("split claim scope does not match its batch")
+	}
+	if scope.Kind != ScopeKindTenant && in.WorkspaceID != scope.WorkspaceID {
+		return splitClaimBatch{}, ErrDenied("split claim workspace does not match its batch")
+	}
+	if scope.Kind == ScopeKindTenant && in.WorkspaceID == "" {
+		return splitClaimBatch{}, ErrInvalidField("workspace_id", "split claim workspace is required")
+	}
+	if !ValidUUID(actor) {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	if in.InitiatorID != "" && in.InitiatorID != actor {
+		return splitClaimBatch{}, ErrDenied("split initiator does not match the batch actor")
+	}
+	if sourceKind != SplitSourceRequirement && sourceKind != SplitSourceEpic && sourceKind != SplitSourceStory {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	if !ValidUUID(sourceID) {
+		return splitClaimBatch{}, ErrInternal()
+	}
+	return splitClaimBatch{Scope: scope, Actor: actor, SourceKind: sourceKind, SourceID: sourceID}, nil
+}
+
+type splitClaimBatch struct {
+	Scope      Scope
+	Actor      string
+	SourceKind string
+	SourceID   string
+}
+
+// AuthorizeClaim returns nil only when the associated batch still authorizes
+// the initiator to read the current source and perform the step, the Agent is
+// still an eligible restricted-task candidate for the batch scope, and the
+// initiator is still an active workspace member.
 func (g *SplitClaimGuard) AuthorizeClaim(ctx context.Context, in SplitClaimInput) *Error {
 	if g == nil || g.Directory == nil || g.DB == nil {
 		return ErrInternal()
 	}
-	if !ValidUUID(in.TenantID) || !ValidUUID(in.WorkspaceID) || !ValidUUID(in.AgentID) || !ValidUUID(in.InitiatorID) {
+	if !ValidUUID(in.TenantID) || !ValidUUID(in.WorkspaceID) || !ValidUUID(in.AgentID) ||
+		!ValidUUID(in.InitiatorID) || !ValidUUID(in.BatchID) || in.Attempt < 1 || !validSplitKind(in.Step) {
 		return ErrInvalidField("agent_id", "split claim identity is invalid")
 	}
-	candidates, dirErr := g.Directory.ListSplitAgents(ctx, in.TenantID, in.WorkspaceID)
+	batch, batchErr := g.loadClaimBatch(ctx, in)
+	if batchErr != nil {
+		return batchErr
+	}
+	// The batch actor is the trusted human initiator. Re-check the current
+	// source read permission and the target step permission through B7 before
+	// any candidate input can leave the server.
+	if g.Source == nil {
+		return ErrInternal()
+	}
+	ident := Identity{
+		TenantID:        batch.Scope.TenantID,
+		UserID:          batch.Actor,
+		EffectiveUserID: batch.Actor,
+		ActorType:       authz.ActorUser,
+		Source:          authz.SourceJWT,
+	}
+	if err := g.Source.AuthorizeClaimSource(ctx, ident, batch.SourceKind, batch.SourceID, in.Step); err != nil {
+		return err
+	}
+	workspaceID := batch.Scope.WorkspaceID
+	if workspaceID == "" {
+		workspaceID = in.WorkspaceID
+	}
+	projectID := ""
+	if batch.Scope.Kind == ScopeKindProject {
+		projectID = batch.Scope.ProjectID
+	}
+	candidates, dirErr := g.Directory.ListSplitAgents(ctx, batch.Scope.TenantID, workspaceID)
 	if dirErr != nil {
 		return dirErr
 	}
 	cfg := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
 	if g.Config != nil {
-		loaded, cfgErr := g.Config.LoadSplitWorkspaceConfig(ctx, in.TenantID, in.WorkspaceID)
+		loaded, cfgErr := g.Config.LoadSplitWorkspaceConfig(ctx, batch.Scope.TenantID, workspaceID)
 		if cfgErr != nil {
 			return cfgErr
 		}
 		cfg = loaded
 	}
 	eligible, err := FilterSplitAgents(ctx, candidates, SplitDirectoryFilter{
-		TenantID:       in.TenantID,
-		WorkspaceID:    in.WorkspaceID,
-		ViewerID:       in.InitiatorID,
-		ProjectID:      in.ProjectID,
+		TenantID:       batch.Scope.TenantID,
+		WorkspaceID:    workspaceID,
+		ViewerID:       batch.Actor,
+		ProjectID:      projectID,
 		BannedAgentIDs: append(append([]string{}, g.BannedAgents...), cfg.BannedAgents...),
 		BannedGroupIDs: append(append([]string{}, g.BannedGroups...), cfg.BannedGroups...),
 	}, g.Capability)
@@ -322,11 +426,52 @@ func (g *SplitClaimGuard) AuthorizeClaim(ctx context.Context, in SplitClaimInput
 			  AND user_id = $2::uuid
 			  AND role IN ('owner', 'admin', 'member')
 		)
-	`, in.WorkspaceID, in.InitiatorID).Scan(&memberExists); qerr != nil {
+	`, workspaceID, batch.Actor).Scan(&memberExists); qerr != nil {
 		return ErrInternal()
 	}
 	if !memberExists {
 		return ErrDenied("split initiator is no longer an active workspace member")
 	}
 	return nil
+}
+
+// NewPGSplitClaimGuard builds the production PostgreSQL-backed claim guard.
+// It wires the B7 resolver and authorizer so claim-time source and step
+// permissions use the same path as split writes.
+func NewPGSplitClaimGuard(db PGExecutor, tx PGTxBeginner, authz *Authorizer) *SplitClaimGuard {
+	directory := NewPGSplitAgentDirectory(db)
+	capability := NewPGSplitAgentCapabilityChecker(db)
+	config := NewPGSplitWorkspaceConfigReader(db)
+	resolver := &SplitEligibilityResolver{
+		Requirements: NewPGRequirementStoreWithTx(db, tx),
+		Templates:    NewPGTemplateStoreWithTx(db, tx),
+		Reviews:      NewPGReviewStore(db),
+		Baselines:    NewPGBaselineStoreWithTx(db, tx),
+		Handovers:    NewPGHandoverStoreWithTx(db, tx),
+		Epics:        NewPGEpicStoreWithTx(db, tx),
+		Stories:      NewPGStoryStoreWithTx(db, tx),
+		Solutions:    NewPGSolutionStoreWithTx(db, tx),
+		Policies:     NewPGSplitPolicyReader(db),
+	}
+	if authz == nil {
+		authz = &Authorizer{
+			Directory:    NewPGDirectory(db),
+			Policies:     NewPGPolicyStore(db),
+			Audit:        NewDBAuditSink(db),
+			TenantModeOn: true,
+		}
+	}
+	return &SplitClaimGuard{
+		Directory:  directory,
+		Capability: capability,
+		Config:     config,
+		Source: &SplitGuard{
+			Authz:      authz,
+			Resolver:   resolver,
+			Directory:  directory,
+			Capability: capability,
+			Config:     config,
+		},
+		DB: db,
+	}
 }

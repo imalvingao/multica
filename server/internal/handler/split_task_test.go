@@ -61,6 +61,30 @@ func seedSplitCandidateTask(
 ) splitTaskSeed {
 	t.Helper()
 	tenantID := splitTestTenantID(t, ctx)
+	// Claim-time source/step authorization uses the B7 authorizer, which
+	// requires an active tenant membership in addition to the workspace role.
+	if _, err := testPool.Exec(ctx, `
+		INSERT INTO tenant_membership (tenant_id, user_id, role, status)
+		VALUES ($1::uuid, $2::uuid, 'member', 'active')
+		ON CONFLICT (tenant_id, user_id) DO UPDATE SET status = 'active'
+	`, tenantID, originatorID); err != nil {
+		t.Fatalf("seed tenant membership: %v", err)
+	}
+	var sourceID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO collab.requirement (
+			tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+			created_by, updated_by, type, template_id, template_version, template_rev,
+			title, state
+		) VALUES (
+			$1::uuid, 'workspace', $2::uuid, NULL, $2::uuid, 1,
+			$3::uuid, $3::uuid, 'feature', $4::uuid, 1, 1,
+			'Split source requirement', 'in_progress'
+		)
+		RETURNING id
+	`, tenantID, testWorkspaceID, originatorID, "00000000-0000-4000-8000-000000099001").Scan(&sourceID); err != nil {
+		t.Fatalf("seed split source requirement: %v", err)
+	}
 	var batchID string
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO collab.split_batch (
@@ -73,7 +97,7 @@ func seedSplitCandidateTask(
 			$5::uuid, 1, 'snapshot-hash', '[]'::jsonb, 'generating'
 		)
 		RETURNING id
-	`, tenantID, testWorkspaceID, originatorID, "00000000-0000-4000-8000-000000088001", "00000000-0000-4000-8000-000000088002").Scan(&batchID); err != nil {
+	`, tenantID, testWorkspaceID, originatorID, sourceID, "00000000-0000-4000-8000-000000088002").Scan(&batchID); err != nil {
 		t.Fatalf("seed split batch: %v", err)
 	}
 	var attemptID string
@@ -92,7 +116,11 @@ func seedSplitCandidateTask(
 		t.Fatalf("seed split attempt: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM collab.split_batch WHERE id = $1::uuid`, batchID)
+		bg := context.Background()
+		_, _ = testPool.Exec(bg, `DELETE FROM collab.split_attempt WHERE batch_id = $1::uuid`, batchID)
+		_, _ = testPool.Exec(bg, `DELETE FROM collab.split_batch WHERE id = $1::uuid`, batchID)
+		_, _ = testPool.Exec(bg, `DELETE FROM collab.requirement WHERE id = $1::uuid`, sourceID)
+		_, _ = testPool.Exec(bg, `DELETE FROM tenant_membership WHERE tenant_id = $1::uuid AND user_id = $2::uuid`, tenantID, originatorID)
 	})
 	if mutateAttempt != nil {
 		mutateAttempt(attemptID, batchID)
@@ -410,4 +438,187 @@ func assertSplitTaskBlocked(t *testing.T, ctx context.Context, taskID string) {
 	if tokenCount != 0 {
 		t.Fatalf("rejected split task minted %d task tokens", tokenCount)
 	}
+}
+
+type splitBusinessRowCounts struct {
+	Requirements int
+	Issues       int
+	Epics        int
+	Stories      int
+}
+
+func splitBusinessCounts(t *testing.T, ctx context.Context) splitBusinessRowCounts {
+	t.Helper()
+	var counts splitBusinessRowCounts
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM collab.requirement WHERE workspace_id = $1::uuid`, testWorkspaceID).Scan(&counts.Requirements); err != nil {
+		t.Fatalf("count requirements: %v", err)
+	}
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM issue WHERE workspace_id = $1::uuid`, testWorkspaceID).Scan(&counts.Issues); err != nil {
+		t.Fatalf("count issues: %v", err)
+	}
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM collab.epic WHERE workspace_id = $1::uuid`, testWorkspaceID).Scan(&counts.Epics); err != nil {
+		t.Fatalf("count epics: %v", err)
+	}
+	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM collab.story WHERE workspace_id = $1::uuid`, testWorkspaceID).Scan(&counts.Stories); err != nil {
+		t.Fatalf("count stories: %v", err)
+	}
+	return counts
+}
+
+func seedSplitSourceReadDenyPolicy(t *testing.T, ctx context.Context, tenantID, workspaceID, userID string) {
+	t.Helper()
+	seedSplitActionDenyPolicy(t, ctx, tenantID, workspaceID, userID, "requirement.read")
+}
+
+func seedSplitActionDenyPolicy(t *testing.T, ctx context.Context, tenantID, workspaceID, userID, action string) {
+	t.Helper()
+	var policyID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO collab.policy (
+			tenant_id, scope_kind, workspace_id, project_id, scope_key, rev,
+			created_by, updated_by, action, subject_kind, subject_id, effect
+		) VALUES (
+			$1::uuid, 'workspace', $2::uuid, NULL, $2::uuid, 1,
+			$3::uuid, $3::uuid, $4, 'user', $3::uuid, 'deny'
+		)
+		RETURNING id
+	`, tenantID, workspaceID, userID, action).Scan(&policyID); err != nil {
+		t.Fatalf("seed %s deny policy: %v", action, err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM collab.policy WHERE id = $1::uuid`, policyID)
+	})
+}
+
+func assertSplitWorkspaceMemberRetained(t *testing.T, ctx context.Context) {
+	t.Helper()
+	var role string
+	if err := testPool.QueryRow(ctx, `SELECT role FROM member WHERE workspace_id = $1::uuid AND user_id = $2::uuid`, testWorkspaceID, testUserID).Scan(&role); err != nil {
+		t.Fatalf("load workspace member: %v", err)
+	}
+	if role != "owner" && role != "admin" && role != "member" {
+		t.Fatalf("workspace member role = %q, want active role retained", role)
+	}
+}
+
+// TestSplitCandidateClaimBlocksRevokedSourcePermission verifies that a
+// workspace member who keeps their membership but loses current source read
+// permission cannot receive candidate input through either the single or
+// batch claim endpoint. The normal claim control proves the same fixture is
+// dispatchable while permission remains.
+func TestSplitCandidateClaimBlocksRevokedSourcePermission(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+
+	t.Run("normal claim control", func(t *testing.T) {
+		runtimeID, agentID := splitTestRuntimeAndAgent(t, ctx, `{"capabilities":["split-restricted-v1"]}`)
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("control claim status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp splitClaimTestResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode control claim: %v body=%s", err, rec.Body.String())
+		}
+		if resp.Task == nil || resp.Task.ID != seed.taskID || resp.Task.SplitCandidate == nil {
+			t.Fatalf("control claim did not deliver candidate: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("single claim after source read revoked", func(t *testing.T) {
+		runtimeID, agentID := splitTestRuntimeAndAgent(t, ctx, `{"capabilities":["split-restricted-v1"]}`)
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		before := splitBusinessCounts(t, ctx)
+		seedSplitSourceReadDenyPolicy(t, ctx, seed.tenantID, seed.workspaceID, testUserID)
+		assertSplitWorkspaceMemberRetained(t, ctx)
+
+		rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
+		assertSplitTaskNotDelivered(t, rec)
+		if strings.Contains(rec.Body.String(), "Add filter") || strings.Contains(rec.Body.String(), `"input"`) {
+			t.Fatalf("revoked single claim leaked candidate input: %s", rec.Body.String())
+		}
+		assertSplitTaskBlocked(t, ctx, seed.taskID)
+		if after := splitBusinessCounts(t, ctx); after != before {
+			t.Fatalf("revoked single claim created business rows: before=%v after=%v", before, after)
+		}
+	})
+
+	t.Run("single claim after step permission revoked", func(t *testing.T) {
+		runtimeID, agentID := splitTestRuntimeAndAgent(t, ctx, `{"capabilities":["split-restricted-v1"]}`)
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		before := splitBusinessCounts(t, ctx)
+		seedSplitActionDenyPolicy(t, ctx, seed.tenantID, seed.workspaceID, testUserID, "epic.create")
+		assertSplitWorkspaceMemberRetained(t, ctx)
+
+		rec := callSplitClaim(t, splitClaimRequest(runtimeID, splitRestrictedCapabilities))
+		assertSplitTaskNotDelivered(t, rec)
+		if strings.Contains(rec.Body.String(), "Add filter") || strings.Contains(rec.Body.String(), `"input"`) {
+			t.Fatalf("revoked step single claim leaked candidate input: %s", rec.Body.String())
+		}
+		assertSplitTaskBlocked(t, ctx, seed.taskID)
+		if after := splitBusinessCounts(t, ctx); after != before {
+			t.Fatalf("revoked step single claim created business rows: before=%v after=%v", before, after)
+		}
+	})
+
+	t.Run("batch claim after step permission revoked", func(t *testing.T) {
+		runtimeID, agentID := splitTestRuntimeAndAgent(t, ctx, `{"capabilities":["split-restricted-v1"]}`)
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		before := splitBusinessCounts(t, ctx)
+		seedSplitActionDenyPolicy(t, ctx, seed.tenantID, seed.workspaceID, testUserID, "epic.create")
+		assertSplitWorkspaceMemberRetained(t, ctx)
+
+		rec := postBatchClaimWithCapabilities(t, testWorkspaceID, []string{runtimeID}, 1, splitRestrictedCapabilities)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("revoked step batch claim status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"split_candidate"`) || strings.Contains(rec.Body.String(), "Add filter") || strings.Contains(rec.Body.String(), `"auth_token"`) {
+			t.Fatalf("revoked step batch claim leaked payload: %s", rec.Body.String())
+		}
+		var resp struct {
+			Tasks []json.RawMessage `json:"tasks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode revoked step batch claim: %v body=%s", err, rec.Body.String())
+		}
+		if len(resp.Tasks) != 0 {
+			t.Fatalf("revoked step batch claim delivered %d tasks, want 0", len(resp.Tasks))
+		}
+		assertSplitTaskBlocked(t, ctx, seed.taskID)
+		if after := splitBusinessCounts(t, ctx); after != before {
+			t.Fatalf("revoked step batch claim created business rows: before=%v after=%v", before, after)
+		}
+	})
+
+	t.Run("batch claim after source read revoked", func(t *testing.T) {
+		runtimeID, agentID := splitTestRuntimeAndAgent(t, ctx, `{"capabilities":["split-restricted-v1"]}`)
+		seed := seedSplitCandidateTask(t, ctx, runtimeID, agentID, testUserID, nil)
+		before := splitBusinessCounts(t, ctx)
+		seedSplitSourceReadDenyPolicy(t, ctx, seed.tenantID, seed.workspaceID, testUserID)
+		assertSplitWorkspaceMemberRetained(t, ctx)
+
+		rec := postBatchClaimWithCapabilities(t, testWorkspaceID, []string{runtimeID}, 1, splitRestrictedCapabilities)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("revoked batch claim status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"split_candidate"`) || strings.Contains(rec.Body.String(), "Add filter") || strings.Contains(rec.Body.String(), `"auth_token"`) {
+			t.Fatalf("revoked batch claim leaked payload: %s", rec.Body.String())
+		}
+		var resp struct {
+			Tasks []json.RawMessage `json:"tasks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode revoked batch claim: %v body=%s", err, rec.Body.String())
+		}
+		if len(resp.Tasks) != 0 {
+			t.Fatalf("revoked batch claim delivered %d tasks, want 0", len(resp.Tasks))
+		}
+		assertSplitTaskBlocked(t, ctx, seed.taskID)
+		if after := splitBusinessCounts(t, ctx); after != before {
+			t.Fatalf("revoked batch claim created business rows: before=%v after=%v", before, after)
+		}
+	})
 }
