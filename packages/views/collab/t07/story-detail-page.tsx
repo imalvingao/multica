@@ -57,6 +57,7 @@ import {
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
+import { SplitEntryButton } from "../split";
 
 function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
@@ -389,6 +390,32 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
         subtitle={story.code ? `${story.code} · ${story.id}` : story.id}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <SplitEntryButton
+              kind="story"
+              id={story.id}
+              title={story.title}
+              code={story.code}
+              projectId={
+                story.scope?.kind === "project"
+                  ? story.scope.project_id ?? null
+                  : null
+              }
+              baselineId={story.baseline_id}
+              existingPrimary={
+                mainIssue && mainIssue.issue_id
+                  ? {
+                      id: mainIssue.issue_id,
+                      code:
+                        issueIdentifier(
+                          mainIssue.issue_id,
+                          mainIssue.issue_number,
+                          issuePrefix,
+                        ) || null,
+                      title: mainIssue.target_title ?? null,
+                    }
+                  : null
+              }
+            />
             <Button
               variant="outline"
               size="sm"

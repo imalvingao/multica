@@ -21,6 +21,8 @@ import {
 } from "@multica/core/tenant/store";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { renderWithI18n } from "../../test/i18n";
+import { createMockSplitClient, type SplitClient } from "@multica/core/collab/split";
+import { SplitClientProvider } from "../split/context";
 import { StoryDetailPage } from "./story-detail-page";
 import { StoryListPage } from "./story-list-page";
 
@@ -113,17 +115,20 @@ async function pickActor(
   await user.click(await screen.findByRole("option", { name: optionName }));
 }
 
-function renderPage(ui: React.ReactElement, pathname?: string) {
+function renderPage(ui: React.ReactElement, pathname?: string, splitClient?: SplitClient) {
   const adapter = makeAdapter(pathname);
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const view = renderWithI18n(
+  const tree = (
     <QueryClientProvider client={qc}>
       <WorkspaceSlugProvider slug="acme">
         <NavigationProvider value={adapter.adapter}>{ui}</NavigationProvider>
       </WorkspaceSlugProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  const view = renderWithI18n(
+    splitClient ? <SplitClientProvider client={splitClient}>{tree}</SplitClientProvider> : tree,
   );
   return { ...view, ...adapter, qc };
 }
@@ -367,6 +372,34 @@ describe("StoryListPage against the collab contract mock", () => {
 });
 
 describe("StoryDetailPage against the collab contract mock", () => {
+  it("mounts the append sub-issues split entry when the story has a main issue", async () => {
+    const user = userEvent.setup();
+    workspaceAgents = [makeAgent(IDS.agent1, "Build Agent")];
+    const server = createCollabMockServer();
+    install(server);
+    const splitClient = createMockSplitClient();
+    renderPage(<StoryDetailPage storyId={IDS.story101} />, undefined, splitClient);
+
+    expect(
+      await screen.findByRole("heading", { name: "Export tenant audit log as CSV" }),
+    ).toBeInTheDocument();
+    const entry = await screen.findByTestId("split-entry-button");
+    expect(entry).toHaveTextContent("Add sub-issues with AI");
+    await user.click(entry);
+    expect(await screen.findByTestId("split-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-append-notice")).toBeInTheDocument();
+    const call = splitClient.mock.calls.find((item) => item.method === "getOptions");
+    const args = call!.args[0] as {
+      sourceKind: string;
+      sourceId: string;
+      existingPrimaryId?: string;
+    };
+    expect(args.sourceKind).toBe("story");
+    expect(args.sourceId).toBe(IDS.story101);
+    expect(args.existingPrimaryId).toBeTruthy();
+    expect(await screen.findByTestId("split-step-agent-sub_issue")).toBeInTheDocument();
+  });
+
   it("renders flat story fields, links, dispatch, runs, trace, and evidence", async () => {
     const server = createCollabMockServer();
     install(server);

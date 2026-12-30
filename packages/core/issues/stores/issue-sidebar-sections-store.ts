@@ -11,6 +11,7 @@ export const ISSUE_SIDEBAR_SECTIONS = [
   "wakeups",
   "plugins",
   "relations",
+  "source",
   "pull_requests",
   "environments",
   "deliverables",

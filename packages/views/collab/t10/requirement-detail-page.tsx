@@ -73,6 +73,7 @@ import {
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
 import { SubjectHandoverPanel } from "../../handovers/subject-handover-panel";
+import { SplitEntryButton, SplitRdStatus } from "../split";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
 
 export interface CollabRequirementDetailPageProps {
@@ -454,6 +455,17 @@ export function CollabRequirementDetailPage({
                 {t(($) => $.detail.transitionAction)}
               </Button>
             ) : null}
+            <SplitEntryButton
+              kind="requirement"
+              id={requirement.id}
+              title={requirement.title}
+              code={requirement.id}
+              projectId={
+                requirement.scope.kind === "project"
+                  ? requirement.scope.project_id
+                  : null
+              }
+            />
           </>
         }
       />
@@ -483,6 +495,15 @@ export function CollabRequirementDetailPage({
         onHandoverCreated={() => {
           void reqQuery.refetch();
         }}
+      />
+
+      <SplitRdStatus
+        requirementId={requirement.id}
+        projectId={
+          requirement.scope.kind === "project"
+            ? requirement.scope.project_id
+            : null
+        }
       />
 
       <CollabSection title={t(($) => $.detail.infoSection)}>

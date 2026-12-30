@@ -24,6 +24,7 @@ import {
 } from "@multica/core/collab/t08";
 import { PAGE_GUTTER, PAGE_RAIL } from "../../../layout/page-header";
 import { AppLink } from "../../../navigation";
+import { SplitEntryButton } from "../../split";
 import { useT } from "../../../i18n";
 import { useCollabClient, useCollabScope } from "../api-context";
 import { useCollabErrorMessage } from "../errors";
@@ -214,6 +215,13 @@ export function EpicDetailPage({ epicId }: { epicId: string }) {
                   </span>
                 ) : null}
               </div>
+              <SplitEntryButton
+                kind="epic"
+                id={epic.id}
+                title={epic.title}
+                code={epic.code}
+                baselineId={epic.baselineId}
+              />
             </header>
 
             {staleStories.length > 0 || staleSolutions.length > 0 ? (
