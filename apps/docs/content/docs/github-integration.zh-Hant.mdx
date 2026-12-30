@@ -11,7 +11,7 @@ import { PrLinkDemo } from "@/components/demos/pr-link-demo";
 
 在**沿用執行節點本機身分**（相容）模式下，GitHub App 僅讀取安裝時授權的倉庫，AI 代理直接使用本機 Git 與 `gh` 憑證。啟用**託管 Bot 身分**後，GitHub App 會透過 Multica 的 `gh` 代理依倉庫按需簽發短效憑證，用於以 Multica Bot 身分推送分支、建立 pull request，並在安裝授予 **Workflows: Read and write** 時修改 `.github/workflows/` CI 檔案、授予 **Issues: Read and write** 時評論或關閉 GitHub issue。對於帳號/倉庫管理類操作或未安裝 App 的外部倉庫，託管 Bot 模式**僅在確認是本人直接觸發的個人本機執行節點**上自動回退本機 `gh`；雲端節點、跨成員任務、無主節點與無人值守 autopilot 均禁止借用本機憑證。
 
-自部署的 Multica 還可以並行連線自託管的 Forgejo、Gitea 或 GitLab 例項，獲得同樣的 PR 自動關聯、合併後改狀態和 CI 展示，入口在 **設定 → 程式碼**，詳見[自託管 Git 程式碼託管](/vcs-integration)。Multica Cloud 不提供該入口。
+自部署的 Multica 還可以並行連線自託管的 Forgejo、Gitea 或 GitLab 例項，獲得同樣的 PR 自動關聯、合併後改狀態和 CI 展示，入口在 **初始化 → 程式碼**，詳見[自託管 Git 程式碼託管](/vcs-integration)。Multica Cloud 不提供該入口。
 
 ## 連線 GitHub
 
@@ -21,7 +21,7 @@ import { PrLinkDemo } from "@/components/demos/pr-link-demo";
 
 <Steps>
 <Step>
-開啟 **設定 → 程式碼**。
+開啟 **初始化 → 程式碼**。
 </Step>
 <Step>
 在 **GitHub** 一行點選 **連線 GitHub**。
@@ -46,7 +46,7 @@ import { PrLinkDemo } from "@/components/demos/pr-link-demo";
 
 ## 功能開關
 
-**設定 → 程式碼** 的 **PR 與任務聯動** 中有以下設定。在 GitHub 一行的 **⋯** 選單中選擇 **暫停 GitHub 功能** 後，會暫停 PR 同步和下述兩種自動共同署名，但不會斷開 GitHub App。
+**初始化 → 程式碼** 的 **PR 與任務聯動** 中有以下設定。在 GitHub 一行的 **⋯** 選單中選擇 **暫停 GitHub 功能** 後，會暫停 PR 同步和下述兩種自動共同署名，但不會斷開 GitHub App。
 
 | 設定 | 作用 |
 |---|---|
@@ -101,7 +101,7 @@ Resolves MUL-123
 
 CI 狀態和可合併性來自 Multica 從 GitHub API 拉取的快照，兩者互相獨立；已合併或已關閉的 PR 不再顯示這兩項。GitHub 暫時不可用時，卡片保留上一次的快照並標記為過期。Multica 只為關聯到 Multica 任務、或有對話喚醒在等待其檢查結束的 PR 更新快照：webhook、CI 事件和定期更新都會跳過其他 PR，因此安裝的 GitHub API 配額只花在 Multica 用到的 PR 上。
 
-對於未安裝 GitHub App 的倉庫（例如外部開源倉庫，或尚未安裝 App 的工作區），成員依然可以直接從側欄的**新增 → Pull Request** 貼上公開 GitHub PR 連結；在本人本機執行節點上透過本機 `gh` 操作 PR 時，也會自動同步 PR 狀態、CI 檢查與可合併性。每位成員的本機 daemon 僅會定期輪詢**該成員本人關聯或同步過**的開放態本機 `gh` PR（不會輪詢其他成員的 PR），且一旦後續接入了 GitHub App，App webhook 始終優先。在 **設定 → 程式碼 → GitHub → ⋯ → 暫停 GitHub 功能** 中暫停後，本機 PR 同步與輪詢也會一併關閉。
+對於未安裝 GitHub App 的倉庫（例如外部開源倉庫，或尚未安裝 App 的工作區），成員依然可以直接從側欄的**新增 → Pull Request** 貼上公開 GitHub PR 連結；在本人本機執行節點上透過本機 `gh` 操作 PR 時，也會自動同步 PR 狀態、CI 檢查與可合併性。每位成員的本機 daemon 僅會定期輪詢**該成員本人關聯或同步過**的開放態本機 `gh` PR（不會輪詢其他成員的 PR），且一旦後續接入了 GitHub App，App webhook 始終優先。在 **初始化 → 程式碼 → GitHub → ⋯ → 暫停 GitHub 功能** 中暫停後，本機 PR 同步與輪詢也會一併關閉。
 
 列表下方有一行說明接下來會發生什麼，例如"等待 #19 合併後改為 已完成"，或者哪個 PR 已關閉、未合併。只有一個 PR 等待合併時，改為直接顯示在它那一列，例如「合併後 → 已完成」。工作區設定為不改變、或者任務已經是目標狀態時，不顯示這行說明。
 
@@ -109,7 +109,7 @@ CI 狀態和可合併性來自 Multica 從 GitHub API 拉取的快照，兩者�
 
 ## PR 合併後怎樣改狀態
 
-PR 合併不一定代表任務已完成，所以由工作區決定合併後做什麼：**設定 → 程式碼 → PR 合併後，任務狀態改為**。可以選 `Done`（新工作區的預設值）、其他"已開始"或"已完成"類的狀態（也可以是自定義狀態，例如"待迴歸"），或者**不改變**。這項設定出現之前就已存在的工作區保持原來的行為：如果以前的合併並不總會完成任務，初始值就是**不改變**。
+PR 合併不一定代表任務已完成，所以由工作區決定合併後做什麼：**初始化 → 程式碼 → PR 合併後，任務狀態改為**。可以選 `Done`（新工作區的預設值）、其他"已開始"或"已完成"類的狀態（也可以是自定義狀態，例如"待迴歸"），或者**不改變**。這項設定出現之前就已存在的工作區保持原來的行為：如果以前的合併並不總會完成任務，初始值就是**不改變**。
 
 以下條件同時成立時，任務會改為選定的狀態：
 
@@ -134,7 +134,7 @@ PR 是怎麼關聯上的，不影響結果：標題、分支名和正文裡的 `
 
 ## 斷開連線
 
-在 **設定 → 程式碼** 中，點選目標帳號旁的 **斷開**。這只移除該安裝與目前工作區的連線，其他連線繼續接收事件。App 仍安裝在 GitHub，已有 PR 記錄與關聯會保留。
+在 **初始化 → 程式碼** 中，點選目標帳號旁的 **斷開**。這只移除該安裝與目前工作區的連線，其他連線繼續接收事件。App 仍安裝在 GitHub，已有 PR 記錄與關聯會保留。
 
 撤銷 GitHub 側的倉庫授權，需到個人或組織的 GitHub App installations 頁面解除安裝或調整倉庫範圍。解除安裝後，與該 installation 關聯的所有 Multica 工作區都會停止接收事件。
 
@@ -220,7 +220,7 @@ GITHUB_APP_PRIVATE_KEY=<完整 PEM 私鑰，保留 BEGIN/END 行和換行>
 make migrate-up
 ```
 
-重啟 API 服務，再到 **設定 → 程式碼** 完成連線。
+重啟 API 服務，再到 **初始化 → 程式碼** 完成連線。
 
 </Step>
 </Steps>

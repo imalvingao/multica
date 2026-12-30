@@ -785,7 +785,16 @@
     "search_results_other": "{{count}} результата",
     "admin_only": "Изменить это могут только владельцы и администраторы",
     "search_results_few": "{{count}} результата",
-    "search_results_many": "{{count}} результатов"
+    "search_results_many": "{{count}} результатов",
+    "init": {
+      "title": "Настройка",
+      "groups": {
+        "integrations": "Интеграции и доступ",
+        "device": "Это устройство"
+      },
+      "reset_order": "Вернуть порядок по умолчанию",
+      "reorder_item": "Изменить порядок: {{name}}"
+    }
   },
   "plugins": {
     "title": "Плагины",

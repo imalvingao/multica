@@ -82,6 +82,7 @@ const WORKSPACE_SECTIONS = new Set([
   "chat",
   "docs",
   "inbox",
+  "init",
   "issues",
   "members",
   "my-issues",

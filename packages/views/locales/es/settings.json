@@ -771,7 +771,16 @@
     "search_clear": "Borrar búsqueda",
     "search_empty": "Ningún ajuste coincide",
     "search_results_one": "{{count}} resultado",
-    "search_results_other": "{{count}} resultados"
+    "search_results_other": "{{count}} resultados",
+    "init": {
+      "title": "Inicialización",
+      "groups": {
+        "integrations": "Integraciones y acceso",
+        "device": "Este dispositivo"
+      },
+      "reset_order": "Restablecer el orden predeterminado",
+      "reorder_item": "Reordenar {{name}}"
+    }
   },
   "plugins": {
     "title": "Plugins",

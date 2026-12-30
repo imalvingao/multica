@@ -288,6 +288,7 @@ those change without notice. Anchors, slots and hooks stay until the next
 | `[data-mc="unread-dot"]` | The unread marker on an inbox item. |
 | `[data-mc="toaster"]` | The toast region. Each toast inside is an `li` with `data-type` `success`, `error`, `info`, `warning`, `loading` or `default`. A plain toast usually has no `data-type`, so match it with both `li:not([data-type])` and `li[data-type="default"]`. |
 | `[data-mc="settings-page"]` | The settings page. |
+| `[data-mc="init-page"]` | The Setup page. |
 | `[data-mc="issue-detail"]` | An open issue, on its page or in the peek; `data-status`, `data-priority`, and `data-view` (`page` or `peek`). |
 | `[data-mc="issue-title"]` | The issue's title above its description, reading and editing. |
 | `[data-mc="issue-properties"]` | The properties sidebar next to an issue. |

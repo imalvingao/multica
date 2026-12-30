@@ -6,6 +6,7 @@ import { Command as CommandPrimitive } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
 import { useChatStore } from "@multica/core/chat";
 import { useCommandFrecencyStore } from "@multica/core/command-bar";
+import { isInitSettingsTab } from "@multica/core/navigation";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { inboxUnreadSummaryOptions, unreadWorkspaceIds } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
@@ -26,7 +27,7 @@ import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { useT } from "../i18n";
 import { HighlightText } from "./highlight-text";
 import { stripMentionMarkdown } from "../issues/utils/strip-mention-markdown";
-import { settingsHref } from "../settings/components/settings-navigation";
+import { initHref, settingsHref } from "../settings/components/settings-navigation";
 import { useIssueTargetWriter } from "./issue-target";
 import { usePalette } from "./palette-context";
 import { CommandGroupView, CommandRow, PaletteGroup, ROW_CLASS, ROW_ICON_CLASS, RowHint } from "./rows";
@@ -435,14 +436,17 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                   ) : undefined
                 }
                 typeLabel={pathLabel}
-                onSelect={() =>
+                onSelect={() => {
+                  const detail = {
+                    section: hit.entry.anchor,
+                    integration: hit.entry.integration,
+                  };
                   palette.navigate(
-                    settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, {
-                      section: hit.entry.anchor,
-                      integration: hit.entry.integration,
-                    }),
-                  )
-                }
+                    isInitSettingsTab(hit.entry.tab)
+                      ? initHref(p.init(), new URLSearchParams(), hit.entry.tab, detail)
+                      : settingsHref(p.settings(), new URLSearchParams(), hit.entry.tab, detail),
+                  );
+                }}
               />
             );
           })}

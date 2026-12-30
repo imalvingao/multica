@@ -70,6 +70,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   apps: ["apps", "integrations", "connected", "accounts", "composio", "应用", "集成"],
   handovers: ["handovers", "handover", "transfer", "交接"],
   settings: ["settings", "config", "preferences", "设置", "配置"],
+  init: ["setup", "init", "initialize", "integrations", "device", "初始化", "集成", "配置"],
 };
 
 const NAV_PAGE_KEYS = Object.keys(WORKSPACE_PAGES) as WorkspacePageKey[];

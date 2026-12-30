@@ -3,33 +3,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Lock, Search, X } from "@multica/ui/icons";
 import { prefersReducedMotion } from "@multica/core/appearance";
-import { useV1LayoutOverride } from "@multica/core/navigation";
+import { isInitSettingsTab, useV1LayoutOverride } from "@multica/core/navigation";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useCurrentMember } from "@multica/core/permissions";
 import { isImeComposing } from "@multica/core/utils";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { useSidebarSafe } from "@multica/ui/components/ui/sidebar";
 import { cn } from "@multica/ui/lib/utils";
-import { movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
+import { initHref, movedAppsHref, resolveSettingsLocation, settingsHref } from "./settings-navigation";
 import { AppLink, useNavigation } from "../../navigation";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
-import { AccountTab } from "./account-tab";
-import { PreferencesTab } from "./preferences-tab";
-import { AppearanceTab } from "./appearance-tab";
-import { DeveloperAccessTab } from "./developer-access-tab";
-import { WorkspaceTab } from "./workspace-tab";
-import { MembersTab } from "./members-tab";
-import { CodeTab } from "./code-tab";
-import { ChannelsTab } from "./channels-tab";
-import { NotificationsTab } from "./notifications-tab";
-import { TaxonomyTab } from "./taxonomy-tab";
-import { WorkflowsTab } from "../../workflows/workflows-tab";
-import { QuickActionsTab } from "./quick-actions-tab";
-import { KeyboardShortcutsTab } from "./keyboard-shortcuts-tab";
-import { VoiceInputTab } from "./voice-input-tab";
-import { PluginsTab } from "./plugins-tab";
-import { McpTab } from "./mcp-tab";
-import { BillingTab } from "./billing-tab";
+import { EMPTY_EXTRA_DEVICE_TABS, renderSettingsTabContent, type ExtraSettingsTab } from "./settings-tab-content";
 import {
   SETTINGS_ANCHOR_ATTR,
   SettingsHeaderContext,
@@ -51,13 +35,28 @@ import { useAppShell, useListColumnCollapsed } from "../../layout/app-shell-cont
 import { ListColumn } from "../../layout/list-column";
 import { WorkspaceAvatar } from "../../workspace/workspace-avatar";
 import { useT } from "../../i18n";
-import { getSecretScanningExtension } from "../../extensions";
 
-export interface ExtraSettingsTab {
-  value: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  content: React.ReactNode;
+export type { ExtraSettingsTab };
+
+function setupRedirectHref(
+  pathname: string,
+  searchParams: URLSearchParams,
+  location: ReturnType<typeof resolveSettingsLocation>,
+): string {
+  const href = initHref(pathname, searchParams, location.tab, {
+    section: location.section ?? undefined,
+    integration:
+      location.integration ??
+      (location.tab === "channels"
+        ? (searchParams.get("integration") ?? undefined)
+        : undefined),
+    view: searchParams.get("view") ?? undefined,
+  });
+  const comment = searchParams.get("comment");
+  if (comment === null) return href;
+  const params = new URLSearchParams(href.slice(href.indexOf("?") + 1));
+  params.set("comment", comment);
+  return `${pathname}?${params.toString()}`;
 }
 
 interface SettingsPageProps {
@@ -74,57 +73,6 @@ const SETTINGS_HEADER_RAIL = cn(
 
 const FLASH_MS = 1600;
 const ANCHOR_WAIT_MS = 1500;
-
-const EMPTY_EXTRA_DEVICE_TABS: ExtraSettingsTab[] = [];
-
-function renderTabContent(
-  tabValue: string,
-  extraDeviceTabs: readonly ExtraSettingsTab[],
-): React.ReactNode {
-  switch (tabValue) {
-    case "profile":
-      return <AccountTab />;
-    case "preferences":
-      return <PreferencesTab />;
-    case "appearance":
-      return <AppearanceTab />;
-    case "notifications":
-      return <NotificationsTab />;
-    case "shortcuts":
-      return <KeyboardShortcutsTab />;
-    case "access":
-      return <DeveloperAccessTab />;
-    case "voice-input":
-      return <VoiceInputTab />;
-    case "workspace":
-      return <WorkspaceTab />;
-    case "members":
-      return <MembersTab />;
-    case "billing":
-      return <BillingTab />;
-    case "workflows":
-      return <WorkflowsTab />;
-    case "taxonomy":
-      return <TaxonomyTab />;
-    case "quick-actions":
-      return <QuickActionsTab />;
-    case "code":
-      return <CodeTab />;
-    case "channels":
-      return <ChannelsTab />;
-    case "mcp":
-      return <McpTab />;
-    case "plugins":
-      return <PluginsTab />;
-    default: {
-      const secretScanning = getSecretScanningExtension()?.settings;
-      if (secretScanning && tabValue === secretScanning.value) {
-        return <secretScanning.Content />;
-      }
-      return extraDeviceTabs.find((tab) => tab.value === tabValue)?.content ?? null;
-    }
-  }
-}
 
 export function SettingsPage({
   extraDeviceTabs = EMPTY_EXTRA_DEVICE_TABS,
@@ -149,20 +97,26 @@ export function SettingsPage({
   const sidebar = useSidebarSafe();
   const hideInnerListColumn = v1Enabled && !sidebar?.isCompact;
   const listCollapsed = useListColumnCollapsed();
-  const { groups, tabs, tabByValue } = useVisibleSettingsTabs({
-    isGuest,
-    extraDeviceTabs,
-  });
+  const { groups, tabs, tabByValue, initTabs, initTabByValue } =
+    useVisibleSettingsTabs({
+      isGuest,
+      extraDeviceTabs,
+    });
   const location = resolveSettingsLocation(navigation.searchParams);
   const wakeupsMoved = location.tab === "wakeups";
   const wakeupsTarget = wakeupsHref(paths.autopilots());
   const appsMoved = location.tab === "apps";
   const appsTarget = movedAppsHref(paths.apps(), navigation.searchParams, location.section);
+  const initMoved = isInitSettingsTab(location.tab);
+  const initTarget = initMoved
+    ? setupRedirectHref(paths.init(), navigation.searchParams, location)
+    : null;
   const { replace } = navigation;
   useEffect(() => {
     if (wakeupsMoved) replace(wakeupsTarget);
     else if (appsMoved) replace(appsTarget);
-  }, [wakeupsMoved, wakeupsTarget, appsMoved, appsTarget, replace]);
+    else if (initTarget) replace(initTarget);
+  }, [wakeupsMoved, wakeupsTarget, appsMoved, appsTarget, initTarget, replace]);
   const candidate =
     location.tab === "billing" && !tabByValue.has("billing")
       ? "workspace"
@@ -191,14 +145,23 @@ export function SettingsPage({
   // --- search ---------------------------------------------------------------
   const [query, setQuery] = useState("");
   const [activeResult, setActiveResult] = useState(0);
-  const index = useSettingsSearchIndex(tabs, { role });
+  const searchTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
+  const searchTabByValue = useMemo(() => {
+    const map = new Map(tabByValue);
+    for (const [value, tab] of initTabByValue) map.set(value, tab);
+    return map;
+  }, [tabByValue, initTabByValue]);
+  const index = useSettingsSearchIndex(searchTabs, { role });
   const results = useMemo(() => searchSettings(index, query), [index, query]);
   const openResult = (position: number) => {
     const result = results[position];
     if (!result) return;
     setActiveResult(position);
+    const basePath = isInitSettingsTab(result.tab)
+      ? paths.init()
+      : navigation.pathname;
     navigation.push(
-      settingsHref(navigation.pathname, navigation.searchParams, result.tab, {
+      settingsHref(basePath, navigation.searchParams, result.tab, {
         section: result.anchor,
         integration: result.integration,
       }),
@@ -292,7 +255,7 @@ export function SettingsPage({
       </p>
       <ul id="settings-search-results" role="listbox" aria-label={t(($) => $.page.search)}>
         {results.map((result, position) => {
-          const page = tabByValue.get(result.tab);
+          const page = searchTabByValue.get(result.tab);
           const path = [page?.scopeLabel, result.anchor || result.integration ? page?.label : null]
             .filter(Boolean)
             .join(" › ");
@@ -569,7 +532,7 @@ export function SettingsPage({
                   />
                 </SettingsTab>
               ) : roleLoading && active.scopeKey === "workspace" ? null : (
-                renderTabContent(active.value, extraDeviceTabs)
+                renderSettingsTabContent(active.value, extraDeviceTabs)
               )}
             </div>
           </div>

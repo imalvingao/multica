@@ -147,6 +147,8 @@ export function parseTabSubject(url: string): TabSubject {
       return id ? { kind: "app", slug: id } : { kind: "page", page: "apps" };
     case "settings":
       return { kind: "page", page: "settings" };
+    case "init":
+      return { kind: "page", page: "init" };
     case "attachments":
       // `/attachments/:id/preview?name=<filename>`.
       return id

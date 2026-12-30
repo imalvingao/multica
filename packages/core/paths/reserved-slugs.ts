@@ -295,6 +295,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "agents",
   "squads",
   "inbox",
+  "init",
   "my-issues",
   "views",
   "usage",

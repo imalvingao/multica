@@ -764,7 +764,16 @@
     "search_clear": "検索をクリア",
     "search_empty": "一致する設定はありません",
     "search_results_other": "{{count}} 件の結果",
-    "admin_only": "オーナーと管理者のみ変更できます"
+    "admin_only": "オーナーと管理者のみ変更できます",
+    "init": {
+      "title": "初期設定",
+      "groups": {
+        "integrations": "連携 / アクセス",
+        "device": "このデバイス"
+      },
+      "reset_order": "デフォルトの順序に戻す",
+      "reorder_item": "{{name}} の並び替え"
+    }
   },
   "plugins": {
     "title": "プラグイン",

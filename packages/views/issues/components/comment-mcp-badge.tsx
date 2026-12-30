@@ -49,7 +49,7 @@ function CommentMcpBadgeInner({
   const isOwn = entry.actor_type === "member" && !!currentUserId && entry.actor_id === currentUserId;
   const canOpenLogs = isOwn && member.role !== "guest" && !!workspace?.slug && !!navigation;
   const logsHref = canOpenLogs
-    ? `${paths.workspace(workspace.slug).settings()}?tab=multica-mcp&view=logs&comment=${encodeURIComponent(entry.id)}`
+    ? `${paths.workspace(workspace.slug).init()}?tab=multica-mcp&view=logs&comment=${encodeURIComponent(entry.id)}`
     : null;
 
   const trigger = logsHref ? (

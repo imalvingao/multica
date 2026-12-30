@@ -49,7 +49,7 @@ Fill in three fields:
 
 Creating it opens the new workspace. Take a moment to note the layout:
 
-- **App rail (far left)**: your workspace switcher, **New issue** (`C`), **Search** (`⌘K`), the four main spaces (**Work**, **Team**, **Chat**, **Auto**), and **Settings** at the bottom.
+- **App rail (far left)**: your workspace switcher, **New issue** (`C`), **Search** (`⌘K`), the five main spaces (**Work**, **Team**, **Chat**, **Auto**, **Setup**), and **Settings** at the bottom.
 - **Work panel (beside the rail)**: **Inbox** at the top, followed by built-in and saved **Views** and **Projects**.
 - **Bottom status bar**: shows active agents on the left and **Ask Multica** quick chat (`⌘J`) on the right.
 
@@ -140,13 +140,13 @@ In **Chat**, start a conversation with **Engineer** and ask it to create an empt
 
 ![Engineer confirming personal-website was created and registered](/images/docs/tutorial-chat-create-repo.webp)
 
-Click the **Settings** gear at the bottom of the app rail and open **Code** under **Connections & extensions**. Confirm `personal-website` appears under **Repositories**, and click **Connect GitHub** to authorize the repository. Once connected:
+Open **Setup** in the app rail and open **Code** under **Integrations & access**. Confirm `personal-website` appears under **Repositories**, and click **Connect GitHub** to authorize the repository. Once connected:
 
 - pull requests that reference an issue ID (such as `SITE-1`) link to the issue automatically;
 - PR diff stats and CI check status appear directly in the issue sidebar;
 - merging all linked PRs can automatically move the issue to **Done**.
 
-![Settings -> Code with GitHub connected, personal-website registered, and PR auto-linking enabled](/images/docs/tutorial-repo-settings.webp)
+![Setup -> Code with GitHub connected, personal-website registered, and PR auto-linking enabled](/images/docs/tutorial-repo-settings.webp)
 
 Without the GitHub CLI, create the repository on GitHub yourself and add it via **+ Add repository** on the same page.
 
@@ -305,7 +305,7 @@ One issue now hosts two specialized agents — Engineer builds and fixes, Review
 
 ## Merge and close out
 
-Ask `@Engineer` in a comment to merge PR #1 and close out the issue. Engineer merges into `main`, deletes the feature branch, re-verifies the build, and reports back. The PR card flips to **Merged**, the dev environment stops cleanly, and `SITE-1` moves to **Done** (with GitHub PR merge automation configured in **Settings → Code**):
+Ask `@Engineer` in a comment to merge PR #1 and close out the issue. Engineer merges into `main`, deletes the feature branch, re-verifies the build, and reports back. The PR card flips to **Merged**, the dev environment stops cleanly, and `SITE-1` moves to **Done** (with GitHub PR merge automation configured in **Setup → Code**):
 
 ![SITE-1 marked Done with PR #1 merged and Engineer's confirmation comment](/images/docs/tutorial-issue-done.webp)
 

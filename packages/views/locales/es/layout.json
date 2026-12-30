@@ -20,7 +20,8 @@
     "collab_checks": "Controles de etapa",
     "collab_acceptances": "Aceptaciones",
     "collab": "Colaboración de demandas",
-    "handovers": "Traspasos"
+    "handovers": "Traspasos",
+    "init": "Inicialización"
   },
   "tab": {
     "issue": "Tarea",
@@ -196,7 +197,8 @@
     "workspace_meta_one": "{{slug}} · {{count}} miembro",
     "workspace_meta_other": "{{slug}} · {{count}} miembros",
     "docs": "Docs",
-    "collab": "Colab."
+    "collab": "Colab.",
+    "init": "Inicialización"
   },
   "bottom_bar": {
     "label": "Barra de estado",

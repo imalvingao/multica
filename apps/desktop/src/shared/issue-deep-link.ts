@@ -139,5 +139,5 @@ function parseGitHubGrantPath(value: string): { workspaceSlug: string; path: str
   const workspaceSlug = segments[1] ?? "";
   const grant = url.searchParams.get("github_grant") ?? "";
   if (!parseWorkspaceSlug(workspaceSlug) || !GITHUB_GRANT_PATTERN.test(grant)) return null;
-  return { workspaceSlug, path: `/${workspaceSlug}/settings?tab=code&github_grant=${grant}` };
+  return { workspaceSlug, path: `/${workspaceSlug}/init?tab=code&github_grant=${grant}` };
 }

@@ -8,7 +8,7 @@ import { Step, Steps } from "fumadocs-ui/components/steps";
 import { Tab, Tabs } from "fumadocs-ui/components/tabs";
 
 <Callout type="warn">
-**자체 호스팅 환경에서만 사용할 수 있습니다.** **설정 → 코드**에 셀프 호스팅 Git이 보이지 않으면 `MULTICA_VCS_INTEGRATION_ENABLED`를 확인하세요. 워크스페이스 소유자나 관리자에게도 **Connect** 버튼이 비활성화되어 있으면 `MULTICA_VCS_SECRET_KEY`를 확인하세요.
+**자체 호스팅 환경에서만 사용할 수 있습니다.** **초기 설정 → 코드**에 셀프 호스팅 Git이 보이지 않으면 `MULTICA_VCS_INTEGRATION_ENABLED`를 확인하세요. 워크스페이스 소유자나 관리자에게도 **Connect** 버튼이 비활성화되어 있으면 `MULTICA_VCS_SECRET_KEY`를 확인하세요.
 </Callout>
 
 Multica는 워크스페이스별로 자체 호스팅 Git 코드 호스팅인 Forgejo, Gitea, GitLab 중 하나에 연결합니다. 연결하면 브랜치 이름이나 제목에 태스크 번호(예: `MUL-123`)가 포함되거나 본문의 종료 키워드 뒤에 태스크 번호(`Closes MUL-123`)가 있는 Pull Request(GitLab에서는 Merge Request)가 해당 [태스크](/issues)에 자동으로 연결되고 태스크 사이드바의 **Pull requests**에 표시됩니다. 태스크에 연결된 PR이 모두 merge되면 태스크가 워크스페이스가 정한 상태(기본값 완료)로 이동합니다. head commit의 CI는 카드에 check bar로 표시됩니다.
@@ -53,7 +53,7 @@ Git 코드 호스팅에서 저장소 읽기 권한이 있는 액세스 token을 
 - **GitLab**: `read_api` 권한이 있는 개인(또는 그룹/프로젝트) 액세스 token.
 </Step>
 <Step>
-워크스페이스 소유자나 관리자로 **설정 → 코드**를 열고 **셀프 호스팅 Git** 행에서 **Connect** 또는 **추가로 연결**을 클릭하세요.
+워크스페이스 소유자나 관리자로 **초기 설정 → 코드**를 열고 **셀프 호스팅 Git** 행에서 **Connect** 또는 **추가로 연결**을 클릭하세요.
 </Step>
 <Step>
 **Provider**를 선택하고 **Instance URL**에 Multica 서버에서 접근할 수 있는 HTTP 또는 HTTPS 주소(예: `https://forgejo.example.com`)를 입력하세요. 사설 네트워크 주소도 사용할 수 있습니다. `localhost`, 루프백, 링크 로컬, 클라우드 메타데이터 주소와 자격 증명이 포함된 URL은 허용되지 않습니다. **Access token**에 토큰을 따로 입력하고 **Connect**를 클릭하세요. Multica는 저장 전에 토큰을 확인합니다.
@@ -75,7 +75,7 @@ Webhook secret은 한 번만 표시됩니다. 페이지를 떠나기 전에 복�
 
 ## Gitea 또는 Forgejo에서 저장소 추가하기
 
-워크스페이스 소유자나 관리자는 **설정 → 코드 → 저장소 → 저장소 추가**에서 연결된 Gitea 또는 Forgejo 인스턴스를 선택할 수 있습니다. 연결에 사용한 토큰으로 읽을 수 있는 저장소가 표시됩니다. 검색은 이미 불러온 페이지에만 적용됩니다. **더 불러오기**를 클릭하면 선택을 유지한 채 다음 페이지를 볼 수 있습니다.
+워크스페이스 소유자나 관리자는 **초기 설정 → 코드 → 저장소 → 저장소 추가**에서 연결된 Gitea 또는 Forgejo 인스턴스를 선택할 수 있습니다. 연결에 사용한 토큰으로 읽을 수 있는 저장소가 표시됩니다. 검색은 이미 불러온 페이지에만 적용됩니다. **더 불러오기**를 클릭하면 선택을 유지한 채 다음 페이지를 볼 수 있습니다.
 
 복제 URL의 프로토콜, 호스트 또는 포트가 인스턴스 URL과 다르면 Multica는 해당 저장소를 건너뛰고 건너뛴 저장소 수를 표시합니다. 기본 포트는 생략해도 됩니다. 인스턴스 URL을 확인하거나 **저장소 추가 → URL 입력**을 선택해 저장소를 직접 추가하세요.
 
@@ -107,7 +107,7 @@ Webhook secret은 한 번만 표시됩니다. 페이지를 떠나기 전에 복�
 </Tab>
 </Tabs>
 
-GitLab 관리자는 인스턴스 전체에 적용되는 [System Hook](https://docs.gitlab.com/administration/system_hooks/)을 설정할 수도 있습니다. 같은 URL과 시크릿을 사용하고 **Merge request events**를 활성화하세요. Multica는 이 워크스페이스의 **설정 → 코드 → 저장소**에 등록되어 있고, 연결된 GitLab 인스턴스에 속하며, 연결 토큰으로 읽을 수 있는 저장소의 MR 이벤트만 처리합니다. 관련 없거나 권한이 없는 시스템 이벤트는 무시됩니다. 저장소에는 HTTPS 또는 SSH 복제 URL을 사용할 수 있습니다. 프로젝트마다 훅을 등록할 필요는 없어지지만 GitLab 관리자가 설정해야 합니다. System Hook은 Pipeline 이벤트를 보내지 않으므로 CI 상태가 필요하면 프로젝트 또는 그룹의 Pipeline Webhook을 유지하세요. 두 방식은 함께 사용할 수 있습니다. `202` 응답은 요청 수신만 뜻하며 태스크 연결이나 상태 변경을 보장하지 않습니다. 연결 전에 병합된 MR은 소급 처리하지 않습니다.
+GitLab 관리자는 인스턴스 전체에 적용되는 [System Hook](https://docs.gitlab.com/administration/system_hooks/)을 설정할 수도 있습니다. 같은 URL과 시크릿을 사용하고 **Merge request events**를 활성화하세요. Multica는 이 워크스페이스의 **초기 설정 → 코드 → 저장소**에 등록되어 있고, 연결된 GitLab 인스턴스에 속하며, 연결 토큰으로 읽을 수 있는 저장소의 MR 이벤트만 처리합니다. 관련 없거나 권한이 없는 시스템 이벤트는 무시됩니다. 저장소에는 HTTPS 또는 SSH 복제 URL을 사용할 수 있습니다. 프로젝트마다 훅을 등록할 필요는 없어지지만 GitLab 관리자가 설정해야 합니다. System Hook은 Pipeline 이벤트를 보내지 않으므로 CI 상태가 필요하면 프로젝트 또는 그룹의 Pipeline Webhook을 유지하세요. 두 방식은 함께 사용할 수 있습니다. `202` 응답은 요청 수신만 뜻하며 태스크 연결이나 상태 변경을 보장하지 않습니다. 연결 전에 병합된 MR은 소급 처리하지 않습니다.
 
 Multica는 저장된 secret으로 모든 delivery를 검증하므로 일치하는 secret이 없는 Webhook은 거부됩니다.
 

@@ -4,10 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider, useSidebar } from "@multica/ui/components/ui/sidebar";
 import { configStore } from "@multica/core/config";
 import { useV1LayoutOverrideStore } from "@multica/core/navigation";
-import {
-  BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
-  PLUGINS_V1_FLAG,
-} from "@multica/core/feature-flags";
+import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "@multica/core/feature-flags";
 import { renderWithI18n } from "../../test/i18n";
 import { ScrollRestorationProvider } from "../../platform";
 
@@ -87,7 +84,11 @@ vi.mock("@multica/core/paths", () => ({
     name: "Acme",
     feature_flags: shell.v1Enabled ? { multica_v1: true } : {},
   }),
-  useWorkspacePaths: () => ({ autopilots: () => "/acme/autopilots", apps: () => "/acme/apps" }),
+  useWorkspacePaths: () => ({
+    autopilots: () => "/acme/autopilots",
+    apps: () => "/acme/apps",
+    init: () => "/acme/init",
+  }),
 }));
 vi.mock("@multica/core/workspace/avatar-url", () => ({
   resolvePublicFileUrl: (url: string | null | undefined) => url ?? null,
@@ -216,15 +217,10 @@ describe("SettingsPage header", () => {
     { search: "", label: "Profile" },
     { search: "tab=preferences", label: "Preferences" },
     { search: "tab=shortcuts", label: "Shortcuts" },
-    { search: "tab=access", label: "Developer access" },
-    { search: "tab=tokens", label: "Developer access" },
-    { search: "tab=multica-mcp", label: "Developer access" },
     { search: "tab=members", label: "Members" },
     { search: "tab=taxonomy", label: "Labels & properties" },
     { search: "tab=labels", label: "Labels & properties" },
     { search: "tab=properties", label: "Labels & properties" },
-    { search: "tab=channels", label: "Messaging" },
-    { search: "tab=mcp", label: "Shared MCP tools" },
   ])("marks the $label nav item active for ?$search", ({ search, label }) => {
     navigationState.search = search;
     renderWithI18n(<SettingsPage />);
@@ -247,20 +243,6 @@ describe("SettingsPage header", () => {
     expect(pageHeader().queryByRole("heading", { level: 2 })).toBeNull();
   });
 
-  it("shows a detail page as a trail back to its section in the top chrome", () => {
-    navigationState.search = "tab=channels&integration=slack";
-    tabs.channelDetail = true;
-    renderWithI18n(<SettingsPage />);
-
-    const header = pageHeader();
-    const title = within(header.getByRole("heading", { level: 2 }));
-    expect(title.getByText("Slack")).toHaveAttribute("aria-current", "page");
-    const back = title.getByRole("link", { name: "Messaging" });
-    expect(back.getAttribute("href")).toContain("tab=channels");
-    expect(back.getAttribute("href")).not.toContain("integration");
-    expect(header.getByText("Acme workspace")).toBeInTheDocument();
-    expect(screen.queryByText("Messaging", { selector: "nav" })).toBeNull();
-  });
 });
 
 describe("SettingsPage scroll restoration", () => {
@@ -305,27 +287,29 @@ describe("SettingsPage scroll restoration", () => {
   });
 });
 
-describe("SettingsPage Plugin feature flag", () => {
-  it("hides Plugins and falls back from a direct tab URL when disabled", () => {
-    navigationState.search = "tab=plugins";
-
+describe("SettingsPage legacy setup links", () => {
+  it.each([
+    ["tab=access", "/acme/init?tab=access"],
+    ["tab=tokens", "/acme/init?tab=access&section=tokens"],
+    ["tab=multica-mcp", "/acme/init?tab=access&section=mcp"],
+    ["tab=channels&integration=slack&keep=1", "/acme/init?tab=channels&keep=1&integration=slack"],
+    ["tab=mcp", "/acme/init?tab=mcp"],
+    ["tab=plugins", "/acme/init?tab=plugins"],
+    ["tab=repositories&github_connected=1", "/acme/init?tab=code&github_connected=1&section=repositories"],
+    ["tab=daemon", "/acme/init?tab=daemon"],
+    ["tab=voice-input&section=voice-model", "/acme/init?tab=voice-input&section=voice-model"],
+  ])("redirects ?%s to the Setup page", (search, expected) => {
+    navigationState.search = search;
     renderWithI18n(<SettingsPage />);
-
-    expect(
-      screen.queryByRole("link", { name: "Plugins" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByText("PluginsTab")).not.toBeInTheDocument();
-    expect(screen.getByText("AccountTab")).toBeInTheDocument();
+    expect(replace).toHaveBeenCalledWith(expected);
   });
 
-  it("shows and mounts Plugins when explicitly enabled", () => {
-    navigationState.search = "tab=plugins";
-    configStore.getState().setFeatureFlags({ [PLUGINS_V1_FLAG]: true });
-
+  it("preserves the MCP log comment deep link when redirecting", () => {
+    navigationState.search = "tab=multica-mcp&view=logs&comment=c-1";
     renderWithI18n(<SettingsPage />);
-
-    expect(screen.getByRole("link", { name: "Plugins" })).toBeInTheDocument();
-    expect(screen.getByText("PluginsTab")).toBeInTheDocument();
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/init?tab=access&section=mcp&view=logs&comment=c-1",
+    );
   });
 });
 
@@ -436,18 +420,17 @@ describe("SettingsPage workspace subscription feature flag", () => {
 });
 
 describe("SettingsPage information architecture", () => {
-  it("lists pages under Personal and the active workspace with clean subgroups", () => {
+  it("lists daily pages under Personal and the active workspace without setup entries", () => {
     renderWithI18n(<SettingsPage />);
     const sections = within(nav()).getAllByRole("region");
     expect(sections.map((section) => within(section).getByRole("heading").textContent)).toEqual([
       "Personal",
       "Acme",
       "Issues",
-      "Integrations",
     ]);
     const personal = within(nav()).getByRole("region", { name: "Personal" });
     expect(within(personal).getByRole("link", { name: "Preferences" })).toBeInTheDocument();
-    expect(within(personal).getByRole("link", { name: "Developer access" })).toBeInTheDocument();
+    expect(within(personal).queryByRole("link", { name: "Developer access" })).toBeNull();
 
     const workspace = within(nav()).getByRole("region", { name: "Acme" });
     expect(within(workspace).getByRole("link", { name: "General" })).toBeInTheDocument();
@@ -457,26 +440,19 @@ describe("SettingsPage information architecture", () => {
     expect(within(issues).getByRole("link", { name: "Workflows & statuses" })).toBeInTheDocument();
     expect(within(issues).getByRole("link", { name: "Labels & properties" })).toBeInTheDocument();
 
-    const integrations = within(nav()).getByRole("region", { name: "Integrations" });
-    for (const name of ["Code", "Messaging", "Shared MCP tools"]) {
-      expect(within(integrations).getByRole("link", { name })).toBeInTheDocument();
+    for (const name of ["Code", "Messaging", "Shared MCP tools", "Developer access"]) {
+      expect(within(nav()).queryByRole("link", { name })).toBeNull();
     }
   });
 
-  it("opens legacy tokens, multica-mcp, labels, and properties links in their merged pages", () => {
-    navigationState.search = "tab=tokens";
-    const first = renderWithI18n(<SettingsPage />);
-    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-    first.unmount();
-
-    navigationState.search = "tab=multica-mcp";
-    const second = renderWithI18n(<SettingsPage />);
-    expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
-    second.unmount();
-
+  it("keeps legacy labels and properties links landing in taxonomy", () => {
     navigationState.search = "tab=properties";
     renderWithI18n(<SettingsPage />);
     expect(screen.getByText("TaxonomyTab")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Labels & properties" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
   it("keeps retired pages out of navigation", () => {
@@ -498,13 +474,11 @@ describe("SettingsPage information architecture", () => {
     );
   });
 
-  it("opens the GitHub App return URL on the Code page", () => {
+  it("sends the GitHub App return URL to the Setup Code page", () => {
     navigationState.search = "tab=repositories&github_connected=1";
     renderWithI18n(<SettingsPage />);
-    expect(screen.getByText("CodeTab")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Code" })).toHaveAttribute(
-      "aria-current",
-      "page",
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/init?tab=code&github_connected=1&section=repositories",
     );
   });
 
@@ -549,34 +523,13 @@ describe("SettingsPage information architecture", () => {
     expect(
       within(general).getByLabelText("Only owners and admins can change this"),
     ).toBeInTheDocument();
-    // Labels & properties and Developer access stay available to every member, so they carry no lock.
+    // Labels & properties stays available to every member, so it carries no lock.
     const taxonomy = screen.getByRole("link", { name: "Labels & properties" });
     expect(within(taxonomy).queryByLabelText(/Only owners/)).toBeNull();
-    const access = screen.getByRole("link", { name: "Developer access" });
-    expect(within(access).queryByLabelText(/Only owners/)).toBeNull();
-  });
-
-  it("places platform settings in a device group", () => {
-    renderWithI18n(
-      <SettingsPage
-        extraDeviceTabs={[
-          {
-            value: "updates",
-            label: "Updates",
-            icon: () => null,
-            content: <div>Device updates</div>,
-          },
-        ]}
-      />,
-    );
-    const device = screen.getByRole("region", { name: "This device" });
-    expect(
-      within(device).getByRole("link", { name: "Updates" }),
-    ).toBeInTheDocument();
   });
 
   it("navigates from the compact selector and clears the old detail", () => {
-    navigationState.search = "tab=channels&integration=slack&keep=1";
+    navigationState.search = "tab=profile&section=preferences&keep=1";
     renderWithI18n(<SettingsPage />);
     fireEvent.change(
       screen.getByRole("combobox", { name: "Go to settings page" }),
@@ -610,7 +563,7 @@ describe("SettingsPage search", () => {
     fireEvent.change(input, { target: { value: "slack" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(push).toHaveBeenCalledWith(
-      "/acme/settings?tab=channels&section=slack",
+      "/acme/init?tab=channels&section=slack",
     );
 
     fireEvent.keyDown(input, { key: "Escape" });

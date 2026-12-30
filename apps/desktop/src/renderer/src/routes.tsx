@@ -88,6 +88,7 @@ const AllViewsPage = lazy(() => import("@multica/views/issue-views").then((m) =>
 const InboxPage = lazy(() => import("@multica/views/inbox").then((m) => ({ default: m.InboxPage })));
 const ChatPage = lazy(() => import("@multica/views/chat").then((m) => ({ default: m.ChatPage })));
 const DesktopSettingsRoute = lazy(() => import("./pages/settings-page").then((m) => ({ default: m.DesktopSettingsRoute })));
+const DesktopInitRoute = lazy(() => import("./pages/settings-page").then((m) => ({ default: m.DesktopInitRoute })));
 
 const WORKSPACE_VIEW_SCOPE = { scope_type: "workspace" } as const;
 const MY_VIEW_SCOPE = { scope_type: "my" } as const;
@@ -270,6 +271,7 @@ export const appRoutes: RouteObject[] = [
           { path: "attachments/:id/preview", element: <AttachmentPreviewRoute /> },
           { path: "usage", element: <DashboardPage /> },
           { path: "settings", element: <DesktopSettingsRoute /> },
+          { path: "init", element: <DesktopInitRoute /> },
         ],
       },
     ],

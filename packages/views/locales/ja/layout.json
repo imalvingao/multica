@@ -20,7 +20,8 @@
     "collab_checks": "ステージチェック",
     "collab_acceptances": "受入",
     "collab": "要求コラボレーション",
-    "handovers": "ハンドオーバー"
+    "handovers": "ハンドオーバー",
+    "init": "初期設定"
   },
   "tab": {
     "issue": "タスク",
@@ -193,7 +194,8 @@
     "copy_workspace_link": "ワークスペースのリンクをコピー",
     "workspace_meta_other": "{{slug}} · メンバー {{count}} 人",
     "docs": "文書",
-    "collab": "コラボ"
+    "collab": "コラボ",
+    "init": "初期設定"
   },
   "bottom_bar": {
     "label": "ステータスバー",

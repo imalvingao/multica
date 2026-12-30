@@ -20,7 +20,8 @@
     "collab_checks": "Verificações de etapa",
     "collab_acceptances": "Aceitações",
     "collab": "Colaboração de demandas",
-    "handovers": "Transferências"
+    "handovers": "Transferências",
+    "init": "Configuração inicial"
   },
   "tab": {
     "issue": "Tarefa",
@@ -196,7 +197,8 @@
     "workspace_meta_one": "{{slug}} · {{count}} membro",
     "workspace_meta_other": "{{slug}} · {{count}} membros",
     "docs": "Docs",
-    "collab": "Colab."
+    "collab": "Colab.",
+    "init": "Configuração inicial"
   },
   "bottom_bar": {
     "label": "Barra de status",

@@ -2726,7 +2726,7 @@ describe("SearchCommand", () => {
       await user.type(input(), "API token");
       expect(renderedValues()).toContain("setting:access#tokens");
       fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=access&section=tokens");
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init?tab=access&section=tokens");
 
       act(() => useSearchStore.getState().setOpen(true));
       mockPush.mockClear();
@@ -2957,7 +2957,7 @@ describe("SearchCommand", () => {
       await user.type(input(), "Self-hosted Git");
       expect(selectedValue()).toBe("setting:code#vcs");
       fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=code&section=vcs");
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init?tab=code&section=vcs");
       memberView.unmount();
 
       // Admins see Share links but not owner-only Delete workspace / Private projects.
@@ -2992,7 +2992,7 @@ describe("SearchCommand", () => {
       await user.type(input(), "Slack");
       expect(selectedValue()).toBe("setting:channels#slack");
       fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=channels&section=slack");
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init?tab=channels&section=slack");
     });
 
     it("gates voice-input sub-items on the voice-input toggle while keeping tab, toggle, and available history", async () => {
@@ -3030,7 +3030,7 @@ describe("SearchCommand", () => {
       await user.type(input(), "Speech model");
       expect(selectedValue()).toBe("setting:voice-input#voice-model");
       fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=voice-input&section=voice-model");
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init?tab=voice-input&section=voice-model");
     });
 
     it("respects guest permissions and feature flags", async () => {
@@ -3089,7 +3089,7 @@ describe("SearchCommand", () => {
       const group = await screen.findByRole("group", { name: "Settings" });
       expect(within(group).getByText("Settings › This device")).toBeInTheDocument();
       fireEvent.keyDown(input(), { key: "Enter" });
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=daemon");
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init?tab=daemon");
     });
 
     it("supports Chinese labels, breadcrumbs, and pinyin queries", async () => {

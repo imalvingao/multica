@@ -1,9 +1,11 @@
 export {
+  InitPage,
   SettingsPage,
   useDesktopDeviceSettingsTabs,
 } from "./components";
 export type {
   DesktopDeviceSettingsTabMeta,
+  InitPageProps,
   DesktopSettingsTabValue,
   ExtraSettingsTab,
 } from "./components";

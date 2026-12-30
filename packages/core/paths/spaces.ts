@@ -13,6 +13,7 @@ export type AppSpaceId =
   | "team"
   | "chat"
   | "autopilots"
+  | "init"
   | "settings";
 
 /** Settings lives in the rail footer rather than the space list. */
@@ -26,6 +27,7 @@ export const RAIL_SPACES: readonly RailSpaceId[] = [
   "team",
   "chat",
   "autopilots",
+  "init",
 ];
 
 const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
@@ -48,6 +50,7 @@ const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
   usage: "team",
   chat: "chat",
   autopilots: "autopilots",
+  init: "init",
   settings: "settings",
 };
 

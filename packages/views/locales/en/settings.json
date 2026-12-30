@@ -771,7 +771,16 @@
     "search_empty": "No matching settings",
     "search_results_one": "{{count}} result",
     "search_results_other": "{{count}} results",
-    "admin_only": "Only owners and admins can change this"
+    "admin_only": "Only owners and admins can change this",
+    "init": {
+      "title": "Setup",
+      "groups": {
+        "integrations": "Integrations & access",
+        "device": "This device"
+      },
+      "reset_order": "Reset to default order",
+      "reorder_item": "Reorder {{name}}"
+    }
   },
   "plugins": {
     "title": "Plugins",

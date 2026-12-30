@@ -53,6 +53,7 @@ export const THEME_ANCHORS = {
   toaster:
     "The toast region. Each toast is an `li`; `data-type` is success, error, info, warning, loading or default, and a plain toast may have no `data-type` at all.",
   "settings-page": "The settings page.",
+  "init-page": "The Setup page.",
   "issue-detail":
     "An open issue, on its page or in the peek; `data-status`, `data-priority`, and `data-view` (page or peek).",
   "issue-title": "The issue's title above its description, reading and editing.",
