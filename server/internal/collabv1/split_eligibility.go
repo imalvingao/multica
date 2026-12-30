@@ -60,6 +60,21 @@ type SplitRequirementSnapshot struct {
 	CustomFields     map[string]any       `json:"custom_fields"`
 }
 
+// SplitSolutionSnapshot pins the version metadata of solution records that a
+// split source depends on. Hashing it into the source snapshot makes a
+// solution activation ("换版") change the snapshot hash, so drafts previewed
+// against the previous version conflict instead of silently binding new work.
+type SplitSolutionSnapshot struct {
+	ID       string `json:"id"`
+	EpicID   string `json:"epic_id"`
+	Type     string `json:"type"`
+	No       string `json:"no"`
+	Tag      string `json:"tag"`
+	Rev      int64  `json:"rev"`
+	Active   bool   `json:"active"`
+	Archived bool   `json:"archived"`
+}
+
 // SplitResolvedSource is the trusted server-side projection of one split
 // source (requirement, epic, or story). Write guards, options previews and
 // commit flows consume this value; clients never supply any of its derived
@@ -84,6 +99,7 @@ type SplitResolvedSource struct {
 	Existing          []SplitExisting
 	ExistingPrimaryID string
 	SolutionRefs      []string
+	Solutions         []SplitSolutionSnapshot
 	Ancestors         map[string]string
 	Snapshot          SplitRequirementSnapshot
 	Requirement       RequirementRecord
@@ -268,6 +284,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 	out.Blockers = []SplitBlocker{}
 	out.Existing = []SplitExisting{}
 	out.SolutionRefs = []string{}
+	out.Solutions = []SplitSolutionSnapshot{}
 	out.Policy = DefaultSplitPolicyConfig()
 	out.PolicyRev = SplitDefaultPolicyRev
 
@@ -379,11 +396,13 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 		} else {
 			out.BaselineID = epic.BaselineID
 		}
-		activeSolutions, solErr := r.epicActiveSolutions(ctx, epic)
+		activeSolutionRecords, solErr := r.epicActiveSolutionRecords(ctx, epic)
 		if solErr != nil {
 			return nil, solErr
 		}
+		activeSolutions := splitSolutionIDs(activeSolutionRecords)
 		out.SolutionRefs = activeSolutions
+		out.Solutions = splitSolutionSnapshots(activeSolutionRecords)
 		if splitTemplateRequiresSolution(tpl) && len(activeSolutions) == 0 {
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
@@ -477,6 +496,11 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 		if storySolErr != nil {
 			return nil, storySolErr
 		}
+		referencedSolutions, refSolErr := r.storyReferencedSolutionRecords(ctx, story)
+		if refSolErr != nil {
+			return nil, refSolErr
+		}
+		out.Solutions = splitSolutionSnapshots(referencedSolutions)
 		if splitTemplateRequiresSolution(tpl) && len(activeStorySolutions) == 0 {
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
@@ -1001,22 +1025,76 @@ func splitTemplateRequiresSolution(tpl *TemplateRecord) bool {
 	return false
 }
 
-func (r *SplitEligibilityResolver) epicActiveSolutions(ctx context.Context, epic EpicRecord) ([]string, *Error) {
+func (r *SplitEligibilityResolver) epicActiveSolutionRecords(ctx context.Context, epic EpicRecord) ([]SolutionRecord, *Error) {
 	if r.Solutions == nil {
-		return []string{}, nil
+		return []SolutionRecord{}, nil
 	}
 	solutions, err := r.Solutions.List(ctx, epic.Scope.TenantID, epic.Scope, SolutionFilter{EpicID: epic.ID})
 	if err != nil {
 		return nil, err
 	}
-	out := []string{}
+	out := []SolutionRecord{}
 	for _, solution := range solutions {
 		if solution.Active && !solution.Archived() {
-			out = append(out, solution.ID)
+			out = append(out, cloneSolutionRecord(solution))
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+func (r *SplitEligibilityResolver) storyReferencedSolutionRecords(ctx context.Context, story StoryRecord) ([]SolutionRecord, *Error) {
+	if r.Solutions == nil || len(story.SolutionRefs) == 0 {
+		return []SolutionRecord{}, nil
+	}
+	out := []SolutionRecord{}
+	seen := map[string]bool{}
+	for _, ref := range sortedStrings(story.SolutionRefs) {
+		if seen[ref] || !ValidUUID(ref) {
+			continue
+		}
+		seen[ref] = true
+		rec, err := r.Solutions.GetByID(ctx, ref)
+		if err != nil {
+			if err.Code == CodeNotFound {
+				continue
+			}
+			return nil, err
+		}
+		if rec.Scope.TenantID != story.Scope.TenantID {
+			continue
+		}
+		out = append(out, cloneSolutionRecord(rec))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func splitSolutionIDs(records []SolutionRecord) []string {
+	out := make([]string, 0, len(records))
+	for _, rec := range records {
+		out = append(out, rec.ID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func splitSolutionSnapshots(records []SolutionRecord) []SplitSolutionSnapshot {
+	out := make([]SplitSolutionSnapshot, 0, len(records))
+	for _, rec := range records {
+		out = append(out, SplitSolutionSnapshot{
+			ID:       rec.ID,
+			EpicID:   rec.EpicID,
+			Type:     rec.Type,
+			No:       rec.No,
+			Tag:      rec.Tag,
+			Rev:      rec.Rev,
+			Active:   rec.Active,
+			Archived: rec.Archived(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (r *SplitEligibilityResolver) storyActiveSolutions(ctx context.Context, story StoryRecord) ([]string, *Error) {
@@ -1325,25 +1403,26 @@ func sortedStrings(values []string) []string {
 // changes the hash, so a stale options preview cannot confirm a write.
 func splitSnapshotHash(src SplitResolvedSource) string {
 	payload := map[string]any{
-		"kind":          src.Kind,
-		"id":            src.ID,
-		"rev":           src.Rev,
-		"title":         src.Title,
-		"state":         src.State,
-		"scope":         src.Scope,
-		"template_id":   src.TemplateID,
-		"template_rev":  src.TemplateRev,
-		"policy_rev":    src.PolicyRev,
-		"policy":        src.Policy,
-		"baseline_id":   src.BaselineID,
-		"baseline_no":   src.BaselineNo,
-		"snapshot":      src.Snapshot,
-		"ancestors":     src.Ancestors,
-		"solution_refs": sortedStrings(src.SolutionRefs),
-		"roles":         src.Requirement.Roles,
-		"values":        src.Requirement.Values,
-		"owner":         src.Requirement.Owner,
-		"priority":      src.Requirement.Priority,
+		"kind":              src.Kind,
+		"id":                src.ID,
+		"rev":               src.Rev,
+		"title":             src.Title,
+		"state":             src.State,
+		"scope":             src.Scope,
+		"template_id":       src.TemplateID,
+		"template_rev":      src.TemplateRev,
+		"policy_rev":        src.PolicyRev,
+		"policy":            src.Policy,
+		"baseline_id":       src.BaselineID,
+		"baseline_no":       src.BaselineNo,
+		"snapshot":          src.Snapshot,
+		"ancestors":         src.Ancestors,
+		"solution_refs":     sortedStrings(src.SolutionRefs),
+		"solution_versions": src.Solutions,
+		"roles":             src.Requirement.Roles,
+		"values":            src.Requirement.Values,
+		"owner":             src.Requirement.Owner,
+		"priority":          src.Requirement.Priority,
 		"requirement": map[string]any{
 			"id":               src.Requirement.ID,
 			"rev":              src.Requirement.Rev,

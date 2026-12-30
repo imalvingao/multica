@@ -165,7 +165,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Audit:        auditSink,
 		Batches:      collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter),
 		Writers: map[string]collabv1.SplitTargetWriter{
-			collabv1.SplitKindEpic: collabv1.NewSplitEpicWriter(h.DB),
+			collabv1.SplitKindEpic:  collabv1.NewSplitEpicWriter(h.DB),
+			collabv1.SplitKindStory: collabv1.NewSplitStoryWriter(h.DB),
 		},
 		SourceLocker: collabv1.NewPGSplitSourceLocker(h.DB),
 	})

@@ -36,12 +36,16 @@ type SplitTargetWriteRequest struct {
 	PolicyRev         int64
 	BaselineID        string
 	ExistingPrimaryID string
-	Node              SplitNode
-	Depth             int
-	Origin            string
-	AttemptID         string
-	Edited            bool
-	Reason            string
+	// TemplateRequiresSolution mirrors the source template rule evaluated by
+	// the resolver so writers can enforce the solution gate inside the commit
+	// transaction even when the parent epic was created earlier in the batch.
+	TemplateRequiresSolution bool
+	Node                     SplitNode
+	Depth                    int
+	Origin                   string
+	AttemptID                string
+	Edited                   bool
+	Reason                   string
 	// Parent is nil for a root node (the parent is the split source). For an
 	// existing-primary sub_issue append root it names the locked primary issue.
 	Parent *SplitCreatedTarget
