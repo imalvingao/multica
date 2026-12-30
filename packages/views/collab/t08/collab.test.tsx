@@ -11,7 +11,10 @@ import {
   workspaceScope,
 } from "@multica/core/collab/t08";
 import type { MemberRole, MemberWithUser } from "@multica/core/types";
+import { createMockSplitClient, type SplitClient } from "@multica/core/collab/split";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { renderWithI18n } from "../../test/i18n";
+import { SplitClientProvider } from "../split/context";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { CollabApiProvider } from "./api-context";
 import { ActivateSolutionDialog } from "./components/activate-solution-dialog";
@@ -22,6 +25,7 @@ import { UploadSolutionDialog } from "./components/upload-solution-dialog";
 
 const mocks = vi.hoisted(() => ({
   members: [] as MemberWithUser[],
+  agents: [] as Array<{ id: string; name: string }>,
   wsId: "ws-1",
   workspace: { id: "ws-1", tenant_id: "tenant-1" } as
     | { id: string; tenant_id?: string | null }
@@ -54,12 +58,20 @@ vi.mock("@multica/core/hooks", async (importOriginal) => ({
   useWorkspaceId: () => mocks.wsId,
 }));
 
-vi.mock("@multica/core/workspace/queries", () => ({
-  memberListOptions: () => ({
-    queryKey: ["members", mocks.wsId],
-    queryFn: async () => mocks.members,
-  }),
-}));
+vi.mock("@multica/core/workspace/queries", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/workspace/queries")>();
+  return {
+    ...actual,
+    memberListOptions: () => ({
+      queryKey: ["members", mocks.wsId],
+      queryFn: async () => mocks.members,
+    }),
+    agentListOptions: () => ({
+      queryKey: ["agents", mocks.wsId],
+      queryFn: async () => mocks.agents,
+    }),
+  };
+});
 
 vi.mock("@multica/core/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@multica/core/paths")>();
@@ -145,7 +157,7 @@ function setupDelayedUpload(options?: ConstructorParameters<typeof CollabContrac
   };
 }
 
-function renderPage(ui: ReactNode, client: CollabClient) {
+function renderPage(ui: ReactNode, client: CollabClient, splitClient?: SplitClient) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -158,13 +170,21 @@ function renderPage(ui: ReactNode, client: CollabClient) {
     hash: "",
     getShareableUrl: (path) => path,
   };
-  const renderTree = (next: ReactNode) => (
-    <QueryClientProvider client={qc}>
-      <CollabApiProvider client={client}>
-        <NavigationProvider value={adapter}>{next}</NavigationProvider>
-      </CollabApiProvider>
-    </QueryClientProvider>
-  );
+  const renderTree = (next: ReactNode) => {
+    const tree = (
+      <QueryClientProvider client={qc}>
+        <CollabApiProvider client={client}>
+          <NavigationProvider value={adapter}>{next}</NavigationProvider>
+        </CollabApiProvider>
+      </QueryClientProvider>
+    );
+    if (!splitClient) return tree;
+    return (
+      <WorkspaceSlugProvider slug="acme">
+        <SplitClientProvider client={splitClient}>{tree}</SplitClientProvider>
+      </WorkspaceSlugProvider>
+    );
+  };
   const result = renderWithI18n(renderTree(ui));
   return {
     ...result,
@@ -343,6 +363,24 @@ describe("EpicDetailPage", () => {
     expect(await screen.findByText("Version v2")).toBeInTheDocument();
     expect(screen.getByText("Version v1")).toBeInTheDocument();
     expect(screen.getByText("Current")).toBeInTheDocument();
+  });
+
+  it("mounts the split entry on the epic header and opens the split panel", async () => {
+    const user = userEvent.setup();
+    const { client } = setupSim();
+    const epic = await seedEpic(client, "Split epic");
+    const splitClient = createMockSplitClient();
+    renderPage(<EpicDetailPage epicId={epic.id} />, client, splitClient);
+
+    expect(await screen.findByRole("heading", { name: "Split epic" })).toBeInTheDocument();
+    const entry = await screen.findByTestId("split-entry-button");
+    expect(entry).toHaveTextContent("Create stories with AI");
+    await user.click(entry);
+    expect(await screen.findByTestId("split-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-setup")).toBeInTheDocument();
+    const call = splitClient.mock.calls.find((item) => item.method === "getOptions");
+    expect((call!.args[0] as { sourceKind: string; sourceId: string }).sourceKind).toBe("epic");
+    expect((call!.args[0] as { sourceKind: string; sourceId: string }).sourceId).toBe(epic.id);
   });
 
   it("shows a not-found state for a missing epic", async () => {

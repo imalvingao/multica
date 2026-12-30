@@ -44,6 +44,7 @@ import {
 } from "@multica/core/collab";
 import { useT } from "../i18n";
 import { useCollabText, type CollabEditorModel } from "./helpers";
+import { SplitPolicyEditor } from "./split";
 
 type UpdateDraft = (mutate: (draft: CollabTemplateConfig) => void) => void;
 
@@ -642,6 +643,10 @@ export function TemplateEditor({
             />
           </TabsContent>
         </Tabs>
+
+        {editor.id ? (
+          <SplitPolicyEditor templateId={editor.id} readOnly={locked} />
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <span className="text-caption text-muted-foreground">

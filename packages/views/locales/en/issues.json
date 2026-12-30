@@ -539,6 +539,7 @@
     "section_properties": "Properties",
     "section_parent_issue": "Parent issue",
     "section_pull_requests": "Pull requests",
+    "section_source": "Split source",
     "section_metadata": "Metadata",
     "sidebar_settings": {
       "open": "Customize sidebar",

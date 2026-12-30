@@ -55,6 +55,7 @@ export function useIssueSidebarSectionLabels(): Record<IssueSidebarSection, stri
     wakeups: t(($) => $.wakeups.title),
     plugins: t(($) => $.plugins.panels),
     relations: t(($) => $.relations.title),
+    source: t(($) => $.detail.section_source),
     pull_requests: t(($) => $.detail.section_pull_requests),
     environments: t(($) => $.environments.section_title),
     deliverables: t(($) => $.deliverables.section_title),

@@ -37,6 +37,7 @@ import type collab_t06 from "../locales/en/collab_t06.json";
 import type collab_t07 from "../locales/en/collab_t07.json";
 import type collab_t08 from "../locales/en/collab_t08.json";
 import type collab_t10 from "../locales/en/collab_t10.json";
+import type collab_split from "../locales/en/collab_split.json";
 
 // Module augmentation enables i18next v26 selector API across the monorepo:
 // `t($ => $.signin.title)` resolves to the value in en/auth.json.
@@ -88,6 +89,7 @@ declare global {
     collab_t07: typeof collab_t07;
     collab_t08: typeof collab_t08;
     collab_t10: typeof collab_t10;
+    collab_split: typeof collab_split;
   }
 }
 

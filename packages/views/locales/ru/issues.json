@@ -551,6 +551,7 @@
     "section_properties": "Свойства",
     "section_parent_issue": "Родительская задача",
     "section_pull_requests": "Pull request'ы",
+    "section_source": "Источник разделения",
     "section_metadata": "Метаданные",
     "sidebar_settings": {
       "open": "Настроить боковую панель",

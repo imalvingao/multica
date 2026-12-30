@@ -6,6 +6,8 @@ import { COLLAB_MAX_ATTACHMENT_BYTES } from "@multica/core/collab/t10/types";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { renderWithI18n } from "../../test/i18n";
+import { createMockSplitClient, type SplitClient } from "@multica/core/collab/split";
+import { SplitClientProvider } from "../split/context";
 import { CollabRequirementDetailPage } from "./requirement-detail-page";
 import {
   TEST_IDS,
@@ -70,16 +72,20 @@ function renderDetail(
   requirementId = TEST_IDS.requirement,
   qc = createTestQueryClient(),
   navigation = makeTestNavigationAdapter(),
+  splitClient?: SplitClient,
 ) {
+  const page = (
+    <QueryClientProvider client={qc}>
+      <WorkspaceSlugProvider slug="acme">
+        <NavigationProvider value={navigation}>
+          <CollabRequirementDetailPage requirementId={requirementId} />
+        </NavigationProvider>
+      </WorkspaceSlugProvider>
+    </QueryClientProvider>
+  );
   return {
     ...renderWithI18n(
-      <QueryClientProvider client={qc}>
-        <WorkspaceSlugProvider slug="acme">
-          <NavigationProvider value={navigation}>
-            <CollabRequirementDetailPage requirementId={requirementId} />
-          </NavigationProvider>
-        </WorkspaceSlugProvider>
-      </QueryClientProvider>,
+      splitClient ? <SplitClientProvider client={splitClient}>{page}</SplitClientProvider> : page,
     ),
     qc,
     navigation,
@@ -1658,5 +1664,40 @@ describe("CollabTransitionDialog", () => {
     fireEvent.submit(dialog.querySelector("form") as HTMLFormElement);
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
     expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("mounts the split entry and requirement progress from the split client", async () => {
+    const user = userEvent.setup();
+    server = installDetailServer();
+    const splitClient = createMockSplitClient();
+    splitClient.mock.setTrace("requirement", TEST_IDS.requirement, {
+      nodes: [
+        { kind: "requirement", id: TEST_IDS.requirement, code: null, title: "Collaboration workbench", rev: 3, status: "clarifying", url: null },
+        { kind: "epic", id: "epic-1", code: "EPI-1", title: "Workbench epic", rev: 1, status: "active", url: null },
+      ],
+      edges: [],
+      progress: {
+        value: "in_progress",
+        updated_at: "2026-01-02T08:00:00Z",
+        sync_status: "pending",
+        event_id: "evt-split-1",
+      },
+      next_cursor: null,
+    });
+    renderDetail(TEST_IDS.requirement, createTestQueryClient(), makeTestNavigationAdapter(), splitClient);
+
+    await screen.findByText("Collaboration workbench");
+    const entry = await screen.findByTestId("split-entry-button");
+    expect(entry).toHaveTextContent("Create epics with AI");
+
+    const status = await screen.findByTestId("split-rd-status");
+    expect(status).toHaveTextContent("Tracked nodes: 2");
+    expect(screen.getByTestId("split-rd-retry")).toBeInTheDocument();
+
+    await user.click(entry);
+    expect(await screen.findByTestId("split-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-step-agent-epic")).toBeInTheDocument();
+    const optionsCall = splitClient.mock.calls.find((call) => call.method === "getOptions");
+    expect((optionsCall!.args[0] as { sourceId: string }).sourceId).toBe(TEST_IDS.requirement);
   });
 });

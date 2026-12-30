@@ -36,6 +36,9 @@ import { useAppearanceStore } from "@multica/core/appearance";
 import { useAuthStore } from "@multica/core/auth";
 import { issueTextKey, setUnsavedIssueText } from "@multica/core/issues/stores/unsaved-issue-text-store";
 import { configureShortcutPlatform } from "@multica/core/shortcuts";
+import { createMockSplitClient } from "@multica/core/collab/split";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { SplitClientProvider } from "../../collab/split/context";
 
 describe("IssueDetail (shared)", () => {
   beforeEach(() => {
@@ -1727,5 +1730,50 @@ describe("IssueDetail (shared)", () => {
       await loaded("Title of issue-1");
       expectSidebarRequests(0);
     });
+  });
+});
+
+describe("IssueDetail split source section integration", () => {
+  beforeEach(() => {
+    resetIssueDetailTestState();
+  });
+
+  it("renders the source card from the issue split trace", async () => {
+    const splitClient = createMockSplitClient();
+    splitClient.mock.setTrace("issue", "issue-1", {
+      nodes: [
+        { kind: "requirement", id: "req-1", code: "REQ-1", title: "Requirement", rev: 1, status: "baselined", url: null },
+        { kind: "epic", id: "epic-1", code: "EPI-1", title: "Epic", rev: 1, status: "active", url: null },
+        { kind: "story", id: "story-1", code: "STO-1", title: "Story", rev: 1, status: "active", url: null },
+        { kind: "issue", id: "issue-1", code: "TES-7", title: "Self", rev: 1, status: "in_progress", url: null },
+      ],
+      edges: [{ from: "story:story-1", to: "issue:issue-1", type: "split", primary: true }],
+      progress: { value: "in_progress", updated_at: null, sync_status: "synced" },
+      next_cursor: null,
+    });
+    const queryClient = createQueryClient();
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <QueryClientProvider client={queryClient}>
+          <WorkspaceSlugProvider slug="test">
+            <SplitClientProvider client={splitClient}>
+              <IssueDetail issueId="issue-1" />
+            </SplitClientProvider>
+          </WorkspaceSlugProvider>
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    await screen.findByDisplayValue("Add JWT auth to the backend");
+    const card = await screen.findByTestId("split-issue-source-card");
+    expect(card).toHaveTextContent("REQ-1");
+    expect(within(card).getByTestId("split-source-node-story")).toHaveTextContent("STO-1");
+    expect(within(card).getByRole("link", { name: /REQ-1/ })).toHaveAttribute(
+      "href",
+      "/test/collab/requirements/req-1",
+    );
+    expect(
+      document.querySelector('[data-issue-sidebar-section="source"]'),
+    ).toContainElement(card);
   });
 });

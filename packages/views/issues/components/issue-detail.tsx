@@ -19,6 +19,7 @@ import { Virtuoso, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { useDefaultLayout } from "react-resizable-panels";
 import { AppLink, useBackOrReplace } from "../../navigation";
 import { IssueRelationsSection } from "./issue-blockers";
+import { SplitIssueSourceCard } from "../../collab/split";
 import { IssueDuplicateBanner, isDuplicateIssue } from "./issue-duplicates";
 import { IssueStandbyBanner } from "./issue-standby-banner";
 import {
@@ -4341,6 +4342,8 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     plugins: <PluginPanelSection issueId={issue.id} />,
     // Blockers, the issues this one blocks, and duplicates (MUL-10050).
     relations: <IssueRelationsSection issue={issue} siblings={parentChildIssues} onUpdate={handleUpdateField} />,
+    // Source links recorded by the multi-level split flow; hidden when the issue has no split trace.
+    source: <SplitIssueSourceCard issueId={id} />,
     // Pull requests — unavailable when the workspace disables the PR sidebar
     // (or the GitHub master switch is off). Backend data is kept either
     // way so re-enabling restores the section instantly.

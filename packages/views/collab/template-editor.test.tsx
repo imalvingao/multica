@@ -20,6 +20,11 @@ import {
   updateEditorDraft,
   type CollabEditorModel,
 } from "./helpers";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createMockSplitClient } from "@multica/core/collab/split";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { SplitClientProvider } from "./split/context";
+import { AGENT_A_ID, createSplitQueryClient } from "./split/test-utils";
 import { TemplateEditor } from "./template-editor";
 import {
   QA_USER_ID,
@@ -911,5 +916,46 @@ describe("TemplateEditor fields, gates, and acceptances tabs", () => {
     expect(
       screen.getByRole("button", { name: "Save template" }),
     ).toBeDisabled();
+  });
+});
+
+describe("TemplateEditor split policy integration", () => {
+  it("renders the split policy section with workspace agents and saves through the split client", async () => {
+    const user = userEvent.setup();
+    const splitClient = createMockSplitClient();
+    const queryClient = createSplitQueryClient();
+    renderWithI18n(
+      <QueryClientProvider client={queryClient}>
+        <SplitClientProvider client={splitClient}>
+          <WorkspaceSlugProvider slug="acme">
+            <Harness initial={ownDraftEditor()} />
+          </WorkspaceSlugProvider>
+        </SplitClientProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("AI split policy")).toBeInTheDocument();
+    expect(await screen.findByTestId("split-policy-editor")).toBeInTheDocument();
+    expect(screen.getByTestId("split-policy-state")).toHaveTextContent("No changes");
+    const storyAgent = await screen.findByTestId("split-policy-agent-story") as HTMLSelectElement;
+    expect(within(storyAgent).getByRole("option", { name: "Analyst agent" })).toBeInTheDocument();
+
+    await user.selectOptions(storyAgent, AGENT_A_ID);
+    expect(screen.getByTestId("split-policy-state")).toHaveTextContent("Unsaved changes");
+    await user.click(screen.getByTestId("split-policy-save"));
+
+    await waitFor(() => {
+      expect(splitClient.mock.calls.some((call) => call.method === "putPolicy")).toBe(true);
+    });
+    const call = splitClient.mock.calls.find((item) => item.method === "putPolicy")!;
+    expect(call.args[0]).toBe("tpl-1");
+    const config = call.args[1] as { agents: { story: string | null } };
+    expect(config.agents.story).toBe(AGENT_A_ID);
+    const options = call.args[2] as { rev: number; idempotencyKey: string };
+    expect(options.rev).toBe(1);
+    expect(options.idempotencyKey).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("split-policy-state")).toHaveTextContent("Saved");
+    });
   });
 });

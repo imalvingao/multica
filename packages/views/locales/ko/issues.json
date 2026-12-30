@@ -531,6 +531,7 @@
     "section_properties": "속성",
     "section_parent_issue": "상위 태스크",
     "section_pull_requests": "Pull requests",
+    "section_source": "분할 소스",
     "section_metadata": "메타데이터",
     "sidebar_settings": {
       "open": "사이드바 사용자 지정",
