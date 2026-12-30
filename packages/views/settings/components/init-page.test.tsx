@@ -262,6 +262,22 @@ describe("InitPage layout", () => {
     ).toHaveAttribute("href", "/acme/init?tab=access");
   });
 
+  it("keeps only Developer access mounted for guest tokens and MCP deep links", () => {
+    shell.role = "guest";
+    const { rerender } = renderWithI18n(<InitPage />);
+
+    for (const section of ["tokens", "mcp"]) {
+      navigationState.search = `tab=access&section=${section}`;
+      rerender(<InitPage />);
+      expect(tabOrder("integrations")).toEqual(["access"]);
+      expect(screen.getByText("DeveloperAccessTab")).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: "Developer access" }),
+      ).toHaveAttribute("aria-current", "page");
+      expect(screen.queryByRole("link", { name: "Code" })).toBeNull();
+    }
+  });
+
   it("gates Plugins on its feature flag and marks admin-only tabs for members", () => {
     shell.role = "member";
     const { rerender } = renderWithI18n(<InitPage />);

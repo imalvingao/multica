@@ -311,6 +311,17 @@ describe("SettingsPage legacy setup links", () => {
       "/acme/init?tab=access&section=mcp&view=logs&comment=c-1",
     );
   });
+
+  it.each([
+    ["tab=access", "/acme/init?tab=access"],
+    ["tab=tokens", "/acme/init?tab=access&section=tokens"],
+    ["tab=multica-mcp", "/acme/init?tab=access&section=mcp"],
+  ])("redirects guest legacy setup link ?%s to Developer access", (search, expected) => {
+    shell.role = "guest";
+    navigationState.search = search;
+    renderWithI18n(<SettingsPage />);
+    expect(replace).toHaveBeenCalledWith(expected);
+  });
 });
 
 describe("SettingsPage workflows", () => {
