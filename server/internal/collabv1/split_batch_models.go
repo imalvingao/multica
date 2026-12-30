@@ -764,6 +764,26 @@ func splitErrInvalidTree(message, field string) *Error {
 	return newError(HTTPStatusUnprocessable, CodeInvalidTree, message, field)
 }
 
+func splitErrCommitUnknown() *Error {
+	err := newError(500, CodeInternal, "commit result unknown; reload the batch and replay with the same idempotency key", "")
+	err.commitUnknown = true
+	return err
+}
+
+func isSplitCommitUnknown(err *Error) bool {
+	return err != nil && err.commitUnknown
+}
+
+func splitErrTxNotStarted() *Error {
+	err := newError(500, CodeInternal, "internal error", "")
+	err.txNotStarted = true
+	return err
+}
+
+func isSplitTxNotStarted(err *Error) bool {
+	return err != nil && err.txNotStarted
+}
+
 func splitErrPortUnavailable(kind string) *Error {
 	return newError(503, "PORT_UNAVAILABLE", "a required capability is unavailable for "+kind, kind)
 }

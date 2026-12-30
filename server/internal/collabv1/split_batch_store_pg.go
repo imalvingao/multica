@@ -299,11 +299,11 @@ func encodeSplitReceiptResponse(status int, body []byte) ([]byte, error) {
 
 func (s *PGSplitBatchStore) RunSplitTx(ctx context.Context, _ Scope, lockKeys []string, fn func(ctx context.Context, tx SplitTx) *Error) *Error {
 	if s == nil || s.db == nil || s.tx == nil {
-		return ErrInternal()
+		return splitErrTxNotStarted()
 	}
 	tx, err := s.tx.Begin(ctx)
 	if err != nil {
-		return ErrInternal()
+		return splitErrTxNotStarted()
 	}
 	committed := false
 	defer func() {
@@ -332,7 +332,7 @@ func (s *PGSplitBatchStore) RunSplitTx(ctx context.Context, _ Scope, lockKeys []
 		return ferr
 	}
 	if cerr := tx.Commit(txCtx); cerr != nil {
-		return ErrInternal()
+		return splitErrCommitUnknown()
 	}
 	committed = true
 	return nil

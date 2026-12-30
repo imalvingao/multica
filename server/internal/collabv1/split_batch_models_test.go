@@ -163,6 +163,71 @@ func TestSplitApplyTreeEditPreservesMetadata(t *testing.T) {
 	}
 }
 
+func TestSplitApplyTreeEditComputesNetDiffAgainstOriginal(t *testing.T) {
+	original := splitTestNode("s1", "e1", SplitKindStory, "Story one")
+	original.Reason = "original reason"
+	existing := []SplitNodeRecord{
+		{
+			SplitNode:      cloneSplitNode(original),
+			Origin:         SplitNodeOriginAgent,
+			AttemptID:      "00000000-0000-4000-8000-000000000010",
+			OriginalFields: cloneSplitFields(original.Fields),
+			Diff:           map[string]any{},
+		},
+	}
+	edit := func(title, reason string) SplitNode {
+		node := splitTestNode("s1", "e1", SplitKindStory, title)
+		node.Reason = reason
+		return node
+	}
+	apply := func(prev []SplitNodeRecord, node SplitNode) SplitNodeRecord {
+		t.Helper()
+		out := splitApplyTreeEdit(prev, []SplitNode{node})
+		if len(out) != 1 {
+			t.Fatalf("out = %+v", out)
+		}
+		return out[0]
+	}
+
+	first := apply(existing, edit("Story B", "reason B"))
+	if !first.Edited || first.OriginalFields.Title != "Story one" {
+		t.Fatalf("first edit = %+v", first)
+	}
+	firstTitle, _ := first.Diff["title"].(map[string]any)
+	firstReason, _ := first.Diff["reason"].(map[string]any)
+	if firstTitle["from"] != "Story one" || firstTitle["to"] != "Story B" || firstReason["from"] != "original reason" || firstReason["to"] != "reason B" {
+		t.Fatalf("first diff = %+v", first.Diff)
+	}
+
+	second := apply([]SplitNodeRecord{first}, edit("Story C", "reason C"))
+	secondTitle, _ := second.Diff["title"].(map[string]any)
+	secondReason, _ := second.Diff["reason"].(map[string]any)
+	if !second.Edited || secondTitle["from"] != "Story one" || secondTitle["to"] != "Story C" || secondReason["from"] != "original reason" || secondReason["to"] != "reason C" {
+		t.Fatalf("consecutive edit diff must stay relative to original: %+v", second.Diff)
+	}
+
+	reverted := apply([]SplitNodeRecord{second}, original)
+	if !reverted.Edited {
+		t.Fatalf("historical edited flag lost after revert: %+v", reverted)
+	}
+	if len(reverted.Diff) != 0 {
+		t.Fatalf("revert must clear net diff, got %+v", reverted.Diff)
+	}
+	if reverted.OriginalFields.Title != "Story one" || reverted.Reason != "original reason" {
+		t.Fatalf("revert metadata = %+v", reverted)
+	}
+
+	again := apply([]SplitNodeRecord{reverted}, edit("Story D", "reason D"))
+	againTitle, _ := again.Diff["title"].(map[string]any)
+	againReason, _ := again.Diff["reason"].(map[string]any)
+	if !again.Edited || againTitle["from"] != "Story one" || againTitle["to"] != "Story D" || againReason["from"] != "original reason" || againReason["to"] != "reason D" {
+		t.Fatalf("edit after revert diff = %+v", again.Diff)
+	}
+	if _, ok := again.Diff["reason"].(map[string]any); !ok {
+		t.Fatalf("missing reason diff after revert: %+v", again.Diff)
+	}
+}
+
 func TestSplitReceiptHashAndFaultInjector(t *testing.T) {
 	hashA := splitReceiptRequestHash(map[string]any{"a": 1, "b": "two", "c": map[string]any{"x": true, "y": []int{1, 2}}})
 	hashB := splitReceiptRequestHash(map[string]any{"c": map[string]any{"y": []int{1, 2}, "x": true}, "b": "two", "a": 1})

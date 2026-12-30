@@ -420,6 +420,183 @@ func TestSplitBatchManualLifecycleEditAndConfirm(t *testing.T) {
 	})
 }
 
+func TestSplitBatchConsecutiveEditRevertAndConfirmKeepsNetDiff(t *testing.T) {
+	env := newSplitBatchTestEnv(t, nil)
+	req, _ := env.eligibleRequirement("Revert split edits", nil)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+	steps := []SplitStep{splitManualStep(SplitKindEpic), splitManualStep(SplitKindStory)}
+	batch := env.seedManualBatch(t, SplitSourceRequirement, req.ID, req.Rev, options.SnapshotHash, steps, false)
+	original := splitTestTreeEpicStory()
+	review := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), original, steps, false), http.StatusOK)
+
+	editNode := func(title, reason string) []SplitNode {
+		nodes := splitTestTreeEpicStory()
+		nodes[1].Fields.Title = title
+		nodes[1].Fields.Description = title + " description"
+		nodes[1].Reason = reason
+		return nodes
+	}
+	first := splitDecodeBatch(t, env.putTree(t, review, uuid.NewString(), editNode("Story B", "reason B"), steps, false), http.StatusOK)
+	firstStored, err := env.store.GetBatch(env.ctx, env.tenantA, batch.ID)
+	if err != nil {
+		t.Fatalf("load after first edit: %+v", err)
+	}
+	firstS1 := splitNodeRecordByLocal(t, firstStored, "s1")
+	if !firstS1.Edited || firstS1.OriginalFields.Title != "Story one" {
+		t.Fatalf("first edit metadata = %+v", firstS1)
+	}
+	firstReason, _ := firstS1.Diff["reason"].(map[string]any)
+	if firstReason["from"] != "test reason" || firstReason["to"] != "reason B" {
+		t.Fatalf("first reason diff = %+v", firstS1.Diff)
+	}
+
+	second := splitDecodeBatch(t, env.putTree(t, first, uuid.NewString(), editNode("Story C", "reason C"), steps, false), http.StatusOK)
+	secondStored, err := env.store.GetBatch(env.ctx, env.tenantA, batch.ID)
+	if err != nil {
+		t.Fatalf("load after second edit: %+v", err)
+	}
+	secondS1 := splitNodeRecordByLocal(t, secondStored, "s1")
+	secondTitle, _ := secondS1.Diff["title"].(map[string]any)
+	secondReason, _ := secondS1.Diff["reason"].(map[string]any)
+	if !secondS1.Edited || secondTitle["from"] != "Story one" || secondTitle["to"] != "Story C" || secondReason["from"] != "test reason" || secondReason["to"] != "reason C" {
+		t.Fatalf("consecutive edit diff = %+v", secondS1.Diff)
+	}
+
+	reverted := splitDecodeBatch(t, env.putTree(t, second, uuid.NewString(), original, steps, false), http.StatusOK)
+	revertedStored, err := env.store.GetBatch(env.ctx, env.tenantA, batch.ID)
+	if err != nil {
+		t.Fatalf("load after revert: %+v", err)
+	}
+	revertedS1 := splitNodeRecordByLocal(t, revertedStored, "s1")
+	if !revertedS1.Edited || len(revertedS1.Diff) != 0 || revertedS1.OriginalFields.Title != "Story one" || revertedS1.Reason != "test reason" {
+		t.Fatalf("reverted metadata = %+v", revertedS1)
+	}
+
+	committed := splitDecodeBatch(t, env.confirmBatch(t, humanP(env.memberA), reverted, uuid.NewString(), reverted.TreeHash, reverted.SnapshotHash, reverted.Rev), http.StatusOK)
+	if committed.Status != SplitBatchStatusCommitted || len(committed.Result) != 3 {
+		t.Fatalf("committed after revert = %+v", committed)
+	}
+	var storyCall *SplitTargetWriteRequest
+	for _, call := range env.writers[SplitKindStory].Calls() {
+		if call.Node.LocalID == "s1" {
+			c := call
+			storyCall = &c
+			break
+		}
+	}
+	if storyCall == nil || !storyCall.Edited || storyCall.Reason != "test reason" || storyCall.Node.Fields.Title != "Story one" {
+		t.Fatalf("story writer request after revert = %+v", storyCall)
+	}
+	stored, err := env.store.GetBatch(env.ctx, env.tenantA, batch.ID)
+	if err != nil {
+		t.Fatalf("load after confirm: %+v", err)
+	}
+	committedS1 := splitNodeRecordByLocal(t, stored, "s1")
+	if !committedS1.Edited || len(committedS1.Diff) != 0 {
+		t.Fatalf("committed s1 metadata = %+v", committedS1)
+	}
+}
+
+func splitNodeRecordByLocal(t *testing.T, batch SplitBatchRecord, localID string) SplitNodeRecord {
+	t.Helper()
+	for _, node := range batch.Nodes {
+		if node.LocalID == localID {
+			return node
+		}
+	}
+	t.Fatalf("batch %s has no node %s: %+v", batch.ID, localID, batch.Nodes)
+	return SplitNodeRecord{}
+}
+
+type splitCommitUnknownStore struct {
+	*MemorySplitStore
+}
+
+func (s *splitCommitUnknownStore) RunSplitTx(ctx context.Context, scope Scope, lockKeys []string, fn func(context.Context, SplitTx) *Error) *Error {
+	if err := s.MemorySplitStore.RunSplitTx(ctx, scope, lockKeys, fn); err != nil {
+		return err
+	}
+	return splitErrCommitUnknown()
+}
+
+func TestSplitBatchConfirmAuditDistinguishesRejectionRollbackAndCommitUnknown(t *testing.T) {
+	t.Run("preflight rejection is not reported as rollback", func(t *testing.T) {
+		env := newSplitBatchTestEnv(t, nil)
+		req, _ := env.eligibleRequirement("Audit rejection", nil)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+		steps := []SplitStep{splitManualStep(SplitKindEpic), splitManualStep(SplitKindStory)}
+		batch := env.seedManualBatch(t, SplitSourceRequirement, req.ID, req.Rev, options.SnapshotHash, steps, false)
+		review := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), splitTestTreeEpicStory(), steps, false), http.StatusOK)
+		receipts := env.receiptCount()
+
+		rec := env.confirmBatch(t, humanP(env.memberA), review, uuid.NewString(), strings.Repeat("a", 64), review.SnapshotHash, review.Rev)
+		assertError(t, rec, http.StatusUnprocessableEntity, CodeInvalidTree)
+		audits := splitBatchFindAudit(env.audit.Records(), batch.ID, "failed", "confirm")
+		if len(audits) == 0 {
+			t.Fatalf("missing confirm rejection audit: %+v", env.audit.Records())
+		}
+		last := audits[len(audits)-1]
+		if last.Metadata["rollback"] != false || last.Metadata["outcome"] != splitConfirmAuditRejected || last.Metadata["code"] != CodeInvalidTree {
+			t.Fatalf("rejection audit metadata = %+v", last.Metadata)
+		}
+		if got := len(env.store.Targets()); got != 0 {
+			t.Fatalf("rejection wrote targets: %+v", env.store.Targets())
+		}
+		if got := env.receiptCount(); got != receipts {
+			t.Fatalf("rejection wrote receipt: %d -> %d", receipts, got)
+		}
+	})
+
+	t.Run("commit result unknown is not reported as rollback", func(t *testing.T) {
+		env := newSplitBatchTestEnv(t, nil)
+		req, _ := env.eligibleRequirement("Audit commit unknown", nil)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+		steps := []SplitStep{splitManualStep(SplitKindEpic), splitManualStep(SplitKindStory)}
+		batch := env.seedManualBatch(t, SplitSourceRequirement, req.ID, req.Rev, options.SnapshotHash, steps, false)
+		review := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), splitTestTreeEpicStory(), steps, false), http.StatusOK)
+		env.svc.Batches = &splitCommitUnknownStore{MemorySplitStore: env.store}
+
+		confirmKey := uuid.NewString()
+		rec := env.confirmBatch(t, humanP(env.memberA), review, confirmKey, review.TreeHash, review.SnapshotHash, review.Rev)
+		assertError(t, rec, http.StatusInternalServerError, CodeInternal)
+		audits := splitBatchFindAudit(env.audit.Records(), batch.ID, "failed", "confirm")
+		if len(audits) == 0 {
+			t.Fatalf("missing commit unknown audit: %+v", env.audit.Records())
+		}
+		last := audits[len(audits)-1]
+		if last.Metadata["rollback"] != false || last.Metadata["outcome"] != splitConfirmAuditCommitUnknown || last.Metadata["code"] != CodeInternal {
+			t.Fatalf("commit unknown audit metadata = %+v", last.Metadata)
+		}
+
+		// The transaction actually committed: GET observes it and the same
+		// key replays the receipt without creating another set.
+		getRec := env.do(http.MethodGet, splitBatchPath(batch.ID), humanP(env.memberA), "", nil)
+		got := splitDecodeBatch(t, getRec, http.StatusOK)
+		if got.Status != SplitBatchStatusCommitted || len(got.Result) != 3 {
+			t.Fatalf("GET after commit unknown = %+v", got)
+		}
+		targets := len(env.store.Targets())
+		replayRec := env.confirmBatch(t, humanP(env.memberA), review, confirmKey, review.TreeHash, review.SnapshotHash, review.Rev)
+		replayed := splitDecodeBatch(t, replayRec, http.StatusOK)
+		if replayRec.Header().Get(HeaderReplayed) != "true" || len(replayed.Result) != 3 {
+			t.Fatalf("replay after commit unknown = %+v", replayed)
+		}
+		if len(env.store.Targets()) != targets {
+			t.Fatalf("replay created extra targets: %d -> %d", targets, len(env.store.Targets()))
+		}
+
+		// A frozen mismatch with a different hash is also a preflight
+		// rejection, not a rollback.
+		frozenBad := env.confirmBatch(t, humanP(env.memberA), got, uuid.NewString(), strings.Repeat("b", 64), got.SnapshotHash, got.Rev)
+		assertError(t, frozenBad, http.StatusConflict, CodeRevConflict)
+		audits = splitBatchFindAudit(env.audit.Records(), batch.ID, "failed", "confirm")
+		last = audits[len(audits)-1]
+		if last.Metadata["rollback"] != false || last.Metadata["outcome"] != splitConfirmAuditRejected || last.Metadata["code"] != CodeRevConflict {
+			t.Fatalf("frozen rejection audit metadata = %+v", last.Metadata)
+		}
+	})
+}
+
 func (e *splitBatchTestEnv) receiptCount() int {
 	e.store.mu.Lock()
 	defer e.store.mu.Unlock()
@@ -474,7 +651,7 @@ func TestSplitBatchConfirmLastNodeFailureRollsBackAndRetryCreatesOneSet(t *testi
 		t.Fatalf("missing confirm failure audit: %+v", env.audit.Records())
 	}
 	lastFailure := failureAudits[len(failureAudits)-1]
-	if lastFailure.Metadata["rollback"] != true || lastFailure.Metadata["code"] != "WRITER_FAILED" {
+	if lastFailure.Metadata["rollback"] != true || lastFailure.Metadata["outcome"] != splitConfirmAuditRolledBack || lastFailure.Metadata["code"] != "WRITER_FAILED" {
 		t.Fatalf("failure audit metadata = %+v", lastFailure.Metadata)
 	}
 

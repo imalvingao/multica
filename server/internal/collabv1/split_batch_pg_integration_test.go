@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -203,6 +204,14 @@ func TestPGSplitBatchStoreIntegration(t *testing.T) {
 		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_batch WHERE id=$1::uuid AND status='review' AND rev=$2`, batch.ID, review.Rev); got != 1 {
 			t.Fatalf("batch row mutated after PG rollback")
 		}
+		pgFailureAudits := splitBatchFindAudit(env.audit.Records(), batch.ID, "failed", "confirm")
+		if len(pgFailureAudits) == 0 {
+			t.Fatalf("missing PG confirm failure audit: %+v", env.audit.Records())
+		}
+		pgLastFailure := pgFailureAudits[len(pgFailureAudits)-1]
+		if pgLastFailure.Metadata["rollback"] != true || pgLastFailure.Metadata["outcome"] != splitConfirmAuditRolledBack || pgLastFailure.Metadata["code"] != "WRITER_FAILED" {
+			t.Fatalf("PG failure audit metadata = %+v", pgLastFailure.Metadata)
+		}
 		env.writers[SplitKindIssue].ClearFailures()
 		committed := splitDecodeBatch(t, env.confirmBatch(t, humanP(env.memberA), review, confirmKey, review.TreeHash, review.SnapshotHash, review.Rev), http.StatusOK)
 		if committed.Status != SplitBatchStatusCommitted || len(committed.Result) != 3 {
@@ -353,6 +362,110 @@ func TestPGSplitBatchStoreIntegration(t *testing.T) {
 		runs := splitAuditStringList(payload["run_ids"])
 		if len(runs) != 1 || runs[0] != runID {
 			t.Fatalf("PG event run_ids = %v, want %s", runs, runID)
+		}
+	})
+
+	t.Run("consecutive edit revert confirm persist net diff and historical edited flag", func(t *testing.T) {
+		env := newSplitBatchPGEnv(t, pool)
+		req, _ := env.eligibleRequirement("PG revert split", nil)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+		steps := []SplitStep{splitManualStep(SplitKindEpic), splitManualStep(SplitKindStory)}
+		batch := env.seedManualBatch(t, SplitSourceRequirement, req.ID, req.Rev, options.SnapshotHash, steps, false)
+		original := splitTestTreeEpicStory()
+		first := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), original, steps, false), http.StatusOK)
+		editTree := func(title, reason string) []SplitNode {
+			nodes := splitTestTreeEpicStory()
+			nodes[1].Fields.Title = title
+			nodes[1].Fields.Description = title + " description"
+			nodes[1].Reason = reason
+			return nodes
+		}
+		second := splitDecodeBatch(t, env.putTree(t, first, uuid.NewString(), editTree("Story B", "reason B"), steps, false), http.StatusOK)
+		third := splitDecodeBatch(t, env.putTree(t, second, uuid.NewString(), editTree("Story C", "reason C"), steps, false), http.StatusOK)
+
+		var editedFlag bool
+		var reason string
+		var fieldsRaw, origRaw, diffRaw []byte
+		loadNode := func() {
+			t.Helper()
+			if err := pool.QueryRow(ctx, `SELECT edited, reason, fields, original_fields, diff FROM collab.split_node WHERE batch_id=$1::uuid AND local_id='s1'`, batch.ID).Scan(&editedFlag, &reason, &fieldsRaw, &origRaw, &diffRaw); err != nil {
+				t.Fatalf("load s1 node: %v", err)
+			}
+		}
+		loadNode()
+		var fields SplitNodeFields
+		var origFields SplitNodeFields
+		var diffMap map[string]any
+		if err := json.Unmarshal(fieldsRaw, &fields); err != nil || fields.Title != "Story C" {
+			t.Fatalf("s1 fields after second edit = %s err=%v", fieldsRaw, err)
+		}
+		if err := json.Unmarshal(origRaw, &origFields); err != nil || origFields.Title != "Story one" {
+			t.Fatalf("s1 original_fields after second edit = %s err=%v", origRaw, err)
+		}
+		if err := json.Unmarshal(diffRaw, &diffMap); err != nil {
+			t.Fatalf("s1 diff after second edit = %s err=%v", diffRaw, err)
+		}
+		titleDiff, _ := diffMap["title"].(map[string]any)
+		reasonDiff, _ := diffMap["reason"].(map[string]any)
+		if !editedFlag || reason != "reason C" || titleDiff["from"] != "Story one" || titleDiff["to"] != "Story C" || reasonDiff["from"] != "test reason" || reasonDiff["to"] != "reason C" {
+			t.Fatalf("PG consecutive edit metadata edited=%v reason=%q diff=%+v", editedFlag, reason, diffMap)
+		}
+
+		reverted := splitDecodeBatch(t, env.putTree(t, third, uuid.NewString(), original, steps, false), http.StatusOK)
+		loadNode()
+		diffMap = nil
+		if err := json.Unmarshal(diffRaw, &diffMap); err != nil || len(diffMap) != 0 {
+			t.Fatalf("PG reverted diff = %s err=%v", diffRaw, err)
+		}
+		if err := json.Unmarshal(fieldsRaw, &fields); err != nil || fields.Title != "Story one" {
+			t.Fatalf("PG reverted fields = %s err=%v", fieldsRaw, err)
+		}
+		if !editedFlag || reason != "test reason" {
+			t.Fatalf("PG reverted row edited=%v reason=%q", editedFlag, reason)
+		}
+
+		// A wrong tree hash is rejected before transaction start and must not
+		// be audited as a rollback.
+		badRec := env.confirmBatch(t, humanP(env.memberA), reverted, uuid.NewString(), strings.Repeat("a", 64), reverted.SnapshotHash, reverted.Rev)
+		assertError(t, badRec, http.StatusUnprocessableEntity, CodeInvalidTree)
+		audits := splitBatchFindAudit(env.audit.Records(), batch.ID, "failed", "confirm")
+		if len(audits) == 0 {
+			t.Fatalf("missing PG rejection audit: %+v", env.audit.Records())
+		}
+		last := audits[len(audits)-1]
+		if last.Metadata["rollback"] != false || last.Metadata["outcome"] != splitConfirmAuditRejected || last.Metadata["code"] != CodeInvalidTree {
+			t.Fatalf("PG rejection audit metadata = %+v", last.Metadata)
+		}
+
+		committed := splitDecodeBatch(t, env.confirmBatch(t, humanP(env.memberA), reverted, uuid.NewString(), reverted.TreeHash, reverted.SnapshotHash, reverted.Rev), http.StatusOK)
+		if committed.Status != SplitBatchStatusCommitted || len(committed.Result) != 3 {
+			t.Fatalf("PG revert commit = %+v", committed)
+		}
+		loadNode()
+		diffMap = nil
+		if err := json.Unmarshal(diffRaw, &diffMap); err != nil || len(diffMap) != 0 {
+			t.Fatalf("PG committed diff = %s err=%v", diffRaw, err)
+		}
+		if err := json.Unmarshal(origRaw, &origFields); err != nil || origFields.Title != "Story one" {
+			t.Fatalf("PG committed original_fields = %s err=%v", origRaw, err)
+		}
+		if !editedFlag || reason != "test reason" {
+			t.Fatalf("PG committed metadata edited=%v reason=%q", editedFlag, reason)
+		}
+		var targetID string
+		if err := pool.QueryRow(ctx, `SELECT COALESCE(target_id::text,'') FROM collab.split_node WHERE batch_id=$1::uuid AND local_id='s1'`, batch.ID).Scan(&targetID); err != nil || targetID == "" {
+			t.Fatalf("PG committed target_id = %q err=%v", targetID, err)
+		}
+		var storyCall *SplitTargetWriteRequest
+		for _, call := range env.writers[SplitKindStory].Calls() {
+			if call.Node.LocalID == "s1" {
+				c := call
+				storyCall = &c
+				break
+			}
+		}
+		if storyCall == nil || !storyCall.Edited || storyCall.Reason != "test reason" || storyCall.Node.Fields.Title != "Story one" {
+			t.Fatalf("PG story writer request after revert = %+v", storyCall)
 		}
 	})
 

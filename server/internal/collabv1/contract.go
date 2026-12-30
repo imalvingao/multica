@@ -177,6 +177,13 @@ type Error struct {
 	// resolution carries identity/tenant selection denial details so the
 	// middleware can write a desensitized security audit before responding.
 	resolution *resolutionAudit
+
+	// commitUnknown marks a transaction whose commit outcome could not be
+	// confirmed; callers must reload and replay rather than assume rollback.
+	commitUnknown bool
+	// txNotStarted marks a failure before any transaction began, so no
+	// rollback happened.
+	txNotStarted bool
 }
 
 type resolutionAudit struct {

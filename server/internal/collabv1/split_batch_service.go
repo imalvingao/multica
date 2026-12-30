@@ -86,7 +86,24 @@ func (s *SplitService) auditSplitSuccess(ctx context.Context, ident Identity, pe
 	})
 }
 
+// Split confirm audit outcomes distinguish a pre-transaction rejection from
+// a transaction that actually rolled back and from a commit whose outcome is
+// unknown after the database failed to acknowledge it.
+const (
+	splitConfirmAuditRejected      = "rejected"
+	splitConfirmAuditRolledBack    = "rolled_back"
+	splitConfirmAuditCommitUnknown = "commit_unknown"
+)
+
 func (s *SplitService) auditSplitFailure(ctx context.Context, ident Identity, perm Permission, scope Scope, batchID, operation string, aerr *Error) {
+	s.auditSplitFailureOutcome(ctx, ident, perm, scope, batchID, operation, aerr, "")
+}
+
+func (s *SplitService) auditSplitConfirmRejected(ctx context.Context, ident Identity, perm Permission, scope Scope, batchID string, aerr *Error) {
+	s.auditSplitFailureOutcome(ctx, ident, perm, scope, batchID, "confirm", aerr, splitConfirmAuditRejected)
+}
+
+func (s *SplitService) auditSplitFailureOutcome(ctx context.Context, ident Identity, perm Permission, scope Scope, batchID, operation string, aerr *Error, outcome string) {
 	if aerr == nil {
 		return
 	}
@@ -98,7 +115,10 @@ func (s *SplitService) auditSplitFailure(ctx context.Context, ident Identity, pe
 		"operation": operation,
 		"batch_id":  batchID,
 		"code":      aerr.Code,
-		"rollback":  operation == "confirm",
+		"rollback":  outcome == splitConfirmAuditRolledBack,
+	}
+	if outcome != "" {
+		extras["outcome"] = outcome
 	}
 	if ident.EffectiveUserID != "" {
 		extras["effective_user_id"] = ident.EffectiveUserID
@@ -680,21 +700,47 @@ func splitApplyTreeEdit(existing []SplitNodeRecord, ordered []SplitNode) []Split
 		if record.OriginalFields.Title == "" && len(record.OriginalFields.Criteria) == 0 && record.OriginalFields.Description == "" && record.OriginalFields.Priority == "" {
 			record.OriginalFields = cloneSplitFields(prev.Fields)
 		}
+		originalReason := splitOriginalNodeReason(prev)
 		diff := splitFieldsDiff(record.OriginalFields, node.Fields)
-		if prev.Reason != node.Reason {
-			diff["reason"] = map[string]any{"from": prev.Reason, "to": node.Reason}
+		if originalReason != node.Reason {
+			diff["reason"] = map[string]any{"from": originalReason, "to": node.Reason}
 		}
+		// Edited is a historical marker: once a reviewer touches a node it
+		// stays true even if the final preview reverts to the original
+		// candidate. Diff is always the net delta between the original
+		// candidate and the final preview, so reverting clears it.
 		record.Edited = prev.Edited || len(diff) > 0
 		if len(diff) > 0 {
 			record.Diff = diff
-		} else if prev.Diff != nil {
-			record.Diff = cloneSplitJSONMap(prev.Diff)
 		} else {
 			record.Diff = map[string]any{}
 		}
 		out = append(out, record)
 	}
 	return out
+}
+
+// splitOriginalNodeReason recovers the original candidate reason from prior
+// audit metadata. The node's reason column holds the current value; when a
+// reason edit is recorded in Diff its "from" value is the original candidate
+// reason. When the current reason equals the original, no reason diff exists
+// and the current value is the original.
+func splitOriginalNodeReason(prev SplitNodeRecord) string {
+	if prev.Diff != nil {
+		if raw, ok := prev.Diff["reason"]; ok {
+			switch pair := raw.(type) {
+			case map[string]any:
+				if from, ok := pair["from"].(string); ok {
+					return from
+				}
+			case map[string]string:
+				if from, ok := pair["from"]; ok {
+					return from
+				}
+			}
+		}
+	}
+	return prev.Reason
 }
 
 // GenerateBatch records a new agent attempt and transitions the batch to
@@ -1044,33 +1090,33 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 	if rec.Status == SplitBatchStatusCommitted {
 		if req.TreeHash != rec.TreeHash || req.SnapshotHash != rec.SnapshotHash {
 			conflict := ErrRevConflict("batch is already committed with a different tree")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", conflict)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, conflict)
 			return nil, false, conflict
 		}
 	} else {
 		if expectedRev != rec.Rev {
 			conflict := ErrRevConflict("")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", conflict)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, conflict)
 			return nil, false, conflict
 		}
 		if req.SnapshotHash != rec.SnapshotHash {
 			conflict := newError(http.StatusConflict, "BASELINE_CHANGED", "snapshot changed; refresh and review again", "snapshot_hash")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", conflict)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, conflict)
 			return nil, false, conflict
 		}
 		if req.TreeHash != rec.TreeHash {
 			invalid := splitErrInvalidTree("tree_hash does not match the current tree; reload the batch", "tree_hash")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", invalid)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, invalid)
 			return nil, false, invalid
 		}
 		if rec.Status != SplitBatchStatusReview {
 			conflict := newError(http.StatusConflict, "REV_CONFLICT", "batch is not in review state", "status")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", conflict)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, conflict)
 			return nil, false, conflict
 		}
 		fresh, rerr := s.resolver.RevalidateForWrite(ctx, ident, rec.Source.Kind, rec.Source.ID, rec.BaselineID, rec.SnapshotHash)
 		if rerr != nil {
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", rerr)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, rerr)
 			return nil, false, rerr
 		}
 		appendMode := splitBatchAppendMode(rec.Steps)
@@ -1078,7 +1124,7 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 		if appendMode {
 			if fresh.ExistingPrimaryID == "" {
 				conflict := newError(http.StatusConflict, "ALREADY_LINKED", "story has no primary issue to append sub-issues to", "existing_primary_id")
-				s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", conflict)
+				s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, conflict)
 				return nil, false, conflict
 			}
 			id := fresh.ExistingPrimaryID
@@ -1087,16 +1133,16 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 		nodes := splitNodesFromRecords(rec.Nodes)
 		if len(nodes) == 0 {
 			invalid := splitErrInvalidTree("tree must contain at least one node", "nodes")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", invalid)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, invalid)
 			return nil, false, invalid
 		}
 		if err := ValidateSplitTreeStructure(rec.Source.Kind, existingPrimary, nodes); err != nil {
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", err)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, err)
 			return nil, false, err
 		}
 		if violations := ComputeSplitTreeViolations(rec.Source.Kind, existingPrimary, rec.Steps, nodes); len(violations) > 0 {
 			invalid := splitErrInvalidTree("tree has unresolved violations", "nodes")
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", invalid)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, invalid)
 			return nil, false, invalid
 		}
 		if err := s.guard.AuthorizeConfirm(ctx, ident, &base, batchID, "user", rec.Actor, SplitWriteInput{
@@ -1110,13 +1156,13 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 			IssueSupported:       s.issueSupported(),
 			Operation:            "confirm",
 		}); err != nil {
-			s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", err)
+			s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, err)
 			return nil, false, err
 		}
 		for _, node := range nodes {
 			if s.Writers[node.Kind] == nil {
 				unavailable := splitErrPortUnavailable(node.Kind)
-				s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", unavailable)
+				s.auditSplitConfirmRejected(ctx, ident, perm, rec.Scope, batchID, unavailable)
 				return nil, false, unavailable
 			}
 		}
@@ -1433,7 +1479,13 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 		return nil
 	})
 	if txErr != nil {
-		s.auditSplitFailure(ctx, ident, perm, rec.Scope, batchID, "confirm", txErr)
+		outcome := splitConfirmAuditRolledBack
+		if isSplitCommitUnknown(txErr) {
+			outcome = splitConfirmAuditCommitUnknown
+		} else if isSplitTxNotStarted(txErr) {
+			outcome = splitConfirmAuditRejected
+		}
+		s.auditSplitFailureOutcome(ctx, ident, perm, rec.Scope, batchID, "confirm", txErr, outcome)
 		return nil, false, txErr
 	}
 	return result, replayed, nil
