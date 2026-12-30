@@ -95,6 +95,10 @@ test.describe("Issues", () => {
     await expect(page.getByText(oldTitle)).toBeHidden({ timeout: 10000 });
     await expect(page.getByText(updatedTodayTitle)).toBeHidden({ timeout: 10000 });
 
+    // Presets keep the filter menu open for further refinement; close both
+    // levels before reopening from the filter chip.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: /1 filter/i }).click();
     const dateFilterItem = page.getByRole("menuitem", { name: /^Date\b/ });
     await dateFilterItem.focus();

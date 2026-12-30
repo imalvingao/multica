@@ -40,6 +40,8 @@ import { ProjectIcon } from "../projects/components/project-icon";
 import { ActorAvatar } from "../common/actor-avatar";
 import { getInboxDisplayTitle } from "../inbox/components/inbox-display";
 import { useT } from "../i18n";
+import { epicDetailOptions } from "@multica/core/collab/t08";
+import { useCollabClient } from "../collab/t08/api-context";
 import { ROUTE_ICON_COMPONENTS } from "./route-icon-components";
 
 /**
@@ -85,6 +87,20 @@ interface ResolvedTabEntityData extends TabEntityData {
 
 function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): ResolvedTabEntityData {
   const { t: chatT } = useT("chat");
+  const collabClient = useCollabClient();
+  const currentWorkspace = useCurrentWorkspace();
+  const collabScope = useMemo(
+    () => ({
+      scope_kind: "workspace" as const,
+      ...(currentWorkspace &&
+      currentWorkspace.id === wsId &&
+      currentWorkspace.tenant_id
+        ? { tenant_id: currentWorkspace.tenant_id }
+        : {}),
+      workspace_id: wsId,
+    }),
+    [currentWorkspace, wsId],
+  );
 
   // Read both inbox lists cache-only; the archived view keeps its own list, so
   // an archived selection has to resolve against the archived cache — the same
@@ -154,6 +170,14 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
     ...skillDetailOptions(wsId, subject.kind === "skill" ? subject.id : NONE),
     enabled: false,
   }).data;
+  const epic = useQuery({
+    ...epicDetailOptions(
+      collabClient,
+      collabScope,
+      subject.kind === "epic" ? subject.id : NONE,
+    ),
+    enabled: false,
+  }).data;
 
   const agents = useQuery({ ...agentListOptions(wsId), enabled: false }).data;
   const members = useQuery({ ...memberListOptions(wsId), enabled: false }).data;
@@ -189,6 +213,9 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
       break;
     case "skill":
       if (skill) data.skill = { name: skill.name };
+      break;
+    case "epic":
+      if (epic) data.epic = { title: epic.title };
       break;
     case "app": {
       const name = appCatalog?.apps.find((a) => a.slug === subject.slug)?.name;

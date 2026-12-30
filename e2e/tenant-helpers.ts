@@ -50,9 +50,9 @@ export async function stampOnboardingCode(
   const hash = hashVerificationCodeForChannelForTest(channel, purpose, normalizedTarget, code);
   await withDb(async (db) => {
     const res = await db.query(
-      `UPDATE verification_code SET code_hash = $1
+      `UPDATE tenant_verification_code SET code_hash = $1
        WHERE id = (
-         SELECT id FROM verification_code
+         SELECT id FROM tenant_verification_code
          WHERE channel = $2 AND purpose = $3 AND target = $4 AND used = FALSE
          ORDER BY created_at DESC LIMIT 1
        )`,

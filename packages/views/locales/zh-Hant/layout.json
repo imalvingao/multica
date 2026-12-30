@@ -15,7 +15,12 @@
     "apps": "應用程式",
     "settings": "設定",
     "views": "檢視",
-    "docs": "知識庫"
+    "docs": "知識庫",
+    "collab_templates": "需求範本",
+    "collab_checks": "階段檢查",
+    "collab_acceptances": "驗收",
+    "collab": "需求協作",
+    "handovers": "交接管理"
   },
   "tab": {
     "issue": "任務",
@@ -33,7 +38,8 @@
     "my_agents": "我的 AI 代理在做",
     "unknown": "未知頁面",
     "doc": "文件",
-    "docFolder": "資料夾"
+    "docFolder": "資料夾",
+    "epic": "史詩"
   },
   "help": {
     "trigger": "幫助",
@@ -186,7 +192,8 @@
     "reset_order": "恢復預設順序",
     "copy_workspace_link": "複製工作區連結",
     "workspace_meta_other": "{{slug}} · {{count}} 位成員",
-    "docs": "知識庫"
+    "docs": "知識庫",
+    "collab": "協同"
   },
   "bottom_bar": {
     "label": "狀態列",

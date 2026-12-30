@@ -3,15 +3,21 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // macOS hides the environment of its own binaries, so a detached tree of
@@ -73,6 +79,98 @@ exit 0
 				waitRunScopeProcessesGone(t, pids, time.Second)
 			}
 		}
+	}
+}
+
+// A shell that exits before it is watched cannot be watched, but one more
+// listing must still be allowed to link the job it left in its process group.
+// Dropping it in the listing where it first appears loses a child forked just
+// after that listing's snapshot.
+func TestLineageKeepsUnwatchedParentForNextListing(t *testing.T) {
+	cmd := exec.Command("/usr/bin/perl", "-e", `use POSIX ();
+$| = 1;
+POSIX::setsid();
+my $pid = fork();
+if (!$pid) {
+    POSIX::close(1);
+    sleep 60;
+    POSIX::_exit(0);
+}
+print "$pid\n";
+POSIX::_exit(0);
+`)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	parentPID := cmd.Process.Pid
+	childPID := 0
+	defer func() {
+		_ = syscall.Kill(-parentPID, syscall.SIGKILL)
+		if childPID > 0 {
+			_ = syscall.Kill(childPID, syscall.SIGKILL)
+		}
+		_ = cmd.Wait()
+	}()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	childPID, err = strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatalf("bad child pid %q: %v", line, err)
+	}
+	var childInfo cursorUnixProcessInfo
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		parentInfo, parentErr := readLineageInfo(parentPID)
+		var childErr error
+		childInfo, childErr = readLineageInfo(childPID)
+		if parentErr == nil && parentInfo.zombie && childErr == nil && !childInfo.zombie && childInfo.pgid == parentPID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("parent %d not left a zombie with child %d in group %d: parent=%+v/%v child=%+v/%v",
+				parentPID, childPID, parentPID, parentInfo, parentErr, childInfo, childErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	kq, err := unix.Kqueue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(kq)
+	self, err := readLineageInfo(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := &lineageTracker{
+		kq: kq,
+		procs: map[int]lineageEntry{
+			os.Getpid(): {start: self.start, scope: &runScope{}},
+		},
+		// Hide the child from the first listing: it is forked after that
+		// listing's snapshot, as it can be in production.
+		known:  map[int]bool{childPID: true},
+		listed: time.Now(),
+	}
+	tracker.adoptNew()
+	delete(tracker.known, childPID)
+	tracker.adoptNew()
+
+	tracker.mu.Lock()
+	entry, followed := tracker.procs[childPID]
+	_, parentKept := tracker.procs[parentPID]
+	tracker.mu.Unlock()
+	if !followed || entry.start != childInfo.start {
+		t.Fatalf("child %d of an unwatched parent was not followed", childPID)
+	}
+	if parentKept {
+		t.Fatalf("unwatched parent %d was not dropped after the next listing", parentPID)
 	}
 }
 

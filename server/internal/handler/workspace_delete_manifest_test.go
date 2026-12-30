@@ -30,6 +30,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"tenant_invitation":                  workspaceDeleteKeep,
 	"tenant_membership":                  workspaceDeleteKeep,
 	"tenant_migration_state":             workspaceDeleteKeep,
+	"tenant_verification_code":           workspaceDeleteKeep,
+	"tenant_verification_throttle":       workspaceDeleteKeep,
 	"user_authz_epoch":                   workspaceDeleteKeep,
 	"verification_throttle":              workspaceDeleteKeep,
 	"workspace_join_request":             workspaceDelete,

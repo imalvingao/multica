@@ -105,10 +105,10 @@ test.describe("Chat attachments", () => {
 
     const agentIns = await pgc.query(
       `INSERT INTO agent (
-         workspace_id, name, description, runtime_mode, runtime_config,
+         workspace_id, tenant_id, scope_type, scope_id, name, description, runtime_mode, runtime_config,
          runtime_id, visibility, max_concurrent_tasks, owner_id
        )
-       VALUES ($1, $2, '', 'cloud', '{}'::jsonb, $3, 'workspace', 1, $4)
+       VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $2, '', 'cloud', '{}'::jsonb, $3, 'workspace', 1, $4)
        RETURNING id`,
       [ws.id, `E2E Chat Agent ${Date.now()}`, createdRuntimeId, userId],
     );
@@ -257,6 +257,17 @@ test.describe("Chat attachments", () => {
     const small = page.locator('[data-slot="user-message-media"] img');
     await expect(small).toBeVisible();
     await expect(page.getByRole("img", { name: "Details" })).toHaveJSProperty("naturalWidth", 2880);
+    // The tile is lazy-loaded and the message list pins to the latest answer.
+    // Scroll up like a reader — programmatic scrollIntoView keeps the pin — so
+    // the user bubble enters the viewport and loads its thumbnail.
+    const scroller = page.locator("[data-tab-scroll-root]").first();
+    const scrollerBox = await scroller.boundingBox();
+    if (!scrollerBox) throw new Error("chat scroll container not visible");
+    await page.mouse.move(
+      scrollerBox.x + scrollerBox.width / 2,
+      scrollerBox.y + scrollerBox.height / 2,
+    );
+    await page.mouse.wheel(0, -700);
     await expect.poll(() => small.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
     expect(requests).toContain(`/api/attachments/${tile.id}/thumbnail`);
     expect(requests).not.toContain(`/api/attachments/${tile.id}/download`);

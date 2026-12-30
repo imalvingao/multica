@@ -281,12 +281,16 @@ func TestPlatformContentReadOnlyAuditAndFailureClosed(t *testing.T) {
 	// Fail-closed: an audit insert failure must prevent any content response.
 	fn := "test_fail_platform_audit_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
 	dbfx.Exec(t, `CREATE OR REPLACE FUNCTION `+fn+`() RETURNS trigger AS $$ BEGIN IF NEW.actor_id='`+platformUser+`'::uuid AND NEW.category='platform_access' THEN RAISE EXCEPTION 'injected audit failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`)
-	if _, err := testPool.Exec(ctx, `CREATE TRIGGER `+fn+` BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION `+fn+`()`); err != nil {
+	if err := testutil.ExecDDL(ctx, testPool, `CREATE TRIGGER `+fn+` BEFORE INSERT ON audit_event FOR EACH ROW EXECUTE FUNCTION `+fn+`()`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+fn+` ON audit_event`)
-		_, _ = testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`)
+		if err := testutil.ExecDDL(context.Background(), testPool, `DROP TRIGGER IF EXISTS `+fn+` ON audit_event`); err != nil {
+			t.Errorf("drop audit failure trigger %s: %v", fn, err)
+		}
+		if _, err := testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`); err != nil {
+			t.Errorf("drop audit failure function %s: %v", fn, err)
+		}
 	})
 	failResp := endpoint(testHandler.PlatformContentWorkspaces, http.MethodGet, "/", "tid", fx.tenantID)
 	if failResp.Code == http.StatusOK || strings.Contains(failResp.Text(), "Tenant WS") {

@@ -18,6 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // Terminal recovery V1 reuses the existing task, comment and inbox surfaces:
@@ -148,6 +149,12 @@ func skipGenericTerminalRecovery(task db.AgentTaskQueue) bool {
 		return true
 	}
 	if task.Status == "failed" && task.DelegatedFromTaskID.Valid {
+		return true
+	}
+	// A queued task expired before a daemon ever claimed it: there is no run
+	// state to diagnose or resume, and creating a diagnosis task on the same
+	// offline runtime would keep the issue from returning to todo.
+	if task.Status == "failed" && task.FailureReason.Valid && task.FailureReason.String == taskfailure.ReasonQueuedExpired.String() {
 		return true
 	}
 	if IsTriageTask(task) {

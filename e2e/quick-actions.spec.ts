@@ -47,10 +47,10 @@ test("renders assistant quick actions and sends the visible label directly", asy
 
     const agent = await db.query<{ id: string }>(
       `INSERT INTO agent (
-         workspace_id, name, description, instructions, runtime_mode,
+         workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode,
          runtime_config, runtime_id, visibility, max_concurrent_tasks, owner_id
        )
-       VALUES ($1, 'Launch Copilot', 'Plans focused launches', '', 'cloud',
+       VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, 'Launch Copilot', 'Plans focused launches', '', 'cloud',
                '{}'::jsonb, $2, 'workspace', 1, $3)
        RETURNING id::text`,
       [workspace.id, runtimeId, userId],

@@ -15,7 +15,12 @@
     "apps": "Приложения",
     "settings": "Настройки",
     "views": "Представления",
-    "docs": "Документы"
+    "docs": "Документы",
+    "collab_templates": "Шаблоны требований",
+    "collab_checks": "Проверки этапов",
+    "collab_acceptances": "Приёмки",
+    "collab": "Совместная работа с требованиями",
+    "handovers": "Передачи"
   },
   "tab": {
     "issue": "Задача",
@@ -33,7 +38,8 @@
     "my_agents": "Работа моих агентов",
     "unknown": "Неизвестная страница",
     "doc": "Документ",
-    "docFolder": "Папка"
+    "docFolder": "Папка",
+    "epic": "Эпик"
   },
   "help": {
     "trigger": "Помощь",
@@ -98,7 +104,8 @@
     "workspace_meta_few": "{{slug}} · {{count}} участника",
     "workspace_meta_many": "{{slug}} · {{count}} участников",
     "workspace_meta_other": "{{slug}} · {{count}} участника",
-    "docs": "Доки"
+    "docs": "Доки",
+    "collab": "Совм."
   },
   "bottom_bar": {
     "label": "Строка состояния",

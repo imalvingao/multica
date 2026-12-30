@@ -15,7 +15,12 @@
     "apps": "Apps",
     "settings": "Configurações",
     "views": "Visualizações",
-    "docs": "Documentos"
+    "docs": "Documentos",
+    "collab_templates": "Modelos de requisitos",
+    "collab_checks": "Verificações de etapa",
+    "collab_acceptances": "Aceitações",
+    "collab": "Colaboração de demandas",
+    "handovers": "Transferências"
   },
   "tab": {
     "issue": "Tarefa",
@@ -33,7 +38,8 @@
     "my_agents": "Trabalho dos meus agentes",
     "unknown": "Página desconhecida",
     "doc": "Documento",
-    "docFolder": "Pasta"
+    "docFolder": "Pasta",
+    "epic": "Épico"
   },
   "help": {
     "trigger": "Ajuda",
@@ -189,7 +195,8 @@
     "copy_workspace_link": "Copiar link do espaço de trabalho",
     "workspace_meta_one": "{{slug}} · {{count}} membro",
     "workspace_meta_other": "{{slug}} · {{count}} membros",
-    "docs": "Docs"
+    "docs": "Docs",
+    "collab": "Colab."
   },
   "bottom_bar": {
     "label": "Barra de status",

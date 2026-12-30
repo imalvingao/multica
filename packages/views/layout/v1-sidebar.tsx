@@ -29,6 +29,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { motion } from "motion/react";
 import {
+  ArrowLeftRight,
   ArrowRight,
   BarChart3,
   Bot,
@@ -42,7 +43,9 @@ import {
   Inbox,
   Layers,
   Link2,
+  ListChecks,
   ListTodo,
+  ShieldCheck,
   Lock,
   MessageSquare,
   Monitor,
@@ -64,6 +67,7 @@ import { copyText } from "@multica/ui/lib/clipboard";
 import { useReducedMotion } from "@multica/core/appearance";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import { useAuthStore } from "@multica/core/auth";
+import { useTenantMode } from "@multica/core/config";
 import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import {
@@ -73,6 +77,9 @@ import {
   useInboxUnreadCount,
 } from "@multica/core/inbox/queries";
 import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
+import { collabEntryHref, isCollabPath } from "@multica/core/collab/nav";
+import { usePendingHandoverCount } from "@multica/core/collab/t10/queries";
+import { HandoverPendingBadge } from "../handovers/components/pending-badge";
 import {
   issueViewContainerKey,
   useActiveIssueViewStore,
@@ -984,10 +991,16 @@ function V1WorkspaceSidebarContent({
   const wsId = workspace?.id ?? "";
   const workbenchEnabled = workspace?.feature_flags?.[MULTICA_V1_FLAG] === true;
   const userId = useAuthStore((s) => s.user?.id);
+  const tenantMode = useTenantMode();
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
   const openModal = useModalStore((s) => s.open);
+  const handoversPending = usePendingHandoverCount(
+    wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
+    userId,
+    { enabled: tenantMode !== "legacy" && !guest && !!wsId && !!userId && !roleLoading },
+  );
 
   const prefs = useV1SidebarPrefs(wsId, { projects: !guest && !roleLoading });
   const layoutLoading = isLayoutLoading(roleLoading, guest, prefs.loading);
@@ -1200,9 +1213,15 @@ function V1WorkspaceSidebarContent({
   const onInbox = isPathWithin(pathname, p.inbox());
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isCollabPath(pathname);
+  const onCollabTemplates = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
+  const onHandovers = isPathWithin(pathname, p.handovers());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
+  const collabHref = workspace?.slug ? collabEntryHref(workspace.slug) : p.collab();
   const onRuntimes = isPathWithin(pathname, p.runtimes());
   const onUsage = isPathWithin(pathname, p.usage());
   const onSettings = isPathWithin(pathname, p.settings());
@@ -1878,6 +1897,23 @@ function V1WorkspaceSidebarContent({
               }
             />
           ) : null}
+          {wsId && !roleLoading && !guest ? (
+            <TopNavRow
+              href={collabHref}
+              icon={Layers}
+              label={t(($) => $.nav.collab)}
+              active={onCollab}
+            />
+          ) : null}
+          {wsId && !roleLoading && !guest ? (
+            <TopNavRow
+              href={p.handovers()}
+              icon={ArrowLeftRight}
+              label={t(($) => $.nav.handovers)}
+              active={onHandovers}
+              badge={<HandoverPendingBadge count={handoversPending} />}
+            />
+          ) : null}
           {wsId && !layoutLoading && !guest && prefs.showDocs ? (
             <TopNavRow
               href={p.docs()}
@@ -1895,6 +1931,28 @@ function V1WorkspaceSidebarContent({
               active={onAutomation}
               onContextMenu={(event) => openSidebarMenu(event, { kind: "top", item: "automation" })}
             />
+          ) : null}
+          {wsId && !layoutLoading && !guest ? (
+            <>
+              <TopNavRow
+                href={p.collabTemplates()}
+                icon={Layers}
+                label={t(($) => $.nav.collab_templates)}
+                active={onCollabTemplates}
+              />
+              <TopNavRow
+                href={p.collabChecks()}
+                icon={ListChecks}
+                label={t(($) => $.nav.collab_checks)}
+                active={onCollabChecks}
+              />
+              <TopNavRow
+                href={p.collabAcceptances()}
+                icon={ShieldCheck}
+                label={t(($) => $.nav.collab_acceptances)}
+                active={onCollabAcceptances}
+              />
+            </>
           ) : null}
         </ul>
 
@@ -2091,9 +2149,15 @@ function V1CollapsedRailContent({
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id ?? "";
   const userId = useAuthStore((s) => s.user?.id ?? null);
+  const tenantMode = useTenantMode();
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
   const guest = role === "guest";
   const memberWsId = !guest && wsId ? wsId : undefined;
+  const handoversPending = usePendingHandoverCount(
+    wsId ? { workspaceId: wsId, tenantId: workspace?.tenant_id ?? null, kind: "workspace" } : null,
+    userId,
+    { enabled: tenantMode !== "legacy" && !guest && !!wsId && !!userId && !roleLoading },
+  );
   const inSettingsMode = isV1SettingsPath(pathname, p);
 
   const prefs = useV1SidebarPrefs(wsId, { projects: !guest && !roleLoading });
@@ -2217,14 +2281,20 @@ function V1CollapsedRailContent({
   }
   const unlistedReplies = useHasUnlistedReplies(visibleIds);
   const onInbox = isPathWithin(pathname, p.inbox());
+  const onHandovers = isPathWithin(pathname, p.handovers());
   const onAllAgents = pathname === p.agents() || pathname === p.squads();
   const onAllProjects = pathname === p.projects();
   const onIssues = isV1IssuesPath(pathname, p);
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
+  const onCollab = isCollabPath(pathname);
+  const onCollabTemplates = isPathWithin(pathname, p.collabTemplates());
+  const onCollabChecks = isPathWithin(pathname, p.collabChecks());
+  const onCollabAcceptances = isPathWithin(pathname, p.collabAcceptances());
   const onChat = isPathWithin(pathname, p.chat());
   const onDirectory = isPathWithin(pathname, p.agents()) || isPathWithin(pathname, p.squads());
   const chatUnread = useChatUnreadCount(memberWsId, onChat);
+  const collabHref = workspace?.slug ? collabEntryHref(workspace.slug) : p.collab();
 
   const isBuiltinActive = (key: BuiltinViewKey) => {
     if (effectiveActivePinnedRoute) return false;
@@ -2533,6 +2603,38 @@ function V1CollapsedRailContent({
             </AppLink>
           </TooltipHint>
         ) : null}
+        {wsId && !roleLoading && !guest ? (
+          <TooltipHint label={t(($) => $.nav.collab)} side="right">
+            <AppLink
+              href={collabHref}
+              aria-label={t(($) => $.nav.collab)}
+              aria-current={onCollab ? "page" : undefined}
+              className={railItemClass(onCollab)}
+            >
+              <Layers aria-hidden="true" className="size-[16px]" />
+            </AppLink>
+          </TooltipHint>
+        ) : null}
+        {wsId && !roleLoading && !guest ? (
+          <TooltipHint label={t(($) => $.nav.handovers)} side="right">
+            <AppLink
+              href={p.handovers()}
+              aria-label={t(($) => $.nav.handovers)}
+              aria-current={onHandovers ? "page" : undefined}
+              className={railItemClass(onHandovers)}
+            >
+              <ArrowLeftRight aria-hidden="true" className="size-[16px]" />
+              {handoversPending > 0 ? (
+                <span className="absolute -top-0.5 -right-0.5">
+                  <HandoverPendingBadge
+                    count={handoversPending}
+                    className="ring-[1.5px] ring-app-shell"
+                  />
+                </span>
+              ) : null}
+            </AppLink>
+          </TooltipHint>
+        ) : null}
         {wsId && !layoutLoading && !guest && prefs.showDocs ? (
           <TooltipHint label={t(($) => $.nav.docs)} side="right">
             <AppLink
@@ -2556,6 +2658,40 @@ function V1CollapsedRailContent({
               <Zap aria-hidden="true" className="size-[16px]" />
             </AppLink>
           </TooltipHint>
+        ) : null}
+        {wsId && !layoutLoading && !guest ? (
+          <>
+            <TooltipHint label={t(($) => $.nav.collab_templates)} side="right">
+              <AppLink
+                href={p.collabTemplates()}
+                aria-label={t(($) => $.nav.collab_templates)}
+                aria-current={onCollabTemplates ? "page" : undefined}
+                className={railItemClass(onCollabTemplates)}
+              >
+                <Layers aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_checks)} side="right">
+              <AppLink
+                href={p.collabChecks()}
+                aria-label={t(($) => $.nav.collab_checks)}
+                aria-current={onCollabChecks ? "page" : undefined}
+                className={railItemClass(onCollabChecks)}
+              >
+                <ListChecks aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+            <TooltipHint label={t(($) => $.nav.collab_acceptances)} side="right">
+              <AppLink
+                href={p.collabAcceptances()}
+                aria-label={t(($) => $.nav.collab_acceptances)}
+                aria-current={onCollabAcceptances ? "page" : undefined}
+                className={railItemClass(onCollabAcceptances)}
+              >
+                <ShieldCheck aria-hidden="true" className="size-[16px]" />
+              </AppLink>
+            </TooltipHint>
+          </>
         ) : null}
 
         {!layoutLoading && readySections(orderedRailSections, hiddenSectionSet, {

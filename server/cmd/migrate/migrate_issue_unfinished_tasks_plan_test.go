@@ -46,13 +46,13 @@ func TestUnfinishedTasksOfIssuesUseIndex(t *testing.T) {
 	for _, stmt := range []string{
 		// LIKE names the copy of idx_agent_task_queue_issue_unfinished itself.
 		`ALTER INDEX agent_task_queue_issue_id_agent_id_idx RENAME TO idx_agent_task_queue_issue_unfinished`,
-		`INSERT INTO workspace (id, name, slug, issue_prefix) VALUES (md5('workspace')::uuid, 'w', 'w', 'W')`,
+		`INSERT INTO workspace (id, tenant_id, name, slug, issue_prefix) VALUES (md5('workspace')::uuid, '00000000-0000-0000-0000-0000000000aa', 'w', 'w', 'W')`,
 		`INSERT INTO agent_runtime (id, workspace_id, daemon_id, name, runtime_mode, provider, status)
 		 SELECT md5('runtime-' || n)::uuid, md5('workspace')::uuid, 'daemon-' || n, 'runtime', 'local', 'claude',
 		        CASE WHEN n % 2 = 0 THEN 'online' ELSE 'offline' END
 		 FROM generate_series(0, 19) n`,
-		`INSERT INTO agent (id, workspace_id, name, runtime_mode, runtime_id, owner_id)
-		 SELECT md5('agent-' || n)::uuid, md5('workspace')::uuid, 'agent ' || n, 'local', md5('runtime-' || n)::uuid, md5('user')::uuid
+		`INSERT INTO agent (id, workspace_id, tenant_id, scope_type, scope_id, name, runtime_mode, runtime_id, owner_id)
+		 SELECT md5('agent-' || n)::uuid, md5('workspace')::uuid, '00000000-0000-0000-0000-0000000000aa', 'workspace', md5('workspace')::uuid, 'agent ' || n, 'local', md5('runtime-' || n)::uuid, md5('user')::uuid
 		 FROM generate_series(0, 19) n`,
 		`INSERT INTO issue (id, workspace_id, number, title, status, priority, creator_type, creator_id, position)
 		 SELECT md5('issue-' || n)::uuid, md5('workspace')::uuid, n, 'issue', 'in_progress', 'none', 'member', md5('user')::uuid, n

@@ -284,12 +284,12 @@ test.describe("Issue Table server grouping", () => {
       .filter({ hasText: crossGroupTitle });
     await expect(sameGroupRow).toBeVisible();
     await expect(crossGroupRow).toBeVisible();
-    await expect(
-      sameGroupRow.getByRole("button", { name: sameGroupTitle }).locator(".."),
-    ).toHaveCSS("padding-left", "18px");
-    await expect(
-      crossGroupRow.getByRole("button", { name: crossGroupTitle }).locator(".."),
-    ).toHaveCSS("padding-left", "0px");
+    const indentOf = (row: ReturnType<typeof page.getByRole>, title: string) =>
+      row
+        .getByRole("button", { name: title })
+        .locator('xpath=ancestor::div[starts-with(@style, "padding-left")][1]');
+    await expect(indentOf(sameGroupRow, sameGroupTitle)).toHaveCSS("padding-left", "18px");
+    await expect(indentOf(crossGroupRow, crossGroupTitle)).toHaveCSS("padding-left", "0px");
   });
 
   test("drops stale branch cursors after a realtime sort-boundary update", async ({

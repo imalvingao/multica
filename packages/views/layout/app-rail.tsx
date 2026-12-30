@@ -29,6 +29,7 @@ import {
 import { useMarkAllInboxRead } from "@multica/core/inbox/mutations";
 import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
 import { useSidebarTreeStore } from "@multica/core/issues/stores/sidebar-tree-store";
+import { collabEntryHref } from "@multica/core/collab/nav";
 import { resolveRailOrder, useRailOrderStore } from "@multica/core/navigation";
 import { useCurrentMember } from "@multica/core/permissions";
 import type { ShortcutActionId } from "@multica/core/shortcuts";
@@ -79,7 +80,8 @@ type RailBadge =
  * is shown in the Autopilots panel only.
  */
 function useRailBadges(guest: boolean): Partial<Record<RailSpaceId, RailBadge>> {
-  const wsId = useCurrentWorkspace()?.id;
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id;
   const memberWsId = guest ? undefined : wsId;
   const p = useWorkspacePaths();
   const { pathname } = useNavigation();
@@ -412,7 +414,8 @@ export function AppRail({
   const { t } = useT("layout");
   const p = useWorkspacePaths();
   const shell = useAppShell();
-  const wsId = useCurrentWorkspace()?.id;
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id;
   // A guest (MUL-9420) has only the Work space and cannot create issues.
   const { role, isLoading } = useCurrentMember(wsId ?? "");
   const guest = role === "guest";
@@ -447,6 +450,12 @@ export function AppRail({
       icon: routeIconForPath(p.issues()),
       label: t(($) => $.rail.work),
       fullLabel: t(($) => $.spaces.work),
+    },
+    collab: {
+      href: workspace?.slug ? collabEntryHref(workspace.slug) : p.collab(),
+      icon: routeIconForPath(p.collab()),
+      label: t(($) => $.rail.collab),
+      fullLabel: t(($) => $.nav.collab),
     },
     docs: {
       href: p.docs(),

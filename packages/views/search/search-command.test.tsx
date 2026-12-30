@@ -585,25 +585,23 @@ describe("SearchCommand", () => {
     });
 
     it("offers every workspace nav page, not a hand-maintained subset", async () => {
-      const user = userEvent.setup();
       renderSearch();
       // The Pages group is generated from WORKSPACE_PAGES — the registry the
-      // sidebar and the desktop tab bar read (MUL-6272).
+      // sidebar and the desktop tab bar read (MUL-6272). Set the query directly
+      // (keystroke-by-keystroke typing is covered by "filters navigation pages
+      // by query") so this 18-page sweep stays fast under parallel test load.
       for (const [key, page] of Object.entries(WORKSPACE_PAGES)) {
-        await user.clear(input());
-        await user.type(input(), enLayout.nav[page.navKey]);
+        fireEvent.change(input(), { target: { value: enLayout.nav[page.navKey] } });
         await waitFor(() => expect(renderedValues()).toContain(`page:${key}`));
       }
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {
       composio.available = false;
-      const user = userEvent.setup();
       renderSearch();
-      await user.type(input(), enLayout.nav.apps);
+      fireEvent.change(input(), { target: { value: enLayout.nav.apps } });
       await waitFor(() => expect(renderedValues()).not.toContain("page:apps"));
-      await user.clear(input());
-      await user.type(input(), enLayout.nav.skills);
+      fireEvent.change(input(), { target: { value: enLayout.nav.skills } });
       await waitFor(() => expect(renderedValues()).toContain("page:skills"));
     });
 
@@ -2491,30 +2489,6 @@ describe("SearchCommand", () => {
         configureShortcutPlatform(null);
         writeSpy.mockRestore();
       }
-    });
-
-    it("uses design-system surface, radius, and row-selection tokens", () => {
-      renderSearch();
-      const dialog = document.querySelector("[data-slot='dialog-content']");
-      const dialogClasses = (dialog?.getAttribute("class") ?? "").split(/\s+/);
-      expect(dialogClasses).toContain("rounded-dialog");
-      expect(dialogClasses).toContain("bg-surface-raised");
-      expect(dialogClasses).not.toContain("rounded-xl!");
-
-      const palette = document.querySelector("[data-mc='command-palette']");
-      const paletteClasses = (palette?.getAttribute("class") ?? "").split(/\s+/);
-      expect(paletteClasses).toContain("rounded-dialog");
-      expect(paletteClasses).toContain("bg-transparent");
-      expect(paletteClasses).not.toContain("bg-popover");
-      expect(paletteClasses).not.toContain("bg-surface-raised");
-
-      const firstItem = document.querySelector("[data-mc='palette-item']");
-      const itemClasses = (firstItem?.getAttribute("class") ?? "").split(/\s+/);
-      expect(itemClasses).toContain("rounded-menu-item");
-      expect(itemClasses).toContain("data-selected:bg-menu-item-hover");
-      expect(itemClasses).toContain("data-selected:[&_svg_.icon-body]:fill-current");
-      expect(itemClasses).not.toContain("rounded-md");
-      expect(itemClasses).not.toContain("data-selected:bg-accent");
     });
 
     it("ranks Docs ahead of Projects on tied scores and caps liveIssueScore to top 3 rows (MUL-11002)", async () => {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -16,11 +17,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/authz"
+	"github.com/multica-ai/multica/server/internal/tenantctx"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func uuidToString(u pgtype.UUID) string { return util.UUIDToString(u) }
+
+// authTokenDecision runs the task-token decision through the shadow gate and
+// writes the rejection when it is denied. The legacy decision stays
+// authoritative in dual mode and after the gate latches.
+func authTokenDecision(w http.ResponseWriter, r *http.Request, stage string, legacy tenantctx.Decision, facts tenantctx.TokenFacts) bool {
+	mode := tenantctx.ModeFromEnv()
+	portDecision := tenantScopePort.AuthorizeToken(r.Context(), mode, facts)
+	decision, _ := tenantctx.DefaultGate().Decide(mode, stage, legacy, portDecision)
+	if decision.Allow {
+		return false
+	}
+	writeAuthScopeDecision(w, decision)
+	return true
+}
+
+func writeAuthScopeDecision(w http.ResponseWriter, d tenantctx.Decision) {
+	if d.Message == "" {
+		w.WriteHeader(d.Status)
+		return
+	}
+	body := fmt.Sprintf(`{"error":%q}`, d.Message)
+	if d.Code != "" {
+		body = fmt.Sprintf(`{"error":%q,"code":%q}`, d.Message, d.Code)
+	}
+	http.Error(w, body, d.Status)
+}
 
 // rejectDeniedUser writes the response and returns true when the
 // authenticated user's account has been deleted, is temporarily disabled, or
@@ -169,19 +197,37 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 					return
 				}
 				if tt.RevokedAt.Valid {
-					http.Error(w, `{"error":"token revoked","code":"token_revoked"}`, http.StatusUnauthorized)
-					return
+					legacy := tenantctx.Deny(http.StatusUnauthorized, "token_revoked", "token revoked")
+					if authTokenDecision(w, r, "task_token", legacy, tenantctx.TokenFacts{State: tenantctx.TokenActive, Revoked: true}) {
+						return
+					}
 				}
-				if tenantModeEnforced() {
+				if mode := tenantctx.ModeFromEnv(); mode.TenantChecksEnabled() {
 					epoch, epochErr := queries.GetUserAuthzEpoch(r.Context(), tt.UserID)
 					if errors.Is(epochErr, pgx.ErrNoRows) {
 						// A user with no row yet is at the default epoch,
 						// matching the token minting side (handler.userAuthzEpoch).
 						epoch, epochErr = authz.DefaultUserAuthzEpoch, nil
 					}
-					if epochErr != nil || epoch != tt.AuthzEpoch {
+					legacy := tenantctx.Allow
+					facts := tenantctx.TokenFacts{State: tenantctx.TokenActive, TokenEpoch: tt.AuthzEpoch}
+					if epochErr != nil {
+						legacy = tenantctx.Deny(http.StatusUnauthorized, "token_revoked", "token revoked")
+						facts.EpochLookupErr = true
+					} else {
+						facts.EpochFound = true
+						facts.CurrentEpoch = epoch
+						if epoch != tt.AuthzEpoch {
+							legacy = tenantctx.Deny(http.StatusUnauthorized, "token_revoked", "token revoked")
+						}
+					}
+					if !legacy.Allow {
 						slog.Warn("auth: task token epoch revoked", "path", r.URL.Path, "task_id", uuidToString(tt.TaskID))
-						http.Error(w, `{"error":"token revoked","code":"token_revoked"}`, http.StatusUnauthorized)
+					}
+					portDecision := tenantScopePort.AuthorizeToken(r.Context(), mode, facts)
+					decision, _ := tenantctx.DefaultGate().Decide(mode, "task_token_epoch", legacy, portDecision)
+					if !decision.Allow {
+						writeAuthScopeDecision(w, decision)
 						return
 					}
 				}

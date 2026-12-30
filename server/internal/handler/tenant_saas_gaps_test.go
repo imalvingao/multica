@@ -1288,8 +1288,8 @@ func TestOnboardingPhoneVerificationSendAndVerify(t *testing.T) {
 		t.Fatalf("create onboarding application: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM verification_code WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM verification_throttle WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant_verification_code WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant_verification_throttle WHERE target=$1 AND purpose='tenant_apply_phone'`, phone)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM tenant WHERE id=$1::uuid`, appID)
 	})
 
@@ -1345,6 +1345,7 @@ func TestPlatformContentIssuesCommentsAndSearch(t *testing.T) {
 	f.platformAdmin(adminID)
 	wsID := f.workspace("Content issue workspace")
 	f.member(wsID, ownerID, "owner")
+	projectID := f.project(wsID, "Content issue title project A", "workspace", false)
 
 	var issueID, commentID string
 	if err := testPool.QueryRow(context.Background(), `
@@ -1360,9 +1361,49 @@ func TestPlatformContentIssuesCommentsAndSearch(t *testing.T) {
 	`, wsID, issueID, ownerID).Scan(&commentID); err != nil {
 		t.Fatalf("create comment: %v", err)
 	}
+	var docID string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO doc (workspace_id, title, content, created_by_type, created_by_id, updated_by_type, updated_by_id)
+		VALUES ($1::uuid, 'Content issue title doc A', 'searchable body doc A', 'member', $2::uuid, 'member', $2::uuid)
+		RETURNING id::text
+	`, wsID, ownerID).Scan(&docID); err != nil {
+		t.Fatalf("create doc: %v", err)
+	}
 	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM doc WHERE id=$1::uuid`, docID)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM comment WHERE id=$1::uuid`, commentID)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id=$1::uuid`, issueID)
+	})
+
+	// Tenant B fixture: matching issue/project/doc rows prove the same query is
+	// non-empty in tenant B but must never surface in tenant A's results.
+	fB := newTenantGapFixture(t, "active")
+	ownerB, _ := fB.user("content-issue-owner-b")
+	fB.tenantMembership(ownerB, "admin", "active")
+	wsB := fB.workspace("Content issue workspace B")
+	fB.member(wsB, ownerB, "owner")
+	if _, err := testPool.Exec(context.Background(), `UPDATE workspace SET issue_prefix='TNB' WHERE id=$1::uuid`, wsB); err != nil {
+		t.Fatalf("set tenant B issue prefix: %v", err)
+	}
+	var issueB, docB string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO issue (workspace_id, number, title, description, status, priority, creator_type, creator_id)
+		VALUES ($1::uuid, 9, 'Content issue title tenant B', 'searchable body tenant B', 'todo', 'high', 'member', $2::uuid)
+		RETURNING id::text
+	`, wsB, ownerB).Scan(&issueB); err != nil {
+		t.Fatalf("create tenant B issue: %v", err)
+	}
+	projectB := fB.project(wsB, "Content issue title tenant B project", "workspace", false)
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO doc (workspace_id, title, content, created_by_type, created_by_id, updated_by_type, updated_by_id)
+		VALUES ($1::uuid, 'Content issue title tenant B doc', 'searchable body tenant B doc', 'member', $2::uuid, 'member', $2::uuid)
+		RETURNING id::text
+	`, wsB, ownerB).Scan(&docB); err != nil {
+		t.Fatalf("create tenant B doc: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM doc WHERE id=$1::uuid`, docB)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id=$1::uuid`, issueB)
 	})
 
 	call := func(handler http.HandlerFunc, method, path string, params ...string) *testutil.Response {
@@ -1435,6 +1476,92 @@ func TestPlatformContentIssuesCommentsAndSearch(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("content search missing issue result: %+v", search.Items)
+	}
+	if len(search.Items) != 3 {
+		t.Fatalf("content search returned %d items, want tenant A issue/project/doc only: %+v", len(search.Items), search.Items)
+	}
+	seenTypes := map[string]string{}
+	for _, item := range search.Items {
+		typ, _ := item["type"].(string)
+		id, _ := item["id"].(string)
+		if item["workspace_id"] != wsID {
+			t.Fatalf("content search returned workspace %v, want tenant A workspace %s: %v", item["workspace_id"], wsID, item)
+		}
+		seenTypes[typ] = id
+	}
+	if seenTypes["issue"] != issueID || seenTypes["project"] != projectID || seenTypes["doc"] != docID {
+		t.Fatalf("content search tenant A ids = %+v, want issue=%s project=%s doc=%s", seenTypes, issueID, projectID, docID)
+	}
+	for _, forbidden := range []string{issueB, projectB, docB, wsB, "TNB-9", "tenant B"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("tenant A content search leaked tenant B value %q: %s", forbidden, rec.Body.String())
+		}
+	}
+	var auditRows int
+	var auditResultCount string
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT count(*), COALESCE(max(metadata->>'result_count'), '')
+		FROM audit_event
+		WHERE tenant_id=$1::uuid AND actor_id=$2::uuid
+		  AND category='platform_access' AND action='platform.content.read'
+		  AND target_type='search' AND result='success'
+	`, f.tenantID, adminID).Scan(&auditRows, &auditResultCount); err != nil {
+		t.Fatalf("query content search audit: %v", err)
+	}
+	if auditRows != 1 || auditResultCount != "3" {
+		t.Fatalf("tenant A content search audit rows=%d result_count=%q, want 1 and 3", auditRows, auditResultCount)
+	}
+
+	// The same query against tenant B returns B's issue/project/doc (and still
+	// no tenant A rows), proving tenant scoping rather than an empty fixture.
+	rec = call(testHandler.PlatformContentSearch, http.MethodGet, "/api/platform/content?q=Content+issue+title", "tid", fB.tenantID, "q", "Content issue title").Want(http.StatusOK)
+	var searchB struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchB); err != nil {
+		t.Fatalf("decode tenant B content search: %v", err)
+	}
+	seenB := map[string]string{}
+	for _, item := range searchB.Items {
+		typ, _ := item["type"].(string)
+		id, _ := item["id"].(string)
+		if item["workspace_id"] != wsB {
+			t.Fatalf("tenant B content search returned workspace %v, want %s: %v", item["workspace_id"], wsB, item)
+		}
+		seenB[typ] = id
+	}
+	if len(searchB.Items) != 3 || seenB["issue"] != issueB || seenB["project"] != projectB || seenB["doc"] != docB {
+		t.Fatalf("tenant B content search = %+v, want issue=%s project=%s doc=%s", searchB.Items, issueB, projectB, docB)
+	}
+	for _, forbidden := range []string{issueID, projectID, docID, wsID, "TEN-7", "tenant A"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("tenant B content search leaked tenant A value %q: %s", forbidden, rec.Body.String())
+		}
+	}
+
+	// Tenant A's admin is not a platform admin: requesting tenant B's content
+	// search is denied with 403 platform_required, no data, and no
+	// platform.content.read audit row.
+	deniedReq := testutil.WithHeaders(testutil.JSONRequest(http.MethodGet, "/api/platform/content?q=Content+issue+title", nil), "X-User-ID", ownerID)
+	deniedReq = testutil.WithURLParams(deniedReq, "tid", fB.tenantID, "q", "Content issue title")
+	denied := testutil.Call(t, testHandler.PlatformContentSearch, deniedReq).Want(http.StatusForbidden)
+	if code := errorCodeOf(t, denied.Body.Bytes()); code != "platform_required" {
+		t.Fatalf("tenant admin platform content search code = %q, want platform_required", code)
+	}
+	for _, forbidden := range []string{issueB, projectB, docB, wsB, "TNB-9", "tenant B"} {
+		if strings.Contains(denied.Body.String(), forbidden) {
+			t.Fatalf("denied platform content search leaked %q: %s", forbidden, denied.Body.String())
+		}
+	}
+	var deniedAudit int
+	if err := testPool.QueryRow(context.Background(), `
+		SELECT count(*) FROM audit_event
+		WHERE actor_id=$1::uuid AND category='platform_access' AND action='platform.content.read'
+	`, ownerID).Scan(&deniedAudit); err != nil {
+		t.Fatalf("query denied platform content search audit: %v", err)
+	}
+	if deniedAudit != 0 {
+		t.Fatalf("denied platform content search wrote %d audit rows, want 0", deniedAudit)
 	}
 }
 

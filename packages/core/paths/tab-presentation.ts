@@ -49,6 +49,7 @@ export type TabLabelKey =
   | "doc"
   | "docFolder"
   | "skill"
+  | "epic"
   | "app"
   | "machine"
   | "runtime"
@@ -89,6 +90,7 @@ export interface TabEntityData {
   /** Resolved display name for an actor subject. */
   actorName?: string;
   skill?: { name: string };
+  epic?: { title: string };
   doc?: {title: string};
   docFolder?: {title: string};
   app?: { name: string };
@@ -202,6 +204,11 @@ export function resolveTabPresentation(
       return {
         visual: { kind: "icon", icon: "BookOpenText" },
         title: textOr(data.skill?.name, "skill"),
+      };
+    case "epic":
+      return {
+        visual: { kind: "icon", icon: "BookOpenText" },
+        title: textOr(data.epic?.title, "epic"),
       };
     case "app":
       return {

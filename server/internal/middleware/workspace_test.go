@@ -34,6 +34,10 @@ func openPool(t *testing.T) *pgxpool.Pool {
 		pool.Close()
 		t.Skipf("skipping: database not reachable: %v", err)
 	}
+	if err := testutil.InstallLegacyTestTriggers(context.Background(), pool); err != nil {
+		pool.Close()
+		t.Fatalf("install legacy test triggers: %v", err)
+	}
 	return pool
 }
 

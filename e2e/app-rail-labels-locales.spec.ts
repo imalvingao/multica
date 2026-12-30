@@ -29,6 +29,7 @@ const localeLabels = Object.fromEntries(
     ) as LayoutLocale;
     const full: Record<RailSpaceId, string> = {
       work: layout.spaces.work,
+      collab: layout.nav.collab,
       docs: layout.nav.docs,
       team: layout.spaces.team,
       chat: layout.nav.chat,

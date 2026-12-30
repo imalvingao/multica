@@ -27,6 +27,9 @@ describe("parseTenantOverlayPath", () => {
       "audit",
       "migration",
       "settings",
+      "collab/templates",
+      "collab/checks",
+      "collab/acceptances",
     ]) {
       expect(parseTenantOverlayPath(`/tenants/ten%201/${section}?tab=x`)).toEqual({
         kind: "tenant",
@@ -34,6 +37,26 @@ describe("parseTenantOverlayPath", () => {
         section,
       });
     }
+  });
+
+  it("resolves platform console paths through the shared surface registry", () => {
+    expect(parseTenantOverlayPath("/platform")).toEqual({ kind: "platform-tenants" });
+    expect(parseTenantOverlayPath("/platform/tenants")).toEqual({ kind: "platform-tenants" });
+    expect(parseTenantOverlayPath("/platform/tenants/ten-1")).toEqual({
+      kind: "platform-tenant",
+      tenantId: "ten-1",
+    });
+    expect(parseTenantOverlayPath("/platform/applications?status=pending")).toEqual({
+      kind: "platform-applications",
+    });
+    expect(parseTenantOverlayPath("/platform/audit?tenant_id=t1")).toEqual({
+      kind: "platform-audit",
+    });
+    expect(parseTenantOverlayPath("/platform/content/t1/agents/a%201")).toEqual({
+      kind: "platform-content-agent",
+      tenantId: "t1",
+      agentId: "a 1",
+    });
   });
 
   it("falls back safely on malformed ids and unknown sections", () => {

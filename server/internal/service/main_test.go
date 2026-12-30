@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 var (
@@ -94,6 +95,10 @@ func openSharedTestPool() (*pgxpool.Pool, error) {
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("database unreachable: %w", err)
+	}
+	if err := testutil.InstallLegacyTestTriggers(ctx, pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("install legacy test triggers: %w", err)
 	}
 	sharedPool = pool
 	return pool, nil

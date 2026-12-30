@@ -504,6 +504,26 @@ describe("apply and tenant console overlays", () => {
     });
   });
 
+  it("opens the shared overlay for platform console paths on push and replace", () => {
+    const adapter = renderProvider();
+    act(() => adapter().push("/platform"));
+    expect(overlay.open).toHaveBeenCalledWith({ type: "tenants", path: "/platform" });
+
+    overlay.open.mockReset();
+    act(() => adapter().push("/platform/tenants?status=active"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/tenants?status=active",
+    });
+
+    overlay.open.mockReset();
+    act(() => adapter().replace("/platform/audit?tenant_id=t1"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/audit?tenant_id=t1",
+    });
+  });
+
   it("routes modifier-click new-tab links to the overlay instead of dropping them", () => {
     const adapter = renderProvider();
     act(() => adapter().openInNewTab!("/apply"));
@@ -514,6 +534,13 @@ describe("apply and tenant console overlays", () => {
     expect(overlay.open).toHaveBeenCalledWith({
       type: "tenants",
       path: "/tenants/ten-1/workspaces",
+    });
+
+    overlay.open.mockReset();
+    act(() => adapter().openInNewTab!("/platform/content/t1/workspaces/ws1"));
+    expect(overlay.open).toHaveBeenCalledWith({
+      type: "tenants",
+      path: "/platform/content/t1/workspaces/ws1",
     });
   });
 

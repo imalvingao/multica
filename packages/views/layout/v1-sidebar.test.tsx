@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { configStore } from "@multica/core/config";
 import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
@@ -120,6 +120,23 @@ const navState = vi.hoisted(() => ({
   chat: { activeSessionId: null as string | null, isOpen: false },
 }));
 
+const handoverState = vi.hoisted(() => ({
+  count: 0,
+  enabledCalls: [] as Array<boolean | undefined>,
+}));
+
+vi.mock("@multica/core/collab/t10/queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/collab/t10/queries")>()),
+  usePendingHandoverCount: (
+    _scope: unknown,
+    _actorId: unknown,
+    options?: { enabled?: boolean },
+  ) => {
+    handoverState.enabledCalls.push(options?.enabled);
+    return options?.enabled ? handoverState.count : 0;
+  },
+}));
+
 vi.mock("../common/use-app-foreground", () => ({ useAppForeground: () => true }));
 
 vi.mock("@multica/core/chat", () => ({
@@ -171,6 +188,11 @@ vi.mock("@multica/core/paths", () => ({
     views: () => "/acme/views",
     docs: () => "/acme/docs",
     autopilots: () => "/acme/autopilots",
+    collab: () => "/acme/collab",
+    collabTemplates: () => "/acme/collab/templates",
+    collabChecks: () => "/acme/collab/checks",
+    collabAcceptances: () => "/acme/collab/acceptances",
+    handovers: () => "/acme/handovers",
     settings: () => "/acme/settings",
     runtimes: () => "/acme/runtimes",
     runtimeSettings: (machineId: string, runtimeId: string) =>
@@ -674,6 +696,9 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     navState.activeWorkspaceView = null;
     navState.agentsSection = false;
     navState.chat = { activeSessionId: null, isOpen: false };
+    configStore.getState().setTenantConfig({ tenant_mode: "legacy" });
+    handoverState.count = 0;
+    handoverState.enabledCalls = [];
     navState.agents = [
       { id: "ag-1", name: "Lambda", owner_id: "u-1", avatar_url: null, created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z", archived_at: null },
       { id: "ag-2", name: "ColleagueBot", owner_id: "u-2", avatar_url: null, created_at: "2026-06-02T00:00:00Z", updated_at: "2026-06-02T00:00:00Z", archived_at: null },
@@ -783,7 +808,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Docs", "Automation"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -795,6 +820,43 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     // Zero legacy customize popovers / sliders buttons
     expect(screen.queryByRole("button", { name: "Customize agents" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Customize projects" })).toBeNull();
+  });
+
+  it("skips handover probes and badges in legacy mode for both sidebar layouts", async () => {
+    handoverState.count = 2;
+
+    const { container } = renderV1Sidebar();
+    await screen.findByText("Multica 1.0");
+    expect(handoverState.enabledCalls.length).toBeGreaterThanOrEqual(2);
+    expect(handoverState.enabledCalls.every((enabled) => enabled === false)).toBe(true);
+    const expandedLink = container.querySelector<HTMLElement>(
+      '[data-slot="v1-sidebar-content"] a[href="/acme/handovers"]',
+    )!;
+    const railLink = container.querySelector<HTMLElement>(
+      '[data-slot="v1-sidebar-rail"] a[href="/acme/handovers"]',
+    )!;
+    expect(expandedLink).not.toBeNull();
+    expect(railLink).not.toBeNull();
+    expect(within(expandedLink).queryByRole("status")).toBeNull();
+    expect(within(railLink).queryByRole("status")).toBeNull();
+  });
+
+  it("shows pending handover badges in dual mode for both sidebar layouts", async () => {
+    configStore.getState().setTenantConfig({ tenant_mode: "dual" });
+    handoverState.count = 2;
+
+    const { container } = renderV1Sidebar();
+    await screen.findByText("Multica 1.0");
+    expect(handoverState.enabledCalls.length).toBeGreaterThanOrEqual(2);
+    expect(handoverState.enabledCalls.every((enabled) => enabled === true)).toBe(true);
+    const expandedLink = container.querySelector<HTMLElement>(
+      '[data-slot="v1-sidebar-content"] a[href="/acme/handovers"]',
+    )!;
+    const railLink = container.querySelector<HTMLElement>(
+      '[data-slot="v1-sidebar-rail"] a[href="/acme/handovers"]',
+    )!;
+    expect(within(expandedLink).getByRole("status")).toHaveTextContent("2");
+    expect(within(railLink).getByRole("status")).toHaveTextContent("2");
   });
 
   // The expanded sidebar and the rail are both mounted, whichever is showing.
@@ -897,7 +959,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Requirement templates", "Stage checks", "Acceptances"]),
     );
 
     // Hide Issues section via switch
@@ -942,7 +1004,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Docs", "Automation"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1005,8 +1067,13 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     expect(topLinks).toEqual([
       ["Inbox", "/acme/inbox"],
       ["Chat", "/acme/chat"],
+      ["Demand collaboration", "/acme/collab/sync"],
+      ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
+      ["Requirement templates", "/acme/collab/templates"],
+      ["Stage checks", "/acme/collab/checks"],
+      ["Acceptances", "/acme/collab/acceptances"],
     ]);
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) => el.getAttribute("aria-label")),
@@ -1351,6 +1418,9 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const projectLink = (await screen.findByText("Multica 1.0")).closest("a")!;
     expect(screen.queryByText("JSquad")).toBeNull();
     expect(screen.queryByText("Automation")).toBeNull();
+    expect(screen.queryByText("Requirement templates")).toBeNull();
+    expect(screen.queryByText("Stage checks")).toBeNull();
+    expect(screen.queryByText("Acceptances")).toBeNull();
     expect(screen.queryByText("Docs")).toBeNull();
     expect(screen.queryByText("Needs Review")).toBeNull();
     expect(screen.queryByText("All views")).toBeNull();

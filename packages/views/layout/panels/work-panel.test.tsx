@@ -18,6 +18,7 @@ import {
   DEFAULT_SIDEBAR_PROJECT_SETTINGS,
   useSidebarTreeStore,
 } from "@multica/core/issues/stores/sidebar-tree-store";
+import { configStore } from "@multica/core/config";
 import { spaceForPath } from "@multica/core/paths";
 import { pinListOptions } from "@multica/core/pins/queries";
 import { isProjectActivityShown } from "@multica/core/projects";
@@ -35,6 +36,7 @@ import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { KeptRowsRelease, WorkPanel } from "./work-panel";
 
 const apiMock = vi.hoisted(() => ({
+  request: vi.fn(),
   listIssueTableRows: vi.fn(), getIssue: vi.fn(),
   listArchivedInboxPage: vi.fn(), unarchiveInbox: vi.fn(),
 }));
@@ -62,6 +64,9 @@ vi.mock("@dnd-kit/core", () => ({
   DndContext: ({ children }: { children: ReactNode }) => <>{children}</>,
   PointerSensor: vi.fn(),
   closestCenter: vi.fn(),
+  pointerWithin: vi.fn(),
+  useDraggable: () => ({ attributes: {}, listeners: {}, setNodeRef: vi.fn(), transform: null, transition: undefined, isDragging: false }),
+  useDroppable: () => ({ setNodeRef: vi.fn(), isOver: false }),
   useSensor: vi.fn(),
   useSensors: vi.fn(),
 }));
@@ -259,6 +264,8 @@ const allIssues = () => screen.getByRole("link", { name: "All issues" });
 const noProjectLocated = () => !!screen.getByRole("button", { name: "No project" }).closest("[data-located]");
 
 beforeEach(() => {
+  configStore.getState().setTenantConfig({ tenant_mode: "legacy" });
+  apiMock.request.mockClear();
   useSidebarTreeStore.setState({
     expanded: ["builtin:my_work"],
     viewsCollapsed: false,
@@ -275,6 +282,7 @@ beforeEach(() => {
     sectionTabSyncedUrlByWorkspace: {},
   });
   apiMock.listArchivedInboxPage.mockResolvedValue({ items: [], nextCursor: null, hasMore: false });
+  apiMock.request.mockResolvedValue({ items: [], next_cursor: "", trace_id: "trace" });
   apiMock.listIssueTableRows.mockResolvedValue({
     rows: [ISSUE, OTHER].map((issue) => ({ issue })),
     total: 2,
@@ -312,7 +320,65 @@ describe("WorkPanel sections", () => {
 
   it("orders Pinned, Inbox, Views, Projects", () => {
     renderPanel("/acme/my-issues", [PIN], [PROJECT]);
-    expect(labels()).toEqual(["Pinned", "Inbox", "Views", "Projects"]);
+    expect(labels()).toEqual(["Pinned", "Inbox", "Views", "Projects", "Demand collaboration"]);
+  });
+
+  it("links handovers with the pending-for-me badge in the classic work panel", async () => {
+    configStore.getState().setTenantConfig({ tenant_mode: "tenant" });
+    const handover = (suffix: string) => ({
+      id: `11111111-1111-4111-8111-11111111111${suffix}`,
+      scope: {
+        kind: "workspace",
+        tenant_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        workspace_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      },
+      rev: 1,
+      source_state: "in_development",
+      status: "pending",
+      remaining_receivers: [{ kind: "user", id: "33333333-3333-4333-8333-333333333333" }],
+      created_by: "22222222-2222-4222-8222-222222222222",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    apiMock.request.mockResolvedValue({
+      items: [handover("1"), handover("2")],
+      next_cursor: "",
+      trace_id: "trace",
+    });
+
+    renderPanel("/acme/my-issues", [], [PROJECT]);
+
+    const link = await screen.findByRole("link", { name: /^Handovers/ });
+    expect(link).toHaveAttribute("href", "/acme/handovers");
+    const badge = await within(link).findByRole("status", {
+      name: "2 handovers awaiting your decision",
+    });
+    expect(badge).toHaveTextContent("2");
+    const path = apiMock.request.mock.calls
+      .map(([requestPath]) => requestPath)
+      .find(
+        (requestPath): requestPath is string =>
+          typeof requestPath === "string" && requestPath.includes("/api/collab/v1/handovers?"),
+      );
+    expect(path).toBeDefined();
+    const url = new URL(path!, "http://x");
+    expect(url.searchParams.get("view")).toBe("pending");
+    expect(url.searchParams.get("limit")).toBe("100");
+    expect(url.searchParams.get("scope_kind")).toBe("workspace");
+    expect(url.searchParams.get("workspace_id")).toBe("ws-1");
+  });
+
+  it("does not probe handovers when the server runs in legacy mode", async () => {
+    renderPanel("/acme/my-issues", [], [PROJECT]);
+
+    const link = await screen.findByRole("link", { name: /^Handovers/ });
+    expect(link).toHaveAttribute("href", "/acme/handovers");
+    expect(within(link).queryByRole("status")).toBeNull();
+    const probed = apiMock.request.mock.calls.some(
+      ([requestPath]) =>
+        typeof requestPath === "string" && requestPath.includes("/api/collab/v1/handovers?"),
+    );
+    expect(probed).toBe(false);
   });
 
   // The panel body drops the top margin of a section that is its first child.

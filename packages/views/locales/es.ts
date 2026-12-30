@@ -26,6 +26,14 @@ import esUi from "./es/ui.json";
 import esSquads from "./es/squads.json";
 import esBilling from "./es/billing.json";
 import esTenant from "./es/tenant.json";
+import esCollab from "./es/collab.json";
+import esCollabT03 from "./es/collab_t03.json";
+import esCollabT04 from "./es/collab_t04.json";
+import esCollabT06 from "./es/collab_t06.json";
+import esCollabT07 from "./es/collab_t07.json";
+import esCollabT08 from "./es/collab_t08.json";
+import esCollabT10 from "./es/collab_t10.json";
+import esHandovers from "./es/handovers.json";
 
 const resources: LocaleResources = {
   docs: esDocs,
@@ -55,6 +63,14 @@ const resources: LocaleResources = {
   squads: esSquads,
   billing: esBilling,
   tenant: esTenant,
+  collab: esCollab,
+  collab_t03: esCollabT03,
+  collab_t04: esCollabT04,
+  collab_t06: esCollabT06,
+  collab_t07: esCollabT07,
+  collab_t08: esCollabT08,
+  collab_t10: esCollabT10,
+  handovers: esHandovers,
 };
 
 export default resources;

@@ -47,6 +47,7 @@
     "./agents/manual-create-agent-page": "./agents/create/manual-create-agent-page.tsx",
     "./members": "./members/index.ts",
     "./inbox": "./inbox/index.ts",
+    "./collab/notices": "./collab/notices-index.ts",
     "./runtimes": "./runtimes/index.ts",
     "./runtimes/components/provider-logo": "./runtimes/components/provider-logo.tsx",
     "./settings/components/dingtalk-mark": "./settings/components/dingtalk-mark.tsx",
@@ -102,7 +103,15 @@
     "./docs": "./docs/index.ts",
     "./tenant": "./tenant/index.ts",
     "./apply": "./apply/index.ts",
-    "./platform-console": "./platform-console/index.ts"
+    "./platform-console": "./platform-console/index.ts",
+    "./collab": "./collab/index.ts",
+    "./collab/t03": "./collab/t03/index.ts",
+    "./collab/t04": "./collab/t04/index.ts",
+    "./collab/t06": "./collab/t06/index.ts",
+    "./collab/t07": "./collab/t07/index.ts",
+    "./collab/t08": "./collab/t08/index.ts",
+    "./collab/t10": "./collab/t10/index.ts",
+    "./handovers": "./handovers/index.ts"
   },
   "dependencies": {
     "@base-ui/react": "catalog:",

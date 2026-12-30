@@ -22,6 +22,7 @@
 export type RouteIconName =
   | "Inbox"
   | "MessageSquare"
+  | "ArrowLeftRight"
   | "CircleUser"
   | "SquarePen"
   | "ListTodo"
@@ -54,6 +55,9 @@ export type NavLabelKey =
   | "projects"
   | "views"
   | "autopilots"
+  | "collab"
+  | "collab_templates"
+  | "collab_acceptances"
   | "agents"
   | "squads"
   | "usage"
@@ -61,6 +65,7 @@ export type NavLabelKey =
   | "docs"
   | "skills"
   | "apps"
+  | "handovers"
   | "settings";
 
 /** Stable identifier for each workspace navigation page. */
@@ -72,6 +77,8 @@ export type WorkspacePageKey =
   | "projects"
   | "views"
   | "autopilots"
+  | "collab"
+  | "collabTemplates"
   | "agents"
   | "squads"
   | "usage"
@@ -79,6 +86,7 @@ export type WorkspacePageKey =
   | "docs"
   | "skills"
   | "apps"
+  | "handovers"
   | "settings";
 
 export interface WorkspacePage {
@@ -102,6 +110,8 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   projects: { segment: "projects", icon: "FolderKanban", navKey: "projects" },
   views: { segment: "views", icon: "Layers", navKey: "views" },
   autopilots: { segment: "autopilots", icon: "Zap", navKey: "autopilots" },
+  collabTemplates: { segment: "collab", icon: "Layers", navKey: "collab_templates" },
+  collab: { segment: "collab", icon: "Layers", navKey: "collab" },
   agents: { segment: "agents", icon: "Bot", navKey: "agents" },
   squads: { segment: "squads", icon: "Users", navKey: "squads" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },
@@ -109,6 +119,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   docs: { segment: "docs", icon: "FileText", navKey: "docs" },
   skills: { segment: "skills", icon: "BookOpenText", navKey: "skills" },
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },
+  handovers: { segment: "handovers", icon: "ArrowLeftRight", navKey: "handovers" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },
 };
 

@@ -39,9 +39,10 @@ type lineageTracker struct {
 	flushers []chan struct{}
 
 	// Owned by run.
-	known  map[int]bool // every PID in the last listing
-	listed time.Time
-	relist bool
+	known         map[int]bool // every PID in the last listing
+	listed        time.Time
+	relist        bool
+	pendingForget []int // unwatched, kept for one more listing
 }
 
 type lineageEntry struct {
@@ -182,6 +183,10 @@ func (l *lineageTracker) run() {
 				}
 				if ev.Fflags&unix.NOTE_EXIT != 0 {
 					exited = append(exited, int(ev.Ident))
+					// The process may have forked before it was watched.
+					// List before dropping it so its children link to its
+					// group.
+					list = true
 				}
 			}
 		}
@@ -228,6 +233,8 @@ func (l *lineageTracker) adoptNew() bool {
 	if err != nil {
 		return false
 	}
+	pending := l.pendingForget
+	l.pendingForget = nil
 	// After a quiet spell a PID in the last listing may name a new process.
 	// It cannot within lineageForget: that would take the whole PID space.
 	if time.Since(l.listed) > lineageForget {
@@ -248,7 +255,6 @@ func (l *lineageTracker) adoptNew() bool {
 	l.known = next
 	sort.Slice(fresh, func(i, j int) bool { return fresh[i].start < fresh[j].start })
 	followed := false
-	var gone []int
 	for _, info := range fresh {
 		l.mu.Lock()
 		parent, ok := l.procs[info.ppid]
@@ -264,12 +270,14 @@ func (l *lineageTracker) adoptNew() bool {
 		added, watched := l.follow(parent.scope, info)
 		followed = followed || added
 		if !watched {
-			gone = append(gone, info.pid)
+			l.pendingForget = append(l.pendingForget, info.pid)
 		}
 	}
 	// Only now: a process that exited, still a zombie in this listing, links
-	// the processes listed after it.
-	for _, pid := range gone {
+	// the processes listed after it. An unwatched process is kept through the
+	// next listing too: its child may have been forked after this listing's
+	// snapshot but before the parent exited.
+	for _, pid := range pending {
 		l.forget(pid)
 	}
 	return followed

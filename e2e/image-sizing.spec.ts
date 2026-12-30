@@ -25,15 +25,21 @@ const MAX_HEIGHT = 400;
 let api: TestApiClient;
 let slug: string;
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, baseURL }) => {
   api = new TestApiClient();
   const suffix = `${Date.now()}-${test.info().workerIndex}`;
   await api.login(`image-sizing-${suffix}@multica.ai`, "Image Sizing");
   const workspace = await api.ensureWorkspace("Image sizing", `image-sizing-${suffix}`);
   slug = workspace.slug;
   await api.markUserOnboarded();
+  // Native image requests use the same-origin session cookie.
+  await page.context().addCookies([
+    { name: "multica_auth", value: api.getToken()!, httpOnly: true, url: baseURL! },
+    { name: "multica_logged_in", value: "1", url: baseURL! },
+  ]);
   await page.addInitScript((token) => {
     localStorage.setItem("multica_token", token!);
+    localStorage.setItem("multica:chat:isOpen", "false");
   }, api.getToken());
   await page.setViewportSize({ width: 1280, height: 900 });
 });
@@ -132,7 +138,9 @@ test.describe("in Chinese", () => {
     await page.goto(`/${slug}/issues/${issue.identifier}`);
 
     const editor = page.locator(".ProseMirror[contenteditable=true]").first();
-    await editor.click();
+    // Focus directly: the docked right sidebar overlaps the editor at this
+    // viewport width, but the paste below only needs the editor focused.
+    await editor.focus();
     await editor.evaluate((element) => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="teal"/></svg>';
       const clipboardData = new DataTransfer();

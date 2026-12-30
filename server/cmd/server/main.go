@@ -989,6 +989,12 @@ func main() {
 	if h.WebhookDeliveryWorker != nil {
 		go h.WebhookDeliveryWorker.Run(sweepCtx)
 	}
+	if h.CollabV1SyncWorker != nil {
+		go h.CollabV1SyncWorker.Run(sweepCtx)
+	}
+	if h.CollabNoticeWorker != nil {
+		go h.CollabNoticeWorker.Run(sweepCtx)
+	}
 	if h.SeatCapacityWorker != nil {
 		go h.SeatCapacityWorker.Run(sweepCtx)
 	}
@@ -1122,6 +1128,13 @@ func main() {
 		return sweepPendingDelegatedFailureRecoveries(ctx, taskSvc)
 	})); err != nil {
 		slog.Error("scheduler: register delegated failure recovery", "error", err)
+	}
+	// MUL-12400: expires queued tasks whose runtime is gone; the scan reads every
+	// long-queued task, so one replica runs each bucket.
+	if err := schedulerMgr.Register(scheduler.QueuedTaskExpiryJob(func(ctx context.Context) (int, error) {
+		return sweepExpiredQueuedTasks(ctx, taskSvc, runtimeReconnectGrace, queuedExpireBatchSize)
+	})); err != nil {
+		slog.Error("scheduler: register queued task expiry", "error", err)
 	}
 	go func() {
 		_ = schedulerMgr.Run(sweepCtx)

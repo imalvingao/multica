@@ -1329,13 +1329,10 @@ func TestKiroFreshOversizedHistoryImageDoesNotSignalResumeRejected(t *testing.T)
 func TestKiroDrainsNotificationsAfterPromptResponse(t *testing.T) {
 	t.Parallel()
 
-	fakePath := filepath.Join(t.TempDir(), "kiro-cli")
-	writeTestExecutable(t, fakePath, []byte(fakeKiroACPScript()))
-
 	backend, err := New("kiro", Config{
-		ExecutablePath: fakePath,
+		ExecutablePath: testBinaryPath(t),
 		Logger:         slog.Default(),
-		Env:            map[string]string{"KIRO_LATE_CHUNK": "1"},
+		Env:            map[string]string{acpLateFixtureEnv: "kiro"},
 	})
 	if err != nil {
 		t.Fatalf("new kiro backend: %v", err)

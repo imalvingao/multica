@@ -93,18 +93,13 @@ async function extractArchive(archive: string, dest: string): Promise<void> {
   await run("tar", ["-xf", archive, "-C", dest]);
 }
 
-async function installFresh(): Promise<string> {
-  // SELF-HOSTED BUILD: downloading a CLI from the official GitHub release
-  // feed is hard-disabled so this build can never fetch binaries from the
-  // internet. The bundled CLI (resources/bin/multica) must be present; if it
-  // is missing or unusable we fail loudly instead of downloading a replace-
-  // ment from github.com.
-  throw new Error(
-    "CLI auto-install from the official release feed is disabled in this self-contained build",
-  );
+async function installFreshFromOfficialFeed(): Promise<string> {
   const target = managedCliPath();
   const checksums = await fetchChecksums();
   const assetName = selectPlatformReleaseAssetName(checksums.keys());
+  if (!assetName) {
+    throw new Error("no release asset available for this platform");
+  }
   const expectedChecksum = checksums.get(assetName);
   if (!expectedChecksum) {
     throw new Error(
@@ -152,6 +147,19 @@ async function installFresh(): Promise<string> {
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+async function installFresh(): Promise<string> {
+  // SELF-HOSTED BUILD: downloading a CLI from the official GitHub release
+  // feed is hard-disabled so this build can never fetch binaries from the
+  // internet. The bundled CLI (resources/bin/multica) must be present; if it
+  // is missing or unusable we fail loudly instead of downloading a replace-
+  // ment from github.com. The install flow below stays in-tree so it keeps
+  // type-checking and can be re-enabled by removing this guard.
+  throw new Error(
+    "CLI auto-install from the official release feed is disabled in this self-contained build",
+  );
+  return installFreshFromOfficialFeed();
 }
 
 /**

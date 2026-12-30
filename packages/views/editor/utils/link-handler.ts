@@ -30,6 +30,7 @@ const WORKSPACE_ROUTE_SEGMENTS = new Set([
   "issues",
   "projects",
   "autopilots",
+  "collab",
   "agents",
   "chat",
   "inbox",
@@ -37,6 +38,7 @@ const WORKSPACE_ROUTE_SEGMENTS = new Set([
   "runtimes",
   "skills",
   "apps",
+  "handovers",
   "settings",
 ]);
 
