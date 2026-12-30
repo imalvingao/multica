@@ -125,6 +125,7 @@ type EpicFilter struct {
 	State          string
 	OwnerID        string
 	Q              string
+	IDs            []string
 	IncludeArchive bool
 }
 
@@ -281,6 +282,7 @@ type SolutionFilter struct {
 	EpicID         string
 	Type           string
 	Q              string
+	IDs            []string
 	IncludeArchive bool
 }
 
@@ -507,6 +509,7 @@ type StoryFilter struct {
 	IterationID    string
 	ReleaseID      string
 	Q              string
+	IDs            []string
 	IncludeArchive bool
 }
 
@@ -794,6 +797,9 @@ func (s *MemoryEpicStore) List(_ context.Context, tenantID string, scope Scope, 
 		if !MatchQueryText(filter.Q, rec.ID, rec.Title, rec.Code) {
 			continue
 		}
+		if !matchesFilterIDs(filter.IDs, rec.ID) {
+			continue
+		}
 		out = append(out, cloneEpicRecord(rec))
 	}
 	sortEpicRecords(out)
@@ -975,6 +981,9 @@ func (s *MemorySolutionStore) List(_ context.Context, tenantID string, scope Sco
 			continue
 		}
 		if !MatchQueryText(filter.Q, rec.ID, rec.No, rec.Tag, rec.Type) {
+			continue
+		}
+		if !matchesFilterIDs(filter.IDs, rec.ID) {
 			continue
 		}
 		out = append(out, cloneSolutionRecord(rec))
@@ -1211,6 +1220,9 @@ func (s *MemoryStoryStore) List(_ context.Context, tenantID string, scope Scope,
 			continue
 		}
 		if !MatchQueryText(filter.Q, rec.ID, rec.Title) {
+			continue
+		}
+		if !matchesFilterIDs(filter.IDs, rec.ID) {
 			continue
 		}
 		if !matchesRelated(rec.ID) {

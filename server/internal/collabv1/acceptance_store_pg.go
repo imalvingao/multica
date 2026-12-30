@@ -174,6 +174,7 @@ func (s *PGAcceptanceStore) List(ctx context.Context, tenantID string, scope Sco
 		args = append(args, filter.Key)
 		next++
 	}
+	appendIDCondition(&sb, filter.IDs, &args, &next)
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

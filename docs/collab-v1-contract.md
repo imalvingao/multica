@@ -4737,28 +4737,35 @@ clients to enumerate hidden resources:
   For `actor`, optional `actor_type` is `user`, `agent`, or `system`; system
   actors carry no ID so `system` yields no candidates. Candidates are
   deduplicated over visible events only. Known entity kinds resolve labels
-  through the corresponding readable resource directory or list; `run` and
-  `pr` fall back to event type, time, and short ID.
+  through one batched readable resource query per kind; `run` and `pr` fall
+  back to event type, time, and short ID. Actor labels use readable directory
+  names under the same workspace/tenant directory membership rules as the
+  directory APIs; hidden or departed directory names and emails are never
+  returned or matched by `q`.
 - `GET /audit/options` (`audit.read`): `field=actor` only, optional
   `actor_type` and `category`. Candidates are deduplicated actors from visible
   audit entries under the original audit scope/category rules; system actors
   and invisible entries are excluded.
-- `GET /context/options` (`context.read`): optional `as_of` RFC3339 cutoff.
-  Returns only `kind: "task"` candidates derived from caller-visible events
-  (event read and desensitization rules apply) whose context scope passes
-  `context.read`. Task existence is never inferred from an empty context pack,
-  binding tables, raw payloads, or hidden IDs, and candidate visibility is
-  validated in batch rather than by calling `ContextPack` per candidate.
-  Display comes from a visible association title/number when available, or the
-  event type, time, and short ID otherwise.
+- `GET /context/options` (`context.read`): optional `as_of` RFC3339 cutoff,
+  defaulting to the server current time. Returns only `kind: "task"`
+  candidates derived from caller-visible events (event read and desensitization
+  rules apply) that have at least one visible, authorized context association
+  under the same reference extraction and permission rules as `ContextPack`
+  and `context.read`. Task existence is never inferred from an empty context
+  pack, binding tables, raw payloads, or hidden IDs, and candidate visibility
+  is validated in batch rather than by calling `ContextPack` per candidate.
+  Display comes from a visible authorized association title/number when
+  available, or the event type, time, and short ID otherwise.
 
 All three accept the shared `q`, `limit`, and opaque `cursor` parameters
 (`q` matches only public display fields and ID; a complete UUID matches the ID
-exactly), sort and deduplicate by `(kind, id)`, and return
+exactly and prefilters before label resolution), sort and deduplicate by
+`(kind, id)`, resolve labels in batch without per-ID detail queries, and return
 `{items: [{kind, id, label, hint}], next_cursor, trace_id}` through the list
-envelope. Invalid `field`, types, `q`, `limit`, `cursor`, or `as_of` values
-return `400 INVALID_FIELD`; existing permission, scope, and hidden-object
-behavior is preserved.
+envelope. Empty `q` paginates before label resolution; non-empty non-UUID `q`
+matches resolved visible labels before pagination. Invalid `field`, types,
+`q`, `limit`, `cursor`, or `as_of` values return `400 INVALID_FIELD`; existing
+permission, scope, and hidden-object behavior is preserved.
 
 ## 11. Implementation notes and deviations
 

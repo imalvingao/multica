@@ -20,6 +20,7 @@ type AcceptanceFilter struct {
 	SubjectKind string
 	SubjectID   string
 	Key         string
+	IDs         []string
 }
 
 // AcceptanceCreateResult is returned by AcceptanceStore.Create.
@@ -153,6 +154,9 @@ func buildAcceptanceDecisionEvent(rec AcceptanceRecord, plan acceptanceDecisionP
 }
 
 func acceptanceMatchesFilter(rec AcceptanceRecord, filter AcceptanceFilter) bool {
+	if !matchesFilterIDs(filter.IDs, rec.ID) {
+		return false
+	}
 	if len(filter.Statuses) > 0 {
 		found := false
 		for _, status := range filter.Statuses {

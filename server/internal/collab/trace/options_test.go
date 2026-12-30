@@ -255,6 +255,7 @@ func TestAuditOptionsActor(t *testing.T) {
 
 func TestContextOptionsVisibilityAndCutoff(t *testing.T) {
 	h := newHTTPHarness(t)
+	h.now = traceBaseTime.Add(20 * time.Minute)
 	taskHidden := uuid.NewString()
 	taskC := uuid.NewString()
 	// Visible task A discovered through the actor binding and a requirement ref.
@@ -290,6 +291,25 @@ func TestContextOptionsVisibilityAndCutoff(t *testing.T) {
 		Refs:    map[string]any{"task_id": taskC, "requirement_id": h.reqA},
 		Payload: map[string]any{},
 	})
+	// A visible run event carrying only task_id has no supported context ref,
+	// so its task must not be offered even though the event is visible.
+	taskNoContext := uuid.NewString()
+	h.appendEvent(EventInput{
+		EventID: traceUUID(2306), TenantID: h.tenantA, Scope: h.scopeProjectA(), Source: SourceExecution,
+		EntityType: "run", EntityID: uuid.NewString(), Type: "run.started",
+		Actor: AgentActor(h.agentA, taskNoContext), OccurredAt: traceBaseTime.Add(4 * time.Minute),
+		Refs:    map[string]any{"task_id": taskNoContext},
+		Payload: map[string]any{},
+	})
+	// Future task: excluded by default (as_of defaults to the service clock).
+	taskFuture := uuid.NewString()
+	h.appendEvent(EventInput{
+		EventID: traceUUID(2307), TenantID: h.tenantA, Scope: h.scopeProjectA(), Source: SourceDemand,
+		EntityType: "requirement", EntityID: h.reqA, Type: "demand.requirement.updated",
+		Actor: UserActor(h.memberA), OccurredAt: traceBaseTime.Add(40 * time.Minute),
+		Refs:    map[string]any{"task_id": taskFuture, "requirement_id": h.reqA},
+		Payload: map[string]any{},
+	})
 	base := "/api/collab/v1/context/options"
 
 	assertHTTPError(t, h.do(http.MethodGet, base, nil, nil), http.StatusUnauthorized, collabv1.CodeUnauthenticated)
@@ -320,13 +340,35 @@ func TestContextOptionsVisibilityAndCutoff(t *testing.T) {
 	if len(hidden) != 0 {
 		t.Fatalf("hidden context task leaked via q: %v", hidden)
 	}
+	// A task with only task_id (no supported refs) is absent from both the
+	// list and exact-UUID lookup.
+	_, noContext := decodeOptionItems(t, h.do(http.MethodGet, base+"?q="+taskNoContext, httpHuman(h.memberA), nil))
+	if len(noContext) != 0 {
+		t.Fatalf("task without visible context association leaked: %v", noContext)
+	}
+	for _, item := range memberItems {
+		if item.ID == taskNoContext {
+			t.Fatalf("task without visible context association listed: %+v", item)
+		}
+	}
+	// Events after the default service clock are excluded without an explicit
+	// as_of, and both list and exact q stay empty for the future task.
+	_, future := decodeOptionItems(t, h.do(http.MethodGet, base+"?q="+taskFuture, httpHuman(h.memberA), nil))
+	if len(future) != 0 {
+		t.Fatalf("future task leaked without as_of: %v", future)
+	}
+	futureCutoff := formatTime(traceBaseTime.Add(60 * time.Minute))
+	_, withFuture := decodeOptionItems(t, h.do(http.MethodGet, base+"?q="+taskFuture+"&as_of="+url.QueryEscape(futureCutoff), httpHuman(h.memberA), nil))
+	if len(withFuture) != 1 || withFuture[0].ID != taskFuture {
+		t.Fatalf("future task under explicit as_of = %v", withFuture)
+	}
 
 	// as_of cuts off later events/tasks.
 	cutoff := formatTime(traceBaseTime.Add(5 * time.Minute))
 	_, cutoffItems := decodeOptionItems(t, h.do(http.MethodGet, base+"?as_of="+url.QueryEscape(cutoff), httpHuman(h.memberA), nil))
 	for _, item := range cutoffItems {
-		if item.ID == taskC {
-			t.Fatalf("as_of cutoff included later task: %+v", item)
+		if item.ID == taskC || item.ID == taskFuture || item.ID == taskNoContext {
+			t.Fatalf("as_of cutoff included later/unqualified task: %+v", item)
 		}
 	}
 	if len(cutoffItems) != 2 {
@@ -373,6 +415,159 @@ func TestContextOptionsVisibilityAndCutoff(t *testing.T) {
 		t.Fatalf("context page3 = %+v cursor=%q", page3, env3.NextCursor)
 	}
 	assertHTTPError(t, h.do(http.MethodGet, base+"?q=audit&limit=1&cursor="+url.QueryEscape(env1.NextCursor), httpHuman(h.memberA), nil), http.StatusBadRequest, collabv1.CodeInvalidField)
+}
+
+type mapContextSource struct {
+	refs  map[string][]ContextRef
+	calls []string
+	asOf  time.Time
+}
+
+func (s *mapContextSource) ListContextRefs(_ context.Context, _, taskID string, asOf time.Time) ([]ContextRef, error) {
+	s.calls = append(s.calls, taskID)
+	s.asOf = asOf
+	return s.refs[taskID], nil
+}
+
+func TestContextOptionsRequiresAuthorizedAssociation(t *testing.T) {
+	h := newHTTPHarness(t)
+	taskDenied := uuid.NewString()
+	taskSourceAllowed := uuid.NewString()
+	taskSourceDenied := uuid.NewString()
+	// Visible events with task_id but refs the caller cannot read must not
+	// qualify the task.
+	h.appendEvent(EventInput{
+		EventID: traceUUID(2401), TenantID: h.tenantA, Scope: h.scopeProjectA(), Source: SourceDemand,
+		EntityType: "requirement", EntityID: h.reqA, Type: "demand.requirement.updated",
+		Actor: UserActor(h.memberA), OccurredAt: traceBaseTime,
+		Refs:    map[string]any{"task_id": taskDenied, "requirement_id": h.reqA},
+		Payload: map[string]any{},
+	})
+	// Visible events carrying only task_id are qualified by a visible
+	// ContextSource association when one exists.
+	h.appendEvent(EventInput{
+		EventID: traceUUID(2402), TenantID: h.tenantA, Scope: h.scopeProjectA(), Source: SourceExecution,
+		EntityType: "run", EntityID: uuid.NewString(), Type: "run.started",
+		Actor: AgentActor(h.agentA, taskSourceAllowed), OccurredAt: traceBaseTime.Add(time.Minute),
+		Refs:    map[string]any{"task_id": taskSourceAllowed},
+		Payload: map[string]any{},
+	})
+	h.appendEvent(EventInput{
+		EventID: traceUUID(2403), TenantID: h.tenantA, Scope: h.scopeProjectA(), Source: SourceExecution,
+		EntityType: "run", EntityID: uuid.NewString(), Type: "run.started",
+		Actor: AgentActor(h.agentA, taskSourceDenied), OccurredAt: traceBaseTime.Add(2 * time.Minute),
+		Refs:    map[string]any{"task_id": taskSourceDenied},
+		Payload: map[string]any{},
+	})
+	h.denyUser(h.memberA, collabv1.PermRequirementRead, h.scopeProjectA())
+	source := &mapContextSource{refs: map[string][]ContextRef{
+		taskSourceAllowed: {{Kind: ContextKindSolutionVersion, ID: h.solutionA, Scope: h.scopeProjectA(), Version: "v1"}},
+		taskSourceDenied:  {{Kind: ContextKindRequirementBackground, ID: h.reqA, Scope: h.scopeProjectA()}},
+	}}
+	h.svc.ContextSource = source
+	h.now = traceBaseTime.Add(10 * time.Minute)
+	base := "/api/collab/v1/context/options"
+
+	_, items := decodeOptionItems(t, h.do(http.MethodGet, base, httpHuman(h.memberA), nil))
+	want := []string{"task:" + taskSourceAllowed}
+	if got := optionKeySet(items); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("context options = %v, want %v", got, want)
+	}
+	if !source.asOf.Equal(h.now) {
+		t.Fatalf("ContextSource as_of = %s, want default service now %s", source.asOf, h.now)
+	}
+	for _, denied := range []string{taskDenied, taskSourceDenied} {
+		_, exact := decodeOptionItems(t, h.do(http.MethodGet, base+"?q="+denied, httpHuman(h.memberA), nil))
+		if len(exact) != 0 {
+			t.Fatalf("task without authorized association leaked: %v", exact)
+		}
+	}
+}
+
+func TestAuditOptionsLargeCandidateSetCrossPage(t *testing.T) {
+	h := newHTTPHarness(t)
+	const total = 520
+	wantIDs := make([]string, 0, total)
+	for i := 0; i < total; i++ {
+		actorID := uuid.NewString()
+		wantIDs = append(wantIDs, actorID)
+		h.audit.Record(context.Background(), collabv1.AuditRecord{
+			TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA,
+			Category: "collab", Action: "requirement.read", ActorType: "user", ActorID: actorID,
+			TargetType: "requirement", TargetID: h.reqA, Result: "allowed",
+		})
+	}
+	fake := &fakeOptionLabels{labels: map[string]OptionLabel{}}
+	h.svc.OptionLabels = fake
+	base := "/api/collab/v1/audit/options?field=actor&actor_type=user&limit=50"
+	seen := map[string]bool{}
+	cursor := ""
+	pages := 0
+	totalCalls := 0
+	resolvedIDs := map[string]bool{}
+	for {
+		path := base
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		fake.calls = nil
+		env, page := decodeOptionItems(t, h.do(http.MethodGet, path, httpHuman(h.adminA), nil))
+		pages++
+		for _, item := range page {
+			if seen[item.ID] {
+				t.Fatalf("duplicate actor across pages: %s", item.ID)
+			}
+			seen[item.ID] = true
+		}
+		// Each page resolves labels in one batch for the returned page,
+		// never one call per candidate or for candidates outside the page.
+		totalCalls += len(fake.calls)
+		if len(page) > 0 {
+			if len(fake.calls) != 1 {
+				t.Fatalf("page %d resolver calls = %v, want one batch", pages, fake.calls)
+			}
+			parts := strings.Split(fake.calls[0], ":")
+			if len(parts) != 3 {
+				t.Fatalf("unexpected resolver call %q", fake.calls[0])
+			}
+			ids := strings.Split(parts[2], ",")
+			if len(ids) != len(page) {
+				t.Fatalf("page %d resolver ids=%d, want %d", pages, len(ids), len(page))
+			}
+			for _, resolvedID := range ids {
+				resolvedIDs[resolvedID] = true
+			}
+		}
+		cursor = env.NextCursor
+		if cursor == "" {
+			break
+		}
+	}
+	if pages < 2 || len(seen) != total {
+		t.Fatalf("pages=%d distinct=%d, want multiple pages and %d distinct", pages, len(seen), total)
+	}
+	for _, wantID := range wantIDs {
+		if !seen[wantID] {
+			t.Fatalf("candidate %s missing from paged results", wantID)
+		}
+	}
+	if totalCalls != pages {
+		t.Fatalf("resolver called %d times across %d pages, want one batch per page", totalCalls, pages)
+	}
+	if len(resolvedIDs) != total {
+		t.Fatalf("resolved %d distinct candidates, want %d", len(resolvedIDs), total)
+	}
+
+	// Exact UUID prefilter resolves and returns only the requested candidate.
+	fake.calls = nil
+	target := wantIDs[17]
+	_, exact := decodeOptionItems(t, h.do(http.MethodGet, "/api/collab/v1/audit/options?field=actor&q="+target+"&limit=1", httpHuman(h.adminA), nil))
+	if len(exact) != 1 || exact[0].ID != target {
+		t.Fatalf("exact actor = %+v", exact)
+	}
+	if len(fake.calls) != 1 || fake.calls[0] != "actor:user:"+target {
+		t.Fatalf("exact lookup resolver calls = %v, want one call with only target", fake.calls)
+	}
 }
 
 func sortThree(a, b, c string) []string {

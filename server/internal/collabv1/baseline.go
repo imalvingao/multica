@@ -166,6 +166,7 @@ type BaselineFilter struct {
 	RequirementID string
 	State         string
 	Q             string
+	IDs           []string
 }
 
 // BaselineStore persists immutable post-confirm baseline snapshots. Confirm
@@ -884,6 +885,9 @@ func (s *MemoryBaselineStore) List(_ context.Context, tenantID string, scope Sco
 		if !MatchQueryText(filter.Q, r.ID, strconv.FormatInt(r.No, 10), r.Target) {
 			continue
 		}
+		if !matchesFilterIDs(filter.IDs, r.ID) {
+			continue
+		}
 		out = append(out, r.clone())
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1531,6 +1535,7 @@ func (s *PGBaselineStore) List(ctx context.Context, tenantID string, scope Scope
 		n++
 	}
 	appendQCondition(&sb, "id", []string{"no::text", "target"}, filter.Q, &args, &n)
+	appendIDCondition(&sb, filter.IDs, &args, &n)
 	sb.WriteString(` ORDER BY created_at ASC, id ASC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

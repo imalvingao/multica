@@ -106,6 +106,7 @@ type ChangeFilter struct {
 	RequirementID   string
 	State           string
 	Q               string
+	IDs             []string
 	IncludeArchived bool
 }
 
@@ -223,6 +224,9 @@ func (s *MemoryChangeStore) List(_ context.Context, tenantID string, scope Scope
 			continue
 		}
 		if !MatchQueryText(filter.Q, r.ID, r.Reason) {
+			continue
+		}
+		if !matchesFilterIDs(filter.IDs, r.ID) {
 			continue
 		}
 		out = append(out, r.clone())
@@ -444,6 +448,7 @@ func (s *PGChangeStore) List(ctx context.Context, tenantID string, scope Scope, 
 		sb.WriteString(` AND archived_at IS NULL`)
 	}
 	appendQCondition(&sb, "id", []string{"reason"}, filter.Q, &args, &n)
+	appendIDCondition(&sb, filter.IDs, &args, &n)
 	sb.WriteString(` ORDER BY created_at ASC, id ASC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

@@ -259,6 +259,7 @@ type HandoverFilter struct {
 	ActorKind   string
 	ActorID     string
 	Active      *bool
+	IDs         []string
 }
 
 func normalizedHandoverActorKind(kind string) string {
@@ -278,6 +279,9 @@ func handoverInitiatorMatches(rec HandoverRecord, actorKind, actorID string) boo
 }
 
 func handoverMatchesFilter(rec HandoverRecord, filter HandoverFilter) bool {
+	if !matchesFilterIDs(filter.IDs, rec.ID) {
+		return false
+	}
 	if len(filter.Statuses) > 0 && !containsString(filter.Statuses, rec.Status) {
 		return false
 	}

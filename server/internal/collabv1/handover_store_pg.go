@@ -219,6 +219,7 @@ func (s *PGHandoverStore) List(ctx context.Context, tenantID string, scope Scope
 		args = append(args, filter.ActorKind, filter.ActorID)
 		next += 2
 	}
+	appendIDCondition(&sb, filter.IDs, &args, &next)
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

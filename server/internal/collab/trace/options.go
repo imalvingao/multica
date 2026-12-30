@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -30,13 +31,13 @@ type OptionLabel struct {
 // OptionLabelResolver resolves display labels for option candidates. Kind is
 // "entity:<object_type>" for entity options, "actor:<actor_type>" for actor
 // options and "context_ref:<object_type>" for context task labels. Only
-// readable objects may be returned.
+// readable objects may be returned. Calls are batched by kind.
 type OptionLabelResolver interface {
 	ResolveOptionLabels(ctx context.Context, id collabv1.Identity, scope collabv1.Scope, kind string, ids []string) (map[string]OptionLabel, error)
 }
 
 // eventOptionEntityTypes is the closed set of entity kinds exposed by
-// GET /events/options (t06/events.ts).
+// GET /events/options.
 var eventOptionEntityTypes = map[string]bool{
 	"requirement": true,
 	"epic":        true,
@@ -51,24 +52,177 @@ var eventOptionEntityTypes = map[string]bool{
 	"pr":          true,
 }
 
-// contextRefKinds maps event ref keys to entity kinds for task context labels.
-var contextRefKinds = map[string]string{
-	"requirement_id": "requirement",
-	"epic_id":        "epic",
-	"story_id":       "story",
-	"iteration_id":   "iteration",
-	"release_id":     "release",
-	"acceptance_id":  "acceptance",
-	"handover_id":    "handover",
-	"baseline_id":    "baseline",
-	"issue_id":       "issue",
-}
-
 func shortOptionID(id string) string {
 	if len(id) > 8 {
 		return id[:8]
 	}
 	return id
+}
+
+func joinOptionHints(parts ...string) string {
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
+type optionCandidate struct {
+	kind            string
+	id              string
+	label           string
+	hint            string
+	resolverKind    string
+	resolverID      string
+	useResolverHint bool
+}
+
+func newOptionCandidate(kind, id, fallbackLabel, fallbackHint, resolverKind, resolverID string, useResolverHint bool) optionCandidate {
+	return optionCandidate{
+		kind:            kind,
+		id:              id,
+		label:           fallbackLabel,
+		hint:            fallbackHint,
+		resolverKind:    resolverKind,
+		resolverID:      resolverID,
+		useResolverHint: useResolverHint,
+	}
+}
+
+func sortOptionCandidates(candidates []optionCandidate) {
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].kind != candidates[j].kind {
+			return candidates[i].kind < candidates[j].kind
+		}
+		return candidates[i].id < candidates[j].id
+	})
+}
+
+func selectOptionCandidates(candidates []optionCandidate, page collabv1.Page, r *http.Request) ([]optionCandidate, string) {
+	sortOptionCandidates(candidates)
+	start := 0
+	for start < len(candidates) && page.AfterKey != "" {
+		it := candidates[start]
+		if it.kind < page.AfterKey || (it.kind == page.AfterKey && it.id <= page.AfterID) {
+			start++
+			continue
+		}
+		break
+	}
+	if start > len(candidates) {
+		start = len(candidates)
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = collabv1.DefaultPageSize
+	}
+	end := start + limit
+	nextCursor := ""
+	if end < len(candidates) {
+		nextCursor = collabv1.EncodeCursor(r, candidates[end-1].kind, candidates[end-1].id)
+	} else {
+		end = len(candidates)
+	}
+	return candidates[start:end], nextCursor
+}
+
+func writeOptionCandidates(w http.ResponseWriter, r *http.Request, candidates []optionCandidate, nextCursor string) {
+	items := make([]OptionItem, 0, len(candidates))
+	for _, c := range candidates {
+		items = append(items, OptionItem{Kind: c.kind, ID: c.id, Label: c.label, Hint: c.hint})
+	}
+	collabv1.WriteList(w, r, items, nextCursor)
+}
+
+// applyOptionLabels resolves labels for the given candidates in one batched
+// call per kind. It mutates candidates in place.
+func (s *Service) applyOptionLabels(ctx context.Context, id collabv1.Identity, scope collabv1.Scope, candidates []optionCandidate) {
+	if s == nil || s.OptionLabels == nil || len(candidates) == 0 {
+		return
+	}
+	byKind := map[string]map[string]bool{}
+	for _, c := range candidates {
+		if c.resolverKind == "" || c.resolverID == "" {
+			continue
+		}
+		if byKind[c.resolverKind] == nil {
+			byKind[c.resolverKind] = map[string]bool{}
+		}
+		byKind[c.resolverKind][c.resolverID] = true
+	}
+	resolved := map[string]OptionLabel{}
+	for kind, idSet := range byKind {
+		ids := make([]string, 0, len(idSet))
+		for candidateID := range idSet {
+			ids = append(ids, candidateID)
+		}
+		sort.Strings(ids)
+		for candidateID, label := range s.resolveOptionLabelBatch(ctx, id, scope, kind, ids) {
+			resolved[kind+"\x00"+candidateID] = label
+		}
+	}
+	for i := range candidates {
+		c := &candidates[i]
+		if c.resolverKind == "" || c.resolverID == "" {
+			continue
+		}
+		label, ok := resolved[c.resolverKind+"\x00"+c.resolverID]
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(label.Label) != "" {
+			c.label = label.Label
+		}
+		if c.useResolverHint && strings.TrimSpace(label.Hint) != "" {
+			c.hint = label.Hint
+		}
+	}
+}
+
+// finalizeOptionCandidates handles q matching and pagination:
+//   - an exact UUID q is filtered before any label lookup;
+//   - any other q is matched against resolved labels before pagination;
+//   - an empty q paginates first and resolves labels only for the page.
+func (s *Service) finalizeOptionCandidates(ctx context.Context, w http.ResponseWriter, r *http.Request, id collabv1.Identity, scope collabv1.Scope, candidates []optionCandidate, qText string, page collabv1.Page) {
+	qText = strings.TrimSpace(qText)
+	if qText != "" {
+		exact := collabv1.IsCompleteUUID(qText)
+		if exact {
+			filtered := make([]optionCandidate, 0, 1)
+			for _, c := range candidates {
+				if strings.EqualFold(c.id, qText) {
+					filtered = append(filtered, c)
+				}
+			}
+			candidates = filtered
+		}
+		if len(candidates) == 0 {
+			writeOptionCandidates(w, r, nil, "")
+			return
+		}
+		s.applyOptionLabels(ctx, id, scope, candidates)
+		if !exact {
+			filtered := make([]optionCandidate, 0, len(candidates))
+			for _, c := range candidates {
+				if collabv1.MatchQueryText(qText, c.id, c.kind, c.label, c.hint) {
+					filtered = append(filtered, c)
+				}
+			}
+			candidates = filtered
+			if len(candidates) == 0 {
+				writeOptionCandidates(w, r, nil, "")
+				return
+			}
+		}
+		selected, nextCursor := selectOptionCandidates(candidates, page, r)
+		writeOptionCandidates(w, r, selected, nextCursor)
+		return
+	}
+	selected, nextCursor := selectOptionCandidates(candidates, page, r)
+	s.applyOptionLabels(ctx, id, scope, selected)
+	writeOptionCandidates(w, r, selected, nextCursor)
 }
 
 // HandleEventOptions implements GET /events/options?field=entity|actor.
@@ -122,13 +276,13 @@ func (s *Service) HandleEventOptions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filter := EventFilter{ActorType: actorType}
-	type candidate struct {
+	type candidateMeta struct {
 		kind      string
 		id        string
 		firstType string
 		firstAt   string
 	}
-	candidates := map[string]*candidate{}
+	metadata := map[string]*candidateMeta{}
 	scanKey, scanID := "", ""
 	for {
 		batch, more, err := s.ListAuthorizedEvents(r.Context(), id, scope, filter, scanKey, scanID, collabv1.MaxPageSize)
@@ -152,7 +306,7 @@ func (s *Service) HandleEventOptions(w http.ResponseWriter, r *http.Request) {
 			case "actor":
 				actorTypeValue := ev.Actor.Type
 				if actorTypeValue != "user" && actorTypeValue != "agent" {
-					// System actors have no ID; they are filtered by actor_type only.
+					// System actors have no ID and produce no actor candidates.
 					continue
 				}
 				if actorType != "" && actorTypeValue != actorType {
@@ -164,63 +318,31 @@ func (s *Service) HandleEventOptions(w http.ResponseWriter, r *http.Request) {
 				kind, entityID = actorTypeValue, strings.TrimSpace(*ev.Actor.ID)
 			}
 			key := kind + "\x00" + entityID
-			if existing, ok := candidates[key]; ok {
+			if existing, ok := metadata[key]; ok {
 				if existing.firstAt == "" || ev.OccurredAt < existing.firstAt {
 					existing.firstAt = ev.OccurredAt
+					existing.firstType = ev.Type
 				}
 				continue
 			}
-			candidates[key] = &candidate{kind: kind, id: entityID, firstType: ev.Type, firstAt: ev.OccurredAt}
+			metadata[key] = &candidateMeta{kind: kind, id: entityID, firstType: ev.Type, firstAt: ev.OccurredAt}
 		}
 		if !more {
 			break
 		}
 	}
 
-	byKind := map[string][]string{}
-	for _, c := range candidates {
-		resolverKind := "actor:" + c.kind
+	candidates := make([]optionCandidate, 0, len(metadata))
+	for _, c := range metadata {
+		prefix := "actor:"
 		if field == "entity" {
-			resolverKind = "entity:" + c.kind
+			prefix = "entity:"
 		}
-		byKind[resolverKind] = append(byKind[resolverKind], c.id)
+		fallbackLabel := c.kind + " " + shortOptionID(c.id)
+		fallbackHint := joinOptionHints(c.kind, c.firstType, c.firstAt)
+		candidates = append(candidates, newOptionCandidate(c.kind, c.id, fallbackLabel, fallbackHint, prefix+c.kind, c.id, true))
 	}
-	resolved := map[string]OptionLabel{}
-	for resolverKind, ids := range byKind {
-		for id, label := range s.resolveOptionLabelBatch(r.Context(), id, scope, resolverKind, ids) {
-			resolved[resolverKind+"\x00"+id] = label
-		}
-	}
-	items := make([]OptionItem, 0, len(candidates))
-	for _, c := range candidates {
-		resolverKind := "actor:" + c.kind
-		if field == "entity" {
-			resolverKind = "entity:" + c.kind
-		}
-		item := OptionItem{Kind: c.kind, ID: c.id}
-		if label, ok := resolved[resolverKind+"\x00"+c.id]; ok {
-			item.Label = label.Label
-			item.Hint = label.Hint
-		}
-		if item.Label == "" {
-			item.Label = c.kind + " " + shortOptionID(c.id)
-		}
-		if item.Hint == "" {
-			parts := []string{c.kind}
-			if c.firstType != "" {
-				parts = append(parts, c.firstType)
-			}
-			if c.firstAt != "" {
-				parts = append(parts, c.firstAt)
-			}
-			item.Hint = strings.Join(parts, " · ")
-		}
-		if !collabv1.MatchQueryText(qText, item.ID, item.Kind, item.Label, item.Hint) {
-			continue
-		}
-		items = append(items, item)
-	}
-	s.writeOptionPage(w, r, items, page)
+	s.finalizeOptionCandidates(r.Context(), w, r, id, scope, candidates, qText, page)
 }
 
 // HandleAuditOptions implements GET /audit/options?field=actor.
@@ -261,13 +383,13 @@ func (s *Service) HandleAuditOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := AuditFilter{TenantID: scope.TenantID, Scope: &scope, Category: category, ActorType: actorType}
-	type candidate struct {
+	type candidateMeta struct {
 		kind      string
 		id        string
 		firstAt   string
 		firstType string
 	}
-	candidates := map[string]*candidate{}
+	metadata := map[string]*candidateMeta{}
 	scanKey, scanID := "", ""
 	for {
 		batch, more, err := s.Audit.ListAudit(r.Context(), filter, scanKey, scanID, collabv1.MaxPageSize)
@@ -289,55 +411,64 @@ func (s *Service) HandleAuditOptions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			key := entryType + "\x00" + entryID
-			if existing, ok := candidates[key]; ok {
+			if existing, ok := metadata[key]; ok {
 				if existing.firstAt == "" || entry.OccurredAt < existing.firstAt {
 					existing.firstAt = entry.OccurredAt
+					existing.firstType = entry.Action
 				}
 				continue
 			}
-			candidates[key] = &candidate{kind: entryType, id: entryID, firstAt: entry.OccurredAt, firstType: entry.Action}
+			metadata[key] = &candidateMeta{kind: entryType, id: entryID, firstAt: entry.OccurredAt, firstType: entry.Action}
 		}
 		if !more {
 			break
 		}
 	}
-	byKind := map[string][]string{}
-	for _, c := range candidates {
-		byKind["actor:"+c.kind] = append(byKind["actor:"+c.kind], c.id)
+	candidates := make([]optionCandidate, 0, len(metadata))
+	for _, c := range metadata {
+		fallbackLabel := c.kind + " " + shortOptionID(c.id)
+		fallbackHint := joinOptionHints(c.kind, c.firstType, c.firstAt)
+		candidates = append(candidates, newOptionCandidate(c.kind, c.id, fallbackLabel, fallbackHint, "actor:"+c.kind, c.id, true))
 	}
-	resolved := map[string]OptionLabel{}
-	for resolverKind, ids := range byKind {
-		for entryID, label := range s.resolveOptionLabelBatch(r.Context(), id, scope, resolverKind, ids) {
-			resolved[resolverKind+"\x00"+entryID] = label
-		}
+	s.finalizeOptionCandidates(r.Context(), w, r, id, scope, candidates, qText, page)
+}
+
+type contextRefBatchSource interface {
+	ListContextRefsBatch(ctx context.Context, tenantID string, taskIDs []string, asOf time.Time) (map[string][]ContextRef, error)
+}
+
+func cacheScopeKey(scope collabv1.Scope) string {
+	return fmt.Sprintf("%s|%s|%s|%s", scope.Kind, scope.TenantID, scope.WorkspaceID, scope.ProjectID)
+}
+
+func contextAssociationTarget(ref ContextRef) (string, string) {
+	if !collabv1.ValidUUID(ref.ID) {
+		return "", ""
 	}
-	items := make([]OptionItem, 0, len(candidates))
-	for _, c := range candidates {
-		key := "actor:" + c.kind
-		item := OptionItem{Kind: c.kind, ID: c.id}
-		if label, ok := resolved[key+"\x00"+c.id]; ok {
-			item.Label = label.Label
-			item.Hint = label.Hint
-		}
-		if item.Label == "" {
-			item.Label = c.kind + " " + shortOptionID(c.id)
-		}
-		if item.Hint == "" {
-			parts := []string{c.kind}
-			if c.firstType != "" {
-				parts = append(parts, c.firstType)
-			}
-			if c.firstAt != "" {
-				parts = append(parts, c.firstAt)
-			}
-			item.Hint = strings.Join(parts, " · ")
-		}
-		if !collabv1.MatchQueryText(qText, item.ID, item.Kind, item.Label, item.Hint) {
-			continue
-		}
-		items = append(items, item)
+	var kind string
+	switch ref.Permission {
+	case collabv1.PermRequirementRead:
+		kind = "requirement"
+	case collabv1.PermSolutionRead:
+		kind = "solution"
+	case collabv1.PermAcceptanceRead:
+		kind = "acceptance"
+	case collabv1.PermChangeRead:
+		kind = "change"
+	case collabv1.PermHandoverRead:
+		kind = "handover"
+	case collabv1.PermGateRead:
+		kind = "gate"
+	case collabv1.PermEpicRead:
+		kind = "epic"
+	case collabv1.PermStoryRead:
+		kind = "story"
+	case collabv1.PermBaselineRead:
+		kind = "baseline"
+	default:
+		return "", ""
 	}
-	s.writeOptionPage(w, r, items, page)
+	return "context_ref:" + kind, ref.ID
 }
 
 // HandleContextOptions implements GET /context/options?as_of=...
@@ -352,7 +483,7 @@ func (s *Service) HandleContextOptions(w http.ResponseWriter, r *http.Request) {
 		collabv1.WriteError(w, r, collabv1.ErrInternal())
 		return
 	}
-	var asOf time.Time
+	asOf := s.now().UTC()
 	if raw := strings.TrimSpace(r.URL.Query().Get("as_of")); raw != "" {
 		parsed, parseErr := time.Parse(time.RFC3339Nano, raw)
 		if parseErr != nil {
@@ -375,14 +506,17 @@ func (s *Service) HandleContextOptions(w http.ResponseWriter, r *http.Request) {
 		collabv1.WriteError(w, r, collabv1.ErrInternal())
 		return
 	}
-	type candidate struct {
+	exactTaskID := ""
+	if collabv1.IsCompleteUUID(qText) {
+		exactTaskID = strings.ToLower(strings.TrimSpace(qText))
+	}
+	type taskCandidate struct {
 		taskID    string
 		firstType string
 		firstAt   string
-		refKind   string
-		refID     string
+		refs      map[string]ContextRef
 	}
-	candidates := map[string]*candidate{}
+	candidatesByTask := map[string]*taskCandidate{}
 	filter := EventFilter{Until: asOf}
 	scanKey, scanID := "", ""
 	for {
@@ -393,33 +527,34 @@ func (s *Service) HandleContextOptions(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, ev := range batch {
 			scanKey, scanID = ev.OccurredAt, ev.EventID
-			allowed, authErr := s.Authorizer.CanAccessScope(r.Context(), id, collabv1.PermContextRead, ev.Scope)
-			if authErr != nil {
-				collabv1.WriteError(w, r, collabv1.ErrInternal())
-				return
-			}
-			if !allowed {
-				continue
-			}
 			taskIDs := eventTaskIDs(ev)
 			if len(taskIDs) == 0 {
 				continue
 			}
-			refKind, refID := eventContextRef(ev)
+			matchingTaskIDs := make([]string, 0, len(taskIDs))
 			for _, taskID := range taskIDs {
-				c, ok := candidates[taskID]
-				if !ok {
-					candidates[taskID] = &candidate{taskID: taskID, firstType: ev.Type, firstAt: ev.OccurredAt, refKind: refKind, refID: refID}
+				key := strings.ToLower(strings.TrimSpace(taskID))
+				if key == "" || (exactTaskID != "" && key != exactTaskID) {
 					continue
 				}
-				if ev.OccurredAt < c.firstAt {
+				matchingTaskIDs = append(matchingTaskIDs, key)
+			}
+			if len(matchingTaskIDs) == 0 {
+				continue
+			}
+			eventRefs := map[string]ContextRef{}
+			collectContextRefsFromEvent(ev, eventRefs)
+			for _, key := range matchingTaskIDs {
+				c, ok := candidatesByTask[key]
+				if !ok {
+					c = &taskCandidate{taskID: strings.TrimSpace(key), firstType: ev.Type, firstAt: ev.OccurredAt, refs: map[string]ContextRef{}}
+					candidatesByTask[key] = c
+				} else if c.firstAt == "" || ev.OccurredAt < c.firstAt {
 					c.firstAt = ev.OccurredAt
-					if c.firstType == "" {
-						c.firstType = ev.Type
-					}
+					c.firstType = ev.Type
 				}
-				if c.refID == "" && refID != "" {
-					c.refKind, c.refID = refKind, refID
+				for refKey, ref := range eventRefs {
+					c.refs[refKey] = ref
 				}
 			}
 		}
@@ -427,48 +562,95 @@ func (s *Service) HandleContextOptions(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	byKind := map[string][]string{}
-	for _, c := range candidates {
-		if c.refKind != "" && c.refID != "" {
-			kind := "context_ref:" + c.refKind
-			byKind[kind] = append(byKind[kind], c.refID)
+	if s.ContextSource != nil && len(candidatesByTask) > 0 {
+		taskIDs := make([]string, 0, len(candidatesByTask))
+		for _, c := range candidatesByTask {
+			taskIDs = append(taskIDs, c.taskID)
 		}
-	}
-	resolved := map[string]OptionLabel{}
-	for resolverKind, ids := range byKind {
-		for refID, label := range s.resolveOptionLabelBatch(r.Context(), id, scope, resolverKind, ids) {
-			resolved[resolverKind+"\x00"+refID] = label
-		}
-	}
-	items := make([]OptionItem, 0, len(candidates))
-	for _, c := range candidates {
-		item := OptionItem{Kind: "task", ID: c.taskID}
-		if c.refKind != "" && c.refID != "" {
-			if label, ok := resolved["context_ref:"+c.refKind+"\x00"+c.refID]; ok && label.Label != "" {
-				item.Label = label.Label
+		sort.Strings(taskIDs)
+		sourceRefs := map[string][]ContextRef{}
+		if batchSource, ok := s.ContextSource.(contextRefBatchSource); ok {
+			refs, err := batchSource.ListContextRefsBatch(r.Context(), scope.TenantID, taskIDs, asOf)
+			if err != nil {
+				collabv1.WriteError(w, r, collabv1.ErrInternal())
+				return
+			}
+			sourceRefs = refs
+		} else {
+			for _, taskID := range taskIDs {
+				refs, err := s.ContextSource.ListContextRefs(r.Context(), scope.TenantID, taskID, asOf)
+				if err != nil {
+					collabv1.WriteError(w, r, collabv1.ErrInternal())
+					return
+				}
+				sourceRefs[taskID] = refs
 			}
 		}
-		if item.Label == "" {
-			if c.firstType != "" {
-				item.Label = c.firstType
-			} else {
-				item.Label = "task " + shortOptionID(c.taskID)
+		for taskID, refs := range sourceRefs {
+			c := candidatesByTask[strings.ToLower(strings.TrimSpace(taskID))]
+			if c == nil {
+				continue
+			}
+			for _, ref := range refs {
+				normalized, ok := normalizeContextRef(ref, scope)
+				if !ok || !collabv1.ScopeCovers(scope, normalized.Scope) {
+					continue
+				}
+				c.refs[contextRefKey(normalized)] = normalized
 			}
 		}
-		hintParts := []string{shortOptionID(c.taskID)}
-		if c.firstAt != "" {
-			hintParts = append(hintParts, c.firstAt)
+	}
+	authCache := map[string]bool{}
+	authorizeRef := func(ref ContextRef) (bool, *collabv1.Error) {
+		perm := ref.Permission
+		if perm == "" {
+			perm = contextPermissionForKind(ref.Kind)
 		}
-		if c.firstType != "" {
-			hintParts = append(hintParts, c.firstType)
+		key := string(perm) + "\x00" + cacheScopeKey(ref.Scope)
+		if allowed, seen := authCache[key]; seen {
+			return allowed, nil
 		}
-		item.Hint = strings.Join(hintParts, " · ")
-		if !collabv1.MatchQueryText(qText, item.ID, item.Kind, item.Label, item.Hint) {
+		allowed, err := s.Authorizer.CanAccessScope(r.Context(), id, perm, ref.Scope)
+		if err != nil {
+			return false, err
+		}
+		authCache[key] = allowed
+		return allowed, nil
+	}
+	candidates := make([]optionCandidate, 0, len(candidatesByTask))
+	for _, c := range candidatesByTask {
+		allowedRefs := make([]ContextRef, 0, len(c.refs))
+		for _, ref := range c.refs {
+			allowed, authErr := authorizeRef(ref)
+			if authErr != nil {
+				collabv1.WriteError(w, r, collabv1.ErrInternal())
+				return
+			}
+			if allowed {
+				allowedRefs = append(allowedRefs, ref)
+			}
+		}
+		if len(allowedRefs) == 0 {
 			continue
 		}
-		items = append(items, item)
+		sort.Slice(allowedRefs, func(i, j int) bool {
+			if allowedRefs[i].Kind != allowedRefs[j].Kind {
+				return allowedRefs[i].Kind < allowedRefs[j].Kind
+			}
+			if allowedRefs[i].ID != allowedRefs[j].ID {
+				return allowedRefs[i].ID < allowedRefs[j].ID
+			}
+			return cacheScopeKey(allowedRefs[i].Scope) < cacheScopeKey(allowedRefs[j].Scope)
+		})
+		resolverKind, resolverID := contextAssociationTarget(allowedRefs[0])
+		fallbackLabel := strings.TrimSpace(c.firstType)
+		if fallbackLabel == "" {
+			fallbackLabel = "task " + shortOptionID(c.taskID)
+		}
+		fallbackHint := joinOptionHints(shortOptionID(c.taskID), c.firstAt, c.firstType)
+		candidates = append(candidates, newOptionCandidate("task", c.taskID, fallbackLabel, fallbackHint, resolverKind, resolverID, false))
 	}
-	s.writeOptionPage(w, r, items, page)
+	s.finalizeOptionCandidates(r.Context(), w, r, id, scope, candidates, qText, page)
 }
 
 func eventTaskIDs(ev EventEnvelope) []string {
@@ -476,10 +658,10 @@ func eventTaskIDs(ev EventEnvelope) []string {
 	out := make([]string, 0, 3)
 	add := func(raw string) {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || !collabv1.ValidUUID(raw) || seen[raw] {
+		if raw == "" || !collabv1.ValidUUID(raw) || seen[strings.ToLower(raw)] {
 			return
 		}
-		seen[raw] = true
+		seen[strings.ToLower(raw)] = true
 		out = append(out, raw)
 	}
 	add(ev.Actor.TaskID)
@@ -492,79 +674,17 @@ func eventTaskIDs(ev EventEnvelope) []string {
 	return out
 }
 
-func eventContextRef(ev EventEnvelope) (string, string) {
-	keys := make([]string, 0, len(ev.Refs))
-	for key := range ev.Refs {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		kind, ok := contextRefKinds[key]
-		if !ok {
-			continue
-		}
-		raw, ok := ev.Refs[key].(string)
-		if !ok {
-			continue
-		}
-		if collabv1.ValidUUID(raw) {
-			return kind, raw
-		}
-	}
-	return "", ""
-}
-
 func (s *Service) resolveOptionLabelBatch(ctx context.Context, id collabv1.Identity, scope collabv1.Scope, kind string, ids []string) map[string]OptionLabel {
 	out := map[string]OptionLabel{}
 	if s == nil || s.OptionLabels == nil || len(ids) == 0 {
 		return out
 	}
-	const chunkSize = 100
-	for start := 0; start < len(ids); start += chunkSize {
-		end := start + chunkSize
-		if end > len(ids) {
-			end = len(ids)
-		}
-		labels, err := s.OptionLabels.ResolveOptionLabels(ctx, id, scope, kind, ids[start:end])
-		if err != nil {
-			continue
-		}
-		for key, label := range labels {
-			out[key] = label
-		}
+	labels, err := s.OptionLabels.ResolveOptionLabels(ctx, id, scope, kind, ids)
+	if err != nil {
+		return out
+	}
+	for key, label := range labels {
+		out[key] = label
 	}
 	return out
-}
-
-func (s *Service) writeOptionPage(w http.ResponseWriter, r *http.Request, items []OptionItem, page collabv1.Page) {
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Kind != items[j].Kind {
-			return items[i].Kind < items[j].Kind
-		}
-		return items[i].ID < items[j].ID
-	})
-	start := 0
-	for start < len(items) && page.AfterKey != "" {
-		it := items[start]
-		if it.Kind < page.AfterKey || (it.Kind == page.AfterKey && it.ID <= page.AfterID) {
-			start++
-			continue
-		}
-		break
-	}
-	if start > len(items) {
-		start = len(items)
-	}
-	end := start + page.Limit
-	nextCursor := ""
-	if page.Limit > 0 && end < len(items) {
-		nextCursor = collabv1.EncodeCursor(r, items[end-1].Kind, items[end-1].ID)
-	} else {
-		end = len(items)
-	}
-	out := items[start:end]
-	if out == nil {
-		out = []OptionItem{}
-	}
-	collabv1.WriteList(w, r, out, nextCursor)
 }

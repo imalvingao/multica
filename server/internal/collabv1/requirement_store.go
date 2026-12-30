@@ -177,6 +177,7 @@ type RequirementFilter struct {
 	Owner           string
 	Priority        string
 	Q               string
+	IDs             []string
 	HandoverPending *bool
 	IncludeArchived bool
 }
@@ -318,6 +319,9 @@ func (s *MemoryRequirementStore) List(_ context.Context, tenantID string, scope 
 			continue
 		}
 		if !MatchQueryText(filter.Q, rec.ID, rec.Title) {
+			continue
+		}
+		if !matchesFilterIDs(filter.IDs, rec.ID) {
 			continue
 		}
 		if filter.HandoverPending != nil {
@@ -777,6 +781,7 @@ func (s *PGRequirementStore) List(ctx context.Context, tenantID string, scope Sc
 		}
 	}
 	appendQCondition(&sb, "id", []string{"title"}, filter.Q, &args, &next)
+	appendIDCondition(&sb, filter.IDs, &args, &next)
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

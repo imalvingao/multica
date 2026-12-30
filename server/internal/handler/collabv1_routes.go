@@ -90,6 +90,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		solutions:    solutionStore,
 		stories:      storyStore,
 		baselines:    baselineStore,
+		changes:      changeStore,
 		acceptances:  acceptanceStore,
 		handovers:    handoverStore,
 		planning:     planningStore,

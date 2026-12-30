@@ -18,6 +18,7 @@ type IterationFilter struct {
 	Scope           shared.Scope
 	State           string
 	Q               string
+	IDs             []string
 	IncludeArchived bool
 	AfterID         string
 	Limit           int
@@ -30,6 +31,7 @@ type ReleaseFilter struct {
 	Scope           shared.Scope
 	State           string
 	Q               string
+	IDs             []string
 	IncludeArchived bool
 	AfterID         string
 	Limit           int
@@ -401,6 +403,9 @@ func (s *MemoryPlanningStore) ListIterations(_ context.Context, filter Iteration
 		if !MatchQueryText(filter.Q, iter.ID.String(), iter.Name) {
 			continue
 		}
+		if !matchesFilterIDs(filter.IDs, iter.ID.String()) {
+			continue
+		}
 		rows = append(rows, cloneIteration(iter))
 	}
 	rows = sortAndLimit(rows, func(i Iteration) string { return i.ID.String() }, filter.AfterID, filter.Limit)
@@ -638,6 +643,9 @@ func (s *MemoryPlanningStore) ListReleases(_ context.Context, filter ReleaseFilt
 			continue
 		}
 		if !MatchQueryText(filter.Q, rel.ID.String(), rel.Name, rel.Number) {
+			continue
+		}
+		if !matchesFilterIDs(filter.IDs, rel.ID.String()) {
 			continue
 		}
 		rows = append(rows, cloneRelease(rel))

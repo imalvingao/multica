@@ -66,6 +66,31 @@ func MatchQueryText(q, id string, fields ...string) bool {
 	return false
 }
 
+// matchesFilterIDs reports whether id is in the optional batch ID filter.
+// An empty filter matches every record.
+func matchesFilterIDs(ids []string, id string) bool {
+	if len(ids) == 0 {
+		return true
+	}
+	for _, want := range ids {
+		if strings.EqualFold(strings.TrimSpace(want), id) {
+			return true
+		}
+	}
+	return false
+}
+
+// appendIDCondition appends the optional batch ID predicate to a SQL list
+// query. Callers pass only canonical UUIDs from internal lookups.
+func appendIDCondition(sb *strings.Builder, ids []string, args *[]any, next *int) {
+	if len(ids) == 0 {
+		return
+	}
+	sb.WriteString(fmt.Sprintf(" AND id = ANY($%d::uuid[])", *next))
+	*args = append(*args, ids)
+	*next++
+}
+
 // escapeLikeText escapes LIKE wildcards and the escape character for a literal
 // substring pattern.
 func escapeLikeText(q string) string {

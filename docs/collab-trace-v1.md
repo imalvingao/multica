@@ -270,13 +270,19 @@ Query parameters:
 | `actor_type` | Optional `user`, `agent`, or `system`. For `field=actor`, restricts actor candidates; for `field=entity`, restricts the underlying visible events. System actors have no ID and produce no actor candidates. |
 | `q`, `limit`, `cursor` | Collaboration v1 list search and pagination parameters; `q` matches only `kind`, `label`, `hint`, and `id`, and a complete UUID matches `id` exactly. Cursors are bound to the query fingerprint. |
 
-Candidates are ordered and deduplicated by `(kind, id)`. For entity candidates,
+Candidates are ordered and deduplicated by `(kind, id)`. Labels are resolved
+through one batched query per candidate kind rather than per-candidate detail
+lookups; an exact UUID `q` filters candidates before label resolution, and an
+empty `q` resolves labels only for the returned page. For entity candidates,
 labels are resolved from the corresponding readable resource directory/list
 only when that object is readable by the caller; `run` and `pr` use event type,
-occurrence time, and a short ID. Actor candidates use the readable user or
-agent display name when available, otherwise the same metadata fallback.
-Hidden entities, private-project events, other tenants, and system actors never
-appear; searching for a hidden exact UUID returns an empty list.
+occurrence time, and a short ID. Actor candidates use the readable directory
+display name when available (workspace/project scopes require a current
+workspace member caller, tenant scope follows the tenant directory rules, and
+empty names never fall back to email), otherwise the metadata fallback.
+Hidden entities, private-project events, other tenants, hidden directory
+names/emails, and system actors never appear or match `q`; searching for a
+hidden exact UUID returns an empty list.
 
 ### `GET /audit/options`
 
@@ -295,20 +301,28 @@ Responses use the same `{items, next_cursor, trace_id}` option envelope.
 
 Permission: `context.read`.
 
-Query parameters: optional `as_of` (RFC3339 cutoff applied to the event scan),
-plus shared `q`, `limit`, and `cursor`. Invalid `as_of` returns
-`400 INVALID_FIELD` with `field=as_of`.
+Query parameters: optional `as_of` (RFC3339 cutoff applied to the event scan;
+defaults to the server current time, matching `ContextPack`), plus shared `q`,
+`limit`, and `cursor`. Invalid `as_of` returns `400 INVALID_FIELD` with
+`field=as_of`.
 
 Only `kind: "task"` candidates are returned. Candidate task IDs are gathered
 from caller-visible events (event read and desensitization rules apply,
 `occurred_at <= as_of`) that also pass `context.read` for the event scope; task
-IDs come from `actor.task_id`, `refs.task_id`, and `payload.task_id`. The
-handler validates visibility in batch over the event stream and never calls
-`ContextPack` per candidate, never enumerates binding tables or raw payloads,
-and never infers task existence from an empty context pack. Display uses a
-readable association title/number when available; otherwise it uses event
-type, time, and short ID. A hidden task or an exact search for its UUID returns
-an empty list with no existence signal.
+IDs come from `actor.task_id`, `refs.task_id`, and `payload.task_id`. A task is
+included only when at least one visible context association is authorized for
+the caller: event references are extracted with the same rules as `ContextPack`
+(`collectContextRefsFromEvent`) and optional `ContextSource` references are
+normalized to the request scope, then each association is checked with
+`CanAccessScope` and its kind permission or explicit permission override. A
+visible event carrying only `task_id` with no authorized association does not
+qualify the task. The handler validates events and associations in batch over
+the event stream and never calls `ContextPack` per candidate, never enumerates
+binding tables or raw payloads, and never infers task existence from an empty
+context pack. Display uses a readable authorized association title/number when
+available; otherwise it uses event type, time, and short ID. An unauthorized
+task, a task without an authorized association, or an exact search for its UUID
+returns an empty list with no existence signal.
 
 ## Failure observability
 
