@@ -130,6 +130,9 @@ vi.mock("@multica/views/star-prompt", () => ({
 vi.mock("@multica/views/whats-new", () => ({ WhatsNewDeck: () => null }));
 vi.mock("@multica/views/tenant", () => ({ TenantContextNotice: () => null }));
 vi.mock("@multica/views/layout-tour", () => ({ LayoutTour: () => null }));
+vi.mock("@multica/views/projects/components/projects-feature-intro-modal", () => ({
+  ProjectsFeatureIntroModal: () => null,
+}));
 vi.mock("./update-notification", () => ({
   UpdatePromptProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
   UpdatePromptCornerCard: () => null,
@@ -143,6 +146,7 @@ vi.mock("./update-notification", () => ({
   }),
 }));
 vi.mock("@multica/views/billing", () => ({ WorkspaceTrialNotices: () => null }));
+vi.mock("@multica/views/run-verification", () => ({ HeldRunsNotice: () => null }));
 vi.mock("@multica/views/projects/components/project-chat-activity", () => ({
   ProjectActivityProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));

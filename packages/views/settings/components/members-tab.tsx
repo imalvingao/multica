@@ -141,6 +141,10 @@ import {
 
 const SEAT_PURCHASE_CONFIRM_TIMEOUT_MS = 2 * 60_000;
 
+// Sent with every general link and shown in the dialog. It matches the server's
+// default; sending it keeps the dialog true on servers without that default.
+const SHARE_LINK_MAX_USES = 100;
+
 // Sending a held invitation right after its upgrade retries a member-limit
 // refusal this many times, this far apart: past the server's five-second
 // bound on re-reading Cloud's policy.
@@ -1449,7 +1453,11 @@ export function MembersTab() {
     if (!workspace) return;
     setShareLinkLoading(true);
     try {
-      await api.createShareLink(workspace.id, { role: shareLinkRole, expires_in: parseInt(shareLinkExpiry) || undefined });
+      await api.createShareLink(workspace.id, {
+        role: shareLinkRole,
+        expires_in: Number(shareLinkExpiry),
+        max_uses: SHARE_LINK_MAX_USES,
+      });
       qc.invalidateQueries({ queryKey: workspaceKeys.shareLinks(wsId) });
       setShareLinkOpen(false);
       toast.success(t(($) => $.members.toast_share_link_created));
@@ -1484,7 +1492,6 @@ export function MembersTab() {
     { value: "24", label: t(($) => $.members.expiry_24h) },
     { value: "168", label: t(($) => $.members.expiry_7d) },
     { value: "720", label: t(($) => $.members.expiry_30d) },
-    { value: "0", label: t(($) => $.members.expiry_never) },
   ];
   const inviteRoles: MemberRole[] = guestsEnabled ? ["member", "admin", "guest"] : ["member", "admin"];
   const guestInviteLocked = inviteRole === "guest" && !canAddGuests;
@@ -2045,7 +2052,7 @@ export function MembersTab() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{linkTitle}</DialogTitle>
-            <DialogDescription>{t(($) => $.members.share_links_description)}</DialogDescription>
+            <DialogDescription>{t(($) => $.members.share_links_description, { max: SHARE_LINK_MAX_USES })}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">

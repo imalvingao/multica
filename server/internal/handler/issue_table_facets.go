@@ -424,19 +424,37 @@ func (h *Handler) issueTableWorkingAgentIDs(
 		writeIssueTableQueryFailure(w, r, "failed to resolve agent access")
 		return nil, false
 	}
-	agents, err := h.Queries.ListAgents(r.Context(), workspaceUUID)
+	rows, err := h.Queries.ListAgentAccessRows(r.Context(), workspaceUUID)
 	if err != nil {
 		writeIssueTableQueryFailure(w, r, "failed to resolve agent access")
 		return nil, false
 	}
-	targetsByAgent, ok := h.loadInvocationTargetsByAgent(r.Context(), agents)
+	agents := make([]agentAccessProjection, 0, len(rows))
+	for _, row := range rows {
+		if row.ArchivedAt.Valid {
+			continue
+		}
+		agents = append(agents, agentAccessProjection{
+			ID:              row.ID,
+			OwnerID:         row.OwnerID,
+			WorkspaceID:     row.WorkspaceID,
+			TenantID:        row.TenantID,
+			ScopeID:         row.ScopeID,
+			ScopeType:       row.ScopeType,
+			LifecycleStatus: row.LifecycleStatus,
+			PermissionMode:  row.PermissionMode,
+			Kind:            row.Kind,
+			ArchivedAt:      row.ArchivedAt,
+		})
+	}
+	targetsByAgent, ok := h.loadInvocationTargetsByAccess(r.Context(), agents)
 	if !ok {
 		writeIssueTableQueryFailure(w, r, "failed to resolve agent access")
 		return nil, false
 	}
 	ids := make([]pgtype.UUID, 0, len(agents))
 	for _, agent := range agents {
-		if !h.agentVisibleToViewer(r.Context(), agent, targetsByAgent[uuidToString(agent.ID)], viewer, workspaceID) {
+		if !h.agentVisibleToViewerAccess(r.Context(), agent, targetsByAgent[uuidToString(agent.ID)], viewer, workspaceID) {
 			continue
 		}
 		ids = append(ids, agent.ID)

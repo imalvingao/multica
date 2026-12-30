@@ -43,6 +43,7 @@ export function AuthInitializer({
   storage = defaultStorage,
   cookieAuth,
   identity,
+  posthogProxyPath,
 }: {
   children: ReactNode;
   onLogin?: () => void;
@@ -52,6 +53,7 @@ export function AuthInitializer({
   storage?: StorageAdapter;
   cookieAuth?: boolean;
   identity?: ClientIdentity;
+  posthogProxyPath?: string;
 }) {
   const qc = useQueryClient();
   const retryGeneration = useAuthStore((state) => state.retryGeneration);
@@ -156,7 +158,8 @@ export function AuthInitializer({
         if (cfg.posthog_key) {
           initAnalytics({
             key: cfg.posthog_key,
-            host: cfg.posthog_host || "",
+            host: posthogProxyPath || cfg.posthog_host || "",
+            uiHost: posthogProxyPath ? (cfg.posthog_host || undefined) : undefined,
             appVersion: identity?.version,
             environment: cfg.analytics_environment,
           });
@@ -175,7 +178,7 @@ export function AuthInitializer({
       });
     configRequestRef.current = request;
     return request;
-  }, [identity?.version, qc]);
+  }, [identity?.version, posthogProxyPath, qc]);
 
   useEffect(() => {
     // Stamp attribution before anything else — the signup event (server-side)

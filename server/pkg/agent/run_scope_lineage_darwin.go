@@ -42,12 +42,20 @@ type lineageTracker struct {
 	known         map[int]bool // every PID in the last listing
 	listed        time.Time
 	relist        bool
-	pendingForget []int // unwatched, kept for one more listing
+	pendingForget []lineageLost // unwatched, kept for one more listing
 }
 
 type lineageEntry struct {
 	start uint64
 	scope *runScope
+}
+
+// lineageLost is a process that could not be watched, kept one more listing
+// before it is unfollowed.
+type lineageLost struct {
+	pid   int
+	start uint64
+	err   error
 }
 
 // lineageBatch is the shortest interval between two listings. A build that
@@ -78,7 +86,10 @@ func (l *lineageTracker) init() error {
 			_ = unix.Close(l.kq)
 			return
 		}
+		// A scope rebuilt from a crash record looks here without init.
+		l.mu.Lock()
 		l.procs = make(map[int]lineageEntry)
+		l.mu.Unlock()
 		go l.run()
 	})
 	return l.err
@@ -98,15 +109,15 @@ func trackRunScopeLineage(s *runScope) {
 	if err != nil || info.start != s.leader.Start {
 		return
 	}
-	if _, watched := runScopeLineage.follow(s, info); !watched {
-		runScopeLineage.forget(info.pid)
+	if _, err := runScopeLineage.follow(s, info); err != nil {
+		runScopeLineage.unfollow(info.pid, info.start, err)
 	}
 	// Anything the leader forked before it was watched.
 	if children, err := listLineagePIDs(procPPIDOnly, s.leader.PID); err == nil {
 		for _, pid := range children {
 			if child, err := readLineageInfo(pid); err == nil && child.ppid == info.pid && child.start >= info.start {
-				if _, watched := runScopeLineage.follow(s, child); !watched {
-					runScopeLineage.forget(child.pid)
+				if _, err := runScopeLineage.follow(s, child); err != nil {
+					runScopeLineage.unfollow(child.pid, child.start, err)
 				}
 			}
 		}
@@ -214,7 +225,7 @@ func (l *lineageTracker) run() {
 			l.listed = time.Now()
 		}
 		for _, pid := range exited {
-			l.forget(pid)
+			l.exited(pid)
 		}
 		for _, done := range flushed {
 			close(done)
@@ -235,6 +246,7 @@ func (l *lineageTracker) adoptNew() bool {
 	}
 	pending := l.pendingForget
 	l.pendingForget = nil
+	var lost []lineageLost
 	// After a quiet spell a PID in the last listing may name a new process.
 	// It cannot within lineageForget: that would take the whole PID space.
 	if time.Since(l.listed) > lineageForget {
@@ -250,6 +262,13 @@ func (l *lineageTracker) adoptNew() bool {
 		// Another user's process is not readable and not ours.
 		if info, err := readLineageInfo(pid); err == nil {
 			fresh = append(fresh, info)
+			// A followed process that had this PID before is gone, and so is
+			// its group: neither links anything to its scope any more.
+			l.mu.Lock()
+			if e, ok := l.procs[pid]; ok && e.start < info.start {
+				delete(l.procs, pid)
+			}
+			l.mu.Unlock()
 		}
 	}
 	l.known = next
@@ -267,51 +286,102 @@ func (l *lineageTracker) adoptNew() bool {
 		if !ok || info.start < parent.start {
 			continue
 		}
-		added, watched := l.follow(parent.scope, info)
+		added, err := l.follow(parent.scope, info)
 		followed = followed || added
-		if !watched {
-			l.pendingForget = append(l.pendingForget, info.pid)
+		if err != nil {
+			if !errors.Is(err, unix.ESRCH) {
+				// A running process that cannot be watched stops linking new
+				// processes to the run; unfollow keeps its exact identity so a
+				// stop still reaches it.
+				lost = append(lost, lineageLost{info.pid, info.start, err})
+			} else {
+				// The process is exiting or gone and can no longer be watched;
+				// keep its PID for one more listing so a child forked after
+				// this listing's snapshot can still link through it.
+				l.pendingForget = append(l.pendingForget, lineageLost{info.pid, info.start, err})
+			}
 		}
 	}
 	// Only now: a process that exited, still a zombie in this listing, links
-	// the processes listed after it. An unwatched process is kept through the
+	// the processes listed after it. An exiting process is kept through the
 	// next listing too: its child may have been forked after this listing's
 	// snapshot but before the parent exited.
-	for _, pid := range pending {
-		l.forget(pid)
+	for _, p := range pending {
+		l.unfollow(p.pid, p.start, p.err)
+	}
+	for _, p := range lost {
+		l.unfollow(p.pid, p.start, p.err)
 	}
 	return followed
 }
 
 // follow records info as one of s's processes and watches it. It reports
-// whether the process was new, and whether it is watched: one that already
-// exited cannot be, and is the caller's to forget.
-func (l *lineageTracker) follow(s *runScope, info cursorUnixProcessInfo) (added, watched bool) {
+// whether the process was new. One that could not be watched is the caller's
+// to unfollow, with the error. info may be out of date: a newer process
+// recorded under the PID since it was read stays.
+func (l *lineageTracker) follow(s *runScope, info cursorUnixProcessInfo) (added bool, err error) {
 	l.mu.Lock()
-	if e, ok := l.procs[info.pid]; ok && e.start == info.start {
+	if e, ok := l.procs[info.pid]; ok && e.start >= info.start {
 		l.mu.Unlock()
-		return false, true
+		return false, nil
 	}
 	l.procs[info.pid] = lineageEntry{start: info.start, scope: s}
 	l.mu.Unlock()
-	watch := unix.Kevent_t{
-		Ident:  uint64(info.pid),
+	return true, l.watch(info.pid)
+}
+
+// watch asks for a process's forks and exit. It fails with ESRCH once the
+// process has begun to exit.
+func (l *lineageTracker) watch(pid int) error {
+	_, err := unix.Kevent(l.kq, []unix.Kevent_t{{
+		Ident:  uint64(pid),
 		Filter: unix.EVFILT_PROC,
 		Flags:  unix.EV_ADD | unix.EV_CLEAR,
 		Fflags: unix.NOTE_FORK | unix.NOTE_EXIT,
-	}
-	_, err := unix.Kevent(l.kq, []unix.Kevent_t{watch}, nil, nil)
-	return true, err == nil
+	}}, nil, nil)
+	return err
 }
 
-// forget drops a process once it is gone. The PID may already name a newer
-// followed process, which stays.
-func (l *lineageTracker) forget(pid int) {
-	info, err := readLineageInfo(pid)
+// exited handles an exit report, which names only a PID. Reading the process
+// cannot tell whether it is the one that exited: the report comes slightly
+// before a process reads as gone, and an entry kept then would stay for good
+// and claim whatever is given the PID next. Watching it again can: that fails
+// for a process that is exiting, so one that can be watched is a newer process
+// with the same PID, and stays if it is the one on record.
+func (l *lineageTracker) exited(pid int) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if e, ok := l.procs[pid]; ok && (err != nil || info.zombie || info.start != e.start) {
+	e, ok := l.procs[pid]
+	l.mu.Unlock()
+	if !ok {
+		return
+	}
+	err := l.watch(pid)
+	if err == nil {
+		var info cursorUnixProcessInfo
+		if info, err = readLineageInfo(pid); err == nil {
+			if info.start == e.start {
+				return
+			}
+			err = unix.ESRCH
+		}
+	}
+	l.unfollow(pid, e.start, err)
+}
+
+// unfollow drops a process that could not be watched or identified. Its exit
+// could go unnoticed, so its PID must not link anything to the scope from here on.
+// Unless it is gone (ESRCH), the scope keeps its identity, to stop it with the
+// rest.
+func (l *lineageTracker) unfollow(pid int, start uint64, err error) {
+	l.mu.Lock()
+	e, ok := l.procs[pid]
+	ok = ok && e.start == start
+	if ok {
 		delete(l.procs, pid)
+	}
+	l.mu.Unlock()
+	if ok && !errors.Is(err, unix.ESRCH) {
+		e.scope.keepUnwatched(ProcessIdentity{PID: pid, Start: start})
 	}
 }
 

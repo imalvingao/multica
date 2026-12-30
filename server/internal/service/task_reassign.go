@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/util"
-	"github.com/multica-ai/multica/server/pkg/dbid"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -174,6 +174,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	}
 	headSHA := headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID))
 	cancelledBy.Name = util.SanitizeTextForPostgres(cancelledBy.Name)
+	verification := s.MergeVerification(ctx, attr, targetAgent.RuntimeID)
 
 	var result ReassignQueuedTaskResult
 	err = s.runInTx(ctx, func(qtx *db.Queries) error {
@@ -247,6 +248,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 			NewRuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
 			NewRuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
 			HeadSha:                 headSHA,
+			Verification:            verification,
 		})
 		var targetTask db.AgentTaskQueue
 		switch {
@@ -368,6 +370,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		s.BroadcastTaskCoalesced(ctx, result.Task)
 	} else {
 		s.RecordHumanDelegation(ctx, attr)
+		s.releaseOwnRun(ctx, attr, result.Task)
 		s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, result.Task)
 	}
 	s.NotifyTaskEnqueued(ctx, result.Task)

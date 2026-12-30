@@ -12,6 +12,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -41,7 +42,7 @@ import (
 // invocable when U (the originator) is in B's allow-list. This prevents agents
 // from forming a channel that bypasses the owner's white-list.
 
-// canInvokeAgent reports whether a run may be enqueued for `agent` on behalf of
+// canInvokeAgent reports whether a run may be enqueued for \`agent\` on behalf of
 // the given actor. Judgement is by the *effective invoking user*:
 //   - member actor -> the member themselves (actorID)
 //   - agent actor  -> the top-of-chain human originator (originatorUserID)
@@ -54,6 +55,25 @@ import (
 // matching human.
 func (h *Handler) canInvokeAgent(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
 	return h.invokeAgentError(ctx, agent, actorType, actorID, originatorUserID, workspaceID) == nil
+}
+
+// canInvokeAgentWithQueries is canInvokeAgent on q, for a caller that holds a
+// transaction.
+func canInvokeAgentWithQueries(ctx context.Context, q *db.Queries, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
+	allowed, err := agentinvoke.Check(ctx, q, agent, actorType, actorID, originatorUserID, workspaceID)
+	if err == nil && allowed {
+		return true
+	}
+	if actorType != "member" && originatorUserID == "" {
+		slog.WarnContext(ctx, "agent invoke denied: delegation chain carries no human originator",
+			"agent_id", uuidToString(agent.ID),
+			"agent_permission_mode", agent.PermissionMode,
+			"actor_type", actorType,
+			"actor_id", actorID,
+			"workspace_id", workspaceID,
+		)
+	}
+	return false
 }
 
 // invokeAgentError is the error-aware form of canInvokeAgent. Lifecycle
@@ -98,12 +118,6 @@ func agentLifecycleError(agent db.Agent) *authz.Error {
 	}
 }
 
-// invokeAgentDecision is canInvokeAgent's pure verdict, split out so the gate has
-// exactly one place to observe a denial from.
-func (h *Handler) invokeAgentDecision(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
-	return agentinvoke.Allowed(ctx, h.Queries, agent, actorType, actorID, originatorUserID, workspaceID)
-}
-
 // writeAgentLifecycleFailure writes the stable 409 envelope for paused,
 // suspended, pending-transfer or archived agents. It reports whether err was
 // one of those lifecycle refusals so callers can keep their existing generic
@@ -118,6 +132,12 @@ func writeAgentLifecycleFailure(w http.ResponseWriter, err *authz.Error) bool {
 		"reason_code": err.Code,
 	})
 	return true
+}
+
+// invokeAgentDecision is canInvokeAgent's pure verdict, without the denial log.
+func (h *Handler) invokeAgentDecision(ctx context.Context, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) bool {
+	allowed, err := agentinvoke.Check(ctx, h.Queries, agent, actorType, actorID, originatorUserID, workspaceID)
+	return err == nil && allowed
 }
 
 // agentReadPrincipal is one human behind a request. A member request has one
@@ -347,6 +367,10 @@ func (h *Handler) agentReadViewerForRequest(r *http.Request, actorType, actorID,
 // the agent's ownership scope. Personal binding, project membership and tenant
 // membership are therefore an intersection, not a property of one caller.
 func (h *Handler) agentViewerScopeAllows(ctx context.Context, agent db.Agent, viewer agentReadViewer, workspaceID string) bool {
+	return h.agentViewerScopeAllowsAccess(ctx, agentAccessFromAgent(agent), viewer, workspaceID)
+}
+
+func (h *Handler) agentViewerScopeAllowsAccess(ctx context.Context, agent agentAccessProjection, viewer agentReadViewer, workspaceID string) bool {
 	if !viewer.agentActor {
 		if viewer.userID == "" {
 			return false
@@ -382,12 +406,13 @@ func (h *Handler) agentViewerScopeAllows(ctx context.Context, agent db.Agent, vi
 //     pass the ownership-scope check.
 func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorType, actorID, workspaceID string) bool {
 	ctx := r.Context()
+	view := agentAccessFromAgent(agent)
 	viewer, ok := h.agentReadViewerForRequest(r, actorType, actorID, workspaceID, "")
 	if !ok {
 		return false
 	}
 	if viewer.agentActor {
-		if !h.agentViewerScopeAllows(ctx, agent, viewer, workspaceID) {
+		if !h.agentViewerScopeAllowsAccess(ctx, view, viewer, workspaceID) {
 			return false
 		}
 		if viewer.agentID == uuidToString(agent.ID) {
@@ -425,7 +450,7 @@ func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorTy
 	// Ownership scope is enforced before the owner/admin shortcuts: a personal
 	// agent is readable only by the user it is bound to, never by a workspace
 	// admin, and project/tenant agents require the corresponding membership.
-	if !h.canAccessAgentScope(ctx, agent, viewer.userID, workspaceID) {
+	if !h.canAccessAgentScope(ctx, view, viewer.userID, workspaceID) {
 		return false
 	}
 	if uuidToString(agent.OwnerID) == viewer.userID {
@@ -458,15 +483,21 @@ func (h *Handler) canAccessPrivateAgent(r *http.Request, agent db.Agent, actorTy
 // boundaries through workspace-wide reads. Every principal behind an agent
 // run must satisfy both the scope and visibility checks.
 func (h *Handler) agentVisibleToViewer(ctx context.Context, agent db.Agent, targets []db.AgentInvocationTarget, viewer agentReadViewer, workspaceID string) bool {
+	return h.agentVisibleToViewerAccess(ctx, agentAccessFromAgent(agent), targets, viewer, workspaceID)
+}
+
+// agentVisibleToViewerAccess is agentVisibleToViewer over the slim access
+// projection.
+func (h *Handler) agentVisibleToViewerAccess(ctx context.Context, agent agentAccessProjection, targets []db.AgentInvocationTarget, viewer agentReadViewer, workspaceID string) bool {
 	if viewer.agentActor {
-		if !h.agentViewerScopeAllows(ctx, agent, viewer, workspaceID) {
+		if !h.agentViewerScopeAllowsAccess(ctx, agent, viewer, workspaceID) {
 			return false
 		}
 		if viewer.agentID == uuidToString(agent.ID) {
 			return true
 		}
 		for _, principal := range viewer.principals {
-			if !memberAllowedToViewAgent(agent, targets, principal.userID, viewer.role) {
+			if !memberAllowedToViewAgentAccess(agent, targets, principal.userID, viewer.role) {
 				return false
 			}
 		}
@@ -486,7 +517,7 @@ func (h *Handler) agentVisibleToViewer(ctx context.Context, agent db.Agent, targ
 		}
 		role = member.Role
 	}
-	return memberAllowedToViewAgent(agent, targets, viewer.userID, role)
+	return memberAllowedToViewAgentAccess(agent, targets, viewer.userID, role)
 }
 
 // requireAgentViewAccess writes the standard 403 when the request cannot view
@@ -504,7 +535,7 @@ func (h *Handler) requireAgentViewAccess(w http.ResponseWriter, r *http.Request,
 // canAccessAgentScope checks the caller's relationship to the agent's
 // ownership scope. Workspace membership is already enforced by the route
 // guard; this narrows personal/project/tenant agents to their authorized set.
-func (h *Handler) canAccessAgentScope(ctx context.Context, agent db.Agent, userID, workspaceID string) bool {
+func (h *Handler) canAccessAgentScope(ctx context.Context, agent agentAccessProjection, userID, workspaceID string) bool {
 	scopeType := agent.ScopeType
 	if scopeType == "" {
 		scopeType = authz.ScopeWorkspace
@@ -580,12 +611,80 @@ func memberHitsInvocationTargets(targets []db.AgentInvocationTarget, userID stri
 	return false
 }
 
-// memberAllowedToViewAgent is the ListAgents / aggregation filter predicate.
-// Caller supplies the agent's already-batch-loaded invocation targets so the
-// list endpoint avoids an N+1. Workspace owner/admin and the agent owner see
-// everything; a regular member sees a public_to agent only when on its
-// allow-list, and never sees other members' private agents.
-func memberAllowedToViewAgent(agent db.Agent, targets []db.AgentInvocationTarget, userID, role string) bool {
+// agentAccessProjection is the slim projection visibility checks read. The
+// full agent row carries instructions, mcp_config and custom_env in TOAST,
+// which these request paths never use.
+type agentAccessProjection struct {
+	ID              pgtype.UUID
+	OwnerID         pgtype.UUID
+	WorkspaceID     pgtype.UUID
+	TenantID        pgtype.UUID
+	ScopeID         pgtype.UUID
+	ScopeType       string
+	LifecycleStatus string
+	PermissionMode  string
+	Kind            string
+	ArchivedAt      pgtype.Timestamptz
+}
+
+func agentAccessFromAgent(agent db.Agent) agentAccessProjection {
+	return agentAccessProjection{
+		ID:              agent.ID,
+		OwnerID:         agent.OwnerID,
+		WorkspaceID:     agent.WorkspaceID,
+		TenantID:        agent.TenantID,
+		ScopeID:         agent.ScopeID,
+		ScopeType:       agent.ScopeType,
+		LifecycleStatus: agent.LifecycleStatus,
+		PermissionMode:  agent.PermissionMode,
+		Kind:            agent.Kind,
+		ArchivedAt:      agent.ArchivedAt,
+	}
+}
+
+func agentAccessFromUserRows(rows []db.ListAgentAccessRowsRow) []agentAccessProjection {
+	agents := make([]agentAccessProjection, len(rows))
+	for i, row := range rows {
+		agents[i] = agentAccessProjection{
+			ID:              row.ID,
+			OwnerID:         row.OwnerID,
+			WorkspaceID:     row.WorkspaceID,
+			TenantID:        row.TenantID,
+			ScopeID:         row.ScopeID,
+			ScopeType:       row.ScopeType,
+			LifecycleStatus: row.LifecycleStatus,
+			PermissionMode:  row.PermissionMode,
+			Kind:            row.Kind,
+			ArchivedAt:      row.ArchivedAt,
+		}
+	}
+	return agents
+}
+
+func agentAccessFromAnyKindRows(rows []db.ListAgentAccessRowsAnyKindRow) []agentAccessProjection {
+	agents := make([]agentAccessProjection, len(rows))
+	for i, row := range rows {
+		agents[i] = agentAccessProjection{
+			ID:              row.ID,
+			OwnerID:         row.OwnerID,
+			WorkspaceID:     row.WorkspaceID,
+			TenantID:        row.TenantID,
+			ScopeID:         row.ScopeID,
+			ScopeType:       row.ScopeType,
+			LifecycleStatus: row.LifecycleStatus,
+			PermissionMode:  row.PermissionMode,
+			Kind:            row.Kind,
+			ArchivedAt:      row.ArchivedAt,
+		}
+	}
+	return agents
+}
+
+// memberAllowedToViewAgentAccess is the ListAgents / aggregation filter
+// predicate over the slim access projection. Workspace owner/admin and the
+// agent owner see everything; a regular member sees a public_to agent only
+// when on its allow-list, and never sees other members' private agents.
+func memberAllowedToViewAgentAccess(agent agentAccessProjection, targets []db.AgentInvocationTarget, userID, role string) bool {
 	// A personal-scope agent is visible only to the user it is bound to, even
 	// when its invocation mode is public_to and even to workspace admins.
 	if agent.ScopeType == authz.ScopePersonal {
@@ -607,6 +706,12 @@ func memberAllowedToViewAgent(agent db.Agent, targets []db.AgentInvocationTarget
 	return memberHitsInvocationTargets(targets, userID)
 }
 
+// memberAllowedToViewAgent is the full-row wrapper used by callers that
+// already hold full agent rows (for example the ListAgents response builder).
+func memberAllowedToViewAgent(agent db.Agent, targets []db.AgentInvocationTarget, userID, role string) bool {
+	return memberAllowedToViewAgentAccess(agentAccessFromAgent(agent), targets, userID, role)
+}
+
 // invokeOriginatorFromRequest resolves the top-of-chain human user id for an
 // invocation initiated over HTTP. Members are their own originator; agent
 // actors inherit the originator from the task named by the X-Task-ID header
@@ -625,22 +730,47 @@ func memberAllowedToViewAgent(agent db.Agent, targets []db.AgentInvocationTarget
 // still complete ordinary API work (posting its final comment) without being able
 // to start new work as its human.
 func (h *Handler) invokeOriginatorFromRequest(r *http.Request, actorType, actorID string) string {
+	return invokeOriginatorWithQueries(r, h.Queries, actorType, actorID)
+}
+
+// invokeOriginatorWithQueries is invokeOriginatorFromRequest on q, for a caller
+// that holds a transaction.
+func invokeOriginatorWithQueries(r *http.Request, q *db.Queries, actorType, actorID string) string {
 	if actorType == "member" {
 		return actorID
 	}
 	if actorType == "agent" {
-		if taskIDHeader := r.Header.Get("X-Task-ID"); taskIDHeader != "" {
-			if taskUUID, err := util.ParseUUID(taskIDHeader); err == nil {
-				if task, err := h.Queries.GetAgentTask(r.Context(), taskUUID); err == nil {
-					if isTerminalTaskStatus(task.Status) {
-						return ""
-					}
-					return uuidToString(task.OriginatorUserID)
-				}
-			}
+		if task, ok := taskFromRequestHeader(r, q); ok {
+			return uuidToString(lentOriginator(task))
 		}
 	}
 	return ""
+}
+
+// lentOriginator is the human a run may still act for: its originator while it
+// is live, nobody once it is terminal.
+func lentOriginator(task db.AgentTaskQueue) pgtype.UUID {
+	if isTerminalTaskStatus(task.Status) {
+		return pgtype.UUID{}
+	}
+	return task.OriginatorUserID
+}
+
+// issueRunActor names who an issue write starts a run for: the member, or the
+// run an agent wrote from. Resolve it once per write and pass it to the decision,
+// the enqueue and the response: the run can end in between, and they must all
+// judge the same human. An agent whose run cannot be read lends nobody.
+func (h *Handler) issueRunActor(r *http.Request, actorType, actorID string) service.RunActor {
+	if actorType != "agent" {
+		return service.RunActor{UserID: memberActorUserID(actorType, actorID)}
+	}
+	run := &service.ActingRun{}
+	if task, ok := taskFromRequestHeader(r, h.Queries); ok {
+		run.TaskID = task.ID
+		run.OriginatorUserID = lentOriginator(task)
+		run.AccountableUserID = task.AccountableUserID
+	}
+	return service.RunActor{Run: run}
 }
 
 // requestRepresentsUser reports whether a request may reach data private to
@@ -715,7 +845,7 @@ func isTerminalTaskStatus(status string) bool {
 // task's own originator (MUL-6951) — a human who already holds those rights —
 // rather than on a same-issue binding standing in for one.
 func (h *Handler) commentSourceTaskID(r *http.Request) pgtype.UUID {
-	task, ok := h.taskFromRequestHeader(r)
+	task, ok := taskFromRequestHeader(r, h.Queries)
 	if !ok {
 		return pgtype.UUID{}
 	}
@@ -723,9 +853,15 @@ func (h *Handler) commentSourceTaskID(r *http.Request) pgtype.UUID {
 }
 
 // taskFromRequestHeader resolves the agent's currently-executing task from the
+// X-Task-ID header using the handler's queries.
+func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, bool) {
+	return taskFromRequestHeader(r, h.Queries)
+}
+
+// taskFromRequestHeader resolves the agent's currently-executing task from the
 // X-Task-ID header (set by the CLI on every request). Returns ok=false when the
 // header is absent, malformed, or names no existing task.
-func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, bool) {
+func taskFromRequestHeader(r *http.Request, q *db.Queries) (db.AgentTaskQueue, bool) {
 	taskIDHeader := r.Header.Get("X-Task-ID")
 	if taskIDHeader == "" {
 		return db.AgentTaskQueue{}, false
@@ -734,7 +870,7 @@ func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, boo
 	if err != nil {
 		return db.AgentTaskQueue{}, false
 	}
-	task, err := h.Queries.GetAgentTask(r.Context(), taskUUID)
+	task, err := q.GetAgentTask(r.Context(), taskUUID)
 	if err != nil {
 		return db.AgentTaskQueue{}, false
 	}
@@ -742,12 +878,49 @@ func (h *Handler) taskFromRequestHeader(r *http.Request) (db.AgentTaskQueue, boo
 }
 
 // accessibleAgentIDs returns the set of agent IDs in the workspace the actor
-// is allowed to see, for use by workspace-wide aggregation endpoints (run
-// counts, activity histograms, task snapshots) that need to filter out private
-// / non-allow-listed agents the viewer can't access. Agent actors are judged
-// as the intersection of their task's run principals; unresolved agent context
-// fails closed to an empty set. Returns nil and false on database errors.
-func (h *Handler) accessibleAgentIDs(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
+// is allowed to see, for use by workspace-wide aggregation endpoints
+// (run counts, activity histograms, task snapshots) that need to filter out
+// private / non-allow-listed agents the member can't access. Returns nil and
+// false on error.
+//
+// Visibility checks only need identity, ownership and permission mode, so this
+// reads the slim access projection and skips the invocation-target lookup for
+// privileged actors and private agents.
+func (h *Handler) accessibleAgentIDs(ctx context.Context, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		return nil, false
+	}
+	rows, err := h.Queries.ListAgentAccessRows(ctx, wsUUID)
+	if err != nil {
+		return nil, false
+	}
+	agents := agentAccessFromUserRows(rows)
+	var targetsByAgent map[string][]db.AgentInvocationTarget
+	if actorType == "member" {
+		var ok bool
+		if targetsByAgent, ok = h.loadVisibilityTargets(ctx, agents, actorID, role); !ok {
+			return nil, false
+		}
+	}
+	allowed := make(map[string]struct{}, len(agents))
+	for _, a := range agents {
+		if actorType == "member" {
+			if !h.canAccessAgentScope(ctx, a, actorID, workspaceID) ||
+				!memberAllowedToViewAgentAccess(a, targetsByAgent[uuidToString(a.ID)], actorID, role) {
+				continue
+			}
+		}
+		allowed[uuidToString(a.ID)] = struct{}{}
+	}
+	return allowed, true
+}
+
+// accessibleAgentIDsForRequest is the request-aware production entry point. It
+// resolves the effective viewer (including an agent actor's live task
+// principals) before reading the workspace agent set. Agent actors whose task
+// context cannot be resolved fail closed to an empty set.
+func (h *Handler) accessibleAgentIDsForRequest(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
 	ctx := r.Context()
 	if _, err := util.ParseUUID(workspaceID); err != nil {
 		return nil, false
@@ -841,7 +1014,48 @@ func (h *Handler) preflightWorkspaceAgentAggregate(w http.ResponseWriter, r *htt
 // Because of (1) this always reads the agent table. An actor with unresolvable
 // viewer context (including an agent actor without a valid live task) has
 // every user agent restricted.
-func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
+// restrictedAgentIDs uses the slim any-kind access projection. A member sees a
+// user agent unless ownership/scope/visibility excludes it; privileged roles
+// still skip the invocation-target lookup. Non-user agents are always
+// restricted so their hidden execution carriers are never named.
+func (h *Handler) restrictedAgentIDs(ctx context.Context, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		return nil, false
+	}
+	rows, err := h.Queries.ListAgentAccessRowsAnyKind(ctx, wsUUID)
+	if err != nil {
+		return nil, false
+	}
+	agents := agentAccessFromAnyKindRows(rows)
+
+	judgeUserAgents := actorType == "member"
+	var targetsByAgent map[string][]db.AgentInvocationTarget
+	if judgeUserAgents {
+		var ok bool
+		if targetsByAgent, ok = h.loadVisibilityTargets(ctx, agents, actorID, role); !ok {
+			return nil, false
+		}
+	}
+
+	restricted := make(map[string]struct{})
+	for _, a := range agents {
+		if a.Kind == "user" {
+			if !judgeUserAgents ||
+				(h.canAccessAgentScope(ctx, a, actorID, workspaceID) &&
+					memberAllowedToViewAgentAccess(a, targetsByAgent[uuidToString(a.ID)], actorID, role)) {
+				continue
+			}
+		}
+		restricted[uuidToString(a.ID)] = struct{}{}
+	}
+	return restricted, true
+}
+
+// restrictedAgentIDsForRequest is the request-aware production entry point. It
+// resolves the effective viewer first: an agent actor without a valid live task
+// has every user agent restricted instead of leaking aggregation buckets.
+func (h *Handler) restrictedAgentIDsForRequest(r *http.Request, workspaceID, actorType, actorID, role string) (map[string]struct{}, bool) {
 	ctx := r.Context()
 	wsUUID, err := util.ParseUUID(workspaceID)
 	if err != nil {
@@ -874,15 +1088,30 @@ func (h *Handler) restrictedAgentIDs(r *http.Request, workspaceID, actorType, ac
 	return restricted, true
 }
 
-// loadInvocationTargetsByAgent batch-loads invocation targets for a set of
-// agents and buckets them by agent id string. Avoids the per-agent query the
-// list / aggregation paths would otherwise incur.
-func (h *Handler) loadInvocationTargetsByAgent(ctx context.Context, agents []db.Agent) (map[string][]db.AgentInvocationTarget, bool) {
+// loadVisibilityTargets loads invocation targets only for agents whose
+// visibility actually depends on them: a plain member (not owner/admin) and a
+// public_to agent they do not own. Everything else is decided by role,
+// ownership or permission_mode alone, so privileged callers and private agents
+// skip the target query entirely.
+func (h *Handler) loadVisibilityTargets(ctx context.Context, agents []agentAccessProjection, actorID, role string) (map[string][]db.AgentInvocationTarget, bool) {
+	if roleAllowed(role, "owner", "admin") {
+		return map[string][]db.AgentInvocationTarget{}, true
+	}
 	ids := make([]pgtype.UUID, 0, len(agents))
 	for _, a := range agents {
+		if a.Kind != "user" || uuidToString(a.OwnerID) == actorID || a.PermissionMode != "public_to" {
+			continue
+		}
 		ids = append(ids, a.ID)
 	}
-	out := make(map[string][]db.AgentInvocationTarget, len(agents))
+	return h.loadInvocationTargetsByIDs(ctx, ids)
+}
+
+// loadInvocationTargetsByIDs batch-loads invocation targets for agent ids and
+// buckets them by agent id string. Avoids the per-agent query the list /
+// aggregation paths would otherwise incur.
+func (h *Handler) loadInvocationTargetsByIDs(ctx context.Context, ids []pgtype.UUID) (map[string][]db.AgentInvocationTarget, bool) {
+	out := make(map[string][]db.AgentInvocationTarget, len(ids))
 	if len(ids) == 0 {
 		return out, true
 	}
@@ -895,6 +1124,26 @@ func (h *Handler) loadInvocationTargetsByAgent(ctx context.Context, agents []db.
 		out[aid] = append(out[aid], row)
 	}
 	return out, true
+}
+
+// loadInvocationTargetsByAccess batch-loads invocation targets for a set of
+// slim access projections.
+func (h *Handler) loadInvocationTargetsByAccess(ctx context.Context, agents []agentAccessProjection) (map[string][]db.AgentInvocationTarget, bool) {
+	ids := make([]pgtype.UUID, 0, len(agents))
+	for _, a := range agents {
+		ids = append(ids, a.ID)
+	}
+	return h.loadInvocationTargetsByIDs(ctx, ids)
+}
+
+// loadInvocationTargetsByAgent batch-loads invocation targets for a set of
+// full agent rows.
+func (h *Handler) loadInvocationTargetsByAgent(ctx context.Context, agents []db.Agent) (map[string][]db.AgentInvocationTarget, bool) {
+	ids := make([]pgtype.UUID, 0, len(agents))
+	for _, a := range agents {
+		ids = append(ids, a.ID)
+	}
+	return h.loadInvocationTargetsByIDs(ctx, ids)
 }
 
 // canEnqueueSquadLeader returns true when the given actor is allowed to

@@ -1,3 +1,4 @@
+import { getSignupSourcePayload } from "../analytics/signup-source";
 import type { ListWeixinInstallationsResponse, WeixinLogin } from "../types/weixin";
 import type { AccountDeletionPreflight } from "../types/account-deletion";
 import type {
@@ -11,6 +12,7 @@ import type {
   TwoFactorTotpSetup,
   TwoFactorVerification,
 } from "../types/two-factor";
+import type { RunVerification } from "../types/run-verification";
 import { ListWeixinInstallationsSchema, WeixinLoginSchema, EMPTY_WEIXIN_INSTALLATIONS, INVALID_WEIXIN_LOGIN } from "../weixin/schema";
 import {
   DocSchema,
@@ -40,7 +42,7 @@ import type {
   UpdateDocRequest,
   CreateDocFolderRequest,
 } from "../types/doc";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { AgentRuntimeSchema, EMPTY_RUNTIME } from "../runtimes/schema";
 import type { IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, IssueWaitingSummaryRow, PausedWakeup, SystemWakeup, SystemWakeupInput, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters } from "../types/issue-wakeup";
@@ -77,6 +79,7 @@ import type {
   IssueTableRowsRequest,
   IssueTableRowsResponse,
   Agent,
+  AgentName,
   AgentDetail,
   MikaBootstrapResponse,
   CreateAgentRequest,
@@ -266,7 +269,9 @@ import type {
   ListGitHubInstallationsResponse,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
+  GitHubInstallation,
   ListVCSConnectionsResponse,
+  ListVCSRepositoriesResponse,
   ConnectVCSRequest,
   ConnectVCSResponse,
   ListLarkInstallationsResponse,
@@ -381,6 +386,7 @@ import {
   AgentTaskPageSchema,
   AgentActivityBucketListSchema,
   WorkspaceWorkingAgentListSchema,
+  AgentNameListSchema,
   AttachmentListSchema,
   AttachmentResponseSchema,
   CancelTaskResponseSchema,
@@ -448,6 +454,9 @@ import {
   TwoFactorStatusSchema,
   TwoFactorTotpSetupSchema,
   TWO_FACTOR_TURNED_OFF,
+  isSecondFactorRequiredBody,
+  RUN_VERIFICATION_UNAVAILABLE,
+  RunVerificationSchema,
   TWO_FACTOR_UNAVAILABLE,
   EMPTY_LIST_WEBHOOK_DELIVERIES_RESPONSE,
   EMPTY_WEBHOOK_DELIVERY,
@@ -676,11 +685,16 @@ import {
   EMPTY_ISSUE_STATUS_ENTRY,
   EMPTY_RESOURCE_LABELS_RESPONSE,
   GitHubConnectResponseSchema,
+  GitHubInstallationSchema,
   ListGitHubInstallationsResponseSchema,
   ListGitHubRepositoriesResponseSchema,
   EMPTY_GITHUB_CONNECT_RESPONSE,
   EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE,
   EMPTY_LIST_GITHUB_REPOSITORIES_RESPONSE,
+  ListVCSConnectionsResponseSchema,
+  ListVCSRepositoriesResponseSchema,
+  EMPTY_LIST_VCS_CONNECTIONS_RESPONSE,
+  EMPTY_LIST_VCS_REPOSITORIES_RESPONSE,
   RuntimeModelListRequestSchema,
   MALFORMED_RUNTIME_MODEL_LIST_REQUEST,
   SkillSchema,
@@ -838,7 +852,7 @@ function parseRuntimeUpdate(raw: unknown, endpoint: string): RuntimeUpdate {
   return parsed;
 }
 
-export { ApiError, errorCode } from "./errors";
+export { ApiError, errorCode, SecondFactorCancelledError } from "./errors";
 
 /** A `Retry-After` value in milliseconds, or undefined when absent or unreadable. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
@@ -1089,6 +1103,23 @@ const CSRF_REJECTED_ERROR = "CSRF validation failed";
 const CSRF_HEADER = "X-CSRF-Token";
 const CSRF_COOKIE = "multica_csrf";
 const SESSION_CSRF_COOKIE = "multica_csrf_session";
+
+// Carries a second step on a request that asks for one. Sent only after the
+// server answered `second_factor_required`, so an older server never sees it.
+const SECOND_FACTOR_HEADER = "X-Second-Factor";
+
+function secondFactorHeader(proof: TwoFactorVerification): Record<string, string> {
+  return { [SECOND_FACTOR_HEADER]: JSON.stringify(proof) };
+}
+
+/**
+ * Asks the person for a second step and hands each answer to `attempt`, which
+ * sends the refused request again with it. `attempt` rejects like the request
+ * would, so a wrong code can be asked for again. Reject when they give up.
+ */
+export type SecondFactorPrompt = <T>(
+  attempt: (proof: TwoFactorVerification) => Promise<T>,
+) => Promise<T>;
 
 // The body that authorizes adding a two-step verification method: the
 // emailed code while it is off, a second step while it is on.
@@ -1390,6 +1421,7 @@ export class ApiClient {
   private tenantId: string | null = null;
   private logger: Logger;
   private options: ApiClientOptions;
+  private secondFactorPrompt: SecondFactorPrompt | null = null;
 
   constructor(baseUrl: string, options?: ApiClientOptions) {
     this.baseUrl = baseUrl;
@@ -1399,6 +1431,17 @@ export class ApiClient {
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  /**
+   * Installs the dialog that answers `second_factor_required`. Without one the
+   * refusal reaches the caller like any other. Returns the uninstall.
+   */
+  setSecondFactorPrompt(prompt: SecondFactorPrompt): () => void {
+    this.secondFactorPrompt = prompt;
+    return () => {
+      if (this.secondFactorPrompt === prompt) this.secondFactorPrompt = null;
+    };
   }
 
   setToken(token: string | null) {
@@ -1589,7 +1632,7 @@ export class ApiClient {
       requestId: rid,
       method,
       path,
-      body: typeof init?.body === "string" ? init.body : null,
+      body: path !== "/api/me/browser-push" && typeof init?.body === "string" ? init.body : null,
     });
 
     const { readOnly: _readOnly, failUnanswered, ...requestInit } = init ?? {};
@@ -1645,9 +1688,22 @@ export class ApiClient {
       else if (res.status === 403 && isAccessNotAllowedBody(body)) {
         this.handleUnauthorized(credentialUsed, ACCESS_NOT_ALLOWED_CODE);
       }
-      const logLevel = res.status === 404 ? "warn" : "error";
+      const headers = init?.headers as Record<string, string> | undefined;
+      const prompt =
+        res.status === 403 &&
+        !headers?.[SECOND_FACTOR_HEADER] &&
+        isSecondFactorRequiredBody(body) &&
+        isReplayableBody(init?.body)
+          ? this.secondFactorPrompt
+          : null;
+      const logLevel = res.status === 404 || prompt ? "warn" : "error";
       this.logger[logLevel](`← ${res.status} ${path}`, { rid, duration: `${Date.now() - start}ms`, error: message });
       observer?.onEnd({ requestId: rid, status: res.status, error: message });
+      if (prompt) {
+        return prompt((proof) =>
+          this.fetchRaw(path, { ...init, headers: { ...headers, ...secondFactorHeader(proof) } }),
+        );
+      }
       throw new ApiError(message, res.status, res.statusText, body, parseRetryAfter(res.headers.get("Retry-After")));
     }
 
@@ -1737,16 +1793,24 @@ export class ApiClient {
   }
 
   async verifyCode(email: string, code: string): Promise<LoginResponse> {
+    const signupSource = getSignupSourcePayload();
     return this.fetch("/auth/verify-code", {
       method: "POST",
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify(
+        signupSource ? { email, code, signup_source: signupSource } : { email, code },
+      ),
     });
   }
 
   async googleLogin(code: string, redirectUri: string): Promise<LoginResponse> {
+    const signupSource = getSignupSourcePayload();
     return this.fetch("/auth/google", {
       method: "POST",
-      body: JSON.stringify({ code, redirect_uri: redirectUri }),
+      body: JSON.stringify(
+        signupSource
+          ? { code, redirect_uri: redirectUri, signup_source: signupSource }
+          : { code, redirect_uri: redirectUri },
+      ),
     });
   }
 
@@ -2048,6 +2112,44 @@ export class ApiClient {
     await this.fetch<unknown>("/api/me/deletion", {
       method: "POST",
       body: JSON.stringify(data),
+    });
+  }
+
+  /**
+   * The protected machines in this workspace and the caller's own held runs
+   * (MUL-12583). A server without the feature answers 404.
+   */
+  async getRunVerification(): Promise<RunVerification> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>("/api/run-verification");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return RUN_VERIFICATION_UNAVAILABLE;
+      throw err;
+    }
+    return parseWithFallback(raw, RunVerificationSchema, RUN_VERIFICATION_UNAVAILABLE, {
+      endpoint: "GET /api/run-verification",
+    });
+  }
+
+  /** Sets how long one verification lasts on a machine; null turns it off. */
+  async setRunVerification(runtimeId: string, windowSeconds: number | null): Promise<void> {
+    await this.fetch<unknown>(`/api/runtimes/${runtimeId}/run-verification`, {
+      method: "PUT",
+      body: JSON.stringify({ window_seconds: windowSeconds }),
+    });
+  }
+
+  async endRunVerification(runtimeId: string): Promise<void> {
+    await this.fetch<unknown>(`/api/runtimes/${runtimeId}/run-verification/grant`, { method: "DELETE" });
+  }
+
+  /** Starts the caller's held runs. `proof` verifies for their machines too. */
+  async releaseHeldRuns(taskIds: string[], proof?: TwoFactorVerification): Promise<void> {
+    await this.fetch<unknown>("/api/run-verification/release", {
+      method: "POST",
+      body: JSON.stringify({ task_ids: taskIds }),
+      ...(proof ? { headers: secondFactorHeader(proof) } : {}),
     });
   }
 
@@ -3138,6 +3240,24 @@ export class ApiClient {
     });
   }
 
+  /**
+   * Agents `listAgents` leaves out for this caller but that appear in content
+   * they can read. For display only: they cannot be opened, assigned or
+   * mentioned. Null when the server predates the endpoint.
+   */
+  async listAgentNames(): Promise<AgentName[] | null> {
+    let raw: unknown;
+    try {
+      raw = await this.fetch<unknown>("/api/agent-names");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+    return parseWithFallback<AgentName[]>(raw, AgentNameListSchema, [], {
+      endpoint: "GET /api/agent-names",
+    });
+  }
+
   async getAgent(id: string): Promise<AgentDetail> {
     return this.fetch(`/api/agents/${id}`);
   }
@@ -3593,7 +3713,7 @@ export class ApiClient {
     return parseWithFallback<StorageCleanupPreview>(
       raw,
       StorageCleanupPreviewSchema,
-      { previewId: "", options: [] },
+      { previewId: "", options: [], unusedCheckFailed: false },
       { endpoint: "POST /api/workspaces/:id/storage-cleanup/preview" },
     );
   }
@@ -4709,6 +4829,24 @@ export class ApiClient {
 
   async archiveCompletedInbox(): Promise<{ count: number }> {
     return this.fetch("/api/inbox/archive-completed", { method: "POST" });
+  }
+
+  async browserPush(request: {
+    action: "check" | "subscribe" | "unsubscribe" | "focus" | "blur";
+    user_id: string;
+    subscription?: PushSubscriptionJSON;
+    application_key?: string;
+    tab?: string;
+    classic?: boolean;
+  }) {
+    const raw = await this.fetch<unknown>("/api/me/browser-push", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+    return parseWithFallback(
+      raw, z.object({ public_key: z.string(), active: z.boolean() }),
+      { public_key: "", active: false }, { endpoint: "POST /api/me/browser-push" },
+    );
   }
 
   // Notification preferences
@@ -6317,8 +6455,11 @@ export class ApiClient {
 
   // Workspace workflows (MUL-7420). Any workspace member may read and create
   // workflows; only the workflow owner and workspace admins may edit or delete.
-  async listIssueWorkflows(): Promise<ListIssueWorkflowsResponse> {
-    const raw = await this.fetch<unknown>(`/api/issue-workflows`);
+  async listIssueWorkflows(options: { workspaceId: string; signal?: AbortSignal }): Promise<ListIssueWorkflowsResponse> {
+    const raw = await this.fetch<unknown>(`/api/issue-workflows`, {
+      headers: workspaceHeader({ workspaceId: options.workspaceId }),
+      signal: options.signal,
+    });
     return parseWithFallback(raw, ListIssueWorkflowsResponseSchema, EMPTY_LIST_ISSUE_WORKFLOWS_RESPONSE, {
       endpoint: "GET /api/issue-workflows",
     });
@@ -7161,6 +7302,23 @@ export class ApiClient {
     );
   }
 
+  /**
+   * Connects the installation an admin confirmed. Returns null when the server
+   * saved it but answered in a shape this client does not know.
+   */
+  async bindGitHubInstallation(
+    workspaceId: string,
+    body: { grant: string; installation_id: number },
+  ): Promise<GitHubInstallation | null> {
+    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/github/installations`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return parseWithFallback<GitHubInstallation | null>(raw, GitHubInstallationSchema, null, {
+      endpoint: "POST /api/workspaces/:id/github/installations",
+    });
+  }
+
   async listGitHubInstallations(workspaceId: string): Promise<ListGitHubInstallationsResponse> {
     const raw = await this.fetch<unknown>(
       `/api/workspaces/${workspaceId}/github/installations`,
@@ -7314,7 +7472,25 @@ export class ApiClient {
 
   // VCS integration (Forgejo / Gitea / GitLab)
   async listVCSConnections(workspaceId: string): Promise<ListVCSConnectionsResponse> {
-    return this.fetch(`/api/workspaces/${workspaceId}/vcs/connections`);
+    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/vcs/connections`);
+    return parseWithFallback(raw, ListVCSConnectionsResponseSchema, EMPTY_LIST_VCS_CONNECTIONS_RESPONSE, {
+      endpoint: "GET /api/workspaces/:id/vcs/connections",
+    });
+  }
+
+  async listVCSConnectionRepositories(
+    workspaceId: string,
+    connectionId: string,
+    page: number,
+    signal?: AbortSignal,
+  ): Promise<ListVCSRepositoriesResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/vcs/connections/${connectionId}/repositories?page=${page}`,
+      { signal },
+    );
+    return parseWithFallback(raw, ListVCSRepositoriesResponseSchema, EMPTY_LIST_VCS_REPOSITORIES_RESPONSE, {
+      endpoint: "GET /api/workspaces/:id/vcs/connections/:connectionId/repositories",
+    });
   }
 
   async connectVCS(

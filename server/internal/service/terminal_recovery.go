@@ -1251,6 +1251,19 @@ func (s *TaskService) enqueueTerminalDiagnosisTx(ctx context.Context, qtx *db.Qu
 			"failed_task_id", util.UUIDToString(failed.ID))
 		return nil, nil
 	}
+	// Blockers hold assignment-derived starts. An automatic diagnosis derived
+	// from a failed assignment run must wait with it, while a comment-driven
+	// run that was admitted past the blockers stays eligible for diagnosis.
+	if err := guardAutoRetry(ctx, qtx, failed); err != nil {
+		if errors.Is(err, ErrIssueInTriage) || errors.Is(err, ErrIssueHasBlockers) {
+			slog.Info("terminal diagnosis skipped: issue does not run",
+				"issue_id", util.UUIDToString(issue.ID),
+				"failed_task_id", util.UUIDToString(failed.ID),
+				"error", err)
+			return nil, nil
+		}
+		return nil, err
+	}
 	existing, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
 		EvidenceKind: terminalDiagnosisEvidenceKind, EvidenceRefID: failed.ID,
 	})
@@ -1872,6 +1885,19 @@ func (s *TaskService) enqueueTerminalContinuationTx(ctx context.Context, qtx *db
 			"issue_id", util.UUIDToString(issue.ID),
 			"diagnosis_task_id", util.UUIDToString(diagnosis.ID))
 		return nil, nil
+	}
+	// A continuation inherits the original run's admission class: an
+	// assignment-derived continuation waits for unfinished blockers, while a
+	// comment-driven one may proceed as its original run did.
+	if err := guardAutoRetry(ctx, qtx, original); err != nil {
+		if errors.Is(err, ErrIssueInTriage) || errors.Is(err, ErrIssueHasBlockers) {
+			slog.Info("terminal continuation skipped: issue does not run",
+				"issue_id", util.UUIDToString(issue.ID),
+				"diagnosis_task_id", util.UUIDToString(diagnosis.ID),
+				"error", err)
+			return nil, nil
+		}
+		return nil, err
 	}
 	existing, err := qtx.ListTasksByTriggerEvidence(ctx, db.ListTasksByTriggerEvidenceParams{
 		EvidenceKind: terminalContinuationEvidenceKind, EvidenceRefID: diagnosis.ID,

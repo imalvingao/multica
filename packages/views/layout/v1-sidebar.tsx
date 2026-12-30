@@ -89,7 +89,7 @@ import {
   type BuiltinViewKey,
   type SidebarViewItem,
 } from "@multica/core/issue-views/sidebar-views";
-import { MULTICA_V1_FLAG } from "@multica/core/feature-flags";
+import { isProjectWorkbenchEnabled } from "@multica/core/feature-flags";
 import { issueViewTarget } from "@multica/core/issue-views/view-target";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
 import { issueDetailOptions } from "@multica/core/issues/queries";
@@ -487,7 +487,7 @@ function CustomIssueViewRow({
       </AppLink>
       {rowMenu.menu.point ? (
         <DropdownMenu open={rowMenu.menu.open} onOpenChange={rowMenu.onOpenChange}>
-          <DropdownMenuContent align="start" anchor={rowMenu.anchor} className="w-48">
+          <DropdownMenuContent align="start" anchor={rowMenu.anchor} className="w-auto min-w-48">
             <DropdownMenuItem onClick={onCopyLink}>
               <Link2 />
               {t(($) => $.panels.work.view_copy_link)}
@@ -989,7 +989,7 @@ function V1WorkspaceSidebarContent({
   const shell = useAppShell();
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id ?? "";
-  const workbenchEnabled = workspace?.feature_flags?.[MULTICA_V1_FLAG] === true;
+  const workbenchEnabled = isProjectWorkbenchEnabled(workspace);
   const userId = useAuthStore((s) => s.user?.id);
   const tenantMode = useTenantMode();
   const { role, isLoading: roleLoading } = useCurrentMember(wsId);
@@ -1774,7 +1774,7 @@ function V1WorkspaceSidebarContent({
 
       {sidebarMenu.menu.point && sidebarMenuTarget ? (
         <DropdownMenu open={sidebarMenu.menu.open} onOpenChange={sidebarMenu.onOpenChange}>
-          <DropdownMenuContent align="start" anchor={sidebarMenu.anchor} className="w-52">
+          <DropdownMenuContent align="start" anchor={sidebarMenu.anchor} className="w-auto min-w-52 max-w-[min(24rem,calc(100vw-1rem))]">
             {sidebarMenuTarget.kind === "top" && sidebarMenuTarget.item !== "inbox" ? (
               <>
                 <DropdownMenuItem

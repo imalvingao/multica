@@ -573,9 +573,9 @@ describe("ProjectsSection", () => {
       fireEvent.pointerMove(document, { ...pointer, clientY: fromY + 10 });
       fireEvent.pointerMove(document, { ...pointer, clientY: toY });
       fireEvent.pointerUp(document, { ...pointer, clientY: toY });
-      // dnd-kit keeps a document-level capture click listener for 50ms after
-      // the drag detaches, so a click fired inside that window is swallowed.
-      // Wait past that window before tests interact with the drop result.
+      // dnd-kit stops every click at the document until 50ms after a drop.
+      // Outlast that timer, or a click on the handoff dialog races it, and it
+      // carries over into the next test's drag.
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 60));
       });

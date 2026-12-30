@@ -200,7 +200,7 @@ func (h *Handler) ListChatSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDsForRequest(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
@@ -1441,10 +1441,13 @@ type PendingChatTaskResponse struct {
 	// the last hold's text, which would read as a live explanation for a task
 	// that is running fine. Absent on older servers, which the client renders
 	// as today's bare "Waiting for local directory".
-	WaitReason    string                   `json:"wait_reason,omitempty"`
-	SupportsQueue bool                     `json:"supports_queue"`
-	CanSupplement bool                     `json:"can_supplement"`
-	QueuedTasks   []QueuedChatTaskResponse `json:"queued_tasks,omitempty"`
+	WaitReason string `json:"wait_reason,omitempty"`
+	// NeedsVerificationFrom is the user whose two-step verification the task
+	// waits for (status "deferred"); empty when it waits for none.
+	NeedsVerificationFrom string                   `json:"needs_verification_from,omitempty"`
+	SupportsQueue         bool                     `json:"supports_queue"`
+	CanSupplement         bool                     `json:"can_supplement"`
+	QueuedTasks           []QueuedChatTaskResponse `json:"queued_tasks,omitempty"`
 }
 
 // waitReasonForStatus gates the stored hold text on the status it describes.
@@ -1628,7 +1631,7 @@ func (h *Handler) ListChatDraftRestores(w http.ResponseWriter, r *http.Request) 
 		}
 		attachmentMode := attachmentURLModeFromRequest(r)
 		for _, a := range attRows {
-			attachmentsByID[uuidToString(a.ID)] = h.attachmentToResponse(a, attachmentMode)
+			attachmentsByID[uuidToString(a.ID)] = h.attachmentToResponseWithProjectChat(a, attachmentMode, session.IsProjectMain)
 		}
 	}
 
@@ -1728,7 +1731,7 @@ func (h *Handler) ListPendingChatTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDsForRequest(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
@@ -1801,7 +1804,7 @@ func (h *Handler) HasPendingChatTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	allowed, ok := h.accessibleAgentIDs(r, workspaceID, actorType, actorID, member.Role)
+	allowed, ok := h.accessibleAgentIDsForRequest(r, workspaceID, actorType, actorID, member.Role)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "failed to resolve agent access")
 		return
@@ -1878,14 +1881,19 @@ func (h *Handler) GetPendingChatTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	needsVerificationFrom := ""
+	if head.NeedsVerification {
+		needsVerificationFrom = uuidToString(head.OriginatorUserID)
+	}
 	writeJSON(w, http.StatusOK, PendingChatTaskResponse{
-		TaskID:        uuidToString(head.ID),
-		Status:        head.Status,
-		CreatedAt:     timestampToString(head.CreatedAt),
-		WaitReason:    waitReasonForStatus(head.Status, head.WaitReason),
-		SupportsQueue: true,
-		CanSupplement: activeRunningTaskID.Valid && h.canSupplementChatTask(r, session, activeRunningTaskID, "running"),
-		QueuedTasks:   queued,
+		NeedsVerificationFrom: needsVerificationFrom,
+		TaskID:                uuidToString(head.ID),
+		Status:                head.Status,
+		CreatedAt:             timestampToString(head.CreatedAt),
+		WaitReason:            waitReasonForStatus(head.Status, head.WaitReason),
+		SupportsQueue:         true,
+		CanSupplement:         activeRunningTaskID.Valid && h.canSupplementChatTask(r, session, activeRunningTaskID, "running"),
+		QueuedTasks:           queued,
 	})
 }
 
@@ -1906,7 +1914,8 @@ func (h *Handler) canSupplementChatTask(r *http.Request, session db.ChatSession,
 		return false
 	}
 	agent, err := h.Queries.GetAgent(r.Context(), session.AgentID)
-	return err == nil && h.canInvokeAgent(r.Context(), agent, actorType, actorID, userID, uuidToString(session.WorkspaceID))
+	return err == nil && h.canInvokeAgent(r.Context(), agent, actorType, actorID, userID, uuidToString(session.WorkspaceID)) &&
+		h.TaskService.MayReachTask(r.Context(), parseUUID(userID), taskID)
 }
 
 // System kickoff and automated project check-in turns are never user-editable
@@ -2521,7 +2530,7 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 		attachments := make([]AttachmentResponse, 0, len(cancelled.CancelledChatMessage.Attachments))
 		attachmentMode := attachmentURLModeFromRequest(r)
 		for _, a := range cancelled.CancelledChatMessage.Attachments {
-			attachments = append(attachments, h.attachmentToResponse(a, attachmentMode))
+			attachments = append(attachments, h.attachmentToResponseForContext(r.Context(), a, attachmentMode))
 		}
 		resp.CancelledChatMessage = &CancelledChatMessageResponse{
 			ChatSessionID:  cancelled.CancelledChatMessage.ChatSessionID,

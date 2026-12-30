@@ -24,6 +24,8 @@ type assistantTurn struct {
 	// usageChanged reports whether this assistant event added token usage, so
 	// backends with a live metering sink can report a fresh snapshot.
 	usageChanged bool
+	// model is the model id the provider reported on the message, if any.
+	model string
 }
 
 // resolveFallback returns the empty-result fallback after this turn, given the
