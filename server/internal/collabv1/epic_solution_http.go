@@ -569,13 +569,17 @@ func (s *EpicService) loadConfirmedBaseline(ctx context.Context, ident Identity,
 		}
 		return BaselineRecord{}, RequirementRecord{}, err
 	}
+	target := &ResourceMeta{Kind: "epic", Subtype: "epic", Scope: scope}
 	if authErr := authorizeRelatedRead(ctx, s.authz, ident, PermBaselineRead, scope, baselineResourceMeta(baseline)); authErr != nil {
 		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
 	}
 	if s.authz == nil && baseline.Scope.TenantID != scope.TenantID {
-		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermBaselineRead, scope, baseline.Scope, baselineResourceMeta(baseline), assocErr, map[string]any{"relation": "baseline"})
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(assocErr, "baseline")
 	}
 	if assocErr := ValidateAssociationScopes(scope, baseline.Scope); assocErr != nil {
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermEpicCreate, scope, baseline.Scope, target, assocErr, map[string]any{"relation": "baseline"})
 		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	if baseline.State != "confirmed" || strings.TrimSpace(baseline.RequirementID) == "" {
@@ -592,12 +596,23 @@ func (s *EpicService) loadConfirmedBaseline(ctx context.Context, ident Identity,
 		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(authErr, "baseline")
 	}
 	if baseline.Scope.TenantID != scope.TenantID || requirement.Scope.TenantID != scope.TenantID {
-		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(ErrNotFound(), "baseline")
+		assocErr := ErrNotFound()
+		if s.authz == nil {
+			if requirement.Scope.TenantID != scope.TenantID {
+				auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermRequirementRead, scope, requirement.Scope, requirementResourceMeta(requirement), assocErr, map[string]any{"relation": "requirement"})
+			} else {
+				auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermBaselineRead, scope, baseline.Scope, baselineResourceMeta(baseline), assocErr, map[string]any{"relation": "baseline"})
+			}
+		}
+		return BaselineRecord{}, RequirementRecord{}, withNotFoundField(assocErr, "baseline")
 	}
 	if !baselineScopeMatches(baseline.Scope, requirement.Scope) {
-		return BaselineRecord{}, RequirementRecord{}, ErrScopeMismatch("baseline scope does not match the requirement scope")
+		assocErr := ErrScopeMismatch("baseline scope does not match the requirement scope")
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermEpicCreate, scope, requirement.Scope, target, assocErr, map[string]any{"relation": "baseline"})
+		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	if assocErr := ValidateAssociationScopes(scope, requirement.Scope); assocErr != nil {
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermEpicCreate, scope, requirement.Scope, target, assocErr, map[string]any{"relation": "requirement"})
 		return BaselineRecord{}, RequirementRecord{}, assocErr
 	}
 	if requirement.Archived() {
@@ -1175,7 +1190,9 @@ func (s *SolutionService) authorizeParentEpic(ctx context.Context, ident Identit
 		return withEpicNotFoundField(authErr)
 	}
 	if s.authz == nil && epic.Scope.TenantID != requested.TenantID {
-		return epicNotFoundWithField()
+		assocErr := ErrNotFound()
+		auditAssociationDenied(ctx, s.authz, s.Audit, ident, PermEpicRead, requested, epic.Scope, epicResourceMeta(epic), assocErr, map[string]any{"relation": "epic"})
+		return withEpicNotFoundField(assocErr)
 	}
 	return nil
 }
@@ -1229,6 +1246,7 @@ func (s *SolutionService) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if assocErr := ValidateAssociationScopes(scope, epic.Scope); assocErr != nil {
+		auditAssociationDenied(r.Context(), s.authz, s.Audit, ident, PermSolutionCreate, scope, epic.Scope, &ResourceMeta{Kind: "solution", Subtype: "solution", Scope: scope}, assocErr, map[string]any{"relation": "epic"})
 		WriteError(w, r, assocErr)
 		return
 	}

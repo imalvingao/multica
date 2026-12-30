@@ -1272,6 +1272,59 @@ func (a *Authorizer) AuditSuccess(ctx context.Context, id Identity, perm Permiss
 	a.audit(ctx, id, perm, res.Scope, res, "success", "", extras...)
 }
 
+// AuditAssociationDenied records a denied association validation under the
+// caller's tenant. Cross-tenant relations are normalized and desensitized like
+// other cross-tenant denials: caller tenant attribution, cross_tenant=true,
+// cleared target/scope/workspace/project identifiers, and foreign-bearing
+// metadata removed. Same-tenant scope mismatches keep only desensitized
+// relation metadata and never include the related object id or scope key.
+func (a *Authorizer) AuditAssociationDenied(ctx context.Context, id Identity, perm Permission, requestedScope, relatedScope Scope, target *ResourceMeta, assocErr *Error, extras ...map[string]any) {
+	if a == nil || assocErr == nil {
+		return
+	}
+	auditScope := requestedScope
+	if id.TenantID != "" && relatedScope.TenantID != "" && relatedScope.TenantID != id.TenantID {
+		auditScope = relatedScope
+	} else if assocErr.Code == CodeNotFound && relatedScope.Validate() == nil {
+		auditScope = relatedScope
+	}
+	if target != nil && id.TenantID != "" && target.Scope.TenantID != "" && target.Scope.TenantID != id.TenantID {
+		target = nil
+	}
+	meta := map[string]any{}
+	for _, extra := range extras {
+		for k, v := range extra {
+			meta[k] = v
+		}
+	}
+	if assocErr.Field != "" {
+		if _, ok := meta["field"]; !ok {
+			meta["field"] = assocErr.Field
+		}
+	}
+	if len(meta) > 0 {
+		a.audit(ctx, id, perm, auditScope, target, "denied", assocErr.Code, meta)
+		return
+	}
+	a.audit(ctx, id, perm, auditScope, target, "denied", assocErr.Code)
+}
+
+// auditAssociationDenied routes association rejection audits through the
+// service Authorizer, or a sink-only Authorizer for service instances mounted
+// without one. The sink-only fallback preserves the same desensitization rules.
+func auditAssociationDenied(ctx context.Context, authz *Authorizer, sink AuditSink, id Identity, perm Permission, requestedScope, relatedScope Scope, target *ResourceMeta, assocErr *Error, extras ...map[string]any) {
+	if assocErr == nil {
+		return
+	}
+	if authz == nil {
+		if sink == nil {
+			return
+		}
+		authz = &Authorizer{Audit: sink}
+	}
+	authz.AuditAssociationDenied(ctx, id, perm, requestedScope, relatedScope, target, assocErr, extras...)
+}
+
 // AuditLoaderMiss records a desensitized denial when an object route loader
 // finds no resource, so missing and hidden ids leave equivalent audit records.
 func (a *Authorizer) AuditLoaderMiss(ctx context.Context, id Identity, perm Permission, targetID string) {

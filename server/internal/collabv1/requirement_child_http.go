@@ -988,10 +988,14 @@ func (s *RequirementService) handleUploadAttachment(w http.ResponseWriter, r *ht
 	}
 	reqRec, err := s.Requirements.GetByID(r.Context(), reqID)
 	if err != nil {
+		if err.Code != CodeInternal {
+			auditAssociationDenied(r.Context(), s.authz, s.Audit, ident, PermAttachmentCreate, scope, Scope{}, &ResourceMeta{Kind: "attachment", Subtype: "attachment", Scope: scope}, err, map[string]any{"relation": "requirement"})
+		}
 		WriteError(w, r, err)
 		return
 	}
 	if assocErr := ValidateAssociationScopes(scope, reqRec.Scope); assocErr != nil {
+		auditAssociationDenied(r.Context(), s.authz, s.Audit, ident, PermAttachmentCreate, scope, reqRec.Scope, &ResourceMeta{Kind: "attachment", Subtype: "attachment", Scope: scope}, assocErr, map[string]any{"relation": "requirement"})
 		WriteError(w, r, assocErr)
 		return
 	}
