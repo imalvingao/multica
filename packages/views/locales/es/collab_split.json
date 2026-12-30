@@ -1,0 +1,26 @@
+{
+  "entry": {
+    "appendSubIssues": "Añadir subissues con IA",
+    "createEpic": "Crear épicas con IA",
+    "createMainIssue": "Crear issue principal con IA",
+    "createStory": "Crear historias con IA"
+  },
+  "blocker": {
+    "alreadyLinked": "Esta fuente ya está vinculada a otro elemento.",
+    "archived": "Esta fuente está archivada y no se puede dividir.",
+    "baselineChanged": "La línea base cambió. Revisa la línea base más reciente e inténtalo de nuevo.",
+    "baselineRequired": "Selecciona y confirma una línea base antes de dividir.",
+    "generic": "Esta fuente no cumple los requisitos para dividirse ahora mismo.",
+    "handoverPending": "Aún hay un traspaso pendiente. Complétalo o acéptalo primero.",
+    "notRdAllowedState": "Esta fuente no ha completado la revisión y aún no puede pasar a I+D.",
+    "notRdAllowedTemplate": "Esta plantilla no está abierta a I+D. Activa I+D en la plantilla primero.",
+    "roleUnmapped": "Un rol obligatorio no tiene responsable. Asigna los roles antes de dividir.",
+    "solutionRequired": "Selecciona una solución antes de dividir."
+  },
+  "fix": {
+    "baseline": "Ir a líneas base",
+    "handover": "Ir a traspasos",
+    "review": "Ir a revisiones",
+    "template": "Ir a plantillas"
+  }
+}

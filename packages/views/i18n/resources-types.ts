@@ -31,6 +31,7 @@ import type billing from "../locales/en/billing.json";
 import type tenant from "../locales/en/tenant.json";
 import type collab from "../locales/en/collab.json";
 import type handovers from "../locales/en/handovers.json";
+import type collab_split from "../locales/en/collab_split.json";
 import type collab_t03 from "../locales/en/collab_t03.json";
 import type collab_t04 from "../locales/en/collab_t04.json";
 import type collab_t06 from "../locales/en/collab_t06.json";
@@ -82,6 +83,7 @@ declare global {
     tenant: typeof tenant;
     collab: typeof collab;
     handovers: typeof handovers;
+    collab_split: typeof collab_split;
     collab_t03: typeof collab_t03;
     collab_t04: typeof collab_t04;
     collab_t06: typeof collab_t06;

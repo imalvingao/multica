@@ -34,6 +34,7 @@ import koCollabT07 from "./ko/collab_t07.json";
 import koCollabT08 from "./ko/collab_t08.json";
 import koCollabT10 from "./ko/collab_t10.json";
 import koHandovers from "./ko/handovers.json";
+import koCollabSplit from "./ko/collab_split.json";
 
 const resources: LocaleResources = {
   docs: koDocs,
@@ -71,6 +72,7 @@ const resources: LocaleResources = {
   collab_t08: koCollabT08,
   collab_t10: koCollabT10,
   handovers: koHandovers,
+  collab_split: koCollabSplit,
 };
 
 export default resources;

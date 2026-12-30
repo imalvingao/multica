@@ -113,6 +113,7 @@
     "./collab/t07": "./collab/t07/index.ts",
     "./collab/t08": "./collab/t08/index.ts",
     "./collab/t10": "./collab/t10/index.ts",
+    "./collab/split": "./collab/split/index.ts",
     "./handovers": "./handovers/index.ts"
   },
   "dependencies": {

@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { clearAllSplitCaches } from "../collab/split/queries";
 import { resetAllRegisteredDrafts } from "../drafts/cleanup-registry";
 import { wipeLocalSearchIndex } from "../search-index/instance";
 import { useSessionPromptStore } from "../session-prompt";
@@ -87,5 +88,9 @@ export function clearClientSessionData(
   useSessionPromptStore.getState().reset();
   useGithubStarLocalStore.getState().reset();
 
+  // Split candidate trees and traces are user-scoped server state; drop them
+  // explicitly before the blanket cache clear so the teardown contract lives
+  // with the split query module too.
+  clearAllSplitCaches(queryClient);
   queryClient.clear();
 }
