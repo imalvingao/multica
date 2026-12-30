@@ -4,3 +4,4 @@ export * from "./schema";
 export * from "./api";
 export * from "./queries";
 export * from "./mock";
+export * from "./policy";

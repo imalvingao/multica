@@ -22,5 +22,78 @@
     "handover": "Aller aux passations",
     "review": "Aller aux revues",
     "template": "Aller aux modèles"
+  },
+  "state": {
+    "draft": "Brouillon",
+    "todo": "À faire",
+    "in_progress": "En cours",
+    "pending": "En attente",
+    "active": "Actif",
+    "blocked": "Bloqué",
+    "done": "Terminé"
+  },
+  "sync": {
+    "synced": "Synchronisé",
+    "pending": "Synchronisation en attente",
+    "failed": "Échec de synchronisation",
+    "disabled": "Synchronisation désactivée",
+    "unknown": "Non synchronisé"
+  },
+  "node": {
+    "requirement": "Exigence",
+    "epic": "Épopée",
+    "story": "Histoire",
+    "issue": "Ticket",
+    "sub_issue": "Sous-ticket",
+    "run": "Exécution"
+  },
+  "policy": {
+    "title": "Politique de découpage",
+    "description": "Contrôle la façon dont les états des histoires et des épopées sont agrégés dans l'état de développement. Les modifications s'appliquent aux nouveaux événements de découpage.",
+    "readOnly": "Lecture seule",
+    "enabled": "Activer la synchronisation de l'état de découpage",
+    "enabledHint": "Si elle est désactivée, les éléments liés conservent leur état de développement actuel et les nouveaux événements ne sont pas appliqués.",
+    "storyToEpic": "Correspondance histoire vers épopée",
+    "epicToRequirement": "Correspondance épopée vers exigence",
+    "mappingStoryToEpic": "Histoire vers épopée",
+    "mappingEpicToRequirement": "Épopée vers exigence",
+    "selectTarget": "Sélectionnez un état",
+    "invalidTitle": "Corrigez la correspondance avant d'enregistrer",
+    "issueInvalidSlug": "{{source}} ne possède pas d'identifiant de correspondance valide.",
+    "issueInvalidTarget": "{{source}} est associé à une cible non prise en charge : {{target}}.",
+    "issueMissing": "Aucune cible n'est sélectionnée pour {{source}}.",
+    "save": "Enregistrer la politique",
+    "saving": "Enregistrement...",
+    "saved": "Politique de découpage enregistrée.",
+    "saveError": "Impossible d'enregistrer la politique de découpage",
+    "conflict": "La politique de découpage a été modifiée ailleurs. Rechargez la dernière version avant d'enregistrer à nouveau.",
+    "reload": "Recharger"
+  },
+  "summary": {
+    "title": "État de développement",
+    "description": "L'état du flux de travail et l'état de développement mappé sont affichés séparément. Cette vue est en lecture seule.",
+    "readOnly": "Lecture seule",
+    "flowState": "État du flux",
+    "devStatus": "État de développement",
+    "updatedAt": "Dernière synchronisation",
+    "syncStatus": "État de synchronisation",
+    "retry": "Réessayer la synchronisation",
+    "retrying": "Nouvelle tentative...",
+    "retryQueued": "Nouvelle tentative en file d'attente. L'état sera actualisé sous peu.",
+    "retryError": "Impossible de réessayer la synchronisation. Réessayez plus tard.",
+    "retryForbidden": "Vous n'avez pas l'autorisation de réessayer cette synchronisation.",
+    "empty": "Aucun état de développement pour le moment",
+    "emptyHint": "L'état apparaîtra ici lorsque les éléments de développement liés signaleront leur progression.",
+    "disabledHint": "La synchronisation de l'état de découpage est désactivée pour ce modèle. Les éléments liés ne mettront pas à jour l'état de développement.",
+    "linkedTitle": "Éléments de développement liés",
+    "linkedEmpty": "Aucune épopée ou histoire liée pour le moment."
+  },
+  "run": {
+    "title": "Résumé d'exécution",
+    "description": "État en lecture seule des tickets et exécutions liés.",
+    "readOnly": "Lecture seule",
+    "empty": "Aucun ticket ou exécution lié pour le moment.",
+    "issuesTitle": "Tickets",
+    "runsTitle": "Exécutions"
   }
 }

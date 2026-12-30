@@ -22,5 +22,78 @@
     "handover": "引き継ぎへ",
     "review": "レビューへ",
     "template": "テンプレートへ"
+  },
+  "state": {
+    "draft": "下書き",
+    "todo": "未着手",
+    "in_progress": "進行中",
+    "pending": "保留中",
+    "active": "アクティブ",
+    "blocked": "ブロック",
+    "done": "完了"
+  },
+  "sync": {
+    "synced": "同期済み",
+    "pending": "同期待ち",
+    "failed": "同期失敗",
+    "disabled": "同期オフ",
+    "unknown": "未同期"
+  },
+  "node": {
+    "requirement": "要件",
+    "epic": "エピック",
+    "story": "ストーリー",
+    "issue": "issue",
+    "sub_issue": "サブ issue",
+    "run": "実行"
+  },
+  "policy": {
+    "title": "分割ポリシー",
+    "description": "ストーリーとエピックの状態を開発ステータスへ集約する方法を設定します。変更は新しい分割イベントに適用されます。",
+    "readOnly": "読み取り専用",
+    "enabled": "分割ステータス同期を有効にする",
+    "enabledHint": "オフの場合、リンク済み項目は現在の開発ステータスを維持し、新しいイベントは適用されません。",
+    "storyToEpic": "ストーリーからエピックへのマッピング",
+    "epicToRequirement": "エピックから要件へのマッピング",
+    "mappingStoryToEpic": "ストーリーからエピック",
+    "mappingEpicToRequirement": "エピックから要件",
+    "selectTarget": "状態を選択",
+    "invalidTitle": "保存する前にマッピングを修正してください",
+    "issueInvalidSlug": "{{source}} に有効なマッピング識別子がありません。",
+    "issueInvalidTarget": "{{source}} のマッピング先がサポートされていません：{{target}}。",
+    "issueMissing": "{{source}} のマッピング先が選択されていません。",
+    "save": "ポリシーを保存",
+    "saving": "保存中...",
+    "saved": "分割ポリシーを保存しました。",
+    "saveError": "分割ポリシーを保存できませんでした",
+    "conflict": "分割ポリシーは別の場所で変更されました。最新版を再読み込みしてから保存してください。",
+    "reload": "再読み込み"
+  },
+  "summary": {
+    "title": "開発ステータス",
+    "description": "ワークフロー状態とマッピングされた開発ステータスを分けて表示します。このビューは読み取り専用です。",
+    "readOnly": "読み取り専用",
+    "flowState": "ワークフロー状態",
+    "devStatus": "開発ステータス",
+    "updatedAt": "最終同期",
+    "syncStatus": "同期状態",
+    "retry": "同期を再試行",
+    "retrying": "再試行中...",
+    "retryQueued": "再試行をキューに追加しました。ステータスはまもなく更新されます。",
+    "retryError": "同期を再試行できませんでした。しばらくしてから再度お試しください。",
+    "retryForbidden": "この同期を再試行する権限がありません。",
+    "empty": "開発ステータスはまだありません",
+    "emptyHint": "リンク済みの開発項目が進捗を報告すると、ここにステータスが表示されます。",
+    "disabledHint": "このテンプレートでは分割ステータス同期がオフのため、リンク済み項目は開発ステータスを更新しません。",
+    "linkedTitle": "リンク済みの開発項目",
+    "linkedEmpty": "リンク済みのエピックまたはストーリーはまだありません。"
+  },
+  "run": {
+    "title": "実行サマリー",
+    "description": "リンク済みの issue と実行の読み取り専用ステータス。",
+    "readOnly": "読み取り専用",
+    "empty": "リンク済みの issue または実行はまだありません。",
+    "issuesTitle": "issue",
+    "runsTitle": "実行"
   }
 }
