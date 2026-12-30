@@ -90,6 +90,23 @@ downstream fan-out rows:
   starter and uses the in-app notice service as the subscriber, so process
   event persistence and notice outbox fan-out are atomic. The notice worker
   drains committed outbox rows and recovers rows left pending by a crash.
+- Requirement lifecycle writes (`POST /requirements`,
+  `PATCH /requirements/{id}`, `DELETE /requirements/{id}`,
+  `POST /requirements/{id}/transition`, and final handover acceptance) use
+  `RequirementEventAdapter` to call `Service.AppendEventTx` inside the same
+  transaction as the requirement write. They emit
+  `demand.requirement.updated` (`created`, `updated`, `archived`) and
+  `demand.requirement.transitioned` on stream `requirement:<id>` with source
+  `demand`; the requirement store joins the caller transaction through its
+  context-bound transaction starter, and post-commit `DeliverCommitted` is
+  best-effort. Handover create, partial acceptance, rejection, and revoke keep
+  emitting only their existing `handover.*` events. Handover event sequence
+  allocation uses the same `tenant_id|source|stream_id` advisory lock and
+  source-filtered `MAX(seq)` query as `PGEventStore`, so interleaved handover
+  and requirement lifecycle events keep one contiguous per-source sequence.
+  In-memory fixtures snapshot the requirement record and remove any freshly
+  created transition note when event append fails, matching the PostgreSQL
+  rollback behavior.
 
 ## Endpoints
 

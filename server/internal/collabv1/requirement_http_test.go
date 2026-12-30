@@ -21,6 +21,7 @@ type reqHarness struct {
 	handoverStore *MemoryHandoverStore
 	handoverSvc   *HandoverService
 	reqSvc        *RequirementService
+	events        *MemoryRequirementEventAppender
 }
 
 type failCreateNoteStore struct {
@@ -55,6 +56,7 @@ func newReqHarness(t *testing.T) *reqHarness {
 		noteStore:       NewMemoryNoteStore(),
 		attStore:        NewMemoryAttachmentStore(),
 		revStore:        NewMemoryReviewStore(),
+		events:          NewMemoryRequirementEventAppender(),
 	}
 	h.handoverStore = NewMemoryHandoverStore(h.reqStore, h.noteStore)
 	h.handoverSvc = RegisterHandoverRoutes(h.rt, HandoverDeps{
@@ -62,6 +64,7 @@ func newReqHarness(t *testing.T) *reqHarness {
 		Requirements: h.reqStore,
 		Templates:    h.store,
 		Notes:        h.noteStore,
+		Events:       h.events,
 	})
 	h.reqSvc = RegisterRequirementRoutes(h.rt, RequirementDeps{
 		Requirements: h.reqStore,
@@ -70,6 +73,7 @@ func newReqHarness(t *testing.T) *reqHarness {
 		Attachments:  h.attStore,
 		Reviews:      h.revStore,
 		Handover:     h.handoverSvc,
+		Events:       h.events,
 	})
 	base := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	tick := 0

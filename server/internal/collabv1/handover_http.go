@@ -16,6 +16,9 @@ type HandoverDeps struct {
 	Templates    TemplateStore
 	Notes        NoteStore
 	Audit        AuditSink
+	// Events emits the requirement lifecycle transition event when a handover
+	// completes and applies its target state.
+	Events RequirementEventAppender
 }
 
 // HandoverService implements the handover create/list/detail/decision
@@ -26,20 +29,35 @@ type HandoverService struct {
 	Templates    TemplateStore
 	Notes        NoteStore
 	Audit        AuditSink
+	Events       RequirementEventAppender
 	Gates        GatePendingChecker
 	Now          func() time.Time
 	authz        *Authorizer
 }
 
 func NewHandoverService(deps HandoverDeps) *HandoverService {
-	return &HandoverService{
+	svc := &HandoverService{
 		Handovers:    deps.Handovers,
 		Requirements: deps.Requirements,
 		Templates:    deps.Templates,
 		Notes:        deps.Notes,
 		Audit:        deps.Audit,
+		Events:       deps.Events,
 		Now:          time.Now,
 	}
+	bindRequirementEvents(deps.Handovers, deps.Events)
+	return svc
+}
+
+// SetEvents attaches the requirement lifecycle event appender to the handover
+// store so handover completion emits demand.requirement.transitioned in the
+// same transaction as the state change.
+func (s *HandoverService) SetEvents(appender RequirementEventAppender) {
+	if s == nil {
+		return
+	}
+	s.Events = appender
+	bindRequirementEvents(s.Handovers, appender)
 }
 
 func (s *HandoverService) now() time.Time {
@@ -582,6 +600,7 @@ func (s *HandoverService) handleDecide(w http.ResponseWriter, r *http.Request) {
 		Action:      req.Action,
 		ActorKind:   identityActorKind(ident),
 		ActorID:     ident.ActorID(),
+		ActorTaskID: ident.TaskID,
 		Reason:      req.Reason,
 		Now:         now,
 	}

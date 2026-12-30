@@ -127,6 +127,17 @@ func (s *MemoryNoteStore) Create(_ context.Context, rec NoteRecord, actor string
 	return cloneNoteRecord(rec), nil
 }
 
+// DeleteNote removes a note from the in-memory fixture. It supports rollback of
+// a transition whose lifecycle event append failed after the note was written.
+func (s *MemoryNoteStore) DeleteNote(id string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.records, id)
+	s.mu.Unlock()
+}
+
 func (s *MemoryNoteStore) GetByID(_ context.Context, id string) (NoteRecord, *Error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
