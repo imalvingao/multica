@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -217,6 +218,92 @@ func (s *PGSplitBatchStore) GetBatch(ctx context.Context, tenantID, batchID stri
 		return SplitBatchRecord{}, ErrInternal()
 	}
 	return s.loadBatch(ctx, s.db, tenantID, batchID, false)
+}
+
+// ListOrigins returns committed split_origin rows matching the reverse-lookup
+// query in deterministic batch/local order.
+func (s *PGSplitBatchStore) ListOrigins(ctx context.Context, query SplitOriginQuery) ([]SplitOriginRecord, *Error) {
+	if s == nil || s.db == nil {
+		return nil, ErrInternal()
+	}
+	if !ValidUUID(query.Scope.TenantID) || query.Scope.Kind == "" || !ValidUUID(query.Scope.ScopeKey()) {
+		return nil, ErrInvalidField("scope", "scope is required")
+	}
+	where := []string{"o.tenant_id = $1::uuid", "o.scope_kind = $2::text", "o.scope_key = $3::uuid"}
+	args := []any{query.Scope.TenantID, string(query.Scope.Kind), query.Scope.ScopeKey()}
+	addUUID := func(column, value, field string) *Error {
+		if value == "" {
+			return nil
+		}
+		if !ValidUUID(value) {
+			return ErrInvalidField(field, field+" must be a UUID")
+		}
+		args = append(args, value)
+		where = append(where, column+" = $"+strconv.Itoa(len(args))+"::uuid")
+		return nil
+	}
+	addText := func(column, value, field string) *Error {
+		if value == "" {
+			return nil
+		}
+		if len(value) > 64 {
+			return ErrInvalidField(field, field+" is too long")
+		}
+		args = append(args, value)
+		where = append(where, column+" = $"+strconv.Itoa(len(args))+"::text")
+		return nil
+	}
+	for _, check := range []*Error{
+		addText("o.parent_kind", query.ParentKind, "parent_kind"),
+		addUUID("o.parent_id", query.ParentID, "parent_id"),
+		addUUID("o.baseline_id", query.BaselineID, "baseline_id"),
+		addText("o.kind", query.Kind, "kind"),
+		addUUID("o.target_id", query.TargetID, "target_id"),
+		addUUID("o.batch_id", query.BatchID, "batch_id"),
+	} {
+		if check != nil {
+			return nil, check
+		}
+	}
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	args = append(args, limit)
+	querySQL := `SELECT o.tenant_id::text, o.scope_kind, COALESCE(o.workspace_id::text, ''), COALESCE(o.project_id::text, ''),
+		o.scope_key::text, o.parent_kind, o.parent_id::text, o.baseline_id::text, o.kind, o.fingerprint, o.target_id::text, o.batch_id::text, o.local_id, o.created_by::text
+		FROM collab.split_origin o
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY o.batch_id ASC, o.local_id ASC
+		LIMIT $` + strconv.Itoa(len(args))
+	rows, err := s.db.Query(ctx, querySQL, args...)
+	if err != nil {
+		return nil, ErrInternal()
+	}
+	defer rows.Close()
+	out := make([]SplitOriginRecord, 0)
+	for rows.Next() {
+		var (
+			rec                 SplitOriginRecord
+			scopeKind, scopeKey string
+		)
+		if serr := rows.Scan(
+			&rec.Scope.TenantID, &scopeKind, &rec.Scope.WorkspaceID, &rec.Scope.ProjectID,
+			&scopeKey, &rec.ParentKind, &rec.ParentID, &rec.BaselineID, &rec.Kind, &rec.Fingerprint,
+			&rec.TargetID, &rec.BatchID, &rec.LocalID, &rec.CreatedBy,
+		); serr != nil {
+			return nil, ErrInternal()
+		}
+		rec.Scope.Kind = ScopeKind(scopeKind)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal()
+	}
+	return out, nil
 }
 
 const splitReceiptSelectColumns = `tenant_id::text, scope_kind, COALESCE(workspace_id::text, ''), COALESCE(project_id::text, ''), scope_key::text,

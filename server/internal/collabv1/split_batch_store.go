@@ -2,6 +2,7 @@ package collabv1
 
 import (
 	"context"
+	"sort"
 	"sync"
 )
 
@@ -197,6 +198,25 @@ type SplitBatchStore interface {
 	RunSplitTx(ctx context.Context, scope Scope, lockKeys []string, fn func(ctx context.Context, tx SplitTx) *Error) *Error
 }
 
+// SplitOriginQuery filters split_origin rows for reverse lookups. Empty fields
+// match any value; Scope restricts results to one tenant and scope.
+type SplitOriginQuery struct {
+	Scope      Scope
+	ParentKind string
+	ParentID   string
+	BaselineID string
+	Kind       string
+	TargetID   string
+	BatchID    string
+	Limit      int
+}
+
+// SplitOriginReader is implemented by batch stores that support reverse
+// lookups of committed split origins by source parent or created target.
+type SplitOriginReader interface {
+	ListOrigins(ctx context.Context, query SplitOriginQuery) ([]SplitOriginRecord, *Error)
+}
+
 type splitMemoryState struct {
 	batches  map[string]SplitBatchRecord
 	receipts map[string]SplitReceiptRecord
@@ -315,6 +335,56 @@ func (m *MemorySplitStore) Events() []SplitConfirmationEvent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]SplitConfirmationEvent{}, m.state.events...)
+}
+
+// ListOrigins returns committed origin rows matching the reverse-lookup query.
+func (m *MemorySplitStore) ListOrigins(_ context.Context, query SplitOriginQuery) ([]SplitOriginRecord, *Error) {
+	if m == nil {
+		return nil, ErrInternal()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]SplitOriginRecord, 0)
+	for _, rec := range m.state.origins {
+		if query.Scope.TenantID != "" && rec.Scope.TenantID != query.Scope.TenantID {
+			continue
+		}
+		if query.Scope.Kind != "" && rec.Scope.Kind != query.Scope.Kind {
+			continue
+		}
+		if query.Scope.Kind != "" && rec.Scope.ScopeKey() != query.Scope.ScopeKey() {
+			continue
+		}
+		if query.ParentKind != "" && rec.ParentKind != query.ParentKind {
+			continue
+		}
+		if query.ParentID != "" && rec.ParentID != query.ParentID {
+			continue
+		}
+		if query.BaselineID != "" && rec.BaselineID != query.BaselineID {
+			continue
+		}
+		if query.Kind != "" && rec.Kind != query.Kind {
+			continue
+		}
+		if query.TargetID != "" && rec.TargetID != query.TargetID {
+			continue
+		}
+		if query.BatchID != "" && rec.BatchID != query.BatchID {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].BatchID != out[j].BatchID {
+			return out[i].BatchID < out[j].BatchID
+		}
+		return out[i].LocalID < out[j].LocalID
+	})
+	if query.Limit > 0 && len(out) > query.Limit {
+		out = out[:query.Limit]
+	}
+	return out, nil
 }
 
 // Origins returns the committed origin records.

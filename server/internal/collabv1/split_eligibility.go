@@ -26,6 +26,40 @@ const (
 	SplitBlockerPortUnavailable    = "PORT_UNAVAILABLE"
 )
 
+// SplitAttachmentRef is one authorized attachment reference copied into the
+// controlled split source snapshot. It carries metadata only, never file bytes
+// or download credentials.
+type SplitAttachmentRef struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SHA256      string `json:"sha256"`
+	Rev         int64  `json:"rev"`
+}
+
+// SplitRequirementSnapshot is the controlled source snapshot derived from the
+// requirement chain for split prefill and previews. It pins the requirement
+// version and confirmed baseline and carries fields that have no direct target
+// column so previews can show them without widening visibility.
+type SplitRequirementSnapshot struct {
+	RequirementID    string               `json:"requirement_id"`
+	RequirementRev   int64                `json:"requirement_rev"`
+	RequirementCode  string               `json:"requirement_code"`
+	RequirementTitle string               `json:"requirement_title"`
+	Goal             string               `json:"goal,omitempty"`
+	Scope            string               `json:"scope,omitempty"`
+	GoalScope        string               `json:"goal_scope,omitempty"`
+	Constraints      []string             `json:"constraints"`
+	Acceptance       []string             `json:"acceptance"`
+	Priority         string               `json:"priority,omitempty"`
+	Roles            []RequirementRole    `json:"roles"`
+	Attachments      []SplitAttachmentRef `json:"attachments"`
+	BaselineID       string               `json:"baseline_id"`
+	BaselineNo       int64                `json:"baseline_no"`
+	CustomFields     map[string]any       `json:"custom_fields"`
+}
+
 // SplitResolvedSource is the trusted server-side projection of one split
 // source (requirement, epic, or story). Write guards, options previews and
 // commit flows consume this value; clients never supply any of its derived
@@ -51,6 +85,7 @@ type SplitResolvedSource struct {
 	ExistingPrimaryID string
 	SolutionRefs      []string
 	Ancestors         map[string]string
+	Snapshot          SplitRequirementSnapshot
 	Requirement       RequirementRecord
 	Epic              *EpicRecord
 	Story             *StoryRecord
@@ -81,6 +116,7 @@ type SplitEligibilityResolver struct {
 	Epics        EpicStore
 	Stories      StoryStore
 	Solutions    SolutionStore
+	Attachments  AttachmentStore
 	Policies     SplitPolicyReader
 	Authz        *Authorizer
 	Directory    Directory
@@ -275,7 +311,12 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 		} else {
 			out.BaselineID = req.CurrentBaseline
 		}
-		out.Prefill = splitRequirementPrefill(req)
+		snap, snapErr := r.requirementSnapshot(ctx, req, out.BaselineID, out.BaselineNo)
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		out.Snapshot = snap
+		out.Prefill = splitRequirementPrefill(req, snap)
 		existing, exErr := r.requirementExisting(ctx, ident, req)
 		if exErr != nil {
 			return nil, exErr
@@ -346,7 +387,12 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 		if splitTemplateRequiresSolution(tpl) && len(activeSolutions) == 0 {
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
-		out.Prefill = splitEpicPrefill(epic, req, activeSolutions)
+		snap, snapErr := r.requirementSnapshot(ctx, req, out.BaselineID, out.BaselineNo)
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		out.Snapshot = snap
+		out.Prefill = splitEpicPrefill(epic, req, snap, activeSolutions)
 		existing, exErr := r.epicExisting(ctx, ident, epic)
 		if exErr != nil {
 			return nil, exErr
@@ -434,6 +480,11 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 		if splitTemplateRequiresSolution(tpl) && len(activeStorySolutions) == 0 {
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
+		snap, snapErr := r.requirementSnapshot(ctx, req, out.BaselineID, out.BaselineNo)
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		out.Snapshot = snap
 		out.Prefill = splitStoryPrefill(story)
 		storyExisting, storyPrimary, storyExErr := r.storyExisting(ctx, ident, story)
 		if storyExErr != nil {
@@ -1050,15 +1101,124 @@ func (r *SplitEligibilityResolver) storyExisting(ctx context.Context, ident Iden
 	return out, primary, nil
 }
 
-func splitRequirementPrefill(req RequirementRecord) SplitNodeFields {
+func splitRequirementCodeForID(id string) string {
+	clean := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(id), "-", ""))
+	if len(clean) > 8 {
+		clean = clean[:8]
+	}
+	if clean == "" {
+		return "REQ"
+	}
+	return "REQ-" + clean
+}
+
+func splitRequirementKnownValueKeys() map[string]bool {
+	return map[string]bool{
+		"title": true, "owner": true, "priority": true,
+		"description": true, "background": true, "summary": true,
+		"goal": true, "scope": true,
+		"acceptance_criteria": true, "criteria": true, "acceptance": true,
+		"constraints": true, "followers": true, "solution_refs": true,
+	}
+}
+
+func splitRequirementCustomFields(values map[string]any) map[string]any {
+	known := splitRequirementKnownValueKeys()
+	out := map[string]any{}
+	for key, value := range values {
+		if known[key] || value == nil {
+			continue
+		}
+		out[key] = cloneSplitJSONValue(value)
+	}
+	return out
+}
+
+func (r *SplitEligibilityResolver) requirementSnapshot(ctx context.Context, req RequirementRecord, baselineID string, baselineNo int64) (SplitRequirementSnapshot, *Error) {
+	snap := SplitRequirementSnapshot{
+		RequirementID:    req.ID,
+		RequirementRev:   req.Rev,
+		RequirementCode:  splitRequirementCodeForID(req.ID),
+		RequirementTitle: strings.TrimSpace(req.Title),
+		Goal:             strings.TrimSpace(splitValueString(req.Values, "goal")),
+		Scope:            strings.TrimSpace(splitValueString(req.Values, "scope")),
+		Constraints:      splitValueStrings(req.Values, "constraints"),
+		Acceptance:       splitValueStrings(req.Values, "acceptance_criteria", "criteria", "acceptance"),
+		Priority:         strings.TrimSpace(req.Priority),
+		Roles:            append([]RequirementRole{}, req.Roles...),
+		Attachments:      []SplitAttachmentRef{},
+		BaselineID:       baselineID,
+		BaselineNo:       baselineNo,
+		CustomFields:     splitRequirementCustomFields(req.Values),
+	}
+	if snap.Constraints == nil {
+		snap.Constraints = []string{}
+	}
+	if snap.Acceptance == nil {
+		snap.Acceptance = []string{}
+	}
+	if snap.Roles == nil {
+		snap.Roles = []RequirementRole{}
+	}
+	if snap.Goal != "" && snap.Scope != "" {
+		snap.GoalScope = snap.Goal + " / " + snap.Scope
+	} else if snap.Goal != "" {
+		snap.GoalScope = snap.Goal
+	} else {
+		snap.GoalScope = snap.Scope
+	}
+	if r.Attachments != nil {
+		attachments, aerr := r.Attachments.List(ctx, req.Scope.TenantID, req.Scope, AttachmentFilter{RequirementID: req.ID})
+		if aerr != nil {
+			return SplitRequirementSnapshot{}, aerr
+		}
+		for _, att := range attachments {
+			if att.ID == "" || att.RequirementID != req.ID {
+				continue
+			}
+			snap.Attachments = append(snap.Attachments, SplitAttachmentRef{
+				ID:          att.ID,
+				Filename:    att.Filename,
+				ContentType: att.ContentType,
+				SizeBytes:   att.SizeBytes,
+				SHA256:      att.SHA256,
+				Rev:         att.Rev,
+			})
+		}
+	}
+	sort.Slice(snap.Attachments, func(i, j int) bool { return snap.Attachments[i].ID < snap.Attachments[j].ID })
+	return snap, nil
+}
+
+func splitRequirementDescription(req RequirementRecord, snap SplitRequirementSnapshot) string {
+	parts := make([]string, 0, 3)
+	if desc := strings.TrimSpace(splitValueString(req.Values, "description", "background", "summary")); desc != "" {
+		parts = append(parts, desc)
+	}
+	if snap.GoalScope != "" {
+		parts = append(parts, "目标范围："+snap.GoalScope)
+	}
+	if len(snap.Constraints) > 0 {
+		parts = append(parts, "约束："+strings.Join(snap.Constraints, "；"))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func splitRequirementPrefill(req RequirementRecord, snap SplitRequirementSnapshot) SplitNodeFields {
 	fields := SplitNodeFields{
 		Title:        strings.TrimSpace(req.Title),
-		Description:  splitValueString(req.Values, "description", "background", "summary", "goal"),
-		Criteria:     splitValueStrings(req.Values, "acceptance_criteria", "criteria", "acceptance"),
+		Description:  splitRequirementDescription(req, snap),
+		Criteria:     append([]string{}, snap.Acceptance...),
 		Priority:     strings.TrimSpace(req.Priority),
 		Followers:    splitValueStrings(req.Values, "followers"),
 		SolutionRefs: splitValueStrings(req.Values, "solution_refs"),
-		Custom:       map[string]any{},
+		Custom:       cloneSplitJSONMap(snap.CustomFields),
+	}
+	if fields.Criteria == nil {
+		fields.Criteria = []string{}
+	}
+	if fields.Custom == nil {
+		fields.Custom = map[string]any{}
 	}
 	if ValidUUID(req.Owner) {
 		fields.Owner = &SplitOwner{Type: SplitOwnerTypeUser, ID: req.Owner}
@@ -1066,8 +1226,8 @@ func splitRequirementPrefill(req RequirementRecord) SplitNodeFields {
 	return fields
 }
 
-func splitEpicPrefill(epic EpicRecord, req RequirementRecord, solutions []string) SplitNodeFields {
-	fields := splitRequirementPrefill(req)
+func splitEpicPrefill(epic EpicRecord, req RequirementRecord, snap SplitRequirementSnapshot, solutions []string) SplitNodeFields {
+	fields := splitRequirementPrefill(req, snap)
 	fields.Title = strings.TrimSpace(epic.Title)
 	fields.SolutionRefs = append([]string{}, solutions...)
 	if len(fields.Criteria) == 0 {
@@ -1120,6 +1280,14 @@ func splitValueStrings(values map[string]any, keys ...string) []string {
 			continue
 		}
 		switch typed := value.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				return []string{typed}
+			}
+		case map[string]any:
+			if text, ok := typed["text"].(string); ok && strings.TrimSpace(text) != "" {
+				return []string{text}
+			}
 		case []string:
 			out := make([]string, 0, len(typed))
 			for _, item := range typed {
@@ -1169,6 +1337,7 @@ func splitSnapshotHash(src SplitResolvedSource) string {
 		"policy":        src.Policy,
 		"baseline_id":   src.BaselineID,
 		"baseline_no":   src.BaselineNo,
+		"snapshot":      src.Snapshot,
 		"ancestors":     src.Ancestors,
 		"solution_refs": sortedStrings(src.SolutionRefs),
 		"roles":         src.Requirement.Roles,

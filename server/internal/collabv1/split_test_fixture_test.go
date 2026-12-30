@@ -56,6 +56,7 @@ type splitFixture struct {
 	stories       *MemoryStoryStore
 	solutions     *MemorySolutionStore
 	splitPolicies *MemorySplitPolicyReader
+	attachments   *MemoryAttachmentStore
 	agents        *MemorySplitAgentDirectory
 	issues        *splitTestIssues
 	svc           *SplitService
@@ -144,6 +145,7 @@ func newSplitFixtureWith(t *testing.T, configure func(*SplitDeps)) *splitFixture
 		stories:       NewMemoryStoryStore(),
 		solutions:     NewMemorySolutionStore(),
 		splitPolicies: NewMemorySplitPolicyReader(),
+		attachments:   NewMemoryAttachmentStore(),
 		agents:        NewMemorySplitAgentDirectory(),
 		issues:        newSplitTestIssues(),
 		now:           time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC),
@@ -167,6 +169,7 @@ func newSplitFixtureWith(t *testing.T, configure func(*SplitDeps)) *splitFixture
 		Epics:        f.epics,
 		Stories:      f.stories,
 		Solutions:    f.solutions,
+		Attachments:  f.attachments,
 		Policies:     f.splitPolicies,
 		Agents:       f.agents,
 		Issues:       f.issues,

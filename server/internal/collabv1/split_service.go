@@ -18,6 +18,7 @@ type SplitDeps struct {
 	Epics         EpicStore
 	Stories       StoryStore
 	Solutions     SolutionStore
+	Attachments   AttachmentStore
 	Policies      SplitPolicyReader
 	Agents        SplitAgentDirectory
 	Issues        SplitIssueLookup
@@ -65,6 +66,7 @@ type SplitService struct {
 	Epics                  EpicStore
 	Stories                StoryStore
 	Solutions              SolutionStore
+	Attachments            AttachmentStore
 	Policies               SplitPolicyReader
 	Agents                 SplitAgentDirectory
 	Issues                 SplitIssueLookup
@@ -96,6 +98,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Epics:                  deps.Epics,
 		Stories:                deps.Stories,
 		Solutions:              deps.Solutions,
+		Attachments:            deps.Attachments,
 		Policies:               deps.Policies,
 		Agents:                 deps.Agents,
 		Issues:                 deps.Issues,
@@ -126,6 +129,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Epics:        svc.Epics,
 		Stories:      svc.Stories,
 		Solutions:    svc.Solutions,
+		Attachments:  svc.Attachments,
 		Policies:     svc.Policies,
 		Issues:       svc.Issues,
 	}
@@ -227,7 +231,7 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 		BaselineID:   src.BaselineID,
 		SnapshotHash: src.SnapshotHash,
 		Steps:        s.optionsSteps(src, eligible),
-		Prefill:      splitPrefillMap(src.Prefill),
+		Prefill:      splitOptionsPrefill(src),
 		Existing:     existing,
 		PolicyRev:    src.PolicyRev,
 	}
@@ -290,6 +294,42 @@ func splitResolveDefaultAgent(kind string, policy SplitPolicyConfig, eligible []
 		}
 	}
 	return nil
+}
+
+func splitOptionsPrefill(src *SplitResolvedSource) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	out := splitPrefillMap(src.Prefill)
+	snap := src.Snapshot
+	if snap.RequirementID == "" {
+		return out
+	}
+	constraints := append([]string{}, snap.Constraints...)
+	if constraints == nil {
+		constraints = []string{}
+	}
+	roles := append([]RequirementRole{}, snap.Roles...)
+	if roles == nil {
+		roles = []RequirementRole{}
+	}
+	attachments := append([]SplitAttachmentRef{}, snap.Attachments...)
+	if attachments == nil {
+		attachments = []SplitAttachmentRef{}
+	}
+	out["requirement_id"] = snap.RequirementID
+	out["requirement_rev"] = snap.RequirementRev
+	out["requirement_code"] = snap.RequirementCode
+	out["requirement_title"] = snap.RequirementTitle
+	out["baseline_id"] = snap.BaselineID
+	out["baseline_no"] = snap.BaselineNo
+	out["goal"] = snap.Goal
+	out["scope"] = snap.Scope
+	out["goal_scope"] = snap.GoalScope
+	out["constraints"] = constraints
+	out["roles"] = roles
+	out["attachments"] = attachments
+	return out
 }
 
 func splitPrefillMap(fields SplitNodeFields) map[string]any {
