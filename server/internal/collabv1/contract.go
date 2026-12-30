@@ -216,6 +216,7 @@ const (
 	CodeMergeRequired       = "MERGE_REQUIRED"
 	CodeGatePending         = "GATE_PENDING"
 	CodeInvalidEdge         = "INVALID_EDGE"
+	CodeInvalidTree         = "INVALID_TREE"
 	CodeScopeMismatch       = "SCOPE_MISMATCH"
 	CodeRoleUnmapped        = "ROLE_UNMAPPED"
 	CodeRoleForbidden       = "ROLE_FORBIDDEN"
@@ -336,6 +337,7 @@ var ErrorCodeCatalog = []ErrorCodeSpec{
 	{Code: CodeMergeRequired, Status: http.StatusConflict},
 	{Code: CodeGatePending, Status: http.StatusConflict},
 	{Code: CodeInvalidEdge, Status: HTTPStatusUnprocessable},
+	{Code: CodeInvalidTree, Status: HTTPStatusUnprocessable},
 	{Code: CodeScopeMismatch, Status: HTTPStatusUnprocessable},
 	{Code: CodeRoleUnmapped, Status: HTTPStatusUnprocessable},
 	{Code: CodeRoleForbidden, Status: HTTPStatusUnprocessable},

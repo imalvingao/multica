@@ -162,6 +162,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
 		Issues:       storyUpstream,
 		Audit:        auditSink,
+		Batches:      collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter),
+		SourceLocker: collabv1.NewPGSplitSourceLocker(h.DB),
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()

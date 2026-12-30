@@ -6,9 +6,8 @@ import (
 )
 
 // RegisterSplitRoutes mounts the split.v1 routes under the authenticated
-// collaboration router. B7 ships the read-only options endpoint; write
-// endpoints are added by the later split slices over the same service and
-// guard. Routes are additive relative paths of /api/collab/v1 and are mounted
+// collaboration router. B7 ships the read-only options endpoint; B5 adds the draft, generate,
+// cancel and confirm write endpoints over the same service and guard. Routes are additive relative paths of /api/collab/v1 and are mounted
 // behind the unified identity middleware; every handler enforces permissions,
 // validation and the error envelope explicitly.
 func RegisterSplitRoutes(rt *Router, deps SplitDeps) *SplitService {
@@ -20,6 +19,12 @@ func RegisterSplitRoutes(rt *Router, deps SplitDeps) *SplitService {
 		svc.SetAuthorizer(a)
 	}
 	rt.HandleRaw(http.MethodGet, "/split/options", svc.handleOptions)
+	rt.HandleRaw(http.MethodPost, "/split/batches", svc.handleCreateBatch)
+	rt.HandleRaw(http.MethodGet, "/split/batches/{batchID}", svc.handleGetBatch)
+	rt.HandleRaw(http.MethodPut, "/split/batches/{batchID}/tree", svc.handleReplaceTree)
+	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/generate", svc.handleGenerateBatch)
+	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/cancel", svc.handleCancelBatch)
+	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/confirm", svc.handleConfirmBatch)
 	return svc
 }
 

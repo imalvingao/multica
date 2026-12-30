@@ -36,6 +36,22 @@ type SplitDeps struct {
 	IssueSupported func() bool
 	Audit          AuditSink
 	Now            func() time.Time
+	// Batches persists split drafts, receipts, origins and confirmation
+	// events. B5 mounts the draft and confirmation transaction framework over
+	// this store; later slices reuse it.
+	Batches SplitBatchStore
+	// Writers maps a node kind (epic, story, issue, sub_issue) to its
+	// transactional target write port. Confirmation fails with
+	// PORT_UNAVAILABLE when a required node kind has no writer.
+	Writers map[string]SplitTargetWriter
+	// Generator starts agent candidate layers; nil disables agent layers.
+	Generator SplitGenerationPort
+	// Faults optionally injects failures at transaction boundaries for tests
+	// and drills.
+	Faults SplitFaultInjector
+	// SourceLocker row-locks the source chain inside the confirmation
+	// transaction. Nil skips locking (memory-backed tests).
+	SourceLocker SplitSourceLocker
 }
 
 // SplitService owns the split options read model and the shared eligibility,
@@ -58,6 +74,11 @@ type SplitService struct {
 	IssueSupported         func() bool
 	Audit                  AuditSink
 	Now                    func() time.Time
+	Batches                SplitBatchStore
+	Writers                map[string]SplitTargetWriter
+	Generator              SplitGenerationPort
+	Faults                 SplitFaultInjector
+	SourceLocker           SplitSourceLocker
 
 	guard    *SplitGuard
 	resolver *SplitEligibilityResolver
@@ -84,6 +105,11 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		IssueSupported:         deps.IssueSupported,
 		Audit:                  deps.Audit,
 		Now:                    deps.Now,
+		Batches:                deps.Batches,
+		Writers:                cloneSplitWriters(deps.Writers),
+		Generator:              deps.Generator,
+		Faults:                 deps.Faults,
+		SourceLocker:           deps.SourceLocker,
 	}
 	if svc.Audit == nil {
 		svc.Audit = NopAuditSink{}
@@ -139,6 +165,17 @@ func (s *SplitService) SetAuthorizer(a *Authorizer) {
 			s.Now = a.Now
 		}
 	}
+}
+
+func cloneSplitWriters(in map[string]SplitTargetWriter) map[string]SplitTargetWriter {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]SplitTargetWriter, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *SplitService) issueSupported() bool {
