@@ -82,8 +82,9 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
 	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	handoverStore := collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter)
 	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
-		Handovers:    collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter),
+		Handovers:    handoverStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
@@ -146,6 +147,26 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
 		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
+	})
+	splitStore := collabv1.NewPGSplitStore(h.DB)
+	splitSource := &collabv1.SplitSourceAdapter{
+		Requirements: reqStore,
+		Epics:        epicStore,
+		Stories:      storyStore,
+		Baselines:    baselineStore,
+		Handovers:    handoverStore,
+		Templates:    templateStore,
+		Solutions:    solutionStore,
+		Policies:     splitStore,
+	}
+	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
+		Store:     splitStore,
+		Sources:   splitSource,
+		Commit:    collabv1.NewSplitPGCommitAdapter(h.DB, h.TxStarter),
+		TracePort: collabv1.NewSplitTraceAdapter(h.DB, h.CollabV1.Authorizer()),
+		Templates: &collabv1.SplitTemplateAdapter{Templates: templateStore},
+		Audit:     auditSink,
+		Tx:        h.TxStarter,
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()

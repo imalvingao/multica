@@ -15,7 +15,7 @@ import (
 // embeddedFS carries the independent collab migration files so the migration
 // command does not depend on filesystem layout at runtime.
 //
-//go:embed v01/*.sql
+//go:embed v01/*.sql v02/*.sql
 var embeddedFS embed.FS
 
 // ConcurrentIndexSpec identifies one single-statement concurrent index

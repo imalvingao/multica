@@ -13,8 +13,8 @@ func TestEmbeddedPlanContainsV01SharedFoundation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedPlan() error = %v", err)
 	}
-	if len(plan) != 107 {
-		t.Fatalf("EmbeddedPlan() len = %d, want 107 (1 base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + handover/recipient tables and indexes + baseline/change tables and indexes + planning tables and indexes + sync projection tables and indexes + epic/solution/story tables and indexes + story delivery tables and indexes + stage gate/vote tables and indexes + merge-back table and index + acceptance table)", len(plan))
+	if len(plan) != 108 {
+		t.Fatalf("EmbeddedPlan() len = %d, want 108 (1 base + 23 shared indexes + template table + template index + requirement domain tables and indexes + people tables and indexes + handover/recipient tables and indexes + baseline/change tables and indexes + planning tables and indexes + sync projection tables and indexes + epic/solution/story tables and indexes + story delivery tables and indexes + stage gate/vote tables and indexes + merge-back table and index + acceptance table)", len(plan))
 	}
 	migration := plan[0]
 	if migration.Version != "v01.0001_shared_foundation" {
@@ -409,7 +409,7 @@ func TestV01UpSQLSchemaStaticChecks(t *testing.T) {
 
 func isTableMigrationVersion(version string) bool {
 	switch version {
-	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_handover", "v01.0051_recipient", "v01.0058_baseline_change_core", "v01.0063_planning_master", "v01.0073_sync_projection", "v01.0077_epic_solution_core", "v01.0084_story_delivery_core", "v01.0097_gate", "v01.0098_vote", "v01.0104_gate_remediation", "v01.0105_merge_back", "v01.0107_acceptance":
+	case "v01.0025_template_config", "v01.0027_requirement_core", "v01.0028_note", "v01.0029_attachment", "v01.0030_review", "v01.0040_people_org", "v01.0050_handover", "v01.0051_recipient", "v01.0058_baseline_change_core", "v01.0063_planning_master", "v01.0073_sync_projection", "v01.0077_epic_solution_core", "v01.0084_story_delivery_core", "v01.0097_gate", "v01.0098_vote", "v01.0104_gate_remediation", "v01.0105_merge_back", "v01.0107_acceptance", "v02.split_01":
 		return true
 	}
 	return false
