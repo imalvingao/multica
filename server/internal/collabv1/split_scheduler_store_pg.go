@@ -159,44 +159,52 @@ func (q *PGSplitLayerQueue) ClaimSplitLayers(ctx context.Context, now time.Time,
 	return out, nil
 }
 
-// CompleteSplitLayer marks a claimed layer job delivered.
-func (q *PGSplitLayerQueue) CompleteSplitLayer(ctx context.Context, jobID string) *Error {
+// CompleteSplitLayer marks a claimed layer job delivered. The outbox attempt
+// counter is the lease version: an update only succeeds while the row is still
+// leased by the same claim, so a stalled consumer cannot overwrite a newer
+// lease.
+func (q *PGSplitLayerQueue) CompleteSplitLayer(ctx context.Context, jobID string, leaseVersion int) *Error {
 	if q == nil || q.db == nil || !ValidUUID(jobID) {
 		return ErrNotFound()
 	}
 	tag, err := q.db.Exec(ctx, `UPDATE collab.outbox
 		SET status = 'sent', lease = NULL, updated_at = now(), rev = rev + 1
-		WHERE id = $1::uuid AND destination = $2`,
-		jobID, SplitGenerateOutboxDestination)
+		WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
+		jobID, SplitGenerateOutboxDestination, leaseVersion)
 	if err != nil {
 		return ErrInternal()
 	}
 	if tag.RowsAffected() != 1 {
-		return ErrNotFound()
+		return ErrRevConflict("split layer lease is stale")
 	}
 	return nil
 }
 
 // FailSplitLayer releases a claimed layer job for retry at retryAt, or marks it
-// dead when retryAt is zero.
-func (q *PGSplitLayerQueue) FailSplitLayer(ctx context.Context, jobID, _ string, retryAt time.Time) *Error {
+// dead when retryAt is zero. The update is fenced by the outbox attempt
+// counter so only the current lease holder can change the row.
+func (q *PGSplitLayerQueue) FailSplitLayer(ctx context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
 	if q == nil || q.db == nil || !ValidUUID(jobID) {
 		return ErrNotFound()
 	}
+	var tag interface{ RowsAffected() int64 }
 	var err error
 	if retryAt.IsZero() {
-		_, err = q.db.Exec(ctx, `UPDATE collab.outbox
+		tag, err = q.db.Exec(ctx, `UPDATE collab.outbox
 			SET status = 'dead', lease = NULL, updated_at = now(), rev = rev + 1
-			WHERE id = $1::uuid AND destination = $2`,
-			jobID, SplitGenerateOutboxDestination)
+			WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
+			jobID, SplitGenerateOutboxDestination, leaseVersion)
 	} else {
-		_, err = q.db.Exec(ctx, `UPDATE collab.outbox
-			SET status = 'pending', lease = NULL, next_at = $3, updated_at = now(), rev = rev + 1
-			WHERE id = $1::uuid AND destination = $2`,
-			jobID, SplitGenerateOutboxDestination, retryAt.UTC())
+		tag, err = q.db.Exec(ctx, `UPDATE collab.outbox
+			SET status = 'pending', lease = NULL, next_at = $4, updated_at = now(), rev = rev + 1
+			WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
+			jobID, SplitGenerateOutboxDestination, leaseVersion, retryAt.UTC())
 	}
 	if err != nil {
 		return ErrInternal()
+	}
+	if tag == nil || tag.RowsAffected() != 1 {
+		return ErrRevConflict("split layer lease is stale")
 	}
 	return nil
 }

@@ -18,6 +18,10 @@ const (
 	SplitLayerEventSource          = "split"
 	SplitLayerStreamPrefix         = "split:"
 	SplitOrphanSource              = "$source"
+	// SplitLayerMaxDispatchAttempts is the total number of durable outbox
+	// delivery attempts for one layer job (the first attempt plus at most two
+	// retries).
+	SplitLayerMaxDispatchAttempts = 3
 )
 
 // Split layer audit dispositions. Every result that is not applied to the tree
@@ -169,8 +173,8 @@ type SplitCandidateTaskDispatcher interface {
 // the batch transaction through SplitTx.EnqueueSplitLayer.
 type SplitLayerQueue interface {
 	ClaimSplitLayers(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error)
-	CompleteSplitLayer(ctx context.Context, jobID string) *Error
-	FailSplitLayer(ctx context.Context, jobID, code string, retryAt time.Time) *Error
+	CompleteSplitLayer(ctx context.Context, jobID string, leaseVersion int) *Error
+	FailSplitLayer(ctx context.Context, jobID, code string, retryAt time.Time, leaseVersion int) *Error
 	GetSplitLayerJob(ctx context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error)
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,6 +166,39 @@ func TestPGSplitSchedulerIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("expired pending job times out before dispatch after downtime", func(t *testing.T) {
+		env := newSplitSchedulerPGEnv(t, pool)
+		created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+		env.advance(SplitLayerTimeout + time.Second)
+		n, derr := env.sched.DispatchPending(context.Background(), 10)
+		if derr != nil || n != 0 {
+			t.Fatalf("expired PG dispatch = %d err=%+v, want 0", n, derr)
+		}
+		if calls := env.tasks.Calls(); len(calls) != 0 {
+			t.Fatalf("expired PG job dispatched tasks: %+v", calls)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_batch WHERE id=$1::uuid AND status='failed'`, created.ID); got != 1 {
+			t.Fatalf("failed batch rows = %d, want 1", got)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_attempt WHERE batch_id=$1::uuid AND step='epic' AND attempt=1 AND status='failed' AND error_code=$2`, created.ID, SplitAttemptErrorTimeout); got != 1 {
+			t.Fatalf("timed out attempt rows = %d, want 1", got)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.status='sent'`, env.tenantA, SplitLayerStreamPrefix+created.ID); got != 1 {
+			t.Fatalf("sent outbox rows = %d, want 1", got)
+		}
+		lateOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Late After Downtime Epic")})
+		late, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", lateOut, "", false)
+		if aerr != nil || late.Disposition != SplitLayerDispositionDroppedLate {
+			t.Fatalf("late PG result = %+v err=%+v", late, aerr)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, created.ID); got != 0 {
+			t.Fatalf("late PG result node rows = %d, want 0", got)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_batch WHERE id=$1::uuid AND status='failed'`, created.ID); got != 1 {
+			t.Fatalf("failed batch rows after late result = %d, want 1", got)
+		}
+	})
+
 	t.Run("transient retry enqueues a second durable job with prior nodes preserved", func(t *testing.T) {
 		env := newSplitSchedulerPGEnv(t, pool)
 		storyAgent := testUUID(t, 99102)
@@ -221,6 +255,248 @@ func TestPGSplitSchedulerIntegration(t *testing.T) {
 		}
 		if env.writerCalls() != 0 {
 			t.Fatalf("PG retry flow wrote business objects before confirm")
+		}
+	})
+}
+
+// splitPGLinkingTasks emulates the SQL linking contract of
+// service.EnqueueSplitCandidateTask: it binds the attempt row to a new
+// task/run id only when the attempt is still unbound and active. It lets the
+// PG tests reproduce the crash window between task commit and outbox sent.
+type splitPGLinkingTasks struct {
+	pool             *pgxpool.Pool
+	mu               sync.Mutex
+	bound            []string
+	dispatchCalls    int
+	bindThenConflict bool
+}
+
+func (f *splitPGLinkingTasks) DispatchSplitCandidateTask(ctx context.Context, req SplitCandidateTaskRequest) (SplitGenerationStart, *Error) {
+	f.mu.Lock()
+	f.dispatchCalls++
+	conflict := f.bindThenConflict
+	f.mu.Unlock()
+	taskID := uuid.NewString()
+	tag, err := f.pool.Exec(ctx, `UPDATE collab.split_attempt
+		SET task_id = $1::uuid, run_id = $1::uuid, rev = rev + 1, updated_at = now()
+		WHERE id = $2::uuid AND tenant_id = $3::uuid AND batch_id = $4::uuid
+		  AND step = $5 AND attempt = $6 AND task_id IS NULL AND status IN ('pending', 'running')`,
+		taskID, req.AttemptID, req.TenantID, req.BatchID, req.Step, req.Attempt)
+	if err != nil {
+		return SplitGenerationStart{}, ErrInternal()
+	}
+	if tag.RowsAffected() != 1 {
+		return SplitGenerationStart{}, newError(http.StatusConflict, CodeRevConflict, "split attempt is no longer linkable", "")
+	}
+	f.mu.Lock()
+	f.bound = append(f.bound, taskID)
+	f.mu.Unlock()
+	if conflict {
+		return SplitGenerationStart{}, newError(http.StatusConflict, CodeRevConflict, "split attempt is no longer linkable", "")
+	}
+	return SplitGenerationStart{TaskID: taskID, RunID: taskID}, nil
+}
+
+func (f *splitPGLinkingTasks) Bound() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.bound...)
+}
+
+func (f *splitPGLinkingTasks) setBindThenConflict(v bool) {
+	f.mu.Lock()
+	f.bindThenConflict = v
+	f.mu.Unlock()
+}
+
+func splitPGOutboxState(t *testing.T, pool *pgxpool.Pool, ctx context.Context, jobID string) (status string, attempt int) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `SELECT status, attempt FROM collab.outbox WHERE id=$1::uuid AND destination=$2`, jobID, SplitGenerateOutboxDestination).Scan(&status, &attempt); err != nil {
+		t.Fatalf("load outbox state: %v", err)
+	}
+	return status, attempt
+}
+
+func TestPGSplitSchedulerLeaseRecoveryIntegration(t *testing.T) {
+	pool, ctx := newTemplateIntegrationPool(t)
+
+	t.Run("lease redelivery recovers bound task without duplicate task or duplicate result", func(t *testing.T) {
+		env := newSplitSchedulerPGEnv(t, pool)
+		pgTasks := &splitPGLinkingTasks{pool: pool}
+		env.sched.Tasks = pgTasks
+		created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+
+		n, derr := env.sched.DispatchPending(ctx, 10)
+		if derr != nil || n != 1 {
+			t.Fatalf("first dispatch = %d err=%+v", n, derr)
+		}
+		if got := pgTasks.Bound(); len(got) != 1 {
+			t.Fatalf("first dispatch bound tasks = %v, want 1", got)
+		}
+		first := env.getBatch(t, created.ID)
+		attempt := first.Attempts[0]
+		if attempt.TaskID == "" || attempt.RunID == "" || attempt.Status != SplitAttemptStatusRunning {
+			t.Fatalf("first attempt = %+v", attempt)
+		}
+		// Simulate a crash after task/run commit but before outbox was marked
+		// sent: the outbox is still leased (expired) and the attempt row is
+		// pending with task_id/run_id already bound.
+		if _, err := pool.Exec(ctx, `UPDATE collab.outbox o
+			SET status='leased', lease=$1, attempt=1, rev=o.rev+1
+			FROM collab.event e
+			WHERE e.id=o.event_id AND e.tenant_id=$2::uuid AND e.stream=$3`,
+			env.clock.Add(-time.Second), env.tenantA, SplitLayerStreamPrefix+created.ID); err != nil {
+			t.Fatalf("reset outbox for redelivery: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE collab.split_attempt SET status='pending', updated_at=now() WHERE batch_id=$1::uuid AND step='epic' AND attempt=1`, created.ID); err != nil {
+			t.Fatalf("reset attempt pending: %v", err)
+		}
+		var outboxID string
+		if err := pool.QueryRow(ctx, `SELECT o.id::text FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id
+			WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND e.payload->>'step'='epic' AND (e.payload->>'attempt')::int=1`,
+			env.tenantA, SplitLayerStreamPrefix+created.ID).Scan(&outboxID); err != nil {
+			t.Fatalf("load outbox id: %v", err)
+		}
+
+		n, derr = env.sched.DispatchPending(ctx, 10)
+		if derr != nil || n != 0 {
+			t.Fatalf("redelivery dispatch = %d err=%+v, want 0 new task dispatches", n, derr)
+		}
+		if got := pgTasks.Bound(); len(got) != 1 || got[0] != attempt.TaskID {
+			t.Fatalf("redelivery bound tasks = %v, want only %s", got, attempt.TaskID)
+		}
+		if status, tries := splitPGOutboxState(t, pool, ctx, outboxID); status != "sent" || tries != 2 {
+			t.Fatalf("outbox after redelivery = status:%s attempt:%d, want sent/2", status, tries)
+		}
+		after := env.getBatch(t, created.ID)
+		if after.Status != SplitBatchStatusGenerating || after.Attempts[0].Status != SplitAttemptStatusRunning ||
+			after.Attempts[0].TaskID != attempt.TaskID || len(after.Attempts) != 1 {
+			t.Fatalf("batch after redelivery = status:%s attempts:%+v", after.Status, after.Attempts)
+		}
+
+		epicOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+			splitCandidateItem(SplitOrphanSource, "Recovered Epic One"),
+			splitCandidateItem(SplitOrphanSource, "Recovered Epic Two"),
+		})
+		saved, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || saved.Disposition != SplitLayerDispositionSaved || saved.LayerNodes != 2 {
+			t.Fatalf("first result = %+v err=%+v", saved, aerr)
+		}
+		dup, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || dup.Disposition != SplitLayerDispositionDroppedDuplicate {
+			t.Fatalf("duplicate result = %+v err=%+v", dup, aerr)
+		}
+		final := env.getBatch(t, created.ID)
+		if final.Status != SplitBatchStatusReview || len(final.Nodes) != 2 || env.writerCalls() != 0 {
+			t.Fatalf("final batch = status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, created.ID); got != 2 {
+			t.Fatalf("persisted node rows = %d, want 2", got)
+		}
+	})
+
+	t.Run("double consumer out of order honors lease fence and adopts result once", func(t *testing.T) {
+		env := newSplitSchedulerPGEnv(t, pool)
+		pgTasks := &splitPGLinkingTasks{pool: pool}
+		env.sched.Tasks = pgTasks
+		created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+		queue := NewPGSplitLayerQueue(pool)
+		t0 := *env.clock
+		jobs1, qerr := queue.ClaimSplitLayers(ctx, t0, time.Minute, 10)
+		if qerr != nil || len(jobs1) != 1 || jobs1[0].QueueTries != 1 {
+			t.Fatalf("first claim = %+v err=%+v", jobs1, qerr)
+		}
+		job1 := jobs1[0]
+		env.advance(61 * time.Second)
+		t1 := *env.clock
+		jobs2, qerr := queue.ClaimSplitLayers(ctx, t1, time.Minute, 10)
+		if qerr != nil || len(jobs2) != 1 || jobs2[0].ID != job1.ID || jobs2[0].QueueTries != 2 {
+			t.Fatalf("second claim = %+v err=%+v", jobs2, qerr)
+		}
+		job2 := jobs2[0]
+		// Stale consumer 1 finishes dispatch after consumer 2 took the lease.
+		env.sched.dispatchJob(ctx, job1, t1)
+		if got := pgTasks.Bound(); len(got) != 1 {
+			t.Fatalf("stale dispatch bound tasks = %v, want 1", got)
+		}
+		taskID := pgTasks.Bound()[0]
+		// Old callbacks for lease version 1 must be rejected and must not alter
+		// the row still leased by version 2.
+		if cerr := queue.CompleteSplitLayer(ctx, job1.ID, 1); cerr == nil {
+			t.Fatalf("stale complete succeeded")
+		}
+		if ferr := queue.FailSplitLayer(ctx, job1.ID, "STALE", time.Time{}, 1); ferr == nil {
+			t.Fatalf("stale fail succeeded")
+		}
+		if status, tries := splitPGOutboxState(t, pool, ctx, job1.ID); status != "leased" || tries != 2 {
+			t.Fatalf("outbox after stale callbacks = status:%s attempt:%d, want leased/2", status, tries)
+		}
+		// Current consumer 2 recovers the task bound by consumer 1 instead of
+		// enqueueing a second one, and completes its own lease.
+		env.sched.dispatchJob(ctx, job2, t1)
+		if got := pgTasks.Bound(); len(got) != 1 || got[0] != taskID {
+			t.Fatalf("current consumer bound tasks = %v, want only %s", got, taskID)
+		}
+		if status, tries := splitPGOutboxState(t, pool, ctx, job2.ID); status != "sent" || tries != 2 {
+			t.Fatalf("outbox after current consumer = status:%s attempt:%d, want sent/2", status, tries)
+		}
+		current := env.getBatch(t, created.ID)
+		if current.Status != SplitBatchStatusGenerating || current.Attempts[0].TaskID != taskID ||
+			current.Attempts[0].Status != SplitAttemptStatusRunning {
+			t.Fatalf("batch after out-of-order dispatch = status:%s attempts:%+v", current.Status, current.Attempts)
+		}
+
+		epicOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+			splitCandidateItem(SplitOrphanSource, "One Result Epic"),
+		})
+		saved, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || saved.Disposition != SplitLayerDispositionSaved || saved.LayerNodes != 1 {
+			t.Fatalf("result = %+v err=%+v", saved, aerr)
+		}
+		dup, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || dup.Disposition != SplitLayerDispositionDroppedDuplicate {
+			t.Fatalf("duplicate result = %+v err=%+v", dup, aerr)
+		}
+		final := env.getBatch(t, created.ID)
+		if final.Status != SplitBatchStatusReview || len(final.Nodes) != 1 || env.writerCalls() != 0 {
+			t.Fatalf("final batch = status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
+		}
+	})
+
+	t.Run("dispatch link conflict reconciles a task bound by another worker", func(t *testing.T) {
+		env := newSplitSchedulerPGEnv(t, pool)
+		pgTasks := &splitPGLinkingTasks{pool: pool}
+		env.sched.Tasks = pgTasks
+		created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+		queue := NewPGSplitLayerQueue(pool)
+		env.advance(61 * time.Second)
+		jobs, qerr := queue.ClaimSplitLayers(ctx, *env.clock, time.Minute, 10)
+		if qerr != nil || len(jobs) != 1 {
+			t.Fatalf("claim = %+v err=%+v", jobs, qerr)
+		}
+		pgTasks.setBindThenConflict(true)
+		env.sched.dispatchJob(ctx, jobs[0], *env.clock)
+		if got := pgTasks.Bound(); len(got) != 1 {
+			t.Fatalf("conflicting dispatch bound tasks = %v, want 1", got)
+		}
+		current := env.getBatch(t, created.ID)
+		if current.Status != SplitBatchStatusGenerating || len(current.Attempts) != 1 ||
+			current.Attempts[0].Status != SplitAttemptStatusRunning || current.Attempts[0].TaskID != pgTasks.Bound()[0] {
+			t.Fatalf("batch after link conflict = status:%s attempts:%+v", current.Status, current.Attempts)
+		}
+		if status, _ := splitPGOutboxState(t, pool, ctx, jobs[0].ID); status != "dead" {
+			t.Fatalf("outbox after link conflict = %s, want dead", status)
+		}
+		epicOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
+			splitCandidateItem(SplitOrphanSource, "Bound By Peer Epic"),
+		})
+		saved, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || saved.Disposition != SplitLayerDispositionSaved || saved.LayerNodes != 1 {
+			t.Fatalf("result after link conflict = %+v err=%+v", saved, aerr)
+		}
+		final := env.getBatch(t, created.ID)
+		if final.Status != SplitBatchStatusReview || len(final.Nodes) != 1 || env.writerCalls() != 0 {
+			t.Fatalf("final batch after link conflict = status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
 		}
 	})
 }

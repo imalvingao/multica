@@ -825,8 +825,8 @@ func TestSplitSchedulerDropsCancelledSupersededAndMismatchedResults(t *testing.T
 		}
 		created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
 		n, derr := env.sched.DispatchPending(context.Background(), 10)
-		if derr != nil || n != 1 {
-			t.Fatalf("dispatch denied = %d err=%+v", n, derr)
+		if derr != nil || n != 0 {
+			t.Fatalf("dispatch denied = %d err=%+v, want 0 dispatches", n, derr)
 		}
 		if len(env.tasks.Calls()) != 0 {
 			t.Fatalf("revoked layer dispatched a task: %+v", env.tasks.Calls())
@@ -870,4 +870,129 @@ func TestSplitSchedulerOutboxEnqueueRollsBackWithBatch(t *testing.T) {
 	if claims, _ := env.store.ClaimSplitLayers(context.Background(), time.Now().Add(time.Hour), time.Minute, 10); len(claims) != 0 {
 		t.Fatalf("failed batch left outbox jobs behind: %+v", claims)
 	}
+}
+
+func TestSplitSchedulerExpiredJobTimesOutBeforeDispatch(t *testing.T) {
+	env := newSplitSchedulerEnv(t)
+	created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+
+	// Simulate downtime past the per-layer deadline without running the
+	// expiry sweep first: the pending outbox job must time out, not dispatch.
+	env.advance(SplitLayerTimeout + time.Second)
+	n, derr := env.sched.DispatchPending(context.Background(), 10)
+	if derr != nil || n != 0 {
+		t.Fatalf("expired dispatch = %d err=%+v, want 0 dispatches", n, derr)
+	}
+	if calls := env.tasks.Calls(); len(calls) != 0 {
+		t.Fatalf("expired job dispatched tasks: %+v", calls)
+	}
+	got := env.getBatch(t, created.ID)
+	if got.Status != SplitBatchStatusFailed || len(got.Attempts) != 1 || got.Attempts[0].Status != SplitAttemptStatusFailed ||
+		got.Attempts[0].ErrorCode != SplitAttemptErrorTimeout || len(got.Nodes) != 0 {
+		t.Fatalf("batch after expired dispatch = status:%s attempts:%+v nodes:%d", got.Status, got.Attempts, len(got.Nodes))
+	}
+	if len(env.audit.Records()) == 0 {
+		t.Fatalf("missing timeout audit")
+	}
+	foundTimeout := false
+	for _, rec := range env.audit.Records() {
+		if rec.TargetID == created.ID && rec.Metadata["event"] == SplitAuditLayerTimeout {
+			foundTimeout = true
+		}
+	}
+	if !foundTimeout {
+		t.Fatalf("missing layer_timeout audit for expired dispatch")
+	}
+	if got := env.store.state.jobs; len(got) != 1 {
+		t.Fatalf("outbox jobs = %d, want 1", len(got))
+	} else {
+		for _, j := range got {
+			if j.status != "sent" {
+				t.Fatalf("expired outbox job status = %s, want sent", j.status)
+			}
+		}
+	}
+
+	lateOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Late Epic")})
+	late, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", lateOut, "", false)
+	if aerr != nil || late.Disposition != SplitLayerDispositionDroppedLate {
+		t.Fatalf("late result after expired dispatch = %+v err=%+v", late, aerr)
+	}
+	final := env.getBatch(t, created.ID)
+	if final.Status != SplitBatchStatusFailed || len(final.Nodes) != 0 || env.writerCalls() != 0 {
+		t.Fatalf("late result mutated batch: status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
+	}
+}
+
+func TestSplitSchedulerMergedTreePayloadLimit(t *testing.T) {
+	buildCandidates := func(kind string, count int, descLen int, parent func(i int) string, titlePrefix string) string {
+		items := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			item := splitCandidateItem(parent(i), fmt.Sprintf("%s %02d", titlePrefix, i))
+			fields := item["fields"].(map[string]any)
+			fields["description"] = strings.Repeat("x", descLen)
+			items = append(items, item)
+		}
+		return splitCandidateJSON(t, kind, items)
+	}
+	setup := func(t *testing.T) (*splitSchedulerEnv, SplitBatch) {
+		t.Helper()
+		env := newSplitSchedulerEnv(t)
+		steps := []SplitStep{
+			splitAgentStep(SplitKindEpic, env.agentA),
+			splitAgentStep(SplitKindStory, testUUID(t, 99002)),
+		}
+		created, _ := env.createBatch(t, steps, http.StatusAccepted)
+		env.dispatchOne(t)
+		epicOut := buildCandidates(SplitKindEpic, 30, 19000, func(int) string { return SplitOrphanSource }, "Epic")
+		res, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", epicOut, "", false)
+		if aerr != nil || res.Disposition != SplitLayerDispositionSaved || res.LayerNodes != 30 || res.NextStep != SplitKindStory {
+			t.Fatalf("first layer = %+v err=%+v", res, aerr)
+		}
+		env.dispatchOne(t)
+		return env, created
+	}
+
+	t.Run("over limit rejects whole layer and preserves reviewed nodes", func(t *testing.T) {
+		env, created := setup(t)
+		storyOut := buildCandidates(SplitKindStory, 30, 19000, func(i int) string { return fmt.Sprintf("e%d", i+1) }, "Story")
+		res, aerr := env.applyOutput(t, created.ID, SplitKindStory, 1, "succeeded", storyOut, "", false)
+		if aerr != nil || res.Disposition != SplitLayerDispositionFailed || res.Code != SplitAttemptErrorInvalidOutput {
+			t.Fatalf("over-limit result = %+v err=%+v", res, aerr)
+		}
+		got := env.getBatch(t, created.ID)
+		if got.Status != SplitBatchStatusFailed || len(got.Nodes) != 30 || len(got.Attempts) != 2 {
+			t.Fatalf("batch after over-limit = status:%s nodes:%d attempts:%d", got.Status, len(got.Nodes), len(got.Attempts))
+		}
+		for _, node := range got.Nodes {
+			if node.Kind != SplitKindEpic {
+				t.Fatalf("over-limit layer mutated nodes: %+v", node)
+			}
+		}
+		if got.Attempts[1].Status != SplitAttemptStatusFailed || got.Attempts[1].ErrorCode != SplitAttemptErrorInvalidOutput {
+			t.Fatalf("story attempt after over-limit = %+v", got.Attempts[1])
+		}
+		if env.writerCalls() != 0 {
+			t.Fatalf("over-limit layer wrote business objects")
+		}
+		if len(env.store.state.jobs) != 2 {
+			t.Fatalf("over-limit layer enqueued extra jobs: %d", len(env.store.state.jobs))
+		}
+		if len(env.tasks.Calls()) != 2 {
+			t.Fatalf("over-limit layer dispatched extra tasks: %d", len(env.tasks.Calls()))
+		}
+	})
+
+	t.Run("under limit accepts merged tree", func(t *testing.T) {
+		env, created := setup(t)
+		storyOut := buildCandidates(SplitKindStory, 30, 10000, func(i int) string { return fmt.Sprintf("e%d", i+1) }, "Story")
+		res, aerr := env.applyOutput(t, created.ID, SplitKindStory, 1, "succeeded", storyOut, "", false)
+		if aerr != nil || res.Disposition != SplitLayerDispositionSaved || res.LayerNodes != 30 {
+			t.Fatalf("under-limit result = %+v err=%+v", res, aerr)
+		}
+		got := env.getBatch(t, created.ID)
+		if got.Status != SplitBatchStatusReview || len(got.Nodes) != 60 || env.writerCalls() != 0 {
+			t.Fatalf("batch after under-limit = status:%s nodes:%d writes:%d", got.Status, len(got.Nodes), env.writerCalls())
+		}
+	})
 }

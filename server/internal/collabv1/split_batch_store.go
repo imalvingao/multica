@@ -493,8 +493,10 @@ func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, le
 	return out, nil
 }
 
-// CompleteSplitLayer marks a claimed job delivered.
-func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string) *Error {
+// CompleteSplitLayer marks a claimed job delivered. The lease version must
+// still match the current claim so a stalled consumer cannot overwrite a
+// newer lease.
+func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string, leaseVersion int) *Error {
 	if m == nil {
 		return ErrInternal()
 	}
@@ -503,14 +505,18 @@ func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string) *
 	job, ok := m.state.jobs[jobID]
 	if !ok {
 		return ErrNotFound()
+	}
+	if job.status != "leased" || job.tries != leaseVersion {
+		return ErrRevConflict("split layer lease is stale")
 	}
 	job.status = "sent"
 	job.leaseUntil = time.Time{}
 	return nil
 }
 
-// FailSplitLayer marks a job failed; a non-zero retryAt schedules a retry.
-func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, retryAt time.Time) *Error {
+// FailSplitLayer marks a job failed; a non-zero retryAt schedules a retry. The
+// lease version must still match the current claim.
+func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
 	if m == nil {
 		return ErrInternal()
 	}
@@ -519,6 +525,9 @@ func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, re
 	job, ok := m.state.jobs[jobID]
 	if !ok {
 		return ErrNotFound()
+	}
+	if job.status != "leased" || job.tries != leaseVersion {
+		return ErrRevConflict("split layer lease is stale")
 	}
 	job.leaseUntil = time.Time{}
 	if retryAt.IsZero() {
