@@ -14,9 +14,10 @@ import enAgents from "../locales/en/agents.json";
 import enCommon from "../locales/en/common.json";
 import enInbox from "../locales/en/inbox.json";
 import enIssues from "../locales/en/issues.json";
+import enCollabSplit from "../locales/en/collab_split.json";
 import { useIssueSidebarSectionsStore } from "@multica/core/issues/stores/issue-sidebar-sections-store";
 
-export const TEST_RESOURCES = { en: { agents: enAgents, common: enCommon, inbox: enInbox, issues: enIssues } };
+export const TEST_RESOURCES = { en: { agents: enAgents, common: enCommon, inbox: enInbox, issues: enIssues, collab_split: enCollabSplit } };
 
 const mockViewport = vi.hoisted(() => ({ isMobile: false }));
 const mockSidebarPanel = vi.hoisted(() => ({ collapsed: false }));

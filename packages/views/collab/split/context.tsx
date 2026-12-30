@@ -1,44 +1,9 @@
 "use client";
 
-import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { api as defaultApi } from "@multica/core/api";
+import { useMemo, useSyncExternalStore } from "react";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentWorkspace } from "@multica/core/paths";
-import {
-  createSplitClient,
-  type SplitCacheContext,
-  type SplitClient,
-  type SplitScopeQuery,
-} from "@multica/core/collab/split";
-
-const SplitClientContext = createContext<SplitClient | null>(null);
-
-let fallbackClient: SplitClient | null = null;
-
-function getFallbackSplitClient(): SplitClient {
-  if (!fallbackClient) {
-    fallbackClient = createSplitClient(defaultApi);
-  }
-  return fallbackClient;
-}
-
-/** Injects the split client; tests and previews pass an in-memory mock. */
-export function SplitClientProvider({
-  client,
-  children,
-}: {
-  client?: SplitClient;
-  children: ReactNode;
-}) {
-  const value = useMemo(() => client ?? getFallbackSplitClient(), [client]);
-  return (
-    <SplitClientContext.Provider value={value}>{children}</SplitClientContext.Provider>
-  );
-}
-
-export function useSplitClient(): SplitClient {
-  return useContext(SplitClientContext) ?? getFallbackSplitClient();
-}
+import type { SplitQueryContext } from "@multica/core/collab/split";
 
 /** Workspace id without throwing when rendered outside a workspace route. */
 export function useSplitWorkspaceId(): string {
@@ -52,24 +17,9 @@ function useSplitTenantId(wsId: string): string | null {
   return workspace.tenant_id ?? null;
 }
 
-/** Request scope for the current workspace, optionally narrowed to a project. */
-export function useSplitScope(projectId?: string | null): SplitScopeQuery {
-  const wsId = useSplitWorkspaceId();
-  const tenantId = useSplitTenantId(wsId);
-  return useMemo(
-    () => ({
-      scope_kind: "workspace",
-      ...(tenantId ? { tenant_id: tenantId } : {}),
-      workspace_id: wsId,
-      ...(projectId ? { project_id: projectId } : {}),
-    }),
-    [wsId, tenantId, projectId],
-  );
-}
-
 /**
- * Cache context: candidate batches and traces are keyed by user, tenant,
- * workspace, project and version so switching context never reuses another
+ * Cache context: candidate batches, options and traces are keyed by user,
+ * tenant, workspace and project so switching context never reuses another
  * context's draft.
  */
 type AuthStoreLike = {
@@ -90,7 +40,7 @@ function useSplitUserId(): string | null {
   );
 }
 
-export function useSplitCacheContext(projectId?: string | null): SplitCacheContext {
+export function useSplitCacheContext(projectId?: string | null): SplitQueryContext {
   const wsId = useSplitWorkspaceId();
   const tenantId = useSplitTenantId(wsId);
   const userId = useSplitUserId();
@@ -98,9 +48,8 @@ export function useSplitCacheContext(projectId?: string | null): SplitCacheConte
     () => ({
       userId,
       tenantId,
-      workspaceId: wsId,
+      workspaceId: wsId || null,
       projectId: projectId ?? null,
-      version: 1,
     }),
     [userId, tenantId, wsId, projectId],
   );

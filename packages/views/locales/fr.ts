@@ -33,8 +33,8 @@ import frCollabT06 from "./fr/collab_t06.json";
 import frCollabT07 from "./fr/collab_t07.json";
 import frCollabT08 from "./fr/collab_t08.json";
 import frCollabT10 from "./fr/collab_t10.json";
-import frHandovers from "./fr/handovers.json";
 import frCollabSplit from "./fr/collab_split.json";
+import frHandovers from "./fr/handovers.json";
 
 const resources: LocaleResources = {
   docs: frDocs,
@@ -71,8 +71,8 @@ const resources: LocaleResources = {
   collab_t07: frCollabT07,
   collab_t08: frCollabT08,
   collab_t10: frCollabT10,
-  handovers: frHandovers,
   collab_split: frCollabSplit,
+  handovers: frHandovers,
 };
 
 export default resources;

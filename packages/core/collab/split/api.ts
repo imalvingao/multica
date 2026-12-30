@@ -1,323 +1,277 @@
-/**
- * HTTP client for the split-flow endpoints under `/api/collab/v1/split`.
- *
- * Every call goes through the app's ApiClient (auth, tenant/workspace
- * headers, 401 recovery, CSRF). Writes carry an Idempotency-Key and
- * batch/template mutations carry a quoted If-Match revision.
- */
-import { ApiError } from "../../api/errors";
-import type { ApiClient } from "../../api/client";
+import type { ZodType } from "zod";
+import { api } from "../../api";
+import { parseWithFallback } from "../../api/schema";
 import {
-  parseSplitBatch,
-  parseSplitOptions,
-  parseSplitPolicy,
-  parseSplitRetryEvent,
-  parseSplitTrace,
+  SplitBatchSchema,
+  SplitOptionsSchema,
+  SplitTraceSchema,
+  emptySplitBatch,
+  emptySplitOptions,
+  emptySplitTrace,
+  type SplitBatch,
+  type SplitBatchCreateInput,
+  type SplitKind,
+  type SplitNode,
+  type SplitOptions,
+  type SplitSourceKind,
+  type SplitStep,
+  type SplitTraceKind,
+  type SplitTrace,
+  type SplitTreeInput,
 } from "./schema";
-import {
-  createIdempotencyKey,
-  collabQuery,
-  COLLAB_API_BASE,
-} from "../t08/api";
-import type {
-  SplitBatch,
-  SplitBatchWriteOptions,
-  SplitClient,
-  SplitConfirmInput,
-  SplitCreateBatchInput,
-  SplitCreateBatchOptions,
-  SplitErrorInfo,
-  SplitGenerateInput,
-  SplitOptions,
-  SplitOptionsParams,
-  SplitPolicyConfig,
-  SplitPolicyRecord,
-  SplitRetryEventResult,
-  SplitScopeQuery,
-  SplitTrace,
-  SplitTraceParams,
-  SplitUpdateTreeInput,
-} from "./types";
 
-export type SplitHttpClient = Pick<ApiClient, "request">;
+/**
+ * split.v1 client (ARC-MUL-372 §3.3). All requests go through the shared
+ * `ApiClient` so auth, workspace scoping and the structured error envelope
+ * stay identical across web and desktop.
+ */
 
-export class SplitError extends Error {
-  readonly info: SplitErrorInfo;
-  constructor(info: SplitErrorInfo) {
-    super(info.message);
-    this.name = "SplitError";
-    this.info = info;
+export const COLLAB_SPLIT_API_PREFIX = "/api/collab/v1/split";
+
+export interface SplitRequestOptions {
+  tenantId?: string | null;
+  signal?: AbortSignal;
+}
+
+export interface SplitWriteOptions extends SplitRequestOptions {
+  idempotencyKey?: string;
+}
+
+let keyCounter = 0;
+
+/** UUID Idempotency-Key (contract requires UUID for every split write). */
+export function newSplitIdempotencyKey(): string {
+  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
   }
+  keyCounter += 1;
+  const hex = (n: number) => Math.floor(Math.random() * n).toString(16);
+  // RFC 4122 v4 shape fallback for runtimes without crypto.randomUUID.
+  return "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => hex(16));
 }
 
-const RETRYABLE_CODES = new Set([
-  "AGENT_TIMEOUT",
-  "AGENT_FAILED",
-  "AGENT_INVALID_OUTPUT",
-  "RATE_LIMITED",
-  "PORT_UNAVAILABLE",
-]);
-
-/** Map any thrown value to the split-flow error shape. */
-export function toSplitError(err: unknown): SplitErrorInfo {
-  if (err instanceof SplitError) return err.info;
-  if (err instanceof ApiError) {
-    const body =
-      err.body && typeof err.body === "object"
-        ? (err.body as Record<string, unknown>)
-        : {};
-    const code =
-      typeof body.code === "string" && body.code
-        ? body.code
-        : `HTTP_${err.status}`;
-    const message =
-      typeof body.message === "string" && body.message
-        ? body.message
-        : err.message;
-    const field = typeof body.field === "string" && body.field ? body.field : undefined;
-    const traceId =
-      typeof body.trace_id === "string" && body.trace_id ? body.trace_id : undefined;
-    const existingId =
-      typeof body.existing_id === "string" && body.existing_id
-        ? body.existing_id
-        : typeof body.existing_issue_id === "string" && body.existing_issue_id
-          ? body.existing_issue_id
-          : typeof body.issue_id === "string" && body.issue_id
-            ? body.issue_id
-            : undefined;
-    const retryable =
-      typeof body.retryable === "boolean"
-        ? body.retryable
-        : RETRYABLE_CODES.has(code) || err.status >= 500 || err.status === 429;
-    return {
-      code,
-      message,
-      ...(field ? { field } : {}),
-      ...(traceId ? { traceId } : {}),
-      ...(existingId ? { existingId } : {}),
-      retryable,
-      status: err.status,
-    };
-  }
-  if (err instanceof Error) {
-    return { code: "NETWORK", message: err.message, retryable: true, status: 0 };
-  }
-  return { code: "NETWORK", message: String(err), retryable: true, status: 0 };
-}
-
-function jsonInit(method: string, body: unknown, headers: Record<string, string>): RequestInit {
-  return {
-    method,
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify(body),
-  };
-}
-
-function normalizeError(err: unknown): never {
-  const info = toSplitError(err);
-  throw new SplitError(info);
-}
-
-function scopeQuery(scope?: SplitScopeQuery | null): Record<string, unknown> {
-  if (!scope) return {};
-  return {
-    scope_kind: scope.scope_kind ?? undefined,
-    tenant_id: scope.tenant_id ?? undefined,
-    workspace_id: scope.workspace_id ?? undefined,
-    project_id: scope.project_id ?? undefined,
-  };
-}
-
-function quotedRev(rev?: number | null): Record<string, string> {
-  if (rev === undefined || rev === null) return {};
-  return { "If-Match": `"${rev}"` };
+function readHeaders(tenantId: string | null | undefined): Record<string, string> | undefined {
+  return tenantId ? { "X-Tenant-ID": tenantId } : undefined;
 }
 
 function writeHeaders(
-  options: SplitBatchWriteOptions = {},
-  extra: Record<string, string> = {},
+  tenantId: string | null | undefined,
+  options: { idempotencyKey?: string; ifMatch?: number | string } = {},
 ): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Idempotency-Key": options.idempotencyKey ?? newSplitIdempotencyKey(),
+  };
+  if (options.ifMatch !== undefined && options.ifMatch !== null) {
+    headers["If-Match"] = String(options.ifMatch);
+  }
+  if (tenantId) headers["X-Tenant-ID"] = tenantId;
+  return headers;
+}
+
+function parseRead<T>(raw: unknown, schema: ZodType<T>, fallback: T, endpoint: string): T {
+  return parseWithFallback<T>(raw, schema, fallback, { endpoint });
+}
+
+function parseWrite<T>(raw: unknown, schema: ZodType<T>, endpoint: string): T {
+  try {
+    return schema.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Malformed response from ${endpoint}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+function withQuery(path: string, params?: Record<string, string | number | undefined>): string {
+  if (!params) return path;
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function quotedRev(rev: number): string {
+  return `"${rev}"`;
+}
+
+/** Strip client-only markers and clone mutable arrays/objects before sending. */
+export function wireSplitNode(node: SplitNode): Record<string, unknown> {
+  const fields = node.fields;
   return {
-    "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
-    ...quotedRev(options.rev),
-    ...extra,
+    local_id: node.local_id,
+    parent_local_id: node.parent_local_id ?? null,
+    kind: node.kind,
+    reason: node.reason ?? "",
+    fields: {
+      title: fields.title,
+      description: fields.description,
+      criteria: [...fields.criteria],
+      type: fields.type ?? null,
+      priority: fields.priority ?? null,
+      owner: fields.owner ? { type: fields.owner.type, id: fields.owner.id } : null,
+      followers: [...fields.followers],
+      solution_refs: [...fields.solution_refs],
+      custom: { ...fields.custom },
+      comment: fields.comment ?? null,
+    },
   };
 }
 
-export function createSplitClient(http: SplitHttpClient): SplitClient {
-  const base = `${COLLAB_API_BASE}/split`;
+function wireSteps(steps: SplitStep[]): Array<{ kind: SplitKind; agent_id: string | null }> {
+  return steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null }));
+}
 
-  async function requestJson<T>(
-    url: string,
-    init: RequestInit | undefined,
-    parse: (raw: unknown, endpoint: string) => T,
-    endpoint: string,
-  ): Promise<T> {
-    try {
-      const raw = await http.request(url, init);
-      return parse(raw, endpoint);
-    } catch (err) {
-      normalizeError(err);
-    }
-  }
-
+function wireTreeBody(input: SplitTreeInput): Record<string, unknown> {
   return {
-    async getOptions(params: SplitOptionsParams): Promise<SplitOptions> {
-      const query = collabQuery({
-        ...scopeQuery(params.scope),
-        kind: params.sourceKind,
-        id: params.sourceId,
-        ...(params.existingPrimaryId
-          ? { existing_primary_id: params.existingPrimaryId }
-          : {}),
-      });
-      return requestJson(
-        `${base}/options${query}`,
-        undefined,
-        parseSplitOptions,
-        "GET /split/options",
-      );
-    },
+    nodes: input.nodes.map(wireSplitNode),
+    steps: wireSteps(input.steps),
+    include_children: input.include_children,
+  };
+}
 
-    async createBatch(
-      input: SplitCreateBatchInput,
-      options: SplitCreateBatchOptions = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches${query}`,
-        jsonInit(
-          "POST",
-          input,
-          writeHeaders({ idempotencyKey: options.idempotencyKey }),
-        ),
-        parseSplitBatch,
-        "POST /split/batches",
-      );
-    },
+function wireCreateBody(input: SplitBatchCreateInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    source: { kind: input.source.kind, id: input.source.id, rev: input.source.rev },
+    snapshot_hash: input.snapshot_hash,
+    steps: wireSteps(input.steps),
+    include_children: input.include_children,
+  };
+  if (input.existing_primary_id) body.existing_primary_id = input.existing_primary_id;
+  return body;
+}
 
-    async getBatch(
-      id: string,
-      options: { scope?: SplitScopeQuery | null } = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches/${encodeURIComponent(id)}${query}`,
-        undefined,
-        parseSplitBatch,
-        "GET /split/batches/{id}",
-      );
-    },
+function batchPath(id: string, suffix = ""): string {
+  return `${COLLAB_SPLIT_API_PREFIX}/batches/${encodeURIComponent(id)}${suffix}`;
+}
 
-    async updateTree(
-      id: string,
-      input: SplitUpdateTreeInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches/${encodeURIComponent(id)}/tree${query}`,
-        jsonInit("PUT", input, writeHeaders(options)),
-        parseSplitBatch,
-        "PUT /split/batches/{id}/tree",
-      );
-    },
+export const collabSplitApi = {
+  async getOptions(
+    kind: SplitSourceKind,
+    id: string,
+    options?: SplitRequestOptions & { existingPrimaryId?: string | null },
+  ): Promise<SplitOptions> {
+    const raw = await api.request(
+      withQuery(`${COLLAB_SPLIT_API_PREFIX}/options`, {
+        kind,
+        id,
+        existing_primary_id: options?.existingPrimaryId ?? undefined,
+      }),
+      { signal: options?.signal, headers: readHeaders(options?.tenantId) },
+    );
+    return parseRead(
+      raw,
+      SplitOptionsSchema,
+      emptySplitOptions(),
+      "GET /api/collab/v1/split/options",
+    );
+  },
 
-    async generate(
-      id: string,
-      input: SplitGenerateInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches/${encodeURIComponent(id)}/generate${query}`,
-        jsonInit("POST", input, writeHeaders(options)),
-        parseSplitBatch,
-        "POST /split/batches/{id}/generate",
-      );
-    },
+  async createBatch(
+    input: SplitBatchCreateInput,
+    options?: SplitWriteOptions,
+  ): Promise<SplitBatch> {
+    const raw = await api.request(`${COLLAB_SPLIT_API_PREFIX}/batches`, {
+      method: "POST",
+      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      body: JSON.stringify(wireCreateBody(input)),
+      signal: options?.signal,
+    });
+    return parseWrite(raw, SplitBatchSchema, "POST /api/collab/v1/split/batches");
+  },
 
-    async cancel(
-      id: string,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches/${encodeURIComponent(id)}/cancel${query}`,
-        jsonInit("POST", {}, writeHeaders(options)),
-        parseSplitBatch,
-        "POST /split/batches/{id}/cancel",
-      );
-    },
+  async getBatch(id: string, options?: SplitRequestOptions): Promise<SplitBatch> {
+    const raw = await api.request(batchPath(id), {
+      signal: options?.signal,
+      headers: readHeaders(options?.tenantId),
+    });
+    return parseRead(
+      raw,
+      SplitBatchSchema,
+      emptySplitBatch(id),
+      "GET /api/collab/v1/split/batches/{b}",
+    );
+  },
 
-    async confirm(
-      id: string,
-      input: SplitConfirmInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      const query = collabQuery(scopeQuery(options.scope));
-      return requestJson(
-        `${base}/batches/${encodeURIComponent(id)}/confirm${query}`,
-        jsonInit("POST", input, writeHeaders(options)),
-        parseSplitBatch,
-        "POST /split/batches/{id}/confirm",
-      );
-    },
+  async putTree(
+    id: string,
+    input: SplitTreeInput,
+    options: SplitWriteOptions & { rev: number },
+  ): Promise<SplitBatch> {
+    const raw = await api.request(batchPath(id, "/tree"), {
+      method: "PUT",
+      headers: writeHeaders(options.tenantId, {
+        idempotencyKey: options.idempotencyKey,
+        ifMatch: quotedRev(options.rev),
+      }),
+      body: JSON.stringify(wireTreeBody(input)),
+      signal: options.signal,
+    });
+    return parseWrite(raw, SplitBatchSchema, "PUT /api/collab/v1/split/batches/{b}/tree");
+  },
 
-    async getTrace(params: SplitTraceParams): Promise<SplitTrace> {
-      const query = collabQuery({
-        ...scopeQuery(params.scope),
+  async generate(
+    id: string,
+    input: { step: SplitKind; retry_of?: number },
+    options?: SplitWriteOptions,
+  ): Promise<SplitBatch> {
+    const body: Record<string, unknown> = { step: input.step };
+    if (input.retry_of !== undefined) body.retry_of = input.retry_of;
+    const raw = await api.request(batchPath(id, "/generate"), {
+      method: "POST",
+      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      body: JSON.stringify(body),
+      signal: options?.signal,
+    });
+    return parseWrite(raw, SplitBatchSchema, "POST /api/collab/v1/split/batches/{b}/generate");
+  },
+
+  async cancel(id: string, options?: SplitWriteOptions): Promise<SplitBatch> {
+    const raw = await api.request(batchPath(id, "/cancel"), {
+      method: "POST",
+      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      body: JSON.stringify({}),
+      signal: options?.signal,
+    });
+    return parseWrite(raw, SplitBatchSchema, "POST /api/collab/v1/split/batches/{b}/cancel");
+  },
+
+  async confirm(
+    id: string,
+    input: { tree_hash: string; snapshot_hash: string },
+    options?: SplitWriteOptions,
+  ): Promise<SplitBatch> {
+    const raw = await api.request(batchPath(id, "/confirm"), {
+      method: "POST",
+      headers: writeHeaders(options?.tenantId, { idempotencyKey: options?.idempotencyKey }),
+      body: JSON.stringify({ tree_hash: input.tree_hash, snapshot_hash: input.snapshot_hash }),
+      signal: options?.signal,
+    });
+    return parseWrite(raw, SplitBatchSchema, "POST /api/collab/v1/split/batches/{b}/confirm");
+  },
+
+  async getTrace(
+    params: { kind: SplitTraceKind; id: string; cursor?: string },
+    options?: SplitRequestOptions,
+  ): Promise<SplitTrace> {
+    const raw = await api.request(
+      withQuery(`${COLLAB_SPLIT_API_PREFIX}/trace`, {
         kind: params.kind,
         id: params.id,
-        cursor: params.cursor ?? undefined,
-        limit: params.limit ?? undefined,
-      });
-      return requestJson(
-        `${base}/trace${query}`,
-        undefined,
-        parseSplitTrace,
-        "GET /split/trace",
-      );
-    },
+        cursor: params.cursor,
+      }),
+      { signal: options?.signal, headers: readHeaders(options?.tenantId) },
+    );
+    return parseRead(
+      raw,
+      SplitTraceSchema,
+      emptySplitTrace(),
+      "GET /api/collab/v1/split/trace",
+    );
+  },
+};
 
-    async getPolicy(templateId: string): Promise<SplitPolicyRecord> {
-      return requestJson(
-        `${COLLAB_API_BASE}/templates/${encodeURIComponent(templateId)}/split-policy`,
-        undefined,
-        parseSplitPolicy,
-        "GET /templates/{id}/split-policy",
-      );
-    },
-
-    async putPolicy(
-      templateId: string,
-      config: SplitPolicyConfig,
-      options: { rev?: number | null; idempotencyKey?: string } = {},
-    ): Promise<SplitPolicyRecord> {
-      return requestJson(
-        `${COLLAB_API_BASE}/templates/${encodeURIComponent(templateId)}/split-policy`,
-        jsonInit(
-          "PUT",
-          { config },
-          writeHeaders({ rev: options.rev, idempotencyKey: options.idempotencyKey }),
-        ),
-        parseSplitPolicy,
-        "PUT /templates/{id}/split-policy",
-      );
-    },
-
-    async retryEvent(
-      eventId: string,
-      options: { idempotencyKey?: string } = {},
-    ): Promise<SplitRetryEventResult> {
-      return requestJson(
-        `${base}/events/${encodeURIComponent(eventId)}/retry`,
-        jsonInit("POST", {}, {
-          "Idempotency-Key": options.idempotencyKey ?? createIdempotencyKey(),
-        }),
-        parseSplitRetryEvent,
-        "POST /split/events/{id}/retry",
-      );
-    },
-  };
-}
+export type CollabSplitApi = typeof collabSplitApi;

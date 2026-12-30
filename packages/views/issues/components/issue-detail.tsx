@@ -19,6 +19,7 @@ import { Virtuoso, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { useDefaultLayout } from "react-resizable-panels";
 import { AppLink, useBackOrReplace } from "../../navigation";
 import { IssueRelationsSection } from "./issue-blockers";
+import { SplitIssueSourceCard } from "../../collab/split/issue-source-card";
 import { IssueDuplicateBanner, isDuplicateIssue } from "./issue-duplicates";
 import { IssueStandbyBanner } from "./issue-standby-banner";
 import {
@@ -5002,6 +5003,8 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
               />
             </div>
           )}
+
+          <SplitIssueSourceCard issueId={id} className="mt-5" />
 
           {issue.source_context && (
             <SourceContextBadge

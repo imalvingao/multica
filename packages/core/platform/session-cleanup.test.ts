@@ -108,18 +108,18 @@ describe("clearClientSessionData", () => {
   it("clears every split query cache before the blanket cache wipe", () => {
     const storage = makeStorage();
     const queryClient = new QueryClient();
-    const ctxA = { tenantId: "t1", workspaceId: "ws-1", projectId: null, userId: "u1", version: 1 };
-    const ctxB = { tenantId: "t2", workspaceId: "ws-2", projectId: "p2", userId: "u2", version: 1 };
+    const ctxA = { tenantId: "t1", workspaceId: "ws-1", projectId: null, userId: "u1" };
+    const ctxB = { tenantId: "t2", workspaceId: "ws-2", projectId: "p2", userId: "u2" };
     queryClient.setQueryData(splitKeys.options(ctxA, "requirement", "req-1"), { allowed: true });
     queryClient.setQueryData(splitKeys.batch(ctxA, "batch-1"), { id: "batch-1", nodes: [] });
     queryClient.setQueryData(splitKeys.trace(ctxB, "issue", "issue-1"), { nodes: [] });
-    queryClient.setQueryData(splitKeys.policy(ctxB, "tpl-1"), { rev: 1 });
+    queryClient.setQueryData(splitKeys.options(ctxB, "story", "story-1", "issue-1"), { allowed: true });
     const removeSpy = vi.spyOn(queryClient, "removeQueries");
 
     clearClientSessionData(queryClient, storage);
 
-    expect(removeSpy).toHaveBeenCalledWith({ queryKey: splitKeys.root });
-    expect(queryClient.getQueryCache().findAll({ queryKey: splitKeys.root })).toHaveLength(0);
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: splitKeys.all() });
+    expect(queryClient.getQueryCache().findAll({ queryKey: splitKeys.all() })).toHaveLength(0);
   });
 
   it("clears the active tenant context and persisted tenant id through the registered hook", () => {

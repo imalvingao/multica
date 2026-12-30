@@ -5,7 +5,7 @@ import {
   splitBlockerFixKind,
   splitBlockerFixKinds,
   splitEligibilityHidden,
-} from "./logic";
+} from "./eligibility";
 
 describe("split eligibility blockers", () => {
   it("hides unreadable or out-of-scope sources", () => {
@@ -23,13 +23,13 @@ describe("split eligibility blockers", () => {
 
   it("maps blockers to review, handover, baseline and template fix destinations", () => {
     expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "state" })).toBe("review");
-    expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED" })).toBe("review");
+    expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "" })).toBe("review");
     expect(splitBlockerFixKind({ code: "NOT_RD_ALLOWED", field: "template" })).toBe("template");
     expect(splitBlockerFixKind({ code: "HANDOVER_PENDING", field: "handover" })).toBe("handover");
     expect(splitBlockerFixKind({ code: "BASELINE_REQUIRED", field: "baseline" })).toBe("baseline");
     expect(splitBlockerFixKind({ code: "BASELINE_CHANGED", field: "baseline" })).toBe("baseline");
     for (const code of ["ARCHIVED", "ROLE_UNMAPPED", "SOLUTION_REQUIRED", "ALREADY_LINKED", "OTHER"]) {
-      expect(splitBlockerFixKind({ code })).toBeNull();
+      expect(splitBlockerFixKind({ code, field: "" })).toBeNull();
     }
   });
 
@@ -42,7 +42,7 @@ describe("split eligibility blockers", () => {
         { code: "NOT_RD_ALLOWED", field: "state" },
         { code: "NOT_RD_ALLOWED", field: "template" },
         { code: "ARCHIVED", field: "source" },
-        { code: "UNKNOWN_CODE" },
+        { code: "UNKNOWN_CODE", field: "" },
       ]),
     ).toEqual(["review", "handover", "baseline", "template"]);
   });
