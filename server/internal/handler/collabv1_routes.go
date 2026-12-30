@@ -82,8 +82,9 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
 	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
+	handoverStore := collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter)
 	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
-		Handovers:    collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter),
+		Handovers:    handoverStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
@@ -146,6 +147,20 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
 		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
+	})
+	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
+		Requirements: reqStore,
+		Templates:    templateStore,
+		Reviews:      reviewStore,
+		Baselines:    baselineStore,
+		Handovers:    handoverStore,
+		Epics:        epicStore,
+		Stories:      storyStore,
+		Solutions:    solutionStore,
+		Policies:     collabv1.NewPGSplitPolicyReader(h.DB),
+		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
+		Titles:       collabv1.NewPGSplitIssueTitleResolver(h.DB),
+		Audit:        auditSink,
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()

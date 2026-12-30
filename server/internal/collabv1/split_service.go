@@ -1,0 +1,286 @@
+package collabv1
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+// SplitDeps aggregates the stores and ports used by the split eligibility,
+// directory and guard surface. B7 mounts the read-only options endpoint; later
+// split slices add write endpoints over the same service.
+type SplitDeps struct {
+	Requirements  RequirementStore
+	Templates     TemplateStore
+	Reviews       ReviewStore
+	Baselines     BaselineStore
+	Handovers     HandoverStore
+	Epics         EpicStore
+	Stories       StoryStore
+	Solutions     SolutionStore
+	Policies      SplitPolicyReader
+	Agents        SplitAgentDirectory
+	Titles        SplitTitleResolver
+	Capability    SplitAgentCapabilityChecker
+	IssueProjects SplitIssueProjectGuard
+	BannedAgents  []string
+	BannedGroups  []string
+	// WorkspaceDefaultAgents optionally maps a split layer kind (epic, story,
+	// issue) to a workspace default Agent id. Explicit step selection wins,
+	// then the template split policy, then this workspace default, and finally
+	// manual prefill when nothing is eligible.
+	WorkspaceDefaultAgents map[string]string
+	// IssueSupported reports whether the atomic issue/sub_issue creation port
+	// is wired. Nil disables issue layers (manual_allowed=false and
+	// PORT_UNAVAILABLE on write).
+	IssueSupported func() bool
+	Audit          AuditSink
+	Now            func() time.Time
+}
+
+// SplitService owns the split options read model and the shared eligibility,
+// directory and authorization guard used by all split flows.
+type SplitService struct {
+	Requirements           RequirementStore
+	Templates              TemplateStore
+	Reviews                ReviewStore
+	Baselines              BaselineStore
+	Handovers              HandoverStore
+	Epics                  EpicStore
+	Stories                StoryStore
+	Solutions              SolutionStore
+	Policies               SplitPolicyReader
+	Agents                 SplitAgentDirectory
+	Titles                 SplitTitleResolver
+	Capability             SplitAgentCapabilityChecker
+	IssueProjects          SplitIssueProjectGuard
+	WorkspaceDefaultAgents map[string]string
+	IssueSupported         func() bool
+	Audit                  AuditSink
+	Now                    func() time.Time
+
+	guard    *SplitGuard
+	resolver *SplitEligibilityResolver
+	authz    *Authorizer
+}
+
+// NewSplitService builds the split service from dependency ports.
+func NewSplitService(deps SplitDeps) *SplitService {
+	svc := &SplitService{
+		Requirements:           deps.Requirements,
+		Templates:              deps.Templates,
+		Reviews:                deps.Reviews,
+		Baselines:              deps.Baselines,
+		Handovers:              deps.Handovers,
+		Epics:                  deps.Epics,
+		Stories:                deps.Stories,
+		Solutions:              deps.Solutions,
+		Policies:               deps.Policies,
+		Agents:                 deps.Agents,
+		Titles:                 deps.Titles,
+		Capability:             deps.Capability,
+		IssueProjects:          deps.IssueProjects,
+		WorkspaceDefaultAgents: cloneStringMap(deps.WorkspaceDefaultAgents),
+		IssueSupported:         deps.IssueSupported,
+		Audit:                  deps.Audit,
+		Now:                    deps.Now,
+	}
+	if svc.Audit == nil {
+		svc.Audit = NopAuditSink{}
+	}
+	if svc.Now == nil {
+		svc.Now = time.Now
+	}
+	svc.resolver = &SplitEligibilityResolver{
+		Requirements: svc.Requirements,
+		Templates:    svc.Templates,
+		Reviews:      svc.Reviews,
+		Baselines:    svc.Baselines,
+		Handovers:    svc.Handovers,
+		Epics:        svc.Epics,
+		Stories:      svc.Stories,
+		Solutions:    svc.Solutions,
+		Policies:     svc.Policies,
+		Titles:       svc.Titles,
+	}
+	svc.guard = &SplitGuard{
+		Resolver:      svc.resolver,
+		Directory:     svc.Agents,
+		Capability:    svc.Capability,
+		IssueProjects: svc.IssueProjects,
+		BannedAgents:  append([]string{}, deps.BannedAgents...),
+		BannedGroups:  append([]string{}, deps.BannedGroups...),
+	}
+	return svc
+}
+
+// Guard returns the shared split guard; later slices mount additional routes
+// on the same service and reuse this guard.
+func (s *SplitService) Guard() *SplitGuard { return s.guard }
+
+// Resolver returns the shared eligibility resolver.
+func (s *SplitService) Resolver() *SplitEligibilityResolver { return s.resolver }
+
+// SetAuthorizer binds the mounted ScopePort to the service guard and resolver.
+// It is called by RegisterSplitRoutes and by tests mounting the service.
+func (s *SplitService) SetAuthorizer(a *Authorizer) {
+	s.authz = a
+	if s.guard != nil {
+		s.guard.Authz = a
+	}
+	if s.resolver != nil {
+		s.resolver.Authz = a
+	}
+	if a != nil {
+		if a.Audit != nil && s.Audit == nil {
+			s.Audit = a.Audit
+		}
+		if a.Now != nil {
+			s.Now = a.Now
+		}
+	}
+}
+
+func (s *SplitService) issueSupported() bool {
+	return s != nil && s.IssueSupported != nil && s.IssueSupported()
+}
+
+// Options evaluates split eligibility for a requirement, epic, or story and
+// returns blockers, trusted prefill, selectable layers with default Agents,
+// existing downstream children and the canonical snapshot hash.
+func (s *SplitService) Options(ctx context.Context, ident Identity, kind, sourceID string, requested Scope) (*SplitOptionsResponse, *Error) {
+	if s == nil || s.resolver == nil || s.guard == nil {
+		return nil, ErrInternal()
+	}
+	kind = strings.TrimSpace(kind)
+	sourceID = strings.TrimSpace(sourceID)
+	base, err := s.resolver.LoadBase(ctx, ident, kind, sourceID)
+	if err != nil {
+		if err.Code == CodeNotFound {
+			s.guard.AuditMissingSource(ctx, ident, kind, sourceID)
+		}
+		return nil, err
+	}
+	if err := s.guard.AuthorizeSourceRead(ctx, ident, &base, requested); err != nil {
+		return nil, err
+	}
+	src, err := s.resolver.Evaluate(ctx, ident, base)
+	if err != nil {
+		return nil, err
+	}
+	eligible, err := s.guard.EligibleAgents(ctx, ident, src)
+	if err != nil {
+		return nil, err
+	}
+	blockers := append([]SplitBlocker{}, src.Blockers...)
+	if blockers == nil {
+		blockers = []SplitBlocker{}
+	}
+	existing := append([]SplitExisting{}, src.Existing...)
+	if existing == nil {
+		existing = []SplitExisting{}
+	}
+	resp := &SplitOptionsResponse{
+		Allowed:      len(blockers) == 0,
+		Blockers:     blockers,
+		SourceRev:    src.Rev,
+		BaselineID:   src.BaselineID,
+		SnapshotHash: src.SnapshotHash,
+		Steps:        s.optionsSteps(src, eligible),
+		Prefill:      splitPrefillMap(src.Prefill),
+		Existing:     existing,
+		PolicyRev:    src.PolicyRev,
+	}
+	return resp, nil
+}
+
+func (s *SplitService) optionsSteps(src *SplitResolvedSource, eligible []SplitAgentCandidate) []SplitOptionStep {
+	if src == nil {
+		return []SplitOptionStep{}
+	}
+	issueSupported := s.issueSupported()
+	chain := []string{}
+	switch src.Kind {
+	case SplitSourceRequirement:
+		chain = []string{SplitKindEpic, SplitKindStory, SplitKindIssue}
+	case SplitSourceEpic:
+		chain = []string{SplitKindStory, SplitKindIssue}
+	case SplitSourceStory:
+		if src.ExistingPrimaryID != "" {
+			chain = []string{SplitKindSubIssue}
+		} else {
+			chain = []string{SplitKindIssue}
+		}
+	}
+	steps := make([]SplitOptionStep, 0, len(chain))
+	for _, kind := range chain {
+		manual := true
+		if kind == SplitKindIssue || kind == SplitKindSubIssue {
+			manual = issueSupported
+		}
+		var defaultAgent *string
+		if manual {
+			defaultAgent = splitResolveDefaultAgent(kind, src.Policy, eligible, s.WorkspaceDefaultAgents)
+		}
+		steps = append(steps, SplitOptionStep{Kind: kind, DefaultAgentID: defaultAgent, ManualAllowed: manual})
+	}
+	return steps
+}
+
+func splitResolveDefaultAgent(kind string, policy SplitPolicyConfig, eligible []SplitAgentCandidate, workspaceDefaults map[string]string) *string {
+	var configured *string
+	switch kind {
+	case SplitKindEpic:
+		configured = policy.Agents.Epic
+	case SplitKindStory:
+		configured = policy.Agents.Story
+	case SplitKindIssue:
+		configured = policy.Agents.Issue
+	}
+	if configured != nil {
+		if _, ok := FindSplitAgent(eligible, *configured); ok {
+			id := *configured
+			return &id
+		}
+	}
+	if fallback := strings.TrimSpace(workspaceDefaults[kind]); fallback != "" {
+		if _, ok := FindSplitAgent(eligible, fallback); ok {
+			id := fallback
+			return &id
+		}
+	}
+	return nil
+}
+
+func splitPrefillMap(fields SplitNodeFields) map[string]any {
+	criteria := append([]string{}, fields.Criteria...)
+	if criteria == nil {
+		criteria = []string{}
+	}
+	followers := append([]string{}, fields.Followers...)
+	if followers == nil {
+		followers = []string{}
+	}
+	refs := append([]string{}, fields.SolutionRefs...)
+	if refs == nil {
+		refs = []string{}
+	}
+	custom := cloneValues(fields.Custom)
+	if custom == nil {
+		custom = map[string]any{}
+	}
+	var owner any
+	if fields.Owner != nil {
+		owner = map[string]any{"type": fields.Owner.Type, "id": fields.Owner.ID}
+	}
+	return map[string]any{
+		"title":         fields.Title,
+		"description":   fields.Description,
+		"criteria":      criteria,
+		"priority":      fields.Priority,
+		"owner":         owner,
+		"followers":     followers,
+		"solution_refs": refs,
+		"custom":        custom,
+	}
+}
