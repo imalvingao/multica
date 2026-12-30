@@ -152,6 +152,7 @@ export const collabApi = {
       view: params.view ?? "all",
       state: params.state,
       type: params.type,
+      q: params.q?.trim() ? params.q.trim() : undefined,
       handover_pending: params.handoverPending === true ? "true" : undefined,
       cursor: params.cursor ?? undefined,
       limit: params.limit,

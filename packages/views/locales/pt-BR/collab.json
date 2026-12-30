@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "Esta aba tem entradas não salvas. Alternar irá perdê-las.",
     "keepEditing": "Continuar editando",
     "discardAndSwitch": "Descartar e alternar"
+  },
+  "pickers": {
+    "searchPlaceholder": "Pesquisar...",
+    "loading": "Carregando...",
+    "loadMore": "Carregar mais",
+    "empty": "Nenhuma opção corresponde neste escopo.",
+    "emptyScope": "Nenhuma opção disponível neste escopo.",
+    "error": "Não foi possível carregar as opções.",
+    "forbidden": "Você não tem permissão para ver estas opções.",
+    "notFound": "Este item não está mais disponível.",
+    "rateLimited": "Muitas solicitações. Tente novamente em breve.",
+    "network": "Erro de rede. Verifique sua conexão e tente novamente.",
+    "server": "O servidor não conseguiu responder. Tente novamente.",
+    "retry": "Tentar novamente",
+    "clear": "Limpar",
+    "unavailable": "Indisponível",
+    "customValue": "Valor personalizado",
+    "selectPlaceholder": "Selecionar...",
+    "remove": "Remover {{label}}",
+    "searchLabel": "Pesquisar opções",
+    "scopeLabel": "Escopo",
+    "tenant": "Inquilino",
+    "workspace": "Espaço de trabalho",
+    "project": "Projeto",
+    "tenantPlaceholder": "Selecione um inquilino",
+    "workspacePlaceholder": "Selecione um espaço de trabalho",
+    "projectPlaceholder": "Selecione um projeto",
+    "locked": "O escopo está bloqueado para este registro."
   }
 }

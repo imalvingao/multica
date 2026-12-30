@@ -23,6 +23,19 @@ export interface CollabScopeQuery {
   project_id?: string | null;
   cursor?: string | null;
   limit?: number | null;
+  /** Optional search text; empty lists every candidate in scope. */
+  q?: string | null;
+  /** Filter stories to a single iteration. */
+  iteration_id?: string | null;
+  /** Filter stories to a single release. */
+  release_id?: string | null;
+}
+
+export interface ListStoriesParams extends CollabScopeQuery {
+  epic?: string | null;
+  type?: string | null;
+  owner?: string | null;
+  state?: string | null;
 }
 
 export type SolutionType = "product" | "tech";

@@ -94,6 +94,29 @@ const TRANSITION_PATH = `${DETAIL_PATH}/transition`;
 const ATTACHMENTS_PATH = "/api/collab/v1/attachments";
 const EVENTS_PATH = "/api/collab/v1/events";
 
+const MEMBERS = [
+  {
+    id: "m-owner",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.owner,
+    role: "member",
+    name: "Owner One",
+    email: "owner@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "m-reviewer",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.reviewer,
+    role: "member",
+    name: "Reviewer Two",
+    email: "reviewer@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
+
 interface DetailServerState {
   requirement?: Record<string, unknown>;
   allowedActions?: string[];
@@ -143,6 +166,12 @@ function installDetailServer(state: DetailServerState = {}) {
           },
         ],
       };
+    }
+    if (
+      request.method === "GET" &&
+      pathname === `/api/workspaces/${TEST_IDS.workspace}/members`
+    ) {
+      return { body: MEMBERS };
     }
     if (request.method === "GET" && pathname === "/api/collab/v1/templates") {
       return {
@@ -945,6 +974,16 @@ describe("CollabRequirementDetailPage", () => {
 });
 
 describe("CollabTransitionDialog", () => {
+  async function pickTransitionLevel(
+    user: ReturnType<typeof userEvent.setup>,
+    dialog: HTMLElement,
+    label = "P0",
+  ) {
+    await user.click(within(dialog).getByRole("combobox", { name: "Level" }));
+    const listbox = await screen.findByRole("listbox", { name: "Level" });
+    await user.click(await within(listbox).findByRole("option", { name: label }));
+  }
+
   async function openTransition() {
     const user = userEvent.setup();
     const button = await screen.findByRole("button", { name: "Transition" });
@@ -994,10 +1033,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready for review",
     );
-    await user.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(user, dialog);
     await user.type(
       dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
       "42",
@@ -1050,8 +1086,7 @@ describe("CollabTransitionDialog", () => {
 
     await user.selectOptions(target, "handing_over");
     expect(within(dialog).getByText("Handover receivers")).toBeVisible();
-    const receiverId = within(dialog).getByLabelText("Receiver ID");
-    await user.type(receiverId, "not-a-uuid");
+    const receiverId = within(dialog).getByRole("combobox", { name: "Receiver ID" });
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1059,12 +1094,12 @@ describe("CollabTransitionDialog", () => {
     expect(receiverId).toHaveAttribute("aria-invalid", "true");
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
 
-    await user.clear(receiverId);
-    await user.type(receiverId, TEST_IDS.owner);
-    await user.selectOptions(
-      within(dialog).getByLabelText("Receiver type"),
-      "user",
+    await user.click(receiverId);
+    const receiversList = await screen.findByRole("listbox", { name: "Receiver ID" });
+    await user.click(
+      await within(receiversList).findByRole("option", { name: /Owner One/ }),
     );
+    expect(within(dialog).getByLabelText("Receiver type")).toHaveValue("user");
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1148,10 +1183,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await user.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(user, dialog);
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1291,10 +1323,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready after reload",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1313,7 +1342,7 @@ describe("CollabTransitionDialog", () => {
     });
   });
 
-  it("restricts receiver kinds from receiver_scope and rejects out-of-scope receiver IDs", async () => {
+  it("restricts receiver kinds and candidates to receiver_scope user IDs", async () => {
     const template = {
       ...TEST_TEMPLATE,
       fields: TEST_TEMPLATE.fields.map((field) =>
@@ -1351,22 +1380,18 @@ describe("CollabTransitionDialog", () => {
     ]);
     expect(receiverKind).toBeDisabled();
 
-    const receiverId = within(dialog).getByLabelText("Receiver ID") as HTMLInputElement;
-    await actor.type(receiverId, TEST_IDS.owner);
-    await actor.click(
-      within(dialog).getByRole("button", { name: "Confirm transition" }),
-    );
+    const receiverId = within(dialog).getByRole("combobox", { name: "Receiver ID" });
+    await actor.click(receiverId);
+    const receiversList = await screen.findByRole("listbox", { name: "Receiver ID" });
     expect(
-      await within(dialog).findByText(
-        "This receiver is outside the allowed receiver scope for this transition.",
-      ),
+      await within(receiversList).findByRole("option", { name: /Reviewer Two/ }),
     ).toBeVisible();
-    expect(receiverId).toHaveAttribute("aria-invalid", "true");
-    expect(receiverKind).toHaveAttribute("aria-invalid", "true");
-    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
-
-    await actor.clear(receiverId);
-    await actor.type(receiverId, TEST_IDS.reviewer);
+    expect(
+      within(receiversList).queryByRole("option", { name: /Owner One/ }),
+    ).toBeNull();
+    await actor.click(
+      within(receiversList).getByRole("option", { name: /Reviewer Two/ }),
+    );
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1428,10 +1453,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.type(
       dialog.querySelector("#collab-transition-field-budget") as HTMLElement,
       "42",
@@ -1537,10 +1559,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -1634,10 +1653,7 @@ describe("CollabTransitionDialog", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await actor.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await pickTransitionLevel(actor, dialog);
     await actor.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );

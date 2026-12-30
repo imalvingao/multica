@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "Esta pestaña tiene cambios sin guardar. Al cambiar se perderán.",
     "keepEditing": "Seguir editando",
     "discardAndSwitch": "Descartar y cambiar"
+  },
+  "pickers": {
+    "searchPlaceholder": "Buscar...",
+    "loading": "Cargando...",
+    "loadMore": "Cargar más",
+    "empty": "No hay opciones que coincidan en este ámbito.",
+    "emptyScope": "No hay opciones disponibles en este ámbito.",
+    "error": "No se pudieron cargar las opciones.",
+    "forbidden": "No tienes permiso para ver estas opciones.",
+    "notFound": "Este elemento ya no está disponible.",
+    "rateLimited": "Demasiadas solicitudes. Inténtalo de nuevo en un momento.",
+    "network": "Error de red. Comprueba tu conexión e inténtalo de nuevo.",
+    "server": "El servidor no pudo responder. Inténtalo de nuevo.",
+    "retry": "Reintentar",
+    "clear": "Borrar",
+    "unavailable": "No disponible",
+    "customValue": "Valor personalizado",
+    "selectPlaceholder": "Seleccionar...",
+    "remove": "Quitar {{label}}",
+    "searchLabel": "Buscar opciones",
+    "scopeLabel": "Ámbito",
+    "tenant": "Inquilino",
+    "workspace": "Espacio de trabajo",
+    "project": "Proyecto",
+    "tenantPlaceholder": "Selecciona un inquilino",
+    "workspacePlaceholder": "Selecciona un espacio de trabajo",
+    "projectPlaceholder": "Selecciona un proyecto",
+    "locked": "El ámbito está bloqueado para este registro."
   }
 }

@@ -51,6 +51,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function chooseStateFilter(
+  user: ReturnType<typeof userEvent.setup>,
+  optionName: string,
+) {
+  await user.click(screen.getByRole("combobox", { name: "State" }));
+  const listbox = await screen.findByRole("listbox", { name: "State" });
+  await user.click(await within(listbox).findByRole("option", { name: optionName }));
+}
+
 describe("CollabRequirementsPage", () => {
   it("renders requirements with state badges and per-item write permissions", async () => {
     server = installCollabServer((request) => {
@@ -134,13 +143,13 @@ describe("CollabRequirementsPage", () => {
     expect(viewCall.url.searchParams.get("view")).toBe("pending");
     expect(viewCall.url.searchParams.get("cursor")).toBeNull();
 
-    await user.selectOptions(screen.getByLabelText("State"), "reviewing");
+    await chooseStateFilter(user, "In review");
     await waitFor(() => {
       const last = findCalls(server.calls, "GET", "/api/collab/v1/requirements").at(-1)!;
       expect(last.url.searchParams.get("state")).toBe("reviewing");
     });
 
-    await user.type(screen.getByLabelText("Type"), "feature");
+    await user.type(screen.getByRole("combobox", { name: "Type" }), "feature");
     await waitFor(() => {
       const last = findCalls(server.calls, "GET", "/api/collab/v1/requirements").at(-1)!;
       expect(last.url.searchParams.get("type")).toBe("feature");
@@ -309,10 +318,9 @@ describe("CollabRequirementsPage", () => {
       dialog.querySelector("#collab-transition-comment") as HTMLElement,
       "Ready",
     );
-    await user.selectOptions(
-      dialog.querySelector("#collab-transition-field-level") as HTMLElement,
-      "p0",
-    );
+    await user.click(within(dialog).getByRole("combobox", { name: "Level" }));
+    const levelList = await screen.findByRole("listbox", { name: "Level" });
+    await user.click(await within(levelList).findByRole("option", { name: "P0" }));
     await user.click(
       within(dialog).getByRole("button", { name: "Confirm transition" }),
     );
@@ -601,7 +609,7 @@ describe("CollabRequirementsPage", () => {
     await user.click(screen.getByRole("tab", { name: "Pending" }));
     expect(await screen.findByText("No requirements in this view")).toBeVisible();
 
-    await user.selectOptions(screen.getByLabelText("State"), "reviewing");
+    await chooseStateFilter(user, "In review");
     expect(await screen.findByText("No requirements match these filters")).toBeVisible();
     await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
     expect(await screen.findByText("No requirements in this view")).toBeVisible();

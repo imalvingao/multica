@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "This tab has unsaved input. Switching will discard it.",
     "keepEditing": "Keep editing",
     "discardAndSwitch": "Discard and switch"
+  },
+  "pickers": {
+    "searchPlaceholder": "Search...",
+    "loading": "Loading...",
+    "loadMore": "Load more",
+    "empty": "No options match in this scope.",
+    "emptyScope": "No options available in this scope.",
+    "error": "Couldn't load options.",
+    "forbidden": "You don't have permission to view these options.",
+    "notFound": "This item is no longer available.",
+    "rateLimited": "Too many requests. Try again shortly.",
+    "network": "Network error. Check your connection and retry.",
+    "server": "The server could not answer. Try again.",
+    "retry": "Retry",
+    "clear": "Clear",
+    "unavailable": "Unavailable",
+    "customValue": "Custom value",
+    "selectPlaceholder": "Select...",
+    "remove": "Remove {{label}}",
+    "searchLabel": "Search options",
+    "scopeLabel": "Scope",
+    "tenant": "Tenant",
+    "workspace": "Workspace",
+    "project": "Project",
+    "tenantPlaceholder": "Select a tenant",
+    "workspacePlaceholder": "Select a workspace",
+    "projectPlaceholder": "Select a project",
+    "locked": "Scope is locked for this record."
   }
 }

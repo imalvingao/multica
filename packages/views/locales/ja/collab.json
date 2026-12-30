@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "このタブに未保存の入力があります。切り替えると失われます。",
     "keepEditing": "編集を続ける",
     "discardAndSwitch": "破棄して切り替え"
+  },
+  "pickers": {
+    "searchPlaceholder": "検索...",
+    "loading": "読み込み中...",
+    "loadMore": "さらに読み込む",
+    "empty": "このスコープに一致する項目はありません。",
+    "emptyScope": "このスコープで選択できる項目はありません。",
+    "error": "オプションを読み込めませんでした。",
+    "forbidden": "このオプションを表示する権限がありません。",
+    "notFound": "この項目は利用できません。",
+    "rateLimited": "リクエストが多すぎます。しばらくしてから再試行してください。",
+    "network": "ネットワークエラーです。接続を確認して再試行してください。",
+    "server": "サーバーが応答できませんでした。再試行してください。",
+    "retry": "再試行",
+    "clear": "クリア",
+    "unavailable": "利用不可",
+    "customValue": "カスタム値",
+    "selectPlaceholder": "選択...",
+    "remove": "{{label}} を削除",
+    "searchLabel": "オプションを検索",
+    "scopeLabel": "スコープ",
+    "tenant": "テナント",
+    "workspace": "ワークスペース",
+    "project": "プロジェクト",
+    "tenantPlaceholder": "テナントを選択",
+    "workspacePlaceholder": "ワークスペースを選択",
+    "projectPlaceholder": "プロジェクトを選択",
+    "locked": "このレコードのスコープは固定されています。"
   }
 }

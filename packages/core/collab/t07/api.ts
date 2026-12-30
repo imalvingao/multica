@@ -88,6 +88,7 @@ function writeHeaders(rev: number | undefined, opts?: WriteInit | string): Recor
 function listPath(resource: string, params: CollabListParams): string {
   const query = new URLSearchParams(scopeQueryParams(params.scope));
   if (params.state) query.set("state", params.state);
+  if (params.q?.trim()) query.set("q", params.q.trim());
   if (params.cursor) query.set("cursor", params.cursor);
   if (params.limit !== undefined) query.set("limit", String(params.limit));
   return `${COLLAB_API_PREFIX}/${resource}?${query.toString()}`;
@@ -149,6 +150,7 @@ function toQuery(params: StoryListParams = {}): Record<string, QueryValue> {
     state: params.state,
     iteration_id: params.iteration_id,
     release_id: params.release_id,
+    q: params.q?.trim() ? params.q.trim() : undefined,
   };
 }
 

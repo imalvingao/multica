@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "이 탭에 저장되지 않은 입력이 있습니다. 전환하면 손실됩니다.",
     "keepEditing": "계속 편집",
     "discardAndSwitch": "버리고 전환"
+  },
+  "pickers": {
+    "searchPlaceholder": "검색...",
+    "loading": "불러오는 중...",
+    "loadMore": "더 불러오기",
+    "empty": "현재 범위에서 일치하는 항목이 없습니다.",
+    "emptyScope": "현재 범위에 선택할 항목이 없습니다.",
+    "error": "옵션을 불러오지 못했습니다.",
+    "forbidden": "이 옵션을 볼 권한이 없습니다.",
+    "notFound": "이 항목은 더 이상 사용할 수 없습니다.",
+    "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+    "network": "네트워크 오류입니다. 연결을 확인하고 다시 시도하세요.",
+    "server": "서버가 응답하지 않았습니다. 다시 시도하세요.",
+    "retry": "다시 시도",
+    "clear": "지우기",
+    "unavailable": "사용할 수 없음",
+    "customValue": "사용자 지정 값",
+    "selectPlaceholder": "선택...",
+    "remove": "{{label}} 제거",
+    "searchLabel": "옵션 검색",
+    "scopeLabel": "범위",
+    "tenant": "테넌트",
+    "workspace": "워크스페이스",
+    "project": "프로젝트",
+    "tenantPlaceholder": "테넌트 선택",
+    "workspacePlaceholder": "워크스페이스 선택",
+    "projectPlaceholder": "프로젝트 선택",
+    "locked": "이 기록의 범위는 잠겨 있습니다."
   }
 }

@@ -243,14 +243,22 @@ export class CollabClient {
     itemParse: (item: unknown) => T,
     params: CollabListParams = {},
   ): Promise<{ items: T[]; next_cursor: string | null; trace_id: string }> {
+    const baseQuery = buildQuery({
+      ...scopeQuery(params.scope),
+      requirement_id: params.requirementId,
+      limit: params.limit,
+      cursor: params.cursor,
+    });
+    // `q` is appended verbatim when present, including the empty string: the
+    // contract switches `/baselines` and `/changes` to cursor pagination the
+    // moment the query carries `q`.
+    const query =
+      params.q === undefined
+        ? baseQuery
+        : `${baseQuery}${baseQuery ? "&" : "?"}q=${encodeURIComponent(params.q)}`;
     const response = await this.transport({
       method: "GET",
-      path: `${path}${buildQuery({
-        ...scopeQuery(params.scope),
-        requirement_id: params.requirementId,
-        limit: params.limit,
-        cursor: params.cursor,
-      })}`,
+      path: `${path}${query}`,
     });
     if (response.status >= 400) {
       const parsed = CollabErrorSchema.safeParse(response.body);

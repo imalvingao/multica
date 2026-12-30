@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,29 @@ vi.mock("@multica/core/auth", () => ({
     selector({ user: { id: "tester" } }),
 }));
 
+const MEMBERS = [
+  {
+    id: "m-owner",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.owner,
+    role: "member",
+    name: "Owner One",
+    email: "owner@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "m-reviewer",
+    workspace_id: TEST_IDS.workspace,
+    user_id: TEST_IDS.reviewer,
+    role: "member",
+    name: "Reviewer Two",
+    email: "reviewer@example.com",
+    avatar_url: null,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
+
 function renderCreate(onCreated?: (envelope: unknown) => void) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -32,6 +55,42 @@ function renderCreate(onCreated?: (envelope: unknown) => void) {
 let server: ReturnType<typeof installCollabServer>;
 
 function templateRoutes(request: { method: string; url: URL }) {
+  if (request.method === "GET" && request.url.pathname === "/api/tenants") {
+    return {
+      body: {
+        items: [
+          {
+            id: TEST_IDS.tenant,
+            name: "Acme",
+            status: "active",
+            role: "admin",
+            workspace_ids: [TEST_IDS.workspace],
+            pending: false,
+          },
+        ],
+      },
+    };
+  }
+  if (
+    request.method === "GET" &&
+    request.url.pathname === `/api/workspaces/${TEST_IDS.workspace}/members`
+  ) {
+    return { body: MEMBERS };
+  }
+  if (request.method === "GET" && request.url.pathname === "/api/workspaces") {
+    return {
+      body: [
+        {
+          id: TEST_IDS.workspace,
+          name: "Alpha",
+          slug: "alpha",
+          tenant_id: TEST_IDS.tenant,
+          created_at: "2026-01-01T00:00:00Z",
+          pinned_at: null,
+        },
+      ],
+    };
+  }
   if (
     request.method === "GET" &&
     request.url.pathname === "/api/collab/v1/templates"
@@ -43,6 +102,8 @@ function templateRoutes(request: { method: string; url: URL }) {
             id: TEST_IDS.template,
             name: "Feature request",
             type: "feature",
+            rev: 1,
+            state: "active",
             fields: [],
             states: [],
             edges: [],
@@ -65,6 +126,36 @@ function templateRoutes(request: { method: string; url: URL }) {
   return undefined;
 }
 
+async function pickTemplate(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("combobox", { name: "Template" }));
+  const listbox = await screen.findByRole("listbox", { name: "Template" });
+  await user.click(await within(listbox).findByRole("option", { name: /Feature request/ }));
+  return screen.findByLabelText(/Background/);
+}
+
+async function pickUser(
+  user: ReturnType<typeof userEvent.setup>,
+  pickerName: string,
+  optionName: string,
+) {
+  await user.click(screen.getByRole("combobox", { name: pickerName }));
+  const listbox = await screen.findByRole("listbox", { name: pickerName });
+  await user.click(await within(listbox).findByRole("option", { name: new RegExp(optionName) }));
+}
+
+async function pickLevel(user: ReturnType<typeof userEvent.setup>, value: string) {
+  await user.click(screen.getByRole("combobox", { name: "Level" }));
+  const listbox = await screen.findByRole("listbox", { name: "Level" });
+  await user.click(await within(listbox).findByRole("option", { name: value }));
+}
+
+async function fillRequiredBasics(user: ReturnType<typeof userEvent.setup>) {
+  await pickTemplate(user);
+  await user.type(screen.getByLabelText(/Title/), "New capability");
+  await user.type(screen.getByLabelText(/Background/), "Context");
+  await pickUser(user, "Owner", "Owner One");
+}
+
 beforeEach(() => {
   vi.unstubAllGlobals();
 });
@@ -79,12 +170,11 @@ describe("CollabRequirementCreatePage", () => {
     server = installCollabServer((request) => templateRoutes(request));
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    expect(screen.getByText("Choose a template first")).toBeVisible();
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
+    expect(await screen.findByText("Choose a template first")).toBeVisible();
+    await pickTemplate(user);
 
     expect(await screen.findByLabelText(/Background/)).toBeVisible();
-    expect(screen.getByLabelText(/^Owner\*?$/, { selector: "input" })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Owner ID" })).toBeVisible();
     expect(screen.getByLabelText(/Type/)).toHaveValue("feature");
 
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
@@ -95,31 +185,28 @@ describe("CollabRequirementCreatePage", () => {
     expect(messages.length).toBeGreaterThanOrEqual(3);
     expect(screen.getByLabelText(/Title/)).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText(/Background/)).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByLabelText(/^Owner\*?$/, { selector: "input" })).toHaveAttribute(
+    expect(screen.getByRole("combobox", { name: "Owner" })).toHaveAttribute(
       "aria-invalid",
       "true",
     );
-    expect(screen.getByLabelText(/Owner ID/)).not.toHaveAttribute("aria-invalid");
-    expect(screen.getByLabelText(/Priority/)).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("combobox", { name: "Owner ID" })).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("combobox", { name: "Priority" })).not.toHaveAttribute("aria-invalid");
     expect(findCalls(server.calls, "POST", "/api/collab/v1/requirements")).toHaveLength(0);
   });
 
-  it("validates field formats and template roles before submitting", async () => {
+  it("validates field formats and required roles before submitting", async () => {
     const user = userEvent.setup();
     server = installCollabServer((request) => templateRoutes(request));
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
+    await pickTemplate(user);
     await user.type(await screen.findByLabelText(/Title/), "New capability");
-    await user.type(screen.getByLabelText(/Owner ID/), "not-a-uuid");
-    await user.type(screen.getByLabelText(/Priority/), "high");
     await user.type(screen.getByLabelText(/Background/), "Context");
     await user.type(screen.getByLabelText(/Budget/), "many");
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
 
-    expect(await screen.findByText("Enter a valid value.")).toBeVisible();
-    expect(screen.getByText("Enter a number.")).toBeVisible();
+    expect(await screen.findByText("Enter a number.")).toBeVisible();
+    expect(screen.getByText("This field is required.")).toBeVisible();
     expect(findCalls(server.calls, "POST", "/api/collab/v1/requirements")).toHaveLength(0);
   });
 
@@ -158,15 +245,14 @@ describe("CollabRequirementCreatePage", () => {
     });
     renderCreate(onCreated);
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
+    await pickTemplate(user);
     await user.type(await screen.findByLabelText(/Title/), "  New capability  ");
-    await user.type(screen.getByLabelText(/Owner ID/), TEST_IDS.owner);
-    await user.type(screen.getByLabelText(/Priority/), "high");
+    await pickUser(user, "Owner ID", "Owner One");
+    await user.type(screen.getByRole("combobox", { name: "Priority" }), "high");
     await user.type(screen.getByLabelText(/Background/), "Context");
-    await user.selectOptions(screen.getByLabelText(/Level/), "p0");
+    await pickLevel(user, "P0");
     await user.type(screen.getByLabelText(/Budget/), "5");
-    await user.type(screen.getByLabelText(/^Owner\*?$/, { selector: "input" }), TEST_IDS.owner);
+    await pickUser(user, "Owner", "Owner One");
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
 
     expect(await screen.findByText("Requirement created")).toBeVisible();
@@ -215,13 +301,10 @@ describe("CollabRequirementCreatePage", () => {
     });
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
+    await pickTemplate(user);
     await user.type(await screen.findByLabelText(/Title/), "Duplicate title");
-    await user.type(screen.getByLabelText(/Owner ID/), TEST_IDS.owner);
-    await user.type(screen.getByLabelText(/Priority/), "high");
     await user.type(screen.getByLabelText(/Background/), "Context");
-    await user.type(screen.getByLabelText(/^Owner\*?$/, { selector: "input" }), TEST_IDS.owner);
+    await pickUser(user, "Owner", "Owner One");
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
 
     expect(
@@ -258,18 +341,13 @@ describe("CollabRequirementCreatePage", () => {
     });
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
-    await user.type(await screen.findByLabelText(/Title/), "Title");
-    await user.type(screen.getByLabelText(/Owner ID/), TEST_IDS.owner);
-    await user.type(screen.getByLabelText(/Priority/), "high");
+    await fillRequiredBasics(user);
     await user.type(screen.getByLabelText(/Background/), "x");
-    await user.type(screen.getByLabelText(/^Owner\*?$/, { selector: "input" }), TEST_IDS.owner);
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
 
     const background = screen.getByLabelText(/Background/);
     await waitFor(() => expect(background).toHaveAttribute("aria-invalid", "true"));
-    expect(background).toHaveValue("x");
+    expect(background).toHaveValue("Contextx");
   });
 
   it("locks the submit button while creation is in flight", async () => {
@@ -313,13 +391,8 @@ describe("CollabRequirementCreatePage", () => {
     });
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
-    await user.type(await screen.findByLabelText(/Title/), "Slow create");
-    await user.type(screen.getByLabelText(/Owner ID/), TEST_IDS.owner);
-    await user.type(screen.getByLabelText(/Priority/), "high");
-    await user.type(screen.getByLabelText(/Background/), "Context");
-    await user.type(screen.getByLabelText(/^Owner\*?$/, { selector: "input" }), TEST_IDS.owner);
+    await fillRequiredBasics(user);
+    await user.type(screen.getByLabelText(/Title/), " Slow create");
     await user.click(screen.getByRole("button", { name: "Create requirement" }));
 
     const submitting = await screen.findByRole("button", { name: "Creating..." });
@@ -335,8 +408,7 @@ describe("CollabRequirementCreatePage", () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderCreate();
 
-    await screen.findByRole("option", { name: "Feature request" });
-    await user.selectOptions(screen.getByLabelText(/Template/), TEST_IDS.template);
+    await pickTemplate(user);
     await user.type(await screen.findByLabelText(/Title/), "Dirty");
     const backLink = screen.getByRole("link", { name: "Back to requirements" });
     await user.click(backLink);

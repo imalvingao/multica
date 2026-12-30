@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "Cet onglet contient des saisies non enregistrées. Changer les perdra.",
     "keepEditing": "Continuer l’édition",
     "discardAndSwitch": "Abandonner et changer"
+  },
+  "pickers": {
+    "searchPlaceholder": "Rechercher...",
+    "loading": "Chargement...",
+    "loadMore": "Charger plus",
+    "empty": "Aucune option ne correspond dans ce périmètre.",
+    "emptyScope": "Aucune option disponible dans ce périmètre.",
+    "error": "Impossible de charger les options.",
+    "forbidden": "Vous n’avez pas la permission de voir ces options.",
+    "notFound": "Cet élément n’est plus disponible.",
+    "rateLimited": "Trop de requêtes. Réessayez dans un instant.",
+    "network": "Erreur réseau. Vérifiez votre connexion et réessayez.",
+    "server": "Le serveur n’a pas pu répondre. Réessayez.",
+    "retry": "Réessayer",
+    "clear": "Effacer",
+    "unavailable": "Indisponible",
+    "customValue": "Valeur personnalisée",
+    "selectPlaceholder": "Sélectionner...",
+    "remove": "Retirer {{label}}",
+    "searchLabel": "Rechercher des options",
+    "scopeLabel": "Périmètre",
+    "tenant": "Locataire",
+    "workspace": "Espace de travail",
+    "project": "Projet",
+    "tenantPlaceholder": "Sélectionner un locataire",
+    "workspacePlaceholder": "Sélectionner un espace de travail",
+    "projectPlaceholder": "Sélectionner un projet",
+    "locked": "Le périmètre est verrouillé pour cet enregistrement."
   }
 }

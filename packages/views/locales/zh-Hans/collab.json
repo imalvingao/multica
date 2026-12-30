@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "当前标签页有未保存的输入，切换后将丢失。",
     "keepEditing": "继续编辑",
     "discardAndSwitch": "放弃并切换"
+  },
+  "pickers": {
+    "searchPlaceholder": "搜索...",
+    "loading": "加载中...",
+    "loadMore": "加载更多",
+    "empty": "当前范围内没有匹配项。",
+    "emptyScope": "当前范围内没有可选项。",
+    "error": "选项加载失败。",
+    "forbidden": "你没有查看这些选项的权限。",
+    "notFound": "该对象已不可用。",
+    "rateLimited": "请求过于频繁，请稍后重试。",
+    "network": "网络错误，请检查连接后重试。",
+    "server": "服务暂时无法响应，请重试。",
+    "retry": "重试",
+    "clear": "清空",
+    "unavailable": "不可用",
+    "customValue": "自定义值",
+    "selectPlaceholder": "请选择...",
+    "remove": "移除 {{label}}",
+    "searchLabel": "搜索选项",
+    "scopeLabel": "范围",
+    "tenant": "租户",
+    "workspace": "工作区",
+    "project": "项目",
+    "tenantPlaceholder": "选择租户",
+    "workspacePlaceholder": "选择工作区",
+    "projectPlaceholder": "选择项目",
+    "locked": "该记录的范围已锁定。"
   }
 }

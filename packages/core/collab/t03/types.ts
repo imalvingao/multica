@@ -283,6 +283,11 @@ export interface CollabListParams {
   scope?: CollabScope;
   limit?: number;
   cursor?: string;
+  /**
+   * Optional search text. Passing the key at all (including an empty string)
+   * enables cursor pagination on `/baselines` and `/changes`.
+   */
+  q?: string;
 }
 
 export interface BaselineComparisonRow {

@@ -973,5 +973,33 @@
     "unsavedSwitchDescription": "目前分頁有未儲存的輸入，切換後將遺失。",
     "keepEditing": "繼續編輯",
     "discardAndSwitch": "放棄並切換"
+  },
+  "pickers": {
+    "searchPlaceholder": "搜尋...",
+    "loading": "載入中...",
+    "loadMore": "載入更多",
+    "empty": "目前範圍內沒有符合項目。",
+    "emptyScope": "目前範圍內沒有可選項目。",
+    "error": "選項載入失敗。",
+    "forbidden": "你沒有檢視這些選項的權限。",
+    "notFound": "此物件已無法使用。",
+    "rateLimited": "請求過於頻繁，請稍後重試。",
+    "network": "網路錯誤，請檢查連線後重試。",
+    "server": "服務暫時無法回應，請重試。",
+    "retry": "重試",
+    "clear": "清除",
+    "unavailable": "無法使用",
+    "customValue": "自訂值",
+    "selectPlaceholder": "請選擇...",
+    "remove": "移除 {{label}}",
+    "searchLabel": "搜尋選項",
+    "scopeLabel": "範圍",
+    "tenant": "租戶",
+    "workspace": "工作區",
+    "project": "專案",
+    "tenantPlaceholder": "選擇租戶",
+    "workspacePlaceholder": "選擇工作區",
+    "projectPlaceholder": "選擇專案",
+    "locked": "此記錄的範圍已鎖定。"
   }
 }

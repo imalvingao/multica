@@ -9,7 +9,6 @@ import {
   Card,
   CardContent,
 } from "@multica/ui/components/ui/card";
-import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import {
   Table,
@@ -23,6 +22,7 @@ import { collabApi } from "@multica/core/collab/t10/api";
 import {
   collabRequirementListOptions,
   collabTemplateOptions,
+  collabTemplatesOptions,
 } from "@multica/core/collab/t10/queries";
 import type {
   CollabRequirement,
@@ -46,7 +46,6 @@ import {
   CollabPageHeader,
   CollabShell,
   InlineSpinner,
-  NativeSelect,
   RequirementStateBadge,
   ScopeFields,
   formatDateTime,
@@ -56,6 +55,7 @@ import {
   useDefaultCollabScope,
 } from "./shared";
 import { CollabTransitionDialog } from "./transition-dialog";
+import { OpenCombobox } from "../pickers";
 
 const LIST_TABS = ["all", "participating", "created", "pending", "stale", "handover"] as const;
 type ListTab = (typeof LIST_TABS)[number];
@@ -151,6 +151,30 @@ function CollabRequirementsListBody({
     ),
     enabled: !!transitionTarget?.template_id,
   });
+
+  const templatesQuery = useQuery({
+    ...collabTemplatesOptions({ scope, ctx }),
+    enabled: scopeValid,
+    retry: false,
+  });
+
+  const typeSuggestions = React.useMemo(() => {
+    const values = new Set<string>();
+    for (const template of templatesQuery.data?.items ?? []) {
+      if (template.type) values.add(template.type);
+    }
+    return [...values].map((value) => ({ value, label: value }));
+  }, [templatesQuery.data]);
+
+  const stateSuggestions = React.useMemo(() => {
+    const values = new Set<string>(DEFAULT_REQUIREMENT_STATES);
+    for (const template of templatesQuery.data?.items ?? []) {
+      for (const state of template.states ?? []) {
+        if (state.code) values.add(state.code);
+      }
+    }
+    return [...values].map((value) => ({ value, label: label(`state.${value}`) }));
+  }, [label, templatesQuery.data]);
 
   function resetPaging() {
     setCursorStack([null]);
@@ -274,30 +298,30 @@ function CollabRequirementsListBody({
           <div className="grid gap-3 md:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-list-state">{t(($) => $.list.stateFilter)}</Label>
-              <NativeSelect
+              <OpenCombobox
                 id="collab-list-state"
+                idPrefix="collab-list-state-picker"
                 value={stateFilter}
-                onChange={(event) => {
-                  setStateFilter(event.target.value);
+                options={stateSuggestions}
+                aria-label={t(($) => $.list.stateFilter)}
+                placeholder={t(($) => $.list.allStates)}
+                onChange={(next) => {
+                  setStateFilter(typeof next === "string" ? next : next[0] ?? "");
                   resetPaging();
                 }}
-              >
-                <option value="">{t(($) => $.list.allStates)}</option>
-                {DEFAULT_REQUIREMENT_STATES.map((state) => (
-                  <option key={state} value={state}>
-                    {label(`state.${state}`)}
-                  </option>
-                ))}
-              </NativeSelect>
+              />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-list-type">{t(($) => $.list.typeFilter)}</Label>
-              <Input
+              <OpenCombobox
                 id="collab-list-type"
+                idPrefix="collab-list-type-picker"
                 value={typeFilter}
+                options={typeSuggestions}
+                aria-label={t(($) => $.list.typeFilter)}
                 placeholder={t(($) => $.list.typePlaceholder)}
-                onChange={(event) => {
-                  setTypeFilter(event.target.value);
+                onChange={(next) => {
+                  setTypeFilter(typeof next === "string" ? next : next[0] ?? "");
                   resetPaging();
                 }}
               />
