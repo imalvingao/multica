@@ -2738,6 +2738,20 @@ describe("SearchCommand", () => {
       expect(mockPush).toHaveBeenCalledWith("/ws-test/settings?tab=preferences&section=issue-opening");
     });
 
+    it.each(["Init", "Setup"])("finds the Setup landing entry for %s", async (query) => {
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), query);
+
+      const group = await screen.findByRole("group", { name: "Settings" });
+      expect(within(group).getByText("Settings › Setup")).toBeInTheDocument();
+      expect(renderedValues()).toContain("setting:setup-root");
+
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/init");
+      expect(mockOpenModal).not.toHaveBeenCalled();
+    });
+
     it("caps settings hits to 5 rows and hides them on empty or scoped queries", async () => {
       const user = userEvent.setup();
       renderSearch();

@@ -31,8 +31,15 @@ import { AppLink, useNavigation } from "../navigation";
 import { HighlightText } from "../search/highlight-text";
 import { initHref, resolveSettingsLocation, settingsHref } from "../settings/components/settings-navigation";
 import { searchSettings, type SettingsSearchEntry } from "../settings/components/settings-search";
-import { useSettingsSearchIndex } from "../settings/components/use-settings-search-index";
-import { useVisibleSettingsTabs } from "../settings/components/use-settings-tabs";
+import {
+  SETUP_ROOT_SEARCH_TAB,
+  useSettingsSearchIndex,
+} from "../settings/components/use-settings-search-index";
+import {
+  setupSearchTabMeta,
+  useVisibleSettingsTabs,
+  type SetupSearchTabMeta,
+} from "../settings/components/use-settings-tabs";
 import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { isPathWithin } from "./panel-nav";
 import { useOwnOfflineRunsAlert } from "./panels/team-status";
@@ -107,10 +114,14 @@ export function V1SettingsSidebar({
     [visibleTabs, initTabs],
   );
   const searchTabByValue = useMemo(() => {
-    const map = new Map(tabByValue);
+    const map = new Map<string, SetupSearchTabMeta>(tabByValue);
     for (const [value, tab] of initTabByValue) map.set(value, tab);
+    map.set(
+      SETUP_ROOT_SEARCH_TAB,
+      setupSearchTabMeta(tSettings(($) => $.page.init.title)),
+    );
     return map;
-  }, [tabByValue, initTabByValue]);
+  }, [tabByValue, initTabByValue, tSettings]);
   const lastWorkspacePath = useV1SidebarStore((s) => (wsId ? s.lastWorkspacePath[wsId] : undefined));
   const backHref = lastWorkspacePath || p.issues();
 
@@ -391,6 +402,10 @@ export function V1SettingsSidebar({
     const route = consolidatedByTab.get(result.tab);
     if (route) {
       navigation.push(route.href);
+      return;
+    }
+    if (result.tab === SETUP_ROOT_SEARCH_TAB) {
+      navigation.push(p.init());
       return;
     }
     const detail = {

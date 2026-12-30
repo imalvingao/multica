@@ -601,6 +601,12 @@ vi.mock("./panels/team-status", () => ({
 }));
 
 vi.mock("../settings/components/use-settings-tabs", () => ({
+  setupSearchTabMeta: (label: string) => ({
+    label,
+    icon: () => null,
+    scopeLabel: label,
+    scopeNavLabel: label,
+  }),
   useVisibleSettingsTabs: ({ isGuest }: { isGuest: boolean }) => {
     const personalEntries = [
       { value: "profile", label: "Profile", icon: () => null },
@@ -629,6 +635,16 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
           }))
         : []),
     ];
+    const initTabs = [
+      {
+        value: "access",
+        label: "Developer access",
+        icon: () => null,
+        scopeKey: "personal" as const,
+        scopeLabel: "Developer access",
+        scopeNavLabel: "Developer access",
+      },
+    ];
     return {
       groups: [
         {
@@ -653,8 +669,8 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
       tabs,
       tabByValue: new Map(tabs.map((tab) => [tab.value, tab])),
       initGroups: [],
-      initTabs: [],
-      initTabByValue: new Map(),
+      initTabs,
+      initTabByValue: new Map(initTabs.map((tab) => [tab.value, tab])),
     };
   },
 }));
@@ -1445,6 +1461,18 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const backLink = container.querySelector('[data-slot="v1-settings-back"]');
     expect(backLink).toHaveAttribute("href", "/acme/projects/p-1");
     expect(screen.getByText("Runtimes").closest("a")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("searches to the Setup landing page from the V1 settings sidebar", () => {
+    navState.pathname = "/acme/settings";
+    renderV1Sidebar();
+
+    const searchbox = screen.getByRole("searchbox", { name: "Search settings" });
+    fireEvent.change(searchbox, { target: { value: "Init" } });
+    const results = screen.getByRole("listbox", { name: "Search settings" });
+    const option = within(results).getByRole("option", { name: /Setup/ });
+    fireEvent.click(option);
+    expect(navState.push).toHaveBeenCalledWith("/acme/init");
   });
 
   it("closes V1CompactNavSheet when searchParams change on the same pathname", async () => {

@@ -14,6 +14,7 @@ import enSettings from "../../locales/en/settings.json";
 import zhSettings from "../../locales/zh-Hans/settings.json";
 import { searchSettings } from "./settings-search";
 import {
+  SETUP_ROOT_SEARCH_TAB,
   useSettingsSearchIndex,
   type SettingsSearchPage,
 } from "./use-settings-search-index";
@@ -197,7 +198,11 @@ describe("deployment config, role, and channel anchors in settings search", () =
     ];
 
     const whenOff = renderIndex(voicePages, { role: "member" });
-    expect(whenOff.map((e) => e.anchor ?? "")).toEqual(["", "voice-enabled", "voice-history"]);
+    expect(
+      whenOff
+        .filter((e) => e.tab === "voice-input")
+        .map((e) => e.anchor ?? ""),
+    ).toEqual(["", "voice-enabled", "voice-history"]);
 
     useVoiceSettingsStore.getState().update({ enabled: true });
     const whenOn = renderIndex(voicePages, { role: "member" });
@@ -266,5 +271,53 @@ describe("deployment config, role, and channel anchors in settings search", () =
       },
     });
     expect(entries.some((e) => e.anchor === "private-projects")).toBe(false);
+  });
+});
+describe("Setup landing entry", () => {
+  const initPages: SettingsSearchPage[] = [
+    { value: "code", label: "Code" },
+    { value: "access", label: "Developer access" },
+  ];
+
+  it("adds a Setup entry when Setup tabs are indexed and matches English aliases", () => {
+    const entries = renderIndex(initPages, { role: "member" });
+    const setup = entries.find((entry) => entry.tab === SETUP_ROOT_SEARCH_TAB);
+    expect(setup?.title).toBe("Setup");
+
+    for (const query of ["Init", "Setup", "Initialize"]) {
+      expect(searchSettings(entries, query)[0]).toMatchObject({
+        tab: SETUP_ROOT_SEARCH_TAB,
+        title: "Setup",
+      });
+    }
+  });
+
+  it("localizes the Setup entry and matches Chinese queries without losing existing entries", () => {
+    const zhPages: SettingsSearchPage[] = [
+      { value: "code", label: zhSettings.page.tabs.code },
+      { value: "access", label: zhSettings.page.tabs.access },
+    ];
+    const entries = renderIndex(zhPages, {
+      role: "member",
+      locale: "zh-Hans",
+    });
+    const setup = entries.find((entry) => entry.tab === SETUP_ROOT_SEARCH_TAB);
+    expect(setup?.title).toBe(zhSettings.page.init.title);
+
+    for (const query of ["初始化", "初始化设置", "Init", "Setup"]) {
+      expect(searchSettings(entries, query)[0]).toMatchObject({
+        tab: SETUP_ROOT_SEARCH_TAB,
+        title: zhSettings.page.init.title,
+      });
+    }
+    expect(searchSettings(entries, "代码托管")[0]).toMatchObject({ tab: "code" });
+  });
+
+  it("omits the Setup entry when no Setup tabs are indexed", () => {
+    const entries = renderIndex([{ value: "profile", label: "Profile" }], {
+      role: "member",
+    });
+    expect(entries.some((entry) => entry.tab === SETUP_ROOT_SEARCH_TAB)).toBe(false);
+    expect(searchSettings(entries, "Init")).toHaveLength(0);
   });
 });

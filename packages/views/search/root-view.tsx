@@ -28,6 +28,7 @@ import { useT } from "../i18n";
 import { HighlightText } from "./highlight-text";
 import { stripMentionMarkdown } from "../issues/utils/strip-mention-markdown";
 import { initHref, settingsHref } from "../settings/components/settings-navigation";
+import { SETUP_ROOT_SEARCH_TAB } from "../settings/components/use-settings-search-index";
 import { useIssueTargetWriter } from "./issue-target";
 import { usePalette } from "./palette-context";
 import { CommandGroupView, CommandRow, PaletteGroup, ROW_CLASS, ROW_ICON_CLASS, RowHint } from "./rows";
@@ -437,6 +438,10 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
                 }
                 typeLabel={pathLabel}
                 onSelect={() => {
+                  if (hit.entry.tab === SETUP_ROOT_SEARCH_TAB) {
+                    palette.navigate(p.init());
+                    return;
+                  }
                   const detail = {
                     section: hit.entry.anchor,
                     integration: hit.entry.integration,

@@ -78,6 +78,24 @@ export interface VisibleSettingsTab extends SettingsTabMeta {
   scopeNavLabel: string;
 }
 
+export type SetupSearchTabMeta = Pick<
+  VisibleSettingsTab,
+  "label" | "icon" | "scopeLabel" | "scopeNavLabel"
+>;
+
+/**
+ * Search-only metadata for the Setup ("初始化") landing entry. Reuses the
+ * Setup page icon and labels so result rows match the Setup navigation item.
+ */
+export function setupSearchTabMeta(label: string): SetupSearchTabMeta {
+  return {
+    label,
+    icon: SlidersHorizontal,
+    scopeLabel: label,
+    scopeNavLabel: label,
+  };
+}
+
 export interface InitSettingsGroupMeta {
   key: InitMenuGroupKey;
   label: string;
