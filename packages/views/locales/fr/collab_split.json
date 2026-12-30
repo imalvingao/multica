@@ -159,7 +159,11 @@
     "confirm_blocked": "Corrigez les erreurs de validation avant de confirmer.",
     "conflict_title": "La source ou le lot a changé",
     "conflict_hint": "Actualisez la source, comparez les différences et vérifiez à nouveau.",
-    "conflict_refresh": "Actualiser et comparer"
+    "conflict_refresh": "Actualiser et comparer",
+    "conflict_compare_title": "Modifications locales et version serveur (rev {{rev}})",
+    "conflict_compare_hint": "Examinez ces différences avant de choisir ce à conserver.",
+    "conflict_keep_local": "Conserver mes modifications",
+    "conflict_use_server": "Utiliser la version serveur"
   },
   "result": {
     "title": "Éléments créés",

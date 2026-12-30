@@ -159,7 +159,11 @@
     "confirm_blocked": "請先修復驗證問題再確認。",
     "conflict_title": "來源或批次已變更",
     "conflict_hint": "請重新整理來源，比較差異後重新審閱。",
-    "conflict_refresh": "重新整理並比對"
+    "conflict_refresh": "重新整理並比對",
+    "conflict_compare_title": "本機修改與伺服器版本（rev {{rev}}）",
+    "conflict_compare_hint": "請先核對這些差異，再選擇要保留的內容。",
+    "conflict_keep_local": "保留我的修改",
+    "conflict_use_server": "使用伺服器版本"
   },
   "result": {
     "title": "建立結果",

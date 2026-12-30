@@ -364,7 +364,11 @@ export function splitTreeByteSize(nodes: SplitNode[]): number {
     : json.length;
 }
 
-/** Deterministic 64-hex digest of the normalized preview tree (mirrors server tree_hash). */
+/**
+ * Client-side deterministic digest used only for local dirty detection and
+ * mock fixtures. The server `tree_hash` is an opaque value recomputed by the
+ * server; never compare this digest with a server `tree_hash`.
+ */
 export function hashSplitTree(
   nodes: SplitEditableNode[],
   steps?: SplitStep[],

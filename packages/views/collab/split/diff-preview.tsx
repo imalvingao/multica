@@ -13,6 +13,7 @@ import {
   type SplitResultItem,
   type SplitSourceKind,
   type SplitStep,
+  type SplitTreeDiff,
   type SplitValidationIssue,
 } from "@multica/core/collab/split";
 import {
@@ -122,6 +123,136 @@ export function SplitValidationList({
   );
 }
 
+function SplitDiffDetails({
+  diff,
+  testIdPrefix = "split-diff",
+}: {
+  diff: SplitTreeDiff;
+  testIdPrefix?: string;
+}) {
+  const t = useSplitT();
+  if (diff.added.length === 0 && diff.removed.length === 0 && diff.edited.length === 0) {
+    return (
+      <p className="text-caption text-muted-foreground">{t(($) => $.diff.no_changes)}</p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {diff.added.length > 0 ? (
+        <div className="flex flex-col gap-1" data-testid={`${testIdPrefix}-added`}>
+          <h4 className="text-caption font-medium">{t(($) => $.diff.added)}</h4>
+          {diff.added.map((item) => (
+            <p key={item.local_id} className="text-caption">
+              <span className="font-medium">{item.local_id}</span>{" "}
+              <Badge variant="category">{kindLabel(t, item.kind)}</Badge>{" "}
+              {item.title || t(($) => $.tree.new_node)}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {diff.removed.length > 0 ? (
+        <div className="flex flex-col gap-1" data-testid={`${testIdPrefix}-removed`}>
+          <h4 className="text-caption font-medium">{t(($) => $.diff.removed)}</h4>
+          {diff.removed.map((item) => (
+            <p key={item.local_id} className="text-caption line-through">
+              <span className="font-medium">{item.local_id}</span>{" "}
+              <Badge variant="neutral">{kindLabel(t, item.kind)}</Badge>{" "}
+              {item.title || t(($) => $.tree.new_node)}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {diff.edited.length > 0 ? (
+        <div className="flex flex-col gap-1" data-testid={`${testIdPrefix}-edited`}>
+          <h4 className="text-caption font-medium">{t(($) => $.diff.edited)}</h4>
+          {diff.edited.map((item) => (
+            <div key={item.local_id} className="flex flex-col gap-0.5">
+              <p className="text-caption font-medium">
+                {item.local_id} · {item.title || t(($) => $.tree.new_node)}
+              </p>
+              {item.changes.map((change) => (
+                <p key={change.field} className="text-caption text-muted-foreground">
+                  {t(($) => $.diff.field_diff, {
+                    field: fieldLabel(t, change.field),
+                    before: change.before || t(($) => $.diff.field_empty),
+                    after: change.after || t(($) => $.diff.field_empty),
+                  })}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {diff.unchanged > 0 ? (
+        <p className="text-caption text-muted-foreground">
+          {t(($) => $.diff.unchanged, { count: diff.unchanged })}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export interface SplitConflictCompareProps {
+  serverRev: number;
+  serverNodes: SplitEditableNode[];
+  localNodes: SplitEditableNode[];
+  existing?: SplitExistingItem[];
+  onKeepLocal: () => void;
+  onUseServer: () => void;
+}
+
+/**
+ * Post-refresh conflict review: compares the local unsaved tree snapshot with
+ * the refreshed server tree and makes the user choose before editing again.
+ */
+export function SplitConflictCompare({
+  serverRev,
+  serverNodes,
+  localNodes,
+  existing = [],
+  onKeepLocal,
+  onUseServer,
+}: SplitConflictCompareProps) {
+  const t = useSplitT();
+  const diff = React.useMemo(
+    () => buildSplitDiff(serverNodes, localNodes, existing),
+    [serverNodes, localNodes, existing],
+  );
+  return (
+    <SplitSection
+      title={t(($) => $.diff.conflict_compare_title, { rev: serverRev })}
+      data-testid="split-conflict-compare"
+    >
+      <p className="text-caption text-muted-foreground">
+        {t(($) => $.diff.conflict_compare_hint)}
+      </p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="neutral">{t(($) => $.diff.counts, { count: diff.total })}</Badge>
+      </div>
+      <SplitDiffDetails diff={diff} testIdPrefix="split-conflict-diff" />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          onClick={onKeepLocal}
+          data-testid="split-conflict-keep-local"
+        >
+          {t(($) => $.diff.conflict_keep_local)}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={onUseServer}
+          data-testid="split-conflict-use-server"
+        >
+          {t(($) => $.diff.conflict_use_server)}
+        </Button>
+      </div>
+    </SplitSection>
+  );
+}
+
 export interface SplitDiffPreviewProps {
   sourceKind: SplitSourceKind;
   originalNodes: SplitEditableNode[];
@@ -213,65 +344,7 @@ export function SplitDiffPreview({
           ))}
         </div>
 
-        {diff.added.length === 0 &&
-        diff.removed.length === 0 &&
-        diff.edited.length === 0 ? (
-          <p className="text-caption text-muted-foreground">{t(($) => $.diff.no_changes)}</p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {diff.added.length > 0 ? (
-              <div className="flex flex-col gap-1" data-testid="split-diff-added">
-                <h4 className="text-caption font-medium">{t(($) => $.diff.added)}</h4>
-                {diff.added.map((item) => (
-                  <p key={item.local_id} className="text-caption">
-                    <span className="font-medium">{item.local_id}</span>{" "}
-                    <Badge variant="category">{kindLabel(t, item.kind)}</Badge>{" "}
-                    {item.title || t(($) => $.tree.new_node)}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-            {diff.removed.length > 0 ? (
-              <div className="flex flex-col gap-1" data-testid="split-diff-removed">
-                <h4 className="text-caption font-medium">{t(($) => $.diff.removed)}</h4>
-                {diff.removed.map((item) => (
-                  <p key={item.local_id} className="text-caption line-through">
-                    <span className="font-medium">{item.local_id}</span>{" "}
-                    <Badge variant="neutral">{kindLabel(t, item.kind)}</Badge>{" "}
-                    {item.title || t(($) => $.tree.new_node)}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-            {diff.edited.length > 0 ? (
-              <div className="flex flex-col gap-1" data-testid="split-diff-edited">
-                <h4 className="text-caption font-medium">{t(($) => $.diff.edited)}</h4>
-                {diff.edited.map((item) => (
-                  <div key={item.local_id} className="flex flex-col gap-0.5">
-                    <p className="text-caption font-medium">
-                      {item.local_id} · {item.title || t(($) => $.tree.new_node)}
-                    </p>
-                    {item.changes.map((change) => (
-                      <p key={change.field} className="text-caption text-muted-foreground">
-                        {t(($) => $.diff.field_diff, {
-                          field: fieldLabel(t, change.field),
-                          before: change.before || t(($) => $.diff.field_empty),
-                          after: change.after || t(($) => $.diff.field_empty),
-                        })}
-                      </p>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            {diff.unchanged > 0 ? (
-              <p className="text-caption text-muted-foreground">
-                {t(($) => $.diff.unchanged, { count: diff.unchanged })}
-              </p>
-            ) : null}
-          </div>
-        )}
-
+        <SplitDiffDetails diff={diff} />
         <div className="flex flex-col gap-1" data-testid="split-diff-existing">
           <h4 className="text-caption font-medium">{t(($) => $.diff.existing_title)}</h4>
           {diff.existing.length === 0 ? (

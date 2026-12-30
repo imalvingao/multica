@@ -159,7 +159,11 @@
     "confirm_blocked": "Corrige los errores de validación antes de confirmar.",
     "conflict_title": "El origen o el lote cambiaron",
     "conflict_hint": "Actualiza el origen, compara las diferencias y revisa de nuevo.",
-    "conflict_refresh": "Actualizar y comparar"
+    "conflict_refresh": "Actualizar y comparar",
+    "conflict_compare_title": "Ediciones locales y versión del servidor (rev {{rev}})",
+    "conflict_compare_hint": "Revisa estas diferencias antes de decidir qué conservar.",
+    "conflict_keep_local": "Conservar mis ediciones",
+    "conflict_use_server": "Usar la versión del servidor"
   },
   "result": {
     "title": "Elementos creados",

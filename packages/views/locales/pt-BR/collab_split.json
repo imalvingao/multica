@@ -159,7 +159,11 @@
     "confirm_blocked": "Corrija os erros de validação antes de confirmar.",
     "conflict_title": "A origem ou o lote mudou",
     "conflict_hint": "Atualize a origem, compare as diferenças e revise novamente.",
-    "conflict_refresh": "Atualizar e comparar"
+    "conflict_refresh": "Atualizar e comparar",
+    "conflict_compare_title": "Edições locais e versão do servidor (rev {{rev}})",
+    "conflict_compare_hint": "Revise estas diferenças antes de escolher o que manter.",
+    "conflict_keep_local": "Manter minhas edições",
+    "conflict_use_server": "Usar a versão do servidor"
   },
   "result": {
     "title": "Itens criados",

@@ -223,6 +223,8 @@ export interface SplitMockOptions {
   trace?: SplitTrace;
   autoCompleteGenerate?: boolean;
   confirmLatencyMs?: number;
+  /** Overrides the server-computed tree hash (lets tests model a real server hash). */
+  treeHash?: (nodes: SplitEditableNode[], steps: SplitStep[], includeChildren: boolean) => string;
 }
 
 export interface MockSplitRequest {
@@ -546,6 +548,10 @@ function violationsOf(
 }
 
 export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitServer {
+  const computeTreeHash =
+    config.treeHash ??
+    ((nodes: SplitEditableNode[], steps: SplitStep[], includeChildren: boolean) =>
+      `server-${hashSplitTree(nodes, steps, includeChildren)}`);
   const batches = new Map<string, SplitBatch>();
   const meta = new Map<string, { existingPrimaryId: string | null }>();
   const receipts = new Map<string, { requestHash: string; response: unknown }>();
@@ -674,7 +680,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       tree_hash: "",
       result: input.result ?? null,
     };
-    base.tree_hash = input.tree_hash ?? hashSplitTree(nodes, steps, includeChildren);
+    base.tree_hash = input.tree_hash ?? computeTreeHash(nodes, steps, includeChildren);
     batches.set(id, cloneJson(base));
     meta.set(id, { existingPrimaryId: input.existing_primary_id ?? null });
     return cloneJson(base);
@@ -769,7 +775,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       nodes: [],
       attempts,
       violations: violationsOf([], steps, obj.include_children, source.kind, false),
-      tree_hash: hashSplitTree([], steps, obj.include_children),
+      tree_hash: computeTreeHash([], steps, obj.include_children),
       result: null,
     };
     batches.set(id, cloneJson(batch));
@@ -826,7 +832,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
       steps,
       include_children: obj.include_children,
       violations,
-      tree_hash: hashSplitTree(nodes, steps, obj.include_children),
+      tree_hash: computeTreeHash(nodes, steps, obj.include_children),
     };
     if (violations.length === 0 && updated.status === "failed") updated.status = "review";
     const saved = saveBatch(batchId, updated);
@@ -1215,7 +1221,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
         false,
         meta.get(batchId)?.existingPrimaryId ?? null,
       ),
-      tree_hash: hashSplitTree(editable, batch.steps, batch.include_children),
+      tree_hash: computeTreeHash(editable, batch.steps, batch.include_children),
     };
     return saveBatch(batchId, updated);
   }

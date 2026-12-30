@@ -159,7 +159,11 @@
     "confirm_blocked": "请先修复校验问题再确认。",
     "conflict_title": "来源或批次已变化",
     "conflict_hint": "请刷新来源，比较差异后重新审阅。",
-    "conflict_refresh": "刷新并比对"
+    "conflict_refresh": "刷新并比对",
+    "conflict_compare_title": "本地修改与服务端版本（rev {{rev}}）",
+    "conflict_compare_hint": "请先核对这些差异，再选择要保留的内容。",
+    "conflict_keep_local": "保留我的修改",
+    "conflict_use_server": "使用服务端版本"
   },
   "result": {
     "title": "创建结果",

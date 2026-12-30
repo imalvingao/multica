@@ -159,7 +159,11 @@
     "confirm_blocked": "검증 문제를 해결한 뒤 확정하세요.",
     "conflict_title": "원본 또는 배치가 변경되었습니다",
     "conflict_hint": "원본을 새로고침하고 차이를 비교한 뒤 다시 검토하세요.",
-    "conflict_refresh": "새로고침 및 비교"
+    "conflict_refresh": "새로고침 및 비교",
+    "conflict_compare_title": "로컬 편집과 서버 버전(rev {{rev}})",
+    "conflict_compare_hint": "유지할 내용을 선택하기 전에 이 차이를 검토하세요.",
+    "conflict_keep_local": "내 편집 유지",
+    "conflict_use_server": "서버 버전 사용"
   },
   "result": {
     "title": "생성된 항목",

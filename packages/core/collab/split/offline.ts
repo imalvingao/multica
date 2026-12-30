@@ -26,6 +26,7 @@ export const SPLIT_OFFLINE_PREFIX = "multica_split_draft:";
 export interface SplitOfflineDraft {
   batchId: string;
   rev: number;
+  /** Server `tree_hash` of the base revision (never a client-computed digest). */
   treeHash: string;
   nodes: SplitEditableNode[];
   steps: SplitStep[];

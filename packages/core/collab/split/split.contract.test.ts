@@ -220,8 +220,12 @@ describe("split.v1 API contract", () => {
       { rev: created.rev },
     );
     expect(saved.rev).toBe(created.rev + 1);
-    expect(saved.tree_hash).toBe(
+    // The mock models a server-computed hash distinct from the client digest.
+    expect(saved.tree_hash).not.toBe(
       hashSplitTree(nodes, SPLIT_FIXTURE_MANUAL_STEPS, false),
+    );
+    expect(saved.tree_hash).toBe(
+      `server-${hashSplitTree(nodes, SPLIT_FIXTURE_MANUAL_STEPS, false)}`,
     );
     expect(saved.violations).toEqual([]);
     const putRequest = server.requests.find((item) => item.method === "PUT");

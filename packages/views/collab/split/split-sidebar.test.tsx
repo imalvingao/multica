@@ -382,7 +382,7 @@ describe("SplitSidebarPanel", () => {
     saveSplitOfflineDraft(CONTEXT, {
       batchId: SPLIT_FIXTURE_IDS.batch,
       rev: 2,
-      treeHash: hashSplitTree(draftNodes, SPLIT_FIXTURE_MANUAL_STEPS, false),
+      treeHash: `server-${hashSplitTree(draftNodes, SPLIT_FIXTURE_MANUAL_STEPS, false)}`,
       nodes: draftNodes,
       steps: SPLIT_FIXTURE_MANUAL_STEPS,
       includeChildren: false,
@@ -416,7 +416,7 @@ describe("SplitSidebarPanel", () => {
     expect(storage.store.size).toBe(0);
   });
 
-  it("surfaces a revision conflict on save and refreshes from the server", async () => {
+  it("refreshes a revision conflict, preserves local edits, and compares before resubmitting", async () => {
     const user = userEvent.setup();
     const server = createSplitMockServer();
     server.seedBatch({
@@ -456,7 +456,133 @@ describe("SplitSidebarPanel", () => {
       );
     });
     expect(screen.queryByTestId("split-conflict")).toBeNull();
+    const compare = screen.getByTestId("split-conflict-compare");
+    expect(compare.textContent).toContain("Local edit");
+    expect(compare.textContent).toContain("Server newer");
+    expect(within(compare).getByTestId("split-conflict-diff-edited").textContent).toContain(
+      "Server newer → Local edit",
+    );
+    expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(screen.getByTestId("split-conflict-keep-local"));
+    expect(screen.queryByTestId("split-conflict-compare")).toBeNull();
+    expect((screen.getByTestId("split-title-input") as HTMLInputElement).value).toBe(
+      "Local edit",
+    );
+    expect(screen.getByTestId("split-save-state").textContent).toBe("Unsaved changes");
+
+    await user.click(screen.getByTestId("split-confirm"));
+    await screen.findByTestId("split-result-e1");
+    const saves = requestsOf(server, "PUT", "/tree");
+    expect(saves).toHaveLength(2);
+    expect(saves[1]!.ifMatch).toBe('"3"');
+    expect(saves[1]!.status).toBe(200);
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.nodes[0]?.fields.title).toBe(
+      "Local edit",
+    );
+  });
+
+  it("lets the user discard local edits after refreshing a revision conflict", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "review",
+      nodes: splitFixtureNodes(),
+      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+    });
+    renderPanel(server, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    await screen.findByTestId("split-node-e1");
+    fireEvent.change(screen.getByTestId("split-title-input"), {
+      target: { value: "Local edit" },
+    });
+    const newerNodes = cloneNodes();
+    newerNodes[0]!.fields.title = "Server newer";
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      rev: 3,
+      status: "review",
+      nodes: newerNodes,
+      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+    });
+    await user.click(screen.getByTestId("split-save"));
+    await screen.findByTestId("split-conflict");
+    await user.click(screen.getByTestId("split-conflict-refresh"));
+    await screen.findByTestId("split-conflict-compare");
+
+    await user.click(screen.getByTestId("split-conflict-use-server"));
+    expect(screen.queryByTestId("split-conflict-compare")).toBeNull();
+    expect((screen.getByTestId("split-title-input") as HTMLInputElement).value).toBe(
+      "Server newer",
+    );
     expect(screen.getByTestId("split-save-state").textContent).toBe("Preview tree saved.");
+
+    await user.click(screen.getByTestId("split-confirm"));
+    await screen.findByTestId("split-result-e1");
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(1);
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.nodes[0]?.fields.title).toBe(
+      "Server newer",
+    );
+  });
+
+  it("does not compare client hashes with server tree hashes, and keeps drafts fresh by rev", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer({
+      treeHash: (nodes, steps, includeChildren) =>
+        `custom-server-${hashSplitTree(nodes, steps, includeChildren)}`,
+    });
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "review",
+      nodes: splitFixtureNodes(),
+      steps: SPLIT_FIXTURE_MANUAL_STEPS,
+    });
+    renderPanel(server, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    await screen.findByTestId("split-node-e1");
+    const seeded = server.getBatch(SPLIT_FIXTURE_IDS.batch)!;
+    expect(seeded.tree_hash.startsWith("custom-server-")).toBe(true);
+    expect(seeded.tree_hash).not.toBe(
+      hashSplitTree(toEditableNodes(seeded.nodes), seeded.steps, seeded.include_children),
+    );
+
+    fireEvent.change(screen.getByTestId("split-title-input"), {
+      target: { value: "Offline server hash" },
+    });
+    server.setOffline(true);
+    await user.click(screen.getByTestId("split-save"));
+    await screen.findByTestId("split-offline-banner");
+    expect(screen.queryByTestId("split-offline-stale")).toBeNull();
+    const failedSave = requestsOf(server, "PUT", "/tree")[0]!;
+    const key = failedSave.idempotencyKey;
+    const stored = loadSplitOfflineDraft(CONTEXT, SPLIT_FIXTURE_IDS.batch);
+    expect(stored?.rev).toBe(seeded.rev);
+    expect(stored?.treeHash).toBe(seeded.tree_hash);
+    expect(stored?.treeHash).not.toBe(
+      hashSplitTree(stored!.nodes, stored!.steps, stored!.includeChildren),
+    );
+
+    server.setOffline(false);
+    await user.click(screen.getByTestId("split-offline-retry"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("split-offline-banner")).toBeNull();
+      expect(screen.getByTestId("split-save-state").textContent).toBe("Preview tree saved.");
+    });
+    const saveRequests = requestsOf(server, "PUT", "/tree");
+    expect(saveRequests).toHaveLength(2);
+    expect(saveRequests[1]!.idempotencyKey).toBe(key);
+    const retried = server.getBatch(SPLIT_FIXTURE_IDS.batch)!;
+    expect(retried.tree_hash.startsWith("custom-server-")).toBe(true);
+
+    await user.click(screen.getByTestId("split-confirm"));
+    await screen.findByTestId("split-result-e1");
+    expect(requestsOf(server, "PUT", "/tree")).toHaveLength(2);
+    const confirmRequest = requestsOf(server, "POST", "/confirm")[0]!;
+    expect(confirmRequest.body).toMatchObject({
+      tree_hash: retried.tree_hash,
+      snapshot_hash: seeded.snapshot_hash,
+    });
   });
 
   it("rolls back the whole batch when the last link fails and retries under one key", async () => {
@@ -539,7 +665,7 @@ describe("SplitSidebarPanel", () => {
     saveSplitOfflineDraft(CONTEXT, {
       batchId: SPLIT_FIXTURE_IDS.batch,
       rev: 1,
-      treeHash: hashSplitTree(draftNodes, SPLIT_FIXTURE_MANUAL_STEPS, false),
+      treeHash: `server-${hashSplitTree(draftNodes, SPLIT_FIXTURE_MANUAL_STEPS, false)}`,
       nodes: draftNodes,
       steps: SPLIT_FIXTURE_MANUAL_STEPS,
       includeChildren: false,

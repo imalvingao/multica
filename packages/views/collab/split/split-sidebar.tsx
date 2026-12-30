@@ -35,6 +35,7 @@ import {
   validateSplitTree,
   type SplitBatch,
   type SplitBatchCreateInput,
+  type SplitEditableNode,
   type SplitKind,
   type SplitOfflineDraft,
   type SplitQueryContext,
@@ -45,7 +46,11 @@ import {
   type SplitTreeEditState,
 } from "@multica/core/collab/split";
 import { useCollabActorDirectory } from "../t07/actor-picker";
-import { SplitDiffPreview, SplitResultList } from "./diff-preview";
+import {
+  SplitConflictCompare,
+  SplitDiffPreview,
+  SplitResultList,
+} from "./diff-preview";
 import {
   SplitOfflineBanner,
   SplitOfflineDiscardedNotice,
@@ -157,6 +162,12 @@ function sourceTitle(t: SplitT, kind: SplitSourceKind): string {
   return t(($) => $.title_issue);
 }
 
+interface SplitConflictLocalSnapshot {
+  nodes: SplitEditableNode[];
+  includeChildren: boolean;
+  selectedId: string | null;
+}
+
 /**
  * Shared split sidebar content (split.v1 §3.1/§3.3): options/blockers, start
  * panel, candidate tree editor with diff preview, generation progress,
@@ -202,6 +213,8 @@ export function SplitSidebarPanel({
   const [discardedNotice, setDiscardedNotice] = React.useState(false);
   const [actionError, setActionError] = React.useState<unknown>(null);
   const [conflictError, setConflictError] = React.useState<unknown>(null);
+  const [conflictLocal, setConflictLocal] = React.useState<SplitConflictLocalSnapshot | null>(null);
+  const [conflictRefreshed, setConflictRefreshed] = React.useState(false);
   const [savingForConfirm, setSavingForConfirm] = React.useState(false);
   const [retryingDraft, setRetryingDraft] = React.useState(false);
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
@@ -213,6 +226,8 @@ export function SplitSidebarPanel({
     setCreatedBatch(null);
     setActionError(null);
     setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
   }, [batchIdProp]);
 
   const optionsQuery = useSplitOptions(context, source.kind, source.id);
@@ -288,6 +303,8 @@ export function SplitSidebarPanel({
       }),
     [treeState.nodes, batch?.steps, startSteps, includeChildren, source.kind, existingPrimaryId],
   );
+  // Client-side digests only compare the editor against the last server-persisted
+  // nodes. The opaque server `tree_hash` is read from the batch response.
   const currentHash = React.useMemo(
     () => hashSplitTree(treeState.nodes, steps, includeChildren),
     [treeState.nodes, steps, includeChildren],
@@ -314,6 +331,24 @@ export function SplitSidebarPanel({
           ),
     [dirty, localIssues, batch?.violations],
   );
+
+  const conflictPending = !!(conflictLocal && conflictRefreshed && batch);
+
+  function captureConflict(
+    error: unknown,
+    snapshot?: SplitConflictLocalSnapshot,
+  ): void {
+    if (!isSplitConflictError(error)) return;
+    setConflictError(error);
+    setConflictRefreshed(false);
+    setConflictLocal((current) =>
+      current ?? snapshot ?? {
+        nodes: treeState.nodes,
+        includeChildren,
+        selectedId,
+      },
+    );
+  }
 
   const agentSteps = React.useMemo<SplitStep[]>(
     () =>
@@ -356,6 +391,8 @@ export function SplitSidebarPanel({
     };
     setActionError(null);
     setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
     try {
       const created = await createMutation.mutateAsync({ input });
       setCreatedBatch(created);
@@ -376,13 +413,17 @@ export function SplitSidebarPanel({
         nodes: treeState.nodes,
         steps: batch.steps,
         includeChildren,
-        treeHash: currentHash,
+        // Store the server baseline hash so an offline draft's staleness can be
+        // checked against server revisions without mixing hash algorithms.
+        treeHash: batch.tree_hash,
       });
+      setConflictLocal(null);
+      setConflictRefreshed(false);
       refreshDraft();
       setRestoredNotice(false);
     } catch (error) {
       setActionError(error);
-      if (isSplitConflictError(error)) setConflictError(error);
+      captureConflict(error);
       refreshDraft();
     }
   }
@@ -393,8 +434,7 @@ export function SplitSidebarPanel({
     setConflictError(null);
     try {
       let saved = batch;
-      const needsSave = dirty || batch.tree_hash !== currentHash;
-      if (needsSave) {
+      if (dirty) {
         setSavingForConfirm(true);
         try {
           saved = await saveMutation.mutateAsync({
@@ -402,7 +442,7 @@ export function SplitSidebarPanel({
             nodes: treeState.nodes,
             steps: batch.steps,
             includeChildren,
-            treeHash: currentHash,
+            treeHash: batch.tree_hash,
           });
         } finally {
           setSavingForConfirm(false);
@@ -424,10 +464,12 @@ export function SplitSidebarPanel({
       confirmKeyRef.current = null;
       setDraft(null);
       setRestoredNotice(false);
+      setConflictLocal(null);
+      setConflictRefreshed(false);
       onCommitted?.(committed);
     } catch (error) {
       setActionError(error);
-      if (isSplitConflictError(error)) setConflictError(error);
+      captureConflict(error);
       refreshDraft();
     }
   }
@@ -443,7 +485,7 @@ export function SplitSidebarPanel({
       });
     } catch (error) {
       setActionError(error);
-      if (isSplitConflictError(error)) setConflictError(error);
+      captureConflict(error);
     }
   }
 
@@ -466,6 +508,8 @@ export function SplitSidebarPanel({
     setDiscardedNotice(false);
     setActionError(null);
     setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
   }
 
   async function handleRetryDraft() {
@@ -484,9 +528,15 @@ export function SplitSidebarPanel({
       });
       setDraft(null);
       setRestoredNotice(false);
+      setConflictLocal(null);
+      setConflictRefreshed(false);
     } catch (error) {
       setActionError(error);
-      if (isSplitConflictError(error)) setConflictError(error);
+      captureConflict(error, {
+        nodes: draft.nodes,
+        includeChildren: draft.includeChildren,
+        selectedId: draft.nodes[0]?.local_id ?? null,
+      });
       refreshDraft();
     } finally {
       setRetryingDraft(false);
@@ -508,6 +558,27 @@ export function SplitSidebarPanel({
       batchId ? queryClient.invalidateQueries({ queryKey: splitKeys.batch(contextRef.current, batchId) }) : Promise.resolve(),
       optionsQuery.refetch(),
     ]);
+    setConflictRefreshed(true);
+  }
+
+  function handleKeepLocalConflict() {
+    if (!conflictLocal) return;
+    setTreeState(createSplitTreeState(conflictLocal.nodes));
+    setIncludeChildren(conflictLocal.includeChildren);
+    setSelectedId(conflictLocal.selectedId);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    setConflictError(null);
+    setActionError(null);
+    setRestoredNotice(false);
+    setDiscardedNotice(false);
+  }
+
+  function handleUseServerConflict() {
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    setConflictError(null);
+    setActionError(null);
   }
 
   const headerTitle = batch
@@ -801,7 +872,9 @@ export function SplitSidebarPanel({
                 onSelect={setSelectedId}
                 includeChildren={includeChildren}
                 onIncludeChildrenChange={(value) => setIncludeChildren(value)}
-                editable={editableStatus && !savingForConfirm && !confirmMutation.isPending}
+                editable={
+                  editableStatus && !savingForConfirm && !confirmMutation.isPending && !conflictPending
+                }
                 issues={issues}
                 solutionOptions={solutionOptions}
                 steps={batch.steps}
@@ -819,10 +892,27 @@ export function SplitSidebarPanel({
                 regenerating={generateMutation.isPending}
               />
 
+              {conflictPending && conflictLocal ? (
+                <SplitConflictCompare
+                  serverRev={batch.rev}
+                  serverNodes={toEditableNodes(batch.nodes)}
+                  localNodes={conflictLocal.nodes}
+                  existing={options?.existing ?? []}
+                  onKeepLocal={handleKeepLocalConflict}
+                  onUseServer={handleUseServerConflict}
+                />
+              ) : null}
+
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
-                  disabled={!editableStatus || !dirty || saveMutation.isPending || savingForConfirm}
+                  disabled={
+                    !editableStatus ||
+                    !dirty ||
+                    saveMutation.isPending ||
+                    savingForConfirm ||
+                    conflictPending
+                  }
                   onClick={() => void handleSave()}
                   data-testid="split-save"
                 >
@@ -843,7 +933,7 @@ export function SplitSidebarPanel({
                 issues={issues}
                 steps={batch.steps}
                 includeChildren={includeChildren}
-                canConfirm={editableStatus}
+                canConfirm={editableStatus && !conflictPending}
                 confirming={confirmMutation.isPending || savingForConfirm}
                 conflictError={conflictError}
                 onRefreshConflict={() => void handleRefreshConflict()}

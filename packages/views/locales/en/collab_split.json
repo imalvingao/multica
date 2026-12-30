@@ -159,7 +159,11 @@
     "confirm_blocked": "Fix validation issues before confirming.",
     "conflict_title": "The source or batch changed",
     "conflict_hint": "Refresh the source, compare the differences, and review again.",
-    "conflict_refresh": "Refresh and compare"
+    "conflict_refresh": "Refresh and compare",
+    "conflict_compare_title": "Local edits vs server (rev {{rev}})",
+    "conflict_compare_hint": "Review these differences before choosing what to keep.",
+    "conflict_keep_local": "Keep my edits",
+    "conflict_use_server": "Use server version"
   },
   "result": {
     "title": "Created items",

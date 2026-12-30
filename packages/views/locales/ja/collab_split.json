@@ -159,7 +159,11 @@
     "confirm_blocked": "検証の問題を解決してから確定してください。",
     "conflict_title": "ソースまたはバッチが変更されました",
     "conflict_hint": "ソースを更新し、差分を比較して再確認してください。",
-    "conflict_refresh": "更新して比較"
+    "conflict_refresh": "更新して比較",
+    "conflict_compare_title": "ローカル編集とサーバー版（rev {{rev}}）",
+    "conflict_compare_hint": "保持する内容を選ぶ前に、この差分を確認してください。",
+    "conflict_keep_local": "ローカル編集を保持",
+    "conflict_use_server": "サーバー版を使用"
   },
   "result": {
     "title": "作成結果",
