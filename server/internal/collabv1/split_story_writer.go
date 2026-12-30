@@ -76,7 +76,7 @@ func splitPlanStoryWrite(req SplitTargetWriteRequest) (splitStoryWritePlan, *Err
 	if terr != nil {
 		return splitStoryWritePlan{}, terr
 	}
-	values, verr := splitNormalizeStoryNodeValues(node)
+	values, verr := splitNormalizeStoryNodeValues(node, req.TemplateFields)
 	if verr != nil {
 		return splitStoryWritePlan{}, verr
 	}
@@ -115,7 +115,7 @@ func splitStoryEpicTarget(req SplitTargetWriteRequest) (string, string, *Error) 
 	return req.SourceID, "", nil
 }
 
-func splitNormalizeStoryNodeValues(node SplitNode) (splitStoryNodeValues, *Error) {
+func splitNormalizeStoryNodeValues(node SplitNode, templateFields []FieldDef) (splitStoryNodeValues, *Error) {
 	title, terr := normalizeEpicTitle(node.Fields.Title)
 	if terr != nil {
 		return splitStoryNodeValues{}, splitWriterFieldError(node, "title", terr)
@@ -156,9 +156,9 @@ func splitNormalizeStoryNodeValues(node SplitNode) (splitStoryNodeValues, *Error
 	if criteria == nil {
 		criteria = []string{}
 	}
-	custom, cuerr := normalizeStoryCustom(node.Fields.Custom)
+	custom, cuerr := splitValidateStoryCustom(node, node.Fields.Custom, templateFields)
 	if cuerr != nil {
-		return splitStoryNodeValues{}, splitWriterFieldError(node, "custom", cuerr)
+		return splitStoryNodeValues{}, cuerr
 	}
 	return splitStoryNodeValues{
 		Title:       title,
@@ -170,6 +170,40 @@ func splitNormalizeStoryNodeValues(node SplitNode) (splitStoryNodeValues, *Error
 		Criteria:    criteria,
 		Custom:      custom,
 	}, nil
+}
+
+// splitValidateStoryCustom validates story custom values against the pinned
+// trusted template definitions. Only configured custom fields with values
+// matching the declared field type and options are accepted; unknown fields
+// and type mismatches fail with a field-level error pointing at the node's
+// custom key.
+func splitValidateStoryCustom(node SplitNode, raw map[string]any, templateFields []FieldDef) (map[string]any, *Error) {
+	normalized, nerr := normalizeStoryCustom(raw)
+	if nerr != nil {
+		return nil, splitWriterFieldError(node, "custom", nerr)
+	}
+	defs := make(map[string]FieldDef, len(templateFields))
+	for _, field := range templateFields {
+		defs[field.Key] = field
+	}
+	keys := make([]string, 0, len(normalized))
+	for key := range normalized {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make(map[string]any, len(normalized))
+	for _, key := range keys {
+		fieldPath := "nodes[" + node.LocalID + "].fields.custom." + key
+		def, ok := defs[key]
+		if !ok {
+			return nil, ErrInvalidField(fieldPath, "custom field is not defined by the template")
+		}
+		if verr := validateConfigValue(fieldPath, def.Type, def.Options, normalized[key]); verr != nil {
+			return nil, verr
+		}
+		out[key] = normalized[key]
+	}
+	return out, nil
 }
 
 // splitPinStorySolutionRefs enforces solution version pinning for story

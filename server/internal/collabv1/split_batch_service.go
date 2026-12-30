@@ -1358,6 +1358,7 @@ func (s *SplitService) ConfirmBatch(ctx context.Context, ident Identity, batchID
 				BaselineID:               batch.BaselineID,
 				ExistingPrimaryID:        freshSrc.ExistingPrimaryID,
 				TemplateRequiresSolution: splitTemplateRequiresSolution(freshSrc.Template),
+				TemplateFields:           splitCloneTemplateFields(freshSrc.Template),
 				Node:                     cloneSplitNode(node),
 				Depth:                    splitNodeDepth(node, byLocal),
 				Origin:                   meta.Origin,

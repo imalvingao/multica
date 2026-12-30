@@ -301,6 +301,11 @@ func splitOptionsPrefill(src *SplitResolvedSource) map[string]any {
 		return map[string]any{}
 	}
 	out := splitPrefillMap(src.Prefill)
+	unmapped := append([]string{}, src.UnmappedFields...)
+	if unmapped == nil {
+		unmapped = []string{}
+	}
+	out["unmapped_fields"] = unmapped
 	snap := src.Snapshot
 	if snap.RequirementID == "" {
 		return out

@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"sort"
@@ -98,6 +99,24 @@ type splitB2TestEnv struct {
 	epicWriter  *splitMemoryEpicWriter
 }
 
+func splitB2TemplateConfig() TemplateConfig {
+	cfg := splitTestTemplateConfig()
+	cfg.Fields = []FieldDef{
+		{Key: "note", Label: "Note", Type: FieldTypeText},
+		{Key: "estimate", Label: "Estimate", Type: FieldTypeNumber},
+		{Key: "channel", Label: "Channel", Type: FieldTypeSelect, Options: []string{"web", "api"}},
+		{Key: "ratio", Label: "Ratio", Type: FieldTypeNumber},
+	}
+	return cfg
+}
+
+// splitB2UseFieldTemplate replaces the fixture template with one that defines
+// custom fields used by story split tests.
+func splitB2UseFieldTemplate(t *testing.T, env *splitBatchTestEnv) {
+	t.Helper()
+	env.template = env.seedTemplate("split workflow with custom fields", splitB2TemplateConfig())
+}
+
 func newSplitB2Env(t *testing.T) *splitB2TestEnv {
 	t.Helper()
 	storyWriter := &splitMemoryStoryWriter{}
@@ -106,6 +125,7 @@ func newSplitB2Env(t *testing.T) *splitB2TestEnv {
 		deps.Writers[SplitKindStory] = storyWriter
 		deps.Writers[SplitKindEpic] = epicWriter
 	})
+	splitB2UseFieldTemplate(t, env)
 	storyWriter.stories = env.stories
 	storyWriter.epics = env.epics
 	storyWriter.solutions = env.solutions
@@ -175,6 +195,10 @@ func TestSplitStoryWriterValidation(t *testing.T) {
 	base := SplitTargetWriteRequest{
 		Identity: ident, Scope: scope, SourceKind: SplitSourceEpic,
 		SourceID: testUUID(t, 5), BaselineID: testUUID(t, 6),
+		TemplateFields: []FieldDef{
+			{Key: "estimate", Label: "Estimate", Type: FieldTypeNumber},
+			{Key: "note", Label: "Note", Type: FieldTypeText},
+		},
 		Node: SplitNode{LocalID: "s1", Kind: SplitKindStory, Fields: SplitNodeFields{
 			Title: "Valid story", Description: "Story description", Type: SplitKindStoryTypeUser,
 			Criteria: []string{"criterion"},
@@ -188,6 +212,7 @@ func TestSplitStoryWriterValidation(t *testing.T) {
 		out.Node.Fields.Followers = nil
 		out.Node.Fields.SolutionRefs = nil
 		out.Node.Fields.Owner = nil
+		out.Node.Fields.Custom = nil
 		fn(&out)
 		return out
 	}
@@ -197,43 +222,56 @@ func TestSplitStoryWriterValidation(t *testing.T) {
 		req    SplitTargetWriteRequest
 		status int
 		code   string
+		field  string
 	}{
-		{"wrong kind", mutate(func(r *SplitTargetWriteRequest) { r.Node.Kind = SplitKindEpic }), http.StatusBadRequest, CodeInvalidField},
-		{"root story for requirement source", mutate(func(r *SplitTargetWriteRequest) { r.SourceKind = SplitSourceRequirement }), http.StatusBadRequest, CodeInvalidField},
+		{"wrong kind", mutate(func(r *SplitTargetWriteRequest) { r.Node.Kind = SplitKindEpic }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"root story for requirement source", mutate(func(r *SplitTargetWriteRequest) { r.SourceKind = SplitSourceRequirement }), http.StatusBadRequest, CodeInvalidField, ""},
 		{"child story without created epic", mutate(func(r *SplitTargetWriteRequest) {
 			r.SourceKind = SplitSourceRequirement
 			r.Node.ParentLocalID = &childParent
-		}), http.StatusBadRequest, CodeInvalidField},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
 		{"child story with non-epic parent", mutate(func(r *SplitTargetWriteRequest) {
 			r.SourceKind = SplitSourceRequirement
 			r.Node.ParentLocalID = &childParent
 			r.Parent = &SplitCreatedTarget{Kind: SplitKindStory, ID: testUUID(t, 7)}
-		}), http.StatusBadRequest, CodeInvalidField},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
 		{"child story without local parent", mutate(func(r *SplitTargetWriteRequest) {
 			r.SourceKind = SplitSourceRequirement
 			r.Parent = &SplitCreatedTarget{Kind: SplitKindEpic, ID: testUUID(t, 7)}
-		}), http.StatusBadRequest, CodeInvalidField},
-		{"invalid scope", mutate(func(r *SplitTargetWriteRequest) { r.Scope = Scope{} }), http.StatusBadRequest, CodeInvalidField},
-		{"invalid source id", mutate(func(r *SplitTargetWriteRequest) { r.SourceID = "not-a-uuid" }), http.StatusBadRequest, CodeInvalidField},
-		{"invalid baseline", mutate(func(r *SplitTargetWriteRequest) { r.BaselineID = "not-a-uuid" }), http.StatusBadRequest, CodeInvalidField},
-		{"agent actor", mutate(func(r *SplitTargetWriteRequest) { r.Identity.UserID = "" }), http.StatusForbidden, CodeHumanRequired},
-		{"blank title", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Title = "  " }), http.StatusBadRequest, CodeInvalidField},
-		{"invalid story type", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Type = "epic" }), http.StatusBadRequest, CodeInvalidField},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
+		{"invalid scope", mutate(func(r *SplitTargetWriteRequest) { r.Scope = Scope{} }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"invalid source id", mutate(func(r *SplitTargetWriteRequest) { r.SourceID = "not-a-uuid" }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"invalid baseline", mutate(func(r *SplitTargetWriteRequest) { r.BaselineID = "not-a-uuid" }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"agent actor", mutate(func(r *SplitTargetWriteRequest) { r.Identity.UserID = "" }), http.StatusForbidden, CodeHumanRequired, ""},
+		{"blank title", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Title = "  " }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"invalid story type", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Type = "epic" }), http.StatusBadRequest, CodeInvalidField, ""},
 		{"invalid owner type", mutate(func(r *SplitTargetWriteRequest) {
 			r.Node.Fields.Owner = &SplitOwner{Type: "team", ID: testUUID(t, 8)}
-		}), http.StatusBadRequest, CodeInvalidField},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
 		{"bad owner id", mutate(func(r *SplitTargetWriteRequest) {
 			r.Node.Fields.Owner = &SplitOwner{Type: SplitOwnerTypeUser, ID: "bad"}
-		}), http.StatusBadRequest, CodeInvalidField},
-		{"bad follower", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Followers = []string{"bad"} }), http.StatusBadRequest, CodeInvalidField},
-		{"blank criterion", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Criteria = []string{"  "} }), http.StatusBadRequest, CodeInvalidField},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
+		{"bad follower", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Followers = []string{"bad"} }), http.StatusBadRequest, CodeInvalidField, ""},
+		{"blank criterion", mutate(func(r *SplitTargetWriteRequest) { r.Node.Fields.Criteria = []string{"  "} }), http.StatusBadRequest, CodeInvalidField, ""},
 		{"oversized custom key", mutate(func(r *SplitTargetWriteRequest) {
 			r.Node.Fields.Custom = map[string]any{strings.Repeat("k", 129): "v"}
-		}), http.StatusBadRequest, CodeInvalidField},
-		{"missing transaction", mutate(func(r *SplitTargetWriteRequest) {}), http.StatusInternalServerError, CodeInternal},
+		}), http.StatusBadRequest, CodeInvalidField, ""},
+		{"number custom object", mutate(func(r *SplitTargetWriteRequest) {
+			r.Node.Fields.Custom = map[string]any{"estimate": map[string]any{"bad": true}}
+		}), http.StatusBadRequest, CodeInvalidField, "nodes[s1].fields.custom.estimate"},
+		{"number custom string", mutate(func(r *SplitTargetWriteRequest) {
+			r.Node.Fields.Custom = map[string]any{"estimate": "three"}
+		}), http.StatusBadRequest, CodeInvalidField, "nodes[s1].fields.custom.estimate"},
+		{"unknown custom field", mutate(func(r *SplitTargetWriteRequest) {
+			r.Node.Fields.Custom = map[string]any{"undeclared": "value"}
+		}), http.StatusBadRequest, CodeInvalidField, "nodes[s1].fields.custom.undeclared"},
+		{"valid custom fields reach transaction", mutate(func(r *SplitTargetWriteRequest) {
+			r.Node.Fields.Custom = map[string]any{"estimate": 3, "note": "keep"}
+		}), http.StatusInternalServerError, CodeInternal, ""},
+		{"missing transaction", mutate(func(r *SplitTargetWriteRequest) {}), http.StatusInternalServerError, CodeInternal, ""},
 		{"agent owner reaches transaction", mutate(func(r *SplitTargetWriteRequest) {
 			r.Node.Fields.Owner = &SplitOwner{Type: SplitOwnerTypeAgent, ID: testUUID(t, 9)}
-		}), http.StatusInternalServerError, CodeInternal},
+		}), http.StatusInternalServerError, CodeInternal, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,6 +281,9 @@ func TestSplitStoryWriterValidation(t *testing.T) {
 			}
 			if err.Status != tc.status || err.Code != tc.code {
 				t.Fatalf("error = %d %s (%s), want %d %s", err.Status, err.Code, err.Message, tc.status, tc.code)
+			}
+			if tc.field != "" && err.Field != tc.field {
+				t.Fatalf("error field = %q, want %q", err.Field, tc.field)
 			}
 		})
 	}
@@ -496,6 +537,121 @@ func TestSplitB2RequirementNestedEpicStoryCommit(t *testing.T) {
 	}
 	assertTraceEdge(t, trace, SplitTraceEdge{From: splitTraceNodeKey(SplitKindStory, storyResult.ID), To: splitTraceNodeKey(SplitKindEpic, epicResult.ID), Type: "epic_story", Primary: true})
 	assertTraceEdge(t, trace, SplitTraceEdge{From: splitTraceNodeKey(SplitKindEpic, epicResult.ID), To: splitTraceNodeKey(SplitSourceRequirement, req.ID), Type: "requirement_epic", Primary: true})
+}
+
+func TestSplitB2TemplateCustomFieldPrefillAndWrite(t *testing.T) {
+	env := newSplitB2Env(t)
+	tpl := env.template
+	req := env.seedRequirement("Custom field requirement", tpl, TemplateStateInDevelopment, nil)
+	env.updateRequirement(req.ID, func(rec *RequirementRecord) {
+		rec.Values["estimate"] = 3
+		rec.Values["note"] = "source note"
+		rec.Values["channel"] = "web"
+		rec.Values["legacy_extra"] = "only in snapshot"
+		rec.Values["ratio"] = map[string]any{"bad": true}
+	})
+	env.passReview(req)
+	baseline := env.confirmBaseline(req)
+	fresh, err := env.reqs.GetByID(env.ctx, req.ID)
+	if err != nil {
+		t.Fatalf("reload requirement: %+v", err)
+	}
+
+	options := env.optionsSnapshot(t, SplitSourceRequirement, fresh.ID, humanP(env.memberA))
+	if !options.Allowed {
+		t.Fatalf("requirement options blocked: %+v", options.Blockers)
+	}
+	custom, _ := options.Prefill["custom"].(map[string]any)
+	if custom["estimate"] != float64(3) || custom["note"] != "source note" || custom["channel"] != "web" {
+		t.Fatalf("mapped prefill custom fields = %#v", custom)
+	}
+	if _, ok := custom["legacy_extra"]; ok {
+		t.Fatalf("undefined source custom field was mapped: %#v", custom)
+	}
+	if _, ok := custom["ratio"]; ok {
+		t.Fatalf("type-mismatched source custom field was mapped: %#v", custom)
+	}
+	unmapped, _ := options.Prefill["unmapped_fields"].([]any)
+	if len(unmapped) != 2 || unmapped[0] != "legacy_extra" || unmapped[1] != "ratio" {
+		t.Fatalf("unmapped_fields = %#v, want [legacy_extra ratio]", options.Prefill["unmapped_fields"])
+	}
+	src := env.resolve(SplitSourceRequirement, fresh.ID)
+	if src.Snapshot.CustomFields["legacy_extra"] != "only in snapshot" {
+		t.Fatalf("controlled snapshot lost unmapped source field: %#v", src.Snapshot.CustomFields)
+	}
+	if _, ok := src.Snapshot.CustomFields["ratio"].(map[string]any); !ok {
+		t.Fatalf("controlled snapshot lost type-mismatched source field: %#v", src.Snapshot.CustomFields)
+	}
+	if len(src.UnmappedFields) != 2 || src.UnmappedFields[0] != "legacy_extra" || src.UnmappedFields[1] != "ratio" {
+		t.Fatalf("resolved unmapped fields = %#v", src.UnmappedFields)
+	}
+
+	epic := env.seedEpic(fresh, baseline.ID, "Custom field epic", TemplateStateInDevelopment)
+	epicOptions := env.optionsSnapshot(t, SplitSourceEpic, epic.ID, humanP(env.memberA))
+	if !epicOptions.Allowed {
+		t.Fatalf("epic options blocked: %+v", epicOptions.Blockers)
+	}
+	epicCustom, _ := epicOptions.Prefill["custom"].(map[string]any)
+	if epicCustom["estimate"] != float64(3) || epicCustom["note"] != "source note" || epicCustom["channel"] != "web" {
+		t.Fatalf("epic prefill custom fields = %#v", epicCustom)
+	}
+	if _, ok := epicCustom["legacy_extra"]; ok {
+		t.Fatalf("epic prefill leaked unmapped field: %#v", epicCustom)
+	}
+	epicUnmapped, _ := epicOptions.Prefill["unmapped_fields"].([]any)
+	if len(epicUnmapped) != 2 {
+		t.Fatalf("epic unmapped_fields = %#v", epicOptions.Prefill["unmapped_fields"])
+	}
+
+	steps := []SplitStep{splitManualStep(SplitKindStory)}
+	batch := splitB2NewBatch(t, env.splitBatchTestEnv, SplitSourceEpic, epic.ID, epicOptions.SourceRev, epicOptions.SnapshotHash, steps, http.StatusCreated)
+	badNode := splitTestNode("s1", "", SplitKindStory, "Bad custom story")
+	badNode.Fields.Type = SplitKindStoryTypeUser
+	badNode.Fields.Custom = map[string]any{"estimate": map[string]any{"bad": true}}
+	updated := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), []SplitNode{badNode}, steps, false), http.StatusOK)
+	confirmKey := uuid.NewString()
+	confirmBody := map[string]any{"tree_hash": updated.TreeHash, "snapshot_hash": updated.SnapshotHash}
+	rec := env.do(http.MethodPost, splitBatchPath(updated.ID)+"/confirm", humanP(env.memberA), jsonBody(confirmBody), writeHeaders(confirmKey, fmt.Sprintf("%d", updated.Rev)))
+	assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+	var apiErr Error
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil {
+		t.Fatalf("decode confirm error: %v body=%s", err, rec.Body.String())
+	}
+	if apiErr.Field != "nodes[s1].fields.custom.estimate" {
+		t.Fatalf("confirm error field = %q, want nodes[s1].fields.custom.estimate", apiErr.Field)
+	}
+	stories, lerr := env.stories.List(env.ctx, env.tenantA, env.projAScope(), StoryFilter{EpicID: epic.ID})
+	if lerr != nil || len(stories) != 0 {
+		t.Fatalf("stories after custom validation failure = %+v err=%+v", stories, lerr)
+	}
+	if got := len(env.store.Origins()); got != 0 {
+		t.Fatalf("origins after custom validation failure = %d, want 0", got)
+	}
+	if _, found, rerr := env.store.GetReceipt(env.ctx, fresh.Scope, env.memberA, SplitReceiptOperationConfirmPrefix+updated.ID, confirmKey); rerr != nil || found {
+		t.Fatalf("confirm receipt after custom validation failure found=%v err=%+v", found, rerr)
+	}
+	storedBatch, gerr := env.store.GetBatch(env.ctx, env.tenantA, updated.ID)
+	if gerr != nil || storedBatch.Status != SplitBatchStatusReview || storedBatch.Rev != updated.Rev {
+		t.Fatalf("batch after custom validation failure = %+v err=%+v", storedBatch, gerr)
+	}
+
+	// A corrected tree with template-defined fields of matching types writes
+	// the custom values.
+	goodNode := splitTestNode("s1", "", SplitKindStory, "Good custom story")
+	goodNode.Fields.Type = SplitKindStoryTypeUser
+	goodNode.Fields.Custom = map[string]any{"estimate": 3, "note": "valid note", "channel": "api"}
+	updated2 := splitDecodeBatch(t, env.putTree(t, updated, uuid.NewString(), []SplitNode{goodNode}, steps, false), http.StatusOK)
+	committed := splitDecodeBatch(t, env.confirmBatch(t, humanP(env.memberA), updated2, uuid.NewString(), updated2.TreeHash, updated2.SnapshotHash, updated2.Rev), http.StatusOK)
+	if committed.Status != SplitBatchStatusCommitted || len(committed.Result) != 1 {
+		t.Fatalf("committed = %+v", committed)
+	}
+	story, serr := env.stories.GetByID(env.ctx, committed.Result[0].ID)
+	if serr != nil {
+		t.Fatalf("load story: %+v", serr)
+	}
+	if story.Custom["estimate"] != float64(3) || story.Custom["note"] != "valid note" || story.Custom["channel"] != "api" {
+		t.Fatalf("written custom fields = %#v", story.Custom)
+	}
 }
 
 func TestSplitB2TraceHidesUnauthorizedStories(t *testing.T) {
@@ -829,6 +985,7 @@ func TestPGSplitB2StoryWriterIntegration(t *testing.T) {
 			deps.Writers[SplitKindEpic] = NewSplitEpicWriter(pool)
 			deps.Writers[SplitKindStory] = NewSplitStoryWriter(pool)
 		})
+		splitB2UseFieldTemplate(t, env)
 		return &pgB2Env{env: env, epics: epics, solutions: solutions, stories: stories}
 	}
 	seedEpic := func(t *testing.T, e *pgB2Env, req RequirementRecord, baselineID, title string) EpicRecord {
@@ -1123,6 +1280,111 @@ func TestPGSplitB2StoryWriterIntegration(t *testing.T) {
 		}
 		assertTraceNode(t, oldTrace, SplitKindStory, oldStoryID, oldStory.Title, storyCodeForID(oldStoryID))
 		assertTraceNode(t, oldTrace, SplitKindStory, newStoryID, newStory.Title, storyCodeForID(newStoryID))
+	})
+
+	t.Run("template custom field validation rejects wrong type atomically", func(t *testing.T) {
+		e := newEnv(t)
+		env := e.env
+		tpl := env.seedTemplate("PG custom fields workflow", splitB2TemplateConfig())
+		req := env.seedRequirement("PG custom field source", tpl, TemplateStateInDevelopment, nil)
+		env.updateRequirement(req.ID, func(rec *RequirementRecord) {
+			rec.Values["estimate"] = 5
+			rec.Values["note"] = "source note"
+			rec.Values["legacy_extra"] = "only in snapshot"
+			rec.Values["ratio"] = map[string]any{"bad": true}
+		})
+		env.passReview(req)
+		baseline := env.confirmBaseline(req)
+		fresh, rerr := env.reqs.GetByID(env.ctx, req.ID)
+		if rerr != nil {
+			t.Fatalf("reload requirement: %+v", rerr)
+		}
+		epic := seedEpic(t, e, fresh, baseline.ID, "PG custom epic")
+		seedSolution(t, e, fresh.Scope, epic.ID, SolutionTypeProduct, "1", true)
+		seedSolution(t, e, fresh.Scope, epic.ID, SolutionTypeTech, "1", true)
+
+		options := env.optionsSnapshot(t, SplitSourceEpic, epic.ID, humanP(env.memberA))
+		if !options.Allowed {
+			t.Fatalf("PG epic options blocked: %+v", options.Blockers)
+		}
+		custom, _ := options.Prefill["custom"].(map[string]any)
+		if custom["estimate"] != float64(5) || custom["note"] != "source note" {
+			t.Fatalf("PG mapped prefill custom = %#v", custom)
+		}
+		if _, ok := custom["legacy_extra"]; ok {
+			t.Fatalf("PG prefill mapped undefined custom: %#v", custom)
+		}
+		if _, ok := custom["ratio"]; ok {
+			t.Fatalf("PG prefill mapped type-mismatched custom: %#v", custom)
+		}
+		unmapped, _ := options.Prefill["unmapped_fields"].([]any)
+		if len(unmapped) != 2 || unmapped[0] != "legacy_extra" || unmapped[1] != "ratio" {
+			t.Fatalf("PG unmapped_fields = %#v", options.Prefill["unmapped_fields"])
+		}
+
+		steps := []SplitStep{splitManualStep(SplitKindStory)}
+		batch := splitB2NewBatch(t, env, SplitSourceEpic, epic.ID, options.SourceRev, options.SnapshotHash, steps, http.StatusCreated)
+		badNode := splitTestNode("s1", "", SplitKindStory, "PG bad custom story")
+		badNode.Fields.Type = SplitKindStoryTypeUser
+		badNode.Fields.Custom = map[string]any{"estimate": map[string]any{"bad": true}}
+		updated := splitDecodeBatch(t, env.putTree(t, batch, uuid.NewString(), []SplitNode{badNode}, steps, false), http.StatusOK)
+		confirmKey := uuid.NewString()
+		confirmBody := map[string]any{"tree_hash": updated.TreeHash, "snapshot_hash": updated.SnapshotHash}
+		rec := env.do(http.MethodPost, splitBatchPath(updated.ID)+"/confirm", humanP(env.memberA), jsonBody(confirmBody), writeHeaders(confirmKey, fmt.Sprintf("%d", updated.Rev)))
+		assertError(t, rec, http.StatusBadRequest, CodeInvalidField)
+		var apiErr Error
+		if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil {
+			t.Fatalf("decode PG confirm error: %v body=%s", err, rec.Body.String())
+		}
+		if apiErr.Field != "nodes[s1].fields.custom.estimate" {
+			t.Fatalf("PG confirm error field = %q", apiErr.Field)
+		}
+		if got := countStories(epic.ID); got != 0 {
+			t.Fatalf("PG stories after custom validation failure = %d, want 0", got)
+		}
+		pgStore := NewPGSplitBatchStore(pool)
+		if origins, oerr := pgStore.ListOrigins(ctx, SplitOriginQuery{Scope: fresh.Scope, BatchID: updated.ID}); oerr != nil || len(origins) != 0 {
+			t.Fatalf("PG origins after custom validation failure = %+v err=%+v", origins, oerr)
+		}
+		var receipts int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.split_receipt WHERE batch_id = $1::uuid AND operation = $2 AND key = $3`,
+			updated.ID, SplitReceiptOperationConfirmPrefix+updated.ID, confirmKey).Scan(&receipts); err != nil {
+			t.Fatalf("count PG confirm receipts: %v", err)
+		}
+		if receipts != 0 {
+			t.Fatalf("PG confirm receipts after custom validation failure = %d, want 0", receipts)
+		}
+		stored, gerr := pgStore.GetBatch(ctx, env.tenantA, updated.ID)
+		if gerr != nil || stored.Status != SplitBatchStatusReview || stored.Rev != updated.Rev {
+			t.Fatalf("PG batch after custom validation failure = %+v err=%+v", stored, gerr)
+		}
+
+		goodNode := splitTestNode("s1", "", SplitKindStory, "PG good custom story")
+		goodNode.Fields.Type = SplitKindStoryTypeUser
+		goodNode.Fields.Custom = map[string]any{"estimate": 3, "note": "valid note", "channel": "api"}
+		updated2 := splitDecodeBatch(t, env.putTree(t, updated, uuid.NewString(), []SplitNode{goodNode}, steps, false), http.StatusOK)
+		committed := splitDecodeBatch(t, env.confirmBatch(t, humanP(env.memberA), updated2, uuid.NewString(), updated2.TreeHash, updated2.SnapshotHash, updated2.Rev), http.StatusOK)
+		if committed.Status != SplitBatchStatusCommitted || len(committed.Result) != 1 {
+			t.Fatalf("PG good custom commit = %+v", committed)
+		}
+		var rawCustom []byte
+		if err := pool.QueryRow(ctx, `SELECT custom_json FROM collab.story WHERE id = $1::uuid`, committed.Result[0].ID).Scan(&rawCustom); err != nil {
+			t.Fatalf("query PG story custom: %v", err)
+		}
+		var storedCustom map[string]any
+		if err := json.Unmarshal(rawCustom, &storedCustom); err != nil {
+			t.Fatalf("decode PG story custom: %v", err)
+		}
+		if storedCustom["estimate"] != float64(3) || storedCustom["note"] != "valid note" || storedCustom["channel"] != "api" {
+			t.Fatalf("PG stored custom = %#v", storedCustom)
+		}
+		if got := countStories(epic.ID); got != 1 {
+			t.Fatalf("PG stories after valid custom commit = %d, want 1", got)
+		}
+		seeder := &splitPGSeeder{pool: pool, env: env, t: t}
+		if got := seeder.countOriginsForBatch(committed.ID); got != 1 {
+			t.Fatalf("PG origins after valid custom commit = %d, want 1", got)
+		}
 	})
 
 	t.Run("story failure rolls back stories origins receipts and events", func(t *testing.T) {

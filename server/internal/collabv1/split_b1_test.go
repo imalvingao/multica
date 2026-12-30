@@ -346,8 +346,19 @@ func TestSplitB1PrefillSnapshotFixedBaseline(t *testing.T) {
 		}
 	}
 	custom, _ := options.Prefill["custom"].(map[string]any)
-	if custom["custom_delivery_note"] != "Only in controlled snapshot" {
-		t.Fatalf("custom fields = %#v", options.Prefill["custom"])
+	if len(custom) != 0 {
+		t.Fatalf("unmapped custom fields must not be prefilled as mapped: %#v", options.Prefill["custom"])
+	}
+	unmapped, _ := options.Prefill["unmapped_fields"].([]any)
+	if len(unmapped) != 1 || unmapped[0] != "custom_delivery_note" {
+		t.Fatalf("unmapped_fields = %#v, want [custom_delivery_note]", options.Prefill["unmapped_fields"])
+	}
+	src := env.resolve(SplitSourceRequirement, req.ID)
+	if src.Snapshot.CustomFields["custom_delivery_note"] != "Only in controlled snapshot" {
+		t.Fatalf("controlled source snapshot lost custom field: %#v", src.Snapshot.CustomFields)
+	}
+	if len(src.UnmappedFields) != 1 || src.UnmappedFields[0] != "custom_delivery_note" {
+		t.Fatalf("resolved unmapped fields = %#v", src.UnmappedFields)
 	}
 	bodyText := rec.Body.String()
 	if strings.Contains(bodyText, "private-attachment-bytes") || strings.Contains(bodyText, "private-image-bytes") {

@@ -100,13 +100,18 @@ type SplitResolvedSource struct {
 	ExistingPrimaryID string
 	SolutionRefs      []string
 	Solutions         []SplitSolutionSnapshot
-	Ancestors         map[string]string
-	Snapshot          SplitRequirementSnapshot
-	Requirement       RequirementRecord
-	Epic              *EpicRecord
-	Story             *StoryRecord
-	Baseline          *BaselineRecord
-	Template          *TemplateRecord
+	// UnmappedFields names source custom fields that could not be projected
+	// onto the pinned template definitions because no matching definition or
+	// value type exists. The raw values remain only in the controlled source
+	// snapshot and are surfaced in the options preview for transparency.
+	UnmappedFields []string
+	Ancestors      map[string]string
+	Snapshot       SplitRequirementSnapshot
+	Requirement    RequirementRecord
+	Epic           *EpicRecord
+	Story          *StoryRecord
+	Baseline       *BaselineRecord
+	Template       *TemplateRecord
 }
 
 // Eligible reports whether every eligibility gate passed.
@@ -285,6 +290,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 	out.Existing = []SplitExisting{}
 	out.SolutionRefs = []string{}
 	out.Solutions = []SplitSolutionSnapshot{}
+	out.UnmappedFields = []string{}
 	out.Policy = DefaultSplitPolicyConfig()
 	out.PolicyRev = SplitDefaultPolicyRev
 
@@ -333,7 +339,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			return nil, snapErr
 		}
 		out.Snapshot = snap
-		out.Prefill = splitRequirementPrefill(req, snap)
+		out.Prefill, out.UnmappedFields = splitRequirementPrefill(req, snap, splitTemplateFieldDefs(tpl))
 		existing, exErr := r.requirementExisting(ctx, ident, req)
 		if exErr != nil {
 			return nil, exErr
@@ -411,7 +417,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			return nil, snapErr
 		}
 		out.Snapshot = snap
-		out.Prefill = splitEpicPrefill(epic, req, snap, activeSolutions)
+		out.Prefill, out.UnmappedFields = splitEpicPrefill(epic, req, snap, activeSolutions, splitTemplateFieldDefs(tpl))
 		existing, exErr := r.epicExisting(ctx, ident, epic)
 		if exErr != nil {
 			return nil, exErr
@@ -509,7 +515,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			return nil, snapErr
 		}
 		out.Snapshot = snap
-		out.Prefill = splitStoryPrefill(story)
+		out.Prefill, out.UnmappedFields = splitStoryPrefill(story, splitTemplateFieldDefs(tpl))
 		storyExisting, storyPrimary, storyExErr := r.storyExisting(ctx, ident, story)
 		if storyExErr != nil {
 			return nil, storyExErr
@@ -535,6 +541,9 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 	}
 	if out.Prefill.Custom == nil {
 		out.Prefill.Custom = map[string]any{}
+	}
+	if out.UnmappedFields == nil {
+		out.UnmappedFields = []string{}
 	}
 	return &out, nil
 }
@@ -1200,6 +1209,10 @@ func splitRequirementKnownValueKeys() map[string]bool {
 	}
 }
 
+// splitRequirementCustomFields copies every non-built-in requirement value
+// into the controlled source snapshot. Mapping into target prefill is decided
+// separately against the pinned template field definitions; entries that do
+// not match remain only in this snapshot and are listed as unmapped.
 func splitRequirementCustomFields(values map[string]any) map[string]any {
 	known := splitRequirementKnownValueKeys()
 	out := map[string]any{}
@@ -1210,6 +1223,57 @@ func splitRequirementCustomFields(values map[string]any) map[string]any {
 		out[key] = cloneSplitJSONValue(value)
 	}
 	return out
+}
+
+// splitTemplateFieldDefs returns the custom field definitions of the trusted
+// pinned template keyed by field key.
+func splitTemplateFieldDefs(tpl *TemplateRecord) map[string]FieldDef {
+	out := map[string]FieldDef{}
+	if tpl == nil {
+		return out
+	}
+	for _, field := range tpl.Fields {
+		out[field.Key] = field
+	}
+	return out
+}
+
+// splitCloneTemplateFields deep copies the pinned template custom field
+// definitions for a target write request.
+func splitCloneTemplateFields(tpl *TemplateRecord) []FieldDef {
+	if tpl == nil || len(tpl.Fields) == 0 {
+		return []FieldDef{}
+	}
+	out := make([]FieldDef, 0, len(tpl.Fields))
+	for _, field := range tpl.Fields {
+		cp := field
+		cp.Options = append([]string{}, field.Options...)
+		out = append(out, cp)
+	}
+	return out
+}
+
+// splitMappedCustomFields projects source custom values onto the pinned
+// template definitions. A value is mapped only when the template defines the
+// key and the value satisfies that definition's type/options. Anything else
+// is reported as unmapped and stays only in the controlled source snapshot.
+func splitMappedCustomFields(raw map[string]any, defs map[string]FieldDef) (map[string]any, []string) {
+	mapped := map[string]any{}
+	unmapped := []string{}
+	for key, value := range raw {
+		def, ok := defs[key]
+		if !ok || value == nil {
+			unmapped = append(unmapped, key)
+			continue
+		}
+		if err := validateConfigValue("custom."+key, def.Type, def.Options, value); err != nil {
+			unmapped = append(unmapped, key)
+			continue
+		}
+		mapped[key] = cloneSplitJSONValue(value)
+	}
+	sort.Strings(unmapped)
+	return mapped, unmapped
 }
 
 func (r *SplitEligibilityResolver) requirementSnapshot(ctx context.Context, req RequirementRecord, baselineID string, baselineNo int64) (SplitRequirementSnapshot, *Error) {
@@ -1282,7 +1346,8 @@ func splitRequirementDescription(req RequirementRecord, snap SplitRequirementSna
 	return strings.Join(parts, "\n")
 }
 
-func splitRequirementPrefill(req RequirementRecord, snap SplitRequirementSnapshot) SplitNodeFields {
+func splitRequirementPrefill(req RequirementRecord, snap SplitRequirementSnapshot, fieldDefs map[string]FieldDef) (SplitNodeFields, []string) {
+	custom, unmapped := splitMappedCustomFields(snap.CustomFields, fieldDefs)
 	fields := SplitNodeFields{
 		Title:        strings.TrimSpace(req.Title),
 		Description:  splitRequirementDescription(req, snap),
@@ -1290,7 +1355,7 @@ func splitRequirementPrefill(req RequirementRecord, snap SplitRequirementSnapsho
 		Priority:     strings.TrimSpace(req.Priority),
 		Followers:    splitValueStrings(req.Values, "followers"),
 		SolutionRefs: splitValueStrings(req.Values, "solution_refs"),
-		Custom:       cloneSplitJSONMap(snap.CustomFields),
+		Custom:       custom,
 	}
 	if fields.Criteria == nil {
 		fields.Criteria = []string{}
@@ -1301,34 +1366,38 @@ func splitRequirementPrefill(req RequirementRecord, snap SplitRequirementSnapsho
 	if ValidUUID(req.Owner) {
 		fields.Owner = &SplitOwner{Type: SplitOwnerTypeUser, ID: req.Owner}
 	}
-	return fields
+	return fields, unmapped
 }
 
-func splitEpicPrefill(epic EpicRecord, req RequirementRecord, snap SplitRequirementSnapshot, solutions []string) SplitNodeFields {
-	fields := splitRequirementPrefill(req, snap)
+func splitEpicPrefill(epic EpicRecord, req RequirementRecord, snap SplitRequirementSnapshot, solutions []string, fieldDefs map[string]FieldDef) (SplitNodeFields, []string) {
+	fields, unmapped := splitRequirementPrefill(req, snap, fieldDefs)
 	fields.Title = strings.TrimSpace(epic.Title)
 	fields.SolutionRefs = append([]string{}, solutions...)
 	if len(fields.Criteria) == 0 {
 		fields.Criteria = []string{}
 	}
-	return fields
+	return fields, unmapped
 }
 
-func splitStoryPrefill(story StoryRecord) SplitNodeFields {
+func splitStoryPrefill(story StoryRecord, fieldDefs map[string]FieldDef) (SplitNodeFields, []string) {
+	custom, unmapped := splitMappedCustomFields(story.Custom, fieldDefs)
 	fields := SplitNodeFields{
 		Title:        strings.TrimSpace(story.Title),
 		Description:  story.Description,
 		Criteria:     append([]string{}, story.Criteria...),
 		Followers:    append([]string{}, story.Followers...),
 		SolutionRefs: append([]string{}, story.SolutionRefs...),
-		Custom:       cloneValues(story.Custom),
+		Custom:       custom,
+	}
+	if fields.Custom == nil {
+		fields.Custom = map[string]any{}
 	}
 	if story.OwnerType == SplitOwnerTypeUser || story.OwnerType == SplitOwnerTypeAgent {
 		if ValidUUID(story.OwnerID) {
 			fields.Owner = &SplitOwner{Type: story.OwnerType, ID: story.OwnerID}
 		}
 	}
-	return fields
+	return fields, unmapped
 }
 
 func splitValueString(values map[string]any, keys ...string) string {
@@ -1419,6 +1488,7 @@ func splitSnapshotHash(src SplitResolvedSource) string {
 		"ancestors":         src.Ancestors,
 		"solution_refs":     sortedStrings(src.SolutionRefs),
 		"solution_versions": src.Solutions,
+		"unmapped_fields":   sortedStrings(src.UnmappedFields),
 		"roles":             src.Requirement.Roles,
 		"values":            src.Requirement.Values,
 		"owner":             src.Requirement.Owner,

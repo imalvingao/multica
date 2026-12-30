@@ -40,12 +40,16 @@ type SplitTargetWriteRequest struct {
 	// the resolver so writers can enforce the solution gate inside the commit
 	// transaction even when the parent epic was created earlier in the batch.
 	TemplateRequiresSolution bool
-	Node                     SplitNode
-	Depth                    int
-	Origin                   string
-	AttemptID                string
-	Edited                   bool
-	Reason                   string
+	// TemplateFields carries the pinned trusted template's custom field
+	// definitions so target writers validate node custom values by definition
+	// and type inside the confirmation transaction.
+	TemplateFields []FieldDef
+	Node           SplitNode
+	Depth          int
+	Origin         string
+	AttemptID      string
+	Edited         bool
+	Reason         string
 	// Parent is nil for a root node (the parent is the split source). For an
 	// existing-primary sub_issue append root it names the locked primary issue.
 	Parent *SplitCreatedTarget
