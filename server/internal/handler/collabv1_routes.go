@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -149,6 +150,30 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
 		Upstream:     storyUpstream,
 	})
+	splitBatches := collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter)
+	splitQueue := collabv1.NewPGSplitLayerQueue(h.DB)
+	splitGuard := collabv1.NewPGSplitClaimGuard(h.DB, h.TxStarter, h.splitClaimAuthorizer())
+	splitScheduler := collabv1.NewSplitScheduler(collabv1.SplitSchedulerDeps{
+		Batches: splitBatches,
+		Queue:   splitQueue,
+		Tasks:   splitCandidateTaskDispatcher{tasks: h.TaskService},
+		Audit:   auditSink,
+		AuthorizeDispatch: func(ctx context.Context, job collabv1.SplitLayerJob) *collabv1.Error {
+			return splitGuard.AuthorizeClaim(ctx, collabv1.SplitClaimInput{
+				TenantID:    job.TenantID,
+				WorkspaceID: job.WorkspaceID,
+				ProjectID:   job.ProjectID,
+				ScopeKind:   job.ScopeKind,
+				ScopeKey:    job.ScopeKey,
+				BatchID:     job.BatchID,
+				Step:        job.Step,
+				Attempt:     job.Attempt,
+				AgentID:     job.AgentID,
+				InitiatorID: job.Actor,
+			})
+		},
+	})
+	h.CollabSplitScheduler = splitScheduler
 	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
 		Requirements:    reqStore,
 		Templates:       templateStore,
@@ -164,7 +189,8 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		WorkspaceConfig: collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
 		Issues:          storyUpstream,
 		Audit:           auditSink,
-		Batches:         collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter),
+		Batches:         splitBatches,
+		Generator:       splitScheduler,
 		SourceLocker:    collabv1.NewPGSplitSourceLocker(h.DB),
 	})
 	h.CollabV1.RegisterPeopleRoutes()

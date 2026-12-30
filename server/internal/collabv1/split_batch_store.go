@@ -2,7 +2,11 @@ package collabv1
 
 import (
 	"context"
+	"sort"
 	"sync"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // SplitSourceLocker row-locks the split source chain inside the active commit
@@ -77,9 +81,21 @@ type SplitGenerationRequest struct {
 	Scope        Scope
 	Step         string
 	Attempt      int
+	AttemptID    string
 	AgentID      string
 	TreeHash     string
 	SnapshotHash string
+	// Tx is the active batch transaction for the calling service write. A
+	// durable generator enqueues its outbox job through this transaction so the
+	// batch state and the generation job commit or roll back together.
+	Tx SplitTx
+	// Batch is the batch record at the point the layer is requested.
+	Batch SplitBatchRecord
+	// Source is the authorized source subset allowed into the candidate input.
+	Source SplitCandidateSource
+	// Trusted is the server prefill merged into candidate nodes (people and
+	// solution references); it is never taken from agent output.
+	Trusted SplitNodeFields
 }
 
 // SplitGenerationStart identifies the task/run row created for a started
@@ -188,6 +204,9 @@ type SplitTx interface {
 	FindOrigin(ctx context.Context, scope Scope, parentKind, parentID, baselineID, kind, fingerprint string) (SplitOriginRecord, bool, *Error)
 	RecordTarget(ctx context.Context, rec SplitRecordedTarget) *Error
 	RecordConfirmationEvent(ctx context.Context, ev SplitConfirmationEvent) *Error
+	// EnqueueSplitLayer writes one durable layer dispatch job in the active
+	// batch transaction.
+	EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *Error
 }
 
 // SplitBatchStore persists batches, receipts, origins and confirmation events.
@@ -197,12 +216,21 @@ type SplitBatchStore interface {
 	RunSplitTx(ctx context.Context, scope Scope, lockKeys []string, fn func(ctx context.Context, tx SplitTx) *Error) *Error
 }
 
+type splitMemoryQueueJob struct {
+	job        SplitLayerJob
+	status     string
+	leaseUntil time.Time
+	nextAt     time.Time
+	tries      int
+}
+
 type splitMemoryState struct {
 	batches  map[string]SplitBatchRecord
 	receipts map[string]SplitReceiptRecord
 	origins  map[string]SplitOriginRecord
 	targets  []SplitRecordedTarget
 	events   []SplitConfirmationEvent
+	jobs     map[string]*splitMemoryQueueJob
 }
 
 func newSplitMemoryState() *splitMemoryState {
@@ -210,6 +238,7 @@ func newSplitMemoryState() *splitMemoryState {
 		batches:  map[string]SplitBatchRecord{},
 		receipts: map[string]SplitReceiptRecord{},
 		origins:  map[string]SplitOriginRecord{},
+		jobs:     map[string]*splitMemoryQueueJob{},
 	}
 }
 
@@ -228,6 +257,10 @@ func (s *splitMemoryState) clone() *splitMemoryState {
 	}
 	out.targets = append([]SplitRecordedTarget{}, s.targets...)
 	out.events = append([]SplitConfirmationEvent{}, s.events...)
+	for k, v := range s.jobs {
+		copied := *v
+		out.jobs[k] = &copied
+	}
 	return out
 }
 
@@ -410,7 +443,166 @@ func (t *memorySplitTx) RecordConfirmationEvent(_ context.Context, ev SplitConfi
 	return nil
 }
 
+func (t *memorySplitTx) EnqueueSplitLayer(_ context.Context, job SplitLayerJob) *Error {
+	if job.ID == "" {
+		job.ID = uuid.NewString()
+	}
+	if job.CreatedAt.IsZero() {
+		job.CreatedAt = time.Now().UTC()
+	}
+	if _, exists := t.state.jobs[job.ID]; exists {
+		return ErrInternal()
+	}
+	job.QueueStatus = "pending"
+	t.state.jobs[job.ID] = &splitMemoryQueueJob{job: job, status: "pending", nextAt: job.CreatedAt}
+	return nil
+}
+
+// ClaimSplitLayers leases due pending layer jobs in creation order.
+func (m *MemorySplitStore) ClaimSplitLayers(_ context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+	if m == nil {
+		return nil, ErrInternal()
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0)
+	for id, job := range m.state.jobs {
+		if job.status == "pending" && !job.nextAt.After(now) {
+			ids = append(ids, id)
+		} else if job.status == "leased" && !job.leaseUntil.After(now) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	out := make([]SplitLayerJob, 0, len(ids))
+	for _, id := range ids {
+		job := m.state.jobs[id]
+		job.status = "leased"
+		job.leaseUntil = now.Add(lease)
+		job.tries++
+		job.job.QueueStatus = "leased"
+		job.job.QueueTries = job.tries
+		out = append(out, job.job)
+	}
+	return out, nil
+}
+
+// CompleteSplitLayer marks a claimed job delivered.
+func (m *MemorySplitStore) CompleteSplitLayer(_ context.Context, jobID string) *Error {
+	if m == nil {
+		return ErrInternal()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.state.jobs[jobID]
+	if !ok {
+		return ErrNotFound()
+	}
+	job.status = "sent"
+	job.leaseUntil = time.Time{}
+	return nil
+}
+
+// FailSplitLayer marks a job failed; a non-zero retryAt schedules a retry.
+func (m *MemorySplitStore) FailSplitLayer(_ context.Context, jobID, _ string, retryAt time.Time) *Error {
+	if m == nil {
+		return ErrInternal()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.state.jobs[jobID]
+	if !ok {
+		return ErrNotFound()
+	}
+	job.leaseUntil = time.Time{}
+	if retryAt.IsZero() {
+		job.status = "dead"
+		return nil
+	}
+	job.status = "pending"
+	job.nextAt = retryAt
+	return nil
+}
+
+// GetSplitLayerJob returns the most recent job enqueued for one layer attempt.
+func (m *MemorySplitStore) GetSplitLayerJob(_ context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+	if m == nil {
+		return SplitLayerJob{}, false, ErrInternal()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var found *SplitLayerJob
+	for _, job := range m.state.jobs {
+		if job.job.TenantID != tenantID || job.job.BatchID != batchID || job.job.Step != step || job.job.Attempt != attempt {
+			continue
+		}
+		if found == nil || job.job.CreatedAt.After(found.CreatedAt) || (job.job.CreatedAt.Equal(found.CreatedAt) && job.job.ID > found.ID) {
+			copied := job.job
+			found = &copied
+		}
+	}
+	if found == nil {
+		return SplitLayerJob{}, false, nil
+	}
+	return *found, true, nil
+}
+
+// ListExpiredSplitAttempts returns active attempts of generating batches whose
+// deadline has passed.
+func (m *MemorySplitStore) ListExpiredSplitAttempts(_ context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+	if m == nil {
+		return nil, ErrInternal()
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]SplitAttemptRef, 0)
+	for _, batch := range m.state.batches {
+		if batch.Status != SplitBatchStatusGenerating {
+			continue
+		}
+		for _, attempt := range batch.Attempts {
+			if attempt.Status != SplitAttemptStatusPending && attempt.Status != SplitAttemptStatusRunning {
+				continue
+			}
+			if attempt.Deadline.IsZero() || attempt.Deadline.After(now) {
+				continue
+			}
+			out = append(out, SplitAttemptRef{
+				TenantID:  batch.Scope.TenantID,
+				BatchID:   batch.ID,
+				Step:      attempt.Step,
+				Attempt:   attempt.Attempt,
+				AttemptID: attempt.ID,
+				TaskID:    attempt.TaskID,
+				RunID:     attempt.RunID,
+				Deadline:  attempt.Deadline,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Deadline.Equal(out[j].Deadline) {
+			return out[i].Deadline.Before(out[j].Deadline)
+		}
+		return out[i].BatchID+out[i].Step < out[j].BatchID+out[j].Step
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 var (
-	_ SplitBatchStore = (*MemorySplitStore)(nil)
-	_ SplitTx         = (*memorySplitTx)(nil)
+	_ SplitBatchStore           = (*MemorySplitStore)(nil)
+	_ SplitTx                   = (*memorySplitTx)(nil)
+	_ SplitLayerQueue           = (*MemorySplitStore)(nil)
+	_ SplitExpiredAttemptSource = (*MemorySplitStore)(nil)
 )

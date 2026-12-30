@@ -1003,6 +1003,9 @@ func main() {
 	if h.CollabNoticeWorker != nil {
 		go h.CollabNoticeWorker.Run(sweepCtx)
 	}
+	if h.CollabSplitScheduler != nil {
+		go h.CollabSplitScheduler.Run(sweepCtx)
+	}
 	if h.SeatCapacityWorker != nil {
 		go h.SeatCapacityWorker.Run(sweepCtx)
 	}

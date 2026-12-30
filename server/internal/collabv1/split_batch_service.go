@@ -313,10 +313,12 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 	now := splitNow(s.Now)
 	batchID := uuid.NewString()
 	attempts := []SplitAttemptRecord{}
+	var initialAttemptID string
 	if agentStep >= 0 {
 		step := req.Steps[agentStep]
+		initialAttemptID = uuid.NewString()
 		attempts = append(attempts, SplitAttemptRecord{
-			ID:      uuid.NewString(),
+			ID:      initialAttemptID,
 			Step:    step.Kind,
 			Attempt: 1,
 			AgentID: *step.AgentID,
@@ -367,22 +369,30 @@ func (s *SplitService) CreateBatch(ctx context.Context, ident Identity, key stri
 		}
 		if agentStep >= 0 {
 			step := req.Steps[agentStep]
+			sourceInput, trustedFields := splitSourceCandidateInput(*src)
 			start, err := s.Generator.StartSplitGeneration(txCtx, SplitGenerationRequest{
 				Identity:     ident,
 				BatchID:      rec.ID,
 				Scope:        rec.Scope,
 				Step:         step.Kind,
 				Attempt:      1,
+				AttemptID:    initialAttemptID,
 				AgentID:      *step.AgentID,
 				TreeHash:     rec.TreeHash,
 				SnapshotHash: rec.SnapshotHash,
+				Tx:           tx,
+				Batch:        rec,
+				Source:       sourceInput,
+				Trusted:      trustedFields,
 			})
 			if err != nil {
 				return err
 			}
-			rec.Attempts[0].TaskID = start.TaskID
-			rec.Attempts[0].RunID = start.RunID
-			rec.Attempts[0].Status = SplitAttemptStatusRunning
+			if start.TaskID != "" {
+				rec.Attempts[0].TaskID = start.TaskID
+				rec.Attempts[0].RunID = start.RunID
+				rec.Attempts[0].Status = SplitAttemptStatusRunning
+			}
 		}
 		if err := tx.CreateBatch(txCtx, rec); err != nil {
 			return err
@@ -876,28 +886,39 @@ func (s *SplitService) GenerateBatch(ctx context.Context, ident Identity, batchI
 			Status:   SplitAttemptStatusPending,
 			Deadline: now.Add(SplitLayerTimeout),
 		}
-		start, gerr := s.Generator.StartSplitGeneration(txCtx, SplitGenerationRequest{
-			Identity:     ident,
-			BatchID:      batch.ID,
-			Scope:        batch.Scope,
-			Step:         req.Step,
-			Attempt:      nextAttempt,
-			AgentID:      *step.AgentID,
-			TreeHash:     batch.TreeHash,
-			SnapshotHash: batch.SnapshotHash,
-		})
-		if gerr != nil {
-			return gerr
-		}
-		attempt.TaskID = start.TaskID
-		attempt.RunID = start.RunID
-		attempt.Status = SplitAttemptStatusRunning
 		updated := cloneSplitBatchRecord(batch)
 		updated.Attempts = append(updated.Attempts, attempt)
 		updated.Status = SplitBatchStatusGenerating
 		updated.Rev = batch.Rev + 1
 		updated.UpdatedBy = ident.UserID
 		updated.UpdatedAt = now
+		sourceInput, trustedFields := splitSourceCandidateInput(base)
+		start, gerr := s.Generator.StartSplitGeneration(txCtx, SplitGenerationRequest{
+			Identity:     ident,
+			BatchID:      batch.ID,
+			Scope:        batch.Scope,
+			Step:         req.Step,
+			Attempt:      nextAttempt,
+			AttemptID:    attempt.ID,
+			AgentID:      *step.AgentID,
+			TreeHash:     batch.TreeHash,
+			SnapshotHash: batch.SnapshotHash,
+			Tx:           tx,
+			Batch:        updated,
+			Source:       sourceInput,
+			Trusted:      trustedFields,
+		})
+		if gerr != nil {
+			return gerr
+		}
+		if start.TaskID != "" {
+			attempt.TaskID = start.TaskID
+			attempt.RunID = start.RunID
+			attempt.Status = SplitAttemptStatusRunning
+			updated.Attempts[len(updated.Attempts)-1] = attempt
+		} else {
+			updated.Attempts[len(updated.Attempts)-1].Status = SplitAttemptStatusPending
+		}
 		if err := tx.UpdateBatch(txCtx, updated); err != nil {
 			return err
 		}
@@ -1510,4 +1531,25 @@ func TraceIDFromContext(ctx context.Context) string {
 		return trace
 	}
 	return ""
+}
+
+// splitSourceCandidateInput restricts the resolved source to the fields a
+// candidate layer is allowed to see, and returns the trusted server prefill
+// merged into candidate nodes.
+func splitSourceCandidateInput(src SplitResolvedSource) (SplitCandidateSource, SplitNodeFields) {
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = strings.TrimSpace(src.Prefill.Title)
+	}
+	description := strings.TrimSpace(src.Prefill.Description)
+	if description == "" && src.Kind == SplitSourceStory && src.Story != nil {
+		description = strings.TrimSpace(src.Story.Description)
+	}
+	source := SplitCandidateSource{
+		Kind:        src.Kind,
+		Title:       title,
+		Description: description,
+		Criteria:    append([]string{}, src.Prefill.Criteria...),
+	}
+	return source, cloneSplitFields(src.Prefill)
 }

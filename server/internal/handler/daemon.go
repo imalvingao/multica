@@ -3397,6 +3397,9 @@ func (h *Handler) failClaimedTaskBeforeLaunch(
 			message: "failed to settle a task rejected before launch",
 		}
 	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", failureReason.String())
+	}
 	return &claimBuildFailure{outcome: outcome, status: status, message: claimMessage, settled: true}
 }
 
@@ -3496,6 +3499,9 @@ func (h *Handler) cancelClaimedTaskBeforeLaunch(ctx context.Context, task *db.Ag
 			message: "failed to settle a task rejected before launch",
 		}
 	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", reason.String())
+	}
 	return &claimBuildFailure{outcome: outcome, status: http.StatusForbidden, message: claimMessage, settled: true}
 }
 
@@ -3524,6 +3530,9 @@ func (h *Handler) cancelClaimedTaskBeforeLaunchRecorded(ctx context.Context, tas
 			status:  http.StatusInternalServerError,
 			message: "failed to settle a task rejected before launch",
 		}
+	}
+	if isSplitCandidateTask(task) {
+		h.applySplitCandidateTaskResult(ctx, *task, "failed", "", failureReason)
 	}
 	return &claimBuildFailure{outcome: outcome, status: http.StatusForbidden, message: claimMessage, settled: true}
 }
@@ -6293,6 +6302,8 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.applySplitCandidateTaskResult(r.Context(), *task, "succeeded", req.Output, "")
+
 	h.emitIssueExecutedOnFirstCompletion(r, task)
 
 	// MUL-4195: guarantee at-least-once processing. If a member posted a
@@ -7244,6 +7255,7 @@ func (h *Handler) failTask(w http.ResponseWriter, r *http.Request, taskID, works
 		writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
 		return
 	}
+	h.applySplitCandidateTaskResult(r.Context(), *task, "failed", "", req.FailureReason)
 	h.TaskService.NotifyTaskFinished(*task)
 
 	// Best-effort revoke of the mat_ task token minted at claim. Same
