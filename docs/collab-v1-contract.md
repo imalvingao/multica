@@ -4737,11 +4737,13 @@ clients to enumerate hidden resources:
   For `actor`, optional `actor_type` is `user`, `agent`, or `system`; system
   actors carry no ID so `system` yields no candidates. Candidates are
   deduplicated over visible events only. Known entity kinds resolve labels
-  through one batched readable resource query per kind; `run` and `pr` fall
-  back to event type, time, and short ID. Actor labels use readable directory
-  names under the same workspace/tenant directory membership rules as the
-  directory APIs; hidden or departed directory names and emails are never
-  returned or matched by `q`.
+  through one batched readable resource query per kind, then authorize each
+  record against its own full scope with the record kind's read permission
+  (cached per permission and scope) so records in inaccessible child projects
+  receive no label; `run` and `pr` fall back to event type, time, and short ID.
+  Actor labels use readable directory names under the same workspace/tenant
+  directory membership rules as the directory APIs; hidden or departed
+  directory names and emails are never returned or matched by `q`.
 - `GET /audit/options` (`audit.read`): `field=actor` only, optional
   `actor_type` and `category`. Candidates are deduplicated actors from visible
   audit entries under the original audit scope/category rules; system actors

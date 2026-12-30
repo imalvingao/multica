@@ -273,16 +273,19 @@ Query parameters:
 Candidates are ordered and deduplicated by `(kind, id)`. Labels are resolved
 through one batched query per candidate kind rather than per-candidate detail
 lookups; an exact UUID `q` filters candidates before label resolution, and an
-empty `q` resolves labels only for the returned page. For entity candidates,
-labels are resolved from the corresponding readable resource directory/list
-only when that object is readable by the caller; `run` and `pr` use event type,
+empty `q` resolves labels only for the returned page. Each returned record is
+then authorized against its own full scope with the record kind's read
+permission (cached per permission and scope), so a workspace-scope lookup never
+uses labels from inaccessible child projects. For entity candidates, labels are
+resolved from the corresponding readable resource directory/list only when
+that object is readable by the caller; `run` and `pr` use event type,
 occurrence time, and a short ID. Actor candidates use the readable directory
 display name when available (workspace/project scopes require a current
 workspace member caller, tenant scope follows the tenant directory rules, and
 empty names never fall back to email), otherwise the metadata fallback.
-Hidden entities, private-project events, other tenants, hidden directory
-names/emails, and system actors never appear or match `q`; searching for a
-hidden exact UUID returns an empty list.
+Hidden entities, private-project events, inaccessible child-project titles,
+other tenants, hidden directory names/emails, and system actors never appear or
+match `q`; searching for a hidden exact UUID returns an empty list.
 
 ### `GET /audit/options`
 

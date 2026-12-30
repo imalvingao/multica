@@ -58,12 +58,52 @@ type optionLabelStores struct {
 	planning     collabv1.PlanningStore
 }
 
-func (r *optionLabelResolver) canRead(ctx context.Context, identity collabv1.Identity, perm collabv1.Permission, scope collabv1.Scope) bool {
-	if r.authorizer == nil {
+type optionScopeAuthorizer struct {
+	authorizer *collabv1.Authorizer
+	ctx        context.Context
+	identity   collabv1.Identity
+	decisions  map[string]bool
+}
+
+func newOptionScopeAuthorizer(ctx context.Context, authorizer *collabv1.Authorizer, identity collabv1.Identity) *optionScopeAuthorizer {
+	return &optionScopeAuthorizer{
+		authorizer: authorizer,
+		ctx:        ctx,
+		identity:   identity,
+		decisions:  map[string]bool{},
+	}
+}
+
+func optionScopeKey(scope collabv1.Scope) string {
+	return fmt.Sprintf("%s|%s|%s|%s", scope.Kind, scope.TenantID, scope.WorkspaceID, scope.ProjectID)
+}
+
+// canRead caches decisions by the exact permission and full record scope. A
+// workspace-level list can contain records from child projects with different
+// visibility, so the request scope check alone is not sufficient.
+func (a *optionScopeAuthorizer) canRead(perm collabv1.Permission, scope collabv1.Scope) bool {
+	if a == nil || a.authorizer == nil {
 		return false
 	}
-	allowed, err := r.authorizer.CanAccessScope(ctx, identity, perm, scope)
-	return err == nil && allowed
+	key := string(perm) + "\x00" + optionScopeKey(scope)
+	if allowed, ok := a.decisions[key]; ok {
+		return allowed
+	}
+	allowed, err := a.authorizer.CanAccessScope(a.ctx, a.identity, perm, scope)
+	if err != nil {
+		allowed = false
+	}
+	a.decisions[key] = allowed
+	return allowed
+}
+
+// recordAllowed requires both that the record belongs inside the requested
+// scope and that the caller can read the record's actual scope.
+func (a *optionScopeAuthorizer) recordAllowed(perm collabv1.Permission, requested, recordScope collabv1.Scope) bool {
+	if !collabv1.ScopeCovers(requested, recordScope) {
+		return false
+	}
+	return a.canRead(perm, recordScope)
 }
 
 func planningScope(meta shared.RecordMeta) collabv1.Scope {
@@ -132,6 +172,7 @@ func (r *optionLabelResolver) ResolveOptionLabels(ctx context.Context, identity 
 	if len(normalized) == 0 {
 		return out, nil
 	}
+	auth := newOptionScopeAuthorizer(ctx, r.authorizer, identity)
 	resolved := map[string]trace.OptionLabel{}
 	switch prefix {
 	case "actor":
@@ -144,25 +185,25 @@ func (r *optionLabelResolver) ResolveOptionLabels(ctx context.Context, identity 
 	case "entity", "context_ref":
 		switch entityKind {
 		case "requirement":
-			r.resolveRequirements(ctx, identity, scope, normalized, resolved)
+			r.resolveRequirements(ctx, auth, scope, normalized, resolved)
 		case "epic":
-			r.resolveEpics(ctx, identity, scope, normalized, resolved)
+			r.resolveEpics(ctx, auth, scope, normalized, resolved)
 		case "solution":
-			r.resolveSolutions(ctx, identity, scope, normalized, resolved)
+			r.resolveSolutions(ctx, auth, scope, normalized, resolved)
 		case "story":
-			r.resolveStories(ctx, identity, scope, normalized, resolved)
+			r.resolveStories(ctx, auth, scope, normalized, resolved)
 		case "iteration":
-			r.resolveIterations(ctx, identity, scope, normalized, resolved)
+			r.resolveIterations(ctx, auth, scope, normalized, resolved)
 		case "release":
-			r.resolveReleases(ctx, identity, scope, normalized, resolved)
+			r.resolveReleases(ctx, auth, scope, normalized, resolved)
 		case "baseline":
-			r.resolveBaselines(ctx, identity, scope, normalized, resolved)
+			r.resolveBaselines(ctx, auth, scope, normalized, resolved)
 		case "acceptance":
-			r.resolveAcceptances(ctx, identity, scope, normalized, resolved)
+			r.resolveAcceptances(ctx, auth, scope, normalized, resolved)
 		case "handover":
-			r.resolveHandovers(ctx, identity, scope, normalized, resolved)
+			r.resolveHandovers(ctx, auth, scope, normalized, resolved)
 		case "change":
-			r.resolveChanges(ctx, identity, scope, normalized, resolved)
+			r.resolveChanges(ctx, auth, scope, normalized, resolved)
 		case "issue":
 			r.resolveIssues(ctx, scope, normalized, resolved)
 		}
@@ -185,8 +226,8 @@ func joinHint(parts ...string) string {
 	return strings.Join(out, " · ")
 }
 
-func (r *optionLabelResolver) resolveRequirements(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.requirements == nil || !r.canRead(ctx, identity, collabv1.PermRequirementRead, scope) {
+func (r *optionLabelResolver) resolveRequirements(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.requirements == nil || !auth.canRead(collabv1.PermRequirementRead, scope) {
 		return
 	}
 	records, err := r.requirements.List(ctx, scope.TenantID, scope, collabv1.RequirementFilter{IDs: ids, IncludeArchived: true})
@@ -194,6 +235,9 @@ func (r *optionLabelResolver) resolveRequirements(ctx context.Context, identity 
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermRequirementRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Title)
 		if label == "" {
 			continue
@@ -202,8 +246,8 @@ func (r *optionLabelResolver) resolveRequirements(ctx context.Context, identity 
 	}
 }
 
-func (r *optionLabelResolver) resolveEpics(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.epics == nil || !r.canRead(ctx, identity, collabv1.PermEpicRead, scope) {
+func (r *optionLabelResolver) resolveEpics(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.epics == nil || !auth.canRead(collabv1.PermEpicRead, scope) {
 		return
 	}
 	records, err := r.epics.List(ctx, scope.TenantID, scope, collabv1.EpicFilter{IDs: ids, IncludeArchive: true})
@@ -211,6 +255,9 @@ func (r *optionLabelResolver) resolveEpics(ctx context.Context, identity collabv
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermEpicRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Title)
 		if label == "" {
 			continue
@@ -219,8 +266,8 @@ func (r *optionLabelResolver) resolveEpics(ctx context.Context, identity collabv
 	}
 }
 
-func (r *optionLabelResolver) resolveSolutions(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.solutions == nil || !r.canRead(ctx, identity, collabv1.PermSolutionRead, scope) {
+func (r *optionLabelResolver) resolveSolutions(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.solutions == nil || !auth.canRead(collabv1.PermSolutionRead, scope) {
 		return
 	}
 	records, err := r.solutions.List(ctx, scope.TenantID, scope, collabv1.SolutionFilter{IDs: ids, IncludeArchive: true})
@@ -228,6 +275,9 @@ func (r *optionLabelResolver) resolveSolutions(ctx context.Context, identity col
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermSolutionRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.No)
 		if strings.TrimSpace(rec.Tag) != "" {
 			label = joinHint(rec.No, rec.Tag)
@@ -239,8 +289,8 @@ func (r *optionLabelResolver) resolveSolutions(ctx context.Context, identity col
 	}
 }
 
-func (r *optionLabelResolver) resolveStories(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.stories == nil || !r.canRead(ctx, identity, collabv1.PermStoryRead, scope) {
+func (r *optionLabelResolver) resolveStories(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.stories == nil || !auth.canRead(collabv1.PermStoryRead, scope) {
 		return
 	}
 	records, err := r.stories.List(ctx, scope.TenantID, scope, collabv1.StoryFilter{IDs: ids, IncludeArchive: true})
@@ -248,6 +298,9 @@ func (r *optionLabelResolver) resolveStories(ctx context.Context, identity colla
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermStoryRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Title)
 		if label == "" {
 			continue
@@ -256,8 +309,8 @@ func (r *optionLabelResolver) resolveStories(ctx context.Context, identity colla
 	}
 }
 
-func (r *optionLabelResolver) resolveIterations(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.planning == nil || !r.canRead(ctx, identity, collabv1.PermIterationRead, scope) {
+func (r *optionLabelResolver) resolveIterations(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.planning == nil || !auth.canRead(collabv1.PermIterationRead, scope) {
 		return
 	}
 	sharedScope, ok := sharedScopeFor(scope)
@@ -273,6 +326,9 @@ func (r *optionLabelResolver) resolveIterations(ctx context.Context, identity co
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermIterationRead, scope, planningScope(rec.RecordMeta)) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Name)
 		if label == "" {
 			continue
@@ -281,8 +337,8 @@ func (r *optionLabelResolver) resolveIterations(ctx context.Context, identity co
 	}
 }
 
-func (r *optionLabelResolver) resolveReleases(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.planning == nil || !r.canRead(ctx, identity, collabv1.PermReleaseRead, scope) {
+func (r *optionLabelResolver) resolveReleases(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.planning == nil || !auth.canRead(collabv1.PermReleaseRead, scope) {
 		return
 	}
 	sharedScope, ok := sharedScopeFor(scope)
@@ -298,6 +354,9 @@ func (r *optionLabelResolver) resolveReleases(ctx context.Context, identity coll
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermReleaseRead, scope, planningScope(rec.RecordMeta)) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Name)
 		if label == "" {
 			label = strings.TrimSpace(rec.Number)
@@ -309,8 +368,8 @@ func (r *optionLabelResolver) resolveReleases(ctx context.Context, identity coll
 	}
 }
 
-func (r *optionLabelResolver) resolveBaselines(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.baselines == nil || !r.canRead(ctx, identity, collabv1.PermBaselineRead, scope) {
+func (r *optionLabelResolver) resolveBaselines(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.baselines == nil || !auth.canRead(collabv1.PermBaselineRead, scope) {
 		return
 	}
 	records, err := r.baselines.List(ctx, scope.TenantID, scope, collabv1.BaselineFilter{IDs: ids})
@@ -318,6 +377,9 @@ func (r *optionLabelResolver) resolveBaselines(ctx context.Context, identity col
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermBaselineRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Title)
 		if label == "" {
 			label = strings.TrimSpace(rec.Target)
@@ -329,8 +391,8 @@ func (r *optionLabelResolver) resolveBaselines(ctx context.Context, identity col
 	}
 }
 
-func (r *optionLabelResolver) resolveAcceptances(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.acceptances == nil || !r.canRead(ctx, identity, collabv1.PermAcceptanceRead, scope) {
+func (r *optionLabelResolver) resolveAcceptances(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.acceptances == nil || !auth.canRead(collabv1.PermAcceptanceRead, scope) {
 		return
 	}
 	records, err := r.acceptances.List(ctx, scope.TenantID, scope, collabv1.AcceptanceFilter{IDs: ids})
@@ -338,6 +400,9 @@ func (r *optionLabelResolver) resolveAcceptances(ctx context.Context, identity c
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermAcceptanceRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Name)
 		if label == "" {
 			label = strings.TrimSpace(rec.Key)
@@ -349,8 +414,8 @@ func (r *optionLabelResolver) resolveAcceptances(ctx context.Context, identity c
 	}
 }
 
-func (r *optionLabelResolver) resolveHandovers(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.handovers == nil || !r.canRead(ctx, identity, collabv1.PermHandoverRead, scope) {
+func (r *optionLabelResolver) resolveHandovers(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.handovers == nil || !auth.canRead(collabv1.PermHandoverRead, scope) {
 		return
 	}
 	records, err := r.handovers.List(ctx, scope.TenantID, scope, collabv1.HandoverFilter{IDs: ids})
@@ -358,6 +423,9 @@ func (r *optionLabelResolver) resolveHandovers(ctx context.Context, identity col
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermHandoverRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Comment)
 		if label == "" && rec.FromState != "" && rec.ToState != "" {
 			label = rec.FromState + " -> " + rec.ToState
@@ -369,8 +437,8 @@ func (r *optionLabelResolver) resolveHandovers(ctx context.Context, identity col
 	}
 }
 
-func (r *optionLabelResolver) resolveChanges(ctx context.Context, identity collabv1.Identity, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
-	if r.changes == nil || !r.canRead(ctx, identity, collabv1.PermChangeRead, scope) {
+func (r *optionLabelResolver) resolveChanges(ctx context.Context, auth *optionScopeAuthorizer, scope collabv1.Scope, ids []string, out map[string]trace.OptionLabel) {
+	if r.changes == nil || !auth.canRead(collabv1.PermChangeRead, scope) {
 		return
 	}
 	records, err := r.changes.List(ctx, scope.TenantID, scope, collabv1.ChangeFilter{IDs: ids, IncludeArchived: true})
@@ -378,6 +446,9 @@ func (r *optionLabelResolver) resolveChanges(ctx context.Context, identity colla
 		return
 	}
 	for _, rec := range records {
+		if !auth.recordAllowed(collabv1.PermChangeRead, scope, rec.Scope) {
+			continue
+		}
 		label := strings.TrimSpace(rec.Reason)
 		if label == "" {
 			label = strings.TrimSpace(rec.Kind)
