@@ -256,7 +256,7 @@ export function LoadingBlock({ label }: { label?: string }) {
   return (
     <div className="flex flex-col gap-2" role="status" aria-live="polite">
       <span className="flex items-center gap-2 text-caption text-muted-foreground">
-        <LoaderCircle className="size-4 animate-spin" />
+        <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />
         {label ?? t(($) => $.common.loading)}
       </span>
       <Skeleton className="h-6 w-full" />
