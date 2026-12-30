@@ -847,7 +847,7 @@ func buildStopStateSnapshot(input stopStateBuildInput, deadline time.Time) (*sto
 		}
 		isRun := hint == "run"
 		snapEvidence, ok, err := scan(root.Path)
-		if err == nil && ok && snapEvidence.Digest != "" {
+		if err == nil && ok && snapEvidence.Digest != "" && snapEvidence.RootGit {
 			branch := readWorktreeBranch(root.Path)
 			digest := "sha256:" + snapEvidence.Digest
 			worktree := stopStateWorktree{
@@ -865,7 +865,7 @@ func buildStopStateSnapshot(input stopStateBuildInput, deadline time.Time) (*sto
 			if snapEvidence.Head != "" {
 				snap.Artifacts = append(snap.Artifacts, stopStateArtifact{Kind: "commit", RootHint: hint, Locator: snapEvidence.Head, Digest: digest})
 			}
-		} else if isRun && (err != nil || !ok) {
+		} else if isRun && (err != nil || !ok || !snapEvidence.RootGit) {
 			// A non-git workdir is valid; record that no git summary exists.
 			snap.MissingFields = append(snap.MissingFields, "git=not_a_worktree")
 		}
