@@ -2883,6 +2883,15 @@ describe("SearchCommand", () => {
       fireEvent.keyDown(input(), { key: "Enter" });
       expect(mockPush).toHaveBeenCalledWith("/ws-test/inbox");
 
+      // The first-level Notices page is reachable by its own keyword.
+      act(() => useSearchStore.getState().setOpen(true));
+      mockPush.mockClear();
+      await user.clear(input());
+      await user.type(input(), "notices");
+      expect(selectedValue()).toBe("page:notices");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(mockPush).toHaveBeenCalledWith("/ws-test/notices");
+
       // Command keyword "mode" still opens Change theme submenu on Enter ahead of Appearance › Mode.
       act(() => useSearchStore.getState().setOpen(true));
       mockPush.mockClear();
@@ -3121,11 +3130,11 @@ describe("SearchCommand", () => {
       expect(within(group).getByText("设置 › 个人资料")).toBeInTheDocument();
       expect(within(group).getAllByText("设置 › 代码托管").length).toBeGreaterThanOrEqual(2);
 
-      // Searching "通知" keeps Inbox page as Enter target ahead of Notifications settings.
+      // "通知" selects the first-level Notices page ahead of Notifications settings.
       await user.clear(zhInput);
       await user.type(zhInput, "通知");
       expect(renderedValues()).toContain("setting:notifications");
-      expect(selectedValue()).toBe("page:inbox");
+      expect(selectedValue()).toBe("page:notices");
 
       await user.clear(zhInput);
       await user.type(zhInput, "kuaijiejian");

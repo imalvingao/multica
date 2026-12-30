@@ -33,23 +33,10 @@ export interface CollabNavDestination {
 /**
  * Destinations integrated across the T-01b..T-14b frontend slices, in
  * navigation order. Web and Desktop read this single registry so both
- * platforms expose the same entries.
+ * platforms expose the same entries. The notices inbox is an application-level
+ * entry (see the app rail and V1 sidebar), not a collaboration destination.
  */
 export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
-  {
-    key: "sync",
-    segment: "sync",
-    labelKey: "nav.sync",
-    permissionKey: "sync.read",
-    href: (slug) => paths.workspace(slug).collabSync(),
-  },
-  {
-    key: "history",
-    segment: "history",
-    labelKey: "nav.history",
-    permissionKey: "event.read",
-    href: (slug) => paths.workspace(slug).collabHistory(),
-  },
   {
     key: "overview",
     segment: "overview",
@@ -65,27 +52,6 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     href: (slug) => paths.workspace(slug).collabRequirements(),
   },
   {
-    key: "stories",
-    segment: "stories",
-    labelKey: "nav.stories",
-    permissionKey: "story.read",
-    href: (slug) => paths.workspace(slug).collabStories(),
-  },
-  {
-    key: "iterations",
-    segment: "iterations",
-    labelKey: "nav.iterations",
-    permissionKey: "iteration.read",
-    href: (slug) => paths.workspace(slug).collabIterations(),
-  },
-  {
-    key: "releases",
-    segment: "releases",
-    labelKey: "nav.releases",
-    permissionKey: "release.read",
-    href: (slug) => paths.workspace(slug).collabReleases(),
-  },
-  {
     key: "epics",
     segment: "epics",
     labelKey: "nav.epics",
@@ -93,11 +59,18 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     href: (slug) => paths.workspace(slug).collabEpics(),
   },
   {
-    key: "templates",
-    segment: "templates",
-    labelKey: "nav.templates",
-    permissionKey: "template.read",
-    href: (slug) => paths.workspace(slug).collabTemplates(),
+    key: "stories",
+    segment: "stories",
+    labelKey: "nav.stories",
+    permissionKey: "story.read",
+    href: (slug) => paths.workspace(slug).collabStories(),
+  },
+  {
+    key: "reviews",
+    segment: "reviews",
+    labelKey: "nav.reviews",
+    permissionKey: "review.read",
+    href: (slug) => paths.workspace(slug).collabReviews(),
   },
   {
     key: "checks",
@@ -114,11 +87,11 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     href: (slug) => paths.workspace(slug).collabAcceptances(),
   },
   {
-    key: "reviews",
-    segment: "reviews",
-    labelKey: "nav.reviews",
-    permissionKey: "review.read",
-    href: (slug) => paths.workspace(slug).collabReviews(),
+    key: "changes",
+    segment: "changes",
+    labelKey: "nav.changes",
+    permissionKey: "change.read",
+    href: (slug) => paths.workspace(slug).collabChanges(),
   },
   {
     key: "baselines",
@@ -128,32 +101,11 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     href: (slug) => paths.workspace(slug).collabBaselines(),
   },
   {
-    key: "changes",
-    segment: "changes",
-    labelKey: "nav.changes",
-    permissionKey: "change.read",
-    href: (slug) => paths.workspace(slug).collabChanges(),
-  },
-  {
-    key: "orgs",
-    segment: "orgs",
-    labelKey: "nav.orgs",
-    permissionKey: "org.read",
-    href: (slug) => paths.workspace(slug).collabOrgs(),
-  },
-  {
-    key: "bindings",
-    segment: "bindings",
-    labelKey: "nav.bindings",
-    permissionKey: "policy.read",
-    href: (slug) => paths.workspace(slug).collabBindings(),
-  },
-  {
-    key: "audit",
-    segment: "audit",
-    labelKey: "nav.audit",
-    permissionKey: "audit.read",
-    href: (slug) => paths.workspace(slug).collabAudit(),
+    key: "templates",
+    segment: "templates",
+    labelKey: "nav.templates",
+    permissionKey: "template.read",
+    href: (slug) => paths.workspace(slug).collabTemplates(),
   },
   {
     key: "context",
@@ -163,11 +115,53 @@ export const COLLAB_NAV_DESTINATIONS: readonly CollabNavDestination[] = [
     href: (slug) => paths.workspace(slug).collabContext(),
   },
   {
-    key: "notices",
-    segment: "notices",
-    labelKey: "nav.notices",
-    permissionKey: "notice.read",
-    href: (slug) => paths.workspace(slug).collabNotices(),
+    key: "history",
+    segment: "history",
+    labelKey: "nav.history",
+    permissionKey: "event.read",
+    href: (slug) => paths.workspace(slug).collabHistory(),
+  },
+  {
+    key: "audit",
+    segment: "audit",
+    labelKey: "nav.audit",
+    permissionKey: "audit.read",
+    href: (slug) => paths.workspace(slug).collabAudit(),
+  },
+  {
+    key: "sync",
+    segment: "sync",
+    labelKey: "nav.sync",
+    permissionKey: "sync.read",
+    href: (slug) => paths.workspace(slug).collabSync(),
+  },
+  {
+    key: "bindings",
+    segment: "bindings",
+    labelKey: "nav.bindings",
+    permissionKey: "policy.read",
+    href: (slug) => paths.workspace(slug).collabBindings(),
+  },
+  {
+    key: "orgs",
+    segment: "orgs",
+    labelKey: "nav.orgs",
+    permissionKey: "org.read",
+    href: (slug) => paths.workspace(slug).collabOrgs(),
+  },
+  {
+    key: "iterations",
+    segment: "iterations",
+    labelKey: "nav.iterations",
+    permissionKey: "iteration.read",
+    href: (slug) => paths.workspace(slug).collabIterations(),
+  },
+  {
+    key: "releases",
+    segment: "releases",
+    labelKey: "nav.releases",
+    permissionKey: "release.read",
+    href: (slug) => paths.workspace(slug).collabReleases(),
   },
 ];
 
@@ -177,7 +171,7 @@ export function collabBasePath(slug: string): string {
   return paths.workspace(slug).collab();
 }
 
-/** Target of the top-level collaboration entry (the first registered destination). */
+/** Target of the top-level collaboration entry (Overview, the first destination). */
 export function collabEntryHref(slug: string): string {
   if (!slug) return "";
   const first = COLLAB_NAV_DESTINATIONS[0];

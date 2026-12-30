@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "收件箱",
+    "notices": "通知",
     "chat": "聊天",
     "my_issues": "我的任务",
     "issues": "任务",
@@ -174,6 +175,7 @@
     "label": "应用导航",
     "sheet_description": "切换视图和工作区。",
     "work": "工作",
+    "notices": "通知",
     "team": "团队",
     "chat": "聊天",
     "autopilots": "自动化",

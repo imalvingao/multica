@@ -54,4 +54,37 @@ describe("web collab dashboard layout", () => {
     expect(historyLink).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Sync records" })).not.toHaveAttribute("aria-current");
   });
+
+  it("renders all 18 destinations in the single vertical panel without a horizontal duplicate", () => {
+    renderLayout("/acme/collab/overview");
+
+    const nav = screen.getByRole("navigation", { name: "Demand collaboration" });
+    expect(nav).toHaveAttribute("data-slot", "collab-nav-panel");
+    const links = Array.from(nav.querySelectorAll<HTMLAnchorElement>("[data-collab-destination]"));
+    expect(links.map((link) => link.dataset.collabDestination)).toEqual([
+      "overview",
+      "requirements",
+      "epics",
+      "stories",
+      "reviews",
+      "checks",
+      "acceptances",
+      "changes",
+      "baselines",
+      "templates",
+      "context",
+      "history",
+      "audit",
+      "sync",
+      "bindings",
+      "orgs",
+      "iterations",
+      "releases",
+    ]);
+    expect(document.querySelectorAll("[data-collab-destination]")).toHaveLength(18);
+    expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
+    expect(links[0]).toHaveAttribute("href", "/acme/collab/overview");
+    expect(links[0]).toHaveAttribute("aria-current", "page");
+    expect(nav.closest('[data-slot="list-column"]')).not.toBeNull();
+  });
 });

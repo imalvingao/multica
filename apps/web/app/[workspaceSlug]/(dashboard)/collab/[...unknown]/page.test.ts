@@ -12,6 +12,6 @@ describe("web collab unknown subroute", () => {
     await CollabUnknownRoutePage({
       params: Promise.resolve({ workspaceSlug: "acme", unknown: ["unknown"] }),
     });
-    expect(redirectMock).toHaveBeenCalledWith("/acme/collab/sync");
+    expect(redirectMock).toHaveBeenCalledWith("/acme/collab/overview");
   });
 });

@@ -1,43 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import { restrictToHorizontalAxis } from "@dnd-kit/modifiers";
-import {
-  SortableContext,
-  arrayMove,
-  horizontalListSortingStrategy,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
-import { CSS as DndCSS } from "@dnd-kit/utilities";
-import { GripVertical, Lock, RotateCcw, SlidersHorizontal } from "@multica/ui/icons";
-import { prefersReducedMotion, useReducedMotion } from "@multica/core/appearance";
-import {
-  hasCustomInitMenuOrder,
-  isInitSettingsTab,
-  mergeVisibleInitOrder,
-  resolveInitMenuOrder,
-  useInitMenuOrderStore,
-  type InitMenuGroupKey,
-} from "@multica/core/navigation";
+import { SlidersHorizontal } from "@multica/ui/icons";
+import { prefersReducedMotion } from "@multica/core/appearance";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { useCurrentMember } from "@multica/core/permissions";
 import { cn } from "@multica/ui/lib/utils";
-import {
-  initHref,
-  resolveSettingsLocation,
-  type SettingsLocation,
-} from "./settings-navigation";
-import { AppLink, useNavigation } from "../../navigation";
-import { useSortableRow } from "../../layout/use-sortable-list";
+import { AppLink } from "../../navigation";
+import { useAppShell } from "../../layout/app-shell-context";
+import { ListColumn } from "../../layout/list-column";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
 import {
   SETTINGS_ANCHOR_ATTR,
@@ -50,11 +21,7 @@ import {
   renderSettingsTabContent,
   type ExtraSettingsTab,
 } from "./settings-tab-content";
-import {
-  useVisibleSettingsTabs,
-  type InitSettingsGroupMeta,
-  type VisibleSettingsTab,
-} from "./use-settings-tabs";
+import { InitNavPanel, useInitMenuNavigation } from "./init-nav-panel";
 import { PageHeader } from "../../layout/page-header";
 import { useT } from "../../i18n";
 
@@ -65,85 +32,6 @@ export interface InitPageProps {
 
 const FLASH_MS = 1600;
 const ANCHOR_WAIT_MS = 1500;
-
-function SortableInitTab({
-  item,
-  href,
-  active,
-  isMember,
-  adminOnlyLabel,
-  reorderLabel,
-}: {
-  item: VisibleSettingsTab;
-  href: string;
-  active: boolean;
-  isMember: boolean;
-  adminOnlyLabel: string;
-  reorderLabel: string;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    setActivatorNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortableRow(item.value);
-  const reduceMotion = useReducedMotion();
-  return (
-    <li
-      ref={setNodeRef}
-      data-init-tab={item.value}
-      style={{
-        transform: DndCSS.Translate.toString(transform),
-        transition: reduceMotion ? undefined : transition,
-      }}
-      className={cn(
-        "inline-flex items-center rounded-nav-item",
-        isDragging && "z-10 bg-surface shadow-menu",
-      )}
-    >
-      <button
-        ref={setActivatorNodeRef}
-        type="button"
-        {...attributes}
-        {...listeners}
-        aria-label={reorderLabel}
-        className="flex size-6 shrink-0 cursor-grab items-center justify-center rounded-nav-item text-faint-foreground outline-none hover:bg-nav-item-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring active:cursor-grabbing"
-      >
-        <GripVertical className="size-3.5" aria-hidden="true" />
-      </button>
-      <AppLink
-        href={href}
-        data-mc="nav-item"
-        data-active={active ? "true" : "false"}
-        aria-current={active ? "page" : undefined}
-        className={cn(
-          "inline-flex h-8 items-center gap-2 rounded-nav-item px-2.5 text-label transition-colors duration-150 ease-ui-out outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring motion-reduce:transition-none",
-          active
-            ? "bg-nav-item-active font-medium text-nav-item-active-foreground"
-            : "text-muted-foreground hover:bg-nav-item-hover hover:text-nav-item-hover-foreground",
-        )}
-      >
-        <item.icon
-          className={cn(
-            "size-4 shrink-0",
-            active ? "text-foreground" : "text-muted-foreground",
-          )}
-          aria-hidden="true"
-        />
-        <span className="min-w-0 truncate">{item.label}</span>
-        {isMember && item.adminOnly ? (
-          <Lock
-            className="size-3 shrink-0 text-faint-foreground"
-            aria-label={adminOnlyLabel}
-          />
-        ) : null}
-      </AppLink>
-    </li>
-  );
-}
 
 export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
   const { t } = useT("settings");
@@ -156,71 +44,13 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
     refetch: refetchRole,
   } = useCurrentMember(workspace?.id ?? "");
   const [roleRetrying, setRoleRetrying] = useState(false);
-  const isMember = role === "member";
   const isGuest = role === "guest";
-  const navigation = useNavigation();
-  const { initGroups, initTabs, initTabByValue } = useVisibleSettingsTabs({
+  const shell = useAppShell();
+  const showOwnNav = !shell || shell.v1Enabled;
+  const { active, location, href } = useInitMenuNavigation({
     isGuest,
     extraDeviceTabs,
   });
-  const savedOrder = useInitMenuOrderStore((s) => s.order);
-  const setGroupOrder = useInitMenuOrderStore((s) => s.setGroupOrder);
-  const resetOrder = useInitMenuOrderStore((s) => s.resetOrder);
-  const resolvedOrder = useMemo(
-    () => resolveInitMenuOrder(savedOrder),
-    [savedOrder],
-  );
-  const customOrder = hasCustomInitMenuOrder(savedOrder);
-
-  const orderedGroups = useMemo<InitSettingsGroupMeta[]>(
-    () =>
-      initGroups.map((group) => {
-        const byValue = new Map(group.entries.map((entry) => [entry.value, entry]));
-        return {
-          ...group,
-          entries: resolvedOrder[group.key]
-            .map((value) => byValue.get(value))
-            .filter((entry): entry is VisibleSettingsTab => entry !== undefined),
-        };
-      }),
-    [initGroups, resolvedOrder],
-  );
-
-  const urlLocation = resolveSettingsLocation(navigation.searchParams);
-  const hasInitLocation = isInitSettingsTab(urlLocation.tab);
-  const fallbackTab = orderedGroups[0]?.entries[0]?.value ?? initTabs[0]?.value ?? "";
-  const candidate = hasInitLocation ? urlLocation.tab : fallbackTab;
-  const active = initTabByValue.get(candidate) ?? initTabs[0]!;
-  const location: SettingsLocation = hasInitLocation
-    ? urlLocation
-    : { tab: active.value, section: null, integration: null };
-  const href = (value: string) =>
-    initHref(navigation.pathname, navigation.searchParams, value);
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
-
-  const onDragEnd = useCallback(
-    (group: InitSettingsGroupMeta, { active: dragActive, over }: DragEndEvent) => {
-      if (!over || dragActive.id === over.id) return;
-      const visibleIds = group.entries.map((entry) => entry.value);
-      const from = visibleIds.indexOf(String(dragActive.id));
-      const to = visibleIds.indexOf(String(over.id));
-      if (from === -1 || to === -1) return;
-      const nextVisible = arrayMove(visibleIds, from, to);
-      const merged = mergeVisibleInitOrder(
-        resolvedOrder[group.key as InitMenuGroupKey],
-        visibleIds,
-        nextVisible,
-      );
-      setGroupOrder(group.key, merged);
-    },
-    [resolvedOrder, setGroupOrder],
-  );
 
   // --- header & sticky mini-title on scroll ---------------------------------
   const [headerTrail, setHeaderTrail] = useState<HTMLElement | null>(null);
@@ -286,8 +116,18 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
   return (
     <div
       data-mc="init-page"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background min-[901px]:flex-row"
     >
+      {showOwnNav ? (
+        <ListColumn
+          width="nav"
+          onToggle={null}
+          className="hidden min-[901px]:flex"
+        >
+          <InitNavPanel extraDeviceTabs={extraDeviceTabs} />
+        </ListColumn>
+      ) : null}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <PageHeader
         className={cn(
           "transition-[border-color] duration-150 ease-ui-out motion-reduce:transition-none",
@@ -324,68 +164,6 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
         </div>
         <div ref={setHeaderActions} className="flex shrink-0 items-center gap-2 empty:hidden" />
       </PageHeader>
-      <nav
-        aria-label={t(($) => $.page.init.title)}
-        data-slot="init-nav"
-        className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-background px-4 py-2 sm:px-6"
-      >
-        {orderedGroups.map((group) => {
-          const headingId = `init-group-${group.key}`;
-          const visibleIds = group.entries.map((entry) => entry.value);
-          return (
-            <section
-              key={group.key}
-              data-init-group={group.key}
-              aria-labelledby={headingId}
-              className="flex min-w-0 flex-wrap items-center gap-2"
-            >
-              <h2
-                id={headingId}
-                className="shrink-0 text-caption font-medium text-muted-foreground"
-              >
-                {group.label}
-              </h2>
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                modifiers={[restrictToHorizontalAxis]}
-                onDragEnd={(event) => onDragEnd(group, event)}
-              >
-                <SortableContext
-                  items={visibleIds}
-                  strategy={horizontalListSortingStrategy}
-                >
-                  <ul className="flex flex-wrap items-center gap-1">
-                    {group.entries.map((item) => (
-                      <SortableInitTab
-                        key={item.value}
-                        item={item}
-                        href={href(item.value)}
-                        active={active.value === item.value}
-                        isMember={isMember}
-                        adminOnlyLabel={t(($) => $.page.admin_only)}
-                        reorderLabel={t(($) => $.page.init.reorder_item, {
-                          name: item.label,
-                        })}
-                      />
-                    ))}
-                  </ul>
-                </SortableContext>
-              </DndContext>
-            </section>
-          );
-        })}
-        <button
-          type="button"
-          data-slot="init-reset-order"
-          disabled={!customOrder}
-          onClick={resetOrder}
-          className="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-nav-item px-2.5 text-label text-muted-foreground transition-colors duration-150 ease-ui-out outline-none hover:bg-nav-item-hover hover:text-nav-item-hover-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
-        >
-          <RotateCcw className="size-3.5" aria-hidden="true" />
-          <span>{t(($) => $.page.init.reset_order)}</span>
-        </button>
-      </nav>
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col bg-page-canvas"
         style={{ "--settings-column": active.wide ? "60rem" : "47.5rem" } as React.CSSProperties}
@@ -422,6 +200,7 @@ export function InitPage({ extraDeviceTabs }: InitPageProps = {}) {
             </div>
           </div>
         </SettingsHeaderContext.Provider>
+      </div>
       </div>
     </div>
   );

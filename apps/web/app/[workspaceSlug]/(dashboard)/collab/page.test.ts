@@ -9,8 +9,8 @@ import CollabIndexPage from "./page";
 
 describe("web collab index route", () => {
   it.each([
-    ["acme", "/acme/collab/sync"],
-    ["my team", "/my%20team/collab/sync"],
+    ["acme", "/acme/collab/overview"],
+    ["my team", "/my%20team/collab/overview"],
   ])("redirects bare /%s/collab to the shared entry destination", async (workspaceSlug, target) => {
     redirectMock.mockClear();
     await CollabIndexPage({ params: Promise.resolve({ workspaceSlug }) });

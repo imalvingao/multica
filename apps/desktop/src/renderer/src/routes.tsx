@@ -28,6 +28,7 @@ import {
   CollabLayoutRoute,
   CollabSyncRoute,
 } from "./pages/collab-t06-pages";
+import { CollabNoticesLegacyRoute } from "./pages/collab-notices-route";
 
 const DocsHomePage = lazy(() => import("@multica/views/docs").then((m) => ({ default: m.DocsHomePage })));
 const DocRoute = lazy(() => import("./pages/doc-pages").then((m) => ({ default: m.DocRoute })));
@@ -192,6 +193,7 @@ export const appRoutes: RouteObject[] = [
           { path: "projects/:id", element: <ProjectDetailPage /> },
           { path: "autopilots", element: <AutopilotsPage /> },
           { path: "autopilots/:id", element: <AutopilotDetailPage /> },
+          { path: "notices", element: <CollabNoticesRouteView /> },
           {
             path: "collab",
             element: <CollabLayoutRoute />,
@@ -217,7 +219,7 @@ export const appRoutes: RouteObject[] = [
               { path: "templates", element: <WorkspaceCollabTemplatesPage /> },
               { path: "checks", element: <WorkspaceCollabChecksPage /> },
               { path: "acceptances", element: <WorkspaceCollabAcceptancesPage /> },
-              { path: "notices", element: <CollabNoticesRouteView /> },
+              { path: "notices", element: <CollabNoticesLegacyRoute /> },
               { path: "reviews", element: <CollabReviewsPage /> },
               { path: "baselines", element: <CollabBaselinesPage /> },
               { path: "baselines/compare", element: <CollabCompareRoute /> },

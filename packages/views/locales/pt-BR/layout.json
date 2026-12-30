@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "Caixa de entrada",
+    "notices": "Avisos",
     "chat": "Chat",
     "my_issues": "Minhas tarefas",
     "issues": "Tarefas",
@@ -176,6 +177,7 @@
     "label": "Navegação do app",
     "sheet_description": "Alterne entre visualizações e espaços de trabalho.",
     "work": "Tarefas",
+    "notices": "Avisos",
     "team": "Equipe",
     "chat": "Chat",
     "autopilots": "Auto",

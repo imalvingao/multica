@@ -54,6 +54,7 @@ function CollabTestRouter({ initialEntry }: { initialEntry: string }) {
         <Routes>
           <Route path="/:workspaceSlug/collab" element={<CollabLayoutRoute />}>
             <Route index element={<CollabIndexRoute />} />
+            <Route path="overview" element={<div data-testid="collab-overview-view" />} />
             <Route path="sync" element={<CollabSyncRoute />} />
             <Route path="history" element={<CollabHistoryRoute />} />
             <Route path="*" element={<CollabIndexRoute />} />
@@ -88,18 +89,18 @@ describe("desktop collab routes", () => {
     );
   });
 
-  it("redirects bare /collab to the shared entry destination (sync)", async () => {
+  it("redirects bare /collab to the shared entry destination (overview)", async () => {
     renderCollabRoute("/acme/collab");
-    expect(await screen.findByTestId("collab-sync-view")).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Sync records" });
-    expect(link).toHaveAttribute("href", "/acme/collab/sync");
+    expect(await screen.findByTestId("collab-overview-view")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Overview" });
+    expect(link).toHaveAttribute("href", "/acme/collab/overview");
     expect(link).toHaveAttribute("aria-current", "page");
   });
 
   it("redirects an unknown collab subroute to the shared entry destination", async () => {
     renderCollabRoute("/acme/collab/unknown");
-    expect(await screen.findByTestId("collab-sync-view")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sync records" })).toHaveAttribute(
+    expect(await screen.findByTestId("collab-overview-view")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute(
       "aria-current",
       "page",
     );

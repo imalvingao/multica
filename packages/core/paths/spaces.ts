@@ -8,6 +8,7 @@
 
 export type AppSpaceId =
   | "work"
+  | "notices"
   | "collab"
   | "docs"
   | "team"
@@ -22,6 +23,7 @@ export type RailSpaceId = Exclude<AppSpaceId, "settings">;
 /** Spaces in rail order. */
 export const RAIL_SPACES: readonly RailSpaceId[] = [
   "work",
+  "notices",
   "collab",
   "docs",
   "team",
@@ -38,6 +40,7 @@ const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
   issues: "work",
   projects: "work",
   views: "work",
+  notices: "notices",
   collab: "collab",
   handovers: "work",
   agents: "team",

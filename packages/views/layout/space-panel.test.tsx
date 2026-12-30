@@ -29,6 +29,12 @@ vi.mock("./panels/autopilots-panel", () => ({
 vi.mock("./panels/list-space-peeks", () => ({
   ChatPeek: () => <div data-testid="chat-peek" />,
 }));
+vi.mock("../collab/collab-nav", () => ({
+  CollabNavPanel: () => <div data-testid="collab-panel" />,
+}));
+vi.mock("../settings/components/init-nav-panel", () => ({
+  InitNavPanel: () => <div data-testid="init-panel" />,
+}));
 
 let shell: ReturnType<typeof useAppShell> = null;
 let sidebar: ReturnType<typeof useSidebar> | null = null;
@@ -81,14 +87,22 @@ describe("SpacePanel", () => {
     expect(screen.getByTestId("work-panel")).toBeInTheDocument();
   });
 
-  it("renders no vertical panel for collab routes, whose tabs are horizontal", () => {
+  it("renders the vertical collab menu for collab routes", () => {
     navigation.pathname = "/acme/collab/sync";
     renderPanel();
-    expect(panel()).toBeNull();
+    expect(panel()).toHaveAttribute("data-state", "expanded");
+    expect(screen.getByTestId("collab-panel")).toBeInTheDocument();
   });
 
-  it("renders no vertical panel for the Setup page", () => {
+  it("renders the vertical Setup menu for the init page", () => {
     navigation.pathname = "/acme/init";
+    renderPanel();
+    expect(panel()).toHaveAttribute("data-state", "expanded");
+    expect(screen.getByTestId("init-panel")).toBeInTheDocument();
+  });
+
+  it("renders no vertical panel for the top-level notices entry", () => {
+    navigation.pathname = "/acme/notices";
     renderPanel();
     expect(panel()).toBeNull();
   });

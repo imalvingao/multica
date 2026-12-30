@@ -75,7 +75,7 @@ function renderRoute() {
     push: vi.fn(),
     replace: vi.fn(),
     back: vi.fn(),
-    pathname: "/acme/collab/notices",
+    pathname: "/acme/notices",
     searchParams: new URLSearchParams(),
     hash: "",
     getShareableUrl: (path: string) => path,

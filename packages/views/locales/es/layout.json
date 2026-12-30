@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "Bandeja de entrada",
+    "notices": "Avisos",
     "chat": "Chat",
     "my_issues": "Mis tareas",
     "issues": "Tareas",
@@ -176,6 +177,7 @@
     "label": "Navegación de la app",
     "sheet_description": "Cambia de vista y de espacio de trabajo.",
     "work": "Trabajo",
+    "notices": "Avisos",
     "team": "Equipo",
     "chat": "Chat",
     "autopilots": "Auto",
