@@ -332,6 +332,9 @@ func (r SplitBatchCreateRequest) Validate() *Error {
 		if i >= len(sequence) || step.Kind != sequence[i] {
 			return ErrInvalidField("steps["+itoa(i)+"].kind", "steps must follow the consecutive split layers from the source")
 		}
+		if step.Kind == SplitKindSubIssue && !r.IncludeChildren {
+			return ErrInvalidField("include_children", "include_children must be true to include the sub_issue layer")
+		}
 	}
 	return nil
 }

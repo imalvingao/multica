@@ -425,8 +425,13 @@ func TestSplitBatchCreateRequestValidation(t *testing.T) {
 	}
 	full := req
 	full.Steps = []SplitStep{{Kind: SplitKindEpic}, {Kind: SplitKindStory}, {Kind: SplitKindIssue}, {Kind: SplitKindSubIssue}}
+	full.IncludeChildren = false
+	if err := full.Validate(); err == nil || err.Field != "include_children" {
+		t.Fatalf("full request without include_children = %+v, want include_children rejection", err)
+	}
+	full.IncludeChildren = true
 	if err := full.Validate(); err != nil {
-		t.Fatalf("full consecutive request rejected: %+v", err)
+		t.Fatalf("full consecutive request with include_children rejected: %+v", err)
 	}
 	appendSub := SplitBatchCreateRequest{
 		Source:          SplitSource{Kind: SplitSourceStory, ID: storyID, Rev: 1},
@@ -434,14 +439,39 @@ func TestSplitBatchCreateRequestValidation(t *testing.T) {
 		Steps:           []SplitStep{{Kind: SplitKindSubIssue}},
 		ExistingPrimary: &primaryID,
 	}
+	// Existing primary append is a separate manual path and does not use the
+	// ordinary split child-inclusion toggle.
 	if err := appendSub.Validate(); err != nil {
 		t.Fatalf("existing primary append request rejected: %+v", err)
 	}
 	normalStory := appendSub
 	normalStory.ExistingPrimary = nil
 	normalStory.Steps = []SplitStep{{Kind: SplitKindIssue}, {Kind: SplitKindSubIssue}}
+	normalStory.IncludeChildren = false
+	if err := normalStory.Validate(); err == nil || err.Field != "include_children" {
+		t.Fatalf("story issue/sub_issue without include_children = %+v, want include_children rejection", err)
+	}
+	normalStory.IncludeChildren = true
 	if err := normalStory.Validate(); err != nil {
-		t.Fatalf("story issue/sub_issue request rejected: %+v", err)
+		t.Fatalf("story issue/sub_issue request with include_children rejected: %+v", err)
+	}
+	mainOnly := req
+	mainOnly.Steps = []SplitStep{{Kind: SplitKindEpic}, {Kind: SplitKindStory}, {Kind: SplitKindIssue}}
+	if err := mainOnly.Validate(); err != nil {
+		t.Fatalf("requirement request ending at primary issue rejected: %+v", err)
+	}
+	mainOnlyStory := appendSub
+	mainOnlyStory.ExistingPrimary = nil
+	mainOnlyStory.Steps = []SplitStep{{Kind: SplitKindIssue}}
+	if err := mainOnlyStory.Validate(); err != nil {
+		t.Fatalf("story request ending at primary issue rejected: %+v", err)
+	}
+	var omittedChildren SplitBatchCreateRequest
+	if err := DecodeStrict([]byte(`{"source":{"kind":"story","id":"`+storyID+`","rev":1},"snapshot_hash":"hash","steps":[{"kind":"issue"},{"kind":"sub_issue"}]}`), &omittedChildren); err != nil {
+		t.Fatalf("decode request with omitted include_children: %+v", err)
+	}
+	if err := omittedChildren.Validate(); err == nil || err.Field != "include_children" {
+		t.Fatalf("omitted include_children request = %+v, want include_children rejection", err)
 	}
 	bad := []struct {
 		name  string
