@@ -649,7 +649,8 @@ jobs:
   # tree it is most likely to build.
   #
   # This job is the only writer of either entry. backend-agent-tests,
-  # backend-handler-tests and backend-migrate-tests restore both, but each
+  # backend-handler-tests, backend-migrate-tests and backend-collab-tests
+  # restore both, but each
   # downloads and compiles just its own slice of the module, so letting them
   # save would repeat the first-writer-wins problem above: an immutable go.sum
   # key pinned to a partial module cache.
@@ -1045,6 +1046,79 @@ jobs:
             bash scripts/test-go.sh --race --only migrate
           fi
 
+  # The collab PostgreSQL integration suites reset the collab schema and create
+  # fixture tables, so they cannot share the `multica` database that
+  # backend-tests exports as DATABASE_URL. Run them on their own runner: the
+  # collab group in scripts/test-go.sh creates a temporary collab_*_test
+  # database per package, sets COLLAB_TEST_DATABASE_URL for that package's test
+  # process only, runs the packages one at a time, and drops each database
+  # after checking that no tests were skipped and no sessions remain.
+  backend-collab-tests:
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: multica
+          POSTGRES_USER: multica
+          POSTGRES_PASSWORD: multica
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U multica -d multica"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://multica:multica@localhost:5432/multica?sslmode=disable
+      GOFLAGS: -count=1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.1.0
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+
+      - name: Setup Go
+        id: go
+        uses: actions/setup-go@v5.6.0
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache: false
+
+      - name: Restore Go module cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
+
+      # Must match backend-tests' key step exactly.
+      - name: Resolve Go build cache key
+        id: gocache
+        run: echo "prefix=go-build-race-${{ runner.os }}-${{ runner.arch }}-$ImageOS-${{ steps.go.outputs.go-version }}-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.gocache.outputs.prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.gocache.outputs.prefix }}
+
+      - name: Resolve affected Go packages
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.full != 'true' }}
+        run: node scripts/go-affected-packages.mjs --base HEAD^1 > "$RUNNER_TEMP/affected-go-packages.txt"
+
+      - name: Test collab database packages
+        run: |
+          if [ -f "$RUNNER_TEMP/affected-go-packages.txt" ]; then
+            bash scripts/test-go.sh --race --only collab --packages-file "$RUNNER_TEMP/affected-go-packages.txt"
+          else
+            bash scripts/test-go.sh --race --only collab
+          fi
+
   # Keep the live vulnerability database from hiding build and test results.
   # The aggregate backend job below still treats both jobs as one merge gate.
   go-vulnerability-scan:
@@ -1112,7 +1186,7 @@ jobs:
   # Preserve the existing required-check name while allowing tests, generated
   # SQL verification, and the vulnerability scan to run independently.
   backend:
-    needs: [changes, backend-tests, backend-agent-tests, backend-handler-tests, backend-migrate-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, macos-runtime, macos-processtree, windows-execenv, script-checks, installer]
+    needs: [changes, backend-tests, backend-agent-tests, backend-handler-tests, backend-migrate-tests, backend-collab-tests, backend-darwin-vet, sqlc-check, go-vulnerability-scan, macos-runtime, macos-processtree, windows-execenv, script-checks, installer]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -1122,7 +1196,7 @@ jobs:
       - name: Check backend job results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          JOB_SCOPES: '{"backend-tests":"backend","backend-agent-tests":"backend","backend-handler-tests":"backend","backend-migrate-tests":"backend","backend-darwin-vet":"backend","sqlc-check":"sqlc","go-vulnerability-scan":"backend","macos-runtime":"full","macos-processtree":"processtree","windows-execenv":"runtime","script-checks":"scripts","installer":"installer"}'
+          JOB_SCOPES: '{"backend-tests":"backend","backend-agent-tests":"backend","backend-handler-tests":"backend","backend-migrate-tests":"backend","backend-collab-tests":"backend","backend-darwin-vet":"backend","sqlc-check":"sqlc","go-vulnerability-scan":"backend","macos-runtime":"full","macos-processtree":"processtree","windows-execenv":"runtime","script-checks":"scripts","installer":"installer"}'
         run: node scripts/ci-scope.mjs gate
 
   windows-execenv:
