@@ -58,11 +58,11 @@ const MEMBERS: MemberWithUser[] = [
   },
 ];
 
-const AGENTS: Agent[] = [
-  {
-    id: SPLIT_FIXTURE_IDS.agentEpic,
+function makeAgent(id: string, name: string): Agent {
+  return {
+    id,
     workspace_id: SPLIT_FIXTURE_IDS.workspace,
-    name: "Epic Bot",
+    name,
     description: "",
     avatar_url: null,
     runtime_id: "runtime-1",
@@ -70,7 +70,13 @@ const AGENTS: Agent[] = [
     runtime_availability: "online",
     archived_at: null,
     lifecycle_status: "active",
-  } as unknown as Agent,
+  } as unknown as Agent;
+}
+
+const AGENTS: Agent[] = [
+  makeAgent(SPLIT_FIXTURE_IDS.agentEpic, "Epic Bot"),
+  makeAgent(SPLIT_FIXTURE_IDS.agentStory, "Story Bot"),
+  makeAgent(SPLIT_FIXTURE_IDS.agentIssue, "Issue Bot"),
 ];
 
 function makeStorage(): StorageAdapter & { store: Map<string, string> } {
@@ -678,4 +684,293 @@ describe("SplitSidebarPanel", () => {
     expect(qc.getQueryData(splitKeys.batch(CONTEXT, SPLIT_FIXTURE_IDS.batch))).toBeUndefined();
     expect(loadSplitOfflineDraft(CONTEXT, SPLIT_FIXTURE_IDS.batch)).not.toBeNull();
   });
+
+  async function pickStepAgent(
+    user: ReturnType<typeof userEvent.setup>,
+    kind: "epic" | "story" | "issue",
+    optionName: RegExp,
+  ) {
+    await user.click(await screen.findByTestId(`split-step-agent-${kind}`));
+    await user.click(await screen.findByRole("option", { name: optionName }));
+  }
+
+  it("lets the user switch agents per layer and sends the chosen steps", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    renderPanel(server);
+
+    await pickStepAgent(user, "epic", /Story Bot/);
+    await pickStepAgent(user, "story", /Issue Bot/);
+    await pickStepAgent(user, "issue", /Epic Bot/);
+    await user.click(screen.getByTestId("split-start-agent"));
+
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/batches")).toHaveLength(1);
+    });
+    const body = requestsOf(server, "POST", "/batches")[0]!.body as {
+      steps: Array<{ kind: string; agent_id: string | null }>;
+    };
+    expect(body.steps).toEqual([
+      { kind: "epic", agent_id: SPLIT_FIXTURE_IDS.agentStory },
+      { kind: "story", agent_id: SPLIT_FIXTURE_IDS.agentIssue },
+      { kind: "issue", agent_id: SPLIT_FIXTURE_IDS.agentEpic },
+    ]);
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.steps).toEqual(body.steps);
+  });
+
+  it("pauses later layers when a step switches to manual prefill", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    renderPanel(server);
+
+    await pickStepAgent(user, "story", /Manual prefill/);
+    const issueSelect = screen.getByTestId("split-step-agent-issue") as HTMLButtonElement;
+    expect(issueSelect.disabled).toBe(true);
+    expect(screen.getByTestId("split-step-paused-hint")).toBeTruthy();
+    expect((screen.getByTestId("split-start-agent") as HTMLButtonElement).disabled).toBe(false);
+
+    await user.click(screen.getByTestId("split-start-agent"));
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/batches")).toHaveLength(1);
+    });
+    const body = requestsOf(server, "POST", "/batches")[0]!.body as {
+      steps: Array<{ kind: string; agent_id: string | null }>;
+    };
+    expect(body.steps).toEqual([
+      { kind: "epic", agent_id: SPLIT_FIXTURE_IDS.agentEpic },
+      { kind: "story", agent_id: null },
+      { kind: "issue", agent_id: null },
+    ]);
+    // The batch completes the epic layer and stops at the manual layer.
+    server.completeGenerationLayer(SPLIT_FIXTURE_IDS.batch, [splitFixtureNodes()[0]!]);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("split-paused-notice")).toBeTruthy();
+      },
+      { timeout: 6000 },
+    );
+  });
+
+  it("disables agent generation when every layer is manual but keeps manual start", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    renderPanel(server);
+    await pickStepAgent(user, "epic", /Manual prefill/);
+    expect((screen.getByTestId("split-start-agent") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("No agent is configured; continue manually.")).toBeTruthy();
+    await user.click(screen.getByTestId("split-start-manual"));
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/batches")).toHaveLength(1);
+    });
+    const body = requestsOf(server, "POST", "/batches")[0]!.body as {
+      steps: Array<{ kind: string; agent_id: string | null }>;
+    };
+    expect(body.steps.every((step) => step.agent_id === null)).toBe(true);
+  });
+
+  it("keeps polling across generated layers with distinct agents and shows run links", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    renderPanel(server);
+    await user.click(await screen.findByTestId("split-start-agent"));
+    await screen.findByTestId("split-polling");
+
+    const created = requestsOf(server, "POST", "/batches")[0]!.body as {
+      steps: Array<{ kind: string; agent_id: string | null }>;
+    };
+    expect(created.steps.map((step) => step.agent_id)).toEqual([
+      SPLIT_FIXTURE_IDS.agentEpic,
+      SPLIT_FIXTURE_IDS.agentStory,
+      SPLIT_FIXTURE_IDS.agentIssue,
+    ]);
+
+    const epic = { ...splitFixtureNodes()[0]!, local_id: "e1", fields: { ...splitFixtureNodes()[0]!.fields, title: "Epic one" } };
+    const story = { ...splitFixtureNodes()[1]!, local_id: "s1", parent_local_id: "e1" };
+    const issue = {
+      ...splitFixtureNodes()[1]!,
+      local_id: "i1",
+      parent_local_id: "s1",
+      kind: "issue" as const,
+      fields: { ...splitFixtureNodes()[1]!.fields, title: "Main issue", type: null },
+    };
+
+    server.completeGenerationLayer(SPLIT_FIXTURE_IDS.batch, [epic]);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("split-attempts").textContent).toContain("Succeeded");
+      },
+      { timeout: 12000 },
+    );
+    expect(screen.getByTestId("split-status").textContent).toBe("Generating");
+    expect(screen.getByTestId("split-polling")).toBeTruthy();
+
+    server.completeGenerationLayer(SPLIT_FIXTURE_IDS.batch, [story]);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("split-run-link-issue-1")).toBeTruthy();
+      },
+      { timeout: 12000 },
+    );
+    expect(screen.getByTestId("split-status").textContent).toBe("Generating");
+
+    server.completeGenerationLayer(SPLIT_FIXTURE_IDS.batch, [issue]);
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("split-node-i1")).toBeTruthy();
+      },
+      { timeout: 12000 },
+    );
+    expect(screen.getByTestId("split-status").textContent).toBe("In review");
+    expect(screen.queryByTestId("split-polling")).toBeNull();
+
+    const attemptList = screen.getByTestId("split-attempts");
+    expect(within(attemptList).getByTestId("split-run-link-epic-1").getAttribute("href")).toBe(
+      `/acme/agents/${SPLIT_FIXTURE_IDS.agentEpic}`,
+    );
+    expect(within(attemptList).getByTestId("split-run-link-story-1").getAttribute("href")).toBe(
+      `/acme/agents/${SPLIT_FIXTURE_IDS.agentStory}`,
+    );
+    expect(within(attemptList).getByTestId("split-run-link-issue-1").getAttribute("href")).toBe(
+      `/acme/agents/${SPLIT_FIXTURE_IDS.agentIssue}`,
+    );
+  }, 40000);
+
+  it("shows the failure code and run link, stops polling, and retries with local edits preserved", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    const runId = "70000000-0000-4000-8000-000000000099";
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "failed",
+      nodes: splitFixtureNodes(),
+      steps: SPLIT_FIXTURE_STEPS,
+      attempts: [
+        { step: "epic", attempt: 1, run_id: SPLIT_FIXTURE_IDS.run, status: "succeeded", error_code: "" },
+        { step: "story", attempt: 1, run_id: runId, status: "failed", error_code: "AGENT_INVALID_OUTPUT" },
+      ],
+    });
+    renderPanel(server, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    const failed = await screen.findByTestId("split-generate-failed");
+    expect(failed.textContent).toContain("AGENT_INVALID_OUTPUT");
+    expect(failed.textContent).toContain("invalid output");
+    expect(screen.getByTestId("split-failed-run-link").getAttribute("href")).toBe(
+      `/acme/agents/${SPLIT_FIXTURE_IDS.agentStory}`,
+    );
+    expect(screen.getByTestId("split-run-link-story-1").getAttribute("href")).toBe(
+      `/acme/agents/${SPLIT_FIXTURE_IDS.agentStory}`,
+    );
+    const pollCount = requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length;
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    expect(requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length).toBe(pollCount);
+
+    // Edit the reviewed candidate, then retry the failed layer.
+    fireEvent.change(screen.getByTestId("split-title-input"), {
+      target: { value: "Edited epic before retry" },
+    });
+    expect(screen.getByTestId("split-save-state").textContent).toContain("Unsaved");
+    await user.click(screen.getByTestId("split-generate-story"));
+
+    await waitFor(() => {
+      expect(requestsOf(server, "POST", "/generate")).toHaveLength(1);
+    });
+    const put = requestsOf(server, "PUT", "/tree");
+    expect(put).toHaveLength(1);
+    const putBody = put[0]!.body as { nodes: Array<{ local_id: string; fields: { title: string } }> };
+    expect(putBody.nodes.find((node) => node.local_id === "e1")?.fields.title).toBe(
+      "Edited epic before retry",
+    );
+    const generateBody = requestsOf(server, "POST", "/generate")[0]!.body as {
+      step: string;
+      retry_of?: number;
+    };
+    expect(generateBody).toEqual({ step: "story", retry_of: 1 });
+    // The save is sent before the generate request so reviewed content is kept.
+    expect(server.requests.findIndex((request) => request.path.endsWith("/tree"))).toBeLessThan(
+      server.requests.findIndex((request) => request.path.endsWith("/generate")),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("split-status").textContent).toBe("Generating");
+    });
+    expect(
+      server.getBatch(SPLIT_FIXTURE_IDS.batch)?.nodes.find((node) => node.local_id === "e1")
+        ?.fields.title,
+    ).toBe("Edited epic before retry");
+  }, 15000);
+
+  it("switches a failed layer to manual prefill while keeping edits", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "failed",
+      nodes: splitFixtureNodes(),
+      steps: SPLIT_FIXTURE_STEPS,
+      attempts: [
+        { step: "epic", attempt: 1, run_id: SPLIT_FIXTURE_IDS.run, status: "succeeded", error_code: "" },
+        {
+          step: "story",
+          attempt: 1,
+          run_id: "70000000-0000-4000-8000-000000000098",
+          status: "failed",
+          error_code: "AGENT_TIMEOUT",
+        },
+      ],
+    });
+    renderPanel(server, { batchId: SPLIT_FIXTURE_IDS.batch });
+
+    await screen.findByTestId("split-generate-failed");
+    expect(screen.getByTestId("split-generate-failed").textContent).toContain("timed out");
+    // Edit the selected node (the first epic by default).
+    fireEvent.change(screen.getByTestId("split-title-input"), {
+      target: { value: "Edited epic title" },
+    });
+
+    await user.click(screen.getByTestId("split-switch-manual"));
+    await waitFor(() => {
+      expect(requestsOf(server, "PUT", "/tree")).toHaveLength(1);
+    });
+    const putBody = requestsOf(server, "PUT", "/tree")[0]!.body as {
+      nodes: Array<{ local_id: string; fields: { title: string } }>;
+      steps: Array<{ kind: string; agent_id: string | null }>;
+    };
+    expect(putBody.nodes.find((node) => node.local_id === "e1")?.fields.title).toBe(
+      "Edited epic title",
+    );
+    expect(putBody.steps).toEqual([
+      { kind: "epic", agent_id: SPLIT_FIXTURE_IDS.agentEpic },
+      { kind: "story", agent_id: null },
+      { kind: "issue", agent_id: null },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId("split-status").textContent).toBe("In review");
+    });
+    expect(screen.queryByTestId("split-generate-failed")).toBeNull();
+    expect(screen.getByTestId("split-paused-notice").textContent).toMatch(/story/i);
+    expect((screen.getByTestId("split-title-input") as HTMLInputElement).value).toBe(
+      "Edited epic title",
+    );
+    expect(requestsOf(server, "POST", "/generate")).toHaveLength(0);
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.status).toBe("review");
+  });
+
+  it("cancels an active generation and keeps the batch for review", async () => {
+    const user = userEvent.setup();
+    const server = createSplitMockServer();
+    renderPanel(server);
+    await user.click(await screen.findByTestId("split-start-agent"));
+    await screen.findByTestId("split-polling");
+    expect(screen.getByTestId("split-run-link-epic-1")).toBeTruthy();
+
+    await user.click(screen.getByTestId("split-cancel"));
+    await waitFor(() => {
+      expect(screen.getByTestId("split-status").textContent).toBe("In review");
+    });
+    expect(screen.queryByTestId("split-polling")).toBeNull();
+    expect(screen.getByTestId("split-attempts").textContent).toContain("CANCELLED");
+    expect(server.getBatch(SPLIT_FIXTURE_IDS.batch)?.status).toBe("review");
+    const afterCancel = requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length;
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    expect(requestsOf(server, "GET", SPLIT_FIXTURE_IDS.batch).length).toBe(afterCancel);
+  }, 15000);
 });

@@ -275,6 +275,12 @@ export interface MockSplitServer {
   seedBatch(input?: SeedSplitBatchInput): SplitBatch;
   createdObjects(): MockSplitCreatedObject[];
   completeGeneration(id: string, nodes?: SplitNode[]): SplitBatch;
+  /**
+   * Complete the current running layer, merging generated nodes without
+   * overwriting existing (manual or edited) nodes. Starts the next agent
+   * layer when one remains; otherwise moves the batch to review.
+   */
+  completeGenerationLayer(id: string, nodes?: SplitNode[]): SplitBatch;
   failGeneration(id: string, errorCode?: string): SplitBatch;
   setOffline(value: boolean): void;
   setFailNextConfirmLastLink(count?: number): void;
@@ -526,6 +532,16 @@ function validateStepChain(
   }
   if (steps.some((step) => step.kind === "sub_issue") && !includeChildren) {
     fail(400, "INVALID_FIELD", "include_children must be true for sub_issue steps", trace, "include_children");
+  }
+  // A manual layer (agent_id=null) pauses generation: later layers must be
+  // manual too, otherwise an agent would run below the paused layer.
+  let paused = false;
+  for (const step of steps) {
+    if (step.agent_id === null) {
+      paused = true;
+    } else if (paused) {
+      fail(400, "INVALID_FIELD", "steps after a manual layer must be manual", trace, "steps");
+    }
   }
 }
 
@@ -1226,6 +1242,51 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     return saveBatch(batchId, updated);
   }
 
+  function completeGenerationLayer(batchId: string, nodes?: SplitNode[]): SplitBatch {
+    const batch = batches.get(batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    const running = [...batch.attempts].reverse().find((attempt) => attempt.status === "running");
+    const existingIds = new Set(batch.nodes.map((node) => node.local_id));
+    const added = (nodes ?? []).filter((node) => !existingIds.has(node.local_id));
+    const merged = [...batch.nodes, ...added];
+    const editable = merged as SplitEditableNode[];
+    const attempts = batch.attempts.map((attempt) =>
+      attempt.status === "running" ? { ...attempt, status: "succeeded" as const } : attempt,
+    );
+    const currentIndex = running
+      ? batch.steps.findIndex((step) => step.kind === running.step)
+      : batch.steps.length - 1;
+    const nextAgentStep = batch.steps
+      .slice(currentIndex + 1)
+      .find((step) => step.agent_id !== null && !attempts.some((a) => a.step === step.kind));
+    if (nextAgentStep) {
+      attempts.push({
+        step: nextAgentStep.kind,
+        attempt: 1,
+        run_id: nextRunId(),
+        status: "running",
+        error_code: "",
+      });
+    }
+    const updated: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      status: nextAgentStep ? "generating" : "review",
+      nodes: merged.map((node) => ({ ...node })),
+      attempts,
+      violations: violationsOf(
+        editable,
+        batch.steps,
+        batch.include_children,
+        batch.source.kind,
+        false,
+        meta.get(batchId)?.existingPrimaryId ?? null,
+      ),
+      tree_hash: computeTreeHash(editable, batch.steps, batch.include_children),
+    };
+    return saveBatch(batchId, updated);
+  }
+
   function failGeneration(batchId: string, errorCode = "PORT_UNAVAILABLE"): SplitBatch {
     const batch = batches.get(batchId);
     if (!batch) throw new Error(`Batch ${batchId} not found`);
@@ -1257,6 +1318,7 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
     seedBatch,
     createdObjects: () => [...created.values()].map((item) => ({ ...item })),
     completeGeneration,
+    completeGenerationLayer,
     failGeneration,
     setOffline(value: boolean) {
       offline = value;

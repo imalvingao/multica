@@ -182,11 +182,21 @@
     "attempt": "{{step}} · tentativa {{attempt}}",
     "attempt_running": "Em andamento",
     "attempt_succeeded": "Concluída",
-    "attempt_failed": "Falhou",
+    "attempt_failed": "Falhou ({{code}})",
     "failed": "A geração falhou ({{code}}). Tente novamente esta camada ou continue manualmente.",
     "retry": "Tentar camada novamente",
     "manual": "Continuar manualmente",
-    "timeout_hint": "Demorando mais que o esperado? Verifique o resultado antes de tentar novamente."
+    "timeout_hint": "Demorando mais que o esperado? Verifique o resultado antes de tentar novamente.",
+    "run_link": "Ver execução",
+    "switching_manual": "Mudando para manual...",
+    "paused_notice": "A geração está pausada na camada {{step}}; preencha as camadas restantes manualmente.",
+    "error": {
+      "AGENT_INVALID_OUTPUT": "O agente retornou uma saída inválida. Repita esta camada ou continue manualmente.",
+      "AGENT_TIMEOUT": "O agente atingiu o tempo limite. Repita esta camada ou continue manualmente.",
+      "AGENT_FAILED": "O agente falhou ao executar. Repita esta camada ou continue manualmente.",
+      "CANCELLED": "A geração foi cancelada.",
+      "GENERIC": "A geração falhou ({{code}}). Repita esta camada ou continue manualmente."
+    }
   },
   "offline": {
     "title": "Você está offline",
@@ -220,5 +230,9 @@
     "PORT_UNAVAILABLE": "O serviço está temporariamente indisponível. É seguro tentar novamente.",
     "NETWORK": "Rede indisponível. As alterações foram mantidas para recuperação.",
     "GENERIC": "Algo deu errado. Tente novamente."
-  }
+  },
+  "step_choose": "Escolha um agente para a camada {{kind}}",
+  "step_switch": "Escolha um agente para cada camada ou mude uma camada para preenchimento manual para pausar a geração nela.",
+  "step_paused_hint": "A geração pausa na primeira camada manual; as camadas seguintes permanecem manuais até você escolher um agente acima.",
+  "step_unavailable": "Este agente não está mais disponível. Escolha outro agente ou continue manualmente."
 }

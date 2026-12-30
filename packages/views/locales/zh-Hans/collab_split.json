@@ -182,11 +182,21 @@
     "attempt": "{{step}} · 第 {{attempt}} 次尝试",
     "attempt_running": "进行中",
     "attempt_succeeded": "已完成",
-    "attempt_failed": "失败",
+    "attempt_failed": "失败（{{code}}）",
     "failed": "生成失败（{{code}}），可重试本层或转手工。",
     "retry": "重试本层",
     "manual": "转手工继续",
-    "timeout_hint": "耗时较长？请先查看结果再重试。"
+    "timeout_hint": "耗时较长？请先查看结果再重试。",
+    "run_link": "查看运行",
+    "switching_manual": "正在切换为手工...",
+    "paused_notice": "生成已在{{step}}层暂停，请手工补全后续层。",
+    "error": {
+      "AGENT_INVALID_OUTPUT": "智能体输出不合法。请重试本层或改用手工继续。",
+      "AGENT_TIMEOUT": "智能体运行超时。请重试本层或改用手工继续。",
+      "AGENT_FAILED": "智能体运行失败。请重试本层或改用手工继续。",
+      "CANCELLED": "生成已取消。",
+      "GENERIC": "生成失败（{{code}}）。请重试本层或改用手工继续。"
+    }
   },
   "offline": {
     "title": "当前处于断网状态",
@@ -220,5 +230,9 @@
     "PORT_UNAVAILABLE": "服务暂时不可用，可安全重试同一请求。",
     "NETWORK": "网络不可用，改动已保留以便恢复。",
     "GENERIC": "操作失败，请重试。"
-  }
+  },
+  "step_choose": "为{{kind}}层选择智能体",
+  "step_switch": "为每一层选择智能体，或将某层切换为手工预填以在该层暂停生成。",
+  "step_paused_hint": "生成会在第一个手工预填层暂停；在选择上方某层的智能体之前，后续层保持手工。",
+  "step_unavailable": "该智能体已不可用。请选择其他智能体或改用手工继续。"
 }

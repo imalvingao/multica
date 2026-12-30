@@ -182,11 +182,21 @@
     "attempt": "{{step}} · attempt {{attempt}}",
     "attempt_running": "Running",
     "attempt_succeeded": "Succeeded",
-    "attempt_failed": "Failed",
+    "attempt_failed": "Failed ({{code}})",
     "failed": "Generation failed ({{code}}). Retry this layer or continue manually.",
     "retry": "Retry layer",
     "manual": "Continue manually",
-    "timeout_hint": "Taking longer than expected? Check the result before retrying."
+    "timeout_hint": "Taking longer than expected? Check the result before retrying.",
+    "run_link": "View run",
+    "switching_manual": "Switching to manual...",
+    "paused_notice": "Generation is paused at the {{step}} layer; fill in the remaining layers manually.",
+    "error": {
+      "AGENT_INVALID_OUTPUT": "The agent returned invalid output. Retry this layer or continue manually.",
+      "AGENT_TIMEOUT": "The agent timed out. Retry this layer or continue manually.",
+      "AGENT_FAILED": "The agent failed to run. Retry this layer or continue manually.",
+      "CANCELLED": "Generation was cancelled.",
+      "GENERIC": "Generation failed ({{code}}). Retry this layer or continue manually."
+    }
   },
   "offline": {
     "title": "You are offline",
@@ -220,5 +230,9 @@
     "PORT_UNAVAILABLE": "The service is temporarily unavailable. Retry; the request is safe to replay.",
     "NETWORK": "Network unavailable. Changes were kept for recovery.",
     "GENERIC": "Something went wrong. Try again."
-  }
+  },
+  "step_choose": "Choose an agent for the {{kind}} layer",
+  "step_switch": "Pick an agent for each layer, or switch a layer to manual prefill to pause generation there.",
+  "step_paused_hint": "Generation pauses at the first manual layer; later layers stay manual until you pick an agent above it.",
+  "step_unavailable": "This agent is no longer available. Pick another agent or continue manually."
 }

@@ -26,19 +26,21 @@ export const SPLIT_POLL_BASE_MS = 2_000;
 export const SPLIT_POLL_MAX_MS = 10_000;
 
 /**
- * Poll a generating batch every 2s, backing off exponentially to 10s after
- * consecutive failures; stop as soon as the batch reaches a terminal status
- * (review, failed or committed).
+ * Poll a generating batch starting at 2s, backing off exponentially to 10s
+ * (2s → 4s → 8s → 10s) as polls complete or fail, and stop as soon as the
+ * batch reaches a terminal status (review, failed or committed). Contract
+ * §3.4: "客户端每 2 秒轮询，退避到 10 秒，终态停止".
  */
 export function splitPollInterval(
   batch: Pick<SplitBatch, "status"> | null | undefined,
   failureCount = 0,
+  pollCount = 0,
 ): number | false {
   if (!batch) return false;
   if (isSplitTerminalStatus(batch.status)) return false;
   if (batch.status !== "generating") return false;
-  const failures = Math.max(0, Math.min(3, failureCount));
-  return Math.min(SPLIT_POLL_BASE_MS * Math.pow(2, failures), SPLIT_POLL_MAX_MS);
+  const steps = Math.max(0, Math.min(3, Math.max(failureCount, pollCount)));
+  return Math.min(SPLIT_POLL_BASE_MS * Math.pow(2, steps), SPLIT_POLL_MAX_MS);
 }
 
 export function splitOptionsQueryOptions(
@@ -64,8 +66,12 @@ export function splitBatchQueryOptions(
     queryFn: () => collabSplitApi.getBatch(batchId, { tenantId: ctx.tenantId }),
     enabled: (options.enabled ?? true) && !!batchId,
     retry: false,
-    refetchInterval: (query) =>
-      splitPollInterval(query.state.data, query.state.fetchFailureCount),
+    refetchInterval: (query) => {
+      // `dataUpdateCount` includes the initial fetch, so completed polls are
+      // one less; failures also advance the backoff step.
+      const polls = Math.max(0, (query.state.dataUpdateCount ?? 1) - 1);
+      return splitPollInterval(query.state.data, query.state.fetchFailureCount, polls);
+    },
   });
 }
 
