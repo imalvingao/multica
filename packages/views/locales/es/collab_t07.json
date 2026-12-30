@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "Las referencias de corrección aún no tienen una fuente fiable; las referencias existentes se conservan como no disponibles."
   },
   "execution": {
     "master_readonly_badge": "Maestro de requisitos (solo lectura)",

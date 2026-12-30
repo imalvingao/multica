@@ -414,5 +414,12 @@
     "change_closed": "Change request closed",
     "transitioned": "Requirement state updated",
     "latest_loaded": "Latest version loaded. Review the updated values and try again."
+  },
+  "rolesEditor": {
+    "role": "Role",
+    "users": "People",
+    "usersPlaceholder": "Select people",
+    "addRole": "Add role",
+    "removeRole": "Remove role"
   }
 }

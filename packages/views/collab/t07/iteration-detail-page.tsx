@@ -383,6 +383,7 @@ function IterationEditForm({ iteration, tenantId }: { iteration: Iteration; tena
         onChange={setRequirementIds}
         errors={errors}
         disabled={update.isPending}
+        scope={scopeDraftToScope(draft)}
       />
       <p className="text-caption text-muted-foreground">{t(($) => $.iterations.requirements_filter_hint)}</p>
       <div className="grid gap-4 md:grid-cols-2">

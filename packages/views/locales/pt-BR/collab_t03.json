@@ -414,5 +414,12 @@
     "change_closed": "Change request closed",
     "transitioned": "Requirement state updated",
     "latest_loaded": "Latest version loaded. Review the updated values and try again."
+  },
+  "rolesEditor": {
+    "role": "Papel",
+    "users": "Pessoas",
+    "usersPlaceholder": "Selecionar pessoas",
+    "addRole": "Adicionar papel",
+    "removeRole": "Remover papel"
   }
 }

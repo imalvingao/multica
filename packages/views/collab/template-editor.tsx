@@ -42,8 +42,18 @@ import {
   type FieldType,
   type TemplateField,
 } from "@multica/core/collab";
+import type { PickerScope } from "@multica/core/collab/pickers";
 import { useT } from "../i18n";
 import { useCollabText, type CollabEditorModel } from "./helpers";
+import {
+  EntityPicker,
+  OpenCombobox,
+  multiValue,
+  pickedId,
+  pickedIds,
+  pickerScopeFromCollab,
+  singleValue,
+} from "./pickers";
 
 type UpdateDraft = (mutate: (draft: CollabTemplateConfig) => void) => void;
 
@@ -64,13 +74,7 @@ interface TemplateEditorProps {
   onArchive: () => void;
   onOverride: () => void;
   onNewVersion?: () => void;
-}
-
-function splitList(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+  typeSuggestions?: string[];
 }
 
 function toggleValue(list: string[], value: string, checked: boolean): string[] {
@@ -149,6 +153,22 @@ function fieldOptionList(draft: CollabTemplateConfig): Array<{ key: string; labe
   return options;
 }
 
+function templateRoleSuggestions(draft: CollabTemplateConfig): string[] {
+  const set = new Set<string>();
+  for (const edge of draft.edges) {
+    for (const role of edge.receiver_scope?.roles ?? []) {
+      if (role.trim()) set.add(role.trim());
+    }
+  }
+  for (const gate of draft.gates) {
+    for (const role of gate.roles ?? []) if (role.trim()) set.add(role.trim());
+  }
+  for (const acceptance of draft.acceptances) {
+    for (const role of acceptance.roles ?? []) if (role.trim()) set.add(role.trim());
+  }
+  return [...set];
+}
+
 function FieldChecklist({
   label,
   hint,
@@ -164,12 +184,28 @@ function FieldChecklist({
   readOnly: boolean;
   onChange: (next: string[]) => void;
 }) {
+  const { t } = useT("collab");
+  const [query, setQuery] = React.useState("");
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? options.filter(
+        (option) =>
+          option.key.toLowerCase().includes(q) || option.label.toLowerCase().includes(q),
+      )
+    : options;
   return (
     <div className="flex flex-col gap-1.5" role="group" aria-label={label}>
       <span className="text-caption font-medium">{label}</span>
       {hint ? <span className="text-caption text-muted-foreground">{hint}</span> : null}
+      <Input
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t(($) => $.pickers.searchLabel)}
+        aria-label={`${label} ${t(($) => $.pickers.searchLabel)}`}
+        className="h-8 max-w-xs"
+      />
       <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {options.map((option) => (
+        {filtered.map((option) => (
           <label key={option.key} className="flex items-center gap-2 text-caption">
             <Checkbox
               checked={selected.includes(option.key)}
@@ -212,6 +248,8 @@ function TypedValueEditor({
   readOnly,
   label,
   onChange,
+  pickerScope,
+  workspaceId,
 }: {
   fieldType: FieldType;
   options: string[];
@@ -219,6 +257,8 @@ function TypedValueEditor({
   readOnly: boolean;
   label: string;
   onChange: (value: unknown) => void;
+  pickerScope?: PickerScope | null;
+  workspaceId?: string | null;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -313,6 +353,20 @@ function TypedValueEditor({
       />
     );
   }
+  if (fieldType === "user") {
+    return (
+      <EntityPicker
+        kind="user"
+        scope={pickerScope}
+        workspaceId={workspaceId}
+        value={singleValue("user", typeof value === "string" ? value : "")}
+        onChange={(next) => onChange(pickedId(next))}
+        disabled={readOnly}
+        placeholder={text("fieldsTab.userPlaceholder")}
+        aria-label={label}
+      />
+    );
+  }
   return (
     <Input
       aria-label={label}
@@ -320,9 +374,7 @@ function TypedValueEditor({
       placeholder={
         fieldType === "date"
           ? t(($) => $.fieldsTab.datePlaceholder)
-          : fieldType === "user"
-            ? text("fieldsTab.userPlaceholder")
-            : undefined
+          : undefined
       }
       disabled={readOnly}
       onChange={(event) => onChange(event.target.value)}
@@ -347,6 +399,7 @@ export function TemplateEditor({
   onArchive,
   onOverride,
   onNewVersion,
+  typeSuggestions,
 }: TemplateEditorProps) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -364,6 +417,8 @@ export function TemplateEditor({
   const isActiveRecord = isOwnRecord && recordState === "active";
   const isArchivedRecord = isOwnRecord && recordState === "archived";
   const locked = readOnly || permissionBlocked || !canUpdate;
+  const pickerScope = pickerScopeFromCollab(scope);
+  const workspaceId = scope.workspace_id ?? null;
 
   const title =
     editor.mode === "new"
@@ -598,6 +653,7 @@ export function TemplateEditor({
               readOnly={locked}
               issues={issues}
               onDraftChange={onDraftChange}
+              typeSuggestions={typeSuggestions}
             />
           </TabsContent>
           <TabsContent value="states">
@@ -615,6 +671,8 @@ export function TemplateEditor({
               readOnly={locked}
               issues={issues}
               onDraftChange={onDraftChange}
+              pickerScope={pickerScope}
+              workspaceId={workspaceId}
             />
           </TabsContent>
           <TabsContent value="fields">
@@ -623,6 +681,8 @@ export function TemplateEditor({
               readOnly={locked}
               issues={issues}
               onDraftChange={onDraftChange}
+              pickerScope={pickerScope}
+              workspaceId={workspaceId}
             />
           </TabsContent>
           <TabsContent value="gates">
@@ -639,6 +699,8 @@ export function TemplateEditor({
               readOnly={locked}
               issues={issues}
               onDraftChange={onDraftChange}
+              pickerScope={pickerScope}
+              workspaceId={workspaceId}
             />
           </TabsContent>
         </Tabs>
@@ -678,12 +740,14 @@ function BasicsTab({
   readOnly,
   issues,
   onDraftChange,
+  typeSuggestions,
 }: {
   editor: CollabEditorModel;
   scopeLabel: string;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
+  typeSuggestions?: string[];
 }) {
   const { t } = useT("collab");
   const draft = editor.draft;
@@ -701,15 +765,22 @@ function BasicsTab({
           label={t(($) => $.basics.code)}
           hint={t(($) => $.basics.codeHint)}
         >
-          <Input
+          <OpenCombobox
             id="collab-type-code"
             value={draft.type}
+            options={[
+              ...new Set([
+                ...(typeSuggestions ?? []),
+                ...(draft.type.trim() ? [draft.type.trim()] : []),
+              ]),
+            ]}
             placeholder={t(($) => $.basics.codePlaceholder)}
             aria-invalid={codeInvalid || undefined}
             disabled={readOnly || editor.mode === "own"}
-            onChange={(event) =>
-              onDraftChange((next) => {
-                next.type = event.target.value;
+            clearable={false}
+            onChange={(next) =>
+              onDraftChange((draftUpdate) => {
+                draftUpdate.type = Array.isArray(next) ? next[0] ?? "" : next;
               })
             }
           />
@@ -913,12 +984,16 @@ function TransitionsTab({
   readOnly,
   issues,
   onDraftChange,
+  pickerScope,
+  workspaceId,
 }: {
   draft: CollabTemplateConfig;
   stateOptions: Array<{ value: string; label: string }>;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
+  pickerScope: PickerScope | null;
+  workspaceId: string | null;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -927,6 +1002,7 @@ function TransitionsTab({
     value: field.key,
     label: field.label,
   }));
+  const roleSuggestions = templateRoleSuggestions(draft);
   const receiverKindItems = RECEIVER_KINDS.map((kind) => ({
     value: kind,
     label: text(`transitionsTab.receiverKindOptions.${kind}`),
@@ -1165,8 +1241,15 @@ function TransitionsTab({
                         label={t(($) => $.transitionsTab.receiverRoles)}
                         hint={t(($) => $.transitionsTab.receiverRolesHint)}
                       >
-                        <Input
-                          value={scopeValues.roles.join(", ")}
+                        <OpenCombobox
+                          multiple
+                          value={scopeValues.roles}
+                          options={[
+                            ...new Set([
+                              ...roleSuggestions,
+                              ...scopeValues.roles,
+                            ]),
+                          ]}
                           placeholder={t(($) => $.transitionsTab.receiverRolesPlaceholder)}
                           aria-label={t(($) => $.transitionsTab.receiverRoles)}
                           aria-invalid={
@@ -1174,15 +1257,17 @@ function TransitionsTab({
                             undefined
                           }
                           disabled={readOnly}
-                          onChange={(event) =>
-                            onDraftChange((next) => {
-                              const target = next.edges[index]!;
+                          onChange={(next) =>
+                            onDraftChange((draftUpdate) => {
+                              const target = draftUpdate.edges[index]!;
                               const scope = target.receiver_scope ?? {
                                 kinds: [],
                                 roles: [],
                                 user_ids: [],
                               };
-                              scope.roles = splitList(event.target.value);
+                              scope.roles = (Array.isArray(next) ? next : next ? [next] : [])
+                                .map((item) => item.trim())
+                                .filter(Boolean);
                               target.receiver_scope = scope;
                             })
                           }
@@ -1193,8 +1278,12 @@ function TransitionsTab({
                       label={t(($) => $.transitionsTab.receiverUserIds)}
                       hint={t(($) => $.transitionsTab.receiverUserIdsHint)}
                     >
-                      <Input
-                        value={scopeValues.user_ids.join(", ")}
+                      <EntityPicker
+                        kind="user"
+                        multiple
+                        scope={pickerScope}
+                        workspaceId={workspaceId}
+                        value={multiValue("user", scopeValues.user_ids)}
                         placeholder={t(($) => $.transitionsTab.receiverUserIdsPlaceholder)}
                         aria-label={t(($) => $.transitionsTab.receiverUserIds)}
                         aria-invalid={
@@ -1202,15 +1291,15 @@ function TransitionsTab({
                           undefined
                         }
                         disabled={readOnly}
-                        onChange={(event) =>
-                          onDraftChange((next) => {
-                            const target = next.edges[index]!;
+                        onChange={(next) =>
+                          onDraftChange((draftUpdate) => {
+                            const target = draftUpdate.edges[index]!;
                             const scope = target.receiver_scope ?? {
                               kinds: [],
                               roles: [],
                               user_ids: [],
                             };
-                            scope.user_ids = splitList(event.target.value);
+                            scope.user_ids = pickedIds(next);
                             target.receiver_scope = scope;
                           })
                         }
@@ -1279,40 +1368,33 @@ function TransitionsTab({
                         const info = fieldInfo(fieldKey);
                         return (
                           <div key={fieldKey} className="flex flex-wrap items-center gap-2">
-                            <Select
-                              items={fieldSelectItems}
-                              value={fieldKey}
-                              onValueChange={(nextValue) =>
-                                onDraftChange((next) => {
-                                  const newKey = String(nextValue ?? fieldKey);
-                                  if (newKey === fieldKey) return;
-                                  const edgeDraft = next.edges[index]!;
-                                  const nextDefaults = { ...(edgeDraft.defaults ?? {}) };
-                                  const nextInfo = fieldInfo(newKey);
-                                  nextDefaults[newKey] = defaultForType({
-                                    type: nextInfo.type,
-                                    options: nextInfo.options,
-                                  });
-                                  delete nextDefaults[fieldKey];
-                                  edgeDraft.defaults = nextDefaults;
-                                })
-                              }
-                              disabled={readOnly}
-                            >
-                              <SelectTrigger
-                                className="w-44"
+                            <div className="w-44">
+                              <OpenCombobox
+                                value={fieldKey}
+                                options={fieldSelectItems}
+                                allowCustom={false}
+                                clearable={false}
                                 aria-label={t(($) => $.transitionsTab.field)}
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {fieldSelectItems.map((item) => (
-                                  <SelectItem key={item.value} value={item.value}>
-                                    {item.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                                disabled={readOnly}
+                                onChange={(nextValue) => {
+                                  const newKey = Array.isArray(nextValue)
+                                    ? nextValue[0] ?? fieldKey
+                                    : nextValue;
+                                  if (newKey === fieldKey) return;
+                                  onDraftChange((next) => {
+                                    const edgeDraft = next.edges[index]!;
+                                    const nextDefaults = { ...(edgeDraft.defaults ?? {}) };
+                                    const nextInfo = fieldInfo(newKey);
+                                    nextDefaults[newKey] = defaultForType({
+                                      type: nextInfo.type,
+                                      options: nextInfo.options,
+                                    });
+                                    delete nextDefaults[fieldKey];
+                                    edgeDraft.defaults = nextDefaults;
+                                  });
+                                }}
+                              />
+                            </div>
                             <div className="min-w-40 flex-1">
                               <TypedValueEditor
                                 fieldType={info.type}
@@ -1320,6 +1402,8 @@ function TransitionsTab({
                                 value={value}
                                 readOnly={readOnly}
                                 label={`${t(($) => $.transitionsTab.value)} ${fieldKey}`}
+                                pickerScope={pickerScope}
+                                workspaceId={workspaceId}
                                 onChange={(nextValue) =>
                                   onDraftChange((next) => {
                                     next.edges[index]!.defaults = {
@@ -1366,11 +1450,15 @@ function FieldsTab({
   readOnly,
   issues,
   onDraftChange,
+  pickerScope,
+  workspaceId,
 }: {
   draft: CollabTemplateConfig;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
+  pickerScope: PickerScope | null;
+  workspaceId: string | null;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -1520,17 +1608,22 @@ function FieldsTab({
                     label={t(($) => $.fieldsTab.options)}
                     hint={t(($) => $.fieldsTab.optionsHint)}
                   >
-                    <Textarea
-                      value={field.options.join("\n")}
+                    <OpenCombobox
+                      multiple
+                      value={field.options}
+                      options={field.options}
+                      allowCustom
                       placeholder={t(($) => $.fieldsTab.optionsPlaceholder)}
                       aria-label={t(($) => $.fieldsTab.options)}
                       aria-invalid={
                         issuesAtPath(issues, `fields.${index}.options`).length > 0 || undefined
                       }
                       disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.fields[index]!.options = event.target.value.split("\n");
+                      onChange={(next) =>
+                        onDraftChange((draftUpdate) => {
+                          draftUpdate.fields[index]!.options = (
+                            Array.isArray(next) ? next : next ? [next] : []
+                          ).map((item) => item.trim());
                         })
                       }
                     />
@@ -1547,6 +1640,8 @@ function FieldsTab({
                       value={field.default}
                       readOnly={readOnly}
                       label={t(($) => $.fieldsTab.defaultValue)}
+                      pickerScope={pickerScope}
+                      workspaceId={workspaceId}
                       onChange={(value) =>
                         onDraftChange((next) => {
                           next.fields[index]!.default = value;
@@ -1597,6 +1692,10 @@ function GatesTab({
     value: mode,
     label: text(`gatesTab.countersignModeOptions.${mode}`),
   }));
+  const stageSuggestions = draft.gates
+    .map((gate) => gate.stage.trim())
+    .filter((stage, index, list) => stage.length > 0 && list.indexOf(stage) === index);
+  const roleSuggestions = templateRoleSuggestions(draft);
   const returnItems = GATE_RETURN_TARGETS.map((target) => ({
     value: target,
     label: text(`gatesTab.returnToOptions.${target}`),
@@ -1647,16 +1746,26 @@ function GatesTab({
               <div className="flex items-start justify-between gap-2">
                 <div className="grid flex-1 gap-3 sm:grid-cols-2">
                   <FieldBlock label={t(($) => $.gatesTab.stage)} hint={t(($) => $.gatesTab.stageHint)}>
-                    <Input
+                    <OpenCombobox
                       value={gate.stage}
+                      options={[
+                        ...new Set([
+                          ...stageSuggestions,
+                          ...(gate.stage.trim() ? [gate.stage.trim()] : []),
+                        ]),
+                      ]}
+                      allowCustom
+                      clearable={false}
                       aria-label={t(($) => $.gatesTab.stage)}
                       aria-invalid={
                         issuesAtPath(issues, `gates.${index}.stage`).length > 0 || undefined
                       }
                       disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.gates[index]!.stage = event.target.value;
+                      onChange={(next) =>
+                        onDraftChange((draftUpdate) => {
+                          draftUpdate.gates[index]!.stage = Array.isArray(next)
+                            ? next[0] ?? ""
+                            : next;
                         })
                       }
                     />
@@ -1696,16 +1805,22 @@ function GatesTab({
                   label={t(($) => $.gatesTab.roles)}
                   hint={t(($) => $.gatesTab.rolesHint)}
                 >
-                  <Input
-                    value={gate.roles.join(", ")}
+                  <OpenCombobox
+                    multiple
+                    value={gate.roles}
+                    options={[...new Set([...roleSuggestions, ...gate.roles])]}
                     aria-label={t(($) => $.gatesTab.roles)}
                     aria-invalid={
                       issuesAtPath(issues, `gates.${index}.roles`).length > 0 || undefined
                     }
                     disabled={readOnly}
-                    onChange={(event) =>
-                      onDraftChange((next) => {
-                        next.gates[index]!.roles = splitList(event.target.value);
+                    onChange={(next) =>
+                      onDraftChange((draftUpdate) => {
+                        draftUpdate.gates[index]!.roles = (
+                          Array.isArray(next) ? next : next ? [next] : []
+                        )
+                          .map((item) => item.trim())
+                          .filter(Boolean);
                       })
                     }
                   />
@@ -1832,11 +1947,15 @@ function AcceptancesTab({
   readOnly,
   issues,
   onDraftChange,
+  pickerScope,
+  workspaceId,
 }: {
   draft: CollabTemplateConfig;
   readOnly: boolean;
   issues: CollabValidationIssue[];
   onDraftChange: UpdateDraft;
+  pickerScope: PickerScope | null;
+  workspaceId: string | null;
 }) {
   const { t } = useT("collab");
   const text = useCollabText();
@@ -1844,6 +1963,7 @@ function AcceptancesTab({
     value: kind,
     label: text(`acceptancesTab.kindOptions.${kind}`),
   }));
+  const roleSuggestions = templateRoleSuggestions(draft);
   const gateStages = draft.gates
     .map((gate) => gate.stage.trim())
     .filter((stage, index, list) => stage.length > 0 && list.indexOf(stage) === index);
@@ -1994,17 +2114,23 @@ function AcceptancesTab({
                     label={t(($) => $.acceptancesTab.roles)}
                     hint={t(($) => $.acceptancesTab.rolesHint)}
                   >
-                    <Input
-                      value={acceptance.roles.join(", ")}
+                    <OpenCombobox
+                      multiple
+                      value={acceptance.roles}
+                      options={[...new Set([...roleSuggestions, ...acceptance.roles])]}
                       aria-label={t(($) => $.acceptancesTab.roles)}
                       aria-invalid={
                         issuesAtPath(issues, `acceptances.${index}.roles`).length > 0 ||
                         undefined
                       }
                       disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.acceptances[index]!.roles = splitList(event.target.value);
+                      onChange={(next) =>
+                        onDraftChange((draftUpdate) => {
+                          draftUpdate.acceptances[index]!.roles = (
+                            Array.isArray(next) ? next : next ? [next] : []
+                          )
+                            .map((item) => item.trim())
+                            .filter(Boolean);
                         })
                       }
                     />
@@ -2013,17 +2139,21 @@ function AcceptancesTab({
                     label={t(($) => $.acceptancesTab.assignees)}
                     hint={t(($) => $.acceptancesTab.assigneesHint)}
                   >
-                    <Input
-                      value={acceptance.assignees.join(", ")}
+                    <EntityPicker
+                      kind="user"
+                      multiple
+                      scope={pickerScope}
+                      workspaceId={workspaceId}
+                      value={multiValue("user", acceptance.assignees)}
                       aria-label={t(($) => $.acceptancesTab.assignees)}
                       aria-invalid={
                         issuesAtPath(issues, `acceptances.${index}.assignees`).length > 0 ||
                         undefined
                       }
                       disabled={readOnly}
-                      onChange={(event) =>
-                        onDraftChange((next) => {
-                          next.acceptances[index]!.assignees = splitList(event.target.value);
+                      onChange={(next) =>
+                        onDraftChange((draftUpdate) => {
+                          draftUpdate.acceptances[index]!.assignees = pickedIds(next);
                         })
                       }
                     />

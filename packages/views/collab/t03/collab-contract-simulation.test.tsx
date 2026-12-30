@@ -101,8 +101,8 @@ async function fillBaselineFields(dialog: HTMLElement) {
   });
   fireEvent.change(scope.getByLabelText("Priority"), { target: { value: "high" } });
   fireEvent.change(scope.getByLabelText("Constraints"), { target: { value: "No external credentials" } });
-  fireEvent.change(scope.getByLabelText("Related roles"), {
-    target: { value: "owner: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1" },
+  fireEvent.change(scope.getAllByLabelText("Role")[0]!, {
+    target: { value: "owner" },
   });
   fireEvent.change(scope.getByLabelText("Dependencies and risks"), { target: { value: "Audit storage retention" } });
   fireEvent.change(scope.getByLabelText("Expected time"), { target: { value: "2027-01-15" } });

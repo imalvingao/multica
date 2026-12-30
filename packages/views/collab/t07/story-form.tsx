@@ -21,17 +21,17 @@ import {
 } from "@multica/ui/components/ui/select";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import {
-  formatSolutionRefLines,
   parseCustomFields,
-  parseSolutionRefLines,
   storyOwner,
   type Receiver,
   type Story,
   type StoryType,
 } from "@multica/core/collab/t07/schema";
+import type { CollabScope } from "@multica/core/collab";
 import { useT } from "../../i18n";
 import { CollabErrorNotice, InlineSpinner } from "./shared";
 import { ActorPicker } from "./actor-picker";
+import { EntityPicker, OpenCombobox, multiValue, pickedId, pickedIds, pickerScopeFromCollab } from "../pickers";
 
 export interface StoryFormPayload {
   title: string;
@@ -63,6 +63,7 @@ export function StoryFormDialog({
   error,
   onReload,
   onSubmit,
+  scope,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -71,6 +72,7 @@ export function StoryFormDialog({
   error?: unknown;
   onReload?: () => void;
   onSubmit: (payload: StoryFormPayload) => void;
+  scope?: CollabScope | null;
 }) {
   const { t } = useT("collab_t07");
   const editing = !!story;
@@ -79,13 +81,23 @@ export function StoryFormDialog({
   const [type, setType] = React.useState<StoryType>("user_story");
   const [epic, setEpic] = React.useState("");
   const [owner, setOwner] = React.useState<Receiver | null>(null);
-  const [solutionRefs, setSolutionRefs] = React.useState("");
+  const [solutionRefs, setSolutionRefs] = React.useState<string[]>([]);
   const [criteria, setCriteria] = React.useState("");
   const [custom, setCustom] = React.useState("");
   const [state, setState] = React.useState("");
   const [progress, setProgress] = React.useState("");
   const [formError, setFormError] = React.useState<string | null>(null);
   const fieldId = React.useId();
+  const pickerScope = pickerScopeFromCollab(scope);
+  const stateSuggestions = React.useMemo(() => {
+    const out = new Set<string>();
+    if (state.trim()) out.add(state.trim());
+    if (story?.state) out.add(story.state);
+    for (const key of Object.keys(story?.state_linkage ?? {})) {
+      if (key.trim()) out.add(key);
+    }
+    return [...out];
+  }, [state, story]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -95,7 +107,7 @@ export function StoryFormDialog({
     setType(story?.type === "enabler_story" ? "enabler_story" : "user_story");
     setEpic(story?.epic || story?.epic_id || "");
     setOwner(initialOwner);
-    setSolutionRefs(story ? formatSolutionRefLines(story.solution_refs) : "");
+    setSolutionRefs(story ? [...story.solution_refs] : []);
     setCriteria(story ? story.criteria.join("\n") : "");
     setCustom(initialCustom(story));
     setState(story?.state ?? "");
@@ -136,7 +148,7 @@ export function StoryFormDialog({
       type,
       epic: epic.trim(),
       owner,
-      solution_refs: parseSolutionRefLines(solutionRefs),
+      solution_refs: solutionRefs,
       criteria: criteria
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -209,14 +221,17 @@ export function StoryFormDialog({
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${fieldId}-epic`}>{t(($) => $.form.epic)}</Label>
-              <Input
+              <EntityPicker
                 id={`${fieldId}-epic`}
-                value={epic}
-                onChange={(event) => setEpic(event.target.value)}
+                kind="epic"
+                scope={pickerScope}
+                value={epic ? { kind: "epic", id: epic } : null}
+                onChange={(next) => setEpic(pickedId(next))}
                 placeholder={t(($) => $.form.epicPlaceholder)}
                 disabled={pending || editing}
-                readOnly={editing}
+                clearable={!editing}
                 required
+                aria-label={t(($) => $.form.epic)}
               />
               {editing ? (
                 <p className="text-caption text-muted-foreground">
@@ -234,17 +249,20 @@ export function StoryFormDialog({
               disabled={pending}
               allowClear
               placeholder={t(($) => $.actorPicker.placeholder)}
+              aria-label={t(($) => $.form.ownerId)}
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${fieldId}-state`}>{t(($) => $.form.state)}</Label>
-              <Input
+              <OpenCombobox
                 id={`${fieldId}-state`}
                 value={state}
-                onChange={(event) => setState(event.target.value)}
+                onChange={(next) => setState(Array.isArray(next) ? next[0] ?? "" : next)}
+                options={stateSuggestions}
                 placeholder={t(($) => $.form.statePlaceholder)}
                 disabled={pending}
+                aria-label={t(($) => $.form.state)}
               />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -260,13 +278,17 @@ export function StoryFormDialog({
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${fieldId}-solution-refs`}>{t(($) => $.form.solutionRefs)}</Label>
-            <Textarea
+            <EntityPicker
               id={`${fieldId}-solution-refs`}
-              value={solutionRefs}
-              onChange={(event) => setSolutionRefs(event.target.value)}
-              placeholder={t(($) => $.form.solutionRefsPlaceholder)}
+              kind="solution"
+              scope={pickerScope}
+              multiple
+              value={multiValue("solution", solutionRefs)}
+              onChange={(next) => setSolutionRefs(pickedIds(next))}
+              filters={epic.trim() ? { epicId: epic.trim() } : undefined}
               disabled={pending}
-              rows={2}
+              placeholder={t(($) => $.form.solutionRefsPlaceholder)}
+              aria-label={t(($) => $.form.solutionRefs)}
             />
             <p className="text-caption text-muted-foreground">{t(($) => $.form.solutionRefsHint)}</p>
           </div>

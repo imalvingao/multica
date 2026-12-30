@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "Fix references have no trustworthy source yet; existing references are kept as unavailable."
   },
   "execution": {
     "master_readonly_badge": "Demand master (read only)",

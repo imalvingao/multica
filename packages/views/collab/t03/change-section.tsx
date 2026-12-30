@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "@multica/ui/icons";
 import { toast } from "sonner";
@@ -37,8 +37,10 @@ import {
   type CollabScope,
   type Proof,
 } from "@multica/core/collab/t03";
+import type { PickerLoadInput, PickerOption } from "@multica/core/collab/pickers";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { EntityPicker } from "../pickers";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import {
   useCollabClient,
@@ -89,6 +91,10 @@ function ChangeFormFields({
   impactForm,
   onImpactFormChange,
   idPrefix,
+  scope,
+  requirementId,
+  snapshotCriteria,
+  priorityOptions,
 }: {
   baselines: Baseline[];
   sourceId: string;
@@ -103,34 +109,80 @@ function ChangeFormFields({
   impactForm: ImpactFormState;
   onImpactFormChange: (state: ImpactFormState) => void;
   idPrefix: string;
+  scope?: CollabScope;
+  requirementId?: string;
+  snapshotCriteria?: string[];
+  priorityOptions?: string[];
 }) {
   const { t } = useT("collab_t03");
   const sourceSelectId = `${idPrefix}-source`;
   const reasonId = `${idPrefix}-reason`;
+  const baselineLabel = useCallback(
+    (baseline: Baseline) => {
+      const version = t(($) => $.common.baseline_version, { no: baseline.no });
+      return baseline.snapshot.title ? `${version} · ${baseline.snapshot.title}` : version;
+    },
+    [t],
+  );
+  const sourceOptions = useMemo(
+    () =>
+      baselines.map((baseline) => ({
+        id: baseline.id,
+        label: baselineLabel(baseline),
+        hint: baseline.target || baseline.snapshot.title || undefined,
+      })),
+    [baselines, baselineLabel],
+  );
+  const loadSourceBaselines = useCallback(
+    async (input: PickerLoadInput) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items: PickerOption[] = sourceOptions
+        .filter(
+          (option) =>
+            !q ||
+            option.label.toLowerCase().includes(q) ||
+            option.hint?.toLowerCase().includes(q) ||
+            option.id.toLowerCase().includes(q),
+        )
+        .map((option) => ({
+          kind: "baseline",
+          id: option.id,
+          label: option.label,
+          hint: option.hint,
+        }));
+      return { items, nextCursor: null };
+    },
+    [sourceOptions],
+  );
+  const resolveSourceBaseline = useCallback(
+    async (id: string) => {
+      const found = sourceOptions.find((option) => option.id === id);
+      return found
+        ? { kind: "baseline", id: found.id, label: found.label, hint: found.hint }
+        : null;
+    },
+    [sourceOptions],
+  );
   return (
     <div className="flex flex-col gap-4">
       {!sourceLocked ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={sourceSelectId}>{t(($) => $.changes.source_baseline)}</Label>
-          <Select
-            items={baselines.map((baseline) => ({
-              value: baseline.id,
-              label: t(($) => $.common.baseline_version, { no: baseline.no }),
-            }))}
-            value={sourceId}
-            onValueChange={(value) => onSourceChange(String(value ?? ""))}
-          >
-            <SelectTrigger id={sourceSelectId}>
-              <SelectValue placeholder={t(($) => $.changes.source_required)} />
-            </SelectTrigger>
-            <SelectContent>
-              {baselines.map((baseline) => (
-                <SelectItem key={baseline.id} value={baseline.id}>
-                  {t(($) => $.common.baseline_version, { no: baseline.no })}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id={sourceSelectId}
+            idPrefix={sourceSelectId}
+            kind="baseline"
+            multiple={false}
+            value={sourceId ? { kind: "baseline", id: sourceId } : null}
+            onChange={(next) => {
+              const picked = Array.isArray(next) ? next[0] : next;
+              onSourceChange(picked?.id ?? "");
+            }}
+            load={loadSourceBaselines}
+            resolve={resolveSourceBaseline}
+            aria-label={t(($) => $.changes.source_baseline)}
+            placeholder={t(($) => $.changes.source_required)}
+          />
         </div>
       ) : null}
       <div className="flex flex-col gap-1.5">
@@ -151,11 +203,25 @@ function ChangeFormFields({
       </div>
       <div>
         <h3 className="mb-2 text-title-sm font-medium">{t(($) => $.changes.proposed_snapshot)}</h3>
-        <SnapshotForm value={form} onChange={onFormChange} idPrefix={`${idPrefix}-snapshot`} errors={missing} />
+        <SnapshotForm
+          value={form}
+          onChange={onFormChange}
+          idPrefix={`${idPrefix}-snapshot`}
+          errors={missing}
+          scope={scope}
+          priorityOptions={priorityOptions}
+        />
       </div>
       <div>
         <h3 className="mb-2 text-title-sm font-medium">{t(($) => $.changes.impact)}</h3>
-        <ImpactForm value={impactForm} onChange={onImpactFormChange} idPrefix={`${idPrefix}-impact`} />
+        <ImpactForm
+          value={impactForm}
+          onChange={onImpactFormChange}
+          idPrefix={`${idPrefix}-impact`}
+          scope={scope}
+          requirementId={requirementId}
+          snapshotCriteria={snapshotCriteria}
+        />
       </div>
     </div>
   );
@@ -367,6 +433,12 @@ export function CreateChangeDialog({
                 impactForm={impactForm}
                 onImpactFormChange={setImpactForm}
                 idPrefix="collab-create-change"
+                scope={source.scope ?? scope}
+                requirementId={source.requirement_id}
+                snapshotCriteria={source.snapshot.acceptance_criteria}
+                priorityOptions={availableConfirmed
+                  .map((baseline) => baseline.snapshot.priority)
+                  .filter(Boolean)}
               />
             ) : null}
             {deltaEmpty ? (
@@ -561,6 +633,12 @@ export function EditChangeDialog({
                 impactForm={impactForm}
                 onImpactFormChange={setImpactForm}
                 idPrefix="collab-edit-change"
+                scope={currentChange.scope}
+                requirementId={currentChange.requirement_id}
+                snapshotCriteria={sourceSnapshot?.acceptance_criteria}
+                priorityOptions={
+                  sourceSnapshot?.priority ? [sourceSnapshot.priority] : undefined
+                }
               />
             ) : (
               <Alert variant="destructive">

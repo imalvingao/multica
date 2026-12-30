@@ -7,13 +7,6 @@ import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@multica/ui/components/ui/select";
-import {
   applyDeltaToSnapshot,
   canAct,
   collabBaselineOptions,
@@ -28,6 +21,7 @@ import {
 } from "@multica/core/collab/t03";
 import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { EntityPicker, pickedId, pickerScopeFromIds } from "../pickers";
 import {
   useCollabClient,
   useCollabPaths,
@@ -533,12 +527,6 @@ export function BaselineDetailPage({ baselineId }: { baselineId: string }) {
   );
 }
 
-function baselineOptionLabel(baseline: Baseline): string {
-  return baseline.requirement_title
-    ? `${baseline.requirement_title} · v${baseline.no}`
-    : `v${baseline.no} (${baseline.requirement_id})`;
-}
-
 export function BaselineComparePage({
   fromId,
   toId,
@@ -570,9 +558,36 @@ export function BaselineComparePage({
   );
 
   const baselines = listQuery.data ?? [];
+  const pickerScope = useMemo(
+    () => pickerScopeFromIds(ctx.scope.tenant_id, ctx.workspaceId, ctx.scope.project_id),
+    [ctx.scope.tenant_id, ctx.scope.project_id, ctx.workspaceId],
+  );
+  const requirementFilter = fromBaseline?.requirement_id ?? toBaseline?.requirement_id;
+  const baselineFilters = useMemo(
+    () => (requirementFilter ? { requirementId: requirementFilter } : undefined),
+    [requirementFilter],
+  );
 
   const update = (nextFrom: string, nextTo: string) => {
     if (wsPaths) replace(wsPaths.collabBaselineCompare(nextFrom || undefined, nextTo || undefined));
+  };
+
+  const updateFrom = (nextFrom: string) => {
+    let nextTo = to;
+    const picked = baselines.find((baseline) => baseline.id === nextFrom);
+    if (picked && toBaseline && toBaseline.requirement_id !== picked.requirement_id) {
+      nextTo = "";
+    }
+    update(nextFrom, nextTo);
+  };
+
+  const updateTo = (nextTo: string) => {
+    let nextFrom = from;
+    const picked = baselines.find((baseline) => baseline.id === nextTo);
+    if (picked && fromBaseline && fromBaseline.requirement_id !== picked.requirement_id) {
+      nextFrom = "";
+    }
+    update(nextFrom, nextTo);
   };
 
   const comparison =
@@ -592,25 +607,18 @@ export function BaselineComparePage({
           <label className="text-caption font-medium" htmlFor="collab-compare-from">
             {t(($) => $.compare.from)}
           </label>
-          <Select
-            items={baselines.map((baseline) => ({
-              value: baseline.id,
-              label: baselineOptionLabel(baseline),
-            }))}
-            value={from}
-            onValueChange={(value) => update(String(value ?? ""), to)}
-          >
-            <SelectTrigger id="collab-compare-from">
-              <SelectValue placeholder={t(($) => $.compare.select_from)} />
-            </SelectTrigger>
-            <SelectContent>
-              {baselines.map((baseline) => (
-                <SelectItem key={baseline.id} value={baseline.id}>
-                  {baselineOptionLabel(baseline)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id="collab-compare-from"
+            idPrefix="collab-compare-from"
+            kind="baseline"
+            scope={pickerScope}
+            workspaceId={ctx.workspaceId}
+            filters={baselineFilters}
+            value={from ? { kind: "baseline", id: from } : null}
+            onChange={(next) => updateFrom(pickedId(next))}
+            aria-label={t(($) => $.compare.from)}
+            placeholder={t(($) => $.compare.select_from)}
+          />
         </div>
         <Button
           type="button"
@@ -626,25 +634,18 @@ export function BaselineComparePage({
           <label className="text-caption font-medium" htmlFor="collab-compare-to">
             {t(($) => $.compare.to)}
           </label>
-          <Select
-            items={baselines.map((baseline) => ({
-              value: baseline.id,
-              label: baselineOptionLabel(baseline),
-            }))}
-            value={to}
-            onValueChange={(value) => update(from, String(value ?? ""))}
-          >
-            <SelectTrigger id="collab-compare-to">
-              <SelectValue placeholder={t(($) => $.compare.select_to)} />
-            </SelectTrigger>
-            <SelectContent>
-              {baselines.map((baseline) => (
-                <SelectItem key={baseline.id} value={baseline.id}>
-                  {baselineOptionLabel(baseline)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <EntityPicker
+            id="collab-compare-to"
+            idPrefix="collab-compare-to"
+            kind="baseline"
+            scope={pickerScope}
+            workspaceId={ctx.workspaceId}
+            filters={baselineFilters}
+            value={to ? { kind: "baseline", id: to } : null}
+            onChange={(next) => updateTo(pickedId(next))}
+            aria-label={t(($) => $.compare.to)}
+            placeholder={t(($) => $.compare.select_to)}
+          />
         </div>
       </section>
 

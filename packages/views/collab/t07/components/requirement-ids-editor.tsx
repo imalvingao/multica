@@ -1,100 +1,68 @@
 "use client";
 
-import { Button } from "@multica/ui/components/ui/button";
-import { Input } from "@multica/ui/components/ui/input";
-import type { FieldErrors } from "@multica/core/collab/t07";
+import type { CollabScope, FieldErrors } from "@multica/core/collab/t07";
 import { useT } from "../../../i18n";
+import { EntityPicker, multiValue, pickedIds, pickerScopeFromCollab } from "../../pickers";
 import { validationMessage } from "./form";
 
 /**
  * Editor for iteration `requirement_ids`. The contract treats the array as an
- * ordered whole-set replacement (`[]` clears it), so the editor works on rows
- * that are validated as UUIDs with duplicates rejected.
+ * ordered whole-set replacement (`[]` clears it); the shared picker preserves
+ * selection order and existing validation rejects invalid or duplicate ids.
  */
 export function RequirementIdsEditor({
   rows,
   onChange,
   errors,
   disabled,
+  scope,
 }: {
   rows: string[];
   onChange: (rows: string[]) => void;
   errors: FieldErrors;
   disabled?: boolean;
+  scope?: CollabScope | null;
 }) {
   const { t } = useT("collab_t07");
   const duplicate = errors.requirement_ids === "duplicate_requirement";
+  const rowErrors = Object.entries(errors).filter(
+    ([key]) => key.startsWith("requirement_ids.") || key === "requirement_ids",
+  );
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-body font-medium">{t(($) => $.iterations.fields.requirement_ids)}</span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={disabled}
-          data-testid="add-requirement"
-          onClick={() => onChange([...rows, ""])}
-        >
-          {t(($) => $.iterations.requirements_add)}
-        </Button>
-      </div>
+      <span className="text-body font-medium" id="collab-iteration-requirements-label">
+        {t(($) => $.iterations.fields.requirement_ids)}
+      </span>
       <p className="text-caption text-muted-foreground">{t(($) => $.iterations.requirements_hint)}</p>
       {duplicate ? (
         <p className="text-caption text-destructive" role="alert" data-testid="error-requirement-ids">
           {validationMessage(t, "duplicate_requirement")}
         </p>
       ) : null}
-      {rows.length === 0 ? (
-        <p className="text-caption text-muted-foreground">{t(($) => $.iterations.requirements_empty)}</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {rows.map((row, index) => {
-            const rowError = errors[`requirement_ids.${index}`];
-            return (
-              <li
-                key={index}
-                className="flex items-start gap-2"
-                data-testid={`requirement-row-${index}`}
-              >
-                <div className="flex min-w-56 flex-1 flex-col gap-1">
-                  <Input
-                    value={row}
-                    disabled={disabled}
-                    aria-label={t(($) => $.iterations.fields.requirement_ids)}
-                    aria-invalid={rowError ? true : undefined}
-                    data-testid={`requirement-id-${index}`}
-                    placeholder={t(($) => $.iterations.fields.id)}
-                    onChange={(event) => {
-                      const id = event.target.value;
-                      onChange(rows.map((r, i) => (i === index ? id : r)));
-                    }}
-                  />
-                  {rowError ? (
-                    <p
-                      className="text-caption text-destructive"
-                      role="alert"
-                      data-testid={`error-requirement-${index}`}
-                    >
-                      {validationMessage(t, rowError)}
-                    </p>
-                  ) : null}
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => onChange(rows.filter((_, i) => i !== index))}
-                >
-                  {t(($) => $.iterations.requirements_remove)}
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <EntityPicker
+        kind="requirement"
+        scope={pickerScopeFromCollab(scope)}
+        multiple
+        value={multiValue("requirement", rows)}
+        onChange={(next) => onChange(pickedIds(next))}
+        disabled={disabled}
+        aria-labelledby="collab-iteration-requirements-label"
+        aria-label={t(($) => $.iterations.fields.requirement_ids)}
+        data-testid="requirement-ids-picker"
+      />
+      {rowErrors
+        .filter(([key]) => key !== "requirement_ids")
+        .map(([key, error]) => (
+          <p
+            key={key}
+            className="text-caption text-destructive"
+            role="alert"
+            data-testid={`error-${key}`}
+          >
+            {validationMessage(t, error)}
+          </p>
+        ))}
     </div>
   );
 }

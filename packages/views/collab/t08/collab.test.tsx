@@ -195,6 +195,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function chooseBaseline(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: ReturnType<typeof within>,
+) {
+  await user.click(dialog.getByLabelText("Requirement baseline"));
+  await user.click(await screen.findByRole("option", { name: /BL-001/ }));
+}
+
 describe("EpicsPage", () => {
   it("shows the empty state and creates an epic from a confirmed baseline", async () => {
     const user = userEvent.setup();
@@ -213,13 +221,7 @@ describe("EpicsPage", () => {
     expect(sim.requests.some((r) => r.method === "POST" && r.path === "/epics")).toBe(false);
 
     await user.type(within(dialog).getByLabelText("Title"), "支付重构史诗");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
-    );
-    await user.selectOptions(
-      within(dialog).getByLabelText("Requirement baseline"),
-      CONFIRMED_BASELINE,
-    );
+    await chooseBaseline(user, within(dialog));
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Epic created"));
@@ -678,13 +680,7 @@ describe("Collab write scope gates", () => {
     await user.click(screen.getAllByRole("button", { name: "New epic" })[0]!);
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Title"), "范围检查");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("option", { name: /BL-001/ })).toBeInTheDocument(),
-    );
-    await user.selectOptions(
-      within(dialog).getByLabelText("Requirement baseline"),
-      CONFIRMED_BASELINE,
-    );
+    await chooseBaseline(user, within(dialog));
 
     mocks.workspace = { id: WS, tenant_id: null };
     rerenderPage(<EpicsPage />);

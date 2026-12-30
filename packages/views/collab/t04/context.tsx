@@ -36,7 +36,11 @@ export interface CollabViewContext {
   queryContext: CollabQueryContext;
   personName: (id: string) => string;
   projectTitle: (id: string | null | undefined) => string | null;
-  buildScope: (kind: CollabScopeKind, projectId?: string | null) => CollabScope | null;
+  buildScope: (
+    kind: CollabScopeKind,
+    projectId?: string | null,
+    workspaceId?: string | null,
+  ) => CollabScope | null;
 }
 
 /**
@@ -104,26 +108,27 @@ export function useCollabViewContext(): CollabViewContext {
   );
 
   const buildScope = React.useCallback(
-    (kind: CollabScopeKind, projectId?: string | null): CollabScope | null => {
+    (kind: CollabScopeKind, projectId?: string | null, selectedWorkspaceId?: string | null): CollabScope | null => {
       if (!tenantId) return null;
       if (kind === "tenant") {
         return buildCollabScope({ kind: "tenant", tenant_id: tenantId });
       }
-      if (!workspaceId) return null;
+      const targetWorkspaceId = selectedWorkspaceId || workspaceId;
+      if (!targetWorkspaceId) return null;
       if (kind === "workspace") {
         return buildCollabScope({
           kind: "workspace",
           tenant_id: tenantId,
-          workspace_id: workspaceId,
+          workspace_id: targetWorkspaceId,
         });
       }
       if (!projectId) return null;
       const project = projectsForWorkspace.find((entry) => entry.id === projectId);
-      if (!project) return null;
+      if (!project && targetWorkspaceId === workspaceId) return null;
       return buildCollabScope({
         kind: "project",
         tenant_id: tenantId,
-        workspace_id: workspaceId,
+        workspace_id: targetWorkspaceId,
         project_id: projectId,
       });
     },

@@ -58,8 +58,14 @@ export function CollabOrgsPage() {
   const [filterChoice, setFilterChoice] = React.useState<ScopeChoice>(() =>
     defaultScopeChoice("workspace"),
   );
-  const filterScope = ctx.buildScope(filterChoice.kind, filterChoice.projectId);
-  const filterWaitingForWorkspace = !ctx.tenantId || (filterChoice.kind !== "tenant" && !ctx.workspaceId);
+  const filterScope = ctx.buildScope(
+    filterChoice.kind,
+    filterChoice.projectId,
+    filterChoice.workspaceId,
+  );
+  const filterWaitingForWorkspace =
+    !ctx.tenantId ||
+    (filterChoice.kind !== "tenant" && !(filterChoice.workspaceId || ctx.workspaceId));
   const filterMissingProject =
     filterChoice.kind === "project" && Boolean(ctx.workspaceId) && !filterChoice.projectId;
 
@@ -98,7 +104,11 @@ export function CollabOrgsPage() {
     setCreateNameError(null);
     setCreateScopeError(null);
     setCreateError(null);
-    setCreateScope({ kind: filterChoice.kind, projectId: filterChoice.projectId });
+    setCreateScope({
+      kind: filterChoice.kind,
+      workspaceId: filterChoice.workspaceId ?? null,
+      projectId: filterChoice.projectId,
+    });
     setCreateOpen(true);
   };
 
@@ -109,7 +119,7 @@ export function CollabOrgsPage() {
       return;
     }
     setCreateNameError(null);
-    const scope = ctx.buildScope(createScope.kind, createScope.projectId);
+    const scope = ctx.buildScope(createScope.kind, createScope.projectId, createScope.workspaceId);
     if (!scope) {
       setCreateScopeError(
         createScope.kind === "tenant"
@@ -195,7 +205,8 @@ export function CollabOrgsPage() {
         <CollabScopeSelect
           value={filterChoice}
           onChange={setFilterChoice}
-          projects={ctx.projects}
+          tenantId={ctx.tenantId}
+          workspaceId={ctx.workspaceId}
           idPrefix="collab-orgs-filter"
           disabled={!ctx.tenantId}
         />
@@ -306,7 +317,8 @@ export function CollabOrgsPage() {
                 setCreateScope(next);
                 setCreateScopeError(null);
               }}
-              projects={ctx.projects}
+              tenantId={ctx.tenantId}
+              workspaceId={ctx.workspaceId}
               idPrefix="collab-org-create-scope"
             />
             <CollabValidation message={createScopeError} />

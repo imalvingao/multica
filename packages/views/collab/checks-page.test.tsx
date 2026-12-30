@@ -34,6 +34,42 @@ const mockHolder = vi.hoisted(() => ({
   current: null as MockCollabGateApi | null,
 }));
 
+const pickerFixtures = vi.hoisted(() => ({
+  options: [
+    {
+      kind: "requirement",
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      label: "Architecture requirement",
+      hint: "feature · draft",
+    },
+    { kind: "user", id: "00000000-0000-4000-8000-000000000001", label: "QA User" },
+    { kind: "user", id: "00000000-0000-4000-8000-000000000002", label: "Other User" },
+  ] as Array<{ kind: string; id: string; label: string; hint?: string }>,
+}));
+
+vi.mock("@multica/core/collab/pickers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/collab/pickers")>();
+  return {
+    ...actual,
+    loadPickerPage: async (kind: string, input: { q?: string | null }) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items = pickerFixtures.options.filter(
+        (item) =>
+          item.kind === kind &&
+          (!q ||
+            item.label.toLowerCase().includes(q) ||
+            item.id.toLowerCase().includes(q) ||
+            (item.hint ?? "").toLowerCase().includes(q)),
+      );
+      return { items, nextCursor: null };
+    },
+    resolvePickerOption: async (kind: string, id: string) =>
+      pickerFixtures.options.find(
+        (item) => item.kind === kind && item.id.toLowerCase() === id.toLowerCase(),
+      ) ?? null,
+  };
+});
+
 vi.mock("@multica/core/auth", () => ({
   useAuthStore: (
     selector?: (value: { user: { id: string }; isLoading: boolean }) => unknown,
@@ -694,30 +730,14 @@ describe("CollabChecksPage submit deliverables", () => {
     await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
     expect(await within(dialog).findByText("Enter a subject ID.")).toBeInTheDocument();
 
-    await user.type(within(dialog).getByLabelText("Subject ID"), "req-1");
-    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
-    expect(
-      await within(dialog).findByText("Enter a canonical lowercase requirement UUID."),
-    ).toBeInTheDocument();
-
-    const subjectInput = within(dialog).getByLabelText("Subject ID");
-    await user.clear(subjectInput);
-    await user.type(subjectInput, reqId);
+    await user.click(within(dialog).getByLabelText("Subject ID"));
+    await user.click(await screen.findByRole("option", { name: /Architecture requirement/ }));
     await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
     expect(
       await within(dialog).findByText("Enter a stage identifier."),
     ).toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText("Stage"), "arch_review");
-    const executorInput = within(dialog).getByLabelText("Actual executor user ID (optional)");
-    await user.type(executorInput, "not-a-uuid");
-    await user.click(within(dialog).getByRole("button", { name: "Submit for check" }));
-    expect(
-      await within(dialog).findByText(
-        "Enter a canonical lowercase UUID for the actual executor.",
-      ),
-    ).toBeInTheDocument();
-    await user.clear(executorInput);
 
     await user.type(
       within(dialog).getByLabelText("Evidence reference"),

@@ -39,7 +39,7 @@
     "baseline_label": "Requirement baseline",
     "baseline_placeholder": "Select a baseline",
     "baseline_required_field": "Select a requirement baseline",
-    "baseline_load_error": "Could not load baselines. Enter a baseline ID manually.",
+    "baseline_load_error": "Could not load baselines. Try again.",
     "baseline_manual_hint": "Use an existing baseline ID",
     "baseline_required": "An epic requires a baseline",
     "owner_label": "Owner",

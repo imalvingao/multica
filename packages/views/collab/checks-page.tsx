@@ -48,6 +48,7 @@ import {
   collabGateListOptions,
   collabGateOptions,
   collabKeys,
+  collabTemplateListOptions,
   createIdempotencyKey,
   COLLAB_UUID_PATTERN,
   gateActualExecutor,
@@ -99,6 +100,14 @@ import {
   identityFor,
   useCollabText,
 } from "./helpers";
+import {
+  EntityPicker,
+  OpenCombobox,
+  pickedId,
+  pickerScopeFromIds,
+  singleValue,
+} from "./pickers";
+import type { PickerLoadInput, PickerOption, PickerPage, PickerScope } from "@multica/core/collab/pickers";
 import {
   gateResultBadgeVariant,
   gateRoleStatusLabel,
@@ -202,6 +211,10 @@ export function CollabChecksPage({
     () => scopes.find((item) => item.kind === scopeKind) ?? scopes[0]!,
     [scopes, scopeKind],
   );
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
   const scopeKeyStr = `${scope.kind}:${scope.tenant_id}:${scope.workspace_id ?? ""}:${scope.project_id ?? ""}`;
   const scopeKeyRef = React.useRef(scopeKeyStr);
   scopeKeyRef.current = scopeKeyStr;
@@ -240,6 +253,11 @@ export function CollabChecksPage({
     [view, statusFilter, permissionBlocked],
   );
   const listQuery = useQuery(collabGateListOptions(identity, scope, listParams));
+  const submitTemplatesQuery = useQuery(
+    collabTemplateListOptions(identity, scope, {
+      enabled: submitOpen && !permissionBlocked,
+    }),
+  );
   const detailQuery = useQuery(
     collabGateOptions(identity, scope, selectedId ?? "", !!selectedId && !permissionBlocked),
   );
@@ -346,13 +364,47 @@ export function CollabChecksPage({
     value: item.kind,
     label: text(`scopeLabel.${item.kind}`),
   }));
-  const projectPickerItems = [
-    { value: WORKSPACE_ONLY_PROJECT, label: t(($) => $.projectContextWorkspaceOnly) },
-    ...(projectOptions ?? []).map((project) => ({
-      value: project.id,
-      label: project.label,
-    })),
-  ];
+  const projectPickerOptions = React.useMemo<PickerOption[]>(
+    () =>
+      (projectOptions ?? []).map((project) => ({
+        kind: "project",
+        id: project.id,
+        label: project.label,
+      })),
+    [projectOptions],
+  );
+  const loadProjects = React.useCallback(
+    async (input: PickerLoadInput): Promise<PickerPage> => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const list = projectPickerOptions.filter(
+        (option) =>
+          !q ||
+          option.label.toLowerCase().includes(q) ||
+          option.id.toLowerCase().includes(q),
+      );
+      const limit = input.limit ?? 20;
+      const offset = Math.max(0, Number.parseInt(input.cursor ?? "0", 10) || 0);
+      return {
+        items: list.slice(offset, offset + limit),
+        nextCursor: offset + limit < list.length ? String(offset + limit) : null,
+      };
+    },
+    [projectPickerOptions],
+  );
+  const resolveProject = React.useCallback(
+    async (id: string): Promise<PickerOption | null> =>
+      projectPickerOptions.find((option) => option.id === id) ?? null,
+    [projectPickerOptions],
+  );
+  const stageSuggestions = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const template of submitTemplatesQuery.data ?? []) {
+      for (const gate of template.gates ?? []) {
+        if (gate.enabled !== false && gate.stage?.trim()) set.add(gate.stage.trim());
+      }
+    }
+    return [...set];
+  }, [submitTemplatesQuery.data]);
   const statusItems = [
     { value: "all", label: t(($) => $.checks.allStatuses) },
     ...RESULT_FILTERS.map((result) => ({
@@ -400,32 +452,22 @@ export function CollabChecksPage({
               <span className="text-caption text-muted-foreground">
                 {t(($) => $.projectContext)}
               </span>
-              <Select
-                items={projectPickerItems}
-                value={selectedProjectId ?? WORKSPACE_ONLY_PROJECT}
-                onValueChange={(value) =>
-                  onProjectChange(
-                    String(value ?? WORKSPACE_ONLY_PROJECT) === WORKSPACE_ONLY_PROJECT
-                      ? null
-                      : String(value),
-                  )
-                }
-              >
-                <SelectTrigger
-                  aria-label={t(($) => $.projectContext)}
-                  className="w-64"
-                  disabled={projectListLoading}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {projectPickerItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <EntityPicker
+                id="check-project-context"
+                kind="project"
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={singleValue("project", selectedProjectId)}
+                onChange={(next) => onProjectChange(pickedId(next) || null)}
+                load={loadProjects}
+                resolve={resolveProject}
+                cacheKey={`projects:${projectOptions?.length ?? 0}:${projectListLoading ? "loading" : "ready"}`}
+                placeholder={t(($) => $.projectContextWorkspaceOnly)}
+                aria-label={t(($) => $.projectContext)}
+                disabled={projectListLoading}
+                className="w-64"
+                data-testid="check-project-picker"
+              />
             </div>
           ) : null}
           {scopes.length > 1 ? (
@@ -784,6 +826,9 @@ export function CollabChecksPage({
         key={submitOpen ? "open" : "closed"}
         open={submitOpen}
         actorKind={actorKind}
+        scope={pickerScope}
+        workspaceId={workspaceId}
+        stageSuggestions={stageSuggestions}
         pending={submitMutation.isPending}
         onClose={() => setSubmitOpen(false)}
         onSubmit={handleSubmit}
@@ -1610,12 +1655,18 @@ function VoteDialog({
 function SubmitGateDialog({
   open,
   actorKind,
+  scope,
+  workspaceId,
+  stageSuggestions,
   pending,
   onClose,
   onSubmit,
 }: {
   open: boolean;
   actorKind: GateActorKind;
+  scope: PickerScope | null;
+  workspaceId?: string | null;
+  stageSuggestions: string[];
   pending: boolean;
   onClose: () => void;
   onSubmit: (input: GateSubmitDraft) => Promise<void>;
@@ -1729,10 +1780,14 @@ function SubmitGateDialog({
               <Label htmlFor="gate-submit-subject">
                 {t(($) => $.checks.actions.subjectId)}
               </Label>
-              <Input
+              <EntityPicker
                 id="gate-submit-subject"
-                value={subjectId}
-                onChange={(event) => setSubjectId(event.target.value)}
+                kind="requirement"
+                scope={scope}
+                workspaceId={workspaceId}
+                value={singleValue("requirement", subjectId)}
+                onChange={(next) => setSubjectId(pickedId(next))}
+                aria-label={t(($) => $.checks.actions.subjectId)}
               />
             </div>
           </div>
@@ -1740,11 +1795,15 @@ function SubmitGateDialog({
             <Label htmlFor="gate-submit-stage">
               {t(($) => $.checks.actions.stage)}
             </Label>
-            <Input
+            <OpenCombobox
               id="gate-submit-stage"
               value={stage}
+              onChange={(next) =>
+                setStage(Array.isArray(next) ? next[0] ?? "" : next)
+              }
+              options={[...new Set([...stageSuggestions, ...(stage.trim() ? [stage.trim()] : [])])]}
               placeholder={t(($) => $.checks.actions.stagePlaceholder)}
-              onChange={(event) => setStage(event.target.value)}
+              aria-label={t(($) => $.checks.actions.stage)}
             />
           </div>
           {actorKind === "agent" ? (
@@ -1752,10 +1811,14 @@ function SubmitGateDialog({
               <Label htmlFor="gate-submit-actual-executor">
                 {t(($) => $.checks.actions.actualExecutor)}
               </Label>
-              <Input
+              <EntityPicker
                 id="gate-submit-actual-executor"
-                value={actualExecutor}
-                onChange={(event) => setActualExecutor(event.target.value)}
+                kind="user"
+                scope={scope}
+                workspaceId={workspaceId}
+                value={singleValue("user", actualExecutor)}
+                onChange={(next) => setActualExecutor(pickedId(next))}
+                aria-label={t(($) => $.checks.actions.actualExecutor)}
               />
               <p className="text-caption text-muted-foreground">
                 {t(($) => $.checks.actions.actualExecutorHint)}

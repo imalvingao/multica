@@ -87,6 +87,66 @@ function makeAgent(id: string, name: string): Agent {
   } as unknown as Agent;
 }
 
+const pickerFixtures = vi.hoisted(() => ({
+  options: [
+    { kind: "epic", id: "33333333-3333-4333-8333-333333333333", label: "Epic One" },
+    { kind: "epic", id: "33333333-3333-4333-8333-333333333334", label: "Epic Two" },
+    {
+      kind: "solution",
+      id: "55555555-5555-4555-8555-555555555551",
+      label: "Solution v1",
+    },
+    {
+      kind: "solution",
+      id: "55555555-5555-4555-8555-555555555550",
+      label: "Solution v0",
+    },
+    {
+      kind: "iteration",
+      id: "66666666-6666-4666-8666-666666666661",
+      label: "Sprint 12",
+    },
+    {
+      kind: "release",
+      id: "77777777-7777-4777-8777-777777777771",
+      label: "Release 1.0.0",
+    },
+    {
+      kind: "release",
+      id: "77777777-7777-4777-8777-777777777772",
+      label: "Release 1.0.1",
+    },
+    { kind: "issue", id: "88888888-8888-4888-8888-888888888811", label: "Issue 101" },
+    { kind: "issue", id: "88888888-8888-4888-8888-888888888812", label: "Issue 102" },
+    { kind: "issue", id: "88888888-8888-4888-8888-888888888813", label: "Issue 103" },
+    { kind: "issue", id: "88888888-8888-4888-8888-888888888821", label: "Issue 201" },
+  ] as Array<{ kind: string; id: string; label: string }>,
+}));
+
+vi.mock("@multica/core/collab/pickers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/collab/pickers")>();
+  return {
+    ...actual,
+    loadPickerPage: async (kind: string, input: { q?: string | null }) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      return {
+        items: pickerFixtures.options.filter(
+          (item) =>
+            item.kind === kind &&
+            (!q ||
+              item.label.toLowerCase().includes(q) ||
+              item.id.toLowerCase().includes(q)),
+        ),
+        nextCursor: null,
+      };
+    },
+    resolvePickerOption: async (kind: string, id: string) =>
+      pickerFixtures.options.find(
+        (item) => item.kind === kind && item.id.toLowerCase() === id.toLowerCase(),
+      ) ?? null,
+  };
+});
+
 function install(server: MockCollabServer) {
   setApiInstance({
     request: (path: string, init?: RequestInit) => server.client.request(path, init),
@@ -105,6 +165,15 @@ function install(server: MockCollabServer) {
 }
 
 async function pickActor(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+  optionName: RegExp,
+) {
+  await user.click(trigger);
+  await user.click(await screen.findByRole("option", { name: optionName }));
+}
+
+async function pickInPicker(
   user: ReturnType<typeof userEvent.setup>,
   trigger: HTMLElement,
   optionName: RegExp,
@@ -239,14 +308,17 @@ describe("StoryListPage against the collab contract mock", () => {
     expect(screen.queryByText("Show stale solution reference marker")).not.toBeInTheDocument();
     expect(server.requests.filter((request) => request.method === "GET").length).toBeGreaterThan(1);
 
-    await user.click(screen.getByRole("button", { name: "Clear" }));
+    const clearButtons = screen.getAllByRole("button", { name: "Clear" });
+    await user.click(clearButtons[clearButtons.length - 1]!);
     expect(await screen.findByText("Export tenant audit log as CSV")).toBeInTheDocument();
 
     const ownerPicker = screen.getByLabelText("Owner");
     await user.click(ownerPicker);
-    await user.type(screen.getByLabelText("Search people and agents"), "grace");
-    expect(screen.getByRole("option", { name: /Grace Hopper/ })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Search options"), "grace");
+    expect(await screen.findByRole("option", { name: /Grace Hopper/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).not.toBeInTheDocument(),
+    );
     await user.click(screen.getByRole("option", { name: /Grace Hopper/ }));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
@@ -307,7 +379,7 @@ describe("StoryListPage against the collab contract mock", () => {
     );
 
     await user.type(within(dialog).getByLabelText("Title"), "New collaboration story");
-    await user.type(within(dialog).getByLabelText("Epic"), IDS.epic1);
+    await pickInPicker(user, within(dialog).getByLabelText("Epic"), /Epic One/);
     await pickActor(user, within(dialog).getByLabelText("Owner"), /Ada Lovelace/);
     await user.type(within(dialog).getByLabelText("Acceptance criteria"), "First criterion");
     await user.click(within(dialog).getByRole("button", { name: "Create story" }));
@@ -345,7 +417,7 @@ describe("StoryListPage against the collab contract mock", () => {
     await user.click(newButton);
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Title"), "Denied story");
-    await user.type(within(dialog).getByLabelText("Epic"), IDS.epic1);
+    await pickInPicker(user, within(dialog).getByLabelText("Epic"), /Epic One/);
     await user.click(within(dialog).getByRole("button", { name: "Create story" }));
 
     expect(await within(dialog).findByText("Request failed")).toBeInTheDocument();
@@ -479,8 +551,8 @@ describe("StoryDetailPage against the collab contract mock", () => {
 
     const dialog = await screen.findByRole("dialog");
     const epicInput = within(dialog).getByLabelText("Epic");
-    expect(epicInput).toBeDisabled();
-    expect(epicInput).toHaveValue(IDS.epic1);
+    expect(epicInput).toHaveAttribute("aria-disabled", "true");
+    expect(await within(epicInput).findByText("Epic One")).toBeInTheDocument();
     expect(within(dialog).getByText("Epic cannot be changed after creation.")).toBeInTheDocument();
 
     const progressInput = within(dialog).getByLabelText("Progress (%)");
@@ -550,13 +622,13 @@ describe("StoryDetailPage against the collab contract mock", () => {
     const dialog = await screen.findByRole("dialog", { name: "Edit delivery links" });
 
     const issueInput = within(dialog).getByLabelText("Main issue");
-    expect(issueInput).toHaveValue(IDS.issue101);
-    expect(within(dialog).getByLabelText("Iteration")).toHaveValue(IDS.iteration1);
+    expect(await within(issueInput).findByText("Issue 101")).toBeInTheDocument();
+    expect(await within(within(dialog).getByLabelText("Iteration")).findByText("Sprint 12")).toBeInTheDocument();
     const releaseInput = within(dialog).getByLabelText("Release");
-    expect(releaseInput).toHaveValue(IDS.release1);
+    expect(await within(releaseInput).findByText("Release 1.0.0")).toBeInTheDocument();
 
-    await user.clear(releaseInput);
-    await user.type(releaseInput, IDS.release2);
+    await user.click(within(releaseInput).getByRole("button", { name: "Clear" }));
+    await pickInPicker(user, releaseInput, /Release 1.0.1/);
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Links updated"));
@@ -579,16 +651,16 @@ describe("StoryDetailPage against the collab contract mock", () => {
     const dialog = await screen.findByRole("dialog", { name: "Edit delivery links" });
 
     const issueInput = within(dialog).getByLabelText("Main issue");
-    await user.clear(issueInput);
+    await user.click(within(issueInput).getByRole("button", { name: "Clear" }));
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Change at least one link, or enter a main issue to set it as primary.",
     );
     expect(server.requests.some((request) => request.method === "POST")).toBe(false);
 
-    await user.type(issueInput, IDS.issue101);
+    await pickInPicker(user, issueInput, /Issue 101/);
     const releaseInput = within(dialog).getByLabelText("Release");
-    await user.clear(releaseInput);
+    await user.click(within(releaseInput).getByRole("button", { name: "Clear" }));
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Links updated"));
@@ -641,8 +713,8 @@ describe("StoryDetailPage against the collab contract mock", () => {
 
     await user.click(screen.getByRole("button", { name: "Dispatch" }));
     const dialog = await screen.findByRole("dialog", { name: "Dispatch story" });
-    expect(within(dialog).getByLabelText("Main issue")).toHaveValue("");
-    expect(within(dialog).getByLabelText("Sub-issues")).toHaveValue(IDS.issue201);
+    expect(within(within(dialog).getByLabelText("Main issue")).queryByText("Issue 201")).toBeNull();
+    expect(await within(within(dialog).getByLabelText("Sub-issues")).findByText("Issue 201")).toBeInTheDocument();
     await pickActor(user, within(dialog).getByLabelText("Assignee"), /Build Agent/);
     await user.type(within(dialog).getByLabelText("Stage"), "review");
     await user.click(within(dialog).getByRole("button", { name: "Dispatch" }));
@@ -708,7 +780,9 @@ describe("StoryDetailPage against the collab contract mock", () => {
     await user.click(screen.getByRole("button", { name: "Edit" }));
     let dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Ada Lovelace")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Clear selection" }));
+    await user.click(
+      within(within(dialog).getByLabelText("Owner")).getByRole("button", { name: "Clear" }),
+    );
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Story updated"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -746,8 +820,8 @@ describe("StoryDetailPage against the collab contract mock", () => {
 
     const assigneePicker = within(dialog).getByLabelText("Assignee");
     expect(await within(assigneePicker).findByText("Build Agent")).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("Main issue")).toHaveValue(IDS.issue101);
-    await user.click(within(dialog).getByRole("button", { name: "Clear selection" }));
+    expect(await within(within(dialog).getByLabelText("Main issue")).findByText("Issue 101")).toBeInTheDocument();
+    await user.click(within(assigneePicker).getByRole("button", { name: "Clear" }));
     await user.click(within(dialog).getByRole("button", { name: "Dispatch" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Assignee and stage are required.",

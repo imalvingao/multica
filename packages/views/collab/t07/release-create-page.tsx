@@ -37,8 +37,12 @@ import {
 import { CollabPageShell, ErrorAlert, PermissionHint } from "./components/common";
 import { ContentRefsEditor } from "./components/content-refs-editor";
 import { FormErrorsSummary, FormField } from "./components/form";
-import { releaseOptionLabel } from "./components/release-parent";
+import {
+  loadReleaseParentPage,
+  resolveReleaseParentOption,
+} from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
+import { EntityPicker, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
 
 /**
  * Release create form (REQ P2-IV-02 / P2-IV-05). Creates master data with
@@ -74,10 +78,7 @@ export function ReleaseCreatePage({
     releaseParentOptionsOptions(ctx.tenantId, scope),
   );
   const parentOptions = parentPage?.items ?? [];
-  const parentItems = [
-    { value: "__none__", label: t(($) => $.releases.parent_none) },
-    ...parentOptions.map((item) => ({ value: item.id, label: releaseOptionLabel(item) })),
-  ];
+  const pickerScope = pickerScopeFromCollab(scope);
   const kindItems = RELEASE_KINDS.map((value) => ({
     value,
     label:
@@ -209,31 +210,25 @@ export function ReleaseCreatePage({
                 error={errors.parent}
                 hint={t(($) => $.releases.parent_hint)}
               >
-                <Select
-                  items={parentItems}
-                  value={parent || "__none__"}
-                  disabled={!scope || parentsLoading}
-                  onValueChange={(value) => {
-                    const next = String(value ?? "__none__");
-                    setParent(next === "__none__" ? "" : next);
-                  }}
-                >
-                  <SelectTrigger
-                    id="release-parent"
-                    className="w-full"
-                    aria-label={t(($) => $.releases.fields.parent)}
-                    data-testid="release-parent-select"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {parentItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <EntityPicker
+                  id="release-parent"
+                  kind="release"
+                  scope={pickerScope}
+                  value={singleValue("release", parent)}
+                  onChange={(next) => setParent(pickedId(next))}
+                  load={(input) =>
+                    parentsLoading && !(input.q ?? "").trim()
+                      ? Promise.resolve({ items: [], nextCursor: null })
+                      : loadReleaseParentPage(parentOptions, input)
+                  }
+                  resolve={(id) => resolveReleaseParentOption(parentOptions, pickerScope, id)}
+                  cacheKey={`parents:${parentsLoading ? "loading" : "ready"}:${parentOptions.map((item) => item.id).join(",")}`}
+                  disabled={!scope}
+                  clearable
+                  placeholder={t(($) => $.releases.parent_none)}
+                  aria-label={t(($) => $.releases.fields.parent)}
+                  data-testid="release-parent-select"
+                />
               </FormField>
 
               <div className="flex flex-col gap-1.5">
@@ -280,6 +275,7 @@ export function ReleaseCreatePage({
               onChange={setContent}
               errors={errors}
               disabled={create.isPending}
+              scope={scope}
             />
 
             <FormErrorsSummary errors={errors} />

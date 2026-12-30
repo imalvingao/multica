@@ -1,7 +1,6 @@
 "use client";
 
 import { Button } from "@multica/ui/components/ui/button";
-import { Input } from "@multica/ui/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -11,11 +10,14 @@ import {
 } from "@multica/ui/components/ui/select";
 import {
   RELEASE_CONTENT_KINDS,
+  type CollabScope,
   type FieldErrors,
   type ReleaseContentKind,
   type ReleaseContentRow,
 } from "@multica/core/collab/t07";
+import type { PickerKind } from "@multica/core/collab/pickers";
 import { useT } from "../../../i18n";
+import { EntityPicker, pickedId, pickerScopeFromCollab, singleValue } from "../../pickers";
 import { validationMessage } from "./form";
 
 function kindLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], kind: ReleaseContentKind): string {
@@ -33,8 +35,25 @@ function kindLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], kind: ReleaseC
   }
 }
 
+function pickerKindFor(kind: string): PickerKind | null {
+  switch (kind) {
+    case "baseline":
+      return "baseline";
+    case "change":
+      return "change";
+    case "story":
+      return "story";
+    case "iteration":
+      return "iteration";
+    case "fix":
+      return null;
+    default:
+      return null;
+  }
+}
+
 /**
- * Editor for the release `content` reference list. Each row is a kind + UUID
+ * Editor for the release `content` reference list. Each row is a kind + id
  * pair; duplicates and invalid IDs are validated in `@multica/core/collab`.
  */
 export function ContentRefsEditor({
@@ -42,13 +61,16 @@ export function ContentRefsEditor({
   onChange,
   errors,
   disabled,
+  scope,
 }: {
   rows: ReleaseContentRow[];
   onChange: (rows: ReleaseContentRow[]) => void;
   errors: FieldErrors;
   disabled?: boolean;
+  scope?: CollabScope | null;
 }) {
   const { t } = useT("collab_t07");
+  const pickerScope = pickerScopeFromCollab(scope);
   const kindItems = RELEASE_CONTENT_KINDS.map((kind) => ({
     value: kind,
     label: kindLabel(t, kind),
@@ -82,6 +104,11 @@ export function ContentRefsEditor({
           {rows.map((row, index) => {
             const kindError = errors[`content.${index}.kind`];
             const idError = errors[`content.${index}.id`];
+            const pickerKind = pickerKindFor(row.kind);
+            const selectedElsewhere = rows
+              .filter((other, otherIndex) => otherIndex !== index && other.kind === row.kind)
+              .map((other) => other.id)
+              .filter(Boolean);
             return (
               <li key={index} className="flex flex-wrap items-start gap-2" data-testid={`content-row-${index}`}>
                 <Select
@@ -90,7 +117,9 @@ export function ContentRefsEditor({
                   disabled={disabled}
                   onValueChange={(value) => {
                     const kind = String(value) as ReleaseContentKind;
-                    onChange(rows.map((r, i) => (i === index ? { ...r, kind } : r)));
+                    onChange(
+                      rows.map((r, i) => (i === index ? { kind, id: kind === r.kind ? r.id : "" } : r)),
+                    );
                   }}
                 >
                   <SelectTrigger
@@ -109,18 +138,39 @@ export function ContentRefsEditor({
                   </SelectContent>
                 </Select>
                 <div className="flex min-w-56 flex-1 flex-col gap-1">
-                  <Input
-                    value={row.id}
-                    disabled={disabled}
-                    aria-label={t(($) => $.releases.fields.id)}
-                    aria-invalid={idError ? true : undefined}
-                    data-testid={`content-id-${index}`}
-                    placeholder={t(($) => $.releases.fields.id)}
-                    onChange={(event) => {
-                      const id = event.target.value;
-                      onChange(rows.map((r, i) => (i === index ? { ...r, id } : r)));
-                    }}
-                  />
+                  {pickerKind ? (
+                    <EntityPicker
+                      key={pickerKind}
+                      kind={pickerKind}
+                      scope={pickerScope}
+                      value={singleValue(pickerKind, row.id)}
+                      onChange={(next) => {
+                        const id = pickedId(next);
+                        onChange(rows.map((r, i) => (i === index ? { ...r, id } : r)));
+                      }}
+                      filters={selectedElsewhere.length > 0 ? { excludeIds: selectedElsewhere } : undefined}
+                      disabled={disabled}
+                      clearable
+                      aria-label={t(($) => $.releases.fields.id)}
+                      aria-invalid={idError ? true : undefined}
+                      placeholder={t(($) => $.releases.fields.id)}
+                      data-testid={`content-id-${index}`}
+                    />
+                  ) : (
+                    <div className="flex min-h-9 flex-col justify-center gap-1 rounded-input border border-dashed border-border px-3 py-2">
+                      <p className="text-caption text-muted-foreground">
+                        {t(($) => $.releases.content_fix_unavailable)}
+                      </p>
+                      {row.id ? (
+                        <p
+                          className="break-all font-mono text-caption text-muted-foreground"
+                          data-testid={`content-id-${index}`}
+                        >
+                          {row.id}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
                   {idError ? (
                     <p className="text-caption text-destructive" role="alert" data-testid={`error-content-${index}-id`}>
                       {validationMessage(t, idError)}

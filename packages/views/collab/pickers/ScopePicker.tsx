@@ -32,6 +32,8 @@ export interface ScopePickerProps {
   idPrefix?: string;
   /** Hide the tenant/workspace/project kind selector when the caller owns it. */
   showKind?: boolean;
+  /** Accessible/visible label for the scope kind selector. */
+  kindLabel?: string;
   className?: string;
 }
 
@@ -60,6 +62,7 @@ export function ScopePicker({
   issues,
   idPrefix = "collab-scope",
   showKind = true,
+  kindLabel,
   className,
 }: ScopePickerProps) {
   const { t } = useT("collab");
@@ -100,9 +103,13 @@ export function ScopePicker({
     <div className={cn("grid gap-3 md:grid-cols-2", className)}>
       {showKind ? (
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${idPrefix}-kind`}>{t(($) => $.pickers.scopeLabel)}</Label>
+          <Label htmlFor={`${idPrefix}-kind`}>
+            {kindLabel ?? t(($) => $.pickers.scopeLabel)}
+          </Label>
           <select
             id={`${idPrefix}-kind`}
+            data-testid={`${idPrefix}-kind-select`}
+            aria-label={kindLabel ?? t(($) => $.pickers.scopeLabel)}
             value={value.kind}
             disabled={blocked}
             className={SELECT_CLASS}
@@ -138,6 +145,7 @@ export function ScopePicker({
             id={`${idPrefix}-tenant`}
             idPrefix={`${idPrefix}-tenant-picker`}
             kind="tenant"
+            data-testid={`${idPrefix}-tenant-select`}
             value={tenantId ? { kind: "tenant", id: tenantId } : null}
             disabled={blocked}
             aria-invalid={issues?.tenant ? true : undefined}
@@ -159,6 +167,7 @@ export function ScopePicker({
             id={`${idPrefix}-workspace`}
             idPrefix={`${idPrefix}-workspace-picker`}
             kind="workspace"
+            data-testid={`${idPrefix}-workspace-select`}
             scope={
               tenantId
                 ? { kind: "workspace", tenantId }
@@ -186,6 +195,7 @@ export function ScopePicker({
             id={`${idPrefix}-project`}
             idPrefix={`${idPrefix}-project-picker`}
             kind="project"
+            data-testid={`${idPrefix}-project-select`}
             scope={
               tenantId && workspaceId
                 ? { kind: "workspace", tenantId, workspaceId }

@@ -341,7 +341,13 @@ export function CreateBaselineDialog({
                 <AlertDescription>{t(($) => $.baselines.snapshot_incomplete)}</AlertDescription>
               </Alert>
             ) : null}
-            <SnapshotForm value={form} onChange={setForm} idPrefix="collab-create-baseline" errors={missing} />
+            <SnapshotForm
+              value={form}
+              onChange={setForm}
+              idPrefix="collab-create-baseline"
+              errors={missing}
+              scope={scope}
+            />
             <CollabErrorAlert error={error} onReload={() => void handleReload()} />
           </div>
           <DialogFooter>

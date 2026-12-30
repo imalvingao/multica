@@ -414,5 +414,12 @@
     "change_closed": "Change request closed",
     "transitioned": "Requirement state updated",
     "latest_loaded": "Latest version loaded. Review the updated values and try again."
+  },
+  "rolesEditor": {
+    "role": "역할",
+    "users": "담당자",
+    "usersPlaceholder": "담당자 선택",
+    "addRole": "역할 추가",
+    "removeRole": "역할 제거"
   }
 }

@@ -218,7 +218,8 @@
       "cancelled": "已取消"
     },
     "name_hint": "可选，最多 200 个字符。",
-    "references_filter_hint": "仅显示你可读取的父版本与内容引用；如存在隐藏引用，替换内容将被服务端拒绝。"
+    "references_filter_hint": "仅显示你可读取的父版本与内容引用；如存在隐藏引用，替换内容将被服务端拒绝。",
+    "content_fix_unavailable": "修复引用暂无可靠来源，既有引用将保留为不可用。"
   },
   "execution": {
     "master_readonly_badge": "需求主数据（只读）",

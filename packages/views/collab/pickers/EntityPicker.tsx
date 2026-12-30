@@ -53,6 +53,7 @@ export interface EntityPickerProps {
   "aria-invalid"?: boolean;
   "aria-describedby"?: string;
   "aria-labelledby"?: string;
+  "data-testid"?: string;
   /** Override the data source (e.g. a mixed user/agent actor directory). */
   load?: (input: PickerLoadInput) => Promise<PickerPage>;
   /** Override single-value resolution for saved ids. */
@@ -63,6 +64,16 @@ export interface EntityPickerProps {
   ) => Promise<PickerOption | null>;
   /** Prefix for generated DOM ids; defaults to a React id. */
   idPrefix?: string;
+  /** Extra cache-key fragment for loaders whose backing data changes independently. */
+  cacheKey?: string;
+}
+
+function usePickerAccountId(): string | null {
+  try {
+    return useAuthStore((s) => s.user?.id ?? null);
+  } catch {
+    return null;
+  }
 }
 
 function useDebouncedQuery(raw: string, composing: boolean): string {
@@ -108,9 +119,11 @@ export function EntityPicker(props: EntityPickerProps) {
     "aria-invalid": ariaInvalid,
     "aria-describedby": ariaDescribedBy,
     "aria-labelledby": ariaLabelledBy,
+    "data-testid": dataTestId,
     load,
     resolve,
     clearable = true,
+    cacheKey,
   } = props;
   const multiple = props.multiple ?? false;
   const required = props.required ?? false;
@@ -133,7 +146,7 @@ export function EntityPicker(props: EntityPickerProps) {
     return list.filter((item): item is EntityPickerValue => !!item && !!item.id);
   }, [props.value]);
 
-  const accountId = useAuthStore((s) => s.user?.id ?? null);
+  const accountId = usePickerAccountId();
   const tenantId = scope?.tenantId ?? null;
   const wsId = scope?.workspaceId ?? workspaceId ?? null;
   const debouncedQ = useDebouncedQuery(search, composing);
@@ -154,6 +167,7 @@ export function EntityPicker(props: EntityPickerProps) {
         filters,
         q: debouncedQ,
         limit: PICKER_DEFAULT_LIMIT,
+        ...(cacheKey ? { cacheKey } : {}),
       }),
       "infinite",
     ],
@@ -212,6 +226,7 @@ export function EntityPicker(props: EntityPickerProps) {
           filters,
           q: selection.id,
           limit: 50,
+          ...(cacheKey ? { cacheKey: `${cacheKey}:resolve` } : {}),
         }),
         "resolve",
         selection.id.toLowerCase(),
@@ -262,7 +277,7 @@ export function EntityPicker(props: EntityPickerProps) {
     setSearch("");
     setComposing(false);
     if (restoreFocus) {
-      window.requestAnimationFrame(() => triggerRef.current?.focus());
+      triggerRef.current?.focus();
     }
   }, []);
 
@@ -508,6 +523,7 @@ export function EntityPicker(props: EntityPickerProps) {
             aria-describedby={ariaDescribedBy}
             aria-label={ariaLabel}
             aria-labelledby={ariaLabelledBy}
+            data-testid={dataTestId}
             aria-disabled={disabled || undefined}
             onKeyDown={handleTriggerKeyDown}
             className={cn(

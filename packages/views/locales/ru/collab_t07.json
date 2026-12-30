@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "Для ссылок исправлений пока нет надёжного источника; существующие ссылки сохраняются как недоступные."
   },
   "execution": {
     "master_readonly_badge": "Мастер требований (только чтение)",

@@ -30,6 +30,8 @@ import {
   TableRow,
 } from "@multica/ui/components/ui/table";
 import {
+  COLLAB_AUDIT_ACTIONS,
+  COLLAB_AUDIT_ACTION_PREFIXES,
   COLLAB_AUDIT_CATEGORIES,
   COLLAB_AUDIT_RESULTS,
   formatTimestamp,
@@ -46,6 +48,7 @@ import {
 import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useT } from "../../i18n";
 import { EmptyBlock, PageHeader } from "../../tenant/shared";
+import { EntityPicker, OpenCombobox, pickedId, pickerScopeFromIds } from "../pickers";
 import {
   CollabErrorNotice,
   CollabLoading,
@@ -175,7 +178,10 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
     () => ({ wsId: workspaceId, tenantId, projectId }),
     [workspaceId, tenantId, projectId],
   );
-
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
   const queryInput = React.useMemo<CollabAuditInput>(
     () => ({
       category: filters.category || undefined,
@@ -212,6 +218,22 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
       return 0;
     });
   }, [query.data]);
+
+  const actionSuggestions = React.useMemo(() => {
+    const seen = new Set<string>();
+    const values: string[] = [];
+    const add = (raw: string | undefined) => {
+      const value = (raw ?? "").trim();
+      if (!value || seen.has(value)) return;
+      seen.add(value);
+      values.push(value);
+    };
+    add(filters.action);
+    for (const action of COLLAB_AUDIT_ACTIONS) add(action);
+    for (const prefix of COLLAB_AUDIT_ACTION_PREFIXES) add(prefix);
+    for (const record of loadedRecords) add(record.action);
+    return values;
+  }, [filters.action, loadedRecords]);
 
   const filteredRecords = React.useMemo(
     () => filterAuditRecords(loadedRecords, filters),
@@ -343,28 +365,43 @@ export function CollabAuditView({ workspaceId, projectId }: CollabAuditViewProps
             />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-audit-action">{t(($) => $.audit.filters.action)}</Label>
-              <Input
+              <OpenCombobox
                 id="collab-audit-action"
+                aria-label={t(($) => $.audit.filters.action)}
                 value={filters.action}
-                onChange={(event) => updateFilter("action", event.target.value)}
-                autoComplete="off"
+                options={actionSuggestions}
+                onChange={(next) =>
+                  updateFilter("action", typeof next === "string" ? next : next[0] ?? "")
+                }
               />
             </div>
             <AuditFilterSelect
               id="collab-audit-actor-type"
               label={t(($) => $.audit.filters.actorType)}
               value={filters.actorType || ALL}
-              onChange={(value) => updateFilter("actorType", value === ALL ? "" : value)}
+              onChange={(value) => {
+                const next = value === ALL ? "" : value;
+                setFilters((current) => ({
+                  ...current,
+                  actorType: next,
+                  actorId: next === current.actorType ? current.actorId : "",
+                }));
+              }}
               options={actorTypeOptions}
             />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-audit-actor-id">{t(($) => $.audit.filters.actorId)}</Label>
-              <Input
+              <EntityPicker
                 id="collab-audit-actor-id"
-                value={filters.actorId}
-                onChange={(event) => updateFilter("actorId", event.target.value)}
+                idPrefix="collab-audit-actor"
+                kind="audit_actor"
+                filters={filters.actorType ? { auditActorType: filters.actorType } : undefined}
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={filters.actorId ? { kind: "audit_actor", id: filters.actorId } : null}
+                onChange={(next) => updateFilter("actorId", pickedId(next))}
+                aria-label={t(($) => $.audit.filters.actorId)}
                 placeholder={t(($) => $.audit.filters.actorIdPlaceholder)}
-                autoComplete="off"
               />
             </div>
             <AuditFilterSelect

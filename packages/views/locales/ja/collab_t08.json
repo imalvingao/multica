@@ -39,7 +39,7 @@
     "baseline_label": "要件ベースライン",
     "baseline_placeholder": "ベースラインを選択",
     "baseline_required_field": "要件ベースラインを選択してください",
-    "baseline_load_error": "ベースラインを読み込めませんでした。ベースライン ID を手動で入力してください。",
+    "baseline_load_error": "Could not load baselines. Try again.",
     "baseline_manual_hint": "既存のベースライン ID を入力",
     "baseline_required": "エピックには要件ベースラインが必要です",
     "owner_label": "担当者",

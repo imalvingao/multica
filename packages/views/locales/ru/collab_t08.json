@@ -39,7 +39,7 @@
     "baseline_label": "Базовая линия требований",
     "baseline_placeholder": "Выберите базовую линию",
     "baseline_required_field": "Выберите базовую линию требований",
-    "baseline_load_error": "Не удалось загрузить базовые линии. Введите ID вручную.",
+    "baseline_load_error": "Could not load baselines. Try again.",
     "baseline_manual_hint": "Введите существующий ID базовой линии",
     "baseline_required": "Эпику нужна базовая линия требований",
     "owner_label": "Ответственный",

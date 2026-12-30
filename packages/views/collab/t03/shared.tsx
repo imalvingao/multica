@@ -2,8 +2,8 @@
 
 import { getActiveLocale } from "../../i18n/locale-state";
 
-import { useCallback, useId, useState, type ReactNode } from "react";
-import { AlertCircle, LoaderCircle, RefreshCw } from "@multica/ui/icons";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, LoaderCircle, Plus, RefreshCw, Trash2 } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import {
   AlertDialog,
@@ -42,11 +42,21 @@ import {
   type ChangeDelta,
   type ChangeImpactAssessment,
   type CollabErrorKind,
+  type CollabScope,
   type Proof,
   type ProofType,
 } from "@multica/core/collab/t03";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
+import {
+  EntityPicker,
+  OpenCombobox,
+  multiValue,
+  pickedId,
+  pickedIds,
+  pickerScopeFromIds,
+} from "../pickers";
+import { useCollabQueryContext } from "./context";
 
 type LooseI18n = {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -494,16 +504,172 @@ export function validateSnapshotForm(state: SnapshotFormState): SnapshotFormFiel
   return missing;
 }
 
+interface SnapshotRoleRow {
+  role: string;
+  users: string[];
+}
+
+function snapshotRoleRows(value: string): SnapshotRoleRow[] {
+  return parseRolesInput(value).map((entry) =>
+    typeof entry === "string"
+      ? { role: entry, users: [] }
+      : { role: entry.role, users: [...(entry.users ?? [])] },
+  );
+}
+
+function formatSnapshotRoleRows(rows: SnapshotRoleRow[]): string {
+  return rows
+    .filter((row) => row.role.trim())
+    .map((row) => {
+      const role = row.role.trim();
+      return row.users.length > 0 ? `${role}: ${row.users.join(", ")}` : role;
+    })
+    .join("\n");
+}
+
+function SnapshotRolesEditor({
+  value,
+  onChange,
+  idPrefix,
+  scope,
+  disabled,
+  roleOptions,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  idPrefix: string;
+  scope?: CollabScope;
+  disabled?: boolean;
+  roleOptions?: string[];
+}) {
+  const { t } = useT("collab_t03");
+  const ctx = useCollabQueryContext();
+  const effectiveScope = scope ?? ctx.scope;
+  const workspaceId = effectiveScope.workspace_id || ctx.workspaceId;
+  const pickerScope = pickerScopeFromIds(
+    effectiveScope.tenant_id || ctx.scope.tenant_id,
+    workspaceId,
+    effectiveScope.project_id,
+  );
+  const blankRow = (): SnapshotRoleRow => ({ role: "", users: [] });
+  const [rows, setRows] = useState<SnapshotRoleRow[]>(() => {
+    const parsed = snapshotRoleRows(value);
+    return parsed.length > 0 ? parsed : [blankRow()];
+  });
+  const lastEmitted = useRef(value);
+  useEffect(() => {
+    if (value === lastEmitted.current) return;
+    lastEmitted.current = value;
+    const parsed = snapshotRoleRows(value);
+    setRows(parsed.length > 0 ? parsed : [blankRow()]);
+  }, [value]);
+
+  const roleSuggestions = Array.from(
+    new Set(
+      [...(roleOptions ?? []), ...rows.map((row) => row.role.trim())]
+        .map((role) => role.trim())
+        .filter(Boolean),
+    ),
+  );
+
+  const apply = (next: SnapshotRoleRow[]) => {
+    setRows(next);
+    const formatted = formatSnapshotRoleRows(next);
+    lastEmitted.current = formatted;
+    onChange(formatted);
+  };
+
+  const updateRow = (index: number, patch: Partial<SnapshotRoleRow>) => {
+    apply(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const removeRow = (index: number) => {
+    const next = rows.filter((_, i) => i !== index);
+    apply(next.length > 0 ? next : [blankRow()]);
+  };
+
+  const addRow = () => {
+    setRows([...rows, blankRow()]);
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      {rows.map((row, index) => (
+        <div key={index} className="flex flex-col gap-2 sm:flex-row sm:items-start">
+          <div className="min-w-0 flex-1">
+            <OpenCombobox
+              id={`${idPrefix}-role-${index}`}
+              aria-label={t(($) => $.rolesEditor.role)}
+              placeholder={t(($) => $.fields.roles_placeholder)}
+              value={row.role}
+              options={roleSuggestions}
+              disabled={disabled}
+              onChange={(next) => {
+                const role = typeof next === "string" ? next : next[0] ?? "";
+                updateRow(index, { role });
+              }}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <EntityPicker
+              id={`${idPrefix}-role-${index}-users`}
+              idPrefix={`${idPrefix}-role-${index}-users`}
+              kind="user"
+              multiple
+              scope={pickerScope}
+              workspaceId={workspaceId}
+              value={multiValue("user", row.users)}
+              onChange={(next) => updateRow(index, { users: pickedIds(next) })}
+              disabled={disabled || !row.role.trim()}
+              aria-label={t(($) => $.rolesEditor.users)}
+              placeholder={t(($) => $.rolesEditor.usersPlaceholder)}
+            />
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => removeRow(index)}
+            disabled={disabled}
+            aria-label={t(($) => $.rolesEditor.removeRole)}
+            className="shrink-0"
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={addRow}
+          disabled={disabled}
+        >
+          <Plus />
+          {t(($) => $.rolesEditor.addRole)}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function SnapshotForm({
   value,
   onChange,
   idPrefix,
   errors,
+  scope,
+  priorityOptions,
+  roleOptions,
 }: {
   value: SnapshotFormState;
   onChange: (next: SnapshotFormState) => void;
   idPrefix: string;
   errors?: SnapshotFormField[];
+  scope?: CollabScope;
+  priorityOptions?: string[];
+  roleOptions?: string[];
 }) {
   const { t } = useT("collab_t03");
   const label = useCollabLabel();
@@ -547,6 +713,13 @@ export function SnapshotForm({
       {fieldError(field)}
     </div>
   );
+  const prioritySuggestions = Array.from(
+    new Set(
+      [...(priorityOptions ?? []), value.priority]
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
   return (
     <div className="flex flex-col gap-4">
       {textareaField("goal", "goal", t(($) => $.fields.goal), undefined, 3)}
@@ -559,9 +732,29 @@ export function SnapshotForm({
         t(($) => $.common.one_per_line),
         3,
       )}
-      {inputField("priority", "priority", t(($) => $.fields.priority))}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${idPrefix}-priority`}>{t(($) => $.fields.priority)}</Label>
+        <OpenCombobox
+          id={`${idPrefix}-priority`}
+          value={value.priority}
+          options={prioritySuggestions}
+          onChange={(next) => set("priority", typeof next === "string" ? next : next[0] ?? "")}
+          aria-invalid={missing.has("priority") ? true : undefined}
+        />
+        {fieldError("priority")}
+      </div>
       {textareaField("constraints", "constraints", t(($) => $.fields.constraints), t(($) => $.common.one_per_line), 2)}
-      {textareaField("roles", "roles", t(($) => $.fields.roles), t(($) => $.fields.roles_placeholder), 2)}
+      <div className="flex flex-col gap-1.5">
+        <Label>{t(($) => $.fields.roles)}</Label>
+        <SnapshotRolesEditor
+          value={value.roles}
+          onChange={(next) => set("roles", next)}
+          idPrefix={`${idPrefix}-roles`}
+          scope={scope}
+          roleOptions={roleOptions}
+        />
+        {fieldError("roles")}
+      </div>
       {textareaField(
         "dependency_risks",
         "dependency_risks",
@@ -794,31 +987,73 @@ export function ImpactForm({
   value,
   onChange,
   idPrefix,
+  scope,
+  requirementId,
+  snapshotCriteria = [],
 }: {
   value: ImpactFormState;
   onChange: (next: ImpactFormState) => void;
   idPrefix: string;
+  scope?: CollabScope;
+  requirementId?: string;
+  snapshotCriteria?: string[];
 }) {
   const { t } = useT("collab_t03");
+  const ctx = useCollabQueryContext();
+  const effectiveScope = scope ?? ctx.scope;
+  const workspaceId = effectiveScope.workspace_id || ctx.workspaceId;
+  const pickerScope = pickerScopeFromIds(
+    effectiveScope.tenant_id || ctx.scope.tenant_id,
+    workspaceId,
+    effectiveScope.project_id,
+  );
   const set = (key: keyof ImpactFormState, next: string) => onChange({ ...value, [key]: next });
-  const listFields: { key: Exclude<keyof ImpactFormState, "affected_duration">; label: string }[] = [
-    { key: "affected_acceptance_criteria", label: t(($) => $.changes.affected_acceptance_criteria) },
-    { key: "affected_epics", label: t(($) => $.changes.affected_epics) },
-    { key: "affected_stories", label: t(($) => $.changes.affected_stories) },
-    { key: "affected_iterations", label: t(($) => $.changes.affected_iterations) },
-    { key: "affected_versions", label: t(($) => $.changes.affected_versions) },
+  const entityFields: {
+    key: "affected_epics" | "affected_stories" | "affected_iterations" | "affected_versions";
+    label: string;
+    kind: "epic" | "story" | "iteration" | "release";
+  }[] = [
+    { key: "affected_epics", label: t(($) => $.changes.affected_epics), kind: "epic" },
+    { key: "affected_stories", label: t(($) => $.changes.affected_stories), kind: "story" },
+    { key: "affected_iterations", label: t(($) => $.changes.affected_iterations), kind: "iteration" },
+    { key: "affected_versions", label: t(($) => $.changes.affected_versions), kind: "release" },
   ];
+  void requirementId;
   return (
     <div className="flex flex-col gap-3">
-      {listFields.map(({ key, label }) => (
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${idPrefix}-affected_acceptance_criteria`}>
+          {t(($) => $.changes.affected_acceptance_criteria)}
+        </Label>
+        <OpenCombobox
+          id={`${idPrefix}-affected_acceptance_criteria`}
+          aria-label={t(($) => $.changes.affected_acceptance_criteria)}
+          multiple
+          value={splitLines(value.affected_acceptance_criteria)}
+          options={snapshotCriteria}
+          placeholder={t(($) => $.common.one_per_line)}
+          onChange={(next) =>
+            set(
+              "affected_acceptance_criteria",
+              Array.isArray(next) ? next.join("\n") : next,
+            )
+          }
+        />
+      </div>
+      {entityFields.map(({ key, label, kind }) => (
         <div key={key} className="flex flex-col gap-1.5">
           <Label htmlFor={`${idPrefix}-${key}`}>{label}</Label>
-          <Textarea
+          <EntityPicker
             id={`${idPrefix}-${key}`}
-            value={value[key]}
-            onChange={(event) => set(key, event.target.value)}
+            idPrefix={`${idPrefix}-${key}`}
+            kind={kind}
+            multiple
+            scope={pickerScope}
+            workspaceId={workspaceId}
+            value={multiValue(kind, splitLines(value[key]))}
+            onChange={(next) => set(key, pickedIds(next).join("\n"))}
+            aria-label={label}
             placeholder={t(($) => $.common.one_per_line)}
-            rows={2}
           />
         </div>
       ))}
@@ -853,6 +1088,12 @@ export function RequirementLookup({
   onSubmit: (requirementId: string) => void;
 }) {
   const { t } = useT("collab_t03");
+  const ctx = useCollabQueryContext();
+  const pickerScope = pickerScopeFromIds(
+    ctx.scope.tenant_id,
+    ctx.workspaceId,
+    ctx.scope.project_id,
+  );
   const [value, setValue] = useState(initialValue);
   const [error, setError] = useState(false);
   const inputId = useId();
@@ -872,13 +1113,19 @@ export function RequirementLookup({
     >
       <div className="flex flex-1 flex-col gap-1.5">
         <Label htmlFor={inputId}>{t(($) => $.common.requirement_id)}</Label>
-        <Input
+        <EntityPicker
           id={inputId}
-          value={value}
-          onChange={(event) => {
-            setValue(event.target.value);
-            if (error && event.target.value.trim()) setError(false);
+          idPrefix={inputId}
+          kind="requirement"
+          scope={pickerScope}
+          workspaceId={ctx.workspaceId}
+          value={value ? { kind: "requirement", id: value } : null}
+          onChange={(next) => {
+            const id = pickedId(next);
+            setValue(id);
+            if (error && id.trim()) setError(false);
           }}
+          aria-label={t(($) => $.common.requirement_id)}
           placeholder={t(($) => $.common.requirement_placeholder)}
           aria-invalid={error ? true : undefined}
         />

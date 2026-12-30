@@ -43,10 +43,12 @@ import {
   collabEventsQueryFromServerFilters,
   type CollabScope,
 } from "@multica/core/collab/t06/queries";
+import type { PickerFilters, PickerKind } from "@multica/core/collab/pickers";
 import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useT } from "../../i18n";
 import { useOptionalNavigation } from "../../navigation";
 import { EmptyBlock, PageHeader } from "../../tenant/shared";
+import { EntityPicker, pickedId, pickerScopeFromIds } from "../pickers";
 import { EventDetailPanel, EventTimelineList } from "./event-timeline";
 import {
   CollabErrorNotice,
@@ -128,6 +130,33 @@ function FilterSelect({
   );
 }
 
+function entityPickerConfig(entityType: string): { kind: PickerKind; filters?: PickerFilters } {
+  switch (entityType) {
+    case "requirement":
+    case "epic":
+    case "story":
+    case "iteration":
+    case "release":
+    case "baseline":
+    case "issue":
+      return { kind: entityType };
+    default:
+      return {
+        kind: "event_entity",
+        filters: entityType ? { eventEntityType: entityType } : undefined,
+      };
+  }
+}
+
+function actorPickerConfig(actorType: string): { kind: PickerKind; filters?: PickerFilters } {
+  if (actorType === "user") return { kind: "user" };
+  if (actorType === "agent") return { kind: "agent" };
+  return {
+    kind: "event_actor",
+    filters: actorType ? { eventActorType: actorType } : undefined,
+  };
+}
+
 export interface CollabHistoryViewProps {
   workspaceId: string;
   projectId?: string;
@@ -164,6 +193,12 @@ export function CollabHistoryView({
     () => ({ wsId: workspaceId, tenantId, projectId }),
     [workspaceId, tenantId, projectId],
   );
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
+  const entityConfig = entityPickerConfig(filters.entityType);
+  const actorConfig = actorPickerConfig(filters.actorType);
 
   const serverInput = React.useMemo(
     () => ({ ...historyServerFilters(filters), limit: PAGE_SIZE }),
@@ -352,17 +387,30 @@ export function CollabHistoryView({
               id="collab-history-entity-type"
               label={t(($) => $.filters.entityType)}
               value={filters.entityType || ALL}
-              onChange={(value) => updateFilter("entityType", value === ALL ? "" : value)}
+              onChange={(value) => {
+                const next = value === ALL ? "" : value;
+                setFilters((current) => ({
+                  ...current,
+                  entityType: next,
+                  entityId: next === current.entityType ? current.entityId : "",
+                }));
+              }}
               options={entityTypeOptions}
             />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-history-entity-id">{t(($) => $.filters.entityId)}</Label>
-              <Input
+              <EntityPicker
+                key={entityConfig.kind}
                 id="collab-history-entity-id"
-                value={filters.entityId}
-                onChange={(event) => updateFilter("entityId", event.target.value)}
+                idPrefix="collab-history-entity"
+                kind={entityConfig.kind}
+                filters={entityConfig.filters}
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={filters.entityId ? { kind: entityConfig.kind, id: filters.entityId } : null}
+                onChange={(next) => updateFilter("entityId", pickedId(next))}
+                aria-label={t(($) => $.filters.entityId)}
                 placeholder={t(($) => $.filters.entityIdPlaceholder)}
-                autoComplete="off"
               />
             </div>
             <FilterSelect
@@ -376,17 +424,30 @@ export function CollabHistoryView({
               id="collab-history-actor-type"
               label={t(($) => $.filters.actorType)}
               value={filters.actorType || ALL}
-              onChange={(value) => updateFilter("actorType", value === ALL ? "" : value)}
+              onChange={(value) => {
+                const next = value === ALL ? "" : value;
+                setFilters((current) => ({
+                  ...current,
+                  actorType: next,
+                  actorId: next === current.actorType ? current.actorId : "",
+                }));
+              }}
               options={actorTypeOptions}
             />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-history-actor-id">{t(($) => $.filters.actorId)}</Label>
-              <Input
+              <EntityPicker
+                key={actorConfig.kind}
                 id="collab-history-actor-id"
-                value={filters.actorId}
-                onChange={(event) => updateFilter("actorId", event.target.value)}
+                idPrefix="collab-history-actor"
+                kind={actorConfig.kind}
+                filters={actorConfig.filters}
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={filters.actorId ? { kind: actorConfig.kind, id: filters.actorId } : null}
+                onChange={(next) => updateFilter("actorId", pickedId(next))}
+                aria-label={t(($) => $.filters.actorId)}
                 placeholder={t(($) => $.filters.actorIdPlaceholder)}
-                autoComplete="off"
               />
             </div>
             <FilterSelect

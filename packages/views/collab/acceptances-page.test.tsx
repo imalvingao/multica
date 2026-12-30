@@ -33,6 +33,41 @@ const REQ_OTHER = "44444444-4444-4444-8444-444444444444";
 const AGENT_ID = "00000000-0000-4000-8000-000000000777";
 const SCOPE = makeCollabScope("workspace", "t1", "ws1");
 
+const pickerFixtures = vi.hoisted(() => ({
+  options: [
+    { kind: "requirement", id: "33333333-3333-4333-8333-333333333333", label: "Checkout flow", hint: "feature · draft" },
+    { kind: "requirement", id: "44444444-4444-4444-8444-444444444444", label: "Other requirement", hint: "feature · draft" },
+    { kind: "user", id: "00000000-0000-4000-8000-000000000001", label: "QA User", hint: "qa@example.test" },
+    { kind: "user", id: "00000000-0000-4000-8000-000000000002", label: "Reviewer", hint: "reviewer@example.test" },
+    { kind: "user", id: "11111111-1111-4111-8111-111111111111", label: "Owner", hint: "owner@example.test" },
+    { kind: "user", id: "22222222-2222-4222-8222-222222222222", label: "Creator", hint: "creator@example.test" },
+  ] as Array<{ kind: string; id: string; label: string; hint?: string }>,
+}));
+
+vi.mock("@multica/core/collab/pickers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multica/core/collab/pickers")>();
+  const find = (kind: string, id: string) =>
+    pickerFixtures.options.find(
+      (item) => item.kind === kind && item.id.toLowerCase() === id.toLowerCase(),
+    ) ?? null;
+  return {
+    ...actual,
+    loadPickerPage: async (kind: string, input: { q?: string | null }) => {
+      const q = (input.q ?? "").trim().toLowerCase();
+      const items = pickerFixtures.options.filter(
+        (item) =>
+          item.kind === kind &&
+          (!q ||
+            item.label.toLowerCase().includes(q) ||
+            item.id.toLowerCase().includes(q) ||
+            (item.hint ?? "").toLowerCase().includes(q)),
+      );
+      return { items, nextCursor: null };
+    },
+    resolvePickerOption: async (kind: string, id: string) => find(kind, id),
+  };
+});
+
 const holders = vi.hoisted(() => ({
   acceptance: null as MockCollabAcceptanceApi | null,
   gates: null as MockCollabGateApi | null,
@@ -184,6 +219,16 @@ function rowWithText(text: string): HTMLElement {
   );
   if (rows.size !== 1) throw new Error(`Expected one row for ${text}, got ${rows.size}`);
   return [...rows][0]!;
+}
+
+async function pickEntity(
+  user: ReturnType<typeof userEvent.setup>,
+  trigger: HTMLElement,
+  optionName: RegExp | string,
+) {
+  await user.click(trigger);
+  const option = await screen.findByRole("option", { name: optionName });
+  await user.click(option);
 }
 
 async function closeDialog(
@@ -636,21 +681,20 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
     expect(await within(dialog).findByText("Enter a requirement ID.")).toBeInTheDocument();
 
-    await user.type(within(dialog).getByLabelText("Requirement ID"), "not-a-uuid");
-    await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
-    expect(
-      await within(dialog).findByText("Enter a canonical lowercase requirement UUID."),
-    ).toBeInTheDocument();
-
-    await user.clear(within(dialog).getByLabelText("Requirement ID"));
-    await user.type(within(dialog).getByLabelText("Requirement ID"), REQ_ID);
+    await pickEntity(
+      user,
+      within(dialog).getByLabelText("Requirement ID"),
+      /Checkout flow/,
+    );
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
     expect(
       (await within(dialog).findAllByText(/Stage acceptance requires at least one role or named acceptor\./)).length,
     ).toBeGreaterThan(0);
 
     await user.type(within(dialog).getByLabelText("Acceptance key (optional)"), "qa_round");
-    await user.type(within(dialog).getByLabelText("Roles (optional)"), "qa");
+    const rolesInput = within(dialog).getByLabelText("Roles (optional)");
+    await user.type(rolesInput, "qa");
+    await user.keyboard("{Enter}");
     await user.type(within(dialog).getByLabelText("Acceptance name (optional)"), "New QA round");
     await user.type(within(dialog).getByLabelText("Acceptance criteria (optional)"), "All test suites pass");
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
@@ -670,9 +714,15 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     // Creating the same pending key again surfaces the server INVALID_EDGE error.
     await user.click(screen.getByRole("button", { name: "Start acceptance" }));
     dialog = await screen.findByRole("dialog");
-    await user.type(within(dialog).getByLabelText("Requirement ID"), REQ_ID);
+    await pickEntity(
+      user,
+      within(dialog).getByLabelText("Requirement ID"),
+      /Checkout flow/,
+    );
     await user.type(within(dialog).getByLabelText("Acceptance key (optional)"), "qa_round");
-    await user.type(within(dialog).getByLabelText("Roles (optional)"), "qa");
+    const rolesAgain = within(dialog).getByLabelText("Roles (optional)");
+    await user.type(rolesAgain, "qa");
+    await user.keyboard("{Enter}");
     await user.click(within(dialog).getByRole("button", { name: "Create acceptance round" }));
     expect(
       await within(dialog).findByText(
@@ -708,13 +758,7 @@ describe("CollabAcceptancesPage workbench, details and decisions", () => {
     const flowInput = screen.getByLabelText("Requirement ID");
     await user.click(screen.getByRole("button", { name: "Load progress" }));
     expect(await screen.findByText("Enter a requirement ID.")).toBeInTheDocument();
-    await user.type(flowInput, "bad");
-    await user.click(screen.getByRole("button", { name: "Load progress" }));
-    expect(
-      await screen.findByText("Enter a canonical lowercase requirement UUID."),
-    ).toBeInTheDocument();
-    await user.clear(flowInput);
-    await user.type(flowInput, REQ_ID);
+    await pickEntity(user, flowInput, /Checkout flow/);
     await user.click(screen.getByRole("button", { name: "Load progress" }));
 
     expect(await screen.findByText("Default S1–S5 flow")).toBeInTheDocument();

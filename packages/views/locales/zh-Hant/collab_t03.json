@@ -414,5 +414,12 @@
     "change_closed": "變更請求已關閉",
     "transitioned": "需求狀態已更新",
     "latest_loaded": "已載入最新版本，請核對更新後的內容後重試。"
+  },
+  "rolesEditor": {
+    "role": "角色",
+    "users": "人員",
+    "usersPlaceholder": "選擇人員",
+    "addRole": "新增角色",
+    "removeRole": "移除角色"
   }
 }

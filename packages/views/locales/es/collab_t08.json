@@ -39,7 +39,7 @@
     "baseline_label": "Línea base de requisitos",
     "baseline_placeholder": "Selecciona una línea base",
     "baseline_required_field": "Selecciona una línea base de requisitos",
-    "baseline_load_error": "No se pudieron cargar las líneas base. Introduce un ID de línea base manualmente.",
+    "baseline_load_error": "Could not load baselines. Try again.",
     "baseline_manual_hint": "Usa un ID de línea base existente",
     "baseline_required": "Una épica requiere una línea base de requisitos",
     "owner_label": "Responsable",

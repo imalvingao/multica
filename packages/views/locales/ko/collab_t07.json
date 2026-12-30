@@ -218,7 +218,8 @@
       "cancelled": "Cancelled"
     },
     "name_hint": "Optional. Up to 200 characters.",
-    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist."
+    "references_filter_hint": "Only readable parent and content references are displayed. Replacing content is rejected when hidden references exist.",
+    "content_fix_unavailable": "수정 참조에는 아직 신뢰할 수 있는 소스가 없으며 기존 참조는 사용 불가로 유지됩니다."
   },
   "execution": {
     "master_readonly_badge": "요구 마스터(읽기 전용)",

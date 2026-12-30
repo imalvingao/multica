@@ -34,6 +34,7 @@ import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useT } from "../../i18n";
 import { useOptionalNavigation } from "../../navigation";
 import { EmptyBlock, PageHeader } from "../../tenant/shared";
+import { EntityPicker, pickedId, pickerScopeFromIds } from "../pickers";
 import {
   CollabErrorNotice,
   CollabLoading,
@@ -92,6 +93,11 @@ export function CollabContextView({
     () => ({ wsId: workspaceId, tenantId, projectId }),
     [workspaceId, tenantId, projectId],
   );
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromIds(tenantId, workspaceId, projectId),
+    [tenantId, workspaceId, projectId],
+  );
+  const pickerAsOf = React.useMemo(() => asOfIso(asOfInput), [asOfInput]);
 
   const query = useQuery({
     ...collabContextOptions(scope, applied),
@@ -158,12 +164,17 @@ export function CollabContextView({
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] lg:items-end">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="collab-context-task-id">{t(($) => $.filters.taskId)}</Label>
-              <Input
+              <EntityPicker
                 id="collab-context-task-id"
-                value={taskIdInput}
-                onChange={(event) => setTaskIdInput(event.target.value)}
+                idPrefix="collab-context-task"
+                kind="context_task"
+                filters={pickerAsOf ? { asOf: pickerAsOf } : undefined}
+                scope={pickerScope}
+                workspaceId={workspaceId}
+                value={taskIdInput ? { kind: "context_task", id: taskIdInput } : null}
+                onChange={(next) => setTaskIdInput(pickedId(next))}
+                aria-label={t(($) => $.filters.taskId)}
                 placeholder={t(($) => $.filters.taskIdPlaceholder)}
-                autoComplete="off"
               />
             </div>
             <div className="flex flex-col gap-1.5">

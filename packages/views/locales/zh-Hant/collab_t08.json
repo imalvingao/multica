@@ -39,7 +39,7 @@
     "baseline_label": "需求基線",
     "baseline_placeholder": "選擇需求基線",
     "baseline_required_field": "請選擇需求基線",
-    "baseline_load_error": "無法載入基線清單，請手動輸入基線 ID。",
+    "baseline_load_error": "無法載入基線列表，請重試。",
     "baseline_manual_hint": "輸入既有基線 ID",
     "baseline_required": "史詩必須關聯需求基線",
     "owner_label": "負責人",
