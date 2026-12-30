@@ -52,7 +52,9 @@ export interface SplitTreeEditorProps {
   onIncludeChildrenChange?: (includeChildren: boolean) => void;
   editable?: boolean;
   issues?: SplitValidationIssue[];
-  solutionOptions?: Array<{ id: string; name: string }>;
+  solutionOptions?: Array<{ id: string; name: string; disabled?: boolean }>;
+  /** Fixed solution references bound to newly added story nodes (e.g. epic split). */
+  defaultSolutionRefs?: string[];
   onCascadeDelete?: (removedCount: number) => void;
   onRegenerate?: () => void;
   regenerating?: boolean;
@@ -105,6 +107,7 @@ export function SplitTreeEditor({
   editable = true,
   issues = [],
   solutionOptions = [],
+  defaultSolutionRefs = [],
   onCascadeDelete,
   onRegenerate,
   regenerating = false,
@@ -174,6 +177,13 @@ export function SplitTreeEditor({
         : [...current, actorId]
       : current.filter((id) => id !== actorId);
     patchFields({ followers: next });
+  }
+
+  function addFieldsForKind(kind: SplitKind): Partial<SplitNodeFields> | undefined {
+    if (kind === "story" && defaultSolutionRefs.length > 0) {
+      return { solution_refs: [...defaultSolutionRefs] };
+    }
+    return undefined;
   }
 
   function toggleSolution(id: string, checked: boolean) {
@@ -282,7 +292,14 @@ export function SplitTreeEditor({
             size="sm"
             variant="outline"
             disabled={!editable || state.nodes.length >= SPLIT_MAX_NODES}
-            onClick={() => apply({ type: "add_root", sourceKind, existingPrimaryId })}
+            onClick={() =>
+              apply({
+                type: "add_root",
+                sourceKind,
+                existingPrimaryId,
+                defaultFields: addFieldsForKind(rootKind),
+              })
+            }
             data-testid="split-add-root"
           >
             {t(($) => $.tree.empty_action)}
@@ -293,7 +310,13 @@ export function SplitTreeEditor({
             variant="outline"
             disabled={!editable || !selected || state.nodes.length >= SPLIT_MAX_NODES}
             onClick={() => {
-              if (selected) apply({ type: "add_sibling", nodeId: selected.local_id });
+              if (selected) {
+                apply({
+                  type: "add_sibling",
+                  nodeId: selected.local_id,
+                  defaultFields: addFieldsForKind(selected.kind),
+                });
+              }
             }}
             data-testid="split-add-sibling"
           >
@@ -306,7 +329,12 @@ export function SplitTreeEditor({
             disabled={!editable || !selected || !canAddChild}
             onClick={() => {
               if (selected) {
-                apply({ type: "add_child", nodeId: selected.local_id, includeChildren });
+                apply({
+                  type: "add_child",
+                  nodeId: selected.local_id,
+                  includeChildren,
+                  defaultFields: addFieldsForKind(childKindOf(selected.kind) ?? "story"),
+                });
               }
             }}
             data-testid="split-add-child"
@@ -626,7 +654,11 @@ export function SplitTreeEditor({
                     <label key={option.id} className="flex items-center gap-2 text-caption">
                       <Checkbox
                         checked={selected.fields.solution_refs.includes(option.id)}
-                        disabled={!editable}
+                        disabled={
+                          !editable ||
+                          (option.disabled === true &&
+                            !selected.fields.solution_refs.includes(option.id))
+                        }
                         onCheckedChange={(checked) => toggleSolution(option.id, checked === true)}
                       />
                       <span>{option.name}</span>

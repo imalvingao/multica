@@ -220,5 +220,31 @@
     "PORT_UNAVAILABLE": "服务暂时不可用，可安全重试同一请求。",
     "NETWORK": "网络不可用，改动已保留以便恢复。",
     "GENERIC": "操作失败，请重试。"
+  },
+  "solution": {
+    "lock_title": "锁定的方案版本",
+    "lock_hint": "从本史诗创建的故事会绑定这些固定的方案版本。",
+    "lock_none": "本史诗尚未设置生效方案版本。",
+    "type_product": "产品",
+    "type_tech": "技术",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "非当前版本",
+    "unknown_ref": "引用 {{id}}（未列出的版本）",
+    "snapshot": "来源快照",
+    "change_title": "方案版本已变更",
+    "change_hint": "来源快照已切换到新的方案版本。当前草稿存在冲突，必须重审后才能确认。",
+    "change_product": "产品方案：{{before}} → {{after}}",
+    "change_tech": "技术方案：{{before}} → {{after}}",
+    "change_baseline": "基线：{{before}} → {{after}}",
+    "change_snapshot": "来源快照：{{before}} → {{after}}",
+    "change_none": "（无）",
+    "old_refs_title": "旧草稿中的引用",
+    "old_refs_hint": "旧引用仍可读；不会静默换版。",
+    "old_refs_empty": "旧草稿没有方案引用。",
+    "ack_label": "我已核对以上差异，同意按当前快照重审此草稿。",
+    "rereview": "按当前版本重审",
+    "rereviewing": "重审中...",
+    "discard_restart": "放弃旧草稿并重新开始",
+    "old_draft_kept": "旧草稿 {{id}} 已保留以便追溯，其引用仍可读。"
   }
 }

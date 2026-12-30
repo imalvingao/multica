@@ -1,6 +1,7 @@
 export * from "./schema";
 export * from "./errors";
 export * from "./tree";
+export * from "./solution-lock";
 export * from "./api";
 export * from "./context";
 export * from "./queries";

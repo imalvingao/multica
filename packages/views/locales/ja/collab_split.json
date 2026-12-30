@@ -220,5 +220,31 @@
     "PORT_UNAVAILABLE": "サービスが一時的に利用できません。安全に再試行できます。",
     "NETWORK": "ネットワークが利用できません。変更は復旧用に保持されました。",
     "GENERIC": "問題が発生しました。再試行してください。"
+  },
+  "solution": {
+    "lock_title": "固定されたソリューション版",
+    "lock_hint": "このエピックから作成するストーリーは、これらの固定されたソリューション版に紐づきます。",
+    "lock_none": "このエピックには有効なソリューション版がまだ設定されていません。",
+    "type_product": "プロダクト",
+    "type_tech": "技術",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "現行版ではありません",
+    "unknown_ref": "参照 {{id}}（一覧にない版）",
+    "snapshot": "ソーススナップショット",
+    "change_title": "ソリューション版が変わりました",
+    "change_hint": "ソーススナップショットが新しいソリューション版に移りました。この下書きは競合しているため、確認する前に再レビューが必要です。",
+    "change_product": "プロダクト案：{{before}} → {{after}}",
+    "change_tech": "技術案：{{before}} → {{after}}",
+    "change_baseline": "ベースライン：{{before}} → {{after}}",
+    "change_snapshot": "ソーススナップショット：{{before}} → {{after}}",
+    "change_none": "（なし）",
+    "old_refs_title": "旧下書きの参照",
+    "old_refs_hint": "旧参照は引き続き閲覧できます。静かに差し替えることはありません。",
+    "old_refs_empty": "旧下書きにはソリューション参照がありません。",
+    "ack_label": "上記の差分を確認し、現在のスナップショットでこの下書きを再レビューします。",
+    "rereview": "現在の版で再レビュー",
+    "rereviewing": "再レビュー中...",
+    "discard_restart": "旧下書きを破棄して最初からやり直す",
+    "old_draft_kept": "旧下書き {{id}} は追跡用に保持され、その参照は引き続き閲覧できます。"
   }
 }

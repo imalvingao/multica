@@ -13,18 +13,24 @@ import {
   SheetTitle,
 } from "@multica/ui/components/ui/sheet";
 import {
+  buildSplitSolutionLock,
   clearSplitCache,
   clearSplitOfflineDraft,
+  collabSplitApi,
   createSplitTreeState,
+  detectSplitSolutionConflict,
   hashSplitTree,
   isSplitConflictError,
   isSplitOfflineError,
   loadSplitOfflineDraft,
   mergeSplitViolations,
   newSplitIdempotencyKey,
+  remapSplitSolutionNodes,
   splitContextKey,
+  splitErrorCode,
   splitKeys,
   toEditableNodes,
+  toWireNodes,
   useCancelSplit,
   useConfirmSplit,
   useCreateSplitBatch,
@@ -41,6 +47,7 @@ import {
   type SplitQueryContext,
   type SplitResultItem,
   type SplitRetryOptions,
+  type SplitSolutionVersionInfo,
   type SplitSourceKind,
   type SplitStep,
   type SplitTreeEditState,
@@ -65,6 +72,10 @@ import {
   useSplitT,
   type SplitT,
 } from "./shared";
+import {
+  SplitSolutionConflictCompare,
+  SplitSolutionLockPanel,
+} from "./solution-lock";
 import { SplitTreeEditor } from "./tree-editor";
 
 export type SplitScopeKind = "tenant" | "workspace" | "project";
@@ -95,7 +106,11 @@ export interface SplitSidebarProps {
   snapshotHash?: string;
   startSteps?: SplitStep[];
   includeChildren?: boolean;
-  solutionOptions?: Array<{ id: string; name: string }>;
+  solutionOptions?: Array<{ id: string; name: string; disabled?: boolean }>;
+  /** Epic solution catalog (active and old versions) for locking and readability. */
+  solutionVersions?: SplitSolutionVersionInfo[];
+  /** Baseline the draft was locked to, when known from the host session. */
+  draftBaselineId?: string | null;
   onOpenTarget?: (item: SplitResultItem) => void;
   resolveTargetHref?: (item: SplitResultItem) => string | undefined;
   onClose?: () => void;
@@ -186,6 +201,8 @@ export function SplitSidebarPanel({
   startSteps,
   includeChildren: includeChildrenProp,
   solutionOptions = [],
+  solutionVersions = [],
+  draftBaselineId = null,
   onOpenTarget,
   resolveTargetHref,
   onCommitted,
@@ -217,6 +234,13 @@ export function SplitSidebarPanel({
   const [conflictRefreshed, setConflictRefreshed] = React.useState(false);
   const [savingForConfirm, setSavingForConfirm] = React.useState(false);
   const [retryingDraft, setRetryingDraft] = React.useState(false);
+  const [snapshotAck, setSnapshotAck] = React.useState(false);
+  const [snapshotConflictError, setSnapshotConflictError] = React.useState<unknown>(null);
+  const [rereviewing, setRereviewing] = React.useState(false);
+  const [oldDraftKept, setOldDraftKept] = React.useState<string | null>(null);
+  const startedManifestRef = React.useRef<
+    Map<string, { refs: string[]; baselineId: string | null; snapshotHash: string }>
+  >(new Map());
   const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
   const contextRef = React.useRef(context);
   contextRef.current = context;
@@ -228,12 +252,61 @@ export function SplitSidebarPanel({
     setConflictError(null);
     setConflictLocal(null);
     setConflictRefreshed(false);
+    setSnapshotAck(false);
+    setSnapshotConflictError(null);
+    setOldDraftKept(null);
   }, [batchIdProp]);
 
   const optionsQuery = useSplitOptions(context, source.kind, source.id);
   const options = optionsQuery.data;
   const batchQuery = useSplitBatch(context, batchId ?? "", { enabled: !!batchId });
   const batch = batchQuery.data ?? createdBatch;
+
+  const solutionLock = React.useMemo(
+    () =>
+      options
+        ? buildSplitSolutionLock({
+            snapshotHash: options.snapshot_hash,
+            baselineId: options.baseline_id,
+            refs: options.prefill.solution_refs,
+            versions: solutionVersions,
+          })
+        : null,
+    [options, solutionVersions],
+  );
+  const draftSolutionRefs = React.useMemo(() => {
+    if (!batch) return [];
+    const seen = new Set<string>();
+    const refs: string[] = [];
+    for (const node of batch.nodes) {
+      for (const id of node.fields.solution_refs ?? []) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        refs.push(id);
+      }
+    }
+    if (refs.length > 0) return refs;
+    return startedManifestRef.current.get(batch.id)?.refs ?? [];
+  }, [batch]);
+  const draftLockedBaseline =
+    (batch ? startedManifestRef.current.get(batch.id)?.baselineId : null) ?? draftBaselineId;
+  const snapshotConflict = React.useMemo(() => {
+    if (!batch || !options) return null;
+    if (batch.status === "committed") return null;
+    if (!batch.snapshot_hash || !options.snapshot_hash) return null;
+    return detectSplitSolutionConflict({
+      draftSnapshotHash: batch.snapshot_hash,
+      currentSnapshotHash: options.snapshot_hash,
+      draftRefs: draftSolutionRefs,
+      currentRefs: options.prefill.solution_refs,
+      draftBaselineId: draftLockedBaseline,
+      currentBaselineId: options.baseline_id,
+      versions: solutionVersions,
+    });
+  }, [batch, options, draftSolutionRefs, draftLockedBaseline, solutionVersions]);
+  const snapshotConflictPending = !!snapshotConflict;
+  const defaultSolutionRefs =
+    source.kind === "epic" ? options?.prefill.solution_refs ?? [] : [];
 
   const createMutation = useCreateSplitBatch(context, retry);
   const saveMutation = useSaveSplitTree(context, batch?.id ?? batchId ?? "", retry);
@@ -334,6 +407,21 @@ export function SplitSidebarPanel({
 
   const conflictPending = !!(conflictLocal && conflictRefreshed && batch);
 
+  async function refreshSnapshotConflict(error: unknown): Promise<void> {
+    setSnapshotConflictError(error);
+    setSnapshotAck(false);
+    await Promise.all([
+      optionsQuery.refetch(),
+      batchId
+        ? queryClient.invalidateQueries({ queryKey: splitKeys.batch(contextRef.current, batchId) })
+        : Promise.resolve(),
+    ]);
+  }
+
+  function isSnapshotChangedError(error: unknown): boolean {
+    return splitErrorCode(error) === "BASELINE_CHANGED";
+  }
+
   function captureConflict(
     error: unknown,
     snapshot?: SplitConflictLocalSnapshot,
@@ -393,13 +481,22 @@ export function SplitSidebarPanel({
     setConflictError(null);
     setConflictLocal(null);
     setConflictRefreshed(false);
+    setSnapshotConflictError(null);
+    setSnapshotAck(false);
+    setOldDraftKept(null);
     try {
       const created = await createMutation.mutateAsync({ input });
+      startedManifestRef.current.set(created.id, {
+        refs: [...(options.prefill.solution_refs ?? [])],
+        baselineId: options.baseline_id ?? null,
+        snapshotHash: options.snapshot_hash,
+      });
       setCreatedBatch(created);
       setBatchId(created.id);
     } catch (error) {
       setActionError(error);
       if (isSplitConflictError(error)) setConflictError(error);
+      if (isSnapshotChangedError(error)) void optionsQuery.refetch();
     }
   }
 
@@ -424,12 +521,13 @@ export function SplitSidebarPanel({
     } catch (error) {
       setActionError(error);
       captureConflict(error);
+      if (isSnapshotChangedError(error)) void refreshSnapshotConflict(error);
       refreshDraft();
     }
   }
 
   async function handleConfirm() {
-    if (!batch) return;
+    if (!batch || snapshotConflictPending) return;
     setActionError(null);
     setConflictError(null);
     try {
@@ -470,6 +568,7 @@ export function SplitSidebarPanel({
     } catch (error) {
       setActionError(error);
       captureConflict(error);
+      if (isSnapshotChangedError(error)) void refreshSnapshotConflict(error);
       refreshDraft();
     }
   }
@@ -537,10 +636,83 @@ export function SplitSidebarPanel({
         includeChildren: draft.includeChildren,
         selectedId: draft.nodes[0]?.local_id ?? null,
       });
+      if (isSnapshotChangedError(error)) void refreshSnapshotConflict(error);
       refreshDraft();
     } finally {
       setRetryingDraft(false);
     }
+  }
+
+  async function handleReReviewSnapshot() {
+    if (!batch || !options || !snapshotConflict || rereviewing) return;
+    setRereviewing(true);
+    setActionError(null);
+    try {
+      const created = await createMutation.mutateAsync({
+        input: {
+          source: { kind: source.kind, id: source.id, rev: options.source_rev },
+          snapshot_hash: options.snapshot_hash,
+          steps: batch.steps,
+          include_children: includeChildren,
+          ...(existingPrimaryId ? { existing_primary_id: existingPrimaryId } : {}),
+        },
+      });
+      const remapped = remapSplitSolutionNodes(treeState.nodes, {
+        refMap: snapshotConflict.refMap,
+        currentActiveRefs: snapshotConflict.currentActiveRefs,
+        versions: solutionVersions,
+      });
+      const saved = await collabSplitApi.putTree(
+        created.id,
+        {
+          nodes: toWireNodes(remapped),
+          steps: created.steps,
+          include_children: includeChildren,
+        },
+        {
+          rev: created.rev,
+          tenantId: context.tenantId,
+          idempotencyKey: newSplitIdempotencyKey(),
+        },
+      );
+      queryClient.setQueryData(splitKeys.batch(contextRef.current, saved.id), saved);
+      clearSplitOfflineDraft(contextRef.current, batch.id);
+      startedManifestRef.current.set(saved.id, {
+        refs: [...(options.prefill.solution_refs ?? [])],
+        baselineId: options.baseline_id ?? null,
+        snapshotHash: options.snapshot_hash,
+      });
+      setOldDraftKept(batch.id);
+      setCreatedBatch(saved);
+      setOriginalNodes(toEditableNodes(saved.nodes));
+      setTreeState(createSplitTreeState(toEditableNodes(saved.nodes)));
+      setSelectedId(saved.nodes[0]?.local_id ?? null);
+      setIncludeChildren(saved.include_children);
+      setConflictLocal(null);
+      setConflictRefreshed(false);
+      setSnapshotConflictError(null);
+      setSnapshotAck(false);
+      setBatchId(saved.id);
+    } catch (error) {
+      setActionError(error);
+      if (isSnapshotChangedError(error)) void refreshSnapshotConflict(error);
+    } finally {
+      setRereviewing(false);
+    }
+  }
+
+  function handleDiscardSnapshotDraft() {
+    if (!batchId) return;
+    clearSplitOfflineDraft(contextRef.current, batchId);
+    setDraft(null);
+    setRestoredNotice(false);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    setSnapshotConflictError(null);
+    setSnapshotAck(false);
+    setActionError(null);
+    setCreatedBatch(null);
+    setBatchId(null);
   }
 
   function handleDiscardDraft() {
@@ -645,8 +817,19 @@ export function SplitSidebarPanel({
         </div>
       </div>
 
+      {solutionLock && (source.kind === "epic" || solutionVersions.length > 0) ? (
+        <SplitSolutionLockPanel lock={solutionLock} />
+      ) : null}
+
       {actionError && !isSplitConflictError(actionError) ? (
         <SplitErrorAlert error={actionError} />
+      ) : null}
+
+      {snapshotConflictError && !snapshotConflictPending ? (
+        <SplitErrorAlert
+          error={snapshotConflictError}
+          onRetry={() => void refreshSnapshotConflict(snapshotConflictError)}
+        />
       ) : null}
 
       {optionsQuery.isLoading && !batch ? (
@@ -775,6 +958,21 @@ export function SplitSidebarPanel({
           ) : null}
           <SplitOfflineRestoredNotice visible={restoredNotice} />
           <SplitOfflineDiscardedNotice visible={discardedNotice} />
+          {oldDraftKept ? (
+            <p className="text-caption text-muted-foreground" data-testid="split-old-draft-kept">
+              {t(($) => $.solution.old_draft_kept, { id: oldDraftKept })}
+            </p>
+          ) : null}
+          {snapshotConflict && batch.status !== "committed" ? (
+            <SplitSolutionConflictCompare
+              conflict={snapshotConflict}
+              acknowledged={snapshotAck}
+              onAcknowledgedChange={setSnapshotAck}
+              onReReview={() => void handleReReviewSnapshot()}
+              onDiscard={handleDiscardSnapshotDraft}
+              busy={rereviewing || createMutation.isPending}
+            />
+          ) : null}
 
           {batch.status === "committed" ? (
             <SplitResultList
@@ -873,8 +1071,14 @@ export function SplitSidebarPanel({
                 includeChildren={includeChildren}
                 onIncludeChildrenChange={(value) => setIncludeChildren(value)}
                 editable={
-                  editableStatus && !savingForConfirm && !confirmMutation.isPending && !conflictPending
+                  editableStatus &&
+                  !savingForConfirm &&
+                  !confirmMutation.isPending &&
+                  !conflictPending &&
+                  !snapshotConflictPending &&
+                  !rereviewing
                 }
+                defaultSolutionRefs={defaultSolutionRefs}
                 issues={issues}
                 solutionOptions={solutionOptions}
                 steps={batch.steps}
@@ -911,7 +1115,9 @@ export function SplitSidebarPanel({
                     !dirty ||
                     saveMutation.isPending ||
                     savingForConfirm ||
-                    conflictPending
+                    conflictPending ||
+                    snapshotConflictPending ||
+                    rereviewing
                   }
                   onClick={() => void handleSave()}
                   data-testid="split-save"
@@ -933,7 +1139,12 @@ export function SplitSidebarPanel({
                 issues={issues}
                 steps={batch.steps}
                 includeChildren={includeChildren}
-                canConfirm={editableStatus && !conflictPending}
+                canConfirm={
+                  editableStatus &&
+                  !conflictPending &&
+                  !snapshotConflictPending &&
+                  !rereviewing
+                }
                 confirming={confirmMutation.isPending || savingForConfirm}
                 conflictError={conflictError}
                 onRefreshConflict={() => void handleRefreshConflict()}

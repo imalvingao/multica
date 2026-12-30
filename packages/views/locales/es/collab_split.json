@@ -220,5 +220,31 @@
     "PORT_UNAVAILABLE": "El servicio no está disponible temporalmente. Reintentar es seguro.",
     "NETWORK": "Red no disponible. Los cambios se conservaron para recuperación.",
     "GENERIC": "Algo salió mal. Inténtalo de nuevo."
+  },
+  "solution": {
+    "lock_title": "Versiones de solución fijadas",
+    "lock_hint": "Las historias creadas desde esta épica quedan vinculadas a estas versiones fijas de solución.",
+    "lock_none": "Esta épica aún no tiene una versión de solución activa.",
+    "type_product": "Producto",
+    "type_tech": "Técnico",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "no vigente",
+    "unknown_ref": "Referencia {{id}} (versión no listada)",
+    "snapshot": "Instantánea de origen",
+    "change_title": "Cambiaron las versiones de solución",
+    "change_hint": "La instantánea de origen pasó a una nueva versión de solución. Este borrador está en conflicto y debe revisarse de nuevo antes de confirmar.",
+    "change_product": "Solución de producto: {{before}} → {{after}}",
+    "change_tech": "Solución técnica: {{before}} → {{after}}",
+    "change_baseline": "Línea base: {{before}} → {{after}}",
+    "change_snapshot": "Instantánea de origen: {{before}} → {{after}}",
+    "change_none": "(ninguna)",
+    "old_refs_title": "Referencias del borrador anterior",
+    "old_refs_hint": "Las referencias antiguas siguen siendo legibles; nada se sustituye en silencio.",
+    "old_refs_empty": "El borrador anterior no tiene referencias de solución.",
+    "ack_label": "Revisé estos cambios y volveré a revisar este borrador con la instantánea actual.",
+    "rereview": "Volver a revisar con las versiones actuales",
+    "rereviewing": "Revisando de nuevo...",
+    "discard_restart": "Descartar el borrador anterior y empezar de nuevo",
+    "old_draft_kept": "El borrador anterior {{id}} se conserva para trazabilidad; sus referencias siguen siendo legibles."
   }
 }

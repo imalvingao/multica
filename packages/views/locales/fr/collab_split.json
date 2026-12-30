@@ -220,5 +220,31 @@
     "PORT_UNAVAILABLE": "Le service est temporairement indisponible. La nouvelle tentative est sans risque.",
     "NETWORK": "Réseau indisponible. Les modifications ont été conservées pour récupération.",
     "GENERIC": "Une erreur est survenue. Réessayez."
+  },
+  "solution": {
+    "lock_title": "Versions de solution verrouillées",
+    "lock_hint": "Les récits créés depuis cette épopée sont liés à ces versions de solution fixes.",
+    "lock_none": "Aucune version de solution active n'est encore définie pour cette épopée.",
+    "type_product": "Produit",
+    "type_tech": "Technique",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "non actuelle",
+    "unknown_ref": "Référence {{id}} (version non listée)",
+    "snapshot": "Instantané source",
+    "change_title": "Les versions de solution ont changé",
+    "change_hint": "L'instantané source est passé à une nouvelle version de solution. Ce brouillon est en conflit et doit être revu avant confirmation.",
+    "change_product": "Solution produit : {{before}} → {{after}}",
+    "change_tech": "Solution technique : {{before}} → {{after}}",
+    "change_baseline": "Ligne de base : {{before}} → {{after}}",
+    "change_snapshot": "Instantané source : {{before}} → {{after}}",
+    "change_none": "(aucune)",
+    "old_refs_title": "Références du brouillon précédent",
+    "old_refs_hint": "Les anciennes références restent lisibles ; rien n'est remplacé en silence.",
+    "old_refs_empty": "Le brouillon précédent n'a aucune référence de solution.",
+    "ack_label": "J'ai examiné ces changements et je vais revoir ce brouillon avec l'instantané actuel.",
+    "rereview": "Revoir avec les versions actuelles",
+    "rereviewing": "Nouvelle revue...",
+    "discard_restart": "Abandonner l'ancien brouillon et recommencer",
+    "old_draft_kept": "L'ancien brouillon {{id}} est conservé pour traçabilité ; ses références restent lisibles."
   }
 }

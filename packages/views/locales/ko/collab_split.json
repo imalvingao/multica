@@ -220,5 +220,31 @@
     "PORT_UNAVAILABLE": "서비스를 일시적으로 사용할 수 없습니다. 안전하게 다시 시도할 수 있습니다.",
     "NETWORK": "네트워크를 사용할 수 없습니다. 변경 사항이 복구용으로 보관되었습니다.",
     "GENERIC": "문제가 발생했습니다. 다시 시도하세요."
+  },
+  "solution": {
+    "lock_title": "고정된 솔루션 버전",
+    "lock_hint": "이 에픽에서 만든 스토리는 이 고정된 솔루션 버전에 바인딩됩니다.",
+    "lock_none": "이 에픽에 활성 솔루션 버전이 아직 없습니다.",
+    "type_product": "제품",
+    "type_tech": "기술",
+    "version_label": "{{type}} {{no}}",
+    "not_current": "현재 버전 아님",
+    "unknown_ref": "참조 {{id}} (목록에 없는 버전)",
+    "snapshot": "원본 스냅샷",
+    "change_title": "솔루션 버전이 변경되었습니다",
+    "change_hint": "원본 스냅샷이 새 솔루션 버전으로 이동했습니다. 이 초안은 충돌 상태이므로 확인 전에 재검토가 필요합니다.",
+    "change_product": "제품 솔루션: {{before}} → {{after}}",
+    "change_tech": "기술 솔루션: {{before}} → {{after}}",
+    "change_baseline": "베이스라인: {{before}} → {{after}}",
+    "change_snapshot": "원본 스냅샷: {{before}} → {{after}}",
+    "change_none": "(없음)",
+    "old_refs_title": "이전 초안의 참조",
+    "old_refs_hint": "이전 참조는 계속 확인할 수 있으며, 조용히 교체되지 않습니다.",
+    "old_refs_empty": "이전 초안에는 솔루션 참조가 없습니다.",
+    "ack_label": "위 변경 사항을 확인했으며 현재 스냅샷으로 이 초안을 재검토하겠습니다.",
+    "rereview": "현재 버전으로 재검토",
+    "rereviewing": "재검토 중...",
+    "discard_restart": "이전 초안을 버리고 다시 시작",
+    "old_draft_kept": "이전 초안 {{id}}은(는) 추적을 위해 보존되며 참조는 계속 확인할 수 있습니다."
   }
 }

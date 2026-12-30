@@ -332,6 +332,13 @@ describe("EpicDetailPage", () => {
     expect(screen.getByText("Enabler story")).toBeInTheDocument();
     expect(screen.getByText("No solution references")).toBeInTheDocument();
 
+    // F2 epic split entry and fixed solution lock for the current active versions.
+    expect(screen.getByTestId("epic-split-entry")).toBeInTheDocument();
+    const lock = screen.getByTestId("split-solution-lock");
+    const lockedRef = within(lock).getByTestId(`split-solution-lock-${s2.id}`).textContent ?? "";
+    expect(lockedRef).toContain("Product v2");
+    expect(lockedRef).not.toContain("not current");
+
     // Stale references: the story points at a superseded product version.
     expect(screen.getByText("References to non-current versions: 2")).toBeInTheDocument();
     expect(screen.getByText("Product solution v1 (not current)")).toBeInTheDocument();
