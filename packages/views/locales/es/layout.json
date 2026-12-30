@@ -198,7 +198,7 @@
     "workspace_meta_other": "{{slug}} · {{count}} miembros",
     "docs": "Docs",
     "collab": "Colab.",
-    "init": "Inicialización"
+    "init": "Inicial."
   },
   "bottom_bar": {
     "label": "Barra de estado",

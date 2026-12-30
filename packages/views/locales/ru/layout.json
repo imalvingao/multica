@@ -107,7 +107,7 @@
     "workspace_meta_other": "{{slug}} · {{count}} участника",
     "docs": "Доки",
     "collab": "Совм.",
-    "init": "Настройка"
+    "init": "Настр."
   },
   "bottom_bar": {
     "label": "Строка состояния",

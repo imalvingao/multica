@@ -198,7 +198,7 @@
     "workspace_meta_other": "{{slug}} · {{count}} membres",
     "docs": "Docs",
     "collab": "Collab.",
-    "init": "Configuration"
+    "init": "Config."
   },
   "bottom_bar": {
     "label": "Barre d'état",

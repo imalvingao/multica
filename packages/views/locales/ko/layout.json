@@ -195,7 +195,7 @@
     "workspace_meta_other": "{{slug}} · 멤버 {{count}}명",
     "docs": "문서",
     "collab": "협업",
-    "init": "초기 설정"
+    "init": "초기화"
   },
   "bottom_bar": {
     "label": "상태 표시줄",
