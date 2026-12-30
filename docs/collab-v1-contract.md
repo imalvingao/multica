@@ -190,13 +190,20 @@ Caller tenant resolution (`Directory.ResolveIdentity`):
   `unverified_selection: true`, `selection_reason`, and `field: "X-Tenant-ID"`
   in metadata without recording the hinted foreign identifier.
 - A human with no valid membership returns `403 DENIED`; membership-query
-  failure returns `500 INTERNAL` and never falls back to trusting the hint.
+  failure or platform-admin lookup failure returns `500 INTERNAL` and never
+  falls back to trusting the hint or to tenant resolution.
   These events are recorded in platform-level security audit (`category:
   "collab_security"`, empty `TenantID`, no target/scope identifiers,
   `reason`, `error_code`, optional `unverified_selection`/`field`, `method`,
   and route-template `path`).
-- Platform administrators keep an independent global audit perspective and do
-  not inherit a target tenant identity from memberships or hints.
+- Platform administrators keep an independent global, read-only audit
+  perspective unless the request carries an `X-Tenant-ID` hint matching one of
+  their active (`removed` and `left` excluded) tenant memberships. With a
+  matching hint the request resolves to a tenant-scoped user identity
+  (`actor_type=user`, platform-admin privilege not active), so normal tenant
+  and workspace role permissions, cross-tenant isolation, object hiding, and
+  audit attribution apply. Without a matching hint the platform audit identity
+  applies and never inherits a tenant from memberships or hints.
 
 ### 3.2 Request scope
 
@@ -361,11 +368,13 @@ Thus the same caller without read permission receives the same response for a
 non-existent ID, a hidden object with a non-covering requested scope, and a
 hidden human-only object: `404 NOT_FOUND`.
 
-Platform administrator: by default only human `audit.read` is permitted (a
-read-only audit view) and is audited as `success`. Every other action,
-including `audit.export`, returns `403 DENIED` and is audited. This default is
-pending an explicit platform-level configuration decision and is isolated in
-one branch of `Authorizer.authorizePlatformAdmin`.
+Platform administrator identity (when no matching `X-Tenant-ID` membership
+context resolves a tenant-scoped user identity, as defined in §3.1): by default
+only human `audit.read` is permitted (a read-only audit view) and is audited as
+`success`. Every other action, including `audit.export`, returns `403 DENIED`
+and is audited. This default is pending an explicit platform-level
+configuration decision and is isolated in one branch of
+`Authorizer.authorizePlatformAdmin`.
 
 Audit records:
 
