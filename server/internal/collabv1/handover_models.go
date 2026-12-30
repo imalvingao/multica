@@ -261,6 +261,22 @@ type HandoverFilter struct {
 	Active      *bool
 }
 
+func normalizedHandoverActorKind(kind string) string {
+	if kind == "" {
+		return "user"
+	}
+	return kind
+}
+
+// handoverInitiatorMatches reports whether the actor is the order initiator.
+// A user and an agent can share a UUID, so both the kind and ID must match.
+func handoverInitiatorMatches(rec HandoverRecord, actorKind, actorID string) bool {
+	if actorID == "" || rec.CreatedBy != actorID {
+		return false
+	}
+	return normalizedHandoverActorKind(rec.CreatedByKind) == normalizedHandoverActorKind(actorKind)
+}
+
 func handoverMatchesFilter(rec HandoverRecord, filter HandoverFilter) bool {
 	if len(filter.Statuses) > 0 && !containsString(filter.Statuses, rec.Status) {
 		return false
@@ -277,7 +293,7 @@ func handoverMatchesFilter(rec HandoverRecord, filter HandoverFilter) bool {
 	switch filter.View {
 	case "", HandoverViewAll:
 	case HandoverViewInitiated:
-		if filter.ActorID == "" || rec.CreatedBy != filter.ActorID {
+		if !handoverInitiatorMatches(rec, filter.ActorKind, filter.ActorID) {
 			return false
 		}
 	case HandoverViewPending:

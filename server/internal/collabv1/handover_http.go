@@ -203,7 +203,7 @@ func (s *HandoverService) allowedActions(ctx context.Context, ident Identity, re
 	}
 	actorKind := identityActorKind(ident)
 	actorID := ident.ActorID()
-	if rec.CreatedBy == actorID {
+	if handoverInitiatorMatches(rec, actorKind, actorID) {
 		actions = append(actions, "remind", "revoke")
 	}
 	for _, r := range rec.Recipients {

@@ -59,7 +59,9 @@ test("cross-origin local PDF keeps its reading position past capability TTL", as
       }
       return false;
     }).toBe(true);
-    const pageNumber = viewerFrame!.getByRole("textbox", { name: "Page number" });
+    // Chrome's PDF viewer localizes the page input's accessible name
+    // under a non-English host locale, so target it by its stable element id.
+    const pageNumber = viewerFrame!.locator("#pageSelector");
     await pageNumber.fill("2");
     await pageNumber.press("Enter");
     await expect(pageNumber).toHaveValue("2");
@@ -126,7 +128,9 @@ for (const [mode, inlineURL] of [
         }
         return false;
       }).toBe(true);
-      const pageNumber = viewerFrame!.getByRole("textbox", { name: "Page number" });
+      // Chrome's PDF viewer localizes the page input's accessible name
+      // under a non-English host locale, so target it by its stable element id.
+      const pageNumber = viewerFrame!.locator("#pageSelector");
       await pageNumber.fill("2");
       await pageNumber.press("Enter");
       await expect(pageNumber).toHaveValue("2");

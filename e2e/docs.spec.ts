@@ -355,12 +355,24 @@ test("docs link from issues, show up in Cmd+K, and reorganize from the tree", as
   await page.getByRole("combobox", { name: "Command bar" }).fill("runbook");
   await page.getByRole("group", { name: "Docs" }).getByRole("option", { name: /Release runbook/ }).click();
   await expect(page).toHaveURL(new RegExp(`/docs/${doc.id}$`));
+  // Let the palette finish closing so it can't intercept the drag start.
+  await expect(page.getByRole("combobox", { name: "Command bar" })).toBeHidden();
 
   // Drag the doc onto the folder in the tree (smooth pointer move activates @dnd-kit).
-  const sourceBox = (await page.getByRole("link", { name: "Release runbook", exact: true }).boundingBox())!;
-  const targetBox = (await page.getByRole("complementary").getByRole("button", { name: "Engineering", exact: true }).boundingBox())!;
-  await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+  const source = page.getByRole("link", { name: "Release runbook", exact: true });
+  const target = page.getByRole("complementary").getByRole("button", { name: "Engineering", exact: true });
+  await expect(source).toBeVisible();
+  await expect(target).toBeVisible();
+  const sourceBox = (await source.boundingBox())!;
+  const targetBox = (await target.boundingBox())!;
+  const sourceX = sourceBox.x + sourceBox.width / 2;
+  const sourceY = sourceBox.y + sourceBox.height / 2;
+  await page.mouse.move(sourceX, sourceY);
   await page.mouse.down();
+  // Cross @dnd-kit's 5px activation distance and wait for the drag state so the
+  // move across the tree starts from an active drag, not a pending pointerdown.
+  await page.mouse.move(sourceX, sourceY + 6, { steps: 2 });
+  await expect(page.locator(`[data-doc-id="${doc.id}"]`)).toHaveClass(/opacity-40/);
   await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 10 });
   await page.mouse.up();
   await expect.poll(async () => (await api.getDoc(doc.id)).folder_id).toBe(folder.id);
