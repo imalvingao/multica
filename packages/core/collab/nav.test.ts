@@ -12,25 +12,24 @@ import {
 describe("collab nav registry (integrated T-01b..T-14b)", () => {
   it("registers every integrated collab destination with permission metadata", () => {
     expect(COLLAB_NAV_DESTINATIONS.map((destination) => destination.key)).toEqual([
-      "sync",
-      "history",
       "overview",
       "requirements",
-      "stories",
-      "iterations",
-      "releases",
       "epics",
-      "templates",
+      "stories",
+      "reviews",
       "checks",
       "acceptances",
-      "reviews",
-      "baselines",
       "changes",
-      "orgs",
-      "bindings",
-      "audit",
+      "baselines",
+      "templates",
       "context",
-      "notices",
+      "history",
+      "audit",
+      "sync",
+      "bindings",
+      "orgs",
+      "iterations",
+      "releases",
     ]);
     for (const destination of COLLAB_NAV_DESTINATIONS) {
       expect(destination.href("acme")).toContain(`/acme/collab/${destination.segment}`);
@@ -41,7 +40,8 @@ describe("collab nav registry (integrated T-01b..T-14b)", () => {
 
   it("points the shared entry at the first registered destination and resolves active routes", () => {
     expect(collabBasePath("acme")).toBe("/acme/collab");
-    expect(collabEntryHref("acme")).toBe("/acme/collab/sync");
+    expect(collabEntryHref("acme")).toBe("/acme/collab/overview");
+    expect(collabEntryHref("acme")).toBe(COLLAB_NAV_DESTINATIONS[0]!.href("acme"));
     expect(collabEntryHref("")).toBe("");
     expect(activeCollabDestination("/acme/collab/requirements")?.key).toBe("requirements");
     expect(activeCollabDestination("/acme/collab/epics?project_id=p1")?.key).toBe("epics");

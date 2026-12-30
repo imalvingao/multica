@@ -7,6 +7,7 @@ import { configStore } from "@multica/core/config";
 import { PLUGINS_V1_FLAG } from "@multica/core/feature-flags";
 import { useInitMenuOrderStore } from "@multica/core/navigation";
 import { renderWithI18n } from "../../test/i18n";
+import { AppShellProvider } from "../../layout/app-shell-context";
 
 const stub = vi.hoisted(() => (name: string) => () => ({
   [name]: () => <div>{name}</div>,
@@ -54,6 +55,7 @@ const shell = vi.hoisted(() => ({
 }));
 
 vi.mock("@multica/core/paths", () => ({
+  spaceForPath: () => "init",
   useCurrentWorkspace: () => ({
     id: "ws-1",
     name: "Acme",
@@ -66,6 +68,7 @@ vi.mock("@multica/core/paths", () => ({
   }),
 }));
 vi.mock("@multica/core/permissions", () => ({
+  useIsGuest: () => false,
   useCurrentMember: () => ({
     role: shell.role,
     isLoading: shell.roleLoading,
@@ -308,6 +311,41 @@ describe("InitPage layout", () => {
     expect(
       screen.queryByLabelText("Only owners and admins can change this"),
     ).toBeNull();
+  });
+
+  it("renders Setup entries in one vertical column with wrapping labels", () => {
+    renderWithI18n(<InitPage extraDeviceTabs={deviceTabs()} />);
+
+    const nav = screen.getByRole("navigation", { name: "Setup" });
+    expect(nav).toHaveAttribute("data-slot", "init-nav");
+    expect(nav.closest('[data-slot="list-column"]')).not.toBeNull();
+    expect(screen.getAllByRole("navigation", { name: "Setup" })).toHaveLength(1);
+    expect(nav.querySelectorAll("[data-init-tab]")).toHaveLength(7);
+    for (const link of within(nav).getAllByRole("link")) {
+      expect(link.querySelector("span")?.className).toContain("break-words");
+      expect(link.className).not.toContain("truncate");
+    }
+    expect(document.querySelector('[data-slot="collab-nav"]')).toBeNull();
+  });
+
+  it("owns the vertical Setup column in the V1 layout without adding a duplicate in classic", () => {
+    const { rerender } = renderWithI18n(
+      <AppShellProvider v1Enabled>
+        <InitPage />
+      </AppShellProvider>,
+    );
+    expect(screen.getByRole("navigation", { name: "Setup" })).toHaveAttribute(
+      "data-slot",
+      "init-nav",
+    );
+
+    rerender(
+      <AppShellProvider v1Enabled={false}>
+        <InitPage />
+      </AppShellProvider>,
+    );
+    expect(screen.queryByRole("navigation", { name: "Setup" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Setup" })).toBeInTheDocument();
   });
 });
 

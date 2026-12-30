@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { Layers } from "@multica/ui/icons";
 import {
   COLLAB_NAV_DESTINATIONS,
   activeCollabDestination,
@@ -8,10 +9,20 @@ import {
 } from "@multica/core/collab/nav";
 import { useWorkspaceSlug } from "@multica/core/paths";
 import { cn } from "@multica/ui/lib/utils";
+import { useSidebarSafe } from "@multica/ui/components/ui/sidebar";
 import { useT } from "../i18n";
 import { AppLink, useOptionalNavigation } from "../navigation";
+import { useAppShell } from "../layout/app-shell-context";
+import { ListColumn } from "../layout/list-column";
 import { CollapsedNavTrigger } from "../layout/page-header";
-import { panelRowAnchor } from "../layout/panel-nav";
+import { CollapsedNavTriggerProvidedContext } from "../layout/collapsed-nav-trigger-context";
+import {
+  PANEL_ROW_CLASS,
+  PanelBody,
+  PanelHeader,
+  panelRowAnchor,
+  panelRowStateClass,
+} from "../layout/panel-nav";
 
 type LooseI18n = {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -33,8 +44,8 @@ function useCollabLabel() {
  * Shared collab navigation entry and shell frame for Web and Desktop.
  *
  * Collaboration destinations are registered here once and shared by the app
- * rail, the V1 sidebar and the collab sub-navigation. Entries never depend on
- * the member's role: each destination carries the permission key its slice
+ * rail, the V1 sidebar and the collab first-level menu. Entries never depend
+ * on the member's role: each destination carries the permission key its slice
  * evaluates from authoritative API metadata, and the slice page owns the
  * resulting allow/deny state.
  */
@@ -82,60 +93,107 @@ function CollabDestinationLink({
       className={className}
     >
       {icon}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 flex-1 break-words leading-snug">{label}</span>
     </AppLink>
   );
 }
 
-/** In-page tab strip shared by every collab route. */
-export function CollabNav() {
-  const { t } = useT("collab_t06");
+/**
+ * Vertical first-level collaboration menu. It is the only collab destination
+ * list: the shell renders it in the classic space panel, and in the V1 layout
+ * as an in-page column (or the compact sheet's panel view).
+ */
+export function CollabNavPanel() {
+  const { t } = useT("collab");
   const label = useCollabLabel();
   const slug = useCollabSlug();
   const activeKey = useActiveCollabKey();
   if (!slug) return null;
   return (
-    <nav
-      aria-label={t(($) => $.nav.label)}
-      data-slot="collab-nav"
-      className="flex flex-wrap items-center gap-1 border-b border-border px-6 py-2"
-    >
-      {/* Collab pages draw their own top chrome instead of PageHeader, so they
-          own the compact-layout nav trigger the shell would otherwise supply. */}
-      <CollapsedNavTrigger />
-      {COLLAB_NAV_DESTINATIONS.map((destination) => {
-        const active = destination.key === activeKey;
-        const destinationLabel = label(destination.labelKey);
-        return (
-          <CollabDestinationLink
-            key={destination.key}
-            destination={destination}
-            slug={slug}
-            active={active}
-            label={destinationLabel}
-            className={cn(
-              "inline-flex h-8 items-center gap-2 rounded-nav-item px-2.5 text-label transition-colors outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
-              active
-                ? "bg-nav-item-active font-medium text-nav-item-active-foreground"
-                : "text-muted-foreground hover:bg-nav-item-hover hover:text-nav-item-hover-foreground",
-            )}
-          />
-        );
-      })}
-    </nav>
+    <>
+      <PanelHeader title={t(($) => $.nav.label)} />
+      <PanelBody>
+        <nav aria-label={t(($) => $.nav.label)} data-slot="collab-nav-panel">
+          <ul className="space-y-px px-2 pt-1">
+            {COLLAB_NAV_DESTINATIONS.map((destination) => {
+              const active = destination.key === activeKey;
+              return (
+                <li key={destination.key}>
+                  <CollabDestinationLink
+                    destination={destination}
+                    slug={slug}
+                    active={active}
+                    label={label(destination.labelKey)}
+                    icon={
+                      <Layers
+                        aria-hidden="true"
+                        className={cn(
+                          "size-[15px] shrink-0",
+                          active ? "text-foreground" : "text-muted-foreground",
+                        )}
+                      />
+                    }
+                    className={cn(PANEL_ROW_CLASS, panelRowStateClass(active))}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      </PanelBody>
+    </>
   );
 }
 
-/** Frame shared by every collab subroute: collab sub-navigation over the page. */
+/**
+ * Frame shared by every collab subroute. The destination menu lives on the
+ * left only; no duplicate horizontal list is rendered above the page.
+ */
 export function CollabShell({ children }: { children: React.ReactNode }) {
+  const shell = useAppShell();
+  const sidebar = useSidebarSafe();
+  // In the classic shell the route's SpacePanel hosts CollabNavPanel outside
+  // this frame. Under V1 (or standalone renders/tests) the shell owns the
+  // in-page column so every destination stays reachable.
+  const showOwnPanel = !shell || shell.v1Enabled;
+  const showTrigger =
+    !!sidebar &&
+    !sidebar.hasExternalTrigger &&
+    (sidebar.isCompact ||
+      (!shell?.v1Enabled && !!shell?.hasPanel && sidebar.state === "collapsed"));
+  const compactWrapperHidden = shell?.v1Enabled
+    ? "min-[901px]:hidden"
+    : sidebar?.isCompact
+      ? "md:hidden"
+      : undefined;
   return (
     <div
       data-testid="collab-shell"
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-background"
+      className="flex h-full min-h-0 overflow-hidden bg-background"
     >
-      <CollabNav />
-      <div data-slot="collab-content" className="min-h-0 flex-1 overflow-y-auto">
-        {children}
+      {showOwnPanel ? (
+        <ListColumn
+          width="nav"
+          onToggle={null}
+          className="hidden min-[901px]:flex"
+        >
+          <CollabNavPanel />
+        </ListColumn>
+      ) : null}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {showTrigger ? (
+          <div
+            data-slot="collab-compact-nav"
+            className={cn("flex h-10 shrink-0 items-center px-3", compactWrapperHidden)}
+          >
+            <CollapsedNavTrigger />
+          </div>
+        ) : null}
+        <div data-slot="collab-content" className="min-h-0 flex-1 overflow-y-auto">
+          <CollapsedNavTriggerProvidedContext.Provider value={showTrigger}>
+            {children}
+          </CollapsedNavTriggerProvidedContext.Provider>
+        </div>
       </div>
     </div>
   );

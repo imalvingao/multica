@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "Inbox",
+    "notices": "Notices",
     "chat": "Chat",
     "my_issues": "My issues",
     "issues": "Issues",
@@ -176,6 +177,7 @@
     "label": "App navigation",
     "sheet_description": "Switch views and workspaces.",
     "work": "Work",
+    "notices": "Notices",
     "team": "Team",
     "chat": "Chat",
     "autopilots": "Auto",

@@ -25,6 +25,7 @@ const navState = vi.hoisted(() => ({
   role: "admin" as "owner" | "admin" | "member" | "guest",
   stuckCount: 0,
   inboxUnread: 0,
+  noticesUnread: 0,
   inboxItems: [] as Array<{
     id: string;
     issue_id: string | null;
@@ -139,6 +140,16 @@ vi.mock("@multica/core/collab/t10/queries", async (importOriginal) => ({
 
 vi.mock("../common/use-app-foreground", () => ({ useAppForeground: () => true }));
 
+vi.mock("../collab/notices-badge", async () => {
+  const actual = await vi.importActual<typeof import("../collab/notices-badge")>(
+    "../collab/notices-badge",
+  );
+  return {
+    ...actual,
+    useWorkspaceNoticeUnreadTotal: () => navState.noticesUnread,
+  };
+});
+
 vi.mock("@multica/core/chat", () => ({
   useChatStore: (selector: (s: typeof navState.chat) => unknown) => selector(navState.chat),
 }));
@@ -174,6 +185,7 @@ vi.mock("@multica/core/paths", () => ({
   }),
   useWorkspacePaths: () => ({
     inbox: () => "/acme/inbox",
+    notices: () => "/acme/notices",
     chat: () => "/acme/chat",
     agents: () => "/acme/agents",
     newAgent: () => "/acme/agents/new",
@@ -497,6 +509,14 @@ vi.mock("../common/use-viewer-apps-overview", () => ({
 
 vi.mock("../docs/components/doc-tree", () => ({
   DocTree: () => <div data-testid="compact-doc-tree">DocTree</div>,
+}));
+
+vi.mock("../collab/collab-nav", () => ({
+  CollabNavPanel: () => <div data-testid="compact-collab-panel">CollabNavPanel</div>,
+}));
+
+vi.mock("../settings/components/init-nav-panel", () => ({
+  InitNavPanel: () => <div data-testid="compact-init-panel">InitNavPanel</div>,
 }));
 
 vi.mock("../issues/actions", () => ({
@@ -824,8 +844,8 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]);
-    // Collab destinations live in the horizontal collab nav, never repeated here.
+    expect(topNavLinks).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]);
+    // Collab destinations live in the vertical collab menu, never repeated here.
     expect(container.querySelectorAll("[data-collab-destination]")).toHaveLength(0);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
@@ -887,7 +907,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       ['[data-slot="v1-sidebar-content"]', '[data-slot="v1-sidebar-rail"]'].map((root) => {
         const nav = container.querySelector(`${root} nav`)!;
         return {
-          top: ["inbox", "chat", "docs", "autopilots"].filter((path) => nav.querySelector(`a[href="/acme/${path}"]`)),
+          top: ["inbox", "notices", "chat", "docs", "autopilots"].filter((path) => nav.querySelector(`a[href="/acme/${path}"]`)),
           sections: Array.from(nav.querySelectorAll('section[aria-label], [data-slot^="v1-rail-section-"]')).map((el) =>
             (el.getAttribute("aria-label") ?? el.getAttribute("data-slot")!.replace("v1-rail-section-", "")).toLowerCase(),
           ),
@@ -918,11 +938,11 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         sectionOrder: ["issues", "projects", "agents", "pinned"],
       };
       const { container, release } = await renderWithLatePrefs();
-      expect(layouts(container)).toEqual(both({ top: ["inbox", "chat"], sections: [] }));
+      expect(layouts(container)).toEqual(both({ top: ["inbox", "notices", "chat"], sections: [] }));
 
       await act(async () => release());
       await waitFor(() =>
-        expect(layouts(container)).toEqual(both({ top: ["inbox", "chat"], sections: ["issues", "projects", "agents"] })),
+        expect(layouts(container)).toEqual(both({ top: ["inbox", "notices", "chat"], sections: ["issues", "projects", "agents"] })),
       );
     });
 
@@ -944,7 +964,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       await act(async () => fail(new Error("offline")));
       await waitFor(() =>
         expect(layouts(container)).toEqual(
-          both({ top: ["inbox", "chat", "docs", "autopilots"], sections: ["agents", "projects", "issues"] }),
+          both({ top: ["inbox", "notices", "chat", "docs", "autopilots"], sections: ["agents", "projects", "issues"] }),
         ),
       );
     });
@@ -967,7 +987,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     // Open Customize Sidebar from Workspace menu hook
     fireEvent.click(screen.getByTestId("open-customize-sidebar"));
     expect(await screen.findByText("Customize sidebar")).toBeInTheDocument();
-    expect(screen.getAllByText("Always shown")).toHaveLength(2);
+    expect(screen.getAllByText("Always shown")).toHaveLength(3);
 
     // Toggle Docs & Automation off
     fireEvent.click(screen.getByRole("switch", { name: "Toggle Docs" }));
@@ -977,7 +997,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Setup"]),
+      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Setup"]),
     );
 
     // Hide Issues section via switch
@@ -1022,7 +1042,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]),
+      ).toEqual(["Inbox", "Notices", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1084,8 +1104,9 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     ).map((el) => [el.textContent?.trim(), el.getAttribute("href")]);
     expect(topLinks).toEqual([
       ["Inbox", "/acme/inbox"],
+      ["Notices", "/acme/notices"],
       ["Chat", "/acme/chat"],
-      ["Demand collaboration", "/acme/collab/sync"],
+      ["Demand collaboration", "/acme/collab/overview"],
       ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
@@ -1163,12 +1184,12 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     );
   });
 
-  it("offers no agents row under Customize sidebar and marks Inbox and Chat as fixed", async () => {
+  it("offers no agents row under Customize sidebar and marks Inbox, Notices and Chat as fixed", async () => {
     renderV1Sidebar();
     await screen.findByText("Multica 1.0");
     fireEvent.click(screen.getByTestId("open-customize-sidebar"));
     await screen.findByText("Customize sidebar");
-    expect(screen.getAllByText("Always shown")).toHaveLength(2);
+    expect(screen.getAllByText("Always shown")).toHaveLength(3);
     expect(screen.queryByRole("switch", { name: "Toggle Agents" })).toBeNull();
     expect(screen.getByRole("switch", { name: "Toggle Projects" })).toBeInTheDocument();
   });
@@ -1545,6 +1566,77 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     fireEvent.click(screen.getByRole("tab", { name: "Back to workspace" }));
     expect(screen.queryByTestId("compact-doc-tree")).toBeNull();
     expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument();
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+  });
+
+  it("shows Notices as a first-level entry with unread badges and hides it from guests", async () => {
+    navState.noticesUnread = 3;
+    navState.pathname = "/acme/notices";
+    const { container, unmount } = renderV1Sidebar();
+    await screen.findByText("Multica 1.0");
+    const expandedLink = container.querySelector<HTMLAnchorElement>(
+      '[data-slot="v1-sidebar-content"] a[href="/acme/notices"]',
+    );
+    expect(expandedLink).not.toBeNull();
+    expect(expandedLink).toHaveAttribute("aria-current", "page");
+    expect(expandedLink?.querySelector('[data-testid="notices-badge"]')).toHaveTextContent("3");
+    const railLink = container.querySelector<HTMLAnchorElement>(
+      '[data-slot="v1-sidebar-rail"] a[href="/acme/notices"]',
+    );
+    expect(railLink).not.toBeNull();
+    expect(railLink?.querySelector('[data-testid="notices-rail-badge"]')).toHaveTextContent("3");
+    unmount();
+
+    navState.isGuest = true;
+    navState.role = "guest";
+    const guest = renderV1Sidebar();
+    await screen.findByText("Multica 1.0");
+    expect(guest.container.querySelector('a[href="/acme/notices"]')).toBeNull();
+    expect(screen.queryByText("Notices")).toBeNull();
+    navState.isGuest = false;
+    navState.role = "admin";
+  });
+
+  it("renders collab and Setup vertical panels in V1CompactNavSheet with workspace toggle", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 860 });
+    navState.searchParams = new URLSearchParams();
+    const drawer = { open: () => {} };
+    function Probe() {
+      const sb = useSidebar();
+      drawer.open = () => sb.setOpenMobile(true);
+      return null;
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = () => (
+      <QueryClientProvider client={qc}>
+        <I18nProvider locale="en" resources={RESOURCES}>
+          <SidebarProvider compactBreakpoint={901}>
+            <Probe />
+            <V1CompactNavSheet />
+          </SidebarProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    navState.pathname = "/acme/collab/overview";
+    const { rerender } = render(tree());
+    drawer.open();
+    rerender(tree());
+    expect(screen.getByTestId("compact-collab-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("compact-collab-panel").closest('[data-space="collab"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Back to workspace" }));
+    expect(screen.queryByTestId("compact-collab-panel")).toBeNull();
+    expect(screen.getByTestId("workspace-switcher")).toBeInTheDocument();
+
+    navState.pathname = "/acme/init";
+    rerender(tree());
+    // Navigating closes the compact sheet; reopen it on the Setup route.
+    act(() => drawer.open());
+    const initPanel = await screen.findByTestId("compact-init-panel");
+    expect(initPanel.closest('[data-space="init"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Back to workspace" }));
+    expect(screen.queryByTestId("compact-init-panel")).toBeNull();
 
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   });

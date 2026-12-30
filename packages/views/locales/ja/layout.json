@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "インボックス",
+    "notices": "通知",
     "chat": "チャット",
     "my_issues": "マイタスク",
     "issues": "タスク",
@@ -174,6 +175,7 @@
     "label": "アプリナビゲーション",
     "sheet_description": "ビューとワークスペースを切り替えます。",
     "work": "作業",
+    "notices": "通知",
     "team": "チーム",
     "chat": "チャット",
     "autopilots": "自動化",

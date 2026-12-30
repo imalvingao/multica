@@ -19,7 +19,7 @@ import { TestApiClient } from "./fixtures";
 interface LayoutLocale {
   rail: Record<RailSpaceId, string>;
   spaces: { work: string; team: string };
-  nav: { docs: string; chat: string; autopilots: string; init: string };
+  nav: { notices: string; collab: string; docs: string; chat: string; autopilots: string; init: string };
 }
 
 const localeLabels = Object.fromEntries(
@@ -29,6 +29,7 @@ const localeLabels = Object.fromEntries(
     ) as LayoutLocale;
     const full: Record<RailSpaceId, string> = {
       work: layout.spaces.work,
+      notices: layout.nav.notices,
       collab: layout.nav.collab,
       docs: layout.nav.docs,
       team: layout.spaces.team,
@@ -101,9 +102,14 @@ test("app rail exposes localized tooltips on wide screens and shows every compac
       for (const space of SPACES) {
         const expectedFull = localeLabels[locale]!.full[space];
         const link = wideTile(space);
-        await expect(link, `${locale}: ${space} accessible name`).toHaveAccessibleName(expectedFull, {
-          timeout: 30000,
-        });
+        // Notices carries a live unread badge; its count may follow the full
+        // name in the accessible name.
+        await expect(link, `${locale}: ${space} accessible name`).toHaveAccessibleName(
+          space === "notices"
+            ? new RegExp(`^${expectedFull.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+\\+?)?$`)
+            : expectedFull,
+          { timeout: 30000 },
+        );
         await link.hover();
         await expect(tooltip, `${locale}: ${space} hover tooltip`).toContainText(expectedFull, {
           timeout: 5000,

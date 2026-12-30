@@ -20,16 +20,17 @@ import { useSidebarSafe } from "@multica/ui/components/ui/sidebar";
 import { useNavigation } from "../navigation";
 
 /**
- * Spaces whose navigation lives in the shell panel. Chat, Settings and Setup
- * render their own navigation (list column or in-page horizontal tabs), and
- * Collab's destinations live in its horizontal tab strip, so the shell adds
- * no vertical panel for them.
+ * Spaces whose navigation lives in the shell panel. Chat, Settings and
+ * Notices render their own page/list column and keep no extra space panel;
+ * Collab and Setup use the same vertical first-level panel as Work/Team/Docs.
  */
 export const PANEL_SPACES: ReadonlySet<AppSpaceId> = new Set([
   "work",
+  "collab",
+  "docs",
   "team",
   "autopilots",
-  "docs",
+  "init",
 ]);
 
 // Opening waits for the pointer to settle so sweeping across the rail does

@@ -114,7 +114,9 @@ function workspaceScoped(slug: string) {
         : `${ws}/collab/history`,
     collabAudit: () => `${ws}/collab/audit`,
     collabContext: () => `${ws}/collab/context`,
+    // Legacy address; the page redirects to the top-level notices entry.
     collabNotices: () => `${ws}/collab/notices`,
+    notices: () => `${ws}/notices`,
     collabStories: () => `${ws}/collab/stories`,
     collabStoryDetail: (id: string) => `${ws}/collab/stories/${encode(id)}`,
     collabIterations: () => `${ws}/collab/iterations`,

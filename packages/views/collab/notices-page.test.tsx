@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiClient } from "@multica/core/api/client";
+import { SidebarProvider } from "@multica/ui/components/ui/sidebar";
 import { setApiInstance } from "@multica/core/api";
 import {
   CollabNoticesContractMock,
@@ -236,6 +237,25 @@ describe("T-14-C01@14b-M: notice inbox list, unread badge and to-do entry", () =
       expect(screen.getAllByTestId(/^notice-row-/)).toHaveLength(11);
     });
     expect(screen.getByTestId("notices-unread-total")).toHaveTextContent("10 unread");
+  });
+
+  it("keeps the compact navigation trigger in the page header", async () => {
+    const mock = new CollabNoticesContractMock();
+    installMock(mock);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    renderWithI18n(
+      <SidebarProvider>
+        <NavigationProvider value={makeAdapter({ pathname: "/acme/notices" })}>
+          <QueryClientProvider client={queryClient}>
+            <CollabNoticesPage {...DEFAULT_PROPS} />
+          </QueryClientProvider>
+        </NavigationProvider>
+      </SidebarProvider>,
+    );
+    expect(await screen.findByTestId(`notice-row-${MOCK_NOTICE_IDS.review_pending}`)).toBeInTheDocument();
+    expect(document.querySelector('[data-sidebar="trigger"]')).not.toBeNull();
   });
 
   it("localizes the inbox in Chinese", async () => {
@@ -618,9 +638,10 @@ describe("T-14-C01@14b-M: unread badge, empty and error states", () => {
     const badge = await screen.findByTestId("collab-notice-badge");
     expect(badge).toHaveTextContent("10");
     expect(badge).toHaveAttribute("aria-label", "In-app notices, 10 unread");
-    expect(badge).toHaveAttribute("href", "/acme/collab/notices");
+    expect(badge).toHaveAttribute("href", "/acme/notices");
+    expect(badge).toHaveAttribute("data-slot", "notices-badge-link");
     fireEvent.click(badge);
-    expect(adapter.push).toHaveBeenCalledWith("/acme/collab/notices");
+    expect(adapter.push).toHaveBeenCalledWith("/acme/notices");
     expect(calls.some((call) => call.path.includes("state=unread"))).toBe(true);
   });
 

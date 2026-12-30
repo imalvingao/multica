@@ -31,6 +31,7 @@ import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
 import { useSidebarTreeStore } from "@multica/core/issues/stores/sidebar-tree-store";
 import { collabEntryHref } from "@multica/core/collab/nav";
 import { resolveRailOrder, useRailOrderStore } from "@multica/core/navigation";
+import { useWorkspaceNoticeUnreadTotal } from "../collab/notices-badge";
 import { useCurrentMember } from "@multica/core/permissions";
 import type { ShortcutActionId } from "@multica/core/shortcuts";
 import {
@@ -85,6 +86,7 @@ function useRailBadges(guest: boolean): Partial<Record<RailSpaceId, RailBadge>> 
   const memberWsId = guest ? undefined : wsId;
   const p = useWorkspacePaths();
   const { pathname } = useNavigation();
+  const noticesUnread = useWorkspaceNoticeUnreadTotal(!guest);
   const inboxUnread = useInboxUnreadCount(wsId);
   useInboxSnoozeWake(wsId);
   const inboxBadge = useSidebarTreeStore((s) => s.inboxSettings.railBadge);
@@ -98,13 +100,24 @@ function useRailBadges(guest: boolean): Partial<Record<RailSpaceId, RailBadge>> 
   const offlineRuns = useOwnOfflineRunsAlert(memberWsId);
 
   const badges: Partial<Record<RailSpaceId, RailBadge>> = {};
+  if (noticesUnread > 0) badges.notices = { kind: "count", value: noticesUnread, tone: "neutral" };
   if (inboxBadge && inboxUnread > 0) badges.work = { kind: "count", value: inboxUnread, tone: "brand" };
   if (chatUnread > 0) badges.chat = { kind: "count", value: chatUnread, tone: "neutral" };
   if (offlineRuns) badges.team = { kind: "dot" };
   return badges;
 }
 
-function RailBadgeMark({ badge, compact }: { badge?: RailBadge; compact?: boolean }) {
+function RailBadgeMark({
+  badge,
+  compact,
+  badgeSlot,
+  badgeTestId,
+}: {
+  badge?: RailBadge;
+  compact?: boolean;
+  badgeSlot?: string;
+  badgeTestId?: string;
+}) {
   const reduceMotion = useReducedMotion();
   // The ring cuts the badge out of whatever the item is painted with.
   const ring = compact
@@ -149,6 +162,8 @@ function RailBadgeMark({ badge, compact }: { badge?: RailBadge; compact?: boolea
             scale: reduceMotion ? 1 : 0.6,
             transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.micro, ease: UI_EASE_IN },
           }}
+          data-slot={badgeSlot}
+          data-testid={badgeTestId}
           className={cn(
             "pointer-events-none absolute flex",
             compact ? "-top-1 -right-1" : "top-0 right-1",
@@ -221,6 +236,8 @@ function RailSpaceLink({
   shortcutAction,
   active,
   badge,
+  badgeSlot,
+  badgeTestId,
   showLabel,
 }: {
   space: RailSpaceId;
@@ -231,6 +248,8 @@ function RailSpaceLink({
   shortcutAction?: ShortcutActionId;
   active: boolean;
   badge?: RailBadge;
+  badgeSlot?: string;
+  badgeTestId?: string;
   showLabel: boolean;
 }) {
   const peekHandlers = usePeekHandlers(space, true);
@@ -257,7 +276,12 @@ function RailSpaceLink({
       ) : (
         <span className="sr-only">{fullLabel}</span>
       )}
-      <RailBadgeMark badge={badge} compact={!showLabel} />
+      <RailBadgeMark
+        badge={badge}
+        compact={!showLabel}
+        badgeSlot={badgeSlot}
+        badgeTestId={badgeTestId}
+      />
     </AppLink>
   );
   // The menu portals out of the sortable item, but its React events still
@@ -451,6 +475,12 @@ export function AppRail({
       label: t(($) => $.rail.work),
       fullLabel: t(($) => $.spaces.work),
     },
+    notices: {
+      href: p.notices(),
+      icon: routeIconForPath(p.notices()),
+      label: t(($) => $.rail.notices),
+      fullLabel: t(($) => $.nav.notices),
+    },
     collab: {
       href: workspace?.slug ? collabEntryHref(workspace.slug) : p.collab(),
       icon: routeIconForPath(p.collab()),
@@ -541,6 +571,8 @@ export function AppRail({
                     href={id === "work" ? workHref : (shell?.spaceHref(id, items[id].href) ?? items[id].href)}
                     active={space === id}
                     badge={badges[id]}
+                    badgeSlot={id === "notices" ? "notices-badge" : undefined}
+                    badgeTestId={id === "notices" ? "notices-badge" : undefined}
                     showLabel={showLabels}
                   />
                 </SortableRailItem>

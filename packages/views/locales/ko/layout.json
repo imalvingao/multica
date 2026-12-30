@@ -1,6 +1,7 @@
 {
   "nav": {
     "inbox": "인박스",
+    "notices": "알림",
     "chat": "채팅",
     "my_issues": "내 태스크",
     "issues": "태스크",
@@ -174,6 +175,7 @@
     "label": "앱 탐색",
     "sheet_description": "뷰와 워크스페이스를 전환합니다.",
     "work": "작업",
+    "notices": "알림",
     "team": "팀",
     "chat": "채팅",
     "autopilots": "자동화",

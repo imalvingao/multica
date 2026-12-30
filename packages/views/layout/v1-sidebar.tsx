@@ -32,6 +32,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   BarChart3,
+  Bell,
   Bot,
   ChevronRight,
   CircleUser,
@@ -122,6 +123,9 @@ import { useRowMenu } from "../common/point-menu";
 import { SidebarProjectMenu } from "./sidebar-project-menu";
 import { ActionShortcutKeycaps } from "../common/shortcut-keycaps";
 import { DocTree } from "../docs/components/doc-tree";
+import { NoticeUnreadBadge, useWorkspaceNoticeUnreadTotal } from "../collab/notices-badge";
+import { CollabNavPanel } from "../collab/collab-nav";
+import { InitNavPanel } from "../settings/components/init-nav-panel";
 import {
   buildV1WaitingEntries,
   countV1InboxUnread,
@@ -657,6 +661,7 @@ function V1CustomizeSidebarPopover({
   const { ids: sections, hold: holdSections } = useHeldOrder(savedSections);
   const fixedEntries = [
     { key: "inbox", icon: Inbox, label: t(($) => $.nav.inbox) },
+    { key: "notices", icon: Bell, label: t(($) => $.nav.notices) },
     { key: "chat", icon: MessageSquare, label: t(($) => $.nav.chat) },
   ];
 
@@ -1009,6 +1014,7 @@ function V1WorkspaceSidebarContent({
     inboxWorkingScope: prefs.inboxWorkingScope,
     enableSnoozeWake: true,
   });
+  const noticesUnread = useWorkspaceNoticeUnreadTotal(!guest);
 
   const headerAnchorRef = useRef<HTMLDivElement>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -1209,6 +1215,7 @@ function V1WorkspaceSidebarContent({
   );
 
   const onInbox = isPathWithin(pathname, p.inbox());
+  const onNotices = isPathWithin(pathname, p.notices());
   const onDocs = isPathWithin(pathname, p.docs());
   const onAutomation = isPathWithin(pathname, p.autopilots());
   const onCollab = isCollabPath(pathname);
@@ -1879,6 +1886,17 @@ function V1WorkspaceSidebarContent({
           </li>
           {wsId && !roleLoading && !guest ? (
             <TopNavRow
+              href={p.notices()}
+              icon={Bell}
+              label={t(($) => $.nav.notices)}
+              active={onNotices}
+              badge={
+                <NoticeUnreadBadge total={noticesUnread} testId="notices-badge" />
+              }
+            />
+          ) : null}
+          {wsId && !roleLoading && !guest ? (
+            <TopNavRow
               href={p.chat()}
               icon={MessageSquare}
               tourAnchor="chat"
@@ -2154,6 +2172,7 @@ function V1CollapsedRailContent({
     guest,
     inboxWorkingScope: prefs.inboxWorkingScope,
   });
+  const noticesUnread = useWorkspaceNoticeUnreadTotal(!guest);
   const inboxRailLabel = useMemo(() => {
     const parts: string[] = [t(($) => $.nav.inbox)];
     if (inboxUnread > 0) {
@@ -2263,6 +2282,7 @@ function V1CollapsedRailContent({
   }
   const unlistedReplies = useHasUnlistedReplies(visibleIds);
   const onInbox = isPathWithin(pathname, p.inbox());
+  const onNotices = isPathWithin(pathname, p.notices());
   const onHandovers = isPathWithin(pathname, p.handovers());
   const onAllAgents = pathname === p.agents() || pathname === p.squads();
   const onAllProjects = pathname === p.projects();
@@ -2553,6 +2573,38 @@ function V1CollapsedRailContent({
             ) : null}
           </AppLink>
         </TooltipHint>
+        {wsId && !roleLoading && !guest ? (
+          <TooltipHint
+            label={
+              noticesUnread > 0
+                ? `${t(($) => $.nav.notices)} · ${noticesUnread > 99 ? "99+" : noticesUnread}`
+                : t(($) => $.nav.notices)
+            }
+            side="right"
+          >
+            <AppLink
+              href={p.notices()}
+              aria-label={
+                noticesUnread > 0
+                  ? `${t(($) => $.nav.notices)} · ${noticesUnread > 99 ? "99+" : noticesUnread}`
+                  : t(($) => $.nav.notices)
+              }
+              aria-current={onNotices ? "page" : undefined}
+              className={railItemClass(onNotices)}
+            >
+              <Bell aria-hidden="true" className="size-[16px]" />
+              {noticesUnread > 0 ? (
+                <span className="absolute -top-0.5 -right-0.5">
+                  <NoticeUnreadBadge
+                    total={noticesUnread}
+                    testId="notices-rail-badge"
+                    className="h-3.5 min-w-3.5 px-[3.5px] text-[9px] ring-[1.5px] ring-app-shell"
+                  />
+                </span>
+              ) : null}
+            </AppLink>
+          </TooltipHint>
+        ) : null}
         {wsId && !roleLoading && !guest ? (
           <TooltipHint label={t(($) => $.nav.chat)} side="right">
             <AppLink
@@ -2898,7 +2950,15 @@ export function V1CompactNavSheet({
   const { pathname, searchParams } = useNavigation();
   const searchKey = searchParams?.toString() ?? "";
   const onDocs = !guest && isPathWithin(pathname, p.docs());
+  const onCollab = !guest && isCollabPath(pathname);
+  const onInit = isPathWithin(pathname, p.init());
+  const compactPanelSpace: "collab" | "init" | null = onCollab
+    ? "collab"
+    : onInit
+      ? "init"
+      : null;
   const [compactDocsMode, setCompactDocsMode] = useState<"docs" | "workspace">("docs");
+  const [compactPanelMode, setCompactPanelMode] = useState<"panel" | "workspace">("panel");
 
   useEffect(() => {
     setOpenMobile(false);
@@ -2907,6 +2967,10 @@ export function V1CompactNavSheet({
   useEffect(() => {
     if (openMobile && onDocs) setCompactDocsMode("docs");
   }, [openMobile, onDocs]);
+
+  useEffect(() => {
+    if (openMobile && compactPanelSpace) setCompactPanelMode("panel");
+  }, [openMobile, compactPanelSpace]);
 
   if (!isCompact) return null;
 
@@ -2964,6 +3028,59 @@ export function V1CompactNavSheet({
             {compactDocsMode === "docs" ? (
               <div data-slot="v1-compact-doc-tree" className="flex min-h-0 flex-1 flex-col bg-sidebar">
                 <DocTree />
+              </div>
+            ) : (
+              <V1SidebarBody showCollapseButton footerSlot={footerSlot} />
+            )}
+          </div>
+        ) : compactPanelSpace ? (
+          <div className="flex h-full min-h-0 flex-1 flex-col">
+            <div className="shrink-0 px-2.5 pt-2 pb-1.5">
+              <div
+                role="tablist"
+                aria-label={t(($) => $.rail.label)}
+                data-slot="v1-compact-space-switcher"
+                className="grid grid-cols-2 gap-0.5 rounded-lg bg-muted p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={compactPanelMode === "panel"}
+                  onClick={() => setCompactPanelMode("panel")}
+                  className={cn(
+                    "h-6 truncate rounded-md text-caption font-medium transition-colors outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
+                    compactPanelMode === "panel"
+                      ? "bg-background text-foreground shadow-surface"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {compactPanelSpace === "collab"
+                    ? t(($) => $.nav.collab)
+                    : t(($) => $.nav.init)}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={compactPanelMode === "workspace"}
+                  onClick={() => setCompactPanelMode("workspace")}
+                  className={cn(
+                    "h-6 truncate rounded-md text-caption font-medium transition-colors outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
+                    compactPanelMode === "workspace"
+                      ? "bg-background text-foreground shadow-surface"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t(($) => $.v1.back_to_workspace)}
+                </button>
+              </div>
+            </div>
+            {compactPanelMode === "panel" ? (
+              <div
+                data-slot="v1-compact-space-panel"
+                data-space={compactPanelSpace}
+                className="flex min-h-0 flex-1 flex-col bg-sidebar"
+              >
+                {compactPanelSpace === "collab" ? <CollabNavPanel /> : <InitNavPanel />}
               </div>
             ) : (
               <V1SidebarBody showCollapseButton footerSlot={footerSlot} />

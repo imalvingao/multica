@@ -1,5 +1,5 @@
 // Scenario for scripts/motion/capture.mjs: reordering Setup page menu tabs
-// (horizontal drag and drop) and resetting the order.
+// (vertical drag and drop) and resetting the order.
 //
 //   make up C=api,web ARGS="--ephemeral"
 //   make env-exec ARGS="-- node scripts/motion/capture.mjs scripts/motion/init-menu.mjs --out ../motion/init-menu"
@@ -35,8 +35,8 @@ async function dragPastThirdSlot(page) {
   const y = from.y + from.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + 8, y, { steps: 3 });
-  await page.mouse.move(x + third.x - first.x + PAST_SLOT, y + 6, { steps: 14 });
+  await page.mouse.move(x, y + 8, { steps: 3 });
+  await page.mouse.move(x + 6, y + third.y - first.y + PAST_SLOT, { steps: 14 });
   await page.waitForTimeout(350); // the tabs that make room finish moving
 }
 
@@ -57,11 +57,11 @@ export default async function initMenu({ open, sample, record, check, checks }) 
       },
       () => page.mouse.up(),
     );
-    const x = track(frames, "dragged", "x");
-    check(`${label}: dragged tab glides to its slot`, monotonic(x));
-    check(`${label}: ${reducedMotion ? "lands at once" : "glides"}`, reducedMotion ? instant(x) : animated(x));
+    const y = track(frames, "dragged", "y");
+    check(`${label}: dragged tab glides to its slot`, monotonic(y));
+    check(`${label}: ${reducedMotion ? "lands at once" : "glides"}`, reducedMotion ? instant(y) : animated(y));
     for (const row of ["second", "third"]) {
-      check(`${label}: ${row} tab stays still`, monotonic(track(frames, row, "x")));
+      check(`${label}: ${row} tab stays still`, monotonic(track(frames, row, "y")));
     }
     await page.close();
   }

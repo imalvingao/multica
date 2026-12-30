@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { collabEntryHref } from "@multica/core/collab/nav";
 
-/** Bare `/collab` lands on the shared entry destination (sync). */
+/** Bare `/collab` lands on the shared entry destination (overview). */
 export default async function CollabIndexPage({
   params,
 }: {

@@ -18,6 +18,7 @@ import { collabNoticeErrorKey } from "@multica/core/collab/notices-errors";
 import type { Notice } from "@multica/core/collab/notices-schema";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../i18n";
+import { CollapsedNavTrigger } from "../layout/page-header";
 
 type LooseI18n = {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -149,11 +150,14 @@ export function PageHeader({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-heading text-heading font-semibold tracking-tight">{title}</h1>
-          {subtitle ? (
-            <p className="mt-1 max-w-2xl text-body text-muted-foreground">{subtitle}</p>
-          ) : null}
+        <div className="flex min-w-0 items-start gap-2">
+          <CollapsedNavTrigger />
+          <div className="min-w-0">
+            <h1 className="font-heading text-heading font-semibold tracking-tight">{title}</h1>
+            {subtitle ? (
+              <p className="mt-1 max-w-2xl text-body text-muted-foreground">{subtitle}</p>
+            ) : null}
+          </div>
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
       </div>

@@ -95,7 +95,7 @@ describe("useDashboardGuard guest sections", () => {
   });
 
   it("still blocks a guest from workspace administration and agent sections", async () => {
-    for (const section of ["agents", "autopilots", "runtimes", "docs"]) {
+    for (const section of ["agents", "autopilots", "runtimes", "docs", "notices"]) {
       state.pathname = `/acme/${section}`;
       const { result, unmount } = renderHook(() => useDashboardGuard());
       expect(result.current.guestBlocked).toBe(true);

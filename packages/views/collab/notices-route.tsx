@@ -7,6 +7,7 @@ import { useCurrentTenantId } from "@multica/core/tenant/store";
 import { useAuthStore } from "@multica/core/auth";
 import { memberListOptions } from "@multica/core/workspace/queries";
 import { CollabNoticesPage } from "./notices-page";
+import { CollapsedNavTrigger } from "../layout/page-header";
 
 /** Workspace route body shared by Web and Desktop notices routes. */
 export function CollabNoticesRouteView() {
@@ -42,7 +43,11 @@ export function CollabNoticesRouteView() {
   }, [contextKey, queryClient, workspace?.id]);
 
   if (!workspace || !tenantId) {
-    return <div className="h-full overflow-y-auto bg-background" />;
+    return (
+      <div className="h-full overflow-y-auto bg-background p-4">
+        <CollapsedNavTrigger />
+      </div>
+    );
   }
 
   return (

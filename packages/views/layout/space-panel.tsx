@@ -1,5 +1,7 @@
 "use client";
 import { DocTree } from "../docs/components/doc-tree";
+import { CollabNavPanel } from "../collab/collab-nav";
+import { InitNavPanel } from "../settings/components/init-nav-panel";
 
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -26,9 +28,11 @@ function WorkSpacePanel() {
 
 const PANELS: Partial<Record<AppSpaceId, () => React.ReactNode>> = {
   work: WorkSpacePanel,
+  collab: CollabNavPanel,
   docs: DocTree,
   team: TeamPanel,
   autopilots: AutopilotsPanel,
+  init: () => <InitNavPanel />,
 };
 
 // Chat keeps its list in its page, so from another space it previews through

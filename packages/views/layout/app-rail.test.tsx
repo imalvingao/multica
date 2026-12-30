@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   inboxUnread: 0,
   chatSessions: [] as { id: string; unread_count?: number }[],
   chat: { activeSessionId: null as string | null, isOpen: false },
+  noticesUnread: 0,
   offlineRuns: null as { count: number } | null,
   desktop: false,
   markAllInboxRead: vi.fn(),
@@ -97,6 +98,13 @@ vi.mock("../common/use-app-foreground", () => ({
 vi.mock("./panels/team-status", () => ({
   useOwnOfflineRunsAlert: () => state.offlineRuns,
 }));
+vi.mock("../collab/notices-badge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../collab/notices-badge")>();
+  return {
+    ...actual,
+    useWorkspaceNoticeUnreadTotal: () => state.noticesUnread,
+  };
+});
 vi.mock("./rail-workspaces", () => ({ RailWorkspaces: () => null }));
 vi.mock("./help-launcher", () => ({ HelpLauncher: () => null }));
 vi.mock("./account-menu", () => ({ AccountMenu: () => null }));
@@ -157,6 +165,7 @@ beforeEach(() => {
   state.inboxUnread = 0;
   state.chatSessions = [];
   state.chat = { activeSessionId: null, isOpen: false };
+  state.noticesUnread = 0;
   state.offlineRuns = null;
   state.desktop = false;
   state.markAllInboxRead.mockReset();
@@ -181,11 +190,20 @@ describe("AppRail global actions", () => {
 describe("AppRail order", () => {
   it("lists the spaces in the default order", () => {
     renderRail();
-    expect(railOrder()).toEqual(["work", "collab", "docs", "team", "chat", "autopilots", "init"]);
+    expect(railOrder()).toEqual([
+      "work",
+      "notices",
+      "collab",
+      "docs",
+      "team",
+      "chat",
+      "autopilots",
+      "init",
+    ]);
   });
 
   it("follows the saved order", () => {
-    const order = ["chat", "work", "collab", "docs", "team", "autopilots", "init"] as const;
+    const order = ["chat", "work", "notices", "collab", "docs", "team", "autopilots", "init"] as const;
     useRailOrderStore.getState().setOrder(order);
     renderRail();
     expect(railOrder()).toEqual(order);
@@ -213,12 +231,49 @@ describe("AppRail spaces", () => {
     state.pathname = "/acme/projects/p-1";
     renderRail();
 
-    for (const href of ["/acme/issues", "/acme/agents", "/acme/chat", "/acme/autopilots"]) {
+    for (const href of [
+      "/acme/issues",
+      "/acme/notices",
+      "/acme/collab/overview",
+      "/acme/agents",
+      "/acme/chat",
+      "/acme/autopilots",
+    ]) {
       expect(link(href)).not.toBeNull();
     }
     // Projects belong to the work space, which links to Issues.
     expect(link("/acme/issues")).toHaveAttribute("aria-current", "page");
     expect(link("/acme/agents")).not.toHaveAttribute("aria-current");
+  });
+
+  it("exposes Notices as a first-level rail entry after Work with its unread badge", () => {
+    state.noticesUnread = 4;
+    renderRail();
+    const notices = link("/acme/notices")!;
+    expect(notices).toHaveAttribute("data-space", "notices");
+    expect(notices).toHaveAccessibleName(/^Notices.*4/);
+    expect(railOrder().slice(0, 2)).toEqual(["work", "notices"]);
+    const badge = notices.querySelector('[data-testid="notices-badge"]');
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveTextContent("4");
+    expect(badge).toHaveAttribute("data-slot", "notices-badge");
+  });
+
+  it("marks Notices active on the top-level route and keeps the badge visible there", () => {
+    state.pathname = "/acme/notices";
+    state.noticesUnread = 2;
+    renderRail();
+    const notices = link("/acme/notices")!;
+    expect(notices).toHaveAttribute("aria-current", "page");
+    expect(document.querySelector('[data-testid="notices-badge"]')).toHaveTextContent("2");
+  });
+
+  it("does not show Notices to workspace guests", () => {
+    state.guest = true;
+    state.noticesUnread = 5;
+    renderRail();
+    expect(link("/acme/notices")).toBeNull();
+    expect(document.querySelector('[data-testid="notices-badge"]')).toBeNull();
   });
 
   it("has no Inbox space: the full Inbox lights Work", () => {

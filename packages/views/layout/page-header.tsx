@@ -10,6 +10,7 @@ import {
   windowTitleBarStyle,
 } from "../platform/window-title-bar";
 import { useAppShell } from "./app-shell-context";
+import { useCollapsedNavTriggerProvided } from "./collapsed-nav-trigger-context";
 
 /**
  * The left edge every page shares: the header, the toolbar under it, and any
@@ -63,8 +64,9 @@ export const PAGE_RAIL = "mx-auto w-full max-w-[1440px]";
 export function CollapsedNavTrigger() {
   const sidebar = useSidebarSafe();
   const shell = useAppShell();
+  const provided = useCollapsedNavTriggerProvided();
   const v1Enabled = shell?.v1Enabled ?? false;
-  if (!sidebar || sidebar.hasExternalTrigger) return null;
+  if (!sidebar || sidebar.hasExternalTrigger || provided) return null;
   // Under Multica 1.0 the single outer V1Sidebar collapses into a compact icon
   // rail (>= 901px) that keeps its own SidebarTrigger on screen, so page
   // headers only need a fallback trigger below the compact breakpoint.

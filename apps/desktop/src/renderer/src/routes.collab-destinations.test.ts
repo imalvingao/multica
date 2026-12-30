@@ -19,6 +19,13 @@ describe("desktop collab route registration", () => {
     for (const destination of COLLAB_NAV_DESTINATIONS) {
       expect(collabPaths.has(destination.segment), destination.key).toBe(true);
     }
+    expect(collabPaths.has("notices")).toBe(true);
+  });
+
+  it("registers the top-level notices route and keeps the legacy collab URL as a redirect", () => {
+    expect(workspaceChildren.some((route) => route.path === "notices")).toBe(true);
+    expect(collect(workspaceChildren).some((route) => route.path === "notices")).toBe(true);
+    expect(collabPaths.has("notices")).toBe(true);
   });
 
   it("registers every integrated slice detail, comparison and handover route", () => {
@@ -53,6 +60,7 @@ describe("desktop collab route registration", () => {
       "/acme/collab/releases/rel-1",
       "/acme/collab/epics/epic-1",
       "/acme/collab/baselines/compare",
+      "/acme/notices",
       "/acme/collab/notices",
       "/acme/handovers",
       "/acme/handovers/ho-1",
