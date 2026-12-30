@@ -11,16 +11,18 @@ import (
 	"github.com/google/uuid"
 )
 
+// Deployment customization (fork commit 771373c44): self-host telemetry is
+// hard-disabled in this self-contained build, regardless of DO_NOT_TRACK.
 func TestConfigFromDoNotTrack(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		raw     string
 		enabled bool
 	}{
-		{"", true},
-		{"0", true},
-		{"false", true},
-		{"yes", true},
+		{"", false},
+		{"0", false},
+		{"false", false},
+		{"yes", false},
 		{"1", false},
 		{" true ", false},
 		{"TRUE", false},
@@ -42,7 +44,7 @@ func TestLogStartupStatus(t *testing.T) {
 		message string
 	}{
 		{name: "enabled", config: Config{Enabled: true}, message: "self-host telemetry enabled"},
-		{name: "disabled", config: Config{Enabled: false}, message: "self-host telemetry disabled via DO_NOT_TRACK"},
+		{name: "disabled", config: Config{Enabled: false}, message: "self-host telemetry disabled (self-contained build)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

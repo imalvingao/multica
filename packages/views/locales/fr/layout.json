@@ -15,7 +15,12 @@
     "apps": "Apps",
     "settings": "Paramètres",
     "views": "Vues",
-    "docs": "Documents"
+    "docs": "Documents",
+    "collab_templates": "Modèles de requirements",
+    "collab_checks": "Contrôles d'étape",
+    "collab_acceptances": "Acceptations",
+    "collab": "Collaboration sur la demande",
+    "handovers": "Transferts"
   },
   "tab": {
     "issue": "Tâche",
@@ -33,7 +38,8 @@
     "my_agents": "Travail de mes agents",
     "unknown": "Page inconnue",
     "doc": "Document",
-    "docFolder": "Dossier"
+    "docFolder": "Dossier",
+    "epic": "Épopée"
   },
   "help": {
     "trigger": "Aide",
@@ -189,7 +195,8 @@
     "copy_workspace_link": "Copier le lien de l’espace de travail",
     "workspace_meta_one": "{{slug}} · {{count}} membre",
     "workspace_meta_other": "{{slug}} · {{count}} membres",
-    "docs": "Docs"
+    "docs": "Docs",
+    "collab": "Collab."
   },
   "bottom_bar": {
     "label": "Barre d'état",

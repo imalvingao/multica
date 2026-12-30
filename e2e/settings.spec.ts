@@ -19,7 +19,7 @@ test.describe("Settings", () => {
     await expect(page.getByRole("menu")).toBeHidden();
 
     await page.goto(`/${workspaceSlug}/settings?tab=workspace`, { waitUntil: "domcontentloaded" });
-    await waitForPageText(page, "Workspace details");
+    await expect(page.getByRole("heading", { name: "General", level: 2 })).toBeVisible();
 
     // Change workspace name (General settings auto-save)
     const nameInput = page.getByRole("textbox", { name: "Name" });
@@ -173,6 +173,6 @@ test.describe("Settings", () => {
 
     await page.goto(`/${workspaceSlug}/settings?tab=apps`, { waitUntil: "domcontentloaded" });
     await expect(page).toHaveURL(new RegExp(`/${workspaceSlug}/apps$`), { timeout: 10000 });
-    await expect(page.getByRole("tab", { name: /All apps/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /All apps/ })).toBeVisible();
   });
 });

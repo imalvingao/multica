@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LocaleBundleProps } from "./i18n/locale-bundle";
 
 const installUserTimingCap = vi.hoisted(() => vi.fn());
+const registerTenantViews = vi.hoisted(() => vi.fn());
+
+vi.mock("@multica/views/tenant", () => ({ registerTenantViews }));
 
 vi.mock("@multica/core/diagnostics", () => ({ installUserTimingCap }));
 vi.mock("@multica/core/platform", () => ({
@@ -34,6 +37,12 @@ const tree = (
 afterEach(() => {
   vi.unstubAllEnvs();
   installUserTimingCap.mockClear();
+});
+
+describe("WebProviders tenant registration", () => {
+  it("registers tenant menu and session cleanup before rendering", () => {
+    expect(registerTenantViews).toHaveBeenCalled();
+  });
 });
 
 describe("WebProviders user timing cap", () => {

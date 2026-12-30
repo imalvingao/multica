@@ -25,8 +25,8 @@ test("reply stays with the thread agent and hides unused historical fallbacks", 
     runtimeId = runtime.rows[0]!.id;
     for (const name of ["Agent A Assignee", "Agent B Thread Owner", "Agent C Cancelled Control"]) {
       const row = await db.query<{ id: string }>(
-        `INSERT INTO agent (workspace_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
-         VALUES ($1, $2, '', '', 'cloud', '{}'::jsonb, $3, 'private', 'private', 1, $4) RETURNING id`,
+        `INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
+         VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, $2, '', '', 'cloud', '{}'::jsonb, $3, 'private', 'private', 1, $4) RETURNING id`,
         [workspace.id, name, runtimeId, userId],
       );
       agentIds.push(row.rows[0]!.id);

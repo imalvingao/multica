@@ -1015,13 +1015,10 @@ func TestQoderBackendClearsSessionIDWhenResumedSessionNotFoundAtSetModel(t *test
 func TestQoderDrainsNotificationsAfterPromptResponse(t *testing.T) {
 	t.Parallel()
 
-	fakePath := filepath.Join(t.TempDir(), "qoder")
-	writeTestExecutable(t, fakePath, []byte(fakeQoderACPScript()))
-
 	backend, err := New("qoder", Config{
-		ExecutablePath: fakePath,
+		ExecutablePath: testBinaryPath(t),
 		Logger:         slog.Default(),
-		Env:            map[string]string{"QODER_LATE_CHUNK": "1"},
+		Env:            map[string]string{acpLateFixtureEnv: "qoder"},
 	})
 	if err != nil {
 		t.Fatalf("new qoder backend: %v", err)

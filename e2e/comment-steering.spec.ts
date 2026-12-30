@@ -26,8 +26,8 @@ for (const provider of ["codex", "pi"]) {
       );
       runtimeId = runtime.rows[0]!.id;
       const agent = await db.query<{ id: string }>(
-        `INSERT INTO agent (workspace_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
-         VALUES ($1, 'Lambda', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
+        `INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
+         VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, 'Lambda', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
         [workspace.id, runtimeId, userId],
       );
       agentId = agent.rows[0]!.id;
@@ -126,8 +126,8 @@ test("a comment with an attachment steers the running turn", async () => {
     );
     runtimeId = runtime.rows[0]!.id;
     const agent = await db.query<{ id: string }>(
-      `INSERT INTO agent (workspace_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
-       VALUES ($1, 'Lambda', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
+      `INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
+       VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, 'Lambda', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
       [workspace.id, runtimeId, userId],
     );
     agentId = agent.rows[0]!.id;

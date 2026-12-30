@@ -31,7 +31,10 @@ printf '%s %s\n' "$$" "$!" > "$SCOPE_PID_FILE"
 `
 
 // waitRunScopeProcessesGone fails the test unless every pid is gone within the
-// deadline, killing any survivor so a regression does not leak it.
+// deadline, killing any survivor so a regression does not leak it. A zombie is
+// already stopped and only waits for its new parent to reap it; the runtime's
+// own scan skips zombies for the same reason, so treating one as running here
+// reported cleanup failures the runtime cannot act on.
 func waitRunScopeProcessesGone(t *testing.T, pids []int, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -39,9 +42,18 @@ func waitRunScopeProcessesGone(t *testing.T, pids []int, within time.Duration) {
 	for {
 		alive = alive[:0]
 		for _, pid := range pids {
-			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			info, err := readCursorUnixProcessInfo(pid)
+			if err != nil {
+				if piProcessMissing(pid, err) {
+					continue
+				}
 				alive = append(alive, pid)
+				continue
 			}
+			if info.zombie {
+				continue
+			}
+			alive = append(alive, pid)
 		}
 		if len(alive) == 0 || time.Now().After(deadline) {
 			break

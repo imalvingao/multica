@@ -354,18 +354,21 @@ func TestResolveSelfHostServerURL(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to localhost with --port when neither set", func(t *testing.T) {
+	// Deployment customization (fork commit 771373c44): the self-hosted
+	// fallback points at the configured fork host rather than localhost, and
+	// --port only supplies the port for that fallback.
+	t.Run("falls back to the self-hosted host with --port when neither set", func(t *testing.T) {
 		t.Setenv("MULTICA_SERVER_URL", "")
 		cmd := newCmd()
 		if err := cmd.Flags().Set("port", "9090"); err != nil {
 			t.Fatalf("set flag: %v", err)
 		}
 		serverURL, userProvided := resolveSelfHostServerURL(cmd, cli.CLIConfig{})
-		if serverURL != "http://localhost:9090" {
-			t.Fatalf("server_url: want localhost default, got %q", serverURL)
+		if serverURL != "http://alvin-ai-thoru:9090" {
+			t.Fatalf("server_url: want self-hosted fallback, got %q", serverURL)
 		}
 		if userProvided {
-			t.Fatalf("userProvided: want false for localhost fallback")
+			t.Fatalf("userProvided: want false for self-hosted fallback")
 		}
 	})
 
@@ -391,11 +394,11 @@ func TestResolveSelfHostServerURL(t *testing.T) {
 			t.Fatalf("set flag: %v", err)
 		}
 		serverURL, userProvided := resolveSelfHostServerURL(cmd, existing)
-		if serverURL != "http://localhost:9090" {
-			t.Fatalf("server_url: want localhost from --port, got %q", serverURL)
+		if serverURL != "http://alvin-ai-thoru:9090" {
+			t.Fatalf("server_url: want self-hosted host from --port, got %q", serverURL)
 		}
 		if userProvided {
-			t.Fatalf("userProvided: want false for localhost fallback")
+			t.Fatalf("userProvided: want false for self-hosted fallback")
 		}
 	})
 

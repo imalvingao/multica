@@ -19,6 +19,7 @@ import { detectWebOS } from "@/platform/client-os";
 import { captureInitialAppEntry } from "@/platform/desktop-handoff";
 import { useUserLocaleSyncEnabled } from "@/platform/user-locale-sync";
 import { MotionProvider } from "@multica/views/common/motion-provider";
+import { registerTenantViews } from "@multica/views/tenant";
 
 // Client-only: every reading is a live client measurement the server cannot
 // render, so server HTML would only ever mismatch on hydration.
@@ -58,6 +59,7 @@ const WEB_VERSION =
   process.env.NEXT_PUBLIC_APP_VERSION || packageJson.version || "dev";
 
 registerEE();
+registerTenantViews();
 
 export function WebProviders({
   children,

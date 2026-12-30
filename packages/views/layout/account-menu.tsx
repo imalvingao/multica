@@ -1,11 +1,9 @@
 "use client";
 
-import { useContext, useRef, useState } from "react";
-import { QueryClientContext, useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
-  Building2,
   ChevronsUpDown,
   Download,
   History,
@@ -18,17 +16,15 @@ import {
   Moon,
   Palette,
   Settings2,
-  Shield,
   Sun,
   User,
 } from "@multica/ui/icons";
 import { useAppearanceStore, useReducedMotion } from "@multica/core/appearance";
 import { useAuthStore } from "@multica/core/auth";
-import { useConfigStore, useTenantConfig, useTenantMode } from "@multica/core/config";
+import { useConfigStore } from "@multica/core/config";
 import { useModalStore } from "@multica/core/modals";
 import { useV1LayoutOverrideStore } from "@multica/core/navigation";
-import { paths, useWorkspacePaths } from "@multica/core/paths";
-import { myTenantsOptions, platformMeOptions } from "@multica/core/tenant/queries";
+import { useWorkspacePaths } from "@multica/core/paths";
 import type { SupportedLocale } from "@multica/core/i18n";
 import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
 import { ActorAvatar } from "@multica/ui/components/common/actor-avatar";
@@ -59,6 +55,7 @@ import { useT } from "../i18n";
 import { AppLink } from "../navigation";
 import { isDesktopShell } from "../platform/local-directory";
 import { ThemeSwatch, useAppliedMode, useColorThemes, useThemeLabel } from "../settings/components/theme-swatch";
+import { getTenantMenuExtension } from "../extensions";
 import { useAppShell } from "./app-shell-context";
 import { DISCORD_URL, DiscordIcon } from "./discord";
 import { CHANGELOG_URL, DOCS_URL, DOWNLOAD_URL } from "./help-links";
@@ -94,48 +91,6 @@ function ExternalItem({ href, icon, label }: { href: string; icon: React.ReactNo
   );
 }
 
-/** The signed-in user's menu at the foot of the rail. */
-function TenantConsoleMenuItems({
-  platformConsoleEnabled,
-  onboardingEnabled,
-}: {
-  platformConsoleEnabled: boolean;
-  onboardingEnabled: boolean;
-}) {
-  const { t: tt } = useT("tenant");
-  const tenantList = useQuery(myTenantsOptions());
-  const platformMe = useQuery({
-    ...platformMeOptions(),
-    enabled: platformConsoleEnabled,
-  });
-  const showPlatformConsole = !!platformMe.data?.is_platform_admin;
-  const showTenantConsole = (tenantList.data?.length ?? 0) > 0;
-  const showApply = onboardingEnabled && !showTenantConsole;
-  if (!showPlatformConsole && !showTenantConsole && !showApply) return null;
-  return (
-    <>
-      {showPlatformConsole ? (
-        <DropdownMenuItem render={<AppLink href={paths.platformTenants()} />}>
-          <Shield />
-          <span>{tt(($) => $.platform.title)}</span>
-        </DropdownMenuItem>
-      ) : null}
-      {showTenantConsole ? (
-        <DropdownMenuItem render={<AppLink href={paths.tenants()} />}>
-          <Building2 />
-          <span>{tt(($) => $.nav.tenantConsole)}</span>
-        </DropdownMenuItem>
-      ) : null}
-      {showApply ? (
-        <DropdownMenuItem render={<AppLink href={paths.apply()} />}>
-          <Building2 />
-          <span>{tt(($) => $.nav.apply)}</span>
-        </DropdownMenuItem>
-      ) : null}
-    </>
-  );
-}
-
 export function AccountMenu({
   variant = "icon",
   className,
@@ -145,10 +100,7 @@ export function AccountMenu({
 } = {}) {
   const { t, i18n } = useT("layout");
   const user = useAuthStore((s) => s.user);
-  const tenantMode = useTenantMode();
-  const tenantConfig = useTenantConfig();
-  const hasQueryClient = useContext(QueryClientContext) != null;
-  const tenantNavEnabled = !!user && tenantMode !== "legacy" && hasQueryClient;
+  const TenantAccountMenuItems = getTenantMenuExtension()?.AccountMenuItems;
   const p = useWorkspacePaths();
   const logout = useLogout();
   const { theme: mode, setTheme: setMode } = useTheme();
@@ -368,12 +320,7 @@ export function AccountMenu({
                 </span>
               </DropdownMenuItem>
             ) : null}
-            {tenantNavEnabled ? (
-              <TenantConsoleMenuItems
-                platformConsoleEnabled={tenantConfig.platform_console_enabled}
-                onboardingEnabled={tenantConfig.onboarding_enabled}
-              />
-            ) : null}
+            {TenantAccountMenuItems ? <TenantAccountMenuItems /> : null}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup className="relative">

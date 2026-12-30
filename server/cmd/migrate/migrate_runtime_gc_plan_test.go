@@ -35,8 +35,8 @@ func TestRuntimeRetirementUsesIndexes(t *testing.T) {
 		 SELECT md5('runtime-' || n)::uuid, md5('workspace-' || n % 200)::uuid, 'daemon-' || n, 'runtime', 'local', 'claude',
 		        'offline', now() - n * interval '1 hour'
 		 FROM generate_series(0, 1999) n`,
-		`INSERT INTO agent (id, workspace_id, name, runtime_mode, runtime_id, owner_id, kind, system_key, archived_at)
-		 SELECT md5('agent-' || n)::uuid, md5('workspace-' || n % 200)::uuid, 'agent ' || n, 'local',
+		`INSERT INTO agent (id, workspace_id, tenant_id, scope_type, scope_id, name, runtime_mode, runtime_id, owner_id, kind, system_key, archived_at)
+		 SELECT md5('agent-' || n)::uuid, md5('workspace-' || n % 200)::uuid, '00000000-0000-0000-0000-0000000000aa', 'workspace', md5('workspace-' || n % 200)::uuid, 'agent ' || n, 'local',
 		        md5('runtime-' || n)::uuid, md5('user')::uuid,
 		        CASE WHEN n % 10 = 0 THEN 'system' ELSE 'user' END,
 		        CASE WHEN n % 10 = 0 THEN 'agent_builder:' || n END,

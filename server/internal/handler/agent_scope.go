@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/authz"
+	"github.com/multica-ai/multica/server/internal/tenantgov"
 )
 
 type agentAuthzRow struct {
@@ -504,8 +505,19 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, authz.ErrForbidden)
 		return
 	}
-	if c.Agent.LifecycleStatus == authz.AgentLifecycleArchived {
-		writeSAASError(w, authz.ErrAgentArchived)
+	facts := tenantgov.TransferCreateFacts{
+		Archived:         c.Agent.LifecycleStatus == authz.AgentLifecycleArchived,
+		ActorUserID:      c.Actor.UserID,
+		WorkspaceRole:    c.Workspace.Role,
+		TenantStatus:     c.Tenant.Status,
+		TenantRole:       c.Tenant.Role,
+		MembershipStatus: c.Tenant.MembershipStatus,
+		AgentScopeType:   c.Agent.ScopeType,
+		RecipientOK:      true,
+	}
+	if facts.Archived {
+		d := tenantgov.DecideTransferCreate(tenantgov.TransferCreateFacts{Archived: true})
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	var req struct {
@@ -516,24 +528,11 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	if req.ToUserID == "" {
-		writeSAASError(w, authz.ErrValidation)
-		return
-	}
-	if req.ToUserID == c.Actor.UserID {
-		writeSAASError(w, authz.ErrValidation)
-		return
-	}
-	if _, err := parseUUIDStrict(req.ToUserID); err != nil {
-		writeSAASError(w, authz.ErrValidation)
-		return
-	}
-	isTenantAdmin := c.Tenant.Status == authz.TenantActive &&
-		c.Tenant.Role == authz.TenantRoleAdmin &&
-		c.Tenant.MembershipStatus == authz.MembershipActive
-	if !isActiveTransferWorkspaceMember(c.Workspace.Role) &&
-		!(isTenantAdmin && c.Agent.ScopeType == authz.ScopeTenant) {
-		writeSAASError(w, authz.ErrForbidden)
+	facts.ToUserID = req.ToUserID
+	_, parseErr := parseUUIDStrict(req.ToUserID)
+	facts.ToUserValid = parseErr == nil
+	if d := tenantgov.DecideTransferCreate(facts); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	// The recipient must be an active non-guest member of both the agent's
@@ -543,8 +542,9 @@ func (h *Handler) CreateAgentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeSAASError(w, err)
 		return
 	}
-	if !ok {
-		writeSAASError(w, authz.ErrValidation)
+	facts.RecipientOK = ok
+	if d := tenantgov.DecideTransferCreate(facts); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
 		return
 	}
 	tx, err := h.TxStarter.Begin(ctx)
@@ -702,17 +702,11 @@ type transferMembershipQuerier interface {
 }
 
 func isActiveTransferWorkspaceMember(role string) bool {
-	switch role {
-	case authz.WorkspaceRoleOwner, authz.WorkspaceRoleAdmin, authz.WorkspaceRoleMember:
-		return true
-	default:
-		return false
-	}
+	return tenantgov.ActiveTransferWorkspaceMember(role)
 }
 
 func isActiveTransferTenantMember(role, status string) bool {
-	return status == authz.MembershipActive &&
-		(role == authz.TenantRoleAdmin || role == authz.TenantRoleMember)
+	return tenantgov.ActiveTransferTenantMember(role, status)
 }
 
 // checkTransferRecipient reports whether userID is an active non-guest member
@@ -729,37 +723,34 @@ func (h *Handler) checkTransferRecipient(ctx context.Context, q transferMembersh
 	if !isActiveTransferWorkspaceMember(wsRole) || tStatus != authz.TenantActive || !isActiveTransferTenantMember(tRole, tmStatus) {
 		return false, nil
 	}
-	scopeType := agent.ScopeType
-	if scopeType == "" {
-		scopeType = authz.ScopeWorkspace
-	}
+	scopeType := tenantgov.TransferScopeType(agent.ScopeType)
 	switch scopeType {
 	case authz.ScopeProject:
 		if agent.ScopeID == "" {
-			return false, nil
+			return tenantgov.TransferRecipientScopeAllowed(scopeType, false), nil
 		}
 		var active int
 		if err := q.QueryRow(ctx, `SELECT count(*) FROM project_member WHERE project_id=$1::uuid AND user_id=$2::uuid`, agent.ScopeID, userID).Scan(&active); err != nil {
 			return false, err
 		}
-		return active > 0, nil
+		return tenantgov.TransferRecipientScopeAllowed(scopeType, active > 0), nil
 	case authz.ScopeWorkspace:
 		scopeWS := agent.ScopeID
 		if scopeWS == "" {
 			scopeWS = agent.WorkspaceID
 		}
 		if scopeWS == agent.WorkspaceID {
-			return true, nil
+			return tenantgov.TransferRecipientScopeAllowed(scopeType, true), nil
 		}
 		var active int
 		if err := q.QueryRow(ctx, `SELECT count(*) FROM member WHERE workspace_id=$1::uuid AND user_id=$2::uuid AND role IN ('owner','admin','member')`, scopeWS, userID).Scan(&active); err != nil {
 			return false, err
 		}
-		return active > 0, nil
+		return tenantgov.TransferRecipientScopeAllowed(scopeType, active > 0), nil
 	case authz.ScopePersonal, authz.ScopeTenant:
-		return true, nil
+		return tenantgov.TransferRecipientScopeAllowed(scopeType, true), nil
 	default:
-		return false, nil
+		return tenantgov.TransferRecipientScopeAllowed(scopeType, true), nil
 	}
 }
 
@@ -815,12 +806,11 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 			writeSAASError(w, err)
 			return
 		}
-		if status != "pending" {
-			writeSAASError(w, authz.ErrConflict)
-			return
+		dfacts := tenantgov.TransferDecisionFacts{
+			Status: status, ToUserID: toUser, ActorUserID: actor.UserID, RecipientOK: true,
 		}
-		if toUser == "" || toUser != actor.UserID {
-			writeSAASError(w, authz.ErrForbidden)
+		if d := tenantgov.DecideTransferDecision(dfacts); !d.Allow {
+			writeSAASError(w, tenantGovError(d))
 			return
 		}
 		// The recipient must still be an active non-guest member of the agent's
@@ -830,8 +820,9 @@ func (h *Handler) DecideAgentTransfer(accept bool) http.HandlerFunc {
 			writeSAASError(w, err)
 			return
 		}
-		if !ok {
-			writeSAASError(w, authz.ErrForbidden)
+		dfacts.RecipientOK = ok
+		if d := tenantgov.DecideTransferDecision(dfacts); !d.Allow {
+			writeSAASError(w, tenantGovError(d))
 			return
 		}
 		if accept {

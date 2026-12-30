@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@multica/core/api/client";
 import { createAuthStore, registerAuthStore, useAuthStore } from "@multica/core/auth";
@@ -7,6 +8,8 @@ import {
   V1_LAYOUT_OVERRIDE_STORAGE_KEY,
   useV1LayoutOverrideStore,
 } from "@multica/core/navigation";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceListOptions } from "@multica/core/workspace/queries";
 import { WindowTitleBarProvider, useWindowTitleBar } from "../platform/window-title-bar";
 import { DashboardLayout } from "./dashboard-layout";
 
@@ -16,7 +19,15 @@ const state = vi.hoisted(() => ({
     id: "ws-1",
     slug: "acme",
     name: "Acme",
+    description: null,
+    context: null,
+    settings: {},
+    repos: [],
+    issue_prefix: "ACM",
+    avatar_url: null,
     feature_flags: { multica_v1: true },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
   },
 }));
 
@@ -150,12 +161,20 @@ describe("DashboardLayout v1 <-> classic toggle preserves page mount and unsaved
 
   it("keeps the page mounted and preserves unsaved drafts on /docs across bidirectional and cross-tab layout switches", () => {
     const onMount = vi.fn();
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    qc.setQueryData(workspaceListOptions().queryKey, [state.workspace]);
     render(
-      <WindowTitleBarProvider value={{ leadingInset: 72 }}>
-        <DashboardLayout>
-          <DraftProbe onMount={onMount} />
-        </DashboardLayout>
-      </WindowTitleBarProvider>,
+      <QueryClientProvider client={qc}>
+        <WorkspaceSlugProvider slug="acme">
+          <WindowTitleBarProvider value={{ leadingInset: 72 }}>
+            <DashboardLayout>
+              <DraftProbe onMount={onMount} />
+            </DashboardLayout>
+          </WindowTitleBarProvider>
+        </WorkspaceSlugProvider>
+      </QueryClientProvider>,
     );
 
     // Starts in V1 layout with the docked V1 Docs tree visible and leadingInset cleared.

@@ -2705,6 +2705,29 @@ type TenantMigrationState struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+type TenantVerificationCode struct {
+	ID        pgtype.UUID        `json:"id"`
+	Channel   string             `json:"channel"`
+	Target    string             `json:"target"`
+	Purpose   string             `json:"purpose"`
+	CodeHash  string             `json:"code_hash"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	Used      bool               `json:"used"`
+	Attempts  int32              `json:"attempts"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type TenantVerificationThrottle struct {
+	Channel             string             `json:"channel"`
+	Target              string             `json:"target"`
+	Purpose             string             `json:"purpose"`
+	WindowStart         pgtype.Timestamptz `json:"window_start"`
+	SendCount           int32              `json:"send_count"`
+	ConsecutiveFailures int32              `json:"consecutive_failures"`
+	LockedUntil         pgtype.Timestamptz `json:"locked_until"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+}
+
 type ThemeStoreDownload struct {
 	ThemeID   string             `json:"theme_id"`
 	Downloads int64              `json:"downloads"`

@@ -22,6 +22,14 @@ import (
 // invoked with a real agent CLI's argv: TestMain runs before the testing
 // package parses flags, so arguments like `run --format json` never reach it.
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(acpLateFixtureEnv); mode != "" {
+		runFakeACPLateFixture(mode)
+		os.Exit(0)
+	}
+	if mode := os.Getenv(codexFakeServerEnv); mode != "" {
+		runFakeCodexTestAppServer(mode, os.Getenv(codexFakeMarkerEnv))
+		os.Exit(0)
+	}
 	if mode := os.Getenv(opencodeSteeringHelperEnv); mode != "" {
 		runFakeOpencodeSteeringHelper(mode)
 		os.Exit(0)
@@ -51,10 +59,13 @@ func TestMain(m *testing.M) {
 	switch mode := os.Getenv("CLAUDE_FAKE_MODE"); mode {
 	case "":
 		// Preserve the production relationships while avoiding hundreds of
-		// milliseconds of intentional silence in every ACP fixture.
-		acpNotificationQuietTime = 100 * time.Millisecond
+		// milliseconds of intentional silence in every ACP fixture. The shared
+		// and grok quiet windows stay below the 250ms production value while
+		// leaving a 175ms margin over the 25ms late-chunk fixture delay, so
+		// fixture scheduling jitter cannot expire the drain window first.
+		acpNotificationQuietTime = 200 * time.Millisecond
 		hermesNotificationQuietTime = 100 * time.Millisecond
-		grokNotificationQuietTime = 100 * time.Millisecond
+		grokNotificationQuietTime = 200 * time.Millisecond
 		zeroclawNotificationQuietTime = 100 * time.Millisecond
 		dimNotificationQuietTime = 100 * time.Millisecond
 		dimSessionLoadRetryDelay = 200 * time.Millisecond

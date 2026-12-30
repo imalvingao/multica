@@ -9,7 +9,12 @@ import type { TestApiClient } from "./fixtures";
 
 async function openProjectStatusMenu(page: Page) {
   await page.getByRole("button", { name: "Filter", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Project status" }).click();
+  const trigger = page.getByRole("menuitem", { name: "Project status" });
+  await expect(trigger).toBeVisible();
+  // Let the menu finish its open transition and facet counts arrive so the
+  // row does not shift under the pointer while clicking it.
+  await page.waitForTimeout(250);
+  await trigger.click();
 }
 
 async function visibleIssueTitles(page: Page, titles: string[]) {
@@ -92,6 +97,11 @@ test.describe("Issue filter: project status", () => {
   test("picks up a project that moves into the selected status", async ({
     page,
   }) => {
+    // Let the issue list and filter facets settle before opening the menu so
+    // its rows do not shift under the pointer mid-click.
+    await expect
+      .poll(() => visibleIssueTitles(page, all))
+      .toEqual([...all].sort());
     await openProjectStatusMenu(page);
     const inProgress = page.getByRole("menuitemcheckbox", { name: "In Progress" });
     await inProgress.click();

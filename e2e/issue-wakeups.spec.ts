@@ -33,8 +33,8 @@ test("members see the child-done system rule and create a wakeup", async ({ page
     );
     runtimeId = runtime.rows[0]!.id;
     const agent = await db.query<{ id: string }>(
-      `INSERT INTO agent (workspace_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
-       VALUES ($1, 'Wakeup Emacs', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
+      `INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
+       VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, 'Wakeup Emacs', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
       [workspace.id, runtimeId, userId],
     );
     agentId = agent.rows[0]!.id;
@@ -52,11 +52,11 @@ test("members see the child-done system rule and create a wakeup", async ({ page
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`/${workspace.slug}/issues/${parent.identifier}`, { waitUntil: "domcontentloaded" });
 
-    const systemRule = page.getByRole("button", { name: "Wakes Wakeup Emacs when all finish" });
+    const systemRule = page.getByRole("button", { name: "Wakes Wakeup Emacs on delivery" });
     await expect(systemRule).toBeVisible({ timeout: 45_000 });
     await systemRule.click();
-    const ruleDetail = page.getByRole("dialog", { name: /When stage 1's sub-issues all finish/ });
-    await expect(ruleDetail).toContainText("1/2 finished");
+    const ruleDetail = page.getByRole("dialog", { name: /When all sub-issues are delivered/ });
+    await expect(ruleDetail).toContainText("1/1 delivered · 2 not started");
     await page.keyboard.press("Escape");
 
     await openNewWakeup(page);
@@ -82,7 +82,8 @@ test("members see the child-done system rule and create a wakeup", async ({ page
     expect(stored.rows).toEqual([{ expiry_seconds: "259200", on_timeout: "wake", created_by: userId }]);
 
     await systemRule.click();
-    await page.getByRole("switch", { name: "Wake the assignee when sub-issues finish" }).click();
+    await page.getByRole("combobox", { name: "When to wake" }).click();
+    await page.getByRole("option", { name: "Don't wake", exact: true }).click();
     await expect(page.getByRole("button", { name: "Sub-issue wakeup off" })).toBeVisible();
     const override = await db.query<{ enabled: boolean; customized: boolean }>(
       `SELECT enabled, customized_at IS NOT NULL AS customized FROM issue_wakeup WHERE issue_id = $1 AND system_rule = 'child_done'`,
@@ -118,8 +119,8 @@ test("a member waits for a condition the platform checks", async ({ page }) => {
     );
     runtimeId = runtime.rows[0]!.id;
     const agent = await db.query<{ id: string }>(
-      `INSERT INTO agent (workspace_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
-       VALUES ($1, 'Condition Grok', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
+      `INSERT INTO agent (workspace_id, tenant_id, scope_type, scope_id, name, description, instructions, runtime_mode, runtime_config, runtime_id, visibility, permission_mode, max_concurrent_tasks, owner_id)
+       VALUES ($1, (SELECT tenant_id FROM workspace WHERE id = $1), 'workspace', $1, 'Condition Grok', '', '', 'cloud', '{}'::jsonb, $2, 'private', 'private', 1, $3) RETURNING id`,
       [workspace.id, runtimeId, userId],
     );
     agentId = agent.rows[0]!.id;

@@ -2,6 +2,7 @@ import ReactDOM from "react-dom/client";
 import { installUserTimingCap } from "@multica/core/diagnostics";
 import { useIssueOpeningStore } from "@multica/core/issues/stores/issue-opening-store";
 import { registerEE } from "@multica/ee";
+import { registerTenantViews } from "@multica/views/tenant";
 import App from "./App";
 import { AppCrashBoundary } from "./components/app-crash-boundary";
 import { launchWorkspaceSlug } from "./platform/workspace-windows";
@@ -55,6 +56,7 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_GRAB) {
 if (import.meta.env.DEV) installUserTimingCap();
 
 registerEE();
+registerTenantViews();
 trackIssueTabs();
 
 // Another workspace window can change the device-wide navigation preferences.

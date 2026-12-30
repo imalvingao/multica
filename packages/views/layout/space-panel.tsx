@@ -1,5 +1,6 @@
 "use client";
 import { DocTree } from "../docs/components/doc-tree";
+import { CollabNavPanel } from "../collab/collab-nav";
 
 import { useEffect, useRef } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -26,6 +27,7 @@ function WorkSpacePanel() {
 
 const PANELS: Partial<Record<AppSpaceId, () => React.ReactNode>> = {
   work: WorkSpacePanel,
+  collab: CollabNavPanel,
   docs: DocTree,
   team: TeamPanel,
   autopilots: AutopilotsPanel,

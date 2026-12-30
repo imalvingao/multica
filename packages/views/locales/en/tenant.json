@@ -97,10 +97,14 @@
     "invitations": "Invitations",
     "workspaces": "Workspaces",
     "agents": "Agents",
+    "collabTemplates": "Requirement templates",
     "migration": "Migration",
     "settings": "Settings",
     "backToApp": "Back to app",
-    "apply": "Apply for an enterprise"
+    "apply": "Apply for an enterprise",
+    "collabChecks": "Stage checks",
+    "collabAcceptances": "Acceptances",
+    "collab": "Iterations & releases"
   },
   "config": {
     "logModeBanner": "One or more verification channels are running in log mode. This is for controlled trials only — configure a real channel before opening onboarding.",

@@ -13,6 +13,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/audit"
 	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/offboarding"
+	"github.com/multica-ai/multica/server/internal/tenantgov"
 	"github.com/multica-ai/multica/server/internal/tenantmigrate"
 )
 
@@ -345,15 +346,16 @@ func (h *Handler) removeTenantMemberCore(w http.ResponseWriter, r *http.Request,
 		writeSAASError(w, err)
 		return err
 	}
+	admins := 2
 	if role == authz.TenantRoleAdmin && memStatus == authz.MembershipActive && status == authz.TenantActive {
-		var admins int
+		admins = 0
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND role='admin' AND status='active'`, tenant.ID).Scan(&admins)
-		if admins <= 1 {
-			writeSAASError(w, authz.ErrLastTenantAdmin)
-			return authz.ErrLastTenantAdmin
-		}
 	}
-	if role == authz.TenantRoleGuest && memStatus == authz.MembershipRestricted {
+	if d := tenantgov.DecideMemberRemove(true, role, memStatus, status, admins); !d.Allow {
+		err := tenantGovError(d.Decision)
+		writeSAASError(w, err)
+		return err
+	} else if d.RestrictedGuestOnly {
 		// Removing a restricted guest removes only the restricted relationship;
 		// their workspace guest rows are handled by the workspace removal path.
 		if _, err := tx.Exec(ctx, `UPDATE tenant_membership SET status='removed', left_at=now(), updated_at=now() WHERE tenant_id=$1::uuid AND user_id=$2::uuid`, tenant.ID, targetID); err != nil {
@@ -403,13 +405,14 @@ func (h *Handler) LeaveTenant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	admins := 2
 	if scope.Role == authz.TenantRoleAdmin && tenant.Status == authz.TenantActive {
-		var admins int
+		admins = 0
 		_ = h.DB.QueryRow(r.Context(), `SELECT count(*) FROM tenant_membership WHERE tenant_id=$1::uuid AND role='admin' AND status='active'`, tenant.ID).Scan(&admins)
-		if admins <= 1 {
-			writeSAASError(w, authz.ErrLastTenantAdmin)
-			return
-		}
+	}
+	if d := tenantgov.DecideMemberLeave(scope.Role, tenant.Status, admins); !d.Allow {
+		writeSAASError(w, tenantGovError(d))
+		return
 	}
 	ctx := r.Context()
 	tx, err := h.TxStarter.Begin(ctx)

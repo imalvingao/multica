@@ -35,6 +35,8 @@ export type TabSubject =
   | { kind: "actor"; actorType: TabActorType; id: string }
   /** A single skill detail. */
   | { kind: "skill"; id: string }
+  /** A single collaboration epic detail. */
+  | { kind: "epic"; id: string }
   | { kind: "doc"; id: string }
   | { kind: "docFolder"; id: string }
   /** One app's page, addressed by its toolkit slug. */
@@ -134,6 +136,13 @@ export function parseTabSubject(url: string): TabSubject {
       return id ? { kind: "doc", id } : { kind: "page", page: "docs" };
     case "skills":
       return id ? { kind: "skill", id } : { kind: "page", page: "skills" };
+    case "collab":
+      // `/collab/epics/:id` is one epic; every other collab route belongs to
+      // the shared collaboration page identity.
+      if (id === "epics" && segments[3]) {
+        return { kind: "epic", id: segments[3] };
+      }
+      return { kind: "page", page: "collab" };
     case "apps":
       return id ? { kind: "app", slug: id } : { kind: "page", page: "apps" };
     case "settings":
@@ -174,6 +183,8 @@ export function tabSubjectKey(subject: TabSubject): string {
       return `actor:${subject.actorType}:${subject.id}`;
     case "skill":
       return `skill:${subject.id}`;
+    case "epic":
+      return `epic:${subject.id}`;
     case "doc":
       return `doc:${subject.id}`;
     case "docFolder":

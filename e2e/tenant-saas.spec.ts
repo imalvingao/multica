@@ -140,6 +140,43 @@ test.describe("multi-tenant SaaS frontend", () => {
     expect(body.application.company_name).toBe(company);
   });
 
+  test("tenant switcher updates context and drops the previous enterprise cache", async ({
+    page,
+  }) => {
+    const platform = await platformAdmin();
+    const userEmail = email("tenant-switcher");
+    const api = await loginApi(userEmail, "E2E Tenant Switcher");
+    const tenantA = await createTenant(platform, uid("E2E Switch Alpha"), userEmail, true);
+    const tenantB = await createTenant(platform, uid("E2E Switch Beta"), userEmail, true);
+    const workspaceA = uid("E2E Switch Workspace A");
+    const workspaceB = uid("E2E Switch Workspace B");
+
+    await createTenantWorkspace(api, tenantA.id, workspaceA, slug("e2e-switch-a"));
+    await createTenantWorkspace(api, tenantB.id, workspaceB, slug("e2e-switch-b"));
+
+    await openAuthed(page, api.getToken()!, `/tenants/${tenantA.id}/workspaces`);
+    await expect(page.getByText(workspaceA).first()).toBeVisible();
+
+    await page.getByRole("combobox", { name: "Enterprise ID" }).click();
+    const switchedRequest = page.waitForRequest(
+      (request) =>
+        request.url().includes(`/api/tenants/${tenantB.id}`) &&
+        request.headers()["x-tenant-id"] === tenantB.id,
+    );
+    await page.getByRole("option", { name: tenantB.name }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/tenants/${tenantB.id}$`));
+    await switchedRequest;
+    await expect(page.getByText(tenantB.name).first()).toBeVisible();
+    await page.getByRole("link", { name: "Workspaces" }).click();
+    await expect(page).toHaveURL(new RegExp(`/tenants/${tenantB.id}/workspaces$`));
+    await expect(page.getByText(workspaceB).first()).toBeVisible();
+    await expect(page.getByText(workspaceA)).toHaveCount(0);
+    expect(
+      await page.evaluate(() => localStorage.getItem("multica_current_tenant_id")),
+    ).toBe(tenantB.id);
+  });
+
   test("E2E-02 platform admin creates an enterprise, assigns an administrator and activates it", async ({
     page,
   }) => {
@@ -152,6 +189,10 @@ test.describe("multi-tenant SaaS frontend", () => {
     await expect(page.getByRole("heading", { name: "Enterprises" })).toBeVisible();
     await page.getByRole("button", { name: "Create enterprise" }).click();
     const dialog = page.getByRole("dialog");
+    // Base UI Dialog moves initial focus to the first field asynchronously after
+    // opening. Filling before that settles lets the focus move steal focus
+    // mid-fill and append the administrator email to the enterprise name.
+    await expect(dialog.getByLabel("Enterprise name")).toBeFocused();
     await dialog.getByLabel("Enterprise name").fill(enterprise);
     await dialog.getByLabel("Administrator email").fill(tenantAdminEmail);
     await dialog.getByRole("button", { name: "Create" }).click();
@@ -446,15 +487,47 @@ test.describe("multi-tenant SaaS frontend", () => {
     await markProjectLegacy(legacy.id as string, { legacy: true, visibility: "workspace" });
     await removeProjectMember(legacy.id as string, admin.getUserId());
 
+    const memberIdsBefore = await withDb(async (db) => {
+      const res = await db.query(
+        `SELECT user_id::text AS user_id FROM project_member WHERE project_id = $1::uuid ORDER BY user_id`,
+        [legacy.id],
+      );
+      return res.rows.map((row) => row.user_id as string);
+    });
+
     await openAuthed(page, admin.getToken()!, `/${workspace.slug}/projects/${legacy.id}`);
     await page.getByRole("button", { name: "Project access" }).click();
     const legacyDialog = page.getByRole("dialog");
     await expect(legacyDialog.getByText("Legacy access").first()).toBeVisible();
     await legacyDialog.getByRole("button", { name: "Preview conversion" }).click();
     const previewDialog = page.getByRole("dialog").filter({ hasText: "Access conversion" }).last();
-    await expect(previewDialog.getByText("The conversion would add you as a member.")).toBeVisible();
+    await expect(
+      previewDialog.getByText(
+        "This conversion would add you as a member and cannot be run by your own account. Have another enterprise administrator run the conversion, or choose Keep legacy access.",
+      ),
+    ).toBeVisible();
     await expect(previewDialog.getByRole("button", { name: "Convert to members-only" })).toBeDisabled();
     await saveScreenshot(page, "e2e-04a-legacy-self-grant-blocked");
+
+    // The blocked preview must not have altered membership or project access state.
+    const stateAfterBlockedPreview = await withDb(async (db) => {
+      const membersRes = await db.query(
+        `SELECT user_id::text AS user_id FROM project_member WHERE project_id = $1::uuid ORDER BY user_id`,
+        [legacy.id],
+      );
+      const projectRes = await db.query(
+        `SELECT visibility, legacy_access FROM project WHERE id = $1::uuid`,
+        [legacy.id],
+      );
+      return {
+        memberIds: membersRes.rows.map((row) => row.user_id as string),
+        project: projectRes.rows[0] as { visibility: string; legacy_access: boolean },
+      };
+    });
+    expect(stateAfterBlockedPreview.memberIds).toEqual(memberIdsBefore);
+    expect(stateAfterBlockedPreview.memberIds).not.toContain(admin.getUserId());
+    expect(stateAfterBlockedPreview.project.visibility).toBe("workspace");
+    expect(stateAfterBlockedPreview.project.legacy_access).toBe(true);
   });
 
   test("E2E-04b agent governance supports pause/resume, scope change approvals, and transfers", async ({

@@ -97,10 +97,14 @@
     "invitations": "Invitaciones",
     "workspaces": "Espacios de trabajo",
     "agents": "Agentes",
+    "collabTemplates": "Plantillas de requisitos",
     "migration": "Migración",
     "settings": "Ajustes",
     "backToApp": "Volver a la app",
-    "apply": "Solicitar una empresa"
+    "apply": "Solicitar una empresa",
+    "collabChecks": "Controles de etapa",
+    "collabAcceptances": "Aceptaciones",
+    "collab": "Iterations & releases"
   },
   "config": {
     "logModeBanner": "Uno o más canales de verificación funcionan en modo registro. Solo para pruebas controladas: configura un canal real antes de abrir el registro.",

@@ -22,7 +22,7 @@ async function docMode(page: Page): Promise<DocMode> {
 let api: TestApiClient;
 let slug: string;
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, baseURL }) => {
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -32,6 +32,11 @@ test.beforeEach(async ({ page }) => {
   const ws = await api.ensureWorkspace("Product team", `docs-${suffix}`);
   slug = ws.slug;
   await api.markUserOnboarded();
+  // Native image and upload-proxy requests use the same-origin session cookie.
+  await page.context().addCookies([
+    { name: "multica_auth", value: api.getToken()!, httpOnly: true, url: baseURL! },
+    { name: "multica_logged_in", value: "1", url: baseURL! },
+  ]);
   await page.addInitScript((token) => {
     localStorage.setItem("multica_token", token!);
     localStorage.setItem("multica:chat:isOpen", "false");
