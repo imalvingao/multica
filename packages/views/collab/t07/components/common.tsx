@@ -1,5 +1,7 @@
 "use client";
 
+import { getActiveLocale } from "../../../i18n/locale-state";
+
 import * as React from "react";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
 import { Badge } from "@multica/ui/components/ui/badge";
@@ -22,7 +24,7 @@ export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
+  return date.toLocaleString(getActiveLocale());
 }
 
 export function errorMessage(t: CollabT, error: unknown): string {

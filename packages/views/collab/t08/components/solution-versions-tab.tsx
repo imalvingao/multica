@@ -1,5 +1,7 @@
 "use client";
 
+import { getActiveLocale } from "../../../i18n/locale-state";
+
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -68,7 +70,7 @@ function formatDateTime(value: string | null): string | null {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return null;
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(getActiveLocale(), {
       dateStyle: "medium",
       timeStyle: "short",
     }).format(d);

@@ -72,6 +72,18 @@ func TestEffectiveScopePermissionMatchesAuthorizeScope(t *testing.T) {
 	a := h.rt.Authorizer()
 	ctx := context.Background()
 
+	dualAdmin := testUUID(t, 300)
+	h.dir.AddPlatformAdmin(dualAdmin)
+	h.dir.AddMembership(MembershipRecord{TenantID: h.tenantA, UserID: dualAdmin, Role: "admin"})
+	h.dir.AddWorkspaceMember(h.wsA1, dualAdmin, "owner")
+	h.dir.AddWorkspaceMember(h.wsA2, dualAdmin, "admin")
+	h.dir.AddProjectMember(h.projA, dualAdmin)
+	h.dir.AddProjectMember(h.projA2, dualAdmin)
+	dualResolved, resolveErr := h.dir.ResolveIdentity(ctx, middleware.Principal{CredentialType: middleware.CredentialSessionBearer, UserID: dualAdmin}, h.tenantA)
+	if resolveErr != nil || dualResolved.PlatformAdmin || dualResolved.TenantID != h.tenantA || dualResolved.ActorType != authz.ActorUser {
+		t.Fatalf("dual role resolved identity = %+v, %+v; want tenant-scoped user identity", dualResolved, resolveErr)
+	}
+
 	projA := h.projAScope()
 	projA2 := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projA2}
 	projPriv := Scope{Kind: ScopeKindProject, TenantID: h.tenantA, WorkspaceID: h.wsA1, ProjectID: h.projPriv}
@@ -94,6 +106,7 @@ func TestEffectiveScopePermissionMatchesAuthorizeScope(t *testing.T) {
 		{"non member", permissionsTestHumanIdentity(h.tenantA, h.nonMemberA)},
 		{"suspended member", permissionsTestHumanIdentity(h.tenantS, h.suspUser)},
 		{"platform admin", Identity{TenantID: "", UserID: h.platformAdmin, EffectiveUserID: h.platformAdmin, PlatformAdmin: true, ActorType: authz.ActorUser, Source: authz.SourceJWT}},
+		{"dual role platform admin tenant context", dualResolved},
 		{"outsider B", permissionsTestHumanIdentity(h.tenantB, h.outsiderB)},
 		{"agent A", permissionsTestAgentIdentity(h, h.memberA, h.agentA, h.taskA)},
 		{"agent tenant", permissionsTestAgentIdentity(h, h.adminA, h.agentTenant, h.taskTenant)},
@@ -159,6 +172,18 @@ func TestEffectiveSyncPermissionsMatrix(t *testing.T) {
 	a := h.rt.Authorizer()
 	ctx := context.Background()
 
+	dualAdmin := testUUID(t, 301)
+	h.dir.AddPlatformAdmin(dualAdmin)
+	h.dir.AddMembership(MembershipRecord{TenantID: h.tenantA, UserID: dualAdmin, Role: "admin"})
+	h.dir.AddWorkspaceMember(h.wsA1, dualAdmin, "owner")
+	h.dir.AddWorkspaceMember(h.wsA2, dualAdmin, "admin")
+	h.dir.AddProjectMember(h.projA, dualAdmin)
+	h.dir.AddProjectMember(h.projA2, dualAdmin)
+	dualResolved, resolveErr := h.dir.ResolveIdentity(ctx, middleware.Principal{CredentialType: middleware.CredentialSessionBearer, UserID: dualAdmin}, h.tenantA)
+	if resolveErr != nil || dualResolved.PlatformAdmin || dualResolved.TenantID != h.tenantA {
+		t.Fatalf("dual role resolved identity = %+v, %+v", dualResolved, resolveErr)
+	}
+
 	member := permissionsTestHumanIdentity(h.tenantA, h.memberA)
 	admin := permissionsTestHumanIdentity(h.tenantA, h.adminA)
 	lead := permissionsTestHumanIdentity(h.tenantA, h.leadA)
@@ -213,6 +238,11 @@ func TestEffectiveSyncPermissionsMatrix(t *testing.T) {
 	check("suspended member tenant", suspended, tenantS, false, false)
 	check("platform admin project", platformAdmin, projA, false, false)
 	check("platform admin audit read", platformAdmin, projA, false, false)
+	check("dual role tenant admin project", dualResolved, projA, true, true)
+	check("dual role tenant admin tenant", dualResolved, tenantA, true, true)
+	check("dual role tenant admin other workspace", dualResolved, wsA2, true, true)
+	check("dual role tenant admin other tenant project", dualResolved, projB, false, false)
+	check("dual role tenant admin other tenant", dualResolved, tenantB, false, false)
 
 	// Cross-scope and cross-tenant decisions stay false without errors.
 	check("member private project", member, projPriv, false, false)

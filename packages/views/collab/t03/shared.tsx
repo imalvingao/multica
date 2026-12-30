@@ -1,5 +1,7 @@
 "use client";
 
+import { getActiveLocale } from "../../i18n/locale-state";
+
 import { useCallback, useId, useState, type ReactNode } from "react";
 import { AlertCircle, LoaderCircle, RefreshCw } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
@@ -306,7 +308,7 @@ export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(getActiveLocale(), {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);

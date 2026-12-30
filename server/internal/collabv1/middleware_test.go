@@ -1994,8 +1994,8 @@ func TestMemoryDirectoryCallerTenantResolution(t *testing.T) {
 		t.Errorf("no membership with hint tenant = %q, want empty", id.TenantID)
 	}
 
-	// Platform administrators keep an independent audit identity and do not
-	// inherit a membership or target tenant.
+	// A platform administrator without an active membership keeps an
+	// independent audit identity and does not inherit a target tenant.
 	id, err = resolve(platformAdmin, tenantA)
 	if err != nil || !id.PlatformAdmin || id.TenantID != "" {
 		t.Errorf("platform admin resolution = %+v, %+v; want platform admin with empty tenant", id, err)

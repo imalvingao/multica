@@ -1,5 +1,7 @@
 "use client";
 
+import { getActiveLocale } from "../../i18n/locale-state";
+
 import * as React from "react";
 import { AlertCircle, Loader2 } from "@multica/ui/icons";
 import { Alert, AlertDescription, AlertTitle } from "@multica/ui/components/ui/alert";
@@ -491,7 +493,7 @@ export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleString();
+  return d.toLocaleString(getActiveLocale());
 }
 
 export function formatBytes(size: number | null | undefined): string {

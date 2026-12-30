@@ -1,9 +1,13 @@
 # --- Build stage ---
 FROM golang:1.27.4-alpine AS builder
-ENV GOPROXY=https://goproxy.cn,direct
+# Package sources. Override them to build behind a mirror.
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=$GOPROXY
 ENV GOSUMDB=off
 
-RUN sed -i "s|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g" /etc/apk/repositories && apk add --no-cache git
+RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|" /etc/apk/repositories && \
+    apk add --no-cache git
 
 WORKDIR /src
 
@@ -37,7 +41,9 @@ RUN cd server && CGO_ENABLED=0 go build \
 # --- Runtime stage ---
 FROM alpine:3.24
 
-RUN sed -i "s|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g" /etc/apk/repositories && apk add --no-cache ca-certificates tzdata
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|" /etc/apk/repositories && \
+    apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 

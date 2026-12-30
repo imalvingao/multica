@@ -21,6 +21,7 @@ import { takeInboxBarAction } from "@multica/core/inbox/auto-archive";
 import { inboxUnreadSummaryOptions, snoozedInboxOptions } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
 import { issueViewEverywhereOptions } from "@multica/core/issue-views/queries";
+import { recentProjectIds, recordProjectUse } from "@multica/core/projects";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { docDetailOptions, docTreeOptions } from "@multica/core/docs";
 import { I18nProvider } from "@multica/core/i18n/react";
@@ -217,6 +218,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
     ...actual,
     useWorkspacePaths: () => actual.paths.workspace("ws-test"),
     useWorkspaceFeatureEnabled: (flag: string) => flag === "multica_v1" && workbench.enabled,
+    useProjectWorkbenchEnabled: () => workbench.enabled,
     useCurrentWorkspace: () => ({ id: "ws-test", slug: "ws-test", name: "Test Workspace" }),
   };
 });
@@ -859,6 +861,65 @@ describe("SearchCommand", () => {
     });
   });
 
+  describe("opening a chat", () => {
+    // The palette asks the Chat page to focus the picked chat's compose box;
+    // each test reads a fresh chat store.
+    const withChatStore = (run: () => Promise<void> | void) => async () => {
+      const memory = new Map<string, string>();
+      registerChatStore(
+        createChatStore({
+          storage: {
+            getItem: (k) => memory.get(k) ?? null,
+            setItem: (k, v) => void memory.set(k, v),
+            removeItem: (k) => void memory.delete(k),
+          },
+        }),
+      );
+      await run();
+    };
+    const chats = [
+      { id: "chat-1", workspace_id: "ws-test", title: "Release triage", status: "active" },
+    ];
+
+    it(
+      "from a search result asks the Chat page to focus its compose box",
+      withChatStore(async () => {
+        seed(chatSessionsOptions("ws-test"), chats);
+        const user = userEvent.setup();
+        renderSearch();
+        await user.type(input(), "triage");
+
+        const group = await screen.findByRole("group", { name: "Chats" });
+        fireEvent.click(within(group).getAllByRole("option")[0]!);
+
+        expect(mockPush).toHaveBeenCalledWith("/ws-test/chat?session=chat-1");
+        expect(useChatStore.getState().composerFocusRequest).toMatchObject({
+          sessionId: "chat-1",
+          surface: "page",
+        });
+      }),
+    );
+
+    it(
+      "from Recent asks the Chat page to focus its compose box",
+      withChatStore(() => {
+        seed(chatSessionsOptions("ws-test"), chats);
+        act(() => {
+          useRecentVisitsStore.getState().recordVisit("ws-test", { type: "chat", id: "chat-1" });
+        });
+        renderSearch();
+
+        fireEvent.click(screen.getByText("Release triage"));
+
+        expect(mockPush).toHaveBeenCalledWith("/ws-test/chat?session=chat-1");
+        expect(useChatStore.getState().composerFocusRequest).toMatchObject({
+          sessionId: "chat-1",
+          surface: "page",
+        });
+      }),
+    );
+  });
+
   describe("search results", () => {
     it("ranks an agent typed by name as the best match with its actions", async () => {
       const user = userEvent.setup();
@@ -1170,6 +1231,14 @@ describe("SearchCommand", () => {
       await user.click(await rowText("Link to project..."));
       return { user, changeProject };
     }
+
+    it("shares recent choices with other project pickers", async () => {
+      recordProjectUse(ME, "ws-test", "north");
+      const { user } = await openPicker();
+      expect(renderedValues()).toEqual(["chat-project:none", "chat-project:north", "chat-project:orchard"]);
+      await user.click(await rowText("Orchard"));
+      expect(recentProjectIds(ME, "ws-test")[0]).toBe("orchard");
+    });
 
     it("selects the matching project even when No project appears first", async () => {
       const { user, changeProject } = await openPicker();

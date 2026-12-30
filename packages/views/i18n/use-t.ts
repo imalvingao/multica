@@ -9,6 +9,7 @@ import "./resources-types";
 import { useContext, useMemo, useSyncExternalStore } from "react";
 import type { i18n as I18n } from "i18next";
 import { I18nContext, getI18n, type useTranslation } from "react-i18next";
+import { rememberLocale } from "./locale-state";
 
 // The public type is react-i18next's (see the export below); internally a
 // namespace is a runtime string.
@@ -128,6 +129,7 @@ function memoizeSelectorCalls(t: AnyT): AnyT {
 function useTranslationShared(ns?: string) {
   const context = useContext(I18nContext);
   const i18n = context?.i18n ?? (getI18n() as I18n | undefined);
+  rememberLocale(i18n?.resolvedLanguage ?? i18n?.language);
   const store = i18n ? storeFor(i18n) : noInstanceStore;
   const revision = useSyncExternalStore(store.subscribe, () => store.revision, () => store.revision);
   const defaultNS = (context as { defaultNS?: string } | undefined)?.defaultNS;

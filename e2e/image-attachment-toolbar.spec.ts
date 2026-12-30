@@ -9,12 +9,21 @@ const apiBase = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.e
 const SMALL_IMAGE_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAABgAAAASCAYAAABB7B6eAAAAIElEQVR4nGNwy7vzn5aYYdSCUQtGLRi1YNSCUQvoYQEA/ENRjQIhOcIAAAAASUVORK5CYII=";
 
-async function imageMarkdown(page: Page, alt: string, width: number, height: number) {
+async function imageMarkdown(
+  page: Page,
+  alt: string,
+  width: number,
+  height: number,
+  options?: { displayWidth?: number },
+) {
   const url = `https://fixture-images.invalid/${width}x${height}.svg`;
   await page.route(url, (route) => route.fulfill({
     contentType: "image/svg+xml",
     body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="royalblue"/></svg>`,
   }));
+  if (options?.displayWidth) {
+    return `<img src="${url}" alt="${alt}" width="${options.displayWidth}" />`;
+  }
   return `![${alt}](${url})`;
 }
 
@@ -102,5 +111,46 @@ test.describe("image attachment toolbar", () => {
     const toolbar = thumbnail.locator("..").locator(".image-toolbar");
     await expect(toolbar).toHaveCSS("opacity", "0");
     await expect.poll(() => tableWrapper.evaluate((wrapper) => wrapper.scrollWidth - wrapper.clientWidth)).toBe(0);
+  });
+
+  test("defers toolbar backdrop-filter until hovered or keyboard focused", async ({ page }) => {
+    const markdown = await imageMarkdown(page, "Deferred blur image", 240, 160);
+    const issue = await api.createIssue("Deferred image toolbar blur");
+    const comment = await api.createComment(issue.id, `[Before](https://example.com)\n\n${markdown}`);
+    await page.goto(`/${workspaceSlug}/issues/${issue.identifier}`);
+
+    const commentContent = page.locator(`[data-comment-content="${comment.id}"]`);
+    const image = commentContent.getByAltText("Deferred blur image");
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(240);
+    const toolbar = image.locator("..").locator(".image-toolbar");
+    const viewButton = toolbar.getByRole("button", { name: "View image" });
+
+    // Hidden resting state: no blur layer allocated.
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await expect(toolbar).toHaveCSS("backdrop-filter", "none");
+
+    // Hovered state: blur enabled while visible.
+    await image.hover();
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    await expect(toolbar).toHaveCSS("backdrop-filter", "blur(8px)");
+
+    // Closed after pointer leaves: blur removed again.
+    await page.mouse.move(0, 0);
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await expect(toolbar).toHaveCSS("backdrop-filter", "none");
+
+    // Keyboard-focused state: Tab from preceding link activates :focus-visible.
+    const beforeLink = commentContent.getByRole("link", { name: "Before" });
+    await beforeLink.focus();
+    await page.keyboard.press("Tab");
+    await expect(viewButton).toBeFocused();
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    await expect(toolbar).toHaveCSS("backdrop-filter", "blur(8px)");
+
+    // Closed again after keyboard focus leaves.
+    await page.keyboard.press("Shift+Tab");
+    await expect(beforeLink).toBeFocused();
+    await expect(toolbar).toHaveCSS("opacity", "0");
+    await expect(toolbar).toHaveCSS("backdrop-filter", "none");
   });
 });

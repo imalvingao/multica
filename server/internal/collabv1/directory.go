@@ -138,6 +138,24 @@ func selectHumanTenant(tenantHint string, memberships []string) (string, *Error)
 	}
 }
 
+// selectPlatformAdminTenant returns the explicitly selected tenant membership
+// for a platform administrator, or "" when the platform audit view applies.
+// Only an X-Tenant-ID hint that matches an active membership switches the
+// caller into a tenant-scoped identity; an absent or unmatched hint keeps the
+// independent platform audit perspective.
+func selectPlatformAdminTenant(tenantHint string, memberships []string) string {
+	hint := strings.TrimSpace(tenantHint)
+	if hint == "" {
+		return ""
+	}
+	for _, tenantID := range memberships {
+		if tenantID == hint {
+			return tenantID
+		}
+	}
+	return ""
+}
+
 // ---- in-memory directory ----
 
 // TenantRecord seeds a tenant row.
@@ -380,8 +398,18 @@ func (d *MemoryDirectory) ResolveIdentity(_ context.Context, p middleware.Princi
 		source = authz.SourcePAT
 	}
 	if d.platformAdmins[p.UserID] {
-		// Platform administrators keep their independent audit view and do
-		// not inherit a target tenant identity from memberships or headers.
+		if tenantID := selectPlatformAdminTenant(tenantHint, d.humanTenantsLocked(p.UserID)); tenantID != "" {
+			return Identity{
+				TenantID:        tenantID,
+				UserID:          p.UserID,
+				EffectiveUserID: p.UserID,
+				ActorType:       authz.ActorUser,
+				Source:          source,
+				CredentialType:  string(p.CredentialType),
+			}, nil
+		}
+		// Without a matching tenant context platform administrators keep their
+		// independent global audit view and never bypass tenant isolation.
 		return Identity{
 			UserID:          p.UserID,
 			EffectiveUserID: p.UserID,
@@ -574,8 +602,30 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 	if p.CredentialType == middleware.CredentialPAT {
 		source = authz.SourcePAT
 	}
+	id := Identity{
+		UserID:          p.UserID,
+		EffectiveUserID: p.UserID,
+		ActorType:       authz.ActorUser,
+		Source:          source,
+		CredentialType:  string(p.CredentialType),
+	}
 	var isPlatformAdmin bool
-	if err := d.q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin WHERE user_id = $1::uuid AND revoked_at IS NULL)`, p.UserID).Scan(&isPlatformAdmin); err == nil && isPlatformAdmin {
+	if err := d.q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_admin WHERE user_id = $1::uuid AND revoked_at IS NULL)`, p.UserID).Scan(&isPlatformAdmin); err != nil {
+		return id, withResolutionAudit(ErrInternal(), resolutionAudit{security: true, reason: "platform_admin_lookup_failed"})
+	}
+	if isPlatformAdmin {
+		if strings.TrimSpace(tenantHint) != "" {
+			memberships, membershipsErr := d.humanTenants(ctx, p.UserID)
+			if membershipsErr != nil {
+				return id, withResolutionAudit(ErrInternal(), resolutionAudit{security: true, reason: "tenant_lookup_failed"})
+			}
+			if tenantID := selectPlatformAdminTenant(tenantHint, memberships); tenantID != "" {
+				id.TenantID = tenantID
+				return id, nil
+			}
+		}
+		// Without a matching tenant context platform administrators keep their
+		// independent global audit view and never bypass tenant isolation.
 		return Identity{
 			UserID:          p.UserID,
 			EffectiveUserID: p.UserID,
@@ -586,13 +636,6 @@ func (d *PGDirectory) ResolveIdentity(ctx context.Context, p middleware.Principa
 		}, nil
 	}
 	memberships, membershipsErr := d.humanTenants(ctx, p.UserID)
-	id := Identity{
-		UserID:          p.UserID,
-		EffectiveUserID: p.UserID,
-		ActorType:       authz.ActorUser,
-		Source:          source,
-		CredentialType:  string(p.CredentialType),
-	}
 	if membershipsErr != nil {
 		return id, withResolutionAudit(ErrInternal(), resolutionAudit{security: true, reason: "tenant_lookup_failed"})
 	}

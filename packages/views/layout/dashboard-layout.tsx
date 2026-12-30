@@ -8,6 +8,7 @@ import { SidebarProvider } from "@multica/ui/components/ui/sidebar";
 import { cn } from "@multica/ui/lib/utils";
 import { WorkspaceTrialNotices } from "../billing/trial-notices";
 import { TenantContextNotice } from "../tenant/context-notice";
+import { HeldRunsNotice } from "../run-verification";
 import { AppearanceSync } from "../common/appearance-sync";
 import { ModalRegistry } from "../modals/registry";
 import { SourceBackfillModal } from "../onboarding";
@@ -121,6 +122,7 @@ function DashboardShellBody({
             <NavigationProgress />
             <WorkspaceTrialNotices />
             <TenantContextNotice />
+            <HeldRunsNotice />
             {children}
             <ModalRegistry />
             <SourceBackfillModal />

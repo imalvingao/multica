@@ -268,7 +268,7 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entries := h.mergeTimeline(r, comments, activities, !wantWrapped)
-	tasks, err := h.Queries.ListTasksByIssue(ctx, issue.ID)
+	handoffTasks, err := h.Queries.ListIssueHandoffTasks(ctx, issue.ID)
 	if err != nil {
 		slog.Warn("list timeline: failed to list tasks for handoff classification", "issue_id", uuidToString(issue.ID), "error", err)
 	}
@@ -276,7 +276,7 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	if cursor, cursorErr := h.Queries.GetIssueNotifyCursor(ctx, issue.ID); cursorErr == nil && cursor.LastSettledCommentID.Valid {
 		settledCommentID = uuidToString(cursor.LastSettledCommentID)
 	}
-	annotateTimelineHandoffFoldable(entries, tasks, settledCommentID)
+	annotateTimelineHandoffFoldable(entries, handoffTasks, settledCommentID)
 	// The current-member directory deliberately excludes departed members, but
 	// timeline attribution must remain readable after they leave. Hydrate only
 	// the member ids already present in this authorised issue response; lookup
