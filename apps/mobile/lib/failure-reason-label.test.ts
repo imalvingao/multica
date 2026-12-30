@@ -46,6 +46,34 @@ describe("failureReasonKey", () => {
     expect(serverReasons.filter((reason) => !REASONS.has(reason))).toEqual([]);
   });
 
+  it("labels the wall-clock, token-budget, and no-progress guard reasons", () => {
+    for (const reason of [
+      "wall_clock_exceeded",
+      "token_budget_exceeded",
+      "no_progress_timeout",
+    ]) {
+      expect(failureReasonKey(reason)).toBe(`failure_reason.${reason}`);
+    }
+    expect(chatEn.failure_reason.wall_clock_exceeded).toBe(
+      "Run exceeded the time limit",
+    );
+    expect(chatEn.failure_reason.token_budget_exceeded).toBe(
+      "Run exceeded the token budget",
+    );
+    expect(chatEn.failure_reason.no_progress_timeout).toBe(
+      "Run stopped after no progress",
+    );
+    expect(chatZh.failure_reason.wall_clock_exceeded).toBe(
+      "超出运行时长上限",
+    );
+    expect(chatZh.failure_reason.token_budget_exceeded).toBe(
+      "超出 Token 用量上限",
+    );
+    expect(chatZh.failure_reason.no_progress_timeout).toBe(
+      "长时间无进展，运行已停止",
+    );
+  });
+
   it("falls back to a user-friendly unknown reason", () => {
     expect(failureReasonKey("not_known_yet")).toBe(
       "failure_reason.default",

@@ -294,7 +294,11 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
     expect(
       calls.filter((call) => call.method === "POST").length,
     ).toBe(0);
-  });
+    // Multi-step filter + refresh + permission-revocation flow. It runs in
+    // ~350ms alone, but jsdom/user-event CPU contention during the parallel
+    // turbo test run stretched it past Vitest's 5s default in CI. Keep the
+    // same assertions with explicit headroom.
+  }, 15_000);
 
   it("handles 403 refresh, revoked permissions, restored permissions and context switching through the route", async () => {
     const mock = new CollabContractMock();
@@ -425,7 +429,9 @@ describe("collab sync real route: scope, permission wiring and isolation", () =>
       ).toBe(true);
     });
     expect(screen.queryByTestId(`sync-row-${MOCK_EVENT_RELEASE_CREATE}`)).not.toBeInTheDocument();
-  });
+    // Same jsdom/user-event contention headroom as the test above: this flow
+    // exercises the retry dialog, permission refresh and context switching.
+  }, 15_000);
 
   it("preserves the failed-filter retry snapshot through the real route", async () => {
     const user = userEvent.setup();
