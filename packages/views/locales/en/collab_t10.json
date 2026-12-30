@@ -226,6 +226,28 @@
     "empty": "No history recorded yet.",
     "unavailable": "Change history is not available yet."
   },
+  "eventType": {
+    "demandBaselineConfirmed": "Baseline confirmed",
+    "handoverAccepted": "Handover accepted",
+    "planningIterationChanged": "Iteration changed",
+    "planningReleaseChanged": "Release changed",
+    "deliveryProgressChanged": "Delivery progress changed",
+    "deliveryAcceptanceChanged": "Acceptance changed",
+    "deliveryMergeChanged": "Merge status changed",
+    "syncFailed": "Sync failed",
+    "agentBlocked": "Agent blocked",
+    "agentFailed": "Agent failed",
+    "unknown": "Event",
+    "demandRequirementUpdated": "Requirement updated",
+    "demandRequirementTransitioned": "Requirement transitioned",
+    "deliverySolutionChanged": "Solution changed",
+    "deliverySolutionActivated": "Solution activated",
+    "handoverDecided": "Handover decided",
+    "gateVoted": "Stage gate voted",
+    "deliveryGateChanged": "Stage gate changed",
+    "blockingRoleUnmapped": "Role unmapped (blocked)",
+    "eventCorrected": "Event corrected"
+  },
   "fields": {
     "title": "Title",
     "description": "Description",

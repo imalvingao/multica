@@ -226,6 +226,28 @@
     "empty": "Aún no hay historial.",
     "unavailable": "El historial de cambios aún no está disponible."
   },
+  "eventType": {
+    "demandBaselineConfirmed": "Línea base confirmada",
+    "handoverAccepted": "Traspaso aceptado",
+    "planningIterationChanged": "Iteración modificada",
+    "planningReleaseChanged": "Versión modificada",
+    "deliveryProgressChanged": "Progreso de entrega modificado",
+    "deliveryAcceptanceChanged": "Aceptación modificada",
+    "deliveryMergeChanged": "Estado de fusión modificado",
+    "syncFailed": "Sincronización fallida",
+    "agentBlocked": "Agent bloqueado",
+    "agentFailed": "Agent falló",
+    "unknown": "Evento",
+    "demandRequirementUpdated": "Requisito actualizado",
+    "demandRequirementTransitioned": "Transición de requisito",
+    "deliverySolutionChanged": "Solución modificada",
+    "deliverySolutionActivated": "Solución activada",
+    "handoverDecided": "Transferencia decidida",
+    "gateVoted": "Voto en puerta de etapa",
+    "deliveryGateChanged": "Puerta de etapa modificada",
+    "blockingRoleUnmapped": "Rol no asignado (bloqueado)",
+    "eventCorrected": "Evento corregido"
+  },
   "fields": {
     "title": "Título",
     "description": "Descripción",

@@ -474,6 +474,48 @@ describe("CollabRequirementDetailPage", () => {
     expect(await screen.findByText("notes.txt")).toBeVisible();
   });
 
+  it("renders trace envelope history with readable action, states, operator and time", async () => {
+    server = installDetailServer({
+      events: [
+        {
+          event_id: "99999999-9999-4999-8999-999999999910",
+          tenant_id: TEST_IDS.tenant,
+          type: "demand.requirement.transitioned",
+          actor: { type: "user", id: "operator-42" },
+          occurred_at: "2026-01-02T08:30:00Z",
+          payload: {
+            from_state: "draft",
+            to_state: "clarifying",
+            summary: "Moved from trace envelope",
+          },
+        },
+        {
+          event_id: "99999999-9999-4999-8999-999999999911",
+          type: "future.event",
+          occurred_at: "2026-01-02T09:00:00Z",
+          payload: {},
+        },
+      ],
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const action = await screen.findByText("Requirement transitioned");
+    const row = action.closest("li")!;
+    expect(within(row).getByText("Draft")).toBeVisible();
+    expect(within(row).getByText("Clarifying")).toBeVisible();
+    expect(within(row).getByText("→")).toBeTruthy();
+    expect(within(row).getByText("operator-42")).toBeVisible();
+    expect(
+      within(row).getByText(new Date("2026-01-02T08:30:00Z").toLocaleString()),
+    ).toBeVisible();
+    expect(within(row).getByText("Moved from trace envelope")).toBeVisible();
+    expect(within(row).queryByText("demand.requirement.transitioned")).toBeNull();
+
+    const unknownRow = screen.getByText("future.event").closest("li")!;
+    expect(within(unknownRow).getByText("—")).toBeVisible();
+  });
+
   it("renders localized transition note labels and a neutral fallback for unknown kinds", async () => {
     server = installDetailServer({
       notes: [

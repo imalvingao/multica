@@ -11,6 +11,7 @@ import {
   AttachmentEnvelopeSchema,
   AttachmentSchema,
   EventListSchema,
+  EventSchema,
   NoteSchema,
   RequirementEnvelopeSchema,
   RequirementListSchema,
@@ -181,6 +182,73 @@ describe("note, review, attachment and event parsing", () => {
       actor_type: "member",
     });
     expect(parsed.next_cursor).toBe("c2");
+  });
+
+  it("maps trace event envelopes into the t10 event shape", () => {
+    const parsed = EventListSchema.parse({
+      items: [
+        {
+          event_id: "evt-1",
+          tenant_id: "t-1",
+          type: "demand.requirement.transitioned",
+          actor: { type: "user", id: "u1" },
+          occurred_at: "2026-01-02T03:04:05Z",
+          payload: {
+            from_state: "draft",
+            to_state: "clarifying",
+            summary: "Moved to clarifying",
+          },
+        },
+      ],
+      next_cursor: null,
+      trace_id: "trace-1",
+    });
+    expect(parsed.items[0]).toMatchObject({
+      id: "evt-1",
+      action: "Requirement transitioned",
+      event_type: "demand.requirement.transitioned",
+      from_state: "draft",
+      to_state: "clarifying",
+      summary: "Moved to clarifying",
+      actor_id: "u1",
+      actor_name: "u1",
+      actor_type: "user",
+      created_at: "2026-01-02T03:04:05Z",
+    });
+  });
+
+  it("falls back safely for sparse trace payloads and unknown event types", () => {
+    const parsed = EventSchema.parse({
+      event_id: "evt-2",
+      type: "future.event",
+      actor: { type: "system" },
+      occurred_at: "2026-01-02T03:04:05Z",
+      payload: null,
+    });
+    expect(parsed).toMatchObject({
+      id: "evt-2",
+      action: "future.event",
+      event_type: "future.event",
+      from_state: null,
+      to_state: null,
+      summary: null,
+      actor_id: null,
+      actor_name: null,
+      actor_type: "system",
+      created_at: "2026-01-02T03:04:05Z",
+    });
+
+    const fromComment = EventSchema.parse({
+      event_id: "evt-3",
+      type: "demand.requirement.transitioned",
+      actor: { id: "u2" },
+      occurred_at: "2026-01-02T04:00:00Z",
+      payload: { comment: "Clarified scope", from_state: "clarifying", to_state: "reviewing" },
+    });
+    expect(fromComment.summary).toBe("Clarified scope");
+    expect(fromComment.actor_name).toBe("u2");
+    expect(fromComment.from_state).toBe("clarifying");
+    expect(fromComment.to_state).toBe("reviewing");
   });
 });
 

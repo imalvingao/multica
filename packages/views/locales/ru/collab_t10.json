@@ -226,6 +226,28 @@
     "empty": "История пока не ведётся.",
     "unavailable": "История изменений пока недоступна."
   },
+  "eventType": {
+    "demandBaselineConfirmed": "Базовая версия подтверждена",
+    "handoverAccepted": "Передача принята",
+    "planningIterationChanged": "Итерация изменена",
+    "planningReleaseChanged": "Релиз изменён",
+    "deliveryProgressChanged": "Прогресс поставки изменён",
+    "deliveryAcceptanceChanged": "Приёмка изменена",
+    "deliveryMergeChanged": "Статус слияния изменён",
+    "syncFailed": "Ошибка синхронизации",
+    "agentBlocked": "Agent заблокирован",
+    "agentFailed": "Ошибка Agent",
+    "unknown": "Событие",
+    "demandRequirementUpdated": "Требование обновлено",
+    "demandRequirementTransitioned": "Статус требования изменён",
+    "deliverySolutionChanged": "Решение изменено",
+    "deliverySolutionActivated": "Решение активировано",
+    "handoverDecided": "Передача решена",
+    "gateVoted": "Голосование на этапном шлюзе",
+    "deliveryGateChanged": "Этапный шлюз изменён",
+    "blockingRoleUnmapped": "Роль не назначена (заблокировано)",
+    "eventCorrected": "Событие исправлено"
+  },
   "fields": {
     "title": "Название",
     "description": "Описание",
