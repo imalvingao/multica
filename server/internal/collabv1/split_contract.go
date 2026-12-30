@@ -205,10 +205,19 @@ func (n SplitNode) Validate() *Error {
 	return nil
 }
 
-// ValidateSplitNodeLayers enforces the direct-next-layer rule for root nodes.
+// ValidateSplitNodeLayers enforces the direct-next-layer and root rules.
 // sourceKind is requirement, epic, or story. A story source may start at issue
-// (normal split) or sub_issue (append to an existing primary issue).
-func ValidateSplitNodeLayers(nodes []SplitNode, sourceKind string) *Error {
+// (normal split) or, when existingPrimaryID is set, append sub_issue roots to
+// that existing primary issue.
+func ValidateSplitNodeLayers(nodes []SplitNode, sourceKind string, existingPrimaryID *string) *Error {
+	if existingPrimaryID != nil {
+		if sourceKind != SplitSourceStory {
+			return ErrInvalidField("existing_primary_id", "existing_primary_id is only allowed for story sources")
+		}
+		if !validUUID(*existingPrimaryID) {
+			return ErrInvalidField("existing_primary_id", "existing_primary_id must be a UUID")
+		}
+	}
 	allowedRoot := map[string]bool{}
 	switch sourceKind {
 	case SplitSourceRequirement:
@@ -216,8 +225,11 @@ func ValidateSplitNodeLayers(nodes []SplitNode, sourceKind string) *Error {
 	case SplitSourceEpic:
 		allowedRoot[SplitKindStory] = true
 	case SplitSourceStory:
-		allowedRoot[SplitKindIssue] = true
-		allowedRoot[SplitKindSubIssue] = true
+		if existingPrimaryID != nil {
+			allowedRoot[SplitKindSubIssue] = true
+		} else {
+			allowedRoot[SplitKindIssue] = true
+		}
 	default:
 		return ErrInvalidField("source.kind", "source kind must be requirement, epic or story")
 	}
@@ -254,11 +266,24 @@ func validSplitChild(parentKind, childKind string) bool {
 	case SplitKindEpic:
 		return childKind == SplitKindStory
 	case SplitKindStory:
-		return childKind == SplitKindIssue || childKind == SplitKindSubIssue
+		return childKind == SplitKindIssue
 	case SplitKindIssue:
 		return childKind == SplitKindSubIssue
 	default:
 		return false
+	}
+}
+
+func splitStepKinds(sourceKind string) []string {
+	switch sourceKind {
+	case SplitSourceRequirement:
+		return []string{SplitKindEpic, SplitKindStory, SplitKindIssue, SplitKindSubIssue}
+	case SplitSourceEpic:
+		return []string{SplitKindStory, SplitKindIssue, SplitKindSubIssue}
+	case SplitSourceStory:
+		return []string{SplitKindIssue, SplitKindSubIssue}
+	default:
+		return nil
 	}
 }
 
@@ -282,13 +307,31 @@ func (r SplitBatchCreateRequest) Validate() *Error {
 	if len(r.Steps) > SplitMaxTreeDepth {
 		return ErrInvalidField("steps", "steps exceed the maximum split depth")
 	}
+	if r.ExistingPrimary != nil && !validUUID(*r.ExistingPrimary) {
+		return ErrInvalidField("existing_primary_id", "existing_primary_id must be a UUID")
+	}
 	for i, step := range r.Steps {
 		if err := step.Validate("steps[" + itoa(i) + "]"); err != nil {
 			return err
 		}
 	}
-	if r.ExistingPrimary != nil && !validUUID(*r.ExistingPrimary) {
-		return ErrInvalidField("existing_primary_id", "existing_primary_id must be a UUID")
+	if r.ExistingPrimary != nil {
+		if r.Source.Kind != SplitSourceStory {
+			return ErrInvalidField("existing_primary_id", "existing_primary_id is only allowed for story sources")
+		}
+		if len(r.Steps) != 1 || r.Steps[0].Kind != SplitKindSubIssue {
+			return ErrInvalidField("existing_primary_id", "existing_primary_id requires a single sub_issue step")
+		}
+		if r.Steps[0].AgentID != nil {
+			return ErrInvalidField("steps[0].agent_id", "existing primary append requires a manual sub_issue step")
+		}
+		return nil
+	}
+	sequence := splitStepKinds(r.Source.Kind)
+	for i, step := range r.Steps {
+		if i >= len(sequence) || step.Kind != sequence[i] {
+			return ErrInvalidField("steps["+itoa(i)+"].kind", "steps must follow the consecutive split layers from the source")
+		}
 	}
 	return nil
 }
@@ -404,8 +447,9 @@ func (o SplitCandidateOutput) Validate() *Error {
 	return nil
 }
 
-// ValidateSplitCandidateForParents additionally checks candidate parent keys
-// and the remaining node quota for the layer.
+// ValidateSplitCandidateForParents additionally checks candidate parent keys,
+// per-parent coverage, the single-primary rule for the issue step, and the
+// remaining node quota for the layer.
 func ValidateSplitCandidateForParents(out SplitCandidateOutput, allowedParents []string, remaining int) *Error {
 	if err := out.Validate(); err != nil {
 		return err
@@ -414,11 +458,19 @@ func ValidateSplitCandidateForParents(out SplitCandidateOutput, allowedParents [
 	for _, parent := range allowedParents {
 		allowed[parent] = true
 	}
-	if allowedParents != nil {
-		for i, item := range out.Items {
-			if !allowed[item.Parent] {
-				return ErrInvalidField("items["+itoa(i)+"].parent", "parent is not an allowed parent key")
-			}
+	counts := make(map[string]int, len(allowedParents))
+	for i, item := range out.Items {
+		if !allowed[item.Parent] {
+			return ErrInvalidField("items["+itoa(i)+"].parent", "parent is not an allowed parent key")
+		}
+		counts[item.Parent]++
+	}
+	for _, parent := range allowedParents {
+		if counts[parent] == 0 {
+			return ErrInvalidField("items", "candidate output has no item for parent "+parent)
+		}
+		if out.Step == SplitKindIssue && counts[parent] != 1 {
+			return ErrInvalidField("items", "issue step must contain exactly one item per parent")
 		}
 	}
 	if remaining >= 0 && len(out.Items) > remaining {

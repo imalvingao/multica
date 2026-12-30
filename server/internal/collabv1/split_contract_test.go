@@ -227,14 +227,64 @@ func TestDecodeSplitCandidateOutputRejectsInvalid(t *testing.T) {
 	if err := ValidateSplitCandidateForParents(validOut, []string{}, 10); err == nil || err.Field != "items[0].parent" {
 		t.Errorf("empty allowed parents error = %+v, want items[0].parent", err)
 	}
-	if err := ValidateSplitCandidateForParents(validOut, nil, 10); err != nil {
-		t.Errorf("nil allowed parents should skip parent membership, got %+v", err)
+	if err := ValidateSplitCandidateForParents(validOut, nil, 10); err == nil || err.Field != "items[0].parent" {
+		t.Errorf("nil allowed parents error = %+v, want items[0].parent", err)
 	}
-	if err := ValidateSplitCandidateForParents(validOut, []string{"$source", "e1"}, 0); err == nil || err.Field != "items" {
+	if err := ValidateSplitCandidateForParents(validOut, []string{"e1", "e2"}, 10); err == nil || err.Field != "items" {
+		t.Errorf("missing parent coverage error = %+v, want items", err)
+	}
+	if err := ValidateSplitCandidateForParents(validOut, []string{"e1"}, 0); err == nil || err.Field != "items" {
 		t.Errorf("quota exceeded error = %+v, want items", err)
 	}
-	if err := ValidateSplitCandidateForParents(validOut, []string{"$source", "e1"}, 1); err != nil {
+	if err := ValidateSplitCandidateForParents(validOut, []string{"e1"}, 1); err != nil {
 		t.Errorf("exact quota rejected: %+v", err)
+	}
+
+	// Multiple children are valid for epic/story layers, while the issue layer
+	// requires exactly one primary issue for every requested parent.
+	twoStories := SplitCandidateOutput{
+		Schema: SplitSchemaV1,
+		Step:   SplitKindStory,
+		Items: []SplitCandidateItem{
+			{Parent: "e1", Fields: SplitCandidateFields{Title: "Story A"}},
+			{Parent: "e1", Fields: SplitCandidateFields{Title: "Story B"}},
+		},
+	}
+	if err := ValidateSplitCandidateForParents(twoStories, []string{"e1"}, 10); err != nil {
+		t.Errorf("multiple stories for one parent rejected: %+v", err)
+	}
+	issueOut := SplitCandidateOutput{
+		Schema: SplitSchemaV1,
+		Step:   SplitKindIssue,
+		Items: []SplitCandidateItem{
+			{Parent: "s1", Fields: SplitCandidateFields{Title: "Main A"}},
+			{Parent: "s2", Fields: SplitCandidateFields{Title: "Main B"}},
+		},
+	}
+	if err := ValidateSplitCandidateForParents(issueOut, []string{"s1", "s2"}, 10); err != nil {
+		t.Errorf("one primary per parent rejected: %+v", err)
+	}
+	duplicatePrimary := SplitCandidateOutput{
+		Schema: SplitSchemaV1,
+		Step:   SplitKindIssue,
+		Items: []SplitCandidateItem{
+			{Parent: "s1", Fields: SplitCandidateFields{Title: "Main A"}},
+			{Parent: "s1", Fields: SplitCandidateFields{Title: "Extra main"}},
+		},
+	}
+	if err := ValidateSplitCandidateForParents(duplicatePrimary, []string{"s1"}, 10); err == nil || err.Field != "items" {
+		t.Errorf("duplicate primary issue error = %+v, want items", err)
+	}
+	if err := ValidateSplitCandidateForParents(duplicatePrimary, []string{"s1", "s2"}, 10); err == nil || err.Field != "items" {
+		t.Errorf("duplicate primary with missing parent error = %+v, want items", err)
+	}
+	missingMain := SplitCandidateOutput{
+		Schema: SplitSchemaV1,
+		Step:   SplitKindIssue,
+		Items:  []SplitCandidateItem{{Parent: "s1", Fields: SplitCandidateFields{Title: "Main A"}}},
+	}
+	if err := ValidateSplitCandidateForParents(missingMain, []string{"s1", "s2"}, 10); err == nil || err.Field != "items" {
+		t.Errorf("missing story primary error = %+v, want items", err)
 	}
 }
 
@@ -297,51 +347,74 @@ func TestSplitNodeAndLayerValidation(t *testing.T) {
 	e1 := validSplitNodeForTest("e1", nil, SplitKindEpic)
 	s1 := validSplitNodeForTest("s1", strPtr("e1"), SplitKindStory)
 	i1 := validSplitNodeForTest("i1", strPtr("s1"), SplitKindIssue)
-	if err := ValidateSplitNodeLayers([]SplitNode{e1, s1, i1}, SplitSourceRequirement); err != nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{e1, s1, i1}, SplitSourceRequirement, nil); err != nil {
 		t.Fatalf("valid requirement tree rejected: %+v", err)
 	}
-	if err := ValidateSplitNodeLayers([]SplitNode{e1, s1}, SplitSourceEpic); err == nil || err.Field != "nodes" {
+	if err := ValidateSplitNodeLayers([]SplitNode{e1, s1}, SplitSourceEpic, nil); err == nil || err.Field != "nodes" {
 		t.Fatalf("epic root for epic source = %+v, want nodes", err)
 	}
-	if err := ValidateSplitNodeLayers([]SplitNode{s1}, SplitSourceRequirement); err == nil || err.Field != "nodes" {
+	if err := ValidateSplitNodeLayers([]SplitNode{s1}, SplitSourceRequirement, nil); err == nil || err.Field != "nodes" {
 		t.Fatalf("story root for requirement source = %+v, want nodes", err)
 	}
 	issueRoot := validSplitNodeForTest("i1", nil, SplitKindIssue)
-	if err := ValidateSplitNodeLayers([]SplitNode{issueRoot}, SplitSourceStory); err != nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{issueRoot}, SplitSourceStory, nil); err != nil {
 		t.Fatalf("issue root rejected for story source: %+v", err)
 	}
-	if err := ValidateSplitNodeLayers([]SplitNode{s1, issueRoot}, SplitSourceStory); err == nil || err.Field != "nodes" {
+	if err := ValidateSplitNodeLayers([]SplitNode{issueRoot}, SplitSourceRequirement, nil); err == nil || err.Field != "nodes" {
+		t.Fatalf("requirement direct to issue root = %+v, want nodes", err)
+	}
+	if err := ValidateSplitNodeLayers([]SplitNode{s1, issueRoot}, SplitSourceStory, nil); err == nil || err.Field != "nodes" {
 		t.Fatalf("story root for story source = %+v, want nodes", err)
 	}
 	sub := validSplitNodeForTest("sub1", strPtr("i1"), SplitKindSubIssue)
 	issueTree := validSplitNodeForTest("i1", nil, SplitKindIssue)
-	if err := ValidateSplitNodeLayers([]SplitNode{issueTree, sub}, SplitSourceStory); err != nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{issueTree, sub}, SplitSourceStory, nil); err != nil {
 		t.Fatalf("sub-issue under issue rejected: %+v", err)
 	}
+	storyWithSub := validSplitNodeForTest("s1", nil, SplitKindStory)
+	subUnderStory := validSplitNodeForTest("sub1", strPtr("s1"), SplitKindSubIssue)
+	if err := ValidateSplitNodeLayers([]SplitNode{storyWithSub, subUnderStory}, SplitSourceEpic, nil); err == nil || err.Field != "nodes" {
+		t.Fatalf("sub_issue directly under story = %+v, want nodes", err)
+	}
 	rootSub := validSplitNodeForTest("sub1", nil, SplitKindSubIssue)
-	if err := ValidateSplitNodeLayers([]SplitNode{rootSub}, SplitSourceStory); err != nil {
-		t.Fatalf("sub_issue root rejected for story source: %+v", err)
+	if err := ValidateSplitNodeLayers([]SplitNode{rootSub}, SplitSourceStory, nil); err == nil || err.Field != "nodes" {
+		t.Fatalf("sub_issue root without existing primary = %+v, want nodes", err)
+	}
+	existingPrimary := "84000000-0000-4000-8000-000000000001"
+	if err := ValidateSplitNodeLayers([]SplitNode{rootSub}, SplitSourceStory, &existingPrimary); err != nil {
+		t.Fatalf("sub_issue append root rejected: %+v", err)
+	}
+	if err := ValidateSplitNodeLayers([]SplitNode{rootSub}, SplitSourceEpic, &existingPrimary); err == nil || err.Field != "existing_primary_id" {
+		t.Fatalf("existing primary on epic source = %+v, want existing_primary_id", err)
+	}
+	if err := ValidateSplitNodeLayers([]SplitNode{rootSub}, SplitSourceStory, strPtr("primary")); err == nil || err.Field != "existing_primary_id" {
+		t.Fatalf("invalid existing primary = %+v, want existing_primary_id", err)
+	}
+	if err := ValidateSplitNodeLayers([]SplitNode{issueRoot}, SplitSourceStory, &existingPrimary); err == nil || err.Field != "nodes" {
+		t.Fatalf("new primary issue during append mode = %+v, want nodes", err)
 	}
 	dup := validSplitNodeForTest("e1", nil, SplitKindEpic)
-	if err := ValidateSplitNodeLayers([]SplitNode{e1, dup}, SplitSourceRequirement); err == nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{e1, dup}, SplitSourceRequirement, nil); err == nil {
 		t.Fatal("duplicate local_id accepted")
 	}
 	orphan := validSplitNodeForTest("s1", strPtr("missing"), SplitKindStory)
-	if err := ValidateSplitNodeLayers([]SplitNode{orphan}, SplitSourceRequirement); err == nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{orphan}, SplitSourceRequirement, nil); err == nil {
 		t.Fatal("orphan parent accepted")
 	}
 	wrongChild := validSplitNodeForTest("i1", strPtr("e1"), SplitKindIssue)
-	if err := ValidateSplitNodeLayers([]SplitNode{e1, wrongChild}, SplitSourceRequirement); err == nil {
+	if err := ValidateSplitNodeLayers([]SplitNode{e1, wrongChild}, SplitSourceRequirement, nil); err == nil {
 		t.Fatal("issue directly under epic accepted")
 	}
 	emptySource := validSplitNodeForTest("e1", nil, SplitKindEpic)
-	if err := ValidateSplitNodeLayers([]SplitNode{emptySource}, "task"); err == nil || err.Field != "source.kind" {
+	if err := ValidateSplitNodeLayers([]SplitNode{emptySource}, "task", nil); err == nil || err.Field != "source.kind" {
 		t.Fatalf("unknown source kind = %+v, want source.kind", err)
 	}
 }
 
 func TestSplitBatchCreateRequestValidation(t *testing.T) {
 	agent := "30000000-0000-4000-8000-000000000001"
+	storyID := "82000000-0000-4000-8000-000000000001"
+	primaryID := "84000000-0000-4000-8000-000000000001"
 	req := SplitBatchCreateRequest{
 		Source:       SplitSource{Kind: SplitSourceRequirement, ID: "20000000-0000-4000-8000-000000000001", Rev: 1},
 		SnapshotHash: "hash",
@@ -349,6 +422,26 @@ func TestSplitBatchCreateRequestValidation(t *testing.T) {
 	}
 	if err := req.Validate(); err != nil {
 		t.Fatalf("valid request rejected: %+v", err)
+	}
+	full := req
+	full.Steps = []SplitStep{{Kind: SplitKindEpic}, {Kind: SplitKindStory}, {Kind: SplitKindIssue}, {Kind: SplitKindSubIssue}}
+	if err := full.Validate(); err != nil {
+		t.Fatalf("full consecutive request rejected: %+v", err)
+	}
+	appendSub := SplitBatchCreateRequest{
+		Source:          SplitSource{Kind: SplitSourceStory, ID: storyID, Rev: 1},
+		SnapshotHash:    "hash",
+		Steps:           []SplitStep{{Kind: SplitKindSubIssue}},
+		ExistingPrimary: &primaryID,
+	}
+	if err := appendSub.Validate(); err != nil {
+		t.Fatalf("existing primary append request rejected: %+v", err)
+	}
+	normalStory := appendSub
+	normalStory.ExistingPrimary = nil
+	normalStory.Steps = []SplitStep{{Kind: SplitKindIssue}, {Kind: SplitKindSubIssue}}
+	if err := normalStory.Validate(); err != nil {
+		t.Fatalf("story issue/sub_issue request rejected: %+v", err)
 	}
 	bad := []struct {
 		name  string
@@ -362,6 +455,20 @@ func TestSplitBatchCreateRequestValidation(t *testing.T) {
 		{"long snapshot", func(r *SplitBatchCreateRequest) { r.SnapshotHash = strings.Repeat("h", 129) }, "snapshot_hash"},
 		{"bad step kind", func(r *SplitBatchCreateRequest) { r.Steps = []SplitStep{{Kind: "task"}} }, "steps[0].kind"},
 		{"bad agent id", func(r *SplitBatchCreateRequest) { r.Steps = []SplitStep{{Kind: SplitKindEpic, AgentID: strPtr("A")}} }, "steps[0].agent_id"},
+		{"requirement skips to issue", func(r *SplitBatchCreateRequest) {
+			r.Steps = []SplitStep{{Kind: SplitKindIssue}}
+		}, "steps[0].kind"},
+		{"requirement skips story", func(r *SplitBatchCreateRequest) {
+			r.Steps = []SplitStep{{Kind: SplitKindEpic}, {Kind: SplitKindIssue}}
+		}, "steps[1].kind"},
+		{"epic skips to issue", func(r *SplitBatchCreateRequest) {
+			r.Source.Kind = SplitSourceEpic
+			r.Steps = []SplitStep{{Kind: SplitKindIssue}}
+		}, "steps[0].kind"},
+		{"story normal starts sub_issue", func(r *SplitBatchCreateRequest) {
+			r.Source.Kind = SplitSourceStory
+			r.Steps = []SplitStep{{Kind: SplitKindSubIssue}}
+		}, "steps[0].kind"},
 		{"too many steps", func(r *SplitBatchCreateRequest) {
 			r.Steps = append([]SplitStep{}, r.Steps...)
 			for i := 0; i < SplitMaxTreeDepth; i++ {
@@ -369,6 +476,20 @@ func TestSplitBatchCreateRequestValidation(t *testing.T) {
 			}
 		}, "steps"},
 		{"bad existing primary", func(r *SplitBatchCreateRequest) { r.ExistingPrimary = strPtr("story") }, "existing_primary_id"},
+		{"existing primary on requirement", func(r *SplitBatchCreateRequest) {
+			r.ExistingPrimary = &primaryID
+			r.Steps = []SplitStep{{Kind: SplitKindSubIssue}}
+		}, "existing_primary_id"},
+		{"existing primary without sub_issue step", func(r *SplitBatchCreateRequest) {
+			r.Source.Kind = SplitSourceStory
+			r.ExistingPrimary = &primaryID
+			r.Steps = []SplitStep{{Kind: SplitKindIssue}}
+		}, "existing_primary_id"},
+		{"existing primary with agent sub_issue", func(r *SplitBatchCreateRequest) {
+			r.Source.Kind = SplitSourceStory
+			r.ExistingPrimary = &primaryID
+			r.Steps = []SplitStep{{Kind: SplitKindSubIssue, AgentID: &agent}}
+		}, "steps[0].agent_id"},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {

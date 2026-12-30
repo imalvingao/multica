@@ -4,9 +4,10 @@
 -- progress projection tables. Isolated namespace: schema collab. Upstream
 -- tables and historical migrations are untouched. No foreign keys or cascades:
 -- ownership, scope, source revisions and target permissions are re-validated
--- by the transactional write entry. Two triggers enforce node invariants that
--- cannot be expressed without cross-row reads: a parent key must exist in the
--- same batch and scope, and nodes are frozen once their batch is committed.
+-- by the transactional write entry. Triggers enforce invariants that cannot
+-- be expressed without cross-row reads: parent keys and batch references must
+-- exist in the same tenant, scope, and batch, and nodes are frozen once their
+-- batch is committed.
 CREATE TABLE collab.split_batch (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
@@ -225,7 +226,7 @@ CREATE TABLE collab.split_policy (
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
     CONSTRAINT split_policy_pkey PRIMARY KEY (id),
     CONSTRAINT split_policy_tenant_id_id_key UNIQUE (tenant_id, id),
-    CONSTRAINT split_policy_template_unique UNIQUE (tenant_id, scope_kind, scope_key, template_id),
+    CONSTRAINT split_policy_template_rev_unique UNIQUE (tenant_id, scope_kind, scope_key, template_id, rev),
     CONSTRAINT split_policy_scope_check CHECK (
         (scope_kind = 'tenant' AND workspace_id IS NULL AND project_id IS NULL AND scope_key = tenant_id)
         OR (scope_kind = 'workspace' AND workspace_id IS NOT NULL AND project_id IS NULL AND scope_key = workspace_id)
@@ -293,40 +294,112 @@ $$ LANGUAGE plpgsql;
 
 CREATE FUNCTION collab.split_node_guard() RETURNS TRIGGER AS $$
 DECLARE
-    row_tenant UUID;
-    row_scope_kind TEXT;
-    row_scope_key UUID;
-    row_batch UUID;
     batch_status TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        row_tenant := OLD.tenant_id;
-        row_scope_kind := OLD.scope_kind;
-        row_scope_key := OLD.scope_key;
-        row_batch := OLD.batch_id;
-    ELSE
-        row_tenant := NEW.tenant_id;
-        row_scope_kind := NEW.scope_kind;
-        row_scope_key := NEW.scope_key;
-        row_batch := NEW.batch_id;
+        SELECT b.status INTO batch_status
+        FROM collab.split_batch b
+        WHERE b.tenant_id = OLD.tenant_id
+          AND b.scope_kind = OLD.scope_kind
+          AND b.scope_key = OLD.scope_key
+          AND b.id = OLD.batch_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'split_batch % does not exist in scope %', OLD.batch_id, OLD.scope_key
+                USING ERRCODE = '23503';
+        END IF;
+        IF batch_status = 'committed' THEN
+            RAISE EXCEPTION 'split_node is frozen after batch % is committed', OLD.batch_id
+                USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM collab.split_node c
+            WHERE c.tenant_id = OLD.tenant_id
+              AND c.scope_kind = OLD.scope_kind
+              AND c.scope_key = OLD.scope_key
+              AND c.batch_id = OLD.batch_id
+              AND c.parent_local_id = OLD.local_id
+        ) THEN
+            RAISE EXCEPTION 'split_node % has child nodes and cannot be deleted', OLD.local_id
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.tenant_id <> OLD.tenant_id
+           OR NEW.scope_kind <> OLD.scope_kind
+           OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
+           OR NEW.project_id IS DISTINCT FROM OLD.project_id
+           OR NEW.scope_key <> OLD.scope_key
+           OR NEW.batch_id <> OLD.batch_id THEN
+            RAISE EXCEPTION 'split_node ownership and scope are immutable'
+                USING ERRCODE = '23514';
+        END IF;
+        SELECT b.status INTO batch_status
+        FROM collab.split_batch b
+        WHERE b.tenant_id = OLD.tenant_id
+          AND b.scope_kind = OLD.scope_kind
+          AND b.scope_key = OLD.scope_key
+          AND b.id = OLD.batch_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'split_batch % does not exist in scope %', OLD.batch_id, OLD.scope_key
+                USING ERRCODE = '23503';
+        END IF;
+        IF batch_status = 'committed' THEN
+            RAISE EXCEPTION 'split_node is frozen after batch % is committed', OLD.batch_id
+                USING ERRCODE = '23514';
+        END IF;
+        IF NEW.local_id <> OLD.local_id AND EXISTS (
+            SELECT 1
+            FROM collab.split_node c
+            WHERE c.tenant_id = OLD.tenant_id
+              AND c.scope_kind = OLD.scope_kind
+              AND c.scope_key = OLD.scope_key
+              AND c.batch_id = OLD.batch_id
+              AND c.parent_local_id = OLD.local_id
+        ) THEN
+            RAISE EXCEPTION 'split_node % has child nodes and local_id cannot be changed', OLD.local_id
+                USING ERRCODE = '23514';
+        END IF;
     END IF;
 
     SELECT b.status INTO batch_status
     FROM collab.split_batch b
-    WHERE b.tenant_id = row_tenant
-      AND b.scope_kind = row_scope_kind
-      AND b.scope_key = row_scope_key
-      AND b.id = row_batch;
+    WHERE b.tenant_id = NEW.tenant_id
+      AND b.scope_kind = NEW.scope_kind
+      AND b.scope_key = NEW.scope_key
+      AND b.id = NEW.batch_id;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'split_batch % does not exist in scope %', row_batch, row_scope_key
+        RAISE EXCEPTION 'split_batch % does not exist in scope %', NEW.batch_id, NEW.scope_key
             USING ERRCODE = '23503';
     END IF;
     IF batch_status = 'committed' THEN
-        RAISE EXCEPTION 'split_node is frozen after batch % is committed', row_batch
+        RAISE EXCEPTION 'split_node is frozen after batch % is committed', NEW.batch_id
             USING ERRCODE = '23514';
     END IF;
-    IF TG_OP = 'DELETE' THEN
-        RETURN OLD;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION collab.validate_split_batch_reference() RETURNS TRIGGER AS $$
+DECLARE
+    batch_exists BOOLEAN;
+BEGIN
+    IF NEW.batch_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT EXISTS (
+        SELECT 1
+        FROM collab.split_batch b
+        WHERE b.id = NEW.batch_id
+          AND b.tenant_id = NEW.tenant_id
+          AND b.scope_kind = NEW.scope_kind
+          AND b.scope_key = NEW.scope_key
+    ) INTO batch_exists;
+    IF NOT batch_exists THEN
+        RAISE EXCEPTION 'split_batch % does not exist in scope %', NEW.batch_id, NEW.scope_key
+            USING ERRCODE = '23503';
     END IF;
     RETURN NEW;
 END;
@@ -339,3 +412,15 @@ CREATE TRIGGER split_node_parent_check
 CREATE TRIGGER split_node_guard
     BEFORE INSERT OR UPDATE OR DELETE ON collab.split_node
     FOR EACH ROW EXECUTE FUNCTION collab.split_node_guard();
+
+CREATE TRIGGER split_attempt_batch_check
+    BEFORE INSERT OR UPDATE ON collab.split_attempt
+    FOR EACH ROW EXECUTE FUNCTION collab.validate_split_batch_reference();
+
+CREATE TRIGGER split_receipt_batch_check
+    BEFORE INSERT OR UPDATE ON collab.split_receipt
+    FOR EACH ROW EXECUTE FUNCTION collab.validate_split_batch_reference();
+
+CREATE TRIGGER split_origin_batch_check
+    BEFORE INSERT OR UPDATE ON collab.split_origin
+    FOR EACH ROW EXECUTE FUNCTION collab.validate_split_batch_reference();

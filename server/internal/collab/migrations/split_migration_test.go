@@ -53,13 +53,20 @@ func TestV01SplitMigrationStaticRules(t *testing.T) {
 		"CONSTRAINT split_origin_parent_unique UNIQUE (tenant_id, scope_kind, scope_key, parent_kind, parent_id, baseline_id, kind, fingerprint)",
 		"CONSTRAINT split_origin_batch_local_unique UNIQUE (tenant_id, scope_kind, scope_key, batch_id, local_id)",
 		"CONSTRAINT split_origin_parent_kind_check CHECK (parent_kind IN ('requirement', 'epic', 'story', 'issue'))",
-		"CONSTRAINT split_policy_template_unique UNIQUE (tenant_id, scope_kind, scope_key, template_id)",
+		"CONSTRAINT split_policy_template_rev_unique UNIQUE (tenant_id, scope_kind, scope_key, template_id, rev)",
 		"CONSTRAINT split_progress_target_unique UNIQUE (tenant_id, scope_kind, scope_key, kind, subject_id, baseline_id)",
 		"CONSTRAINT split_progress_value_check CHECK (value IN ('', 'pending', 'draft', 'in_progress', 'active', 'blocked', 'done'))",
 		"CREATE FUNCTION collab.validate_split_node_parent() RETURNS TRIGGER AS $$",
 		"CREATE FUNCTION collab.split_node_guard() RETURNS TRIGGER AS $$",
+		"CREATE FUNCTION collab.validate_split_batch_reference() RETURNS TRIGGER AS $$",
+		"split_node ownership and scope are immutable",
+		"has child nodes and cannot be deleted",
+		"has child nodes and local_id cannot be changed",
 		"CREATE TRIGGER split_node_parent_check",
 		"CREATE TRIGGER split_node_guard",
+		"CREATE TRIGGER split_attempt_batch_check",
+		"CREATE TRIGGER split_receipt_batch_check",
+		"CREATE TRIGGER split_origin_batch_check",
 		"USING ERRCODE = '23503'",
 		"USING ERRCODE = '23514'",
 	} {
@@ -85,8 +92,12 @@ func TestV01SplitMigrationStaticRules(t *testing.T) {
 	for _, want := range []string{
 		"DROP TRIGGER split_node_guard ON collab.split_node;",
 		"DROP TRIGGER split_node_parent_check ON collab.split_node;",
+		"DROP TRIGGER split_attempt_batch_check ON collab.split_attempt;",
+		"DROP TRIGGER split_receipt_batch_check ON collab.split_receipt;",
+		"DROP TRIGGER split_origin_batch_check ON collab.split_origin;",
 		"DROP FUNCTION collab.split_node_guard();",
 		"DROP FUNCTION collab.validate_split_node_parent();",
+		"DROP FUNCTION collab.validate_split_batch_reference();",
 		"DROP TABLE collab.split_node;",
 		"DROP TABLE collab.split_progress;",
 		"DROP TABLE collab.split_origin;",
@@ -99,11 +110,11 @@ func TestV01SplitMigrationStaticRules(t *testing.T) {
 			t.Errorf("split_01 down migration missing %q", want)
 		}
 	}
-	// Drop order: children and trigger-bearing table go before their batch
-	// parent, and functions are removed after the triggers that use them.
+	// Drop order: all triggers go before their functions, functions before
+	// tables, and referencing tables go before their batch parent.
 	order := []string{
-		"DROP TRIGGER split_node_guard",
-		"DROP FUNCTION collab.split_node_guard()",
+		"DROP TRIGGER split_origin_batch_check",
+		"DROP FUNCTION collab.validate_split_batch_reference()",
 		"DROP TABLE collab.split_node;",
 		"DROP TABLE collab.split_batch;",
 	}
@@ -177,8 +188,14 @@ func TestSchemaV01SplitDocConsistency(t *testing.T) {
 		"`v01.0110_split_origin_target_idx`",
 		"`v01.0111_split_origin_source_idx`",
 		"`collab.split_batch`",
+		"`split_batch`",
 		"`split_node_parent_check`",
 		"`split_node_guard`",
+		"`validate_split_batch_reference`",
+		"`split_attempt_batch_check`",
+		"`split_receipt_batch_check`",
+		"`split_origin_batch_check`",
+		"`split_policy_template_rev_unique`",
 		"`include_children`",
 		"`original_fields`",
 		"`diff`",

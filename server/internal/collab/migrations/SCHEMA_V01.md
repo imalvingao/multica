@@ -84,9 +84,11 @@ database.
   - `v01.0108_split_01` creates the seven split-domain tables
     (`split_batch`, `split_node`, `split_attempt`, `split_receipt`,
     `split_origin`, `split_policy`, `split_progress`), the
-    `validate_split_node_parent` and `split_node_guard` trigger functions, and
-    the `split_node_parent_check` and `split_node_guard` triggers in one
-    transactional migration. The three split indexes follow as separate
+    `validate_split_node_parent`, `split_node_guard`, and
+    `validate_split_batch_reference` trigger functions, and the
+    `split_node_parent_check`, `split_node_guard`, `split_attempt_batch_check`,
+    `split_receipt_batch_check`, and `split_origin_batch_check` triggers in
+    one transactional migration. The three split indexes follow as separate
     single-statement concurrent migrations:
     `v01.0109_split_attempt_run_idx`, `v01.0110_split_origin_target_idx`, and
     `v01.0111_split_origin_source_idx`.
@@ -743,8 +745,10 @@ reads observe the same snapshot inputs; `split_node.original_fields` stores the
 initial agent or manual proposal and `split_node.diff` stores the edited field
 delta for node audit; `split_progress.subject_id` names the source object a
 progress projection belongs to (`id` remains the row's stable primary key).
-The `split_node` parent and commit-freeze invariants are enforced by triggers
-because they require cross-row reads; all other rules are table constraints.
+The `split_node` parent, ownership, commit-freeze, and child-delete invariants,
+and same-tenant/scope batch references on `split_attempt`, `split_receipt`, and
+`split_origin`, are enforced by triggers because they require cross-row reads;
+all other rules are table constraints.
 
 #### `collab.split_batch`
 
@@ -803,7 +807,7 @@ One agent candidate attempt per batch, step, and attempt number.
 
 | Column | Type | Rules |
 | --- | --- | --- |
-| `batch_id` | `UUID` | Required; owning batch. |
+| `batch_id` | `UUID` | Required; owning batch in the same tenant and scope (`split_attempt_batch_check`). |
 | `step` | `TEXT` | Required; `epic`, `story`, `issue`, or `sub_issue` (`split_attempt_step_check`). |
 | `attempt` | `INTEGER` | Required; ≥ 1 (`split_attempt_attempt_positive_check`). |
 | `agent_id` | `UUID` | Required; candidate agent. |
@@ -827,7 +831,7 @@ Idempotency receipt for split mutations.
 | `operation` | `TEXT` | Required; 1–200 characters (`split_receipt_operation_check`). |
 | `key` | `TEXT` | Required; 1–128 characters (`split_receipt_key_check`). |
 | `request_hash` | `TEXT` | Required; 1–128 characters (`split_receipt_request_hash_check`). |
-| `batch_id` | `UUID` | Nullable; related batch. |
+| `batch_id` | `UUID` | Nullable; related batch in the same tenant and scope when set (`split_receipt_batch_check`). |
 | `response` | `JSONB` | Required, default `{}`; JSON object replay payload (`split_receipt_response_object_check`). |
 
 #### `collab.split_origin`
@@ -843,7 +847,7 @@ and baseline, preventing duplicate creation across retries and batches.
 | `kind` | `TEXT` | Required; `epic`, `story`, `issue`, or `sub_issue` (`split_origin_kind_check`). |
 | `fingerprint` | `TEXT` | Required; 1–128 characters (`split_origin_fingerprint_check`). |
 | `target_id` | `UUID` | Required; created target object; indexed by `split_origin_target_idx`. |
-| `batch_id` | `UUID` | Required; creating batch. |
+| `batch_id` | `UUID` | Required; creating batch in the same tenant and scope (`split_origin_batch_check`). |
 | `local_id` | `TEXT` | Required; 1–64 characters (`split_origin_local_id_check`). |
 
 `split_origin_parent_unique` on `(tenant_id, scope_kind, scope_key,
@@ -854,9 +858,10 @@ scope_key, batch_id, local_id)` maps a node to at most one target.
 
 #### `collab.split_policy`
 
-Per-template split policy. `split_policy_template_unique` covers
-`(tenant_id, scope_kind, scope_key, template_id)`; `rev` is the policy
-revision.
+Per-template split policy. `split_policy_template_rev_unique` covers
+`(tenant_id, scope_kind, scope_key, template_id, rev)`; `rev` is the policy
+revision, so multiple versions of the same template coexist and historical
+versions are located by `(template_id, rev)` or in `rev` order.
 
 | Column | Type | Rules |
 | --- | --- | --- |
@@ -1287,10 +1292,10 @@ A rejected write rolls back its statement and leaves zero rows behind. The
 `event_append_only` trigger prevents deleting or mutating events, so valid
 references cannot dangle.
 
-### Split node invariants (implemented in v01)
+### Split invariants (implemented in v01)
 
-Two triggers on `collab.split_node` enforce invariants that require cross-row
-reads without a foreign key:
+Five triggers enforce invariants that require cross-row reads without a
+foreign key:
 
 - `split_node_parent_check` (`BEFORE INSERT OR UPDATE OF parent_local_id,
   batch_id`, calling `collab.validate_split_node_parent()`) rejects a
@@ -1298,17 +1303,24 @@ reads without a foreign key:
   scope, and batch, with SQLSTATE `23503`.
 - `split_node_guard` (`BEFORE INSERT OR UPDATE OR DELETE`, calling
   `collab.split_node_guard()`) rejects writes whose batch does not exist in the
-  same tenant and scope with SQLSTATE `23503`, and rejects inserting, updating,
+  same tenant and scope with SQLSTATE `23503`; rejects changing a node's
+  owning batch or scope with SQLSTATE `23514`; rejects deleting a node that
+  still has children or changing a parent's `local_id` while children
+  reference it with SQLSTATE `23514`; and rejects inserting, updating,
   or deleting a node whose batch status is `committed` with SQLSTATE `23514`.
   Committed trees are therefore frozen; the batch row itself must already carry
   confirmation fields, a result array, and a non-blank tree hash by
   `split_batch_committed_check`.
+- `split_attempt_batch_check`, `split_receipt_batch_check`, and
+  `split_origin_batch_check` (`BEFORE INSERT OR UPDATE`, calling
+  `collab.validate_split_batch_reference()`) reject a non-null `batch_id`
+  unless the batch exists in the same tenant and scope, with SQLSTATE `23503`.
 
-All other split relationships (batch scope, source and baseline ownership,
-template policy ownership, attempt references, origin targets, and progress
-projections) are revalidated by the transactional write entry under compatible
-locks. Tenant, workspace, and project scope shapes are enforced by every split
-table's `*_scope_check`; a failed write leaves zero rows behind.
+All other split relationships (source and baseline ownership, template policy
+ownership, origin targets, and progress projections) are revalidated by the
+transactional write entry under compatible locks. Tenant, workspace, and
+project scope shapes are enforced by every split table's `*_scope_check`; a
+failed write leaves zero rows behind.
 
 ### Dynamic targets and later slices
 
@@ -1435,12 +1447,12 @@ Safe reconciliation procedure:
   Rollback removes the two functions and four triggers, then the nine shared
   tables in reverse dependency order, and retains the `collab` schema and the
   `schema_version` table as migration metadata.
-- `v01.0108_split_01.down.sql` strictly drops the `split_node` triggers, then
-  the `split_node_guard` and `validate_split_node_parent` functions, then the
-  seven split tables in reverse dependency order (`split_node`,
-  `split_progress`, `split_origin`, `split_receipt`, `split_attempt`,
-  `split_policy`, `split_batch`) with no `IF EXISTS` and no `CASCADE`. It does
-  not touch any legacy table or row.
+- `v01.0108_split_01.down.sql` strictly drops the five split triggers, then
+  the `split_node_guard`, `validate_split_node_parent`, and
+  `validate_split_batch_reference` functions, then the seven split tables in
+  reverse dependency order (`split_node`, `split_progress`, `split_origin`,
+  `split_receipt`, `split_attempt`, `split_policy`, `split_batch`) with no
+  `IF EXISTS` and no `CASCADE`. It does not touch any legacy table or row.
 - `v01.0063_planning_master.down.sql` preflights `collab.policy` before any
   table DDL: when non-UUID `subject_id` rows exist (for example valid role
   policies), it raises SQLSTATE `23514` with counts, a sample, and backup/restore
@@ -1592,8 +1604,8 @@ COLLAB_TEST_DATABASE_URL='postgres://user:pass@localhost:5432/collab_local_test?
 The integration suite verifies:
 
 1. `up` creates the expected 45 business tables plus `schema_version`, their
-   columns and constraints, the expected valid indexes (none invalid), four
-   functions, six triggers, and 111 ledger rows in order; a repeated `up`
+   columns and constraints, the expected valid indexes (none invalid), five
+   functions, nine triggers, and 111 ledger rows in order; a repeated `up`
    applies nothing. The schema test also covers fresh up/down/up, baseline
    upgrade, event compatibility before/after event migrations, policy UUID
    round trip, handover and requirement domains, the

@@ -116,7 +116,10 @@ func splitObjectCounts(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (t
 		JOIN pg_class c ON c.oid = tg.tgrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'collab' AND NOT tg.tgisinternal
-		  AND tg.tgname IN ('split_node_parent_check', 'split_node_guard')
+		  AND tg.tgname IN (
+		      'split_node_parent_check', 'split_node_guard',
+		      'split_attempt_batch_check', 'split_receipt_batch_check', 'split_origin_batch_check'
+		  )
 	`).Scan(&triggers); err != nil {
 		t.Fatalf("count split triggers: %v", err)
 	}
@@ -124,7 +127,7 @@ func splitObjectCounts(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (t
 		SELECT count(*) FROM pg_proc p
 		JOIN pg_namespace n ON n.oid = p.pronamespace
 		WHERE n.nspname = 'collab'
-		  AND p.proname IN ('validate_split_node_parent', 'split_node_guard')
+		  AND p.proname IN ('validate_split_node_parent', 'split_node_guard', 'validate_split_batch_reference')
 	`).Scan(&functions); err != nil {
 		t.Fatalf("count split functions: %v", err)
 	}
@@ -154,6 +157,23 @@ func insertSplitBatchRow(ctx context.Context, pool *pgxpool.Pool, id, status str
 		)
 	`, id, splitLegacyTenantID, splitLegacyWorkspaceID, splitLegacyProjectID, splitLegacyProjectID,
 		splitLegacyUserID, splitLegacyRequirementID, splitLegacyBaselineID, status)
+	return err
+}
+
+func insertSplitBatchInScope(ctx context.Context, pool *pgxpool.Pool, id, tenantID, workspaceID, projectID string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO collab.split_batch (
+			id, tenant_id, scope_kind, workspace_id, project_id, scope_key,
+			rev, created_by, updated_by, created_at, updated_at,
+			actor, source_kind, source_id, source_rev, baseline_id, template_rev,
+			snapshot_hash, steps, status, tree_hash, confirmed_by, confirmed_at, result
+		) VALUES (
+			$1, $2, 'project', $3, $4, $4,
+			1, $5, $5, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z',
+			$5, 'requirement', $6, 5, $7, 1,
+			'hash', '[{"kind":"epic","agent_id":null}]'::jsonb, 'review', '', NULL, NULL, NULL
+		)
+	`, id, tenantID, workspaceID, projectID, splitLegacyUserID, splitLegacyRequirementID, splitLegacyBaselineID)
 	return err
 }
 
@@ -191,18 +211,22 @@ func insertSplitAttemptRow(ctx context.Context, pool *pgxpool.Pool, id, batchID,
 }
 
 func insertSplitReceiptRow(ctx context.Context, pool *pgxpool.Pool, id, operation, key string) error {
+	return insertSplitReceiptRowWithBatch(ctx, pool, id, operation, key, nil)
+}
+
+func insertSplitReceiptRowWithBatch(ctx context.Context, pool *pgxpool.Pool, id, operation, key string, batchID *string) error {
 	_, err := pool.Exec(ctx, `
 		INSERT INTO collab.split_receipt (
 			id, tenant_id, scope_kind, workspace_id, project_id, scope_key,
 			rev, created_by, updated_by, created_at, updated_at,
-			actor, operation, key, request_hash
+			actor, operation, key, request_hash, batch_id
 		) VALUES (
 			$1, $2, 'project', $3, $4, $5,
 			1, $6, $6, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z',
-			$6, $7, $8, 'request-hash'
+			$6, $7, $8, 'request-hash', $9
 		)
 	`, id, splitLegacyTenantID, splitLegacyWorkspaceID, splitLegacyProjectID, splitLegacyProjectID,
-		splitLegacyUserID, operation, key)
+		splitLegacyUserID, operation, key, batchID)
 	return err
 }
 
@@ -222,7 +246,7 @@ func insertSplitOriginRow(ctx context.Context, pool *pgxpool.Pool, id, parentID,
 	return err
 }
 
-func insertSplitPolicyRow(ctx context.Context, pool *pgxpool.Pool, id, templateID string) error {
+func insertSplitPolicyRow(ctx context.Context, pool *pgxpool.Pool, id, templateID string, rev int) error {
 	_, err := pool.Exec(ctx, `
 		INSERT INTO collab.split_policy (
 			id, tenant_id, scope_kind, workspace_id, project_id, scope_key,
@@ -230,11 +254,11 @@ func insertSplitPolicyRow(ctx context.Context, pool *pgxpool.Pool, id, templateI
 			template_id, config
 		) VALUES (
 			$1, $2, 'project', $3, $4, $5,
-			1, $6, $6, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z',
-			$7, '{"enabled":true}'::jsonb
+			$6, $7, $7, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z',
+			$8, '{"enabled":true}'::jsonb
 		)
 	`, id, splitLegacyTenantID, splitLegacyWorkspaceID, splitLegacyProjectID, splitLegacyProjectID,
-		splitLegacyUserID, templateID)
+		rev, splitLegacyUserID, templateID)
 	return err
 }
 
@@ -302,7 +326,7 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 	if got := ledgerVersionCount(t, ctx, pool); got != 111 {
 		t.Fatalf("ledger count after split_01 = %d, want 111", got)
 	}
-	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 2 || functions != 2 {
+	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 5 || functions != 3 {
 		t.Fatalf("split objects after split_01: tables=%d indexes=%d triggers=%d functions=%d", tables, indexes, triggers, functions)
 	}
 	if got := snapshotLegacyTables(t, ctx, pool); !reflect.DeepEqual(got, seeded) {
@@ -354,6 +378,35 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		assertPgError(t, err, "23514", "split_attempt_status_check")
 	}
 
+	// Attempts must reference an existing batch in the same tenant and scope.
+	otherScopeBatch := splitTestID(6)
+	if err := insertSplitBatchInScope(ctx, pool, otherScopeBatch, splitLegacyTenantID, splitLegacyWorkspaceID, "10000000-0000-4000-8000-000000000004"); err != nil {
+		t.Fatalf("insert same-tenant other-scope batch: %v", err)
+	}
+	crossTenantBatch := splitTestID(7)
+	if err := insertSplitBatchInScope(ctx, pool, crossTenantBatch, "10000000-0000-4000-8000-000000000009", "10000000-0000-4000-8000-00000000000a", "10000000-0000-4000-8000-00000000000b"); err != nil {
+		t.Fatalf("insert cross-tenant batch: %v", err)
+	}
+	for i, tc := range []struct {
+		name    string
+		batchID string
+	}{
+		{"missing", splitTestID(999)},
+		{"other scope", otherScopeBatch},
+		{"other tenant", crossTenantBatch},
+	} {
+		if err := insertSplitAttemptRow(ctx, pool, splitTestID(24+i), tc.batchID, "story", 1); err == nil {
+			t.Fatalf("attempt with %s batch accepted", tc.name)
+		} else {
+			assertPgError(t, err, "23503", "")
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collab.split_attempt SET batch_id = $2 WHERE id = $1`, splitTestID(21), otherScopeBatch); err == nil {
+		t.Fatal("attempt moved to cross-scope batch accepted")
+	} else {
+		assertPgError(t, err, "23503", "")
+	}
+
 	// Node parent trigger: absent parent and cross-batch parent both fail.
 	missingParent := "missing"
 	if err := insertSplitNodeRow(ctx, pool, splitTestID(13), batch1, "s-missing", &missingParent, "story"); err == nil {
@@ -369,6 +422,36 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 		t.Fatal("node with cross-batch parent accepted")
 	} else {
 		assertPgError(t, err, "23503", "")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM collab.split_node WHERE id = $1`, splitTestID(11)); err == nil {
+		t.Fatal("deleting a parent with children accepted")
+	} else {
+		assertPgError(t, err, "23514", "")
+		if !strings.Contains(err.Error(), "has child nodes") {
+			t.Errorf("orphan prevention error = %v, want child node message", err)
+		}
+	}
+	var remainingInBatch int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id = $1`, batch1).Scan(&remainingInBatch); err != nil {
+		t.Fatalf("count remaining nodes after rejected delete: %v", err)
+	}
+	if remainingInBatch != 2 {
+		t.Fatalf("nodes in batch after rejected parent delete = %d, want 2", remainingInBatch)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collab.split_node SET local_id = 'renamed' WHERE id = $1`, splitTestID(11)); err == nil {
+		t.Fatal("renaming a parent with children accepted")
+	} else {
+		assertPgError(t, err, "23514", "")
+		if !strings.Contains(err.Error(), "has child nodes") {
+			t.Errorf("parent rename prevention error = %v, want child node message", err)
+		}
+	}
+	var parentLocalID string
+	if err := pool.QueryRow(ctx, `SELECT local_id FROM collab.split_node WHERE id = $1`, splitTestID(11)).Scan(&parentLocalID); err != nil {
+		t.Fatalf("read parent local_id after rejected rename: %v", err)
+	}
+	if parentLocalID != "e1" {
+		t.Fatalf("parent local_id after rejected rename = %q, want e1", parentLocalID)
 	}
 	if err := insertSplitNodeRow(ctx, pool, splitTestID(15), batch2, "self", nil, "epic"); err != nil {
 		t.Fatalf("insert node before self-parent update: %v", err)
@@ -437,6 +520,40 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 	} else {
 		assertPgError(t, err, "23514", "")
 	}
+	reviewTarget := splitTestID(5)
+	if err := insertSplitBatchRow(ctx, pool, reviewTarget, "review"); err != nil {
+		t.Fatalf("insert review batch for freeze bypass check: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE collab.split_node
+		SET batch_id = $2, parent_local_id = NULL, local_id = 'moved'
+		WHERE id = $1
+	`, splitTestID(31), reviewTarget); err == nil {
+		t.Fatal("moving a committed batch node to a review batch accepted")
+	} else {
+		assertPgError(t, err, "23514", "")
+		if !strings.Contains(err.Error(), "immutable") {
+			t.Errorf("freeze bypass error = %v, want immutable message", err)
+		}
+	}
+	var movedBatchID, movedLocalID, movedReason string
+	var movedParent *string
+	if err := pool.QueryRow(ctx, `
+		SELECT batch_id::text, local_id, parent_local_id, reason
+		FROM collab.split_node WHERE id = $1
+	`, splitTestID(31)).Scan(&movedBatchID, &movedLocalID, &movedParent, &movedReason); err != nil {
+		t.Fatalf("read committed node after rejected move: %v", err)
+	}
+	if movedBatchID != committed || movedLocalID != "e1" || movedParent != nil || movedReason != "reason" {
+		t.Fatalf("committed node changed after rejected move: batch=%s local=%s parent=%v reason=%q", movedBatchID, movedLocalID, movedParent, movedReason)
+	}
+	var movedRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id = $1`, reviewTarget).Scan(&movedRows); err != nil {
+		t.Fatalf("count nodes in review target batch: %v", err)
+	}
+	if movedRows != 0 {
+		t.Fatalf("nodes in review target batch = %d, want 0", movedRows)
+	}
 
 	// Batch shape checks.
 	if _, err := pool.Exec(ctx, `UPDATE collab.split_batch SET source_kind = 'task' WHERE id = $1`, batch2); err == nil {
@@ -479,6 +596,29 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 	} else {
 		assertPgError(t, err, "23505", "split_receipt_actor_operation_key_unique")
 	}
+	if err := insertSplitReceiptRowWithBatch(ctx, pool, splitTestID(43), "create_batch_with_batch", "key-batch", &batch1); err != nil {
+		t.Fatalf("insert receipt with same-scope batch: %v", err)
+	}
+	for i, tc := range []struct {
+		name    string
+		batchID string
+	}{
+		{"missing", splitTestID(998)},
+		{"other scope", otherScopeBatch},
+		{"other tenant", crossTenantBatch},
+	} {
+		batchID := tc.batchID
+		if err := insertSplitReceiptRowWithBatch(ctx, pool, splitTestID(44+i), "create_batch_ref", fmt.Sprintf("key-ref-%d", i), &batchID); err == nil {
+			t.Fatalf("receipt with %s batch accepted", tc.name)
+		} else {
+			assertPgError(t, err, "23503", "")
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collab.split_receipt SET batch_id = $2 WHERE id = $1`, splitTestID(43), otherScopeBatch); err == nil {
+		t.Fatal("receipt moved to cross-scope batch accepted")
+	} else {
+		assertPgError(t, err, "23503", "")
+	}
 
 	// Origin uniqueness on parent fingerprint and batch/local.
 	if err := insertSplitOriginRow(ctx, pool, splitTestID(51), splitLegacyRequirementID, "epic", "fp-1", splitTestID(61), batch1, "e1"); err != nil {
@@ -499,16 +639,46 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 	} else {
 		assertPgError(t, err, "23514", "split_origin_kind_check")
 	}
+	for i, tc := range []struct {
+		name    string
+		batchID string
+	}{
+		{"missing", splitTestID(997)},
+		{"other scope", otherScopeBatch},
+		{"other tenant", crossTenantBatch},
+	} {
+		if err := insertSplitOriginRow(
+			ctx, pool, splitTestID(55+i), splitLegacyRequirementID, "epic",
+			fmt.Sprintf("fp-ref-%d", i), splitTestID(65+i), tc.batchID, fmt.Sprintf("er-%d", i),
+		); err == nil {
+			t.Fatalf("origin with %s batch accepted", tc.name)
+		} else {
+			assertPgError(t, err, "23503", "")
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE collab.split_origin SET batch_id = $2 WHERE id = $1`, splitTestID(51), otherScopeBatch); err == nil {
+		t.Fatal("origin moved to cross-scope batch accepted")
+	} else {
+		assertPgError(t, err, "23503", "")
+	}
 
-	// Policy uniqueness and config shape.
+	// Policy uniqueness per template version and config shape.
 	templateID := "11000000-0000-4000-8000-000000000001"
-	if err := insertSplitPolicyRow(ctx, pool, splitTestID(71), templateID); err != nil {
+	if err := insertSplitPolicyRow(ctx, pool, splitTestID(71), templateID, 1); err != nil {
 		t.Fatalf("insert policy: %v", err)
 	}
-	if err := insertSplitPolicyRow(ctx, pool, splitTestID(72), templateID); err == nil {
-		t.Fatal("duplicate policy for template accepted")
+	if err := insertSplitPolicyRow(ctx, pool, splitTestID(72), templateID, 1); err == nil {
+		t.Fatal("duplicate policy for template version accepted")
 	} else {
-		assertPgError(t, err, "23505", "split_policy_template_unique")
+		assertPgError(t, err, "23505", "split_policy_template_rev_unique")
+	}
+	if err := insertSplitPolicyRow(ctx, pool, splitTestID(73), templateID, 2); err != nil {
+		t.Fatalf("second policy version for template rejected: %v", err)
+	}
+	if err := insertSplitPolicyRow(ctx, pool, splitTestID(74), templateID, 2); err == nil {
+		t.Fatal("duplicate policy for second template version accepted")
+	} else {
+		assertPgError(t, err, "23505", "split_policy_template_rev_unique")
 	}
 	if _, err := pool.Exec(ctx, `UPDATE collab.split_policy SET config = '[]'::jsonb WHERE id = $1`, splitTestID(71)); err == nil {
 		t.Fatal("non-object policy config accepted")
@@ -579,7 +749,7 @@ func TestV01SplitIncrementalMigrationPreservesLegacyDataAndManualLinks(t *testin
 	if got := ledgerVersionCount(t, ctx, pool); got != 111 {
 		t.Fatalf("ledger count after re-up = %d, want 111", got)
 	}
-	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 2 || functions != 2 {
+	if tables, indexes, triggers, functions := splitObjectCounts(t, ctx, pool); tables != 7 || indexes != 3 || triggers != 5 || functions != 3 {
 		t.Fatalf("split objects after re-up: tables=%d indexes=%d triggers=%d functions=%d", tables, indexes, triggers, functions)
 	}
 	if got := snapshotLegacyTables(t, ctx, pool); !reflect.DeepEqual(got, seeded) {

@@ -433,7 +433,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"split_receipt_actor_operation_key_unique":                "u",
 		"split_origin_parent_unique":                              "u",
 		"split_origin_batch_local_unique":                         "u",
-		"split_policy_template_unique":                            "u",
+		"split_policy_template_rev_unique":                        "u",
 		"split_progress_target_unique":                            "u",
 		"split_progress_value_check":                              "c",
 	} {
@@ -628,7 +628,7 @@ func TestV01UpSchemaMatchesDesign(t *testing.T) {
 		"split_origin_source_idx",
 		"split_policy_pkey",
 		"split_policy_tenant_id_id_key",
-		"split_policy_template_unique",
+		"split_policy_template_rev_unique",
 		"split_progress_pkey",
 		"split_progress_tenant_id_id_key",
 		"split_progress_target_unique",

@@ -1,7 +1,11 @@
 DROP TRIGGER split_node_guard ON collab.split_node;
 DROP TRIGGER split_node_parent_check ON collab.split_node;
+DROP TRIGGER split_attempt_batch_check ON collab.split_attempt;
+DROP TRIGGER split_receipt_batch_check ON collab.split_receipt;
+DROP TRIGGER split_origin_batch_check ON collab.split_origin;
 DROP FUNCTION collab.split_node_guard();
 DROP FUNCTION collab.validate_split_node_parent();
+DROP FUNCTION collab.validate_split_batch_reference();
 DROP TABLE collab.split_node;
 DROP TABLE collab.split_progress;
 DROP TABLE collab.split_origin;
