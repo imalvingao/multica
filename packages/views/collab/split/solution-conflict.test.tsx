@@ -548,4 +548,38 @@ describe("SplitSidebar epic snapshot conflict (AC2)", () => {
     expect(server.createdObjects()).toHaveLength(0);
     expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("re-reviews an agent-step draft into an editable review batch instead of regenerating", async () => {
+    const user = userEvent.setup();
+    const server = epicServer();
+    server.seedBatch({
+      id: SPLIT_FIXTURE_IDS.batch,
+      status: "review",
+      source: { kind: "epic", id: EPIC_ID, rev: 3 },
+      steps: [
+        { kind: "story", agent_id: "agent-1" },
+        { kind: "issue", agent_id: null },
+      ],
+      nodes: [storyNode("s1", "User can check out", "user_story", [PRODUCT_V1, TECH_V1])],
+      snapshot_hash: OLD_HASH,
+    });
+    rotateSnapshot(server);
+
+    renderSidebar(server, { batchId: SPLIT_FIXTURE_IDS.batch }, SOLUTIONS_V2);
+    await screen.findByTestId("split-solution-conflict");
+    await user.click(screen.getByTestId("split-solution-ack"));
+    await user.click(screen.getByTestId("split-solution-rereview"));
+    await screen.findByTestId("split-old-draft-kept");
+
+    const putRequests = requestsOf(server, "PUT", "/tree");
+    expect(putRequests).toHaveLength(1);
+    expect(putRequests[0]!.status).toBe(200);
+    const newBatchId = putRequests[0]!.path.split("/batches/")[1]!.split("/")[0]!;
+    const newBatch = server.getBatch(newBatchId)!;
+    expect(newBatch.status).toBe("review");
+    expect(newBatch.snapshot_hash).toBe(NEW_HASH);
+    expect(newBatch.steps.map((step) => step.agent_id)).toEqual([null, null]);
+    expect(newBatch.nodes[0]?.fields.solution_refs).toEqual([PRODUCT_V2, TECH_V2]);
+    expect((screen.getByTestId("split-confirm") as HTMLButtonElement).disabled).toBe(false);
+  });
 });

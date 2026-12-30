@@ -647,12 +647,21 @@ export function SplitSidebarPanel({
     if (!batch || !options || !snapshotConflict || rereviewing) return;
     setRereviewing(true);
     setActionError(null);
+    // Re-review uploads the remapped draft instead of regenerating it. When the
+    // original draft used agent steps and policy allows manual steps, drop the
+    // agent so the new batch lands in review and accepts the uploaded tree.
+    const keepDraftEditable =
+      batch.steps.some((step) => step.agent_id !== null) &&
+      options.steps.every((step) => step.manual_allowed);
+    const rereviewSteps = keepDraftEditable
+      ? batch.steps.map((step) => ({ ...step, agent_id: null }))
+      : batch.steps;
     try {
       const created = await createMutation.mutateAsync({
         input: {
           source: { kind: source.kind, id: source.id, rev: options.source_rev },
           snapshot_hash: options.snapshot_hash,
-          steps: batch.steps,
+          steps: rereviewSteps,
           include_children: includeChildren,
           ...(existingPrimaryId ? { existing_primary_id: existingPrimaryId } : {}),
         },
