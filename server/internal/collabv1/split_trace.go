@@ -178,6 +178,15 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 		return edges[i].Type < edges[j].Type
 	})
 
+	// Edges are already restricted to authorized nodes while the graph is
+	// built. Pagination slices nodes; an edge stays visible on every page that
+	// contains either endpoint so cross-page edges (for example an epic whose
+	// requirement anchor is on an earlier page, or an edge incident to the
+	// requirement on the first page) are never dropped.
+	authorized := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		authorized[splitTraceNodeKey(node.Kind, node.ID)] = true
+	}
 	nextCursor := ""
 	if offset >= len(nodes) {
 		nodes = []SplitTraceNode{}
@@ -190,13 +199,16 @@ func (s *SplitService) Trace(ctx context.Context, ident Identity, kind, sourceID
 			nodes = nodes[offset:]
 		}
 	}
-	present := make(map[string]bool, len(nodes))
+	onPage := make(map[string]bool, len(nodes))
 	for _, node := range nodes {
-		present[splitTraceNodeKey(node.Kind, node.ID)] = true
+		onPage[splitTraceNodeKey(node.Kind, node.ID)] = true
 	}
 	visibleEdges := make([]SplitTraceEdge, 0, len(edges))
 	for _, edge := range edges {
-		if present[edge.From] && present[edge.To] {
+		if !authorized[edge.From] || !authorized[edge.To] {
+			continue
+		}
+		if onPage[edge.From] || onPage[edge.To] {
 			visibleEdges = append(visibleEdges, edge)
 		}
 	}

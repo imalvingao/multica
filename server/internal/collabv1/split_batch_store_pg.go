@@ -226,8 +226,8 @@ func (s *PGSplitBatchStore) ListOrigins(ctx context.Context, query SplitOriginQu
 	if s == nil || s.db == nil {
 		return nil, ErrInternal()
 	}
-	if !ValidUUID(query.Scope.TenantID) || query.Scope.Kind == "" || !ValidUUID(query.Scope.ScopeKey()) {
-		return nil, ErrInvalidField("scope", "scope is required")
+	if err := validateSplitOriginQuery(query); err != nil {
+		return nil, err
 	}
 	where := []string{"o.tenant_id = $1::uuid", "o.scope_kind = $2::text", "o.scope_key = $3::uuid"}
 	args := []any{query.Scope.TenantID, string(query.Scope.Kind), query.Scope.ScopeKey()}
@@ -265,13 +265,7 @@ func (s *PGSplitBatchStore) ListOrigins(ctx context.Context, query SplitOriginQu
 			return nil, check
 		}
 	}
-	limit := query.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 500 {
-		limit = 500
-	}
+	limit := splitOriginQueryLimit(query.Limit)
 	args = append(args, limit)
 	querySQL := `SELECT o.tenant_id::text, o.scope_kind, COALESCE(o.workspace_id::text, ''), COALESCE(o.project_id::text, ''),
 		o.scope_key::text, o.parent_kind, o.parent_id::text, o.baseline_id::text, o.kind, o.fingerprint, o.target_id::text, o.batch_id::text, o.local_id, o.created_by::text

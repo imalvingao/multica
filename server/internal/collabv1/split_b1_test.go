@@ -3,6 +3,7 @@ package collabv1
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -108,7 +109,12 @@ func splitTracePath(kind, id, cursor string, limit int) string {
 
 func (e *splitBatchTestEnv) getTrace(t *testing.T, p *middleware.Principal, kind, id string) SplitTraceResponse {
 	t.Helper()
-	rec := e.do(http.MethodGet, splitTracePath(kind, id, "", 0), p, "", nil)
+	return e.getTracePage(t, p, kind, id, "", 0)
+}
+
+func (e *splitBatchTestEnv) getTracePage(t *testing.T, p *middleware.Principal, kind, id, cursor string, limit int) SplitTraceResponse {
+	t.Helper()
+	rec := e.do(http.MethodGet, splitTracePath(kind, id, cursor, limit), p, "", nil)
 	body := decodeSuccess(t, rec, http.StatusOK)
 	raw, err := json.Marshal(body["data"])
 	if err != nil {
@@ -122,6 +128,40 @@ func (e *splitBatchTestEnv) getTrace(t *testing.T, p *middleware.Principal, kind
 		t.Fatalf("trace arrays must not be null: %s", rec.Body.String())
 	}
 	return out
+}
+
+// splitCollectTrace walks the trace endpoint through cursor pages and returns
+// the deduplicated union of nodes and edges plus the number of pages visited.
+func splitCollectTrace(t *testing.T, env *splitBatchTestEnv, p *middleware.Principal, kind, id string, limit int) (map[string]SplitTraceNode, map[SplitTraceEdge]bool, int) {
+	t.Helper()
+	nodes := map[string]SplitTraceNode{}
+	edges := map[SplitTraceEdge]bool{}
+	cursor := ""
+	pages := 0
+	for {
+		page := env.getTracePage(t, p, kind, id, cursor, limit)
+		pages++
+		if pages > 200 {
+			t.Fatalf("trace pagination did not terminate: cursor=%q", cursor)
+		}
+		if limit > 0 && len(page.Nodes) > limit {
+			t.Fatalf("trace page exceeds limit %d: nodes=%d", limit, len(page.Nodes))
+		}
+		for _, node := range page.Nodes {
+			nodes[splitTraceNodeKey(node.Kind, node.ID)] = node
+		}
+		for _, edge := range page.Edges {
+			edges[edge] = true
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		if page.NextCursor == cursor {
+			t.Fatalf("trace cursor did not advance: %q", cursor)
+		}
+		cursor = page.NextCursor
+	}
+	return nodes, edges, pages
 }
 
 func (e *splitBatchTestEnv) tryCreateEpicBatch(t *testing.T, req RequirementRecord, options SplitOptionsResponse, snapshot string) (int, string) {
@@ -465,6 +505,201 @@ func TestSplitB1CreateTwoEpicsAndTraceBoth(t *testing.T) {
 	if len(epics) != 2 {
 		t.Fatalf("epics after replay = %d, want 2", len(epics))
 	}
+}
+
+func TestSplitB1TracePaginationKeepsCrossPageEdges(t *testing.T) {
+	env, _ := newSplitB1Env(t)
+	req, _ := env.eligibleRequirement("Paged trace requirement", nil)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+	committed, _ := env.createTwoEpicBatchAndCommit(t, req, options)
+	resultByLocal := map[string]SplitResultItem{}
+	for _, item := range committed.Result {
+		resultByLocal[item.LocalID] = item
+	}
+	epic1, epic2 := resultByLocal["e1"], resultByLocal["e2"]
+	reqKey := splitTraceNodeKey(SplitSourceRequirement, req.ID)
+	wantNodeKeys := map[string]bool{
+		reqKey: true,
+		splitTraceNodeKey(SplitKindEpic, epic1.ID): true,
+		splitTraceNodeKey(SplitKindEpic, epic2.ID): true,
+	}
+	wantEdges := []SplitTraceEdge{
+		{From: splitTraceNodeKey(SplitKindEpic, epic1.ID), To: reqKey, Type: "requirement_epic", Primary: true},
+		{From: splitTraceNodeKey(SplitKindEpic, epic2.ID), To: reqKey, Type: "requirement_epic", Primary: true},
+	}
+	roots := []struct {
+		name string
+		kind string
+		id   string
+	}{
+		{"requirement", SplitSourceRequirement, req.ID},
+		{"epic-e1", SplitKindEpic, epic1.ID},
+		{"epic-e2", SplitKindEpic, epic2.ID},
+	}
+	for _, root := range roots {
+		for _, limit := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/limit-%d", root.name, limit), func(t *testing.T) {
+				nodes, edges, pages := splitCollectTrace(t, env, humanP(env.memberA), root.kind, root.id, limit)
+				if pages < 2 {
+					t.Fatalf("expected multiple pages, got %d", pages)
+				}
+				if len(nodes) != 3 || len(edges) != 2 {
+					t.Fatalf("paged trace union nodes=%+v edges=%+v", nodes, edges)
+				}
+				for key := range wantNodeKeys {
+					if _, ok := nodes[key]; !ok {
+						t.Fatalf("missing node %s in paged trace %+v", key, nodes)
+					}
+				}
+				for _, want := range wantEdges {
+					if !edges[want] {
+						t.Fatalf("missing edge %+v in paged trace %+v", want, edges)
+					}
+				}
+				for edge := range edges {
+					if _, ok := nodes[edge.From]; !ok {
+						t.Fatalf("edge %+v has unauthorized or missing endpoint %s", edge, edge.From)
+					}
+					if _, ok := nodes[edge.To]; !ok {
+						t.Fatalf("edge %+v has unauthorized or missing endpoint %s", edge, edge.To)
+					}
+				}
+			})
+		}
+	}
+
+	// Denying epic reads must keep unauthorized neighbors and their edges out
+	// of every page, including when the requirement anchor is alone on a page.
+	env.policies.Add(Policy{
+		ID: testUUID(t, 9812), TenantID: env.tenantA, Scope: env.projAScope(),
+		Action: PermEpicRead, SubjectKind: SubjectUser, SubjectID: env.memberA, Effect: EffectDeny,
+	})
+	for _, limit := range []int{1, 2} {
+		nodes, edges, _ := splitCollectTrace(t, env, humanP(env.memberA), SplitSourceRequirement, req.ID, limit)
+		if len(nodes) != 1 || len(edges) != 0 {
+			t.Fatalf("denied paged trace limit=%d nodes=%+v edges=%+v", limit, nodes, edges)
+		}
+		if _, ok := nodes[reqKey]; !ok {
+			t.Fatalf("denied paged trace lost requirement anchor: %+v", nodes)
+		}
+	}
+}
+
+func TestSplitB1TraceDefaultPageLimitKeepsLastEpicEdge(t *testing.T) {
+	env, _ := newSplitB1Env(t)
+	req, baseline := env.eligibleRequirement("Default page trace requirement", nil)
+	const epicCount = 50
+	var lastEpic EpicRecord
+	wantEdges := map[SplitTraceEdge]bool{}
+	for i := 0; i < epicCount; i++ {
+		epic := env.seedEpic(req, baseline.ID, fmt.Sprintf("Default page epic %02d", i), EpicStateDraft)
+		lastEpic = epic
+		wantEdges[SplitTraceEdge{
+			From:    splitTraceNodeKey(SplitKindEpic, epic.ID),
+			To:      splitTraceNodeKey(SplitSourceRequirement, req.ID),
+			Type:    "requirement_epic",
+			Primary: true,
+		}] = true
+	}
+	roots := []struct {
+		name string
+		kind string
+		id   string
+	}{
+		{"requirement", SplitSourceRequirement, req.ID},
+		{"epic", SplitKindEpic, lastEpic.ID},
+	}
+	for _, root := range roots {
+		t.Run(root.name, func(t *testing.T) {
+			nodes, edges, pages := splitCollectTrace(t, env, humanP(env.memberA), root.kind, root.id, 0)
+			if pages != 2 {
+				t.Fatalf("default limit pages = %d, want 2", pages)
+			}
+			if len(nodes) != epicCount+1 || len(edges) != epicCount {
+				t.Fatalf("default paged trace nodes=%d edges=%d, want %d/%d", len(nodes), len(edges), epicCount+1, epicCount)
+			}
+			for want := range wantEdges {
+				if !edges[want] {
+					t.Fatalf("default paged trace missing edge %+v", want)
+				}
+			}
+		})
+	}
+}
+
+// splitAssertOriginQueryValidation exercises the shared ListOrigins contract
+// against either store: an exact valid scope is required, malformed filters
+// are rejected, and a valid cross-tenant scope returns no rows.
+func splitAssertOriginQueryValidation(t *testing.T, reader SplitOriginReader, base SplitOriginQuery, crossScope Scope, wantRows int) {
+	t.Helper()
+	rows, err := reader.ListOrigins(context.Background(), base)
+	if err != nil || len(rows) != wantRows {
+		t.Fatalf("ListOrigins valid query = %+v err=%+v, want %d rows", rows, err, wantRows)
+	}
+	valid := base.Scope
+	badScopes := []struct {
+		name  string
+		scope Scope
+	}{
+		{"empty scope", Scope{}},
+		{"missing tenant", Scope{Kind: valid.Kind, WorkspaceID: valid.WorkspaceID, ProjectID: valid.ProjectID}},
+		{"missing kind", Scope{TenantID: valid.TenantID, WorkspaceID: valid.WorkspaceID, ProjectID: valid.ProjectID}},
+		{"missing workspace", Scope{Kind: ScopeKindProject, TenantID: valid.TenantID, ProjectID: valid.ProjectID}},
+		{"missing project", Scope{Kind: ScopeKindProject, TenantID: valid.TenantID, WorkspaceID: valid.WorkspaceID}},
+		{"tenant with finer id", Scope{Kind: ScopeKindTenant, TenantID: valid.TenantID, ProjectID: valid.ProjectID}},
+		{"workspace with project", Scope{Kind: ScopeKindWorkspace, TenantID: valid.TenantID, WorkspaceID: valid.WorkspaceID, ProjectID: valid.ProjectID}},
+		{"invalid tenant id", Scope{Kind: ScopeKindTenant, TenantID: "not-a-uuid"}},
+	}
+	for _, tc := range badScopes {
+		q := base
+		q.Scope = tc.scope
+		if _, qerr := reader.ListOrigins(context.Background(), q); qerr == nil || qerr.Status != http.StatusBadRequest || qerr.Code != CodeInvalidField {
+			t.Fatalf("%s: error = %+v, want 400 %s", tc.name, qerr, CodeInvalidField)
+		}
+	}
+	badFilters := []struct {
+		name   string
+		mutate func(*SplitOriginQuery)
+	}{
+		{"invalid parent_id", func(q *SplitOriginQuery) { q.ParentID = "not-a-uuid" }},
+		{"invalid baseline_id", func(q *SplitOriginQuery) { q.BaselineID = "bad" }},
+		{"invalid target_id", func(q *SplitOriginQuery) { q.TargetID = "bad" }},
+		{"invalid batch_id", func(q *SplitOriginQuery) { q.BatchID = "bad" }},
+		{"long parent_kind", func(q *SplitOriginQuery) { q.ParentKind = strings.Repeat("x", 65) }},
+		{"long kind", func(q *SplitOriginQuery) { q.Kind = strings.Repeat("x", 65) }},
+	}
+	for _, tc := range badFilters {
+		q := base
+		tc.mutate(&q)
+		if _, qerr := reader.ListOrigins(context.Background(), q); qerr == nil || qerr.Status != http.StatusBadRequest || qerr.Code != CodeInvalidField {
+			t.Fatalf("%s: error = %+v, want 400 %s", tc.name, qerr, CodeInvalidField)
+		}
+	}
+	cross := base
+	cross.Scope = crossScope
+	crossRows, cerr := reader.ListOrigins(context.Background(), cross)
+	if cerr != nil || len(crossRows) != 0 {
+		t.Fatalf("cross-tenant ListOrigins = %+v err=%+v, want 0 rows", crossRows, cerr)
+	}
+}
+
+func TestSplitB1ListOriginsValidationConformance(t *testing.T) {
+	env, _ := newSplitB1Env(t)
+	req, _ := env.eligibleRequirement("Origins validation requirement", nil)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+	env.createTwoEpicBatchAndCommit(t, req, options)
+	reader, ok := any(env.store).(SplitOriginReader)
+	if !ok {
+		t.Fatal("memory split store must implement SplitOriginReader")
+	}
+	crossScope := req.Scope
+	crossScope.TenantID = env.tenantB
+	splitAssertOriginQueryValidation(t, reader, SplitOriginQuery{
+		Scope:      req.Scope,
+		ParentKind: SplitSourceRequirement,
+		ParentID:   req.ID,
+		Kind:       SplitKindEpic,
+	}, crossScope, 2)
 }
 
 func TestSplitB1TraceIncludesLegacyManualEpicWithoutOrigin(t *testing.T) {
@@ -852,6 +1087,19 @@ func TestPGSplitB1EpicWriterIntegration(t *testing.T) {
 		wrongTenant.TenantID = env.tenantB
 		if cross, cerr := pgStore.ListOrigins(ctx, SplitOriginQuery{Scope: wrongTenant, ParentID: req.ID}); cerr != nil || len(cross) != 0 {
 			t.Fatalf("PG ListOrigins cross-tenant = %+v err=%+v", cross, cerr)
+		}
+		splitAssertOriginQueryValidation(t, pgStore, SplitOriginQuery{
+			Scope:      req.Scope,
+			ParentKind: SplitSourceRequirement,
+			ParentID:   req.ID,
+			Kind:       SplitKindEpic,
+		}, wrongTenant, 2)
+		// Cross-page trace traversal over PG origins also keeps both edges.
+		for _, limit := range []int{1, 2} {
+			nodes, edges, pages := splitCollectTrace(t, env, humanP(env.memberA), SplitSourceRequirement, req.ID, limit)
+			if pages < 2 || len(nodes) != 3 || len(edges) != 2 {
+				t.Fatalf("PG paged trace limit=%d pages=%d nodes=%+v edges=%+v", limit, pages, nodes, edges)
+			}
 		}
 	})
 

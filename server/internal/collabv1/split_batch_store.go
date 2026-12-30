@@ -198,8 +198,9 @@ type SplitBatchStore interface {
 	RunSplitTx(ctx context.Context, scope Scope, lockKeys []string, fn func(ctx context.Context, tx SplitTx) *Error) *Error
 }
 
-// SplitOriginQuery filters split_origin rows for reverse lookups. Empty fields
-// match any value; Scope restricts results to one tenant and scope.
+// SplitOriginQuery filters split_origin rows for reverse lookups. Scope is
+// required and restricts results to one tenant and scope; the other empty
+// fields match any value.
 type SplitOriginQuery struct {
 	Scope      Scope
 	ParentKind string
@@ -209,6 +210,50 @@ type SplitOriginQuery struct {
 	TargetID   string
 	BatchID    string
 	Limit      int
+}
+
+const (
+	splitOriginDefaultLimit = 50
+	splitOriginMaxLimit     = 500
+)
+
+// validateSplitOriginQuery enforces the same contract for memory and
+// PostgreSQL stores: an exact valid scope is mandatory and optional UUID/text
+// filters must be well formed.
+func validateSplitOriginQuery(query SplitOriginQuery) *Error {
+	if err := query.Scope.Validate(); err != nil {
+		return err
+	}
+	if len(query.ParentKind) > 64 {
+		return ErrInvalidField("parent_kind", "parent_kind is too long")
+	}
+	if len(query.Kind) > 64 {
+		return ErrInvalidField("kind", "kind is too long")
+	}
+	for _, check := range []struct {
+		field string
+		value string
+	}{
+		{"parent_id", query.ParentID},
+		{"baseline_id", query.BaselineID},
+		{"target_id", query.TargetID},
+		{"batch_id", query.BatchID},
+	} {
+		if check.value != "" && !ValidUUID(check.value) {
+			return ErrInvalidField(check.field, check.field+" must be a UUID")
+		}
+	}
+	return nil
+}
+
+func splitOriginQueryLimit(limit int) int {
+	if limit <= 0 {
+		return splitOriginDefaultLimit
+	}
+	if limit > splitOriginMaxLimit {
+		return splitOriginMaxLimit
+	}
+	return limit
 }
 
 // SplitOriginReader is implemented by batch stores that support reverse
@@ -342,17 +387,17 @@ func (m *MemorySplitStore) ListOrigins(_ context.Context, query SplitOriginQuery
 	if m == nil {
 		return nil, ErrInternal()
 	}
+	if err := validateSplitOriginQuery(query); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]SplitOriginRecord, 0)
 	for _, rec := range m.state.origins {
-		if query.Scope.TenantID != "" && rec.Scope.TenantID != query.Scope.TenantID {
+		if rec.Scope.TenantID != query.Scope.TenantID {
 			continue
 		}
-		if query.Scope.Kind != "" && rec.Scope.Kind != query.Scope.Kind {
-			continue
-		}
-		if query.Scope.Kind != "" && rec.Scope.ScopeKey() != query.Scope.ScopeKey() {
+		if rec.Scope.Kind != query.Scope.Kind || rec.Scope.ScopeKey() != query.Scope.ScopeKey() {
 			continue
 		}
 		if query.ParentKind != "" && rec.ParentKind != query.ParentKind {
@@ -381,8 +426,9 @@ func (m *MemorySplitStore) ListOrigins(_ context.Context, query SplitOriginQuery
 		}
 		return out[i].LocalID < out[j].LocalID
 	})
-	if query.Limit > 0 && len(out) > query.Limit {
-		out = out[:query.Limit]
+	limit := splitOriginQueryLimit(query.Limit)
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
