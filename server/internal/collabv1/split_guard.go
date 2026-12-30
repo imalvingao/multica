@@ -37,6 +37,7 @@ type SplitGuard struct {
 	Resolver      *SplitEligibilityResolver
 	Directory     SplitAgentDirectory
 	Capability    SplitAgentCapabilityChecker
+	Config        SplitWorkspaceConfigReader
 	IssueProjects SplitIssueProjectGuard
 	BannedAgents  []string
 	BannedGroups  []string
@@ -146,6 +147,25 @@ func (g *SplitGuard) EligibleAgents(ctx context.Context, ident Identity, src *Sp
 	if g == nil || g.Directory == nil || src == nil {
 		return []SplitAgentCandidate{}, nil
 	}
+	cfg, err := g.workspaceConfig(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	return g.eligibleAgentsWithConfig(ctx, ident, src, cfg)
+}
+
+func (g *SplitGuard) workspaceConfig(ctx context.Context, src *SplitResolvedSource) (SplitWorkspaceConfig, *Error) {
+	empty := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	if g == nil || g.Config == nil || src == nil {
+		return empty, nil
+	}
+	return g.Config.LoadSplitWorkspaceConfig(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+}
+
+func (g *SplitGuard) eligibleAgentsWithConfig(ctx context.Context, ident Identity, src *SplitResolvedSource, cfg SplitWorkspaceConfig) ([]SplitAgentCandidate, *Error) {
+	if g == nil || g.Directory == nil || src == nil {
+		return []SplitAgentCandidate{}, nil
+	}
 	candidates, err := g.Directory.ListSplitAgents(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
 	if err != nil {
 		return nil, err
@@ -159,8 +179,8 @@ func (g *SplitGuard) EligibleAgents(ctx context.Context, ident Identity, src *Sp
 		WorkspaceID:    src.Scope.WorkspaceID,
 		ViewerID:       effectiveUser(ident),
 		ProjectID:      projectID,
-		BannedAgentIDs: g.BannedAgents,
-		BannedGroupIDs: g.BannedGroups,
+		BannedAgentIDs: append(append([]string{}, g.BannedAgents...), cfg.BannedAgents...),
+		BannedGroupIDs: append(append([]string{}, g.BannedGroups...), cfg.BannedGroups...),
 	}, g.Capability)
 }
 
@@ -377,6 +397,30 @@ func (g *SplitGuard) userCanBeAssigned(ctx context.Context, ident Identity, src 
 		return false, nil
 	}
 	return g.Authz.CandidateAllowed(ctx, src.Scope.TenantID, userID, readPerm, src.Scope)
+}
+
+// AuthorizeClaimSource revalidates the current source read permission and
+// the target step permission for a split candidate claim. It recovers the
+// source from the server-side batch, loads the current source header through
+// the B7 resolver, and runs the same source/step authorization path as split
+// writes. A source that disappeared, changed scope or lost read/step
+// permission is denied before any candidate input is dispatched.
+func (g *SplitGuard) AuthorizeClaimSource(ctx context.Context, ident Identity, sourceKind, sourceID, step string) *Error {
+	if g == nil || g.Resolver == nil || g.Authz == nil {
+		return ErrInternal()
+	}
+	base, err := g.Resolver.LoadBase(ctx, ident, sourceKind, sourceID)
+	if err != nil {
+		return err
+	}
+	// Claim dispatch checks source/step authorization only; issue creation is
+	// deferred to the confirm slice, so the issue port gate does not apply here.
+	return g.AuthorizeWrite(ctx, ident, SplitWriteInput{
+		Source:         &base,
+		Steps:          []SplitStep{{Kind: step}},
+		IssueSupported: true,
+		Operation:      "split_claim",
+	})
 }
 
 // AuthorizeDraftMutation enforces the initiator-only human draft rule for

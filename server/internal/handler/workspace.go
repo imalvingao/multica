@@ -19,6 +19,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
+	"github.com/multica-ai/multica/server/internal/collabv1"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -786,6 +787,17 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			if err := service.ValidateWorkspaceAutomationSettings(incoming); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
+			}
+			if raw, ok := incoming[collabv1.SplitWorkspaceConfigSettingKey]; ok && raw != nil {
+				b, err := json.Marshal(raw)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, "invalid split_config")
+					return
+				}
+				if _, err := collabv1.DecodeSplitWorkspaceConfig(b); err != nil {
+					writeError(w, http.StatusBadRequest, "invalid split_config")
+					return
+				}
 			}
 			// Only an old client's flip of the retired PR switch needs the
 			// stored value; see reconcilePRMergeSettings.

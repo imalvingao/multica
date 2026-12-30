@@ -10,21 +10,22 @@ import (
 // directory and guard surface. B7 mounts the read-only options endpoint; later
 // split slices add write endpoints over the same service.
 type SplitDeps struct {
-	Requirements  RequirementStore
-	Templates     TemplateStore
-	Reviews       ReviewStore
-	Baselines     BaselineStore
-	Handovers     HandoverStore
-	Epics         EpicStore
-	Stories       StoryStore
-	Solutions     SolutionStore
-	Policies      SplitPolicyReader
-	Agents        SplitAgentDirectory
-	Issues        SplitIssueLookup
-	Capability    SplitAgentCapabilityChecker
-	IssueProjects SplitIssueProjectGuard
-	BannedAgents  []string
-	BannedGroups  []string
+	Requirements    RequirementStore
+	Templates       TemplateStore
+	Reviews         ReviewStore
+	Baselines       BaselineStore
+	Handovers       HandoverStore
+	Epics           EpicStore
+	Stories         StoryStore
+	Solutions       SolutionStore
+	Policies        SplitPolicyReader
+	Agents          SplitAgentDirectory
+	Issues          SplitIssueLookup
+	Capability      SplitAgentCapabilityChecker
+	WorkspaceConfig SplitWorkspaceConfigReader
+	IssueProjects   SplitIssueProjectGuard
+	BannedAgents    []string
+	BannedGroups    []string
 	// WorkspaceDefaultAgents optionally maps a split layer kind (epic, story,
 	// issue) to a workspace default Agent id. Explicit step selection wins,
 	// then the template split policy, then this workspace default, and finally
@@ -69,6 +70,7 @@ type SplitService struct {
 	Agents                 SplitAgentDirectory
 	Issues                 SplitIssueLookup
 	Capability             SplitAgentCapabilityChecker
+	WorkspaceConfig        SplitWorkspaceConfigReader
 	IssueProjects          SplitIssueProjectGuard
 	WorkspaceDefaultAgents map[string]string
 	IssueSupported         func() bool
@@ -100,6 +102,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Agents:                 deps.Agents,
 		Issues:                 deps.Issues,
 		Capability:             deps.Capability,
+		WorkspaceConfig:        deps.WorkspaceConfig,
 		IssueProjects:          deps.IssueProjects,
 		WorkspaceDefaultAgents: cloneStringMap(deps.WorkspaceDefaultAgents),
 		IssueSupported:         deps.IssueSupported,
@@ -133,6 +136,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Resolver:      svc.resolver,
 		Directory:     svc.Agents,
 		Capability:    svc.Capability,
+		Config:        svc.WorkspaceConfig,
 		IssueProjects: svc.IssueProjects,
 		BannedAgents:  append([]string{}, deps.BannedAgents...),
 		BannedGroups:  append([]string{}, deps.BannedGroups...),
@@ -205,10 +209,16 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 	if err != nil {
 		return nil, err
 	}
-	eligible, err := s.guard.EligibleAgents(ctx, ident, src)
+	workspaceCfg, cfgErr := s.guard.workspaceConfig(ctx, src)
+	if cfgErr != nil {
+		return nil, cfgErr
+	}
+	eligible, err := s.guard.eligibleAgentsWithConfig(ctx, ident, src, workspaceCfg)
 	if err != nil {
 		return nil, err
 	}
+	workspaceDefaults := mergeSplitWorkspaceDefaults(s.WorkspaceDefaultAgents, workspaceCfg.DefaultAgents)
+	unavailable := s.splitAgentUnavailableReason(eligible)
 	blockers := append([]SplitBlocker{}, src.Blockers...)
 	if blockers == nil {
 		blockers = []SplitBlocker{}
@@ -226,7 +236,7 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 		SourceRev:    src.Rev,
 		BaselineID:   src.BaselineID,
 		SnapshotHash: src.SnapshotHash,
-		Steps:        s.optionsSteps(src, eligible),
+		Steps:        s.optionsSteps(src, eligible, workspaceDefaults, unavailable),
 		Prefill:      splitPrefillMap(src.Prefill),
 		Existing:     existing,
 		PolicyRev:    src.PolicyRev,
@@ -234,7 +244,31 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 	return resp, nil
 }
 
-func (s *SplitService) optionsSteps(src *SplitResolvedSource, eligible []SplitAgentCandidate) []SplitOptionStep {
+func mergeSplitWorkspaceDefaults(base, dynamic map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range dynamic {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *SplitService) splitAgentUnavailableReason(eligible []SplitAgentCandidate) string {
+	if len(eligible) > 0 {
+		return ""
+	}
+	if s == nil || s.Agents == nil {
+		return "ELIGIBILITY_PORT_UNAVAILABLE"
+	}
+	if s.Capability == nil {
+		return "CAPABILITY_PORT_UNAVAILABLE"
+	}
+	return "NO_ELIGIBLE_AGENT"
+}
+
+func (s *SplitService) optionsSteps(src *SplitResolvedSource, eligible []SplitAgentCandidate, workspaceDefaults map[string]string, unavailableReason string) []SplitOptionStep {
 	if src == nil {
 		return []SplitOptionStep{}
 	}
@@ -260,9 +294,15 @@ func (s *SplitService) optionsSteps(src *SplitResolvedSource, eligible []SplitAg
 		}
 		var defaultAgent *string
 		if manual {
-			defaultAgent = splitResolveDefaultAgent(kind, src.Policy, eligible, s.WorkspaceDefaultAgents)
+			defaultAgent = splitResolveDefaultAgent(kind, src.Policy, eligible, workspaceDefaults)
 		}
-		steps = append(steps, SplitOptionStep{Kind: kind, DefaultAgentID: defaultAgent, ManualAllowed: manual})
+		steps = append(steps, SplitOptionStep{
+			Kind:                   kind,
+			DefaultAgentID:         defaultAgent,
+			ManualAllowed:          manual,
+			AgentAvailable:         len(eligible) > 0,
+			AgentUnavailableReason: unavailableReason,
+		})
 	}
 	return steps
 }
