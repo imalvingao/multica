@@ -87,8 +87,8 @@ func TestV01TraceIntegrationUpgradeFrom0062WithData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(up to latest from 0062 with data) error = %v", err)
 	}
-	if len(res.Applied) != 45 || res.Applied[0] != "v01.0063_planning_master" || res.Applied[44] != "v01.0107_acceptance" {
-		t.Fatalf("up from 0062 applied = %v, want 45 versions 0063..0107", res.Applied)
+	if len(res.Applied) != 49 || res.Applied[0] != "v01.0063_planning_master" || res.Applied[48] != "v01.0111_split_origin_source_idx" {
+		t.Fatalf("up from 0062 applied = %v, want 49 versions 0063..0111", res.Applied)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.requirement WHERE tenant_id = '`+tenant.String()+`'`); n != 1 {
 		t.Errorf("requirement rows after upgrade = %d, want 1", n)
@@ -175,7 +175,7 @@ func TestV01TraceIntegrationGapAt0062RefusesAndPreservesData(t *testing.T) {
 	}
 }
 
-func TestV01TraceIntegrationRollbackFrom0107To0062AndReupgrade(t *testing.T) {
+func TestV01TraceIntegrationRollbackFrom0111To0062AndReupgrade(t *testing.T) {
 	pool, ctx := newCollabTestPool(t)
 	if _, err := Run(ctx, pool, Options{Direction: Up}); err != nil {
 		t.Fatalf("Run(up) error = %v", err)
@@ -198,8 +198,8 @@ func TestV01TraceIntegrationRollbackFrom0107To0062AndReupgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(down to 0062) error = %v", err)
 	}
-	if len(down.RolledBack) != 45 || down.RolledBack[0] != "v01.0107_acceptance" || down.RolledBack[44] != "v01.0063_planning_master" {
-		t.Fatalf("down to 0062 rolled back = %v, want 45 versions 0107..0063", down.RolledBack)
+	if len(down.RolledBack) != 49 || down.RolledBack[0] != "v01.0111_split_origin_source_idx" || down.RolledBack[48] != "v01.0063_planning_master" {
+		t.Fatalf("down to 0062 rolled back = %v, want 49 versions 0111..0063", down.RolledBack)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 62 {
 		t.Errorf("ledger rows after down to 0062 = %d, want 62", n)
@@ -234,11 +234,11 @@ func TestV01TraceIntegrationRollbackFrom0107To0062AndReupgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(re-upgrade) error = %v", err)
 	}
-	if len(up.Applied) != 45 || up.Applied[0] != "v01.0063_planning_master" || up.Applied[44] != "v01.0107_acceptance" {
-		t.Fatalf("re-upgrade applied = %v, want 45 versions 0063..0107", up.Applied)
+	if len(up.Applied) != 49 || up.Applied[0] != "v01.0063_planning_master" || up.Applied[48] != "v01.0111_split_origin_source_idx" {
+		t.Fatalf("re-upgrade applied = %v, want 49 versions 0063..0111", up.Applied)
 	}
-	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 107 {
-		t.Errorf("ledger rows after re-upgrade = %d, want 107", n)
+	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.schema_version`); n != 111 {
+		t.Errorf("ledger rows after re-upgrade = %d, want 111", n)
 	}
 	if n := pgCountForMigrationTest(t, pool, `SELECT count(*) FROM collab.event WHERE tenant_id = '`+tenant.String()+`' AND trace_id IN ('trace-1','trace-2')`); n != 2 {
 		t.Errorf("event rows after re-upgrade = %d, want 2 preserved", n)
