@@ -52,6 +52,7 @@
   ],
   "backend": [
     "server/**",
+    "docs/collab-v1-contract.md",
     "packages/core/agents/mcp-support.ts",
     "packages/core/runtimes/cli-version.ts",
     "packages/core/types/inbox.ts",
