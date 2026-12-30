@@ -96,7 +96,12 @@ func (e *splitSchedulerEnv) advance(d time.Duration) {
 
 func (e *splitSchedulerEnv) createBatch(t *testing.T, steps []SplitStep, wantStatus int) (SplitBatch, RequirementRecord) {
 	t.Helper()
-	req, _ := e.eligibleRequirement("Layered split source", nil)
+	return e.createBatchTitled(t, "Layered split source", steps, wantStatus)
+}
+
+func (e *splitSchedulerEnv) createBatchTitled(t *testing.T, title string, steps []SplitStep, wantStatus int) (SplitBatch, RequirementRecord) {
+	t.Helper()
+	req, _ := e.eligibleRequirement(title, nil)
 	options := e.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(e.memberA))
 	body := map[string]any{
 		"source":           map[string]any{"kind": SplitSourceRequirement, "id": req.ID, "rev": req.Rev},
@@ -921,6 +926,129 @@ func TestSplitSchedulerExpiredJobTimesOutBeforeDispatch(t *testing.T) {
 	final := env.getBatch(t, created.ID)
 	if final.Status != SplitBatchStatusFailed || len(final.Nodes) != 0 || env.writerCalls() != 0 {
 		t.Fatalf("late result mutated batch: status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
+	}
+}
+
+func TestSplitSchedulerDispatchAuthorizationClockAdvancesPastDeadline(t *testing.T) {
+	for _, delta := range []time.Duration{time.Second, 2 * time.Second} {
+		t.Run(fmt.Sprintf("authorization advances past deadline by %s", delta), func(t *testing.T) {
+			env := newSplitSchedulerEnv(t)
+			start := *env.clock
+			created, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+			// Reach the last second before the per-layer deadline, then let
+			// authorization run across the deadline before returning success.
+			env.advance(SplitLayerTimeout - time.Second)
+			authorizes := 0
+			env.sched.AuthorizeDispatch = func(context.Context, SplitLayerJob) *Error {
+				authorizes++
+				env.advance(delta)
+				return nil
+			}
+			n, derr := env.sched.DispatchPending(context.Background(), 10)
+			if derr != nil || n != 0 {
+				t.Fatalf("dispatch after authorization clock advance = %d err=%+v, want 0", n, derr)
+			}
+			if authorizes != 1 {
+				t.Fatalf("authorization calls = %d, want 1", authorizes)
+			}
+			if calls := env.tasks.Calls(); len(calls) != 0 {
+				t.Fatalf("expired after authorization dispatched tasks: %+v", calls)
+			}
+			got := env.getBatch(t, created.ID)
+			if got.Status != SplitBatchStatusFailed || len(got.Attempts) != 1 || got.Attempts[0].Status != SplitAttemptStatusFailed ||
+				got.Attempts[0].ErrorCode != SplitAttemptErrorTimeout || len(got.Nodes) != 0 {
+				t.Fatalf("batch after authorization expiry = status:%s attempts:%+v nodes:%d", got.Status, got.Attempts, len(got.Nodes))
+			}
+			expectedAt := start.Add(SplitLayerTimeout - time.Second + delta)
+			foundTimeout := false
+			for _, rec := range env.audit.Records() {
+				if rec.TargetID == created.ID && rec.Metadata["event"] == SplitAuditLayerTimeout {
+					foundTimeout = true
+					if !rec.OccurredAt.Equal(expectedAt) {
+						t.Fatalf("timeout audit time = %s, want %s", rec.OccurredAt, expectedAt)
+					}
+				}
+			}
+			if !foundTimeout {
+				t.Fatalf("missing layer_timeout audit for authorization expiry")
+			}
+			if jobs := env.store.state.jobs; len(jobs) != 1 {
+				t.Fatalf("outbox jobs = %d, want 1", len(jobs))
+			} else {
+				for _, j := range jobs {
+					if j.status != "sent" {
+						t.Fatalf("expired outbox job status = %s, want sent", j.status)
+					}
+				}
+			}
+			lateOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Late After Authorization Epic")})
+			late, aerr := env.applyOutput(t, created.ID, SplitKindEpic, 1, "succeeded", lateOut, "", false)
+			if aerr != nil || late.Disposition != SplitLayerDispositionDroppedLate {
+				t.Fatalf("late result after authorization expiry = %+v err=%+v", late, aerr)
+			}
+			final := env.getBatch(t, created.ID)
+			if final.Status != SplitBatchStatusFailed || len(final.Nodes) != 0 || env.writerCalls() != 0 {
+				t.Fatalf("late result mutated expired batch: status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
+			}
+		})
+	}
+}
+
+func TestSplitSchedulerClaimedBatchLaterJobReadsFreshClock(t *testing.T) {
+	env := newSplitSchedulerEnv(t)
+	first, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+	second, _ := env.createBatchTitled(t, "Layered split source late job", []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+	// Both jobs are claimed together at the start time. The first job's
+	// authorization consumes longer than the per-layer deadline; the second
+	// claimed job must read the current clock and time out before authorizing.
+	authorizes := 0
+	env.sched.AuthorizeDispatch = func(context.Context, SplitLayerJob) *Error {
+		authorizes++
+		env.advance(SplitLayerTimeout + time.Second)
+		return nil
+	}
+	n, derr := env.sched.DispatchPending(context.Background(), 10)
+	if derr != nil || n != 0 {
+		t.Fatalf("claimed batch expired dispatch = %d err=%+v, want 0", n, derr)
+	}
+	if authorizes != 1 {
+		t.Fatalf("authorization calls = %d, want 1; second claimed job must expire before authorization", authorizes)
+	}
+	if calls := env.tasks.Calls(); len(calls) != 0 {
+		t.Fatalf("claimed batch expired jobs dispatched tasks: %+v", calls)
+	}
+	for _, created := range []SplitBatch{first, second} {
+		got := env.getBatch(t, created.ID)
+		if got.Status != SplitBatchStatusFailed || len(got.Attempts) != 1 || got.Attempts[0].Status != SplitAttemptStatusFailed ||
+			got.Attempts[0].ErrorCode != SplitAttemptErrorTimeout || len(got.Nodes) != 0 {
+			t.Fatalf("batch %s after claimed batch expiry = status:%s attempts:%+v nodes:%d", created.ID, got.Status, got.Attempts, len(got.Nodes))
+		}
+	}
+	if len(env.audit.Records()) == 0 {
+		t.Fatalf("missing timeout audits for claimed batch")
+	}
+	for _, created := range []SplitBatch{first, second} {
+		if n := splitFindLayerAudit(env.audit.Records(), created.ID, SplitAuditLayerTimeout, SplitLayerDispositionFailed); n != 1 {
+			t.Fatalf("batch %s timeout audits = %d, want 1", created.ID, n)
+		}
+	}
+	if jobs := env.store.state.jobs; len(jobs) != 2 {
+		t.Fatalf("outbox jobs = %d, want 2", len(jobs))
+	} else {
+		for _, j := range jobs {
+			if j.status != "sent" {
+				t.Fatalf("expired claimed batch outbox job status = %s, want sent", j.status)
+			}
+		}
+	}
+	lateOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Late Claimed Batch Epic")})
+	late, aerr := env.applyOutput(t, second.ID, SplitKindEpic, 1, "succeeded", lateOut, "", false)
+	if aerr != nil || late.Disposition != SplitLayerDispositionDroppedLate {
+		t.Fatalf("late claimed batch result = %+v err=%+v", late, aerr)
+	}
+	final := env.getBatch(t, second.ID)
+	if final.Status != SplitBatchStatusFailed || len(final.Nodes) != 0 || env.writerCalls() != 0 {
+		t.Fatalf("late claimed batch result mutated batch: status:%s nodes:%d writes:%d", final.Status, len(final.Nodes), env.writerCalls())
 	}
 }
 

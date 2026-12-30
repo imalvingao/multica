@@ -145,14 +145,15 @@ func (s *SplitScheduler) DispatchPending(ctx context.Context, limit int) (int, *
 	}
 	dispatched := 0
 	for _, job := range jobs {
-		if s.dispatchJob(ctx, job, now) {
+		if s.dispatchJob(ctx, job) {
 			dispatched++
 		}
 	}
 	return dispatched, nil
 }
 
-func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob, now time.Time) bool {
+func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob) bool {
+	now := s.nowTime()
 	scope := Scope{Kind: ScopeKind(job.ScopeKind), TenantID: job.TenantID, WorkspaceID: job.WorkspaceID, ProjectID: job.ProjectID}
 	audit := SplitLayerAudit{
 		At:        now,
@@ -233,9 +234,12 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob, now
 		}
 		return false
 	}
-	// Check the per-layer deadline before dispatching anything. After a long
-	// outage an attempt can expire while its outbox job is still pending; it
+	// Check the per-layer deadline with a fresh clock read for this job. After a
+	// long outage an attempt can expire while its outbox job is still pending,
+	// or while earlier jobs in the same claimed batch were being processed; it
 	// must time out instead of entering the task queue.
+	now = s.nowTime()
+	audit.At = now
 	if !attempt.Deadline.IsZero() && !now.Before(attempt.Deadline) {
 		s.expireJobAttempt(ctx, job, now, audit, attempt)
 		_ = s.completeJob(ctx, job)
@@ -250,6 +254,8 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob, now
 	}
 	if s.AuthorizeDispatch != nil {
 		if aerr := s.AuthorizeDispatch(ctx, job); aerr != nil {
+			now = s.nowTime()
+			audit.At = now
 			s.terminalDispatchFailure(ctx, job, now, audit, aerr.Code)
 			return false
 		}
@@ -257,6 +263,17 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob, now
 	inputJSON, merr := json.Marshal(job.Input)
 	if merr != nil {
 		_ = s.Queue.FailSplitLayer(ctx, job.ID, "INTERNAL", time.Time{}, job.QueueTries)
+		return false
+	}
+	// Authorization and payload serialization can take time. Read the clock
+	// again right before dispatch; if the deadline has been reached or passed in
+	// the meantime, time the attempt out instead of enqueueing a task for an
+	// already expired layer.
+	now = s.nowTime()
+	audit.At = now
+	if !attempt.Deadline.IsZero() && !now.Before(attempt.Deadline) {
+		s.expireJobAttempt(ctx, job, now, audit, attempt)
+		_ = s.completeJob(ctx, job)
 		return false
 	}
 	start, derr := s.Tasks.DispatchSplitCandidateTask(ctx, SplitCandidateTaskRequest{

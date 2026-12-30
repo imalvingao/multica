@@ -257,6 +257,54 @@ func TestPGSplitSchedulerIntegration(t *testing.T) {
 			t.Fatalf("PG retry flow wrote business objects before confirm")
 		}
 	})
+
+	t.Run("dispatch authorization clock advance times out before task creation", func(t *testing.T) {
+		env := newSplitSchedulerPGEnv(t, pool)
+		first, _ := env.createBatch(t, []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+		second, _ := env.createBatchTitled(t, "PG layered split source late job", []SplitStep{splitAgentStep(SplitKindEpic, env.agentA)}, http.StatusAccepted)
+		env.advance(SplitLayerTimeout - time.Second)
+		authorizes := 0
+		env.sched.AuthorizeDispatch = func(context.Context, SplitLayerJob) *Error {
+			authorizes++
+			env.advance(2 * time.Second)
+			return nil
+		}
+		n, derr := env.sched.DispatchPending(context.Background(), 10)
+		if derr != nil || n != 0 {
+			t.Fatalf("PG authorization clock dispatch = %d err=%+v, want 0", n, derr)
+		}
+		if authorizes != 1 {
+			t.Fatalf("PG authorization calls = %d, want 1; expired second job must not authorize", authorizes)
+		}
+		if calls := env.tasks.Calls(); len(calls) != 0 {
+			t.Fatalf("PG expired authorization dispatched tasks: %+v", calls)
+		}
+		for _, created := range []SplitBatch{first, second} {
+			if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_batch WHERE id=$1::uuid AND status='failed'`, created.ID); got != 1 {
+				t.Fatalf("PG batch %s status rows = %d, want failed", created.ID, got)
+			}
+			if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_attempt WHERE batch_id=$1::uuid AND step='epic' AND attempt=1 AND status='failed' AND error_code=$2`, created.ID, SplitAttemptErrorTimeout); got != 1 {
+				t.Fatalf("PG batch %s timed out attempt rows = %d, want 1", created.ID, got)
+			}
+			if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, created.ID); got != 0 {
+				t.Fatalf("PG batch %s node rows = %d, want 0", created.ID, got)
+			}
+			if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id WHERE e.tenant_id=$1::uuid AND e.stream=$2 AND o.status='sent'`, env.tenantA, SplitLayerStreamPrefix+created.ID); got != 1 {
+				t.Fatalf("PG batch %s sent outbox rows = %d, want 1", created.ID, got)
+			}
+		}
+		lateOut := splitCandidateJSON(t, SplitKindEpic, []map[string]any{splitCandidateItem(SplitOrphanSource, "Late After Authorization Epic")})
+		late, aerr := env.applyOutput(t, second.ID, SplitKindEpic, 1, "succeeded", lateOut, "", false)
+		if aerr != nil || late.Disposition != SplitLayerDispositionDroppedLate {
+			t.Fatalf("late PG authorization result = %+v err=%+v", late, aerr)
+		}
+		if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, second.ID); got != 0 {
+			t.Fatalf("late PG authorization node rows = %d, want 0", got)
+		}
+		if env.writerCalls() != 0 {
+			t.Fatalf("PG authorization clock flow wrote business objects")
+		}
+	})
 }
 
 // splitPGLinkingTasks emulates the SQL linking contract of
@@ -415,7 +463,7 @@ func TestPGSplitSchedulerLeaseRecoveryIntegration(t *testing.T) {
 		}
 		job2 := jobs2[0]
 		// Stale consumer 1 finishes dispatch after consumer 2 took the lease.
-		env.sched.dispatchJob(ctx, job1, t1)
+		env.sched.dispatchJob(ctx, job1)
 		if got := pgTasks.Bound(); len(got) != 1 {
 			t.Fatalf("stale dispatch bound tasks = %v, want 1", got)
 		}
@@ -433,7 +481,7 @@ func TestPGSplitSchedulerLeaseRecoveryIntegration(t *testing.T) {
 		}
 		// Current consumer 2 recovers the task bound by consumer 1 instead of
 		// enqueueing a second one, and completes its own lease.
-		env.sched.dispatchJob(ctx, job2, t1)
+		env.sched.dispatchJob(ctx, job2)
 		if got := pgTasks.Bound(); len(got) != 1 || got[0] != taskID {
 			t.Fatalf("current consumer bound tasks = %v, want only %s", got, taskID)
 		}
@@ -475,7 +523,7 @@ func TestPGSplitSchedulerLeaseRecoveryIntegration(t *testing.T) {
 			t.Fatalf("claim = %+v err=%+v", jobs, qerr)
 		}
 		pgTasks.setBindThenConflict(true)
-		env.sched.dispatchJob(ctx, jobs[0], *env.clock)
+		env.sched.dispatchJob(ctx, jobs[0])
 		if got := pgTasks.Bound(); len(got) != 1 {
 			t.Fatalf("conflicting dispatch bound tasks = %v, want 1", got)
 		}
