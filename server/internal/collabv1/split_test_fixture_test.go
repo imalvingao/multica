@@ -12,33 +12,33 @@ import (
 	"github.com/multica-ai/multica/server/internal/authz"
 )
 
-// splitTestTitles is a deterministic SplitTitleResolver stub for issue titles.
-type splitTestTitles struct {
+// splitTestIssues is a deterministic tenant-scoped SplitIssueLookup stub.
+type splitTestIssues struct {
 	mu     sync.RWMutex
-	titles map[string]string
+	issues map[string]StoryIssue
 }
 
-func newSplitTestTitles() *splitTestTitles {
-	return &splitTestTitles{titles: map[string]string{}}
+func newSplitTestIssues() *splitTestIssues {
+	return &splitTestIssues{issues: map[string]StoryIssue{}}
 }
 
-func (r *splitTestTitles) Set(issueID, title string) {
+func (r *splitTestIssues) SetIssue(issue StoryIssue) {
 	r.mu.Lock()
-	r.titles[issueID] = title
+	r.issues[issue.ID] = issue
 	r.mu.Unlock()
 }
 
-func (r *splitTestTitles) IssueTitle(_ context.Context, _ string, issueID string) (string, *Error) {
+func (r *splitTestIssues) LookupIssue(_ context.Context, tenantID, issueID string) (StoryIssue, *Error) {
 	r.mu.RLock()
-	title, ok := r.titles[issueID]
+	issue, ok := r.issues[issueID]
 	r.mu.RUnlock()
-	if !ok {
-		return "", ErrNotFound()
+	if !ok || issue.TenantID != tenantID {
+		return StoryIssue{}, ErrNotFound()
 	}
-	return title, nil
+	return issue, nil
 }
 
-var _ SplitTitleResolver = (*splitTestTitles)(nil)
+var _ SplitIssueLookup = (*splitTestIssues)(nil)
 
 // splitFixture mounts the split routes on the shared HTTP harness with
 // in-memory collab stores so eligibility, directory and guard tests exercise
@@ -57,10 +57,11 @@ type splitFixture struct {
 	solutions     *MemorySolutionStore
 	splitPolicies *MemorySplitPolicyReader
 	agents        *MemorySplitAgentDirectory
-	titles        *splitTestTitles
+	issues        *splitTestIssues
 	svc           *SplitService
 	now           time.Time
 	reqSeq        int
+	issueSeq      int
 
 	template TemplateRecord
 }
@@ -144,7 +145,7 @@ func newSplitFixtureWith(t *testing.T, configure func(*SplitDeps)) *splitFixture
 		solutions:     NewMemorySolutionStore(),
 		splitPolicies: NewMemorySplitPolicyReader(),
 		agents:        NewMemorySplitAgentDirectory(),
-		titles:        newSplitTestTitles(),
+		issues:        newSplitTestIssues(),
 		now:           time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC),
 	}
 	// The baseline and handover stores observe the same requirement rows as
@@ -168,7 +169,7 @@ func newSplitFixtureWith(t *testing.T, configure func(*SplitDeps)) *splitFixture
 		Solutions:    f.solutions,
 		Policies:     f.splitPolicies,
 		Agents:       f.agents,
-		Titles:       f.titles,
+		Issues:       f.issues,
 		Audit:        f.audit,
 		Now:          func() time.Time { return f.now },
 	}
@@ -451,6 +452,66 @@ func (f *splitFixture) archiveEpic(epicID string) {
 func (f *splitFixture) addAgent(candidate SplitAgentCandidate) {
 	f.t.Helper()
 	f.agents.AddAgent(candidate)
+}
+
+// seedIssue registers one tenant-scoped issue projection for split options.
+func (f *splitFixture) seedIssue(projectID, title string) string {
+	f.t.Helper()
+	f.issueSeq++
+	id := testUUID(f.t, 80000+f.issueSeq)
+	issue := StoryIssue{
+		ID:            id,
+		TenantID:      f.tenantA,
+		WorkspaceID:   f.wsA1,
+		ProjectID:     projectID,
+		Title:         title,
+		Status:        "todo",
+		AssigneeType:  "agent",
+		AssigneeID:    f.agentA,
+		ParentIssueID: "",
+	}
+	f.issues.SetIssue(issue)
+	return id
+}
+
+// seedHandoverDecision inserts a handover order with one recipient decision
+// and an explicit acceptance timestamp.
+func (f *splitFixture) seedHandoverDecision(req RequirementRecord, from, to, status string, acceptedAt *time.Time, decision string) HandoverRecord {
+	f.t.Helper()
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 91000+len(f.handovers.records)+1)
+	recipientID := fmt.Sprintf("00000000-0000-4000-8000-%012d", 92000+len(f.handovers.records)+1)
+	rec := HandoverRecord{
+		ID:            id,
+		Scope:         req.Scope,
+		Rev:           1,
+		SubjectKind:   "requirement",
+		SubjectID:     req.ID,
+		FromState:     from,
+		ToState:       to,
+		Status:        status,
+		CreatedBy:     f.memberA,
+		CreatedByKind: "user",
+		UpdatedBy:     f.memberA,
+		CreatedAt:     f.now,
+		UpdatedAt:     f.now,
+		AcceptedAt:    acceptedAt,
+		Recipients: []HandoverRecipientRecord{{
+			ID:        recipientID,
+			Kind:      "user",
+			IDRef:     f.leadA,
+			Decision:  decision,
+			Position:  0,
+			Rev:       1,
+			CreatedBy: f.memberA,
+			UpdatedBy: f.memberA,
+			CreatedAt: f.now,
+			UpdatedAt: f.now,
+		}},
+	}
+	f.handovers.mu.Lock()
+	f.handovers.records[rec.ID] = rec
+	f.handovers.mu.Unlock()
+	return rec
 }
 
 func splitBlockerCodes(blockers []SplitBlocker) []string {

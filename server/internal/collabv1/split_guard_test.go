@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type splitIssueGuardStub struct {
@@ -395,6 +396,96 @@ func TestSplitGuardWritePreconditionsAndFreshConfirm(t *testing.T) {
 	})
 }
 
+func TestSplitGuardRequiredHandoverConfirmRevalidation(t *testing.T) {
+	newReq := func(t *testing.T) (*splitFixture, RequirementRecord, BaselineRecord) {
+		t.Helper()
+		f := newSplitFixture(t)
+		tpl := f.seedTemplate("confirm handover", splitTestHandoverTemplateConfig())
+		req, baseline := f.eligibleOn(tpl, "confirm handover", nil)
+		return f, req, baseline
+	}
+	cases := []struct {
+		name string
+		seed func(t *testing.T, f *splitFixture, req RequirementRecord, baseline BaselineRecord)
+	}{
+		{"missing record", func(t *testing.T, f *splitFixture, req RequirementRecord, baseline BaselineRecord) {}},
+		{"rejected", func(t *testing.T, f *splitFixture, req RequirementRecord, baseline BaselineRecord) {
+			f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusRejected, nil, HandoverRecipientRejected)
+		}},
+		{"partial acceptance", func(t *testing.T, f *splitFixture, req RequirementRecord, baseline BaselineRecord) {
+			f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusPartiallyAccepted, nil, HandoverRecipientPending)
+		}},
+		{"old baseline acceptance", func(t *testing.T, f *splitFixture, req RequirementRecord, baseline BaselineRecord) {
+			old := baseline.ConfirmedAt.Add(-time.Minute)
+			f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &old, HandoverRecipientAccepted)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, req, baseline := newReq(t)
+			tc.seed(t, f, req, baseline)
+			src := f.resolve(SplitSourceRequirement, req.ID)
+			resp, optErr := f.svc.Options(f.ctx, f.human(f.memberA), SplitSourceRequirement, req.ID, Scope{})
+			if optErr != nil {
+				t.Fatalf("options: %+v", optErr)
+			}
+			if resp.Allowed || !splitHasBlocker(resp.Blockers, SplitBlockerHandoverPending, "handover") {
+				t.Fatalf("options allowed=%v blockers=%+v, want disabled HANDOVER_PENDING", resp.Allowed, resp.Blockers)
+			}
+			batchID := testUUID(t, 52300)
+			f.audit.Reset()
+			err := f.svc.Guard().AuthorizeConfirm(f.ctx, f.human(f.memberA), src, batchID, "user", f.memberA, SplitWriteInput{
+				Source:               src,
+				Steps:                []SplitStep{{Kind: SplitKindEpic}},
+				ExpectedBaselineID:   baseline.ID,
+				ExpectedSnapshotHash: src.SnapshotHash,
+				Operation:            "confirm",
+			})
+			splitRequireGuardError(t, err, http.StatusConflict, "HANDOVER_PENDING", "handover")
+			rec := splitRequireDeniedAudit(t, f, -1, string(PermEpicCreate), f.memberA, "HANDOVER_PENDING")
+			if rec.Metadata["operation"] != "confirm" {
+				t.Fatalf("handover confirm audit = %+v", rec)
+			}
+		})
+	}
+
+	t.Run("accepted handover passes confirm", func(t *testing.T) {
+		f, req, baseline := newReq(t)
+		acceptedAt := baseline.ConfirmedAt.Add(time.Minute)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &acceptedAt, HandoverRecipientAccepted)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireEligible(t, src)
+		f.audit.Reset()
+		err := f.svc.Guard().AuthorizeConfirm(f.ctx, f.human(f.memberA), src, testUUID(t, 52301), "user", f.memberA, SplitWriteInput{
+			Source:               src,
+			Steps:                []SplitStep{{Kind: SplitKindEpic}},
+			ExpectedBaselineID:   baseline.ID,
+			ExpectedSnapshotHash: src.SnapshotHash,
+			Operation:            "confirm",
+		})
+		if err != nil {
+			t.Fatalf("accepted handover confirm denied: %+v", err)
+		}
+	})
+
+	t.Run("handover-exempt confirm passes", func(t *testing.T) {
+		f := newSplitFixture(t)
+		req, baseline := f.eligibleRequirement("exempt confirm", nil)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireEligible(t, src)
+		err := f.svc.Guard().AuthorizeConfirm(f.ctx, f.human(f.memberA), src, testUUID(t, 52302), "user", f.memberA, SplitWriteInput{
+			Source:               src,
+			Steps:                []SplitStep{{Kind: SplitKindEpic}},
+			ExpectedBaselineID:   baseline.ID,
+			ExpectedSnapshotHash: src.SnapshotHash,
+			Operation:            "confirm",
+		})
+		if err != nil {
+			t.Fatalf("handover-exempt confirm denied: %+v", err)
+		}
+	})
+}
+
 func TestSplitGuardAgentsAndNodeActors(t *testing.T) {
 	goodID := testUUID(t, 53001)
 	privateID := testUUID(t, 53002)
@@ -605,7 +696,7 @@ func TestSplitGuardIssueLayerAndStoryAppend(t *testing.T) {
 	})
 
 	t.Run("existing_primary_id requires linked story, sub_issue step and issue port", func(t *testing.T) {
-		issueID := testUUID(t, 54001)
+		issueID := f.seedIssue(f.projA, "Existing Primary")
 		if _, err := f.stories.ApplyLinks(f.ctx, f.tenantA, story.ID, story.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, f.adminA, f.nextNow()); err != nil {
 			t.Fatalf("apply story links: %+v", err)
 		}
@@ -690,7 +781,7 @@ func TestSplitGuardIssueLayerAndStoryAppend(t *testing.T) {
 		reqNo, baselineNo := fNoIssue.eligibleRequirement("no issue append", nil)
 		epicNo := fNoIssue.seedEpic(reqNo, baselineNo.ID, "Epic", TemplateStateInDevelopment)
 		storyNo := fNoIssue.seedStory(epicNo, baselineNo.ID, "Story", TemplateStateInDevelopment, nil)
-		issueID := testUUID(t, 54003)
+		issueID := fNoIssue.seedIssue(fNoIssue.projA, "Existing Primary")
 		if _, err := fNoIssue.stories.ApplyLinks(fNoIssue.ctx, fNoIssue.tenantA, storyNo.ID, storyNo.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, fNoIssue.adminA, fNoIssue.nextNow()); err != nil {
 			t.Fatalf("apply story links: %+v", err)
 		}

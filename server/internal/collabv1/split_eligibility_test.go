@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func (f *splitFixture) resolveAs(ident Identity, kind, id string) *SplitResolvedSource {
@@ -330,12 +331,17 @@ func TestSplitEligibilityRequirementGates(t *testing.T) {
 		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
 	})
 
-	t.Run("template handover workflow reaches in_development", func(t *testing.T) {
+	t.Run("template handover workflow reaches in_development after acceptance", func(t *testing.T) {
 		f := newSplitFixture(t)
 		tpl := f.seedTemplate("handover workflow 3", splitTestHandoverTemplateConfig())
-		req, _ := f.eligibleOn(tpl, "handover done", nil)
+		req, baseline := f.eligibleOn(tpl, "handover done", nil)
+		acceptedAt := f.nextNow()
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &acceptedAt, HandoverRecipientAccepted)
 		src := f.resolve(SplitSourceRequirement, req.ID)
 		splitRequireEligible(t, src)
+		if src.BaselineID != baseline.ID {
+			t.Fatalf("baseline = %s, want %s", src.BaselineID, baseline.ID)
+		}
 	})
 
 	t.Run("handover-exempt template still checks review and baseline", func(t *testing.T) {
@@ -348,6 +354,134 @@ func TestSplitEligibilityRequirementGates(t *testing.T) {
 			t.Fatalf("handover-exempt template must not emit handover blocker: %+v", src.Blockers)
 		}
 	})
+}
+
+func TestSplitEligibilityRequiredHandoverEvidence(t *testing.T) {
+	newHandoverReq := func(t *testing.T) (*splitFixture, RequirementRecord, BaselineRecord) {
+		t.Helper()
+		f := newSplitFixture(t)
+		tpl := f.seedTemplate("required handover", splitTestHandoverTemplateConfig())
+		req := f.seedRequirement("required handover", tpl, TemplateStateInDevelopment, nil)
+		f.passReview(req)
+		baseline := f.confirmBaseline(req)
+		fresh, err := f.reqs.GetByID(f.ctx, req.ID)
+		if err != nil {
+			t.Fatalf("reload requirement: %+v", err)
+		}
+		return f, fresh, baseline
+	}
+
+	t.Run("missing handover record blocks", func(t *testing.T) {
+		f, req, _ := newHandoverReq(t)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+		resp, err := f.svc.Options(f.ctx, f.human(f.memberA), SplitSourceRequirement, req.ID, Scope{})
+		if err != nil {
+			t.Fatalf("options: %+v", err)
+		}
+		if resp.Allowed || !splitHasBlocker(resp.Blockers, SplitBlockerHandoverPending, "handover") {
+			t.Fatalf("options allowed=%v blockers=%+v, want disabled HANDOVER_PENDING", resp.Allowed, resp.Blockers)
+		}
+	})
+
+	t.Run("rejected handover blocks", func(t *testing.T) {
+		f, req, _ := newHandoverReq(t)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusRejected, nil, HandoverRecipientRejected)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+	})
+
+	t.Run("partially accepted handover blocks", func(t *testing.T) {
+		f, req, _ := newHandoverReq(t)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusPartiallyAccepted, nil, HandoverRecipientPending)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+	})
+
+	t.Run("accepted handover before current baseline blocks", func(t *testing.T) {
+		f, req, baseline := newHandoverReq(t)
+		if baseline.ConfirmedAt == nil {
+			t.Fatal("confirmed baseline missing timestamp")
+		}
+		oldAcceptance := baseline.ConfirmedAt.Add(-time.Minute)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &oldAcceptance, HandoverRecipientAccepted)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+	})
+
+	t.Run("accepted handover for another edge does not satisfy", func(t *testing.T) {
+		f, req, baseline := newHandoverReq(t)
+		acceptedAt := baseline.ConfirmedAt.Add(time.Minute)
+		f.seedHandoverDecision(req, TemplateStateHandingOver, TemplateStateInDevelopment, HandoverStatusAccepted, &acceptedAt, HandoverRecipientAccepted)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+	})
+
+	t.Run("accepted status with pending recipient blocks", func(t *testing.T) {
+		f, req, baseline := newHandoverReq(t)
+		acceptedAt := baseline.ConfirmedAt.Add(time.Minute)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &acceptedAt, HandoverRecipientPending)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireBlocker(t, src, SplitBlockerHandoverPending, "handover")
+	})
+
+	t.Run("accepted handover after current baseline passes", func(t *testing.T) {
+		f, req, baseline := newHandoverReq(t)
+		acceptedAt := baseline.ConfirmedAt.Add(time.Minute)
+		f.seedHandoverDecision(req, TemplateStateBaselined, TemplateStateHandingOver, HandoverStatusAccepted, &acceptedAt, HandoverRecipientAccepted)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireEligible(t, src)
+		resp, err := f.svc.Options(f.ctx, f.human(f.memberA), SplitSourceRequirement, req.ID, Scope{})
+		if err != nil {
+			t.Fatalf("options: %+v", err)
+		}
+		if !resp.Allowed || len(resp.Blockers) != 0 {
+			t.Fatalf("options allowed=%v blockers=%+v, want allowed", resp.Allowed, resp.Blockers)
+		}
+	})
+
+	t.Run("handover-exempt template remains positive", func(t *testing.T) {
+		f := newSplitFixture(t)
+		req, _ := f.eligibleRequirement("handover exempt", nil)
+		src := f.resolve(SplitSourceRequirement, req.ID)
+		splitRequireEligible(t, src)
+		if splitHasBlocker(src.Blockers, SplitBlockerHandoverPending, "") {
+			t.Fatalf("handover-exempt template has handover blocker: %+v", src.Blockers)
+		}
+	})
+}
+
+func TestSplitExistingHiddenWithoutPermissionPort(t *testing.T) {
+	f := newSplitFixture(t)
+	req, baseline := f.eligibleRequirement("port missing", nil)
+	epic := f.seedEpic(req, baseline.ID, "Secret Epic", TemplateStateInDevelopment)
+	story := f.seedStory(epic, baseline.ID, "Secret Story", TemplateStateInDevelopment, nil)
+	issueID := f.seedIssue(f.projA, "Secret Issue")
+	if _, err := f.stories.ApplyLinks(f.ctx, f.tenantA, story.ID, story.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, f.adminA, f.nextNow()); err != nil {
+		t.Fatalf("apply links: %+v", err)
+	}
+
+	savedAuthz := f.svc.Resolver().Authz
+	f.svc.Resolver().Authz = nil
+	reqSrc := f.resolve(SplitSourceRequirement, req.ID)
+	if len(reqSrc.Existing) != 0 {
+		t.Fatalf("requirement existing without authz = %+v, want hidden", reqSrc.Existing)
+	}
+	epicSrc := f.resolve(SplitSourceEpic, epic.ID)
+	if len(epicSrc.Existing) != 0 {
+		t.Fatalf("epic existing without authz = %+v, want hidden", epicSrc.Existing)
+	}
+	storySrc := f.resolve(SplitSourceStory, story.ID)
+	if len(storySrc.Existing) != 0 || storySrc.ExistingPrimaryID != "" {
+		t.Fatalf("story existing without authz = %+v primary=%q, want hidden", storySrc.Existing, storySrc.ExistingPrimaryID)
+	}
+
+	f.svc.Resolver().Authz = savedAuthz
+	f.svc.Resolver().Issues = nil
+	storySrc = f.resolve(SplitSourceStory, story.ID)
+	if len(storySrc.Existing) != 0 || storySrc.ExistingPrimaryID != "" {
+		t.Fatalf("story existing without issue lookup = %+v primary=%q, want hidden", storySrc.Existing, storySrc.ExistingPrimaryID)
+	}
 }
 
 func TestSplitEligibilityRoles(t *testing.T) {
@@ -585,8 +719,7 @@ func TestSplitEligibilityStoryLinksAndOptionsSteps(t *testing.T) {
 		req, baseline := f.eligibleRequirement("linked story", nil)
 		epic := f.seedEpic(req, baseline.ID, "Epic", TemplateStateInDevelopment)
 		story := f.seedStory(epic, baseline.ID, "Story", TemplateStateInDevelopment, nil)
-		issueID := testUUID(t, 36001)
-		f.titles.Set(issueID, "Linked Issue")
+		issueID := f.seedIssue(f.projA, "Linked Issue")
 		if _, err := f.stories.ApplyLinks(f.ctx, f.tenantA, story.ID, story.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, f.adminA, f.nextNow()); err != nil {
 			t.Fatalf("apply links: %+v", err)
 		}
@@ -626,7 +759,7 @@ func TestSplitEligibilityStoryLinksAndOptionsSteps(t *testing.T) {
 		}
 	})
 
-	t.Run("title resolver miss keeps issue id", func(t *testing.T) {
+	t.Run("issue lookup miss hides linked issue and primary hint", func(t *testing.T) {
 		f := newSplitFixture(t)
 		req, baseline := f.eligibleRequirement("untitled issue", nil)
 		epic := f.seedEpic(req, baseline.ID, "Epic", TemplateStateInDevelopment)
@@ -640,8 +773,18 @@ func TestSplitEligibilityStoryLinksAndOptionsSteps(t *testing.T) {
 		if src.ExistingPrimaryID != "" {
 			t.Fatalf("existing primary = %q, want empty", src.ExistingPrimaryID)
 		}
-		if len(src.Existing) != 1 || src.Existing[0].ID != issueID || src.Existing[0].Title != "" {
-			t.Fatalf("story existing = %+v", src.Existing)
+		if len(src.Existing) != 0 {
+			t.Fatalf("story existing = %+v, want hidden", src.Existing)
+		}
+		resp, err := f.svc.Options(f.ctx, f.human(f.memberA), SplitSourceStory, story.ID, Scope{})
+		if err != nil {
+			t.Fatalf("options: %+v", err)
+		}
+		if len(resp.Existing) != 0 {
+			t.Fatalf("options existing = %+v, want empty", resp.Existing)
+		}
+		if len(resp.Steps) != 1 || resp.Steps[0].Kind != SplitKindIssue {
+			t.Fatalf("story steps = %+v, want issue without primary hint", resp.Steps)
 		}
 	})
 }

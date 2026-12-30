@@ -20,7 +20,7 @@ type SplitDeps struct {
 	Solutions     SolutionStore
 	Policies      SplitPolicyReader
 	Agents        SplitAgentDirectory
-	Titles        SplitTitleResolver
+	Issues        SplitIssueLookup
 	Capability    SplitAgentCapabilityChecker
 	IssueProjects SplitIssueProjectGuard
 	BannedAgents  []string
@@ -51,7 +51,7 @@ type SplitService struct {
 	Solutions              SolutionStore
 	Policies               SplitPolicyReader
 	Agents                 SplitAgentDirectory
-	Titles                 SplitTitleResolver
+	Issues                 SplitIssueLookup
 	Capability             SplitAgentCapabilityChecker
 	IssueProjects          SplitIssueProjectGuard
 	WorkspaceDefaultAgents map[string]string
@@ -77,7 +77,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Solutions:              deps.Solutions,
 		Policies:               deps.Policies,
 		Agents:                 deps.Agents,
-		Titles:                 deps.Titles,
+		Issues:                 deps.Issues,
 		Capability:             deps.Capability,
 		IssueProjects:          deps.IssueProjects,
 		WorkspaceDefaultAgents: cloneStringMap(deps.WorkspaceDefaultAgents),
@@ -101,7 +101,7 @@ func NewSplitService(deps SplitDeps) *SplitService {
 		Stories:      svc.Stories,
 		Solutions:    svc.Solutions,
 		Policies:     svc.Policies,
-		Titles:       svc.Titles,
+		Issues:       svc.Issues,
 	}
 	svc.guard = &SplitGuard{
 		Resolver:      svc.resolver,
@@ -176,6 +176,9 @@ func (s *SplitService) Options(ctx context.Context, ident Identity, kind, source
 	if blockers == nil {
 		blockers = []SplitBlocker{}
 	}
+	// Evaluate filters existing downstream targets per hop with this request
+	// identity before they reach this read model; unfiltered IDs and titles
+	// never leave the resolver.
 	existing := append([]SplitExisting{}, src.Existing...)
 	if existing == nil {
 		existing = []SplitExisting{}

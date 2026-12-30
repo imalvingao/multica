@@ -133,7 +133,7 @@ func splitMustJSONString(t *testing.T, v any) string {
 	return string(raw)
 }
 
-func TestPGSplitDirectoryAndTitleResolverIntegration(t *testing.T) {
+func TestPGSplitDirectoryAndIssueLookupIntegration(t *testing.T) {
 	pool, ctx := newTemplateIntegrationPool(t)
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -169,7 +169,13 @@ func TestPGSplitDirectoryAndTitleResolverIntegration(t *testing.T) {
 		CREATE TEMP TABLE issue (
 			id uuid PRIMARY KEY,
 			workspace_id uuid NOT NULL,
-			title text NOT NULL
+			project_id uuid,
+			title text NOT NULL,
+			status text NOT NULL,
+			number int NOT NULL,
+			assignee_type text,
+			assignee_id uuid,
+			parent_issue_id uuid
 		);
 	`); err != nil {
 		t.Fatalf("create temp platform tables: %v", err)
@@ -190,6 +196,7 @@ func TestPGSplitDirectoryAndTitleResolverIntegration(t *testing.T) {
 	groupTwo := pgActor(9341)
 	issueA := pgActor(9350)
 	issueB := pgActor(9351)
+	projectA := pgActor(9360)
 
 	seed := []struct {
 		query string
@@ -215,8 +222,10 @@ func TestPGSplitDirectoryAndTitleResolverIntegration(t *testing.T) {
 			[]any{groupOne, agentA, groupTwo, agentTenant},
 		},
 		{
-			`INSERT INTO issue (id, workspace_id, title) VALUES ($1::uuid, $2::uuid, 'Tenant A issue'), ($3::uuid, $4::uuid, 'Tenant B issue')`,
-			[]any{issueA, wsA, issueB, wsB},
+			`INSERT INTO issue (id, workspace_id, project_id, title, status, number) VALUES
+				($1::uuid, $2::uuid, $5::uuid, 'Tenant A issue', 'in_progress', 7),
+				($3::uuid, $4::uuid, NULL, 'Tenant B issue', 'todo', 8)`,
+			[]any{issueA, wsA, issueB, wsB, projectA},
 		},
 	}
 	for _, stmt := range seed {
@@ -266,18 +275,25 @@ func TestPGSplitDirectoryAndTitleResolverIntegration(t *testing.T) {
 		t.Fatalf("candidate order = %s, %s, %s", candidates[0].Name, candidates[1].Name, candidates[2].Name)
 	}
 
-	titles := NewPGSplitIssueTitleResolver(conn)
-	title, terr := titles.IssueTitle(ctx, tenantA, issueA)
-	if terr != nil || title != "Tenant A issue" {
-		t.Fatalf("issue title = %q, %+v", title, terr)
+	lookup := NewPGStoryUpstreamPortWithSchema(conn, "pg_temp")
+	issue, ierr := lookup.LookupIssue(ctx, tenantA, issueA)
+	if ierr != nil {
+		t.Fatalf("lookup issue: %+v", ierr)
 	}
-	if _, terr := titles.IssueTitle(ctx, tenantA, issueB); terr == nil || terr.Code != CodeNotFound {
-		t.Fatalf("cross-tenant issue err = %+v, want NOT_FOUND", terr)
+	if issue.ID != issueA || issue.TenantID != tenantA || issue.WorkspaceID != wsA ||
+		issue.ProjectID != projectA || issue.Title != "Tenant A issue" || issue.Status != "in_progress" {
+		t.Fatalf("issue projection = %+v", issue)
 	}
-	if _, terr := titles.IssueTitle(ctx, tenantA, pgActor(9399)); terr == nil || terr.Code != CodeNotFound {
-		t.Fatalf("missing issue err = %+v, want NOT_FOUND", terr)
+	if issue.Scope().Kind != ScopeKindProject || issue.Scope().ProjectID != projectA {
+		t.Fatalf("issue scope = %+v, want project %s", issue.Scope(), projectA)
 	}
-	if _, terr := titles.IssueTitle(ctx, "not-a-uuid", issueA); terr == nil || terr.Code != CodeNotFound {
-		t.Fatalf("invalid tenant err = %+v, want NOT_FOUND", terr)
+	if _, ierr := lookup.LookupIssue(ctx, tenantA, issueB); ierr == nil || ierr.Code != CodeNotFound {
+		t.Fatalf("cross-tenant issue err = %+v, want NOT_FOUND", ierr)
+	}
+	if _, ierr := lookup.LookupIssue(ctx, tenantA, pgActor(9399)); ierr == nil || ierr.Code != CodeNotFound {
+		t.Fatalf("missing issue err = %+v, want NOT_FOUND", ierr)
+	}
+	if _, ierr := lookup.LookupIssue(ctx, "not-a-uuid", issueA); ierr == nil || ierr.Code != CodeNotFound {
+		t.Fatalf("invalid tenant err = %+v, want NOT_FOUND", ierr)
 	}
 }

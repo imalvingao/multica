@@ -2,9 +2,6 @@ package collabv1
 
 import (
 	"context"
-	"errors"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // PGSplitAgentDirectory lists platform Agent rows for the split candidate
@@ -68,37 +65,4 @@ func (d *PGSplitAgentDirectory) ListSplitAgents(ctx context.Context, tenantID, w
 	return out, nil
 }
 
-// PGSplitIssueTitleResolver resolves issue titles for the options existing
-// list, tenant-scoped so cross-tenant issue ids look missing.
-type PGSplitIssueTitleResolver struct {
-	db PGExecutor
-}
-
-func NewPGSplitIssueTitleResolver(db PGExecutor) *PGSplitIssueTitleResolver {
-	return &PGSplitIssueTitleResolver{db: bindTxDB(db)}
-}
-
-func (r *PGSplitIssueTitleResolver) IssueTitle(ctx context.Context, tenantID, issueID string) (string, *Error) {
-	if r == nil || r.db == nil || !ValidUUID(tenantID) || !ValidUUID(issueID) {
-		return "", ErrNotFound()
-	}
-	var title string
-	err := r.db.QueryRow(ctx, `
-		SELECT i.title
-		FROM issue i
-		JOIN workspace w ON w.id = i.workspace_id
-		WHERE i.id = $1::uuid AND w.tenant_id = $2::uuid
-	`, issueID, tenantID).Scan(&title)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrNotFound()
-		}
-		return "", ErrInternal()
-	}
-	return title, nil
-}
-
-var (
-	_ SplitAgentDirectory = (*PGSplitAgentDirectory)(nil)
-	_ SplitTitleResolver  = (*PGSplitIssueTitleResolver)(nil)
-)
+var _ SplitAgentDirectory = (*PGSplitAgentDirectory)(nil)

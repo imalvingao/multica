@@ -3,6 +3,7 @@ package collabv1
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -85,6 +86,126 @@ func TestSplitHTTPOptionsSuccessEnvelope(t *testing.T) {
 	if data.Existing == nil || data.Blockers == nil {
 		t.Fatalf("arrays must not be null: %s", rec.Body.String())
 	}
+}
+
+func splitDecodeOptionsData(t *testing.T, rec *httptest.ResponseRecorder) SplitOptionsResponse {
+	t.Helper()
+	body := decodeSuccess(t, rec, http.StatusOK)
+	raw, err := json.Marshal(body["data"])
+	if err != nil {
+		t.Fatalf("marshal options data: %v", err)
+	}
+	var data SplitOptionsResponse
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatalf("decode options data: %v body=%s", err, raw)
+	}
+	return data
+}
+
+func TestSplitHTTPOptionsExistingHopAuthorization(t *testing.T) {
+	t.Run("requirement reader without epic read gets no epic", func(t *testing.T) {
+		f := newSplitFixture(t)
+		req, baseline := f.eligibleRequirement("epic hop", nil)
+		epic := f.seedEpic(req, baseline.ID, "Restricted Epic", TemplateStateInDevelopment)
+		f.policies.Add(Policy{
+			ID: testUUID(t, 4701), TenantID: f.tenantA, Scope: f.projAScope(),
+			Action: PermEpicRead, SubjectKind: SubjectUser, SubjectID: f.memberA, Effect: EffectDeny,
+		})
+		f.audit.Reset()
+		rec := f.do(http.MethodGet, splitOptionsPath(SplitSourceRequirement, req.ID, nil), humanP(f.memberA), "", nil)
+		data := splitDecodeOptionsData(t, rec)
+		if !data.Allowed {
+			t.Fatalf("eligible source options allowed=false blockers=%+v", data.Blockers)
+		}
+		if len(data.Existing) != 0 {
+			t.Fatalf("restricted epic leaked into existing: %+v", data.Existing)
+		}
+		splitAssertNoLeak(t, "restricted epic options", rec.Body.String(), epic.ID, "Restricted Epic")
+		audits := splitFindAudits(f.audit.Records(), f.memberA, string(PermEpicRead), CodeNotFound)
+		if len(audits) == 0 {
+			t.Fatalf("missing epic.read denial audit: %+v", f.audit.Records())
+		}
+		for _, audit := range audits {
+			if splitAuditContains(audit, epic.ID) || splitAuditContains(audit, "Restricted Epic") {
+				t.Fatalf("epic denial audit leaked target: %+v", audit)
+			}
+		}
+	})
+
+	t.Run("requirement reader with epic read gets authorized epic", func(t *testing.T) {
+		f := newSplitFixture(t)
+		req, baseline := f.eligibleRequirement("epic control", nil)
+		epic := f.seedEpic(req, baseline.ID, "Visible Epic", TemplateStateInDevelopment)
+		rec := f.do(http.MethodGet, splitOptionsPath(SplitSourceRequirement, req.ID, nil), humanP(f.memberA), "", nil)
+		data := splitDecodeOptionsData(t, rec)
+		if len(data.Existing) != 1 || data.Existing[0].ID != epic.ID || data.Existing[0].Title != "Visible Epic" {
+			t.Fatalf("authorized epic existing = %+v, want %s", data.Existing, epic.ID)
+		}
+		if denials := splitFindAudits(f.audit.Records(), f.memberA, string(PermEpicRead), CodeNotFound); len(denials) != 0 {
+			t.Fatalf("authorized epic control wrote denials: %+v", denials)
+		}
+	})
+
+	newStoryFixture := func(t *testing.T) (*splitFixture, StoryRecord) {
+		t.Helper()
+		f := newSplitFixtureWith(t, func(deps *SplitDeps) {
+			deps.IssueSupported = func() bool { return true }
+		})
+		req, baseline := f.eligibleRequirement("story hop", nil)
+		epic := f.seedEpic(req, baseline.ID, "Epic", TemplateStateInDevelopment)
+		story := f.seedStory(epic, baseline.ID, "Story", TemplateStateInDevelopment, nil)
+		return f, story
+	}
+
+	t.Run("story reader without linked project access gets no issue", func(t *testing.T) {
+		f, story := newStoryFixture(t)
+		issueID := f.seedIssue(f.projPriv, "Restricted Project Issue")
+		if _, err := f.stories.ApplyLinks(f.ctx, f.tenantA, story.ID, story.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, f.adminA, f.nextNow()); err != nil {
+			t.Fatalf("apply links: %+v", err)
+		}
+		f.audit.Reset()
+		rec := f.do(http.MethodGet, splitOptionsPath(SplitSourceStory, story.ID, nil), humanP(f.memberA), "", nil)
+		data := splitDecodeOptionsData(t, rec)
+		if !data.Allowed {
+			t.Fatalf("readable story options allowed=false blockers=%+v", data.Blockers)
+		}
+		if len(data.Existing) != 0 {
+			t.Fatalf("hidden project issue leaked into existing: %+v", data.Existing)
+		}
+		if len(data.Steps) != 1 || data.Steps[0].Kind != SplitKindIssue || !data.Steps[0].ManualAllowed {
+			t.Fatalf("hidden primary issue steps = %+v, want issue without sub_issue hint", data.Steps)
+		}
+		splitAssertNoLeak(t, "hidden issue options", rec.Body.String(), issueID, "Restricted Project Issue", f.projPriv)
+		audits := splitFindAudits(f.audit.Records(), f.memberA, string(PermStoryRead), CodeNotFound)
+		if len(audits) == 0 {
+			t.Fatalf("missing story.read denial audit: %+v", f.audit.Records())
+		}
+		for _, audit := range audits {
+			if splitAuditContains(audit, issueID) || splitAuditContains(audit, "Restricted Project Issue") {
+				t.Fatalf("issue denial audit leaked target: %+v", audit)
+			}
+		}
+	})
+
+	t.Run("story reader with linked project access gets authorized issue", func(t *testing.T) {
+		f, story := newStoryFixture(t)
+		issueID := f.seedIssue(f.projA, "Visible Project Issue")
+		if _, err := f.stories.ApplyLinks(f.ctx, f.tenantA, story.ID, story.Rev, StoryLinkMutation{SetIssue: true, IssueID: issueID, Primary: true}, f.adminA, f.nextNow()); err != nil {
+			t.Fatalf("apply links: %+v", err)
+		}
+		f.audit.Reset()
+		rec := f.do(http.MethodGet, splitOptionsPath(SplitSourceStory, story.ID, nil), humanP(f.memberA), "", nil)
+		data := splitDecodeOptionsData(t, rec)
+		if len(data.Existing) != 1 || data.Existing[0].ID != issueID || data.Existing[0].Title != "Visible Project Issue" {
+			t.Fatalf("authorized issue existing = %+v, want %s", data.Existing, issueID)
+		}
+		if len(data.Steps) != 1 || data.Steps[0].Kind != SplitKindSubIssue || !data.Steps[0].ManualAllowed {
+			t.Fatalf("authorized primary issue steps = %+v, want sub_issue", data.Steps)
+		}
+		if denials := splitFindAudits(f.audit.Records(), f.memberA, string(PermStoryRead), CodeNotFound); len(denials) != 0 {
+			t.Fatalf("authorized issue control wrote denials: %+v", denials)
+		}
+	})
 }
 
 func TestSplitHTTPOptionsGuestsAndPAT(t *testing.T) {

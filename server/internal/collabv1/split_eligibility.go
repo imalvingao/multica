@@ -61,11 +61,11 @@ type SplitResolvedSource struct {
 // Eligible reports whether every eligibility gate passed.
 func (s *SplitResolvedSource) Eligible() bool { return s != nil && len(s.Blockers) == 0 }
 
-// SplitTitleResolver resolves display titles for existing downstream issues
-// when building the options existing list. Missing titles are acceptable; the
-// id is always returned.
-type SplitTitleResolver interface {
-	IssueTitle(ctx context.Context, tenantID, issueID string) (string, *Error)
+// SplitIssueLookup resolves linked issue metadata for the options existing
+// list. Implementations must scope lookups by tenant so foreign identifiers
+// look missing; callers authorize each returned target before exposing it.
+type SplitIssueLookup interface {
+	LookupIssue(ctx context.Context, tenantID, issueID string) (StoryIssue, *Error)
 }
 
 // SplitEligibilityResolver evaluates the §3.2 eligibility gates from the
@@ -84,7 +84,7 @@ type SplitEligibilityResolver struct {
 	Policies     SplitPolicyReader
 	Authz        *Authorizer
 	Directory    Directory
-	Titles       SplitTitleResolver
+	Issues       SplitIssueLookup
 }
 
 func newSplitBlocker(code, field string) SplitBlocker {
@@ -276,7 +276,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			out.BaselineID = req.CurrentBaseline
 		}
 		out.Prefill = splitRequirementPrefill(req)
-		existing, exErr := r.requirementExisting(ctx, req)
+		existing, exErr := r.requirementExisting(ctx, ident, req)
 		if exErr != nil {
 			return nil, exErr
 		}
@@ -347,7 +347,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
 		out.Prefill = splitEpicPrefill(epic, req, activeSolutions)
-		existing, exErr := r.epicExisting(ctx, epic)
+		existing, exErr := r.epicExisting(ctx, ident, epic)
 		if exErr != nil {
 			return nil, exErr
 		}
@@ -435,7 +435,7 @@ func (r *SplitEligibilityResolver) Evaluate(ctx context.Context, ident Identity,
 			out.Blockers = append(out.Blockers, newSplitBlocker(SplitBlockerSolutionRequired, "solution_refs"))
 		}
 		out.Prefill = splitStoryPrefill(story)
-		storyExisting, storyPrimary, storyExErr := r.storyExisting(ctx, ident.TenantID, story)
+		storyExisting, storyPrimary, storyExErr := r.storyExisting(ctx, ident, story)
 		if storyExErr != nil {
 			return nil, storyExErr
 		}
@@ -504,37 +504,34 @@ func (r *SplitEligibilityResolver) requirementEligibility(ctx context.Context, r
 		return nil, nil, nil, ErrInternal()
 	}
 	tpl, tplErr := r.Templates.GetByID(ctx, req.TemplateID)
+	var templateCfg TemplateConfig
+	templateUsable := false
 	if tplErr != nil {
 		if tplErr.Code != CodeNotFound {
 			return nil, nil, nil, tplErr
 		}
 		blockers = append(blockers, newSplitBlocker(SplitBlockerTemplateNotAllowed, "template"))
+	} else if tpl.State != TemplateVersionActive {
+		blockers = append(blockers, newSplitBlocker(SplitBlockerTemplateNotAllowed, "template"))
 	} else {
-		if tpl.State != TemplateVersionActive {
-			blockers = append(blockers, newSplitBlocker(SplitBlockerTemplateNotAllowed, "template"))
-		} else {
-			cfg := tpl.TemplateConfig()
-			cfg.Normalize()
-			if findStateDef(cfg, req.State) == nil {
-				blockers = append(blockers, newSplitBlocker(SplitBlockerNotRDAllowed, "state"))
-			} else if !splitStateAllowsRD(cfg, req.State) {
-				blockers = append(blockers, newSplitBlocker(SplitBlockerNotRDAllowed, "state"))
-			}
+		templateCfg = tpl.TemplateConfig()
+		templateCfg.Normalize()
+		templateUsable = true
+		if findStateDef(templateCfg, req.State) == nil {
+			blockers = append(blockers, newSplitBlocker(SplitBlockerNotRDAllowed, "state"))
+		} else if !splitStateAllowsRD(templateCfg, req.State) {
+			blockers = append(blockers, newSplitBlocker(SplitBlockerNotRDAllowed, "state"))
 		}
-		if tpl.State == TemplateVersionActive {
-			cfg := tpl.TemplateConfig()
-			cfg.Normalize()
-			if !splitTemplateHasBaselineState(cfg) {
-				blockers = append(blockers, newSplitBlocker(SplitBlockerTemplateNotAllowed, "template"))
-			}
-			// Template-driven handover requirement: a baseline-confirmed state
-			// with a handover-required outgoing edge is not yet ready, and the
-			// handing_over state always means a handover is still in flight.
-			// Templates without handover-required edges (handover-exempt) still
-			// pass the R&D qualification checks above.
-			if splitStateHandoverPending(cfg, req.State) {
-				blockers = append(blockers, newSplitBlocker(SplitBlockerHandoverPending, "handover"))
-			}
+		if !splitTemplateHasBaselineState(templateCfg) {
+			blockers = append(blockers, newSplitBlocker(SplitBlockerTemplateNotAllowed, "template"))
+		}
+		// Template-driven handover requirement: a baseline-confirmed state
+		// with a handover-required outgoing edge is not yet ready, and the
+		// handing_over state always means a handover is still in flight.
+		// Templates without handover-required edges (handover-exempt) still
+		// pass the R&D qualification checks above.
+		if splitStateHandoverPending(templateCfg, req.State) {
+			blockers = append(blockers, newSplitBlocker(SplitBlockerHandoverPending, "handover"))
 		}
 	}
 
@@ -555,6 +552,7 @@ func (r *SplitEligibilityResolver) requirementEligibility(ctx context.Context, r
 		return nil, nil, nil, ErrInternal()
 	}
 	baseline, baseErr := r.Baselines.CurrentConfirmed(ctx, req.ID)
+	baselineConfirmed := false
 	if baseErr != nil {
 		var zero BaselineRecord
 		baseline = zero
@@ -565,30 +563,44 @@ func (r *SplitEligibilityResolver) requirementEligibility(ctx context.Context, r
 		}
 	} else if baseline.State != "confirmed" || baseline.RequirementID != req.ID {
 		blockers = append(blockers, newSplitBlocker(SplitBlockerBaselineRequired, "baseline"))
+	} else {
+		baselineConfirmed = true
 	}
 
-	// In-flight handover lock and active handover orders.
+	// In-flight handover lock, active handover orders, and acceptance evidence
+	// for every handover-required template edge on the path from the current
+	// confirmed baseline to the source state. Only an accepted handover whose
+	// acceptance happened at or after the current baseline confirmation, with
+	// every recipient accepting, satisfies the required handover gate.
 	if req.HandoverLockID != "" {
 		if !hasSplitBlocker(blockers, SplitBlockerHandoverPending) {
 			blockers = append(blockers, newSplitBlocker(SplitBlockerHandoverPending, "handover"))
 		}
 	}
+	var handovers []HandoverRecord
 	if r.Handovers != nil {
-		active := true
-		handovers, hErr := r.Handovers.List(ctx, req.Scope.TenantID, req.Scope, HandoverFilter{
+		listed, hErr := r.Handovers.List(ctx, req.Scope.TenantID, req.Scope, HandoverFilter{
 			SubjectKind: "requirement",
 			SubjectID:   req.ID,
-			Active:      &active,
 		})
 		if hErr != nil {
 			return nil, nil, nil, hErr
 		}
+		handovers = listed
 		for _, h := range handovers {
 			if handoverActive(h.Status) {
 				if !hasSplitBlocker(blockers, SplitBlockerHandoverPending) {
 					blockers = append(blockers, newSplitBlocker(SplitBlockerHandoverPending, "handover"))
 				}
 				break
+			}
+		}
+	}
+	if templateUsable && baselineConfirmed {
+		required := splitRequiredHandoverEdgesForState(templateCfg, req.State)
+		if len(required) > 0 && (r.Handovers == nil || !splitRequiredHandoversAccepted(required, baseline, handovers)) {
+			if !hasSplitBlocker(blockers, SplitBlockerHandoverPending) {
+				blockers = append(blockers, newSplitBlocker(SplitBlockerHandoverPending, "handover"))
 			}
 		}
 	}
@@ -693,6 +705,105 @@ func splitStateHandoverPending(cfg TemplateConfig, state string) bool {
 	return false
 }
 
+// splitStateReachable reports whether to is reachable from from by following
+// template edges. It treats from == to as reachable with an empty path.
+func splitStateReachable(cfg TemplateConfig, from, to string) bool {
+	if from == to {
+		return findStateDef(cfg, from) != nil
+	}
+	seen := map[string]bool{}
+	queue := []string{from}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, edge := range cfg.Edges {
+			if edge.From != cur || seen[edge.To] || findStateDef(cfg, edge.To) == nil {
+				continue
+			}
+			if edge.To == to {
+				return true
+			}
+			seen[edge.To] = true
+			queue = append(queue, edge.To)
+		}
+	}
+	return false
+}
+
+// splitRequiredHandoverEdgesForState returns every handover-required template
+// edge that lies on a path from a baseline-confirmed state to state. A
+// handover-exempt template (no required edges) returns nil.
+func splitRequiredHandoverEdgesForState(cfg TemplateConfig, state string) []EdgeDef {
+	out := []EdgeDef{}
+	for _, edge := range cfg.Edges {
+		if !edge.HandoverRequired || !splitStateReachable(cfg, edge.To, state) {
+			continue
+		}
+		fromBaseline := false
+		for _, st := range cfg.States {
+			if st.BaselineConfirmed && splitStateReachable(cfg, st.Code, edge.From) {
+				fromBaseline = true
+				break
+			}
+		}
+		if fromBaseline {
+			out = append(out, edge)
+		}
+	}
+	return out
+}
+
+// splitRequiredHandoversAccepted verifies that an accepted handover record
+// exists for every required edge, all recipients accepted, and the acceptance
+// happened at or after the current baseline was confirmed. Handovers accepted
+// for an older baseline, rejected orders, partial acceptance, and missing
+// records never satisfy the gate.
+func splitRequiredHandoversAccepted(required []EdgeDef, baseline BaselineRecord, records []HandoverRecord) bool {
+	if len(required) == 0 {
+		return true
+	}
+	if baseline.ConfirmedAt == nil {
+		return false
+	}
+	baselineAt := baseline.ConfirmedAt.UTC()
+	for _, edge := range required {
+		matched := false
+		for _, rec := range records {
+			if rec.SubjectKind != "requirement" || rec.SubjectID != baseline.RequirementID {
+				continue
+			}
+			if rec.FromState != edge.From || rec.ToState != edge.To {
+				continue
+			}
+			if rec.Status != HandoverStatusAccepted || rec.AcceptedAt == nil {
+				continue
+			}
+			if rec.AcceptedAt.UTC().Before(baselineAt) {
+				continue
+			}
+			if len(rec.Recipients) == 0 {
+				continue
+			}
+			allAccepted := true
+			for _, recipient := range rec.Recipients {
+				if recipient.Decision != HandoverRecipientAccepted {
+					allAccepted = false
+					break
+				}
+			}
+			if !allAccepted {
+				continue
+			}
+			matched = true
+			break
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
 func splitLatestReviewPassed(records []ReviewRecord) bool {
 	if len(records) == 0 {
 		return false
@@ -748,7 +859,26 @@ func (r *SplitEligibilityResolver) roleHasEligibleMember(ctx context.Context, re
 	return false, nil
 }
 
-func (r *SplitEligibilityResolver) requirementExisting(ctx context.Context, req RequirementRecord) ([]SplitExisting, *Error) {
+// authorizeExistingTarget checks the caller's secondary read permission for
+// one downstream target before it may appear in the options existing list. A
+// missing Authorizer hides the target (fail-closed); permission denials are
+// audited by the shared Authorizer and hidden; internal failures propagate so
+// callers never treat an unavailable decision as authorization.
+func (r *SplitEligibilityResolver) authorizeExistingTarget(ctx context.Context, ident Identity, perm Permission, meta *ResourceMeta) (bool, *Error) {
+	if r == nil || r.Authz == nil || meta == nil {
+		return false, nil
+	}
+	_, err := r.Authz.AuthorizeObject(ctx, ident, perm, meta.Scope, meta)
+	if err == nil {
+		return true, nil
+	}
+	if err.Status >= http.StatusInternalServerError {
+		return false, err
+	}
+	return false, nil
+}
+
+func (r *SplitEligibilityResolver) requirementExisting(ctx context.Context, ident Identity, req RequirementRecord) ([]SplitExisting, *Error) {
 	out := []SplitExisting{}
 	if r.Epics == nil {
 		return out, nil
@@ -761,13 +891,20 @@ func (r *SplitEligibilityResolver) requirementExisting(ctx context.Context, req 
 		if epic.Archived() {
 			continue
 		}
+		allowed, authErr := r.authorizeExistingTarget(ctx, ident, PermEpicRead, epicResourceMeta(epic))
+		if authErr != nil {
+			return nil, authErr
+		}
+		if !allowed {
+			continue
+		}
 		out = append(out, SplitExisting{Kind: SplitKindEpic, ID: epic.ID, Title: epic.Title})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-func (r *SplitEligibilityResolver) epicExisting(ctx context.Context, epic EpicRecord) ([]SplitExisting, *Error) {
+func (r *SplitEligibilityResolver) epicExisting(ctx context.Context, ident Identity, epic EpicRecord) ([]SplitExisting, *Error) {
 	out := []SplitExisting{}
 	if r.Stories == nil {
 		return out, nil
@@ -778,6 +915,13 @@ func (r *SplitEligibilityResolver) epicExisting(ctx context.Context, epic EpicRe
 	}
 	for _, story := range stories {
 		if story.Archived() {
+			continue
+		}
+		allowed, authErr := r.authorizeExistingTarget(ctx, ident, PermStoryRead, storyResourceMeta(story))
+		if authErr != nil {
+			return nil, authErr
+		}
+		if !allowed {
 			continue
 		}
 		out = append(out, SplitExisting{Kind: SplitKindStory, ID: story.ID, Title: story.Title})
@@ -857,31 +1001,50 @@ type splitStoryLinkLister interface {
 	ListLinks(ctx context.Context, tenantID, storyID string) ([]WorkLinkRecord, *Error)
 }
 
-func (r *SplitEligibilityResolver) storyExisting(ctx context.Context, tenantID string, story StoryRecord) ([]SplitExisting, string, *Error) {
+func (r *SplitEligibilityResolver) storyExisting(ctx context.Context, ident Identity, story StoryRecord) ([]SplitExisting, string, *Error) {
 	out := []SplitExisting{}
 	primary := ""
 	lister, ok := r.Stories.(splitStoryLinkLister)
 	if !ok {
 		return out, primary, nil
 	}
-	links, err := lister.ListLinks(ctx, tenantID, story.ID)
+	links, err := lister.ListLinks(ctx, story.Scope.TenantID, story.ID)
 	if err != nil {
 		return out, primary, err
 	}
+	// Without both the issue lookup port and the permission port, linked
+	// issue metadata and primary-edge hints stay hidden.
+	if r.Issues == nil || r.Authz == nil {
+		return out, primary, nil
+	}
 	for _, link := range links {
-		if link.IssueID == "" {
+		if link.IssueID == "" || !ValidUUID(link.IssueID) {
 			continue
 		}
-		title := ""
-		if r.Titles != nil {
-			if t, terr := r.Titles.IssueTitle(ctx, tenantID, link.IssueID); terr == nil {
-				title = t
+		issue, lookErr := r.Issues.LookupIssue(ctx, story.Scope.TenantID, link.IssueID)
+		if lookErr != nil {
+			if lookErr.Status >= http.StatusInternalServerError {
+				return nil, "", lookErr
 			}
+			continue
+		}
+		if issue.ID != link.IssueID || issue.TenantID != story.Scope.TenantID {
+			continue
+		}
+		meta := storyIssueResourceMeta(issue)
+		// Authorize the issue target (including its project scope) before
+		// enforcing containment so denials are audited and hidden.
+		allowed, authErr := r.authorizeExistingTarget(ctx, ident, PermStoryRead, meta)
+		if authErr != nil {
+			return nil, "", authErr
+		}
+		if !allowed || !ScopeCovers(story.Scope, issue.Scope()) {
+			continue
 		}
 		if link.Primary {
 			primary = link.IssueID
 		}
-		out = append(out, SplitExisting{Kind: SplitKindIssue, ID: link.IssueID, Title: title})
+		out = append(out, SplitExisting{Kind: SplitKindIssue, ID: link.IssueID, Title: issue.Title})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, primary, nil

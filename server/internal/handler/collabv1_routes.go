@@ -138,6 +138,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Attachments: attachmentStore,
 		Stories:     storyStore,
 	})
+	storyUpstream := collabv1.NewPGStoryUpstreamPort(h.DB)
 	collabv1.RegisterStoryRoutes(h.CollabV1, collabv1.StoryDeps{
 		Stories:      storyStore,
 		Epics:        epicStore,
@@ -146,7 +147,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Planning:     collabv1.NewPGPlanningStore(h.DB),
-		Upstream:     collabv1.NewPGStoryUpstreamPort(h.DB),
+		Upstream:     storyUpstream,
 	})
 	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
 		Requirements: reqStore,
@@ -159,7 +160,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Solutions:    solutionStore,
 		Policies:     collabv1.NewPGSplitPolicyReader(h.DB),
 		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
-		Titles:       collabv1.NewPGSplitIssueTitleResolver(h.DB),
+		Issues:       storyUpstream,
 		Audit:        auditSink,
 	})
 	h.CollabV1.RegisterPeopleRoutes()
