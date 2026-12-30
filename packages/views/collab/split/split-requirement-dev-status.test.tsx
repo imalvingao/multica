@@ -6,8 +6,10 @@ import { describe, expect, it, vi } from "vitest";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { ApiError } from "@multica/core/api/errors";
 import {
+  SplitError,
   createMockSplitClient,
   createSplitClient,
+  type MockSplitClient,
   type SplitClient,
   type SplitProgress,
   type SplitTrace,
@@ -320,6 +322,200 @@ describe("SplitRequirementDevStatus read-only summary", () => {
     expect(screen.getByTestId("split-sync-status")).toHaveTextContent("已同步");
     expect(screen.getByText("研发状态", { selector: "dt" })).toBeInTheDocument();
     expect(screen.getByText("研发状态", { selector: '[data-slot="card-title"]' })).toBeInTheDocument();
+  });
+});
+
+describe("SplitRequirementDevStatus failure entry, retry keys and refresh", () => {
+  const failedProgress = (eventId: string | null = "evt-9"): SplitProgress => ({
+    value: "in_progress",
+    updated_at: "2026-12-31T08:00:00Z",
+    sync_status: "failed",
+    event_id: eventId,
+  });
+
+  it("shows a failed-sync entry with the event id and exposes it through data attributes", async () => {
+    const client = createMockSplitClient();
+    client.mock.setTrace("requirement", "req-1", traceWith(failedProgress("evt-9")));
+    renderWithSplit(
+      <SplitRequirementDevStatus requirementId="req-1" flowState="in_development" />,
+      { client },
+    );
+    const failed = await screen.findByTestId("split-sync-failed");
+    expect(failed).toHaveAttribute("data-event-id", "evt-9");
+    expect(screen.getByTestId("split-sync-failed-event")).toHaveTextContent(
+      "Failed event: evt-9",
+    );
+    expect(screen.queryByTestId("split-sync-pending")).toBeNull();
+  });
+
+  it("reuses one idempotency key per event across clicks and clears it on success or event change", async () => {
+    const user = userEvent.setup();
+    const client = createMockSplitClient();
+    client.mock.setTrace("requirement", "req-1", traceWith(failedProgress("evt-9")));
+    client.mock.failNext("retryEvent", {
+      code: "DENIED",
+      message: "not allowed",
+      status: 403,
+      retryable: false,
+    });
+    renderWithSplit(
+      <SplitRequirementDevStatus requirementId="req-1" flowState="in_development" />,
+      { client },
+    );
+    const retry = await screen.findByTestId("split-sync-retry");
+    await user.click(retry);
+    await screen.findByTestId("split-sync-retry-error");
+    await user.click(retry);
+    await screen.findByTestId("split-sync-retried");
+
+    const keys = client.mock.calls
+      .filter((call) => call.method === "retryEvent")
+      .map((call) => (call.args[1] as { idempotencyKey?: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+
+    // A new failing event gets a fresh key instead of replaying the old one.
+    client.mock.setTrace("requirement", "req-1", traceWith(failedProgress("evt-10")));
+    await user.click(screen.getByTestId("split-sync-refresh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("split-sync-failed")).toHaveAttribute(
+        "data-event-id",
+        "evt-10",
+      );
+    });
+    await user.click(screen.getByTestId("split-sync-retry"));
+    await waitFor(() => {
+      const all = client.mock.calls
+        .filter((call) => call.method === "retryEvent")
+        .map((call) => (call.args[1] as { idempotencyKey?: string }).idempotencyKey);
+      expect(all).toHaveLength(3);
+      expect(all[2]).not.toBe(all[0]);
+    });
+  });
+
+  it("retries transient 429/503 with backoff and the same key", async () => {
+    const user = userEvent.setup();
+    const base = createMockSplitClient();
+    base.mock.setTrace("requirement", "req-1", traceWith(failedProgress("evt-9")));
+    const attempts: Array<{ eventId: string; key?: string }> = [];
+    const client: MockSplitClient = {
+      ...base,
+      async retryEvent(eventId, options) {
+        attempts.push({ eventId, key: options?.idempotencyKey });
+        if (attempts.length === 1) {
+          throw new SplitError({
+            code: "RATE_LIMITED",
+            message: "slow down",
+            status: 429,
+            retryable: true,
+          });
+        }
+        if (attempts.length === 2) {
+          throw new SplitError({
+            code: "PORT_UNAVAILABLE",
+            message: "starting",
+            status: 503,
+            retryable: true,
+          });
+        }
+        return base.retryEvent(eventId, options);
+      },
+    };
+    const waits: number[] = [];
+    renderWithSplit(
+      <SplitRequirementDevStatus
+        requirementId="req-1"
+        flowState="in_development"
+        retryWait={async (ms) => {
+          waits.push(ms);
+        }}
+      />,
+      { client },
+    );
+    await user.click(await screen.findByTestId("split-sync-retry"));
+    await screen.findByTestId("split-sync-retried");
+    expect(attempts).toHaveLength(3);
+    expect(new Set(attempts.map((attempt) => attempt.key)).size).toBe(1);
+    expect(attempts.every((attempt) => attempt.eventId === "evt-9")).toBe(true);
+    expect(waits).toEqual([1000, 2000]);
+  });
+
+  it("refetches the trace on demand and shows the refreshed status", async () => {
+    const user = userEvent.setup();
+    const client = createMockSplitClient();
+    client.mock.setTrace("requirement", "req-1", traceWith(failedProgress("evt-9")));
+    renderWithSplit(
+      <SplitRequirementDevStatus requirementId="req-1" flowState="in_development" />,
+      { client },
+    );
+    await screen.findByTestId("split-sync-failed");
+    client.mock.setTrace(
+      "requirement",
+      "req-1",
+      traceWith({
+        value: "done",
+        updated_at: "2026-12-31T09:10:00Z",
+        sync_status: "ok",
+      }),
+    );
+    await user.click(screen.getByTestId("split-sync-refresh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("split-sync-status")).toHaveTextContent("Synced");
+    });
+    expect(screen.getByTestId("split-dev-status-value")).toHaveTextContent("Done");
+    expect(screen.queryByTestId("split-sync-failed")).toBeNull();
+    expect(
+      client.mock.calls.filter((call) => call.method === "getTrace").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("shows pending progress and reports recovery once it becomes visible, refreshing collab caches", async () => {
+    const user = userEvent.setup();
+    const client = createMockSplitClient();
+    client.mock.setTrace(
+      "requirement",
+      "req-1",
+      traceWith({
+        value: "in_progress",
+        updated_at: "2026-12-31T08:00:00Z",
+        sync_status: "pending",
+        event_id: "evt-1",
+      }),
+    );
+    const queryClient = createSplitQueryClient();
+    queryClient.setQueryData(["collab", "t10", "requirements"], ["req-1"]);
+    queryClient.setQueryData(["issues", "ACM-1"], { id: "ACM-1" });
+    renderWithSplit(
+      <SplitRequirementDevStatus requirementId="req-1" flowState="in_development" />,
+      { client, queryClient },
+    );
+    await screen.findByTestId("split-dev-status");
+    expect(screen.getByTestId("split-sync-pending")).toHaveTextContent(
+      "The development status is updating. It normally becomes visible within 30 seconds.",
+    );
+    expect(screen.queryByTestId("split-sync-recovered")).toBeNull();
+
+    client.mock.setTrace(
+      "requirement",
+      "req-1",
+      traceWith({
+        value: "done",
+        updated_at: "2026-12-31T09:10:00Z",
+        sync_status: "ok",
+        event_id: "evt-1",
+      }),
+    );
+    await user.click(screen.getByTestId("split-sync-refresh"));
+    expect(await screen.findByTestId("split-sync-recovered")).toHaveTextContent(
+      "Sync recovered. The development status is now up to date.",
+    );
+    expect(screen.getByTestId("split-dev-status-value")).toHaveTextContent("Done");
+    expect(screen.queryByTestId("split-sync-pending")).toBeNull();
+    expect(
+      queryClient.getQueryState(["collab", "t10", "requirements"])?.isInvalidated,
+    ).toBe(true);
+    expect(queryClient.getQueryState(["issues", "ACM-1"])?.isInvalidated).toBe(true);
   });
 });
 

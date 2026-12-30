@@ -1,17 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { RefreshCw } from "@multica/ui/icons";
 import { Alert, AlertDescription } from "@multica/ui/components/ui/alert";
-import { Badge, type BadgeProps } from "@multica/ui/components/ui/badge";
+import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import {
-  splitPolicyDevStatuses,
-  splitProgressRetryable,
-  splitSyncStatusKey,
-  splitTraceLinkedNodes,
-  splitTraceQueryOptions,
+  createSplitRetryKeyStore,
+  retrySplitEvent,
+  splitProjectionFailureEventId,
 } from "@multica/core/collab/split";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
@@ -21,13 +19,16 @@ import {
   RequirementStateBadge,
   formatDateTime,
 } from "../t10/shared";
-import { useSplitCacheContext, useSplitClient, useSplitScope } from "./context";
+import { useSplitClient } from "./context";
 import { splitErrorInfo } from "./messages";
 import {
-  splitStateLabel,
+  splitDevStatusLabel,
+  splitDevStatusVariant,
   splitSyncStatusLabel,
+  splitSyncVariant,
   type SplitTranslate,
 } from "./labels";
+import { useSplitProjectionSync } from "./split-projection-sync";
 import { SplitTraceNodeList } from "./split-run-summary";
 
 export interface SplitRequirementDevStatusProps {
@@ -36,68 +37,59 @@ export interface SplitRequirementDevStatusProps {
   flowState: string | null | undefined;
   projectId?: string | null;
   className?: string;
+  /** Injectable delay for deterministic 429/503 retry tests. */
+  retryWait?: (ms: number) => Promise<void>;
+  /** Total retry attempts per click; defaults to the contract backoff budget. */
+  retryMaxAttempts?: number;
 }
 
-const DEV_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
-  pending: "neutral",
-  in_progress: "info",
-  active: "info",
-  blocked: "warning",
-  done: "success",
-};
-
-const SYNC_VARIANT: Record<string, NonNullable<BadgeProps["variant"]>> = {
-  synced: "success",
-  pending: "info",
-  failed: "destructive",
-  disabled: "neutral",
-  unknown: "neutral",
-};
-
 function devStatusValue(t: SplitTranslate, value: string | null | undefined): string {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed) return "—";
-  if ((splitPolicyDevStatuses() as readonly string[]).includes(trimmed)) {
-    return splitStateLabel(t, trimmed);
-  }
-  return trimmed;
+  return splitDevStatusLabel(t, value);
 }
 
 /**
  * Read-only development-status rollup on the requirement detail page. It shows
  * the workflow state and mapped development status in separate columns, the
- * sync time/status, and a retry for failed sync events. It never writes the
- * requirement flow state, baseline or acceptance fields.
+ * sync time/status, and a retry for failed sync events. While a projection is
+ * pending it polls with backoff; a pending → visible transition refreshes the
+ * collab caches so the recovered rollup is visible without losing context.
+ * It never writes the requirement flow state, baseline or acceptance fields.
  */
 export function SplitRequirementDevStatus({
   requirementId,
   flowState,
   projectId = null,
   className,
+  retryWait,
+  retryMaxAttempts,
 }: SplitRequirementDevStatusProps) {
   const { t } = useT("collab_split");
   const client = useSplitClient();
-  const queryClient = useQueryClient();
-  const scope = useSplitScope(projectId);
-  const cacheCtx = useSplitCacheContext(projectId);
-  const [retried, setRetried] = React.useState(false);
-  const [retryError, setRetryError] = React.useState<unknown>(null);
-
-  const traceQueryOptions = splitTraceQueryOptions(client, cacheCtx, {
+  const { query: traceQuery, phase, recovered, refresh } = useSplitProjectionSync({
     kind: "requirement",
     id: requirementId,
-    scope,
-    poll: true,
+    projectId,
     enabled: !!requirementId,
+    poll: true,
   });
-  const traceQuery = useQuery(traceQueryOptions);
+  const [retried, setRetried] = React.useState(false);
+  const [retryError, setRetryError] = React.useState<unknown>(null);
+  const retryKeysRef = React.useRef<ReturnType<typeof createSplitRetryKeyStore> | null>(null);
+  if (!retryKeysRef.current) retryKeysRef.current = createSplitRetryKeyStore();
+
+  const activeEventId = traceQuery.data?.progress?.event_id ?? null;
 
   const retryMutation = useMutation({
-    mutationFn: (eventId: string) => client.retryEvent(eventId),
+    mutationFn: (eventId: string) =>
+      retrySplitEvent(client, eventId, {
+        keys: retryKeysRef.current ?? undefined,
+        wait: retryWait,
+        maxAttempts: retryMaxAttempts,
+      }),
     onSuccess: async () => {
       setRetried(true);
       setRetryError(null);
-      await queryClient.invalidateQueries({ queryKey: traceQueryOptions.queryKey });
+      await refresh();
     },
     onError: (err) => {
       setRetried(false);
@@ -110,15 +102,21 @@ export function SplitRequirementDevStatus({
     setRetryError(null);
   }, [requirementId]);
 
+  // One idempotency key per event id; drop keys from earlier failed events.
+  React.useEffect(() => {
+    retryKeysRef.current?.retainOnly(activeEventId);
+  }, [activeEventId]);
+
   if (!requirementId || traceQuery.isError || !traceQuery.data) return null;
   const trace = traceQuery.data;
   const progress = trace.progress;
-  const syncKey = splitSyncStatusKey(progress?.sync_status) ?? "unknown";
-  const retryable = splitProgressRetryable(progress);
-  const linked = splitTraceLinkedNodes(trace).filter(
+  const syncKey = phaseToSyncKey(phase);
+  const retryableEventId = splitProjectionFailureEventId(progress);
+  const linked = trace.nodes.filter(
     (node) => node.kind === "epic" || node.kind === "story",
   );
   const pending = retryMutation.isPending;
+  const refreshing = traceQuery.isFetching;
   const retryErrInfo = retryError ? splitErrorInfo(retryError) : null;
   const retryErrText =
     retryErrInfo && (retryErrInfo.status === 403 || retryErrInfo.code === "DENIED")
@@ -135,6 +133,7 @@ export function SplitRequirementDevStatus({
         className={cn("flex flex-col gap-4", className)}
         data-testid="split-dev-status"
         data-sync-status={syncKey}
+        data-projection-phase={phase}
       >
         <dl className="grid gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1">
@@ -151,7 +150,7 @@ export function SplitRequirementDevStatus({
             </dt>
             <dd data-testid="split-dev-status-value">
               {progress && progress.value ? (
-                <Badge variant={DEV_VARIANT[progress.value] ?? "neutral"}>
+                <Badge variant={splitDevStatusVariant(progress.value)}>
                   {devStatusValue(t, progress.value)}
                 </Badge>
               ) : (
@@ -173,26 +172,37 @@ export function SplitRequirementDevStatus({
             </dt>
             <dd className="flex flex-wrap items-center gap-2">
               <Badge
-                variant={SYNC_VARIANT[syncKey] ?? "neutral"}
+                variant={splitSyncVariant(progress?.sync_status)}
                 data-testid="split-sync-status"
               >
                 {progress
                   ? splitSyncStatusLabel(t, progress.sync_status)
                   : t(($) => $.sync.unknown)}
               </Badge>
-              {retryable && progress?.event_id ? (
+              {retryableEventId ? (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   disabled={pending}
                   data-testid="split-sync-retry"
-                  onClick={() => retryMutation.mutate(progress.event_id!)}
+                  onClick={() => retryMutation.mutate(retryableEventId)}
                 >
                   {pending ? <InlineSpinner /> : <RefreshCw className="size-4" />}
                   {pending ? t(($) => $.summary.retrying) : t(($) => $.summary.retry)}
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={refreshing}
+                data-testid="split-sync-refresh"
+                onClick={() => void refresh()}
+              >
+                <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />
+                {t(($) => $.summary.refresh)}
+              </Button>
             </dd>
           </div>
         </dl>
@@ -209,6 +219,34 @@ export function SplitRequirementDevStatus({
           <p className="text-caption text-muted-foreground" data-testid="split-sync-disabled">
             {t(($) => $.summary.disabledHint)}
           </p>
+        ) : null}
+        {phase === "failed" ? (
+          <Alert
+            variant="destructive"
+            data-testid="split-sync-failed"
+            data-event-id={progress?.event_id ?? undefined}
+          >
+            <AlertDescription>
+              <div className="flex flex-col gap-1">
+                <span>{t(($) => $.summary.failedHint)}</span>
+                {retryableEventId ? (
+                  <span className="text-caption" data-testid="split-sync-failed-event">
+                    {t(($) => $.summary.failedEvent, { eventId: retryableEventId })}
+                  </span>
+                ) : null}
+              </div>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {phase === "pending" ? (
+          <Alert data-testid="split-sync-pending">
+            <AlertDescription>{t(($) => $.summary.pendingHint)}</AlertDescription>
+          </Alert>
+        ) : null}
+        {recovered ? (
+          <Alert data-testid="split-sync-recovered">
+            <AlertDescription>{t(($) => $.summary.recovered)}</AlertDescription>
+          </Alert>
         ) : null}
         {retried ? (
           <Alert data-testid="split-sync-retried">
@@ -231,4 +269,19 @@ export function SplitRequirementDevStatus({
       </div>
     </CollabSection>
   );
+}
+
+function phaseToSyncKey(phase: string): string {
+  switch (phase) {
+    case "visible":
+      return "synced";
+    case "pending":
+      return "pending";
+    case "failed":
+      return "failed";
+    case "disabled":
+      return "disabled";
+    default:
+      return "unknown";
+  }
 }

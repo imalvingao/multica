@@ -648,4 +648,58 @@ describe("CollabRequirementsPage", () => {
       findCalls(server.calls, "GET", "/api/collab/v1/requirements"),
     ).toHaveLength(0);
   });
+
+  it("shows the read-only development status and a failure entry per requirement row", async () => {
+    server = installCollabServer((request) => {
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/requirements") {
+        return {
+          body: {
+            items: [
+              makeRequirement({
+                id: TEST_IDS.requirement,
+                title: "Requirement with failed sync",
+                allowed_actions: [],
+              }),
+            ],
+            next_cursor: null,
+            trace_id: "t5",
+          },
+        };
+      }
+      if (request.method === "GET" && request.url.pathname === "/api/collab/v1/split/trace") {
+        return {
+          body: {
+            nodes: [],
+            edges: [],
+            progress: {
+              value: "in_progress",
+              updated_at: "2026-12-31T08:00:00Z",
+              sync_status: "failed",
+              event_id: "evt-1",
+            },
+            next_cursor: null,
+          },
+        };
+      }
+      return undefined;
+    });
+    renderList();
+
+    const row = (await screen.findByText("Requirement with failed sync")).closest("tr")!;
+    expect(screen.getByRole("columnheader", { name: "Development status" })).toBeVisible();
+    const status = await within(row).findByTestId("split-list-status");
+    expect(status).toHaveAttribute("data-sync-status", "failed");
+    expect(within(row).getByTestId("split-list-dev-status")).toHaveTextContent("In progress");
+    expect(within(row).getByTestId("split-list-sync-status")).toHaveTextContent("Sync failed");
+    const entry = within(row).getByTestId("split-list-failure-entry");
+    expect(entry).toHaveTextContent("Sync failed · open to retry");
+    expect(entry.getAttribute("href")).toContain(TEST_IDS.requirement);
+    // The list indicator is read-only: no writes are issued for the trace.
+    expect(
+      server.calls.filter(
+        (call) =>
+          call.url.pathname.startsWith("/api/collab/v1/split") && call.method !== "GET",
+      ),
+    ).toHaveLength(0);
+  });
 });

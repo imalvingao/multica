@@ -1789,4 +1789,51 @@ describe("CollabTransitionDialog", () => {
       expect(call.url.pathname).toBe(DETAIL_PATH);
     }
   });
+
+  it("refreshes the requirement cache and reports recovery when a pending projection becomes visible", async () => {
+    const user = userEvent.setup();
+    let progress: Record<string, unknown> = {
+      value: "in_progress",
+      updated_at: "2026-12-31T09:00:00Z",
+      sync_status: "pending",
+      event_id: "evt-1",
+    };
+    server = installDetailServer({
+      requirement: { state: "in_development" },
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === "/api/collab/v1/split/trace") {
+          return { body: { nodes: [], edges: [], progress, next_cursor: null } };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const devStatus = await screen.findByTestId("split-dev-status");
+    expect(within(devStatus).getByTestId("split-sync-pending")).toBeVisible();
+    expect(within(devStatus).getByTestId("split-dev-status-value")).toHaveTextContent(
+      "In progress",
+    );
+    const detailCallsBefore = findCalls(server.calls, "GET", DETAIL_PATH).length;
+
+    progress = {
+      value: "done",
+      updated_at: "2026-12-31T09:05:00Z",
+      sync_status: "ok",
+      event_id: "evt-1",
+    };
+    await user.click(within(devStatus).getByTestId("split-sync-refresh"));
+
+    expect(await screen.findByTestId("split-sync-recovered")).toBeVisible();
+    expect(screen.getByTestId("split-dev-status-value")).toHaveTextContent("Done");
+    expect(screen.queryByTestId("split-sync-pending")).toBeNull();
+    // Recovery refreshes the collab caches, so the requirement detail is re-read.
+    await waitFor(() => {
+      expect(findCalls(server.calls, "GET", DETAIL_PATH).length).toBeGreaterThan(
+        detailCallsBefore,
+      );
+    });
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
+  });
 });

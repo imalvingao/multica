@@ -86,7 +86,12 @@
     "emptyHint": "L'état apparaîtra ici lorsque les éléments de développement liés signaleront leur progression.",
     "disabledHint": "La synchronisation de l'état de découpage est désactivée pour ce modèle. Les éléments liés ne mettront pas à jour l'état de développement.",
     "linkedTitle": "Éléments de développement liés",
-    "linkedEmpty": "Aucune épopée ou histoire liée pour le moment."
+    "linkedEmpty": "Aucune épopée ou histoire liée pour le moment.",
+    "refresh": "Actualiser",
+    "pendingHint": "Le statut de développement est en cours de mise à jour. Il sera généralement visible sous 30 secondes.",
+    "failedHint": "La dernière mise à jour du statut de développement a échoué. Consultez l’événement en échec et réessayez.",
+    "failedEvent": "Événement en échec : {{eventId}}",
+    "recovered": "Synchronisation rétablie. Le statut de développement est à jour."
   },
   "run": {
     "title": "Résumé d'exécution",
@@ -95,5 +100,8 @@
     "empty": "Aucun ticket ou exécution lié pour le moment.",
     "issuesTitle": "Tickets",
     "runsTitle": "Exécutions"
+  },
+  "list": {
+    "failureEntry": "Échec de synchronisation · ouvrir pour réessayer"
   }
 }

@@ -86,7 +86,12 @@
     "emptyHint": "关联的研发条目上报进度后，状态会显示在这里。",
     "disabledHint": "此模板已关闭拆分状态同步，关联条目不会更新研发状态。",
     "linkedTitle": "已关联的研发条目",
-    "linkedEmpty": "暂无已关联的史诗或故事。"
+    "linkedEmpty": "暂无已关联的史诗或故事。",
+    "refresh": "刷新",
+    "pendingHint": "研发状态正在更新，通常在 30 秒内可见。",
+    "failedHint": "最近一次研发状态更新失败，请查看失败事件并重试。",
+    "failedEvent": "失败事件：{{eventId}}",
+    "recovered": "同步已恢复，研发状态已更新。"
   },
   "run": {
     "title": "运行摘要",
@@ -95,5 +100,8 @@
     "empty": "暂无关联的 issue 或运行。",
     "issuesTitle": "Issue",
     "runsTitle": "运行"
+  },
+  "list": {
+    "failureEntry": "同步失败 · 打开处理"
   }
 }
