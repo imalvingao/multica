@@ -159,6 +159,27 @@ function noteRows(requirementId: string) {
   );
 }
 
+// Notice outbox rows are delivered asynchronously by the server worker after
+// commit, so their mutable delivery columns (status/attempt) can change between
+// two business snapshots. Wait until every notice row for this requirement has
+// left the active states before comparing full snapshots; webhook rows are not
+// drained in this environment and stay pending.
+async function waitForNoticeOutboxSettled(requirementId: string) {
+  if (!PG.container || !PG.database) return;
+  const rid = requirementId.replace(/[^0-9a-f-]/gi, "");
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const active = pgQuery(
+      `SELECT row_to_json(t) FROM (SELECT o.id, o.status FROM collab.outbox o JOIN collab.event e ON e.id=o.event_id WHERE e.stream='requirement:${rid}' AND o.destination LIKE 'notice:%' AND o.status IN ('pending','leased')) t`,
+    );
+    if (active.length === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`notice outbox rows did not settle for requirement ${rid}: ${JSON.stringify(active)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 type AuditRow = {
   id: string;
   action: string;
@@ -1064,12 +1085,165 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
     expect(toDevelopment.status, `transition to in_development: ${JSON.stringify(toDevelopment.body)}`).toBe(200);
     const reqAtDevelopment = toDevelopment.body.data as { state: string; rev: number };
     expect(reqAtDevelopment.state).toBe("in_development");
+
+    // T-03-C06 / contract §6.11 Stage gates: the pinned template requires a
+    // baseline_review gate (countersign_mode=all) before closing. The owner is
+    // the actual executor and is not in the reviewer roster, so separation of
+    // duties holds while reviewer1 and reviewer2 cast the two human pass votes.
+    const gateSubmitted = await rawRequest(
+      "owner",
+      "POST",
+      "/gates",
+      {
+        scope,
+        subject: { kind: "requirement", id: reqId },
+        stage: "baseline_review",
+        proof: { type: "file", ref: "baseline-review-proof-v1" },
+      },
+      { "Idempotency-Key": `t03b-gate-submit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+    );
+    expect(gateSubmitted.status, `submit baseline_review gate: ${JSON.stringify(gateSubmitted.body)}`).toBe(201);
+    const gateRecord = gateSubmitted.body.data as {
+      id: string;
+      rev: number;
+      status: string;
+      stage: string;
+      round: number;
+      submitted_by: string;
+      actual_executor_user_id: string;
+      roster: Array<{ role: string; users: string[]; mode: string }>;
+    };
+    expect(gateRecord).toMatchObject({
+      stage: "baseline_review",
+      round: 1,
+      rev: 1,
+      status: "pending",
+      submitted_by: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+      actual_executor_user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    });
+    expect(
+      gateRecord.roster.map((group) => ({ role: group.role, users: group.users, mode: group.mode })),
+    ).toEqual([
+      {
+        role: "reviewer",
+        users: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3"],
+        mode: "all",
+      },
+    ]);
+
+    type GateVoteResponseData = {
+      rev: number;
+      status: string;
+      result: string;
+      actual_checker: string;
+      separation_of_duties: boolean;
+      event_id: string;
+      gate: { rev: number; status: string; votes: unknown[] };
+    };
+    const voteGate = (actor: "reviewer1" | "reviewer2", rev: number, reason: string) =>
+      rawRequest(
+        actor,
+        "POST",
+        `/gates/${gateRecord.id}/vote`,
+        { result: "pass", reason },
+        {
+          "If-Match": String(rev),
+          "Idempotency-Key": `t03b-gate-vote-${actor}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        },
+      );
+    const firstGateVote = await voteGate("reviewer1", gateRecord.rev, "Reviewer one approves baseline review");
+    expect(firstGateVote.status, `reviewer1 baseline_review vote: ${JSON.stringify(firstGateVote.body)}`).toBe(200);
+    const firstGateVoteData = firstGateVote.body.data as GateVoteResponseData;
+    expect(firstGateVoteData).toMatchObject({
+      rev: 2,
+      status: "partially_passed",
+      result: "pass",
+      actual_checker: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+      separation_of_duties: true,
+    });
+    expect(firstGateVoteData.gate.status).toBe("partially_passed");
+    expect(firstGateVoteData.gate.votes).toHaveLength(1);
+    expect(firstGateVoteData.event_id).toBeTruthy();
+
+    const secondGateVote = await voteGate("reviewer2", firstGateVoteData.rev, "Reviewer two approves baseline review");
+    expect(secondGateVote.status, `reviewer2 baseline_review vote: ${JSON.stringify(secondGateVote.body)}`).toBe(200);
+    const secondGateVoteData = secondGateVote.body.data as GateVoteResponseData;
+    expect(secondGateVoteData).toMatchObject({
+      rev: 3,
+      status: "passed",
+      result: "pass",
+      actual_checker: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+      separation_of_duties: true,
+    });
+    expect(secondGateVoteData.gate.status).toBe("passed");
+    expect(secondGateVoteData.gate.votes).toHaveLength(2);
+    expect(secondGateVoteData.event_id).toBeTruthy();
+
+    const gateDetail = await rawRequest("owner", "GET", `/gates/${gateRecord.id}`, undefined);
+    expect(gateDetail.status, `read baseline_review gate: ${JSON.stringify(gateDetail.body)}`).toBe(200);
+    const gateDetailData = gateDetail.body.data as {
+      id: string;
+      stage: string;
+      round: number;
+      status: string;
+      rev: number;
+      actual_executor_user_id: string;
+    };
+    expect(gateDetailData).toMatchObject({
+      id: gateRecord.id,
+      stage: "baseline_review",
+      round: 1,
+      status: "passed",
+      rev: 3,
+      actual_executor_user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    });
+    evidence.c06_stage_gate = {
+      gate_id: gateRecord.id,
+      requirement_id: reqId,
+      stage: "baseline_review",
+      round: 1,
+      countersign_mode: "all",
+      submitted: {
+        id: gateRecord.id,
+        rev: 1,
+        status: "pending",
+        stage: gateRecord.stage,
+        round: gateRecord.round,
+        submitted_by: gateRecord.submitted_by,
+        actual_executor_user_id: gateRecord.actual_executor_user_id,
+        roster: gateRecord.roster,
+      },
+      votes: [
+        {
+          actor: "reviewer1",
+          rev: firstGateVoteData.rev,
+          status: firstGateVoteData.status,
+          result: firstGateVoteData.result,
+          actual_checker: firstGateVoteData.actual_checker,
+          separation_of_duties: firstGateVoteData.separation_of_duties,
+          event_id: firstGateVoteData.event_id,
+        },
+        {
+          actor: "reviewer2",
+          rev: secondGateVoteData.rev,
+          status: secondGateVoteData.status,
+          result: secondGateVoteData.result,
+          actual_checker: secondGateVoteData.actual_checker,
+          separation_of_duties: secondGateVoteData.separation_of_duties,
+          event_id: secondGateVoteData.event_id,
+        },
+      ],
+      final: gateDetailData,
+      precondition: "gate.passed before requirement transition in_development -> closed",
+    };
+
     const toClosed = await transition("closed", reqAtDevelopment.rev, "Closed after review");
     expect(toClosed.status, `transition to closed: ${JSON.stringify(toClosed.body)}`).toBe(200);
     const reqAtClosed = toClosed.body.data as { state: string; rev: number; current_baseline?: string | null };
     expect(reqAtClosed.state).toBe("closed");
     expect(reqAtClosed.current_baseline).toBe(baselineV2.id);
 
+    await waitForNoticeOutboxSettled(reqId);
     const dbBeforeIllegal = dbSnapshot(reqId);
     const notesBeforeIllegal = noteRows(reqId);
     const auditBeforeIllegal = auditRows(reqId);
@@ -1133,12 +1307,45 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       "demand.baseline.confirmed",
       "demand.requirement.transitioned",
       "demand.requirement.transitioned",
+      "gate.submitted",
+      "gate.partially_passed",
+      "gate.passed",
       "demand.requirement.transitioned",
     ]);
+    const gateTimelineEvents = eventsBeforeIllegal.filter((event) => String(event.type).startsWith("gate."));
+    expect(gateTimelineEvents).toHaveLength(3);
+    expect(gateTimelineEvents.map((event) => event.seq)).toEqual([6, 7, 8]);
+    expect(gateTimelineEvents[0]?.payload).toMatchObject({
+      gate_id: gateRecord.id,
+      stage: "baseline_review",
+      round: 1,
+      status: "pending",
+      submitted_by_kind: "user",
+      submitted_by_user: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+      actual_executor_user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    });
+    expect(gateTimelineEvents[1]?.id).toBe(firstGateVoteData.event_id);
+    expect(gateTimelineEvents[1]?.payload).toMatchObject({
+      gate_id: gateRecord.id,
+      stage: "baseline_review",
+      status: "partially_passed",
+      result: "pass",
+      actual_checker: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+      separation_of_duties: true,
+    });
+    expect(gateTimelineEvents[2]?.id).toBe(secondGateVoteData.event_id);
+    expect(gateTimelineEvents[2]?.payload).toMatchObject({
+      gate_id: gateRecord.id,
+      stage: "baseline_review",
+      status: "passed",
+      result: "pass",
+      actual_checker: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+      separation_of_duties: true,
+    });
     expect(eventsAfterReopen).toHaveLength(eventsBeforeIllegal.length + 1);
     const reopenEvent = eventsAfterReopen[eventsAfterReopen.length - 1];
     expect(reopenEvent?.type).toBe("demand.requirement.transitioned");
-    expect(reopenEvent?.seq).toBe(7);
+    expect(reopenEvent?.seq).toBe(10);
     expect(reopenEvent?.payload).toMatchObject({
       action: "transitioned",
       requirement_id: reqId,
@@ -1159,16 +1366,31 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       event_id: reopenEvent?.id,
       destination: "notice:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
     });
+    const gateEventIds = new Set(gateTimelineEvents.map((event) => event.id));
+    const gateOutboxRows = outboxBeforeReopen.filter((row) => gateEventIds.has(row.event_id));
+    expect(gateOutboxRows).toHaveLength(3);
+    expect(
+      gateOutboxRows.every(
+        (row) => row.destination === "webhook" && row.status === "pending" && row.attempt === 0,
+      ),
+    ).toBe(true);
     expect((dbAfterReopen as typeof dbBeforeIllegal).baselines).toHaveLength(3);
     evidence.c06_reopen = {
       path: [
         { from: reqBeforeC06.state, to: reqAtBaselineConfirmed.state, trace_id: toBaselineConfirmed.body.trace_id },
         { from: reqAtBaselineConfirmed.state, to: reqAtDevelopment.state, trace_id: toDevelopment.body.trace_id },
+        {
+          gate: "baseline_review",
+          gate_id: gateRecord.id,
+          status: gateDetailData.status,
+          rev: gateDetailData.rev,
+        },
         { from: reqAtDevelopment.state, to: reqAtClosed.state, trace_id: toClosed.body.trace_id },
         { from: reqAtClosed.state, to: reopenData.state, trace_id: reopenTraceId, reopen: true },
       ],
       requirement_before: reqBeforeC06,
       requirement_after: reqAfterReopen,
+      stage_gate: evidence.c06_stage_gate,
       illegal_edge: {
         from: "closed",
         to: "done",
@@ -1278,15 +1500,18 @@ describeReal("real /api/collab/v1 integration (T-03b)", () => {
       const mainEvents = mainEventsResult.items;
       const mainEventIds = mainEvents.map((event) => event.event_id);
       const expectedMainEventIds = eventsAfterReopen.map((event) => event.id as string);
-      expect(mainEventIds).toHaveLength(7);
+      expect(mainEventIds).toHaveLength(10);
       expect(new Set(mainEventIds)).toEqual(new Set(expectedMainEventIds));
-      expect(mainEvents.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(mainEvents.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       expect(mainEvents.map((event) => event.type)).toEqual([
         "demand.requirement.updated",
         "demand.baseline.confirmed",
         "demand.baseline.confirmed",
         "demand.requirement.transitioned",
         "demand.requirement.transitioned",
+        "gate.submitted",
+        "gate.partially_passed",
+        "gate.passed",
         "demand.requirement.transitioned",
         "demand.requirement.transitioned",
       ]);
