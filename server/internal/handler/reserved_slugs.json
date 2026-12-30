@@ -285,6 +285,7 @@
         "agents",
         "squads",
         "inbox",
+        "init",
         "my-issues",
         "views",
         "usage",

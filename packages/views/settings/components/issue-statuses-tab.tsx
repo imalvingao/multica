@@ -35,7 +35,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useAuthStore } from "@multica/core/auth";
 import { derivePRMergeStatus } from "@multica/core/github";
-import { useCurrentWorkspace } from "@multica/core/paths";
+import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { issueStatusArchiveConflictCount, createIssueStatusListStore } from "@multica/core/issue-statuses";
 import { baselineFromQuery } from "@multica/core/issue-views/baseline";
 import { IssueSurfaceWithStore } from "../../issues/surface/issue-surface";
@@ -115,7 +115,7 @@ import {
   SettingsReadOnlyNotice,
   SettingsTab,
 } from "./settings-layout";
-import { settingsHref } from "./settings-navigation";
+import { initHref } from "./settings-navigation";
 
 /**
  * Workspace issue status catalog management (MUL-6243).
@@ -188,7 +188,8 @@ export function IssueStatusesTab({
   // The status a merge moves issues to is set on the Code page (MUL-7726);
   // its row carries a badge linking there.
   const mergeTarget = derivePRMergeStatus(useCurrentWorkspace());
-  const mergeSettingsHref = settingsHref(navigation.pathname, navigation.searchParams, "code", {
+  const p = useWorkspacePaths();
+  const mergeSettingsHref = initHref(p.init(), navigation.searchParams, "code", {
     section: "pr-merge-status",
   });
 

@@ -20,7 +20,8 @@
     "collab_checks": "階段檢查",
     "collab_acceptances": "驗收",
     "collab": "需求協作",
-    "handovers": "交接管理"
+    "handovers": "交接管理",
+    "init": "初始化"
   },
   "tab": {
     "issue": "任務",
@@ -193,7 +194,8 @@
     "copy_workspace_link": "複製工作區連結",
     "workspace_meta_other": "{{slug}} · {{count}} 位成員",
     "docs": "知識庫",
-    "collab": "協同"
+    "collab": "協同",
+    "init": "初始化"
   },
   "bottom_bar": {
     "label": "狀態列",

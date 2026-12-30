@@ -771,7 +771,16 @@
     "search_empty": "Aucun paramètre correspondant",
     "search_results_one": "{{count}} résultat",
     "search_results_other": "{{count}} résultats",
-    "admin_only": "Seuls les propriétaires et administrateurs peuvent modifier ceci"
+    "admin_only": "Seuls les propriétaires et administrateurs peuvent modifier ceci",
+    "init": {
+      "title": "Configuration",
+      "groups": {
+        "integrations": "Intégrations et accès",
+        "device": "Cet appareil"
+      },
+      "reset_order": "Rétablir l’ordre par défaut",
+      "reorder_item": "Réorganiser {{name}}"
+    }
   },
   "plugins": {
     "title": "Plugins",

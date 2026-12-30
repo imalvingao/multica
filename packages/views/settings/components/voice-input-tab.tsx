@@ -12,6 +12,7 @@ import {
 } from "@multica/ui/components/ui/select";
 import { Switch } from "@multica/ui/components/ui/switch";
 import { cn } from "@multica/ui/lib/utils";
+import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import { useShortcut } from "@multica/core/shortcuts";
 import { isImeComposing } from "@multica/core/utils";
 import {
@@ -128,9 +129,15 @@ function ShortcutRow() {
   const { t } = useT("settings");
   const shortcut = useShortcut("voiceInput");
   const navigation = useOptionalNavigation();
-  const href = navigation
-    ? settingsHref(navigation.pathname, navigation.searchParams, "shortcuts")
-    : "?tab=shortcuts";
+  const slug = useWorkspaceSlug();
+  const href =
+    navigation && slug
+      ? settingsHref(
+          paths.workspace(slug).settings(),
+          navigation.searchParams,
+          "shortcuts",
+        )
+      : "?tab=shortcuts";
   return (
     <SettingsRow
       anchor="voice-shortcut"

@@ -20,7 +20,8 @@
     "collab_checks": "阶段检查",
     "collab_acceptances": "验收",
     "collab": "需求协作",
-    "handovers": "交接管理"
+    "handovers": "交接管理",
+    "init": "初始化"
   },
   "tab": {
     "issue": "任务",
@@ -193,7 +194,8 @@
     "copy_workspace_link": "复制工作区链接",
     "workspace_meta_other": "{{slug}} · {{count}} 位成员",
     "docs": "知识库",
-    "collab": "协同"
+    "collab": "协同",
+    "init": "初始化"
   },
   "bottom_bar": {
     "label": "状态栏",

@@ -161,11 +161,19 @@ export function useSettingsSearch(
 ): Scored<PaletteSettingHit>[] {
   const wsId = useWorkspaceId();
   const { role } = useCurrentMember(wsId);
-  const { tabs, tabByValue } = useVisibleSettingsTabs({ isGuest: role === "guest" });
-  const index = useSettingsSearchIndex(tabs, { role });
+  const { tabs, tabByValue, initTabs, initTabByValue } = useVisibleSettingsTabs({
+    isGuest: role === "guest",
+  });
+  const allTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
+  const allTabByValue = useMemo(() => {
+    const map = new Map(tabByValue);
+    for (const [value, tab] of initTabByValue) map.set(value, tab);
+    return map;
+  }, [tabByValue, initTabByValue]);
+  const index = useSettingsSearchIndex(allTabs, { role });
 
   return useMemo(() => {
     if (!active || !query) return EMPTY_SETTINGS_HITS;
-    return rankSettingsForPalette(index, tabByValue, query);
-  }, [active, index, query, tabByValue]);
+    return rankSettingsForPalette(index, allTabByValue, query);
+  }, [active, index, query, allTabByValue]);
 }

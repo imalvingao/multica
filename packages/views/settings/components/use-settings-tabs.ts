@@ -29,6 +29,7 @@ import {
   BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   PLUGINS_V1_FLAG,
 } from "@multica/core/feature-flags";
+import type { InitMenuGroupKey } from "@multica/core/navigation";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import {
   getSecretScanningExtension,
@@ -75,6 +76,12 @@ export interface VisibleSettingsTab extends SettingsTabMeta {
   scopeLabel: string;
   /** Short scope heading ("Personal" / "Workspace" / "This device"). */
   scopeNavLabel: string;
+}
+
+export interface InitSettingsGroupMeta {
+  key: InitMenuGroupKey;
+  label: string;
+  entries: VisibleSettingsTab[];
 }
 
 export interface UseVisibleSettingsTabsOptions {
@@ -128,6 +135,9 @@ export function useVisibleSettingsTabs({
   groups: SettingsScopeGroupMeta[];
   tabs: VisibleSettingsTab[];
   tabByValue: ReadonlyMap<string, VisibleSettingsTab>;
+  initGroups: InitSettingsGroupMeta[];
+  initTabs: VisibleSettingsTab[];
+  initTabByValue: ReadonlyMap<string, VisibleSettingsTab>;
 } {
   const { t } = useT("settings");
   const workspace = useCurrentWorkspace();
@@ -192,7 +202,6 @@ export function useVisibleSettingsTabs({
               entry("appearance", t(($) => $.page.tabs.appearance), Palette),
               entry("notifications", t(($) => $.page.tabs.notifications), Bell),
               entry("shortcuts", t(($) => $.page.tabs.shortcuts), Keyboard),
-              entry("access", t(($) => $.page.tabs.access), Plug),
             ],
           },
         ],
@@ -246,41 +255,8 @@ export function useVisibleSettingsTabs({
               }),
             ],
           },
-          {
-            key: "connections",
-            label: t(($) => $.page.groups.connections),
-            entries: [
-              entry("code", t(($) => $.page.tabs.code), FolderGit2, {
-                adminOnly: true,
-              }),
-              entry(
-                "channels",
-                t(($) => $.page.tabs.channels),
-                MessagesSquare,
-              ),
-              entry("mcp", t(($) => $.page.tabs.mcp), Server, {
-                adminOnly: true,
-              }),
-              ...(pluginsEnabled
-                ? [
-                    entry("plugins", t(($) => $.page.tabs.plugins), Blocks, {
-                      adminOnly: true,
-                    }),
-                  ]
-                : []),
-            ],
-          },
         ],
       },
-      ...(deviceEntries.length > 0
-        ? [
-            {
-              key: "device" as const,
-              label: t(($) => $.page.groups.device),
-              subgroups: [{ key: "device", entries: deviceEntries }],
-            },
-          ]
-        : []),
     ];
 
     const groups = isGuest
@@ -303,7 +279,92 @@ export function useVisibleSettingsTabs({
         }
       }
     }
-    return { groups, tabs, tabByValue };
+
+    // The Setup page aggregates system integration and device settings.
+    // Workspace-scoped entries stay hidden from guests; Developer access is
+    // personal and remains available to them.
+    const integrationsLabel = t(($) => $.page.init.groups.integrations);
+    const deviceLabel = t(($) => $.page.init.groups.device);
+    const personalLabel = t(($) => $.page.groups.personal);
+    const integrationEntries: VisibleSettingsTab[] = [];
+    if (!isGuest) {
+      integrationEntries.push(
+        {
+          ...entry("code", t(($) => $.page.tabs.code), FolderGit2, {
+            adminOnly: true,
+          }),
+          scopeKey: "workspace",
+          scopeLabel: workspaceName,
+          scopeNavLabel: integrationsLabel,
+        },
+        {
+          ...entry(
+            "channels",
+            t(($) => $.page.tabs.channels),
+            MessagesSquare,
+          ),
+          scopeKey: "workspace",
+          scopeLabel: workspaceName,
+          scopeNavLabel: integrationsLabel,
+        },
+        {
+          ...entry("mcp", t(($) => $.page.tabs.mcp), Server, {
+            adminOnly: true,
+          }),
+          scopeKey: "workspace",
+          scopeLabel: workspaceName,
+          scopeNavLabel: integrationsLabel,
+        },
+      );
+      if (pluginsEnabled) {
+        integrationEntries.push({
+          ...entry("plugins", t(($) => $.page.tabs.plugins), Blocks, {
+            adminOnly: true,
+          }),
+          scopeKey: "workspace",
+          scopeLabel: workspaceName,
+          scopeNavLabel: integrationsLabel,
+        });
+      }
+    }
+    integrationEntries.push({
+      ...entry("access", t(($) => $.page.tabs.access), Plug),
+      scopeKey: "personal",
+      scopeLabel: personalLabel,
+      scopeNavLabel: integrationsLabel,
+    });
+    const initGroups: InitSettingsGroupMeta[] = [
+      {
+        key: "integrations",
+        label: integrationsLabel,
+        entries: integrationEntries,
+      },
+      ...(deviceEntries.length > 0
+        ? [
+            {
+              key: "device" as const,
+              label: deviceLabel,
+              entries: deviceEntries.map(
+                (item): VisibleSettingsTab => ({
+                  ...item,
+                  scopeKey: "device",
+                  scopeLabel: deviceLabel,
+                  scopeNavLabel: deviceLabel,
+                }),
+              ),
+            },
+          ]
+        : []),
+    ];
+    const initTabs: VisibleSettingsTab[] = [];
+    const initTabByValue = new Map<string, VisibleSettingsTab>();
+    for (const group of initGroups) {
+      for (const item of group.entries) {
+        initTabs.push(item);
+        initTabByValue.set(item.value, item);
+      }
+    }
+    return { groups, tabs, tabByValue, initGroups, initTabs, initTabByValue };
   }, [
     billingEnabled,
     desktopDeviceTabs,

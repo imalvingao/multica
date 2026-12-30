@@ -20,7 +20,8 @@
     "collab_checks": "Stage checks",
     "collab_acceptances": "Acceptances",
     "collab": "Demand collaboration",
-    "handovers": "Handovers"
+    "handovers": "Handovers",
+    "init": "Setup"
   },
   "tab": {
     "issue": "Issue",
@@ -196,7 +197,8 @@
     "workspace_meta_one": "{{slug}} · {{count}} member",
     "workspace_meta_other": "{{slug}} · {{count}} members",
     "docs": "Docs",
-    "collab": "Collab"
+    "collab": "Collab",
+    "init": "Setup"
   },
   "bottom_bar": {
     "label": "Status bar",

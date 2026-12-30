@@ -764,7 +764,16 @@
     "search_clear": "清除搜尋",
     "search_empty": "沒有匹配的設定",
     "search_results_other": "{{count}} 個結果",
-    "admin_only": "只有所有者和管理員可以修改"
+    "admin_only": "只有所有者和管理員可以修改",
+    "init": {
+      "title": "初始化",
+      "groups": {
+        "integrations": "整合 / 接入",
+        "device": "本裝置"
+      },
+      "reset_order": "恢復預設順序",
+      "reorder_item": "拖曳排序 {{name}}"
+    }
   },
   "plugins": {
     "title": "外掛",

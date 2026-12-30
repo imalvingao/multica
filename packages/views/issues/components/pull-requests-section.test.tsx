@@ -45,7 +45,7 @@ vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 let mockWorkspaceSettings: Record<string, unknown> = {};
 vi.mock("@multica/core/paths", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/paths")>()),
-  useWorkspacePaths: () => ({ settings: () => "/acme/settings" }),
+  useWorkspacePaths: () => ({ settings: () => "/acme/settings", init: () => "/acme/init" }),
   useCurrentWorkspace: () => ({ id: "ws-1", slug: "acme", settings: mockWorkspaceSettings }),
 }));
 
@@ -194,7 +194,7 @@ describe("PullRequestsSection (MUL-7429)", () => {
     renderSection();
     fireEvent.click(await screen.findByRole("button", { name: "Pull request automation" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "PR merge settings" }));
-    expect(navigatePush).toHaveBeenCalledWith("/acme/settings?tab=code");
+    expect(navigatePush).toHaveBeenCalledWith("/acme/init?tab=code");
   });
 
   it("offers only the settings link while the workspace leaves status alone", async () => {

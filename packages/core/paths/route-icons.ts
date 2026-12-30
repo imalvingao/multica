@@ -37,6 +37,7 @@ export type RouteIconName =
   | "BookOpenText"
   | "Plug"
   | "Settings"
+  | "SlidersHorizontal"
   | "File"
   | "FileText"
   | "FileImage"
@@ -66,7 +67,8 @@ export type NavLabelKey =
   | "skills"
   | "apps"
   | "handovers"
-  | "settings";
+  | "settings"
+  | "init";
 
 /** Stable identifier for each workspace navigation page. */
 export type WorkspacePageKey =
@@ -87,7 +89,8 @@ export type WorkspacePageKey =
   | "skills"
   | "apps"
   | "handovers"
-  | "settings";
+  | "settings"
+  | "init";
 
 export interface WorkspacePage {
   /** Route segment at index 1 of `/{slug}/{segment}/...`. */
@@ -121,6 +124,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   apps: { segment: "apps", icon: "Plug", navKey: "apps" },
   handovers: { segment: "handovers", icon: "ArrowLeftRight", navKey: "handovers" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },
+  init: { segment: "init", icon: "SlidersHorizontal", navKey: "init" },
 };
 
 /** Reverse lookup: route segment → page key. */

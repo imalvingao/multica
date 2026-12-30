@@ -26,9 +26,6 @@ vi.mock("./panels/team-panel", () => ({ TeamPanel: () => <div data-testid="team-
 vi.mock("./panels/autopilots-panel", () => ({
   AutopilotsPanel: () => <div data-testid="autopilots-panel" />,
 }));
-vi.mock("../collab/collab-nav", () => ({
-  CollabNavPanel: () => <div data-testid="collab-panel" />,
-}));
 vi.mock("./panels/list-space-peeks", () => ({
   ChatPeek: () => <div data-testid="chat-peek" />,
 }));
@@ -84,10 +81,16 @@ describe("SpacePanel", () => {
     expect(screen.getByTestId("work-panel")).toBeInTheDocument();
   });
 
-  it("renders the collab navigation panel for collab routes", () => {
+  it("renders no vertical panel for collab routes, whose tabs are horizontal", () => {
     navigation.pathname = "/acme/collab/sync";
     renderPanel();
-    expect(screen.getByTestId("collab-panel")).toBeInTheDocument();
+    expect(panel()).toBeNull();
+  });
+
+  it("renders no vertical panel for the Setup page", () => {
+    navigation.pathname = "/acme/init";
+    renderPanel();
+    expect(panel()).toBeNull();
   });
 
   it("collapses from a click on its edge and keeps its content out of reach", () => {

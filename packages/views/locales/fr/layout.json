@@ -20,7 +20,8 @@
     "collab_checks": "Contrôles d'étape",
     "collab_acceptances": "Acceptations",
     "collab": "Collaboration sur la demande",
-    "handovers": "Transferts"
+    "handovers": "Transferts",
+    "init": "Configuration"
   },
   "tab": {
     "issue": "Tâche",
@@ -196,7 +197,8 @@
     "workspace_meta_one": "{{slug}} · {{count}} membre",
     "workspace_meta_other": "{{slug}} · {{count}} membres",
     "docs": "Docs",
-    "collab": "Collab."
+    "collab": "Collab.",
+    "init": "Config."
   },
   "bottom_bar": {
     "label": "Barre d'état",

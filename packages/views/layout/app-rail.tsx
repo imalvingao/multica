@@ -483,6 +483,12 @@ export function AppRail({
       fullLabel: t(($) => $.nav.autopilots),
       shortcutAction: "goAutopilots",
     },
+    init: {
+      href: p.init(),
+      icon: routeIconForPath(p.init()),
+      label: t(($) => $.rail.init),
+      fullLabel: t(($) => $.nav.init),
+    },
   };
 
   // The 28px workspace tile is centred on the card's 48px header band, so it
@@ -542,6 +548,19 @@ export function AppRail({
             </ul>
           </SortableContext>
         </DndContext>
+      )}
+      {!isLoading && guest && (
+        <ul className={cn("flex flex-col items-center", showLabels ? "gap-0.5" : "gap-1.5")}>
+          <li data-rail-item="init" className="relative rounded-rail-item">
+            <RailSpaceLink
+              space="init"
+              {...items.init}
+              href={shell?.spaceHref("init", items.init.href) ?? items.init.href}
+              active={space === "init"}
+              showLabel={showLabels}
+            />
+          </li>
+        </ul>
       )}
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
         {footerSlot}

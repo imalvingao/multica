@@ -192,6 +192,7 @@ vi.mock("@multica/core/paths", () => ({
     collabTemplates: () => "/acme/collab/templates",
     collabChecks: () => "/acme/collab/checks",
     collabAcceptances: () => "/acme/collab/acceptances",
+    init: () => "/acme/init",
     handovers: () => "/acme/handovers",
     settings: () => "/acme/settings",
     runtimes: () => "/acme/runtimes",
@@ -612,9 +613,6 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
     const issueEntries = [
       { value: "workflows", label: "Workflows & statuses", icon: () => null },
     ];
-    const connectionEntries = [
-      { value: "code", label: "Code", icon: () => null },
-    ];
     const tabs = [
       ...personalEntries.map((e) => ({
         ...e,
@@ -623,7 +621,7 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
         scopeNavLabel: "Personal",
       })),
       ...(!isGuest
-        ? [...workspaceEntries, ...issueEntries, ...connectionEntries].map((e) => ({
+        ? [...workspaceEntries, ...issueEntries].map((e) => ({
             ...e,
             scopeKey: "workspace" as const,
             scopeLabel: "Acme",
@@ -647,7 +645,6 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
                 subgroups: [
                   { key: "workspace", entries: workspaceEntries },
                   { key: "issues", label: "Issue customization", entries: issueEntries },
-                  { key: "connections", label: "Integrations", entries: connectionEntries },
                 ],
               },
             ]
@@ -655,6 +652,9 @@ vi.mock("../settings/components/use-settings-tabs", () => ({
       ],
       tabs,
       tabByValue: new Map(tabs.map((tab) => [tab.value, tab])),
+      initGroups: [],
+      initTabs: [],
+      initTabByValue: new Map(),
     };
   },
 }));
@@ -808,7 +808,9 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
     const topNavLinks = Array.from(
       container.querySelectorAll('[data-slot="v1-top-global-nav"] a'),
     ).map((el) => el.textContent?.trim());
-    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]);
+    expect(topNavLinks).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]);
+    // Collab destinations live in the horizontal collab nav, never repeated here.
+    expect(container.querySelectorAll("[data-collab-destination]")).toHaveLength(0);
 
     // Sections inside scroll nav: Agents, Projects, Issues — NO Workbench section anywhere
     const scrollSections = Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -959,7 +961,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Requirement templates", "Stage checks", "Acceptances"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Setup"]),
     );
 
     // Hide Issues section via switch
@@ -1004,7 +1006,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
         Array.from(container.querySelectorAll('[data-slot="v1-top-global-nav"] a')).map((el) =>
           el.textContent?.trim(),
         ),
-      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Requirement templates", "Stage checks", "Acceptances"]),
+      ).toEqual(["Inbox", "Chat", "Demand collaboration", "Handovers", "Docs", "Automation", "Setup"]),
     );
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) =>
@@ -1071,9 +1073,7 @@ describe("V1Sidebar (Plan 1: dynamic/static separation + independent Issues sect
       ["Handovers", "/acme/handovers"],
       ["Docs", "/acme/docs"],
       ["Automation", "/acme/autopilots"],
-      ["Requirement templates", "/acme/collab/templates"],
-      ["Stage checks", "/acme/collab/checks"],
-      ["Acceptances", "/acme/collab/acceptances"],
+      ["Setup", "/acme/init"],
     ]);
     expect(
       Array.from(container.querySelectorAll("nav section")).map((el) => el.getAttribute("aria-label")),

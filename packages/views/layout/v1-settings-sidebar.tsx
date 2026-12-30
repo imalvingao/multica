@@ -29,14 +29,14 @@ import { useViewerAppsOverview } from "../common/use-viewer-apps-overview";
 import { useT } from "../i18n";
 import { AppLink, useNavigation } from "../navigation";
 import { HighlightText } from "../search/highlight-text";
-import { resolveSettingsLocation, settingsHref } from "../settings/components/settings-navigation";
+import { initHref, resolveSettingsLocation, settingsHref } from "../settings/components/settings-navigation";
 import { searchSettings, type SettingsSearchEntry } from "../settings/components/settings-search";
 import { useSettingsSearchIndex } from "../settings/components/use-settings-search-index";
 import { useVisibleSettingsTabs } from "../settings/components/use-settings-tabs";
 import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { isPathWithin } from "./panel-nav";
 import { useOwnOfflineRunsAlert } from "./panels/team-status";
-import { useV1SidebarStore } from "@multica/core/navigation";
+import { isInitSettingsTab, useV1SidebarStore } from "@multica/core/navigation";
 
 interface SettingsNavRow {
   id: string;
@@ -99,7 +99,18 @@ export function V1SettingsSidebar({
     groups: visibleGroups,
     tabs: visibleTabs = [],
     tabByValue = new Map(),
+    initTabs = [],
+    initTabByValue = new Map(),
   } = useVisibleSettingsTabs({ isGuest });
+  const searchTabs = useMemo(
+    () => [...visibleTabs, ...initTabs],
+    [visibleTabs, initTabs],
+  );
+  const searchTabByValue = useMemo(() => {
+    const map = new Map(tabByValue);
+    for (const [value, tab] of initTabByValue) map.set(value, tab);
+    return map;
+  }, [tabByValue, initTabByValue]);
   const lastWorkspacePath = useV1SidebarStore((s) => (wsId ? s.lastWorkspacePath[wsId] : undefined));
   const backHref = lastWorkspacePath || p.issues();
 
@@ -358,7 +369,7 @@ export function V1SettingsSidebar({
     [consolidatedRoutes],
   );
 
-  const settingsIndex = useSettingsSearchIndex(visibleTabs, { role });
+  const settingsIndex = useSettingsSearchIndex(searchTabs, { role });
   const combinedSearchIndex = useMemo<SettingsSearchEntry[]>(() => {
     const routeEntries: SettingsSearchEntry[] = consolidatedRoutes.map((route) => ({
       tab: route.tab,
@@ -382,15 +393,20 @@ export function V1SettingsSidebar({
       navigation.push(route.href);
       return;
     }
+    const detail = {
+      section: result.anchor,
+      integration: result.integration,
+    };
+    if (isInitSettingsTab(result.tab)) {
+      navigation.push(initHref(p.init(), new URLSearchParams(), result.tab, detail));
+      return;
+    }
     navigation.push(
       settingsHref(
         p.settings(),
         onSettingsRoute ? searchParams : new URLSearchParams(),
         result.tab,
-        {
-          section: result.anchor,
-          integration: result.integration,
-        },
+        detail,
       ),
     );
   };
@@ -490,7 +506,7 @@ export function V1SettingsSidebar({
             >
               {results.map((result, position) => {
                 const route = consolidatedByTab.get(result.tab);
-                const page = route ? undefined : tabByValue.get(result.tab);
+                const page = route ? undefined : searchTabByValue.get(result.tab);
                 const path = route
                   ? route.scopeLabel
                   : [page?.scopeLabel, result.anchor || result.integration ? page?.label : null]

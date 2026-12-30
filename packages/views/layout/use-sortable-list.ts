@@ -44,27 +44,33 @@ export function useHeldOrder<Id extends string>(ids: Id[]) {
 export function useSortableRow(id: string) {
   const sortable = useSortable({ id });
   const { node, isDragging, transform } = sortable;
-  // Where the drag last drew the row. `offsetTop` ignores transforms, so it is
-  // read once per drag, not on every move.
-  const drag = useRef<{ top: number; x: number; y: number } | null>(null);
+  // Where the drag last drew the row. `offsetLeft`/`offsetTop` ignore
+  // transforms, so they are read once per drag, not on every move.
+  const drag = useRef<{ left: number; top: number; x: number; y: number } | null>(null);
 
   useLayoutEffect(() => {
     const row = node.current;
     if (!row) return;
     if (isDragging) {
-      const top = drag.current?.top ?? row.offsetTop;
-      drag.current = { top, x: transform?.x ?? 0, y: transform?.y ?? 0 };
+      const offset = drag.current ?? { left: row.offsetLeft, top: row.offsetTop };
+      drag.current = {
+        left: offset.left,
+        top: offset.top,
+        x: transform?.x ?? 0,
+        y: transform?.y ?? 0,
+      };
       return;
     }
     const from = drag.current;
     if (!from) return;
     drag.current = null;
+    const x = from.left + from.x - row.offsetLeft;
     const y = from.top + from.y - row.offsetTop;
-    if ((!from.x && !y) || prefersReducedMotion() || typeof row.animate !== "function") return;
+    if ((!x && !y) || prefersReducedMotion() || typeof row.animate !== "function") return;
     row.animate(
       [
         // Above the rows it crosses, as it was during the drag.
-        { transform: `translate3d(${from.x}px, ${y}px, 0)`, zIndex: 10 },
+        { transform: `translate3d(${x}px, ${y}px, 0)`, zIndex: 10 },
         { transform: "none", zIndex: 10 },
       ],
       { duration: UI_MOTION_DURATION.fast * 1000, easing: UI_EASE_OUT_CSS },

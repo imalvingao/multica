@@ -18,7 +18,7 @@ const navigatePush = vi.hoisted(() => vi.fn());
 const updateWorkspace = vi.hoisted(() => vi.fn());
 let workspaceSettings: Record<string, unknown> = {};
 vi.mock("@multica/core/paths", () => ({
-  useWorkspacePaths: () => ({ issues: () => "/dev/issues" }),
+  useWorkspacePaths: () => ({ issues: () => "/dev/issues", init: () => "/acme/init" }),
   useCurrentWorkspace: () => ({ id: "ws-1", settings: workspaceSettings }),
 }));
 vi.mock("@multica/core/api", async (importOriginal) => ({
@@ -138,7 +138,7 @@ describe("IssueStatusesTab", () => {
       catalog = [BUILT_IN_DONE, QA];
       render(<IssueStatusesTab />);
       expect(screen.getAllByText(en.issue_statuses.pr_auto_complete_badge)).toHaveLength(1);
-      expect(badgeLink()?.getAttribute("href")).toBe("/acme/settings?tab=code&section=pr-merge-status");
+      expect(badgeLink()?.getAttribute("href")).toBe("/acme/init?tab=code&section=pr-merge-status");
       expect(badgeLink()?.closest(".group\\/row")).toHaveTextContent(en.issue_statuses.built_in_descriptions.done);
     });
 

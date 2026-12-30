@@ -17,7 +17,7 @@ export {
 } from "./acceptances-page";
 export type { CollabAcceptancesPageProps } from "./acceptances-page";
 
-export { CollabNav, CollabNavPanel, CollabShell } from "./collab-nav";
+export { CollabNav, CollabShell } from "./collab-nav";
 export { CollabSyncRouteView } from "./t06/sync-route";
 export { CollabHistoryRouteView } from "./t06/history-route";
 export { CollabHistoryPage, CollabAuditPage, CollabContextPage } from "./t06/pages";

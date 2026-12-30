@@ -20,7 +20,8 @@
     "collab_checks": "Проверки этапов",
     "collab_acceptances": "Приёмки",
     "collab": "Совместная работа с требованиями",
-    "handovers": "Передачи"
+    "handovers": "Передачи",
+    "init": "Настройка"
   },
   "tab": {
     "issue": "Задача",
@@ -105,7 +106,8 @@
     "workspace_meta_many": "{{slug}} · {{count}} участников",
     "workspace_meta_other": "{{slug}} · {{count}} участника",
     "docs": "Доки",
-    "collab": "Совм."
+    "collab": "Совм.",
+    "init": "Настр."
   },
   "bottom_bar": {
     "label": "Строка состояния",

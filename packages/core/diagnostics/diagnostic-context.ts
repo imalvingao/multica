@@ -124,6 +124,7 @@ const WORKSPACE_ROUTES: readonly RoutePattern[] = [
   ["apps"],
   ["apps", ":id"],
   ["settings"],
+  ["init"],
   ["attachments", ":id", "preview"],
 ];
 

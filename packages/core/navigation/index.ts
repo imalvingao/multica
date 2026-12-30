@@ -1,6 +1,22 @@
 export { useNavigationStore } from "./store";
 export { resolveRailOrder, useRailOrderStore } from "./rail-order-store";
 export {
+  INIT_MENU_DEVICE_TABS,
+  INIT_MENU_GROUP_ORDER,
+  INIT_MENU_GROUP_TABS,
+  INIT_MENU_INTEGRATION_TABS,
+  INIT_SETTINGS_TAB_VALUES,
+  hasCustomInitMenuOrder,
+  isInitMenuGroupKey,
+  isInitSettingsTab,
+  mergeVisibleInitOrder,
+  resolveInitGroupOrder,
+  resolveInitMenuOrder,
+  useInitMenuOrderStore,
+  type InitMenuGroupKey,
+  type InitMenuOrder,
+} from "./init-order-store";
+export {
   DEFAULT_V1_SECTION_ORDER,
   DEFAULT_V1_SIDEBAR_PREFS,
   V1_SIDEBAR_AGENTS_ENABLED,

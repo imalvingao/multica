@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import {
+  InitPage,
   SettingsPage,
   useDesktopDeviceSettingsTabs,
   type DesktopSettingsTabValue,
@@ -20,9 +21,9 @@ const DESKTOP_TAB_CONTENT: Record<DesktopSettingsTabValue, ReactNode> = {
  * tab metadata so `SettingsPage` and `⌘K` stay in lockstep. Lives in its own
  * module so the route table can load it lazily together with the settings views.
  */
-export function DesktopSettingsRoute() {
+function useDesktopExtraDeviceTabs(): ExtraSettingsTab[] {
   const deviceTabs = useDesktopDeviceSettingsTabs();
-  const extraDeviceTabs = useMemo<ExtraSettingsTab[]>(
+  return useMemo<ExtraSettingsTab[]>(
     () =>
       deviceTabs.map((tab) => ({
         ...tab,
@@ -30,5 +31,14 @@ export function DesktopSettingsRoute() {
       })),
     [deviceTabs],
   );
+}
+
+export function DesktopSettingsRoute() {
+  const extraDeviceTabs = useDesktopExtraDeviceTabs();
   return <SettingsPage extraDeviceTabs={extraDeviceTabs} />;
+}
+
+export function DesktopInitRoute() {
+  const extraDeviceTabs = useDesktopExtraDeviceTabs();
+  return <InitPage extraDeviceTabs={extraDeviceTabs} />;
 }

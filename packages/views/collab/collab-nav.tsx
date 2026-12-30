@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { Layers } from "@multica/ui/icons";
 import {
   COLLAB_NAV_DESTINATIONS,
   activeCollabDestination,
@@ -12,13 +11,7 @@ import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../i18n";
 import { AppLink, useOptionalNavigation } from "../navigation";
 import { CollapsedNavTrigger } from "../layout/page-header";
-import {
-  PANEL_ROW_CLASS,
-  PanelBody,
-  PanelHeader,
-  panelRowAnchor,
-  panelRowStateClass,
-} from "../layout/panel-nav";
+import { panelRowAnchor } from "../layout/panel-nav";
 
 type LooseI18n = {
   t: (key: string, options?: Record<string, unknown>) => string;
@@ -130,46 +123,6 @@ export function CollabNav() {
         );
       })}
     </nav>
-  );
-}
-
-/** The collab space panel shown in the classic app shell. */
-export function CollabNavPanel() {
-  const { t } = useT("collab_t06");
-  const label = useCollabLabel();
-  const slug = useCollabSlug();
-  const activeKey = useActiveCollabKey();
-  return (
-    <>
-      <PanelHeader title={t(($) => $.nav.label)} />
-      <PanelBody>
-        <ul className="space-y-px px-2 pt-1">
-          {COLLAB_NAV_DESTINATIONS.map((destination) => {
-            const active = destination.key === activeKey;
-            return (
-              <li key={destination.key}>
-                <CollabDestinationLink
-                  destination={destination}
-                  slug={slug}
-                  active={active}
-                  label={label(destination.labelKey)}
-                  icon={
-                    <Layers
-                      aria-hidden="true"
-                      className={cn(
-                        "size-[15px] shrink-0",
-                        active ? "text-foreground" : "text-muted-foreground",
-                      )}
-                    />
-                  }
-                  className={cn(PANEL_ROW_CLASS, panelRowStateClass(active))}
-                />
-              </li>
-            );
-          })}
-        </ul>
-      </PanelBody>
-    </>
   );
 }
 

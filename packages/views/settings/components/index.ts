@@ -1,4 +1,6 @@
 export { SettingsPage } from "./settings-page";
+export { InitPage } from "./init-page";
+export type { InitPageProps } from "./init-page";
 export type { ExtraSettingsTab } from "./settings-page";
 export {
   useDesktopDeviceSettingsTabs,
