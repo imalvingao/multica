@@ -34,6 +34,7 @@ import ruCollabT07 from "./ru/collab_t07.json";
 import ruCollabT08 from "./ru/collab_t08.json";
 import ruCollabT10 from "./ru/collab_t10.json";
 import ruHandovers from "./ru/handovers.json";
+import ruCollabSplit from "./ru/collab_split.json";
 
 const resources: LocaleResources = {
   docs: ruDocs,
@@ -71,6 +72,7 @@ const resources: LocaleResources = {
   collab_t08: ruCollabT08,
   collab_t10: ruCollabT10,
   handovers: ruHandovers,
+  collab_split: ruCollabSplit,
 };
 
 export default resources;

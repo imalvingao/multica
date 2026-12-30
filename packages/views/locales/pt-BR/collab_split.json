@@ -1,0 +1,26 @@
+{
+  "entry": {
+    "appendSubIssues": "Adicionar subissues com IA",
+    "createEpic": "Criar épicos com IA",
+    "createMainIssue": "Criar issue principal com IA",
+    "createStory": "Criar histórias com IA"
+  },
+  "blocker": {
+    "alreadyLinked": "Esta origem já está vinculada a outro item.",
+    "archived": "Esta origem está arquivada e não pode ser dividida.",
+    "baselineChanged": "A linha de base mudou. Revise a linha de base mais recente e tente novamente.",
+    "baselineRequired": "Selecione e confirme uma linha de base antes de dividir.",
+    "generic": "Esta origem não atende aos requisitos para divisão no momento.",
+    "handoverPending": "Ainda há uma transferência pendente. Conclua ou aceite-a primeiro.",
+    "notRdAllowedState": "Esta origem não concluiu a revisão e ainda não pode entrar em P&D.",
+    "notRdAllowedTemplate": "Este modelo não está aberto para P&D. Ative P&D no modelo primeiro.",
+    "roleUnmapped": "Um papel obrigatório está sem responsável. Atribua os papéis antes de dividir.",
+    "solutionRequired": "Selecione uma solução antes de dividir."
+  },
+  "fix": {
+    "baseline": "Ir para linhas de base",
+    "handover": "Ir para transferências",
+    "review": "Ir para revisões",
+    "template": "Ir para modelos"
+  }
+}

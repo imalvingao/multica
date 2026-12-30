@@ -1,0 +1,26 @@
+{
+  "entry": {
+    "appendSubIssues": "用 AI 追加子 issue",
+    "createEpic": "用 AI 建立史詩",
+    "createMainIssue": "用 AI 建立主 issue",
+    "createStory": "用 AI 建立故事"
+  },
+  "blocker": {
+    "alreadyLinked": "此來源已關聯到其他物件。",
+    "archived": "來源已封存，無法拆分。",
+    "baselineChanged": "基線已變更，請查看最新基線後重試。",
+    "baselineRequired": "請先選擇並確認基線，再進行拆分。",
+    "generic": "此來源目前不符合拆分條件。",
+    "handoverPending": "仍有交接未完成，請先完成或接受交接。",
+    "notRdAllowedState": "此來源尚未完成評審，暫不能進入研發。",
+    "notRdAllowedTemplate": "此範本未開放研發，請先在範本中開啟研發。",
+    "roleUnmapped": "必要角色尚未指派人員，請先分配角色後再拆分。",
+    "solutionRequired": "請先選擇方案，再進行拆分。"
+  },
+  "fix": {
+    "baseline": "前往基線",
+    "handover": "前往交接",
+    "review": "前往評審",
+    "template": "前往範本"
+  }
+}

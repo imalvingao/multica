@@ -34,6 +34,7 @@ import ptBRCollabT07 from "./pt-BR/collab_t07.json";
 import ptBRCollabT08 from "./pt-BR/collab_t08.json";
 import ptBRCollabT10 from "./pt-BR/collab_t10.json";
 import ptBRHandovers from "./pt-BR/handovers.json";
+import ptBRCollabSplit from "./pt-BR/collab_split.json";
 
 const resources: LocaleResources = {
   docs: ptBRDocs,
@@ -71,6 +72,7 @@ const resources: LocaleResources = {
   collab_t08: ptBRCollabT08,
   collab_t10: ptBRCollabT10,
   handovers: ptBRHandovers,
+  collab_split: ptBRCollabSplit,
 };
 
 export default resources;

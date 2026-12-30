@@ -1,0 +1,26 @@
+{
+  "entry": {
+    "appendSubIssues": "Ajouter des sous-tickets avec l'IA",
+    "createEpic": "Créer des épopées avec l'IA",
+    "createMainIssue": "Créer le ticket principal avec l'IA",
+    "createStory": "Créer des histoires avec l'IA"
+  },
+  "blocker": {
+    "alreadyLinked": "Cette source est déjà liée à un autre élément.",
+    "archived": "Cette source est archivée et ne peut pas être découpée.",
+    "baselineChanged": "La référence a changé. Consultez la dernière référence et réessayez.",
+    "baselineRequired": "Sélectionnez et confirmez une référence avant de découper.",
+    "generic": "Cette source ne remplit pas les conditions requises pour le découpage pour le moment.",
+    "handoverPending": "Une passation est encore en attente. Terminez-la ou acceptez-la d'abord.",
+    "notRdAllowedState": "Cette source n'a pas terminé la revue et ne peut pas encore entrer en R&D.",
+    "notRdAllowedTemplate": "Ce modèle n'est pas ouvert à la R&D. Activez la R&D sur le modèle d'abord.",
+    "roleUnmapped": "Un rôle requis n'a pas de titulaire. Attribuez les rôles avant de découper.",
+    "solutionRequired": "Sélectionnez une solution avant de découper."
+  },
+  "fix": {
+    "baseline": "Aller aux références",
+    "handover": "Aller aux passations",
+    "review": "Aller aux revues",
+    "template": "Aller aux modèles"
+  }
+}

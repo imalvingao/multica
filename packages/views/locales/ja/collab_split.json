@@ -1,0 +1,26 @@
+{
+  "entry": {
+    "appendSubIssues": "AI でサブ issue を追加",
+    "createEpic": "AI でエピックを作成",
+    "createMainIssue": "AI でメイン issue を作成",
+    "createStory": "AI でストーリーを作成"
+  },
+  "blocker": {
+    "alreadyLinked": "このソースはすでに別の項目にリンクされています。",
+    "archived": "このソースはアーカイブされているため分割できません。",
+    "baselineChanged": "ベースラインが変更されました。最新のベースラインを確認して再試行してください。",
+    "baselineRequired": "分割する前にベースラインを選択して確認してください。",
+    "generic": "このソースは現在分割の条件を満たしていません。",
+    "handoverPending": "引き継ぎがまだ保留中です。先に完了または承認してください。",
+    "notRdAllowedState": "このソースはレビューが完了していないため、まだ R&D に進めません。",
+    "notRdAllowedTemplate": "このテンプレートは R&D に開放されていません。先にテンプレートで R&D を有効にしてください。",
+    "roleUnmapped": "必須ロールに担当者がいません。分割する前にロールを割り当ててください。",
+    "solutionRequired": "分割する前にソリューションを選択してください。"
+  },
+  "fix": {
+    "baseline": "ベースラインへ",
+    "handover": "引き継ぎへ",
+    "review": "レビューへ",
+    "template": "テンプレートへ"
+  }
+}
