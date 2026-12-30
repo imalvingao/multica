@@ -81,9 +81,22 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	epicStore := collabv1.NewPGEpicStoreWithTx(h.DB, h.TxStarter)
 	solutionStore := collabv1.NewPGSolutionStoreWithTx(h.DB, h.TxStarter)
 	storyStore := collabv1.NewPGStoryStoreWithTx(h.DB, h.TxStarter)
+	planningStore := collabv1.NewPGPlanningStore(h.DB)
+	handoverStore := collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter)
+	acceptanceStore := collabv1.NewPGAcceptanceStoreWithTx(h.DB, h.TxStarter)
+	traceSvc.OptionLabels = newOptionLabelResolver(h, h.CollabV1.Authorizer(), optionLabelStores{
+		requirements: reqStore,
+		epics:        epicStore,
+		solutions:    solutionStore,
+		stories:      storyStore,
+		baselines:    baselineStore,
+		acceptances:  acceptanceStore,
+		handovers:    handoverStore,
+		planning:     planningStore,
+	})
 	collabv1.RegisterTemplateRoutes(h.CollabV1, templateStore)
 	handoverService := collabv1.RegisterHandoverRoutes(h.CollabV1, collabv1.HandoverDeps{
-		Handovers:    collabv1.NewPGHandoverStoreWithTx(h.DB, h.TxStarter),
+		Handovers:    handoverStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Notes:        noteStore,
@@ -110,7 +123,7 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	requirementService.Gates = gateService
 	handoverService.Gates = gateService
 	collabv1.RegisterAcceptanceRoutes(h.CollabV1, collabv1.AcceptanceDeps{
-		Acceptances:  collabv1.NewPGAcceptanceStoreWithTx(h.DB, h.TxStarter),
+		Acceptances:  acceptanceStore,
 		Requirements: reqStore,
 		Templates:    templateStore,
 		Gates:        gateStore,

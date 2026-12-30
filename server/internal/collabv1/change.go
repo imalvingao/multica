@@ -105,6 +105,7 @@ func changeResourceMeta(c ChangeRecord) *ResourceMeta {
 type ChangeFilter struct {
 	RequirementID   string
 	State           string
+	Q               string
 	IncludeArchived bool
 }
 
@@ -221,8 +222,17 @@ func (s *MemoryChangeStore) List(_ context.Context, tenantID string, scope Scope
 		if !filter.IncludeArchived && r.Archived() {
 			continue
 		}
+		if !MatchQueryText(filter.Q, r.ID, r.Reason) {
+			continue
+		}
 		out = append(out, r.clone())
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 func (s *MemoryChangeStore) Update(_ context.Context, tenantID, id string, expectedRev int64, rec ChangeRecord, actor string, now time.Time) (ChangeRecord, *Error) {
@@ -433,6 +443,7 @@ func (s *PGChangeStore) List(ctx context.Context, tenantID string, scope Scope, 
 	if !filter.IncludeArchived {
 		sb.WriteString(` AND archived_at IS NULL`)
 	}
+	appendQCondition(&sb, "id", []string{"reason"}, filter.Q, &args, &n)
 	sb.WriteString(` ORDER BY created_at ASC, id ASC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

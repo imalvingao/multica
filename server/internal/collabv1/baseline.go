@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +165,7 @@ func baselineResourceMeta(b BaselineRecord) *ResourceMeta {
 type BaselineFilter struct {
 	RequirementID string
 	State         string
+	Q             string
 }
 
 // BaselineStore persists immutable post-confirm baseline snapshots. Confirm
@@ -878,8 +881,17 @@ func (s *MemoryBaselineStore) List(_ context.Context, tenantID string, scope Sco
 		if filter.State != "" && r.State != filter.State {
 			continue
 		}
+		if !MatchQueryText(filter.Q, r.ID, strconv.FormatInt(r.No, 10), r.Target) {
+			continue
+		}
 		out = append(out, r.clone())
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 
@@ -1518,6 +1530,7 @@ func (s *PGBaselineStore) List(ctx context.Context, tenantID string, scope Scope
 		args = append(args, filter.State)
 		n++
 	}
+	appendQCondition(&sb, "id", []string{"no::text", "target"}, filter.Q, &args, &n)
 	sb.WriteString(` ORDER BY created_at ASC, id ASC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

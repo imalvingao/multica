@@ -282,6 +282,7 @@ func (s *PGEpicStore) List(ctx context.Context, tenantID string, scope Scope, fi
 		args = append(args, filter.OwnerID)
 		next++
 	}
+	appendQCondition(&sb, "id", []string{"title", "code"}, filter.Q, &args, &next)
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {
@@ -546,6 +547,7 @@ func (s *PGSolutionStore) List(ctx context.Context, tenantID string, scope Scope
 		args = append(args, filter.Type)
 		next++
 	}
+	appendQCondition(&sb, "id", []string{"no", "tag", "type"}, filter.Q, &args, &next)
 	sb.WriteString(` ORDER BY created_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {
@@ -943,6 +945,7 @@ func (s *PGStoryStore) List(ctx context.Context, tenantID string, scope Scope, f
 		}
 		sb.WriteString(` AND (` + strings.Join(clauses, " OR ") + `)`)
 	}
+	appendQCondition(&sb, "id", []string{"title"}, filter.Q, &args, &next)
 	sb.WriteString(` ORDER BY updated_at DESC, id DESC`)
 	rows, err := s.db.Query(ctx, sb.String(), args...)
 	if err != nil {

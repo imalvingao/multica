@@ -901,6 +901,10 @@ func (s *EpicService) handleList(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ferr)
 		return
 	}
+	if filter.Q, _, ferr = ParseQ(r); ferr != nil {
+		WriteError(w, r, ferr)
+		return
+	}
 	page, pageErr := PageFromRequest(r)
 	if pageErr != nil {
 		WriteError(w, r, pageErr)
@@ -1602,6 +1606,10 @@ func (s *SolutionService) handleList(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, ferr)
 		return
 	}
+	if filter.Q, _, ferr = ParseQ(r); ferr != nil {
+		WriteError(w, r, ferr)
+		return
+	}
 	page, pageErr := PageFromRequest(r)
 	if pageErr != nil {
 		WriteError(w, r, pageErr)
@@ -1727,6 +1735,10 @@ func (s *StoryQueryService) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if filter.IncludeArchive, ferr = parseBoolQuery(q.Get("include_archived"), "include_archived"); ferr != nil {
+		WriteError(w, r, ferr)
+		return
+	}
+	if filter.Q, _, ferr = ParseQ(r); ferr != nil {
 		WriteError(w, r, ferr)
 		return
 	}

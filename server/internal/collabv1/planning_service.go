@@ -15,6 +15,7 @@ import (
 // PlanningListQuery carries list filters for iteration and release masters.
 type PlanningListQuery struct {
 	State           string
+	Q               string
 	IncludeArchived bool
 }
 
@@ -351,7 +352,11 @@ func ParsePlanningListQuery(kind string, values url.Values) (PlanningListQuery, 
 	if aerr != nil {
 		return PlanningListQuery{}, aerr
 	}
-	return PlanningListQuery{State: state, IncludeArchived: includeArchived}, nil
+	qText, _, qErr := ParseQValues(values)
+	if qErr != nil {
+		return PlanningListQuery{}, qErr
+	}
+	return PlanningListQuery{State: state, Q: qText, IncludeArchived: includeArchived}, nil
 }
 
 func parseRawUUIDList(raw json.RawMessage, field string) ([]uuid.UUID, bool, *Error) {
@@ -519,6 +524,7 @@ func (s *PlanningService) ListIterations(ctx context.Context, id Identity, scope
 		TenantID:        sharedScope.TenantID,
 		Scope:           sharedScope,
 		State:           state,
+		Q:               query.Q,
 		IncludeArchived: query.IncludeArchived,
 		AfterID:         page.AfterID,
 		Limit:           limit + 1,
@@ -1401,6 +1407,7 @@ func (s *PlanningService) ListReleases(ctx context.Context, id Identity, scope S
 		TenantID:        sharedScope.TenantID,
 		Scope:           sharedScope,
 		State:           state,
+		Q:               query.Q,
 		IncludeArchived: query.IncludeArchived,
 		AfterID:         page.AfterID,
 		Limit:           limit + 1,

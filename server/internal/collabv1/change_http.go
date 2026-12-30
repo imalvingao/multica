@@ -111,7 +111,12 @@ func (s *ChangeService) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	filter := ChangeFilter{RequirementID: strings.TrimSpace(q.Get("requirement_id")), State: strings.TrimSpace(q.Get("state")), IncludeArchived: q.Get("include_archived") == "true"}
+	qText, hasQ, qErr := ParseQ(r)
+	if qErr != nil {
+		WriteError(w, r, qErr)
+		return
+	}
+	filter := ChangeFilter{RequirementID: strings.TrimSpace(q.Get("requirement_id")), State: strings.TrimSpace(q.Get("state")), Q: qText, IncludeArchived: q.Get("include_archived") == "true"}
 	items, err := s.Changes.List(r.Context(), scope.TenantID, scope, filter)
 	if err != nil {
 		WriteError(w, r, err)
@@ -121,7 +126,29 @@ func (s *ChangeService) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, c := range items {
 		views = append(views, c.View())
 	}
-	WriteList(w, r, views, "")
+	if !hasQ {
+		WriteList(w, r, views, "")
+		return
+	}
+	page, pageErr := PageFromRequest(r)
+	if pageErr != nil {
+		WriteError(w, r, pageErr)
+		return
+	}
+	type changeListItem struct {
+		key  string
+		view ChangeView
+	}
+	listItems := make([]changeListItem, 0, len(items))
+	for i, c := range items {
+		listItems = append(listItems, changeListItem{key: c.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), view: views[i]})
+	}
+	paged, nextCursor := paginateAscending(listItems, func(it changeListItem) string { return it.key }, func(it changeListItem) string { return it.view.ID }, page, r)
+	out := make([]ChangeView, 0, len(paged))
+	for _, it := range paged {
+		out = append(out, it.view)
+	}
+	WriteList(w, r, out, nextCursor)
 }
 
 func (s *ChangeService) handleCreate(w http.ResponseWriter, r *http.Request) {

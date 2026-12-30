@@ -152,7 +152,11 @@ type Service struct {
 	AuditSink     collabv1.AuditSink
 	Authorizer    *collabv1.Authorizer
 	ContextSource ContextSource
-	Notifier      FailureNotifier
+	// OptionLabels resolves display labels for /events/options, /audit/options
+	// and /context/options. When nil, options fall back to public event/audit
+	// metadata such as type, time and short ID.
+	OptionLabels OptionLabelResolver
+	Notifier     FailureNotifier
 	// Subscriber receives every event persisted through AppendEvent. Failure
 	// events reported through ReportFailure are delivered to Notifier when it
 	// is set, or to Subscriber when Notifier is nil, so a wired notice service

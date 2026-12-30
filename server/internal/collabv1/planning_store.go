@@ -17,6 +17,7 @@ type IterationFilter struct {
 	TenantID        uuid.UUID
 	Scope           shared.Scope
 	State           string
+	Q               string
 	IncludeArchived bool
 	AfterID         string
 	Limit           int
@@ -28,6 +29,7 @@ type ReleaseFilter struct {
 	TenantID        uuid.UUID
 	Scope           shared.Scope
 	State           string
+	Q               string
 	IncludeArchived bool
 	AfterID         string
 	Limit           int
@@ -396,6 +398,9 @@ func (s *MemoryPlanningStore) ListIterations(_ context.Context, filter Iteration
 		if !stateMatches(filter.State, iter.State) {
 			continue
 		}
+		if !MatchQueryText(filter.Q, iter.ID.String(), iter.Name) {
+			continue
+		}
 		rows = append(rows, cloneIteration(iter))
 	}
 	rows = sortAndLimit(rows, func(i Iteration) string { return i.ID.String() }, filter.AfterID, filter.Limit)
@@ -630,6 +635,9 @@ func (s *MemoryPlanningStore) ListReleases(_ context.Context, filter ReleaseFilt
 			continue
 		}
 		if !stateMatches(filter.State, rel.State) {
+			continue
+		}
+		if !MatchQueryText(filter.Q, rel.ID.String(), rel.Name, rel.Number) {
 			continue
 		}
 		rows = append(rows, cloneRelease(rel))

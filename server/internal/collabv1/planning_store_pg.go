@@ -548,6 +548,7 @@ func (s *PGPlanningStore) ListIterations(ctx context.Context, filter IterationFi
 	if filter.AfterID != "" {
 		q.add("id > $%d::uuid", filter.AfterID)
 	}
+	addQToBuilder(&q, "id", []string{"name"}, filter.Q)
 	sqlText := `SELECT ` + iterationSelectColumns + ` FROM collab.iteration` + q.where() + ` ORDER BY id ASC`
 	if filter.Limit > 0 {
 		sqlText += fmt.Sprintf(" LIMIT %d", filter.Limit)
@@ -974,6 +975,7 @@ func (s *PGPlanningStore) ListReleases(ctx context.Context, filter ReleaseFilter
 	if filter.AfterID != "" {
 		q.add("id > $%d::uuid", filter.AfterID)
 	}
+	addQToBuilder(&q, "id", []string{"name", "number"}, filter.Q)
 	sqlText := `SELECT ` + releaseSelectColumns + ` FROM collab.release` + q.where() + ` ORDER BY id ASC`
 	if filter.Limit > 0 {
 		sqlText += fmt.Sprintf(" LIMIT %d", filter.Limit)

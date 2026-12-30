@@ -1492,6 +1492,12 @@ func (s *RequirementService) handleList(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	qText, _, qErr := ParseQ(r)
+	if qErr != nil {
+		WriteError(w, r, qErr)
+		return
+	}
+	filter.Q = qText
 	page, pageErr := PageFromRequest(r)
 	if pageErr != nil {
 		WriteError(w, r, pageErr)

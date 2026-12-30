@@ -31,6 +31,9 @@ func RegisterHandlers(rt *collabv1.Router, svc *Service) {
 	rt.RegisterEndpoint(http.MethodGet, "/context", nil, nil, svc.HandleContext)
 	rt.RegisterEndpoint(http.MethodGet, "/audit", nil, nil, svc.HandleAudit)
 	rt.RegisterEndpoint(http.MethodGet, "/audit/export", nil, nil, svc.HandleAuditExport)
+	rt.RegisterEndpoint(http.MethodGet, "/events/options", nil, nil, svc.HandleEventOptions)
+	rt.RegisterEndpoint(http.MethodGet, "/audit/options", nil, nil, svc.HandleAuditOptions)
+	rt.RegisterEndpoint(http.MethodGet, "/context/options", nil, nil, svc.HandleContextOptions)
 }
 
 // HandleEvents implements GET /events?entity&since&format=json|csv.

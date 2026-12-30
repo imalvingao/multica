@@ -140,6 +140,34 @@ Errors use a single envelope with no `data` wrapper:
   individually before paginating so an item the caller cannot read is never
   counted or returned.
 
+#### Text search (`q`)
+
+List endpoints `GET /requirements`, `/epics`, `/solutions`, `/stories`,
+`/iterations`, `/releases`, `/baselines`, and `/changes` accept an optional
+single `q` query parameter:
+
+- `q` is trimmed and limited to 128 Unicode characters after trimming. A
+  repeated `q`, or a value over the limit, returns `400 INVALID_FIELD`
+  (`field=q`).
+- An empty `q` lists the candidates in scope unchanged.
+- A complete UUID matches the resource `id` exactly only and never matches
+  display fields.
+- Any other text matches a case-insensitive literal substring of the `id` or
+  the resource display fields: `title` (requirements), `title`/`code` (epics),
+  `no`/`tag`/`type` (solutions), `title` (stories), `name` (iterations),
+  `name`/`number` (releases), `no`/`target` (baselines), and `reason`
+  (changes). SQL implementations parameterize the value and escape `%`, `_`,
+  and `\` so wildcards are literal; both stores apply the same matching.
+- `q` is intersected with existing permission, scope, and query filters
+  before pagination, with stable ordering and the UUID `id` tiebreak. `limit`
+  defaults to 50 and accepts 1–500; `cursor` is bound to the query
+  fingerprint (including `q`) and invalid `limit`/`cursor` values return `400
+  INVALID_FIELD`.
+- `GET /baselines` and `GET /changes` keep their legacy unpaginated response
+  when `q` is absent. When `q` is present (including `q=`, an explicit empty
+  candidate search) they apply pagination and cursor handling ordered by
+  `created_at ASC, id ASC`.
+
 ## 3. Authentication, identity, and scope
 
 ### 3.1 Credentials
@@ -901,6 +929,10 @@ candidate identities. A failure to persist an audit record is logged with its
 category, action, result and error so missing audit coverage is observable.
 
 ### 6.3 Iteration and release master data
+
+`GET /iterations` and `GET /releases` support the shared `q` text search
+(`name`; plus `number` for releases) with the same `limit`/`cursor` pagination
+rules as other lists.
 
 Iteration create (`POST /iterations`, body scope):
 
@@ -2063,7 +2095,8 @@ endpoints use `attachment.read` (list, metadata, download) and
 `attachment.create` (upload); review endpoints use `review.read` and
 `review.create`. Requirement writes validate the requested or loaded object
 scope in addition to the action permission, and collection list endpoints
-authorize each returned item before pagination.
+authorize each returned item before pagination. `GET /requirements` also
+accepts the shared `q` search over title and ID (§2.2).
 
 A requirement is created against the active template version resolved for its
 `type` at the requested scope (project → workspace → tenant inheritance,
@@ -2380,6 +2413,11 @@ requirement. Review response object (`201 Created` on create):
 
 ### 6.8 Baseline and change requests
 
+`GET /baselines` supports the shared `q` text search over `no`, `target`, and
+`id`; `GET /changes` supports `q` over `reason` and `id`. Both keep the legacy
+unpaginated response when `q` is absent and enable pagination when `q` is
+present, including an explicit empty `q=`, as described in §2.2.
+
 Baseline creation (`POST /baselines`, body scope, `baseline.create`) accepts
 `requirement_id`, optional `snapshot`, optional `target`/`title`/`proof`, and
 optional top-level `acceptance_refs`. A baseline starts as a draft and is
@@ -2545,9 +2583,9 @@ unarchived solution version or unarchived story cannot be archived and returns
 transaction with the epic row locked first. Archived epics reject patch,
 archive, and new solution creation with `422 INVALID_EDGE`.
 `GET /epics` accepts filters `requirement_id`, `baseline_id`, `state`, `owner`
-(canonical UUID), and `include_archived=true` (default excludes archived), and
-paginates by `updated_at DESC, id DESC`; list items omit the detail-only
-`solutions` and `stories` arrays.
+(canonical UUID), `q` (title, code, or id), and `include_archived=true`
+(default excludes archived), and paginates by `updated_at DESC, id DESC`; list
+items omit the detail-only `solutions` and `stories` arrays.
 
 Solution versions (`POST /solutions`, body scope, `solution.create`):
 
@@ -2579,8 +2617,8 @@ the attachment (`attachment.read`); otherwise those fields are `null`, the
 attachment identifier is omitted, and a desensitized `attachment.read` denial
 audit is recorded. The same per-object attachment filtering applies to
 solution detail, list, update, activation, and archive responses.
-`GET /solutions` accepts `epic`/`epic_id`, `type`, and
-`include_archived=true` (default excludes archived), and paginates by
+`GET /solutions` accepts `epic`/`epic_id`, `type`, `q` (no, tag, type, or id),
+and `include_archived=true` (default excludes archived), and paginates by
 `created_at DESC, id DESC`. Creation locks the parent epic row in the same
 transaction, re-validates the tenant and unarchived state, and then inserts the
 version; concurrent epic archival and solution creation therefore cannot both
@@ -2636,8 +2674,8 @@ objects return `[]`. Guest callers are read-only.
 
 `GET /stories` (`story.read`) is the read-core related-story query for epics
 and solutions. It accepts filters `epic`/`epic_id`, `type`
-(`user_story`/`enabler_story`), `state`, `solution_ref` (canonical UUID), and
-`include_archived=true` (default excludes archived), returns each story with
+(`user_story`/`enabler_story`), `state`, `solution_ref` (canonical UUID), `q`
+(title or id), and `include_archived=true` (default excludes archived), returns each story with
 its `solution_refs`, computed `stale`/`stale_reason`, and owner/follower
 references, and paginates by `updated_at DESC, id DESC`. Story CRUD, state
 linkage, execution links, dispatch, evidence, and reverse traceability filters
@@ -4182,11 +4220,14 @@ enums in section 5 and the dynamic mappings in sections 7, 8.3, and 11.
 | GET | `/acceptances/{id}` | `acceptance.read` | resource | Get acceptance stage |
 | POST | `/acceptances/{id}/decide` | `acceptance.decide` | resource | Decide acceptance stage: a human submits `passed`, `returned`, or `rejected`; `pending` and `exempt` are system-generated states (human only; `user_final` uses `acceptance.user_confirm`) |
 | GET | `/events` | `event.read` | query | Process event timeline (entity filters, since, format=json\|csv export) |
+| GET | `/events/options` | `event.read` | query | Filter options derived from visible events (field=entity or actor, q, limit, cursor) |
 | GET | `/context` | `context.read` | query | Task context: {principal, refs, relations, valid_at} |
+| GET | `/context/options` | `context.read` | query | Task options with visible context (as_of, q, limit, cursor) |
 | GET | `/notices` | `notice.read` | query | List in-app notices (own only) |
 | POST | `/notices/{id}/read` | `notice.read` | resource | Mark notice as read (own only; events are immutable) |
 | GET | `/audit` | `audit.read` | query | View audit log (scope admin) |
 | GET | `/audit/export` | `audit.export` | query | Export audit log (authorized) |
+| GET | `/audit/options` | `audit.read` | query | Actor filter options derived from visible audit entries (field=actor, q, limit, cursor) |
 
 ## 10. Events
 
@@ -4683,6 +4724,41 @@ Envelope and baseline event sample:
   }
 }
 ```
+
+### Filter option lookups
+
+Three read-only subpaths return selectable filter candidates without requiring
+clients to enumerate hidden resources:
+
+- `GET /events/options` (`event.read`): `field=entity` or `field=actor`.
+  For `entity`, optional `entity_type` is one of `requirement`, `epic`,
+  `story`, `iteration`, `release`, `acceptance`, `handover`, `baseline`,
+  `issue`, `run`, or `pr`; optional `actor_type` narrows the underlying events.
+  For `actor`, optional `actor_type` is `user`, `agent`, or `system`; system
+  actors carry no ID so `system` yields no candidates. Candidates are
+  deduplicated over visible events only. Known entity kinds resolve labels
+  through the corresponding readable resource directory or list; `run` and
+  `pr` fall back to event type, time, and short ID.
+- `GET /audit/options` (`audit.read`): `field=actor` only, optional
+  `actor_type` and `category`. Candidates are deduplicated actors from visible
+  audit entries under the original audit scope/category rules; system actors
+  and invisible entries are excluded.
+- `GET /context/options` (`context.read`): optional `as_of` RFC3339 cutoff.
+  Returns only `kind: "task"` candidates derived from caller-visible events
+  (event read and desensitization rules apply) whose context scope passes
+  `context.read`. Task existence is never inferred from an empty context pack,
+  binding tables, raw payloads, or hidden IDs, and candidate visibility is
+  validated in batch rather than by calling `ContextPack` per candidate.
+  Display comes from a visible association title/number when available, or the
+  event type, time, and short ID otherwise.
+
+All three accept the shared `q`, `limit`, and opaque `cursor` parameters
+(`q` matches only public display fields and ID; a complete UUID matches the ID
+exactly), sort and deduplicate by `(kind, id)`, and return
+`{items: [{kind, id, label, hint}], next_cursor, trace_id}` through the list
+envelope. Invalid `field`, types, `q`, `limit`, `cursor`, or `as_of` values
+return `400 INVALID_FIELD`; existing permission, scope, and hidden-object
+behavior is preserved.
 
 ## 11. Implementation notes and deviations
 

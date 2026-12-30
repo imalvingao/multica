@@ -244,6 +244,72 @@ A successful export writes an audit completion record with action `audit.export`
 result `success`, the response trace ID as `request_id`, and metadata
 `scope_kind`, `method`, `path`, and `phase: "completed"`.
 
+### `GET /events/options`
+
+Permission: `event.read`.
+
+Returns deduplicated filter candidates derived from caller-visible events under
+the standard collaboration v1 list envelope:
+
+```json
+{
+  "items": [
+    {"kind": "requirement", "id": "11111111-1111-4111-8111-111111111111", "label": "Audit export", "hint": "requirement draft"}
+  ],
+  "next_cursor": "",
+  "trace_id": "7d1f1a7c2f4e4a9c"
+}
+```
+
+Query parameters:
+
+| Parameter | Description |
+| --- | --- |
+| `field` | Required; `entity` or `actor`. Any other value returns `400 INVALID_FIELD`. |
+| `entity_type` | Optional with `field=entity`: `requirement`, `epic`, `story`, `iteration`, `release`, `acceptance`, `handover`, `baseline`, `issue`, `run`, or `pr`. Rejected for `field=actor` or unknown values. |
+| `actor_type` | Optional `user`, `agent`, or `system`. For `field=actor`, restricts actor candidates; for `field=entity`, restricts the underlying visible events. System actors have no ID and produce no actor candidates. |
+| `q`, `limit`, `cursor` | Collaboration v1 list search and pagination parameters; `q` matches only `kind`, `label`, `hint`, and `id`, and a complete UUID matches `id` exactly. Cursors are bound to the query fingerprint. |
+
+Candidates are ordered and deduplicated by `(kind, id)`. For entity candidates,
+labels are resolved from the corresponding readable resource directory/list
+only when that object is readable by the caller; `run` and `pr` use event type,
+occurrence time, and a short ID. Actor candidates use the readable user or
+agent display name when available, otherwise the same metadata fallback.
+Hidden entities, private-project events, other tenants, and system actors never
+appear; searching for a hidden exact UUID returns an empty list.
+
+### `GET /audit/options`
+
+Permission: `audit.read`.
+
+Query parameters: required `field=actor` (any other value is
+`400 INVALID_FIELD`), optional `actor_type` (`user`, `agent`, or `system`) and
+`category`, plus the shared `q`, `limit`, and `cursor` parameters.
+
+Candidates are deduplicated actors from audit entries visible under the same
+scope and category rules as `GET /audit`, ordered by `(kind, id)`. Entries in
+other tenants, hidden scopes, or with system actors contribute no candidates.
+Responses use the same `{items, next_cursor, trace_id}` option envelope.
+
+### `GET /context/options`
+
+Permission: `context.read`.
+
+Query parameters: optional `as_of` (RFC3339 cutoff applied to the event scan),
+plus shared `q`, `limit`, and `cursor`. Invalid `as_of` returns
+`400 INVALID_FIELD` with `field=as_of`.
+
+Only `kind: "task"` candidates are returned. Candidate task IDs are gathered
+from caller-visible events (event read and desensitization rules apply,
+`occurred_at <= as_of`) that also pass `context.read` for the event scope; task
+IDs come from `actor.task_id`, `refs.task_id`, and `payload.task_id`. The
+handler validates visibility in batch over the event stream and never calls
+`ContextPack` per candidate, never enumerates binding tables or raw payloads,
+and never infers task existence from an empty context pack. Display uses a
+readable association title/number when available; otherwise it uses event
+type, time, and short ID. A hidden task or an exact search for its UUID returns
+an empty list with no existence signal.
+
 ## Failure observability
 
 `Service.ReportFailure` records one of four failure kinds as an append-only

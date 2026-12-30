@@ -195,11 +195,14 @@ var EndpointCatalog = []Endpoint{
 
 	// 09: events, context, notices, audit.
 	ep(http.MethodGet, "/events", PermEventRead, ScopeFromQuery, "Process event timeline (entity filters, since, format=json|csv export)"),
+	ep(http.MethodGet, "/events/options", PermEventRead, ScopeFromQuery, "Filter options derived from visible events (field=entity or actor, q, limit, cursor)"),
 	ep(http.MethodGet, "/context", PermContextRead, ScopeFromQuery, "Task context: {principal, refs, relations, valid_at}"),
+	ep(http.MethodGet, "/context/options", PermContextRead, ScopeFromQuery, "Task options with visible context (as_of, q, limit, cursor)"),
 	ep(http.MethodGet, "/notices", PermNoticeRead, ScopeFromQuery, "List in-app notices (own only)"),
 	ep(http.MethodPost, "/notices/{id}/read", PermNoticeRead, ScopeFromResource, "Mark notice as read (own only; events are immutable)"),
 	ep(http.MethodGet, "/audit", PermAuditRead, ScopeFromQuery, "View audit log (scope admin)"),
 	ep(http.MethodGet, "/audit/export", PermAuditExport, ScopeFromQuery, "Export audit log (authorized)"),
+	ep(http.MethodGet, "/audit/options", PermAuditRead, ScopeFromQuery, "Actor filter options derived from visible audit entries (field=actor, q, limit, cursor)"),
 }
 
 func init() {

@@ -135,7 +135,12 @@ func (s *BaselineService) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	items, err := s.Baselines.List(r.Context(), scope.TenantID, scope, BaselineFilter{RequirementID: strings.TrimSpace(q.Get("requirement_id")), State: strings.TrimSpace(q.Get("state"))})
+	qText, hasQ, qErr := ParseQ(r)
+	if qErr != nil {
+		WriteError(w, r, qErr)
+		return
+	}
+	items, err := s.Baselines.List(r.Context(), scope.TenantID, scope, BaselineFilter{RequirementID: strings.TrimSpace(q.Get("requirement_id")), State: strings.TrimSpace(q.Get("state")), Q: qText})
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -144,7 +149,29 @@ func (s *BaselineService) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, b := range items {
 		views = append(views, b.View())
 	}
-	WriteList(w, r, views, "")
+	if !hasQ {
+		WriteList(w, r, views, "")
+		return
+	}
+	page, pageErr := PageFromRequest(r)
+	if pageErr != nil {
+		WriteError(w, r, pageErr)
+		return
+	}
+	type baselineListItem struct {
+		key  string
+		view BaselineView
+	}
+	listItems := make([]baselineListItem, 0, len(items))
+	for i, b := range items {
+		listItems = append(listItems, baselineListItem{key: b.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), view: views[i]})
+	}
+	paged, nextCursor := paginateAscending(listItems, func(it baselineListItem) string { return it.key }, func(it baselineListItem) string { return it.view.ID }, page, r)
+	out := make([]BaselineView, 0, len(paged))
+	for _, it := range paged {
+		out = append(out, it.view)
+	}
+	WriteList(w, r, out, nextCursor)
 }
 
 func (s *BaselineService) handleCreate(w http.ResponseWriter, r *http.Request) {
