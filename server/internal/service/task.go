@@ -4872,6 +4872,14 @@ func (s *TaskService) FinalizeTaskClaim(
 	if len(daemonTokens) > 1 {
 		return nil, fmt.Errorf("finalize task claim: expected at most one daemon token, got %d", len(daemonTokens))
 	}
+	// Restricted tasks (split candidate runs) never receive a workspace write
+	// credential: an empty token hash skips CreateTaskToken and rejects any
+	// daemon token, while the authorize closure and claim-generation fence
+	// still run atomically.
+	mintToken := strings.TrimSpace(token.TokenHash) != ""
+	if !mintToken && len(daemonTokens) > 0 {
+		return nil, fmt.Errorf("finalize task claim: daemon token requires a task token")
+	}
 	receipt := task.DeliveredCommentIds
 	err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if authorize != nil {
@@ -4884,8 +4892,10 @@ func (s *TaskService) FinalizeTaskClaim(
 		if err := lockClaimGeneration(ctx, qtx, task.ID, claimGenerationOf(task)); err != nil {
 			return err
 		}
-		if _, err := qtx.CreateTaskToken(ctx, token); err != nil {
-			return fmt.Errorf("create task token: %w", err)
+		if mintToken {
+			if _, err := qtx.CreateTaskToken(ctx, token); err != nil {
+				return fmt.Errorf("create task token: %w", err)
+			}
 		}
 		if len(daemonTokens) == 1 {
 			// Opportunistic bounded cleanup keeps short-lived per-task daemon

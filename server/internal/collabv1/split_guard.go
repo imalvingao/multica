@@ -37,6 +37,7 @@ type SplitGuard struct {
 	Resolver      *SplitEligibilityResolver
 	Directory     SplitAgentDirectory
 	Capability    SplitAgentCapabilityChecker
+	Config        SplitWorkspaceConfigReader
 	IssueProjects SplitIssueProjectGuard
 	BannedAgents  []string
 	BannedGroups  []string
@@ -146,6 +147,25 @@ func (g *SplitGuard) EligibleAgents(ctx context.Context, ident Identity, src *Sp
 	if g == nil || g.Directory == nil || src == nil {
 		return []SplitAgentCandidate{}, nil
 	}
+	cfg, err := g.workspaceConfig(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	return g.eligibleAgentsWithConfig(ctx, ident, src, cfg)
+}
+
+func (g *SplitGuard) workspaceConfig(ctx context.Context, src *SplitResolvedSource) (SplitWorkspaceConfig, *Error) {
+	empty := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	if g == nil || g.Config == nil || src == nil {
+		return empty, nil
+	}
+	return g.Config.LoadSplitWorkspaceConfig(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
+}
+
+func (g *SplitGuard) eligibleAgentsWithConfig(ctx context.Context, ident Identity, src *SplitResolvedSource, cfg SplitWorkspaceConfig) ([]SplitAgentCandidate, *Error) {
+	if g == nil || g.Directory == nil || src == nil {
+		return []SplitAgentCandidate{}, nil
+	}
 	candidates, err := g.Directory.ListSplitAgents(ctx, src.Scope.TenantID, src.Scope.WorkspaceID)
 	if err != nil {
 		return nil, err
@@ -159,8 +179,8 @@ func (g *SplitGuard) EligibleAgents(ctx context.Context, ident Identity, src *Sp
 		WorkspaceID:    src.Scope.WorkspaceID,
 		ViewerID:       effectiveUser(ident),
 		ProjectID:      projectID,
-		BannedAgentIDs: g.BannedAgents,
-		BannedGroupIDs: g.BannedGroups,
+		BannedAgentIDs: append(append([]string{}, g.BannedAgents...), cfg.BannedAgents...),
+		BannedGroupIDs: append(append([]string{}, g.BannedGroups...), cfg.BannedGroups...),
 	}, g.Capability)
 }
 

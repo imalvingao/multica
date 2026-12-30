@@ -150,18 +150,20 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Upstream:     storyUpstream,
 	})
 	collabv1.RegisterSplitRoutes(h.CollabV1, collabv1.SplitDeps{
-		Requirements: reqStore,
-		Templates:    templateStore,
-		Reviews:      reviewStore,
-		Baselines:    baselineStore,
-		Handovers:    handoverStore,
-		Epics:        epicStore,
-		Stories:      storyStore,
-		Solutions:    solutionStore,
-		Policies:     collabv1.NewPGSplitPolicyReader(h.DB),
-		Agents:       collabv1.NewPGSplitAgentDirectory(h.DB),
-		Issues:       storyUpstream,
-		Audit:        auditSink,
+		Requirements:    reqStore,
+		Templates:       templateStore,
+		Reviews:         reviewStore,
+		Baselines:       baselineStore,
+		Handovers:       handoverStore,
+		Epics:           epicStore,
+		Stories:         storyStore,
+		Solutions:       solutionStore,
+		Policies:        collabv1.NewPGSplitPolicyReader(h.DB),
+		Agents:          collabv1.NewPGSplitAgentDirectory(h.DB),
+		Capability:      collabv1.NewPGSplitAgentCapabilityChecker(h.DB),
+		WorkspaceConfig: collabv1.NewPGSplitWorkspaceConfigReader(h.DB),
+		Issues:          storyUpstream,
+		Audit:           auditSink,
 	})
 	h.CollabV1.RegisterPeopleRoutes()
 	h.CollabV1.RegisterPolicyRoutes()
