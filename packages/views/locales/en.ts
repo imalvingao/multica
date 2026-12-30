@@ -33,8 +33,8 @@ import enCollabT06 from "./en/collab_t06.json";
 import enCollabT07 from "./en/collab_t07.json";
 import enCollabT08 from "./en/collab_t08.json";
 import enCollabT10 from "./en/collab_t10.json";
-import enHandovers from "./en/handovers.json";
 import enCollabSplit from "./en/collab_split.json";
+import enHandovers from "./en/handovers.json";
 
 const resources: LocaleResources = {
   docs: enDocs,
@@ -71,8 +71,8 @@ const resources: LocaleResources = {
   collab_t07: enCollabT07,
   collab_t08: enCollabT08,
   collab_t10: enCollabT10,
-  handovers: enHandovers,
   collab_split: enCollabSplit,
+  handovers: enHandovers,
 };
 
 export default resources;

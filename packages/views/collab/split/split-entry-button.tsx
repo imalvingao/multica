@@ -1,17 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import { Sparkles } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
-import {
-  paths,
-  useWorkspaceSlug,
-} from "@multica/core/paths";
+import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import {
   splitBlockerFixKinds,
   splitEligibilityHidden,
-  splitOptionsQueryOptions,
+  useSplitOptions,
   type SplitBlockerFixKind,
   type SplitPanelTarget,
   type SplitSourceKind,
@@ -19,7 +15,7 @@ import {
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 import { CollabLink } from "../t10/shared";
-import { useSplitCacheContext, useSplitClient, useSplitScope } from "./context";
+import { useSplitQueryContext, useSplitWorkspaceReady } from "./context";
 import { splitBlockerMessage, splitFixLabel, splitGenericBlockerMessage } from "./messages";
 
 export interface SplitEntryButtonProps {
@@ -62,9 +58,9 @@ function fixHref(
  * any transport error) renders nothing and leaks no object details.
  */
 export function SplitEntryButton(props: SplitEntryButtonProps) {
-  const queryClient = React.useContext(QueryClientContext);
   const slug = useWorkspaceSlug();
-  if (!queryClient || !slug) return null;
+  const ready = useSplitWorkspaceReady();
+  if (!slug || !ready) return null;
   return <SplitEntryButtonInner {...props} slug={slug} />;
 }
 
@@ -81,21 +77,14 @@ function SplitEntryButtonInner({
   slug,
 }: SplitEntryButtonProps & { slug: string }) {
   const { t } = useT("collab_split");
-  const client = useSplitClient();
-  const scope = useSplitScope(projectId ?? null);
-  const cacheCtx = useSplitCacheContext(projectId ?? null);
+  const ctx = useSplitQueryContext(projectId ?? null);
   const reasonId = React.useId();
   const appendMode = kind === "story" && !!existingPrimary?.id;
   const existingPrimaryId = appendMode ? existingPrimary?.id : undefined;
 
-  const optionsQuery = useQuery({
-    ...splitOptionsQueryOptions(client, cacheCtx, {
-      sourceKind: kind,
-      sourceId: id,
-      existingPrimaryId,
-      scope,
-    }),
-    enabled: !!id && !!cacheCtx.workspaceId,
+  const optionsQuery = useSplitOptions(ctx, kind, id, {
+    existingPrimaryId,
+    enabled: !!id && !!ctx.workspaceId,
   });
 
   // Loading, unreadable and failed sources render nothing. In particular the

@@ -33,8 +33,8 @@ import jaCollabT06 from "./ja/collab_t06.json";
 import jaCollabT07 from "./ja/collab_t07.json";
 import jaCollabT08 from "./ja/collab_t08.json";
 import jaCollabT10 from "./ja/collab_t10.json";
-import jaHandovers from "./ja/handovers.json";
 import jaCollabSplit from "./ja/collab_split.json";
+import jaHandovers from "./ja/handovers.json";
 
 const resources: LocaleResources = {
   docs: jaDocs,
@@ -71,8 +71,8 @@ const resources: LocaleResources = {
   collab_t07: jaCollabT07,
   collab_t08: jaCollabT08,
   collab_t10: jaCollabT10,
-  handovers: jaHandovers,
   collab_split: jaCollabSplit,
+  handovers: jaHandovers,
 };
 
 export default resources;

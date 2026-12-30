@@ -33,8 +33,8 @@ import esCollabT06 from "./es/collab_t06.json";
 import esCollabT07 from "./es/collab_t07.json";
 import esCollabT08 from "./es/collab_t08.json";
 import esCollabT10 from "./es/collab_t10.json";
-import esHandovers from "./es/handovers.json";
 import esCollabSplit from "./es/collab_split.json";
+import esHandovers from "./es/handovers.json";
 
 const resources: LocaleResources = {
   docs: esDocs,
@@ -71,8 +71,8 @@ const resources: LocaleResources = {
   collab_t07: esCollabT07,
   collab_t08: esCollabT08,
   collab_t10: esCollabT10,
-  handovers: esHandovers,
   collab_split: esCollabSplit,
+  handovers: esHandovers,
 };
 
 export default resources;

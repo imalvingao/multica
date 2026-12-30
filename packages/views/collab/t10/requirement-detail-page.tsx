@@ -74,6 +74,7 @@ import {
 import { CollabTransitionDialog } from "./transition-dialog";
 import { SubjectHandoverPanel } from "../../handovers/subject-handover-panel";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
+import { RequirementSplitSection } from "../split/requirement-split-section";
 
 export interface CollabRequirementDetailPageProps {
   requirementId: string;
@@ -482,6 +483,15 @@ export function CollabRequirementDetailPage({
         onChangeState={() => setTransitionOpen(true)}
         onHandoverCreated={() => {
           void reqQuery.refetch();
+        }}
+      />
+
+      <RequirementSplitSection
+        requirementId={requirement.id}
+        requirementTitle={requirement.title}
+        scope={{
+          kind: requirement.scope.kind,
+          project_id: requirement.scope.project_id ?? null,
         }}
       />
 

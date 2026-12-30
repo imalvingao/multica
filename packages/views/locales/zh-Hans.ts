@@ -33,8 +33,8 @@ import zhHansCollabT06 from "./zh-Hans/collab_t06.json";
 import zhHansCollabT07 from "./zh-Hans/collab_t07.json";
 import zhHansCollabT08 from "./zh-Hans/collab_t08.json";
 import zhHansCollabT10 from "./zh-Hans/collab_t10.json";
-import zhHansHandovers from "./zh-Hans/handovers.json";
 import zhHansCollabSplit from "./zh-Hans/collab_split.json";
+import zhHansHandovers from "./zh-Hans/handovers.json";
 
 const resources: LocaleResources = {
   docs: zhHansDocs,
@@ -71,8 +71,8 @@ const resources: LocaleResources = {
   collab_t07: zhHansCollabT07,
   collab_t08: zhHansCollabT08,
   collab_t10: zhHansCollabT10,
-  handovers: zhHansHandovers,
   collab_split: zhHansCollabSplit,
+  handovers: zhHansHandovers,
 };
 
 export default resources;

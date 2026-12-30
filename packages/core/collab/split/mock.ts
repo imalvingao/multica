@@ -1,648 +1,1282 @@
-/**
- * In-memory implementation of the split contract for component tests and
- * local preview before the backend routes are available. It mirrors the
- * documented lifecycle (draft/generating/review/failed/committed/cancelled),
- * revision checks, idempotency-key replay and error codes.
- */
-import { SplitError } from "./api";
+import { ApiError } from "../../api/errors";
+import { splitErrorCode } from "./errors";
 import {
-  attemptCountForStep,
-  buildManualRootNode,
-  defaultStepsFromOptions,
-  hydrateNodes,
-  nextLocalId,
-  toTreePayload,
-  prefillFields,
-} from "./logic";
-import type {
-  SplitBatch,
-  SplitBatchWriteOptions,
-  SplitClient,
-  SplitConfirmInput,
-  SplitCreateBatchInput,
-  SplitCreateBatchOptions,
-  SplitErrorInfo,
-  SplitFields,
-  SplitGenerateInput,
-  SplitKind,
-  SplitNode,
-  SplitOptionStep,
-  SplitOptions,
-  SplitOptionsParams,
-  SplitPolicyConfig,
-  SplitPolicyRecord,
-  SplitPrefill,
-  SplitResultItem,
-  SplitRetryEventResult,
-  SplitStepConfig,
-  SplitTrace,
-  SplitTraceParams,
-  SplitUpdateTreeInput,
-} from "./types";
-import { defaultSplitPolicyConfig } from "./schema";
+  SPLIT_KINDS,
+  SPLIT_MAX_DEPTH,
+  SPLIT_MAX_NODES,
+  SPLIT_SOURCE_KINDS,
+  emptySplitBatch,
+  emptySplitNodeFields,
+  type SplitActor,
+  type SplitBatch,
+  type SplitBatchStatus,
+  type SplitBlocker,
+  type SplitExistingItem,
+  type SplitKind,
+  type SplitNode,
+  type SplitNodeFields,
+  type SplitOptions,
+  type SplitSource,
+  type SplitSourceKind,
+  type SplitStep,
+  type SplitTrace,
+  type SplitViolation,
+} from "./schema";
+import {
+  childKindOf,
+  hashSplitTree,
+  rootKindForSource,
+  validateSplitTree,
+  type SplitEditableNode,
+} from "./tree";
 
-export interface MockGenerationBehavior {
-  /** Number of getBatch reads that report `generating` before a terminal state. */
-  pendingPolls: number;
-  /** How many generate calls fail before succeeding; -1 fails forever. */
-  failGenerations: number;
-  failingCode: string;
+/**
+ * In-memory split.v1 contract simulation (ARC-MUL-372 §3.3, §3.5; B0 fixtures).
+ *
+ * It enforces the rules the split sidebar and query layer rely on:
+ * - every write requires a UUID `Idempotency-Key`; the same key + payload
+ *   replays the stored response, the same key + different payload fails 409
+ *   `KEY_REUSED`; a different key + same tree returns the frozen commit
+ *   without creating duplicate objects;
+ * - `PUT /tree` requires a quoted `If-Match` rev and only edits `review` /
+ *   `failed` batches, recomputing `tree_hash` and `violations`;
+ * - `POST /confirm` accepts only `tree_hash` + `snapshot_hash` (never object
+ *   fields), rejects invalid trees and snapshots, and can inject a last-link
+ *   failure that rolls the whole batch back (no objects, no success receipt);
+ * - concurrent confirms with one key share a single in-flight result, and the
+ *   audit trail records the confirmer, run ids and result ids.
+ */
+
+export const SPLIT_FIXTURE_IDS = {
+  tenant: "10000000-0000-4000-8000-000000000001",
+  workspace: "11000000-0000-4000-8000-000000000001",
+  project: "12000000-0000-4000-8000-000000000001",
+  requirement: "20000000-0000-4000-8000-000000000001",
+  baseline: "21000000-0000-4000-8000-000000000001",
+  agentEpic: "30000000-0000-4000-8000-000000000001",
+  agentStory: "30000000-0000-4000-8000-000000000002",
+  agentIssue: "30000000-0000-4000-8000-000000000003",
+  batch: "40000000-0000-4000-8000-000000000001",
+  user: "50000000-0000-4000-8000-000000000001",
+  follower: "50000000-0000-4000-8000-000000000002",
+  solution1: "60000000-0000-4000-8000-000000000001",
+  solution2: "60000000-0000-4000-8000-000000000002",
+  run: "70000000-0000-4000-8000-000000000001",
+  existingEpic: "81000000-0000-4000-8000-000000000001",
+  traceIssue: "90000000-0000-4000-8000-000000000001",
+  traceIssueCode: "MUL-101",
+  requirementCode: "REQ-1",
+} as const;
+
+export const SPLIT_FIXTURE_SNAPSHOT_HASH =
+  "3f7c9a2e5b1d4c8a9e6f0b2d4a8c1e7f3b5d9a0c2e4f6b8d1a3c5e7f9b0d2a4c";
+
+export const SPLIT_FIXTURE_STEPS: SplitStep[] = [
+  { kind: "epic", agent_id: SPLIT_FIXTURE_IDS.agentEpic },
+  { kind: "story", agent_id: SPLIT_FIXTURE_IDS.agentStory },
+  { kind: "issue", agent_id: SPLIT_FIXTURE_IDS.agentIssue },
+];
+
+export const SPLIT_FIXTURE_MANUAL_STEPS: SplitStep[] = [
+  { kind: "epic", agent_id: null },
+  { kind: "story", agent_id: null },
+  { kind: "issue", agent_id: null },
+];
+
+export function splitFixtureNodes(): SplitNode[] {
+  return [
+    {
+      local_id: "e1",
+      parent_local_id: null,
+      kind: "epic",
+      reason: "Deliver project filtering",
+      fields: {
+        title: "Project filtering",
+        description: "Let users narrow lists to one project",
+        criteria: ["Filtering works on every list view"],
+        type: null,
+        priority: "high",
+        owner: { type: "user", id: SPLIT_FIXTURE_IDS.user },
+        followers: [SPLIT_FIXTURE_IDS.follower],
+        solution_refs: [SPLIT_FIXTURE_IDS.solution1],
+        custom: {},
+        comment: null,
+      },
+    },
+    {
+      local_id: "s1",
+      parent_local_id: "e1",
+      kind: "story",
+      reason: "Can be accepted independently",
+      fields: {
+        title: "Filter by project",
+        description: "Limit the list to the active project",
+        criteria: ["Only records from the active project are returned"],
+        type: "user_story",
+        priority: "high",
+        owner: { type: "user", id: SPLIT_FIXTURE_IDS.user },
+        followers: [SPLIT_FIXTURE_IDS.follower],
+        solution_refs: [SPLIT_FIXTURE_IDS.solution1, SPLIT_FIXTURE_IDS.solution2],
+        custom: {},
+        comment: null,
+      },
+    },
+  ];
 }
 
-export interface MockCall {
-  method: keyof SplitClient;
-  args: unknown[];
-}
-
-export interface MockSplitSeeds {
-  epic?: string[];
-  story?: string[];
-  issue?: string[];
-  sub_issue?: string[];
-}
-
-export interface MockSplitControls {
-  calls: MockCall[];
-  batches: Map<string, SplitBatch>;
-  traces: Map<string, SplitTrace>;
-  policies: Map<string, SplitPolicyRecord>;
-  optionsOverrides: Map<string, Partial<SplitOptions>>;
-  generation: MockGenerationBehavior;
-  seeds: MockSplitSeeds;
-  /** One-shot error injection per method; clears after it is thrown. */
-  failNext(method: keyof SplitClient, info: Partial<SplitErrorInfo> & { code: string }): void;
-  setOptions(sourceKind: string, sourceId: string, partial: Partial<SplitOptions>): void;
-  setTrace(kind: string, id: string, trace: SplitTrace): void;
-  setPolicy(templateId: string, config: SplitPolicyConfig, rev?: number): void;
-  reset(): void;
-}
-
-export type MockSplitClient = SplitClient & { mock: MockSplitControls };
-
-const SOURCE_LABEL: Record<string, string> = {
-  requirement: "Requirement",
-  epic: "Epic",
-  story: "Story",
+export const SPLIT_FIXTURE_PREFILL: SplitNodeFields = {
+  title: "Project filtering requirement",
+  description: "Let users narrow lists to one project",
+  criteria: ["Filtering works on every list view"],
+  type: null,
+  priority: "high",
+  owner: { type: "user", id: SPLIT_FIXTURE_IDS.user },
+  followers: [SPLIT_FIXTURE_IDS.follower],
+  solution_refs: [],
+  custom: {},
+  comment: null,
 };
 
-function hashCode(value: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+export const SPLIT_FIXTURE_TRACE: SplitTrace = {
+  nodes: [
+    {
+      kind: "issue",
+      id: SPLIT_FIXTURE_IDS.traceIssue,
+      code: SPLIT_FIXTURE_IDS.traceIssueCode,
+      title: "Filter by project",
+      rev: 2,
+      status: "in_progress",
+      url: "/issues/MUL-101",
+    },
+    {
+      kind: "requirement",
+      id: SPLIT_FIXTURE_IDS.requirement,
+      code: SPLIT_FIXTURE_IDS.requirementCode,
+      title: "Project filtering requirement",
+      rev: 5,
+      status: "in_development",
+      url: `/collab/requirements/${SPLIT_FIXTURE_IDS.requirement}`,
+    },
+  ],
+  edges: [
+    {
+      from: `issue/${SPLIT_FIXTURE_IDS.traceIssue}`,
+      to: `story/${SPLIT_FIXTURE_IDS.existingEpic}`,
+      type: "work_link",
+      primary: true,
+    },
+  ],
+  progress: { value: "in_progress", updated_at: "2026-12-31T09:00:00Z", sync_status: "success" },
+  next_cursor: "",
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const QUOTED_REV_RE = /^"(\d+)"$/;
+
+const CODE_PREFIX: Record<SplitKind, string> = {
+  epic: "EP",
+  story: "ST",
+  issue: "IS",
+  sub_issue: "SUB",
+};
+
+const NODE_KEYS = new Set([
+  "local_id",
+  "parent_local_id",
+  "kind",
+  "reason",
+  "fields",
+]);
+const FIELD_KEYS = new Set([
+  "title",
+  "description",
+  "criteria",
+  "type",
+  "priority",
+  "owner",
+  "followers",
+  "solution_refs",
+  "custom",
+  "comment",
+]);
+const CREATE_KEYS = new Set([
+  "source",
+  "snapshot_hash",
+  "steps",
+  "include_children",
+  "existing_primary_id",
+]);
+const TREE_KEYS = new Set(["nodes", "steps", "include_children"]);
+const CONFIRM_KEYS = new Set(["tree_hash", "snapshot_hash"]);
+
+export interface SplitMockOptions {
+  allowed?: boolean;
+  blockers?: SplitBlocker[];
+  sourceRev?: number;
+  baselineId?: string | null;
+  snapshotHash?: string;
+  steps?: SplitOptions["steps"];
+  prefill?: SplitNodeFields;
+  existing?: SplitExistingItem[];
+  policyRev?: number;
+  principalId?: string;
+  trace?: SplitTrace;
+  autoCompleteGenerate?: boolean;
+  confirmLatencyMs?: number;
+  /** Overrides the server-computed tree hash (lets tests model a real server hash). */
+  treeHash?: (nodes: SplitEditableNode[], steps: SplitStep[], includeChildren: boolean) => string;
+}
+
+export interface MockSplitRequest {
+  method: string;
+  path: string;
+  idempotencyKey?: string;
+  ifMatch?: string;
+  body?: unknown;
+  status: number;
+  code?: string;
+}
+
+export interface MockSplitAuditEntry {
+  id: string;
+  at: string;
+  actor: string;
+  action: "confirm";
+  outcome: "committed" | "rolled_back";
+  batch_id: string;
+  idempotency_key?: string;
+  tree_hash: string;
+  snapshot_hash: string;
+  run_ids: string[];
+  result_ids: string[];
+}
+
+export interface MockSplitCreatedObject {
+  id: string;
+  kind: SplitKind;
+  code: string;
+  title: string;
+  parent_id: string | null;
+  batch_id: string;
+}
+
+export interface SeedSplitBatchInput extends Partial<Omit<SplitBatch, "id">> {
+  id?: string;
+  existing_primary_id?: string | null;
+}
+
+export interface MockSplitServer {
+  client: { request(path: string, init?: RequestInit): Promise<unknown> };
+  requests: MockSplitRequest[];
+  audit: MockSplitAuditEntry[];
+  getOptions(): SplitOptions;
+  setOptions(patch: Partial<SplitOptions>): void;
+  getBatch(id: string): SplitBatch | null;
+  seedBatch(input?: SeedSplitBatchInput): SplitBatch;
+  createdObjects(): MockSplitCreatedObject[];
+  completeGeneration(id: string, nodes?: SplitNode[]): SplitBatch;
+  failGeneration(id: string, errorCode?: string): SplitBatch;
+  setOffline(value: boolean): void;
+  setFailNextConfirmLastLink(count?: number): void;
+  setConfirmLatency(ms: number): void;
+  setAutoCompleteGenerate(value: boolean): void;
+  setTrace(trace: SplitTrace): void;
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`)
+      .join(",")}}`;
   }
-  return `h${(hash >>> 0).toString(36)}`;
+  return JSON.stringify(value) ?? "null";
 }
 
-function treeHash(nodes: readonly SplitNode[]): string {
-  return hashCode(JSON.stringify(toTreePayload(nodes)));
+function headerValue(headers: HeadersInit | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    return headers.get(name) ?? undefined;
+  }
+  if (Array.isArray(headers)) {
+    const found = headers.find(([key]) => key.toLowerCase() === name.toLowerCase());
+    return found?.[1];
+  }
+  const record = headers as Record<string, string>;
+  const key = Object.keys(record).find((item) => item.toLowerCase() === name.toLowerCase());
+  return key ? record[key] : undefined;
 }
 
-function defaultFieldsForKind(kind: SplitKind, title: string): Partial<SplitFields> {
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fail(
+  status: number,
+  code: string,
+  message: string,
+  trace: string,
+  field?: string,
+  extra?: Record<string, unknown>,
+): never {
+  const body: Record<string, unknown> = {
+    code,
+    message,
+    trace_id: trace,
+    retryable: code === "RATE_LIMITED" || code === "PORT_UNAVAILABLE",
+    ...(extra ?? {}),
+  };
+  if (field) body.field = field;
+  throw new ApiError(message, status, code, body);
+}
+
+function buildDefaultOptions(config: SplitMockOptions): SplitOptions {
   return {
-    title,
-    description: "",
-    criteria: kind === "sub_issue" ? ["Delivered and verified"] : ["Outcome is verifiable"],
-    type: kind === "story" ? "user_story" : kind === "issue" ? "task" : "",
-    priority: kind === "story" ? "medium" : "",
-    owner: null,
-    followers: [],
-    solution_refs: [],
-    custom: {},
-  };
-}
-
-function defaultStepsFor(
-  kind: string,
-  existingPrimaryId: string | undefined,
-): SplitOptionStep[] {
-  const append = kind === "story" && !!existingPrimaryId;
-  const kinds: SplitKind[] =
-    kind === "requirement"
-      ? ["epic", "story", "issue"]
-      : kind === "epic"
-        ? ["story", "issue"]
-        : append
-          ? ["sub_issue"]
-          : ["issue"];
-  return kinds.map((stepKind) => ({
-    kind: stepKind,
-    default_agent_id: null,
-    manual_allowed: true,
-  }));
-}
-
-function defaultPrefill(sourceKind: string, sourceId: string): SplitPrefill {
-  const label = SOURCE_LABEL[sourceKind] ?? "Source";
-  return {
-    fields: {
-      title: `${label} ${sourceId.slice(0, 8)}`,
-      description: "",
-      criteria: [],
-      type: sourceKind === "story" ? "user_story" : "",
-      priority: "medium",
-      owner: null,
-      followers: [],
-      solution_refs: [],
-      custom: {},
-    },
-  };
-}
-
-function emptyBatch(
-  id: string,
-  input: SplitCreateBatchInput,
-  snapshotHashOverride?: string,
-): SplitBatch {
-  return {
-    id,
-    rev: 1,
-    status: "draft",
-    source: { kind: input.source.kind, id: input.source.id, rev: input.source.rev },
-    snapshot_hash: snapshotHashOverride ?? `snap-${input.source.kind}-${input.source.id}`,
-    steps: input.steps.map((step) => ({ kind: step.kind, agent_id: step.agent_id ?? null })),
-    include_children: input.include_children,
-    existing_primary_id: input.existing_primary_id ?? null,
-    baseline_id: null,
-    nodes: [],
-    attempts: [],
-    violations: [],
-    tree_hash: treeHash([]),
-    result: null,
-  };
-}
-
-function generateStepNodes(
-  sourceKind: string,
-  stepKind: SplitKind,
-  includeChildren: boolean,
-  prefill: SplitPrefill | null,
-  seeds: MockSplitSeeds,
-  existing: readonly SplitNode[],
-  existingPrimaryId?: string | null,
-  agentId: string | null = null,
-): SplitNode[] {
-  const appendMode = sourceKind === "story" && !!existingPrimaryId;
-  const fields = prefillFields(prefill);
-  const baseTitle = fields.title || "Generated item";
-  const nodes: SplitNode[] = [...existing];
-  const origin = { origin: "ai" as const };
-
-  const titlesFor = (kind: SplitKind): string[] => {
-    const seeded = seeds[kind];
-    if (seeded && seeded.length > 0) return seeded;
-    if (kind === "sub_issue") return ["Execution sub-task"];
-    return [baseTitle];
-  };
-
-  const push = (kind: SplitKind, parentLocalId: string | null, title: string, extra: Partial<SplitFields> = {}) => {
-    const node: SplitNode = {
-      local_id: nextLocalId(nodes, kind),
-      parent_local_id: parentLocalId,
-      kind,
-      reason: `Derived from ${sourceKind}`,
-      fields: (() => {
-        const base = defaultFieldsForKind(kind, title);
-        const merged: SplitFields = {
-          title,
-          description: base.description ?? "",
-          criteria: base.criteria ?? [],
-          type: base.type ?? "",
-          priority: base.priority ?? "",
-          owner: base.owner ?? null,
-          followers: base.followers ?? [],
-          solution_refs: base.solution_refs ?? [],
-          custom: base.custom ?? {},
-          ...(parentLocalId ? {} : fields),
-          ...extra,
-        };
-        merged.title = title;
-        return merged;
-      })(),
-      meta: { ...origin, agent_id: agentId },
-    };
-    nodes.push(node);
-    return node;
-  };
-
-  const ofKind = (kind: SplitKind) => nodes.filter((node) => node.kind === kind);
-
-  if (stepKind === "epic") {
-    for (const title of titlesFor("epic")) push("epic", null, title);
-    return nodes.slice(existing.length);
-  }
-  if (stepKind === "story") {
-    const epics = ofKind("epic");
-    const parentId = sourceKind === "requirement" && epics.length > 0 ? epics[0]!.local_id : null;
-    for (const title of titlesFor("story")) push("story", parentId, title);
-    return nodes.slice(existing.length);
-  }
-  if (stepKind === "issue") {
-    if (appendMode) return [];
-    if (sourceKind === "story") {
-      for (const title of titlesFor("issue").slice(0, 1)) push("issue", null, title);
-      return nodes.slice(existing.length);
-    }
-    const stories = ofKind("story");
-    if (stories.length > 0) {
-      for (const story of stories) {
-        for (const title of titlesFor("issue")) push("issue", story.local_id, title);
-      }
-    } else {
-      for (const title of titlesFor("issue")) push("issue", null, title);
-    }
-    return nodes.slice(existing.length);
-  }
-  if (stepKind === "sub_issue") {
-    if (appendMode) {
-      for (const title of titlesFor("sub_issue")) push("sub_issue", null, title);
-      return nodes.slice(existing.length);
-    }
-    const issues = ofKind("issue");
-    const stories = ofKind("story");
-    if (includeChildren && issues.length > 0) {
-      for (const issue of issues) {
-        for (const title of titlesFor("sub_issue")) push("sub_issue", issue.local_id, title);
-      }
-    } else if (includeChildren && sourceKind === "story" && stories.length > 0) {
-      for (const story of stories) {
-        for (const title of titlesFor("sub_issue")) push("sub_issue", story.local_id, title);
-      }
-    }
-    return nodes.slice(existing.length);
-  }
-  return [];
-}
-
-export function createMockSplitClient(): MockSplitClient {
-  const calls: MockCall[] = [];
-  const batches = new Map<string, SplitBatch>();
-  const batchOptions = new Map<string, { prefill: SplitPrefill | null; sourceKind: string; existingPrimaryId?: string | null }>();
-  const traces = new Map<string, SplitTrace>();
-  const policies = new Map<string, SplitPolicyRecord>();
-  const optionsOverrides = new Map<string, Partial<SplitOptions>>();
-  const idempotency = new Map<string, SplitBatch>();
-  const pendingPolls = new Map<string, number>();
-  const activeStep = new Map<string, SplitKind>();
-  const failNextErrors = new Map<keyof SplitClient, Partial<SplitErrorInfo> & { code: string }>();
-  const generation: MockGenerationBehavior = {
-    pendingPolls: 1,
-    failGenerations: 0,
-    failingCode: "AGENT_TIMEOUT",
-  };
-  const seeds: MockSplitSeeds = {};
-  let counter = 0;
-
-  const record = <K extends keyof SplitClient>(method: K, args: unknown[]) => {
-    calls.push({ method, args });
-    const injected = failNextErrors.get(method);
-    if (injected) {
-      failNextErrors.delete(method);
-      throw new SplitError({
-        code: injected.code,
-        message: injected.message ?? injected.code,
-        retryable: injected.retryable ?? false,
-        status: injected.status ?? 400,
-        ...(injected.field ? { field: injected.field } : {}),
-        ...(injected.existingId ? { existingId: injected.existingId } : {}),
-      });
-    }
-  };
-
-  const requireBatch = (id: string): SplitBatch => {
-    const batch = batches.get(id);
-    if (!batch) {
-      throw new SplitError({ code: "NOT_FOUND", message: "Batch not found", retryable: false, status: 404 });
-    }
-    return batch;
-  };
-
-  const checkRev = (batch: SplitBatch, rev?: number | null) => {
-    if (rev !== undefined && rev !== null && rev !== batch.rev) {
-      throw new SplitError({
-        code: "REV_CONFLICT",
-        message: "Batch revision changed",
-        retryable: false,
-        status: 409,
-      });
-    }
-  };
-
-  const replace = (batch: SplitBatch): SplitBatch => {
-    batches.set(batch.id, batch);
-    return batch;
-  };
-
-  const settleGeneration = (batch: SplitBatch): SplitBatch => {
-    const remaining = pendingPolls.get(batch.id) ?? 0;
-    if (remaining > 0) {
-      pendingPolls.set(batch.id, remaining - 1);
-      return batch;
-    }
-    const failing = generation.failGenerations !== 0;
-    if (failing) {
-      if (generation.failGenerations > 0) generation.failGenerations -= 1;
-      const attempts = batch.attempts.map((attempt, index) =>
-        index === batch.attempts.length - 1
-          ? { ...attempt, status: "failed", error_code: generation.failingCode }
-          : { ...attempt, status: attempt.status === "running" ? "succeeded" : attempt.status },
-      );
-      return replace({ ...batch, rev: batch.rev + 1, status: "failed", attempts });
-    }
-    const ctx = batchOptions.get(batch.id);
-    const step = activeStep.get(batch.id) ?? batch.steps[batch.steps.length - 1]?.kind ?? "epic";
-    const added = generateStepNodes(
-      batch.source.kind,
-      step,
-      batch.include_children,
-      ctx?.prefill ?? null,
-      seeds,
-      batch.nodes,
-      batch.existing_primary_id,
-      batch.steps.find((config) => config.kind === step)?.agent_id ?? null,
-    );
-    const nodes = [...batch.nodes, ...added];
-    const attempts = batch.attempts.map((attempt, index) =>
-      index === batch.attempts.length - 1
-        ? { ...attempt, status: "succeeded", run_id: `run-${index + 1}` }
-        : { ...attempt, status: attempt.status === "running" ? "succeeded" : attempt.status },
-    );
-    return replace({
-      ...batch,
-      rev: batch.rev + 1,
-      status: "review",
-      nodes,
-      attempts,
-      tree_hash: treeHash(nodes),
-      violations: [],
-    });
-  };
-
-  const client: MockSplitClient = {
-    mock: {
-      calls,
-      batches,
-      traces,
-      policies,
-      optionsOverrides,
-      generation,
-      seeds,
-      failNext(method, info) {
-        failNextErrors.set(method, info);
-      },
-      setOptions(sourceKind, sourceId, partial) {
-        const key = `${sourceKind}:${sourceId}`;
-        optionsOverrides.set(key, { ...(optionsOverrides.get(key) ?? {}), ...partial });
-      },
-      setTrace(kind, id, trace) {
-        traces.set(`${kind}:${id}`, trace);
-      },
-      setPolicy(templateId, config, rev = 1) {
-        policies.set(templateId, { rev, config });
-      },
-      reset() {
-        calls.length = 0;
-        batches.clear();
-        batchOptions.clear();
-        traces.clear();
-        policies.clear();
-        optionsOverrides.clear();
-        idempotency.clear();
-        pendingPolls.clear();
-        activeStep.clear();
-        failNextErrors.clear();
-        generation.pendingPolls = 1;
-        generation.failGenerations = 0;
-        generation.failingCode = "AGENT_TIMEOUT";
-        for (const key of Object.keys(seeds) as Array<keyof MockSplitSeeds>) delete seeds[key];
-        counter = 0;
-      },
-    },
-
-    async getOptions(params: SplitOptionsParams): Promise<SplitOptions> {
-      record("getOptions", [params]);
-      const existingPrimaryId = params.existingPrimaryId ?? undefined;
-      const append = params.sourceKind === "story" && !!existingPrimaryId;
-      const base: SplitOptions = {
-        allowed: true,
-        blockers: [],
-        source_rev: 1,
-        baseline_id: null,
-        snapshot_hash: `snap-${params.sourceKind}-${params.sourceId}`,
-        policy_rev: 1,
-        steps: defaultStepsFor(params.sourceKind, existingPrimaryId),
-        prefill: defaultPrefill(params.sourceKind, params.sourceId),
-        existing: existingPrimaryId
-          ? [{ kind: "issue", id: existingPrimaryId, title: "Existing main issue" }]
-          : [],
-      };
-      const override = optionsOverrides.get(`${params.sourceKind}:${params.sourceId}`) ?? {};
-      const merged: SplitOptions = { ...base, ...override };
-      if (override.steps) merged.steps = override.steps;
-      if (append && !override.steps) merged.steps = defaultStepsFor(params.sourceKind, existingPrimaryId);
-      return merged;
-    },
-
-    async createBatch(
-      input: SplitCreateBatchInput,
-      options: SplitCreateBatchOptions = {},
-    ): Promise<SplitBatch> {
-      record("createBatch", [input, options]);
-      const key = options.idempotencyKey;
-      if (key && idempotency.has(key)) return idempotency.get(key)!;
-      counter += 1;
-      const id = `batch-${counter}`;
-      const batch = emptyBatch(id, input);
-      const override = optionsOverrides.get(`${input.source.kind}:${input.source.id}`);
-      if (override?.snapshot_hash) batch.snapshot_hash = override.snapshot_hash;
-      const existingPrimaryId = input.existing_primary_id;
-      const generatedPrefill =
-        override?.prefill ?? defaultPrefill(input.source.kind, input.source.id);
-      batchOptions.set(id, {
-        prefill: generatedPrefill,
-        sourceKind: input.source.kind,
-        existingPrimaryId,
-      });
-      const stored = replace(batch);
-      if (key) idempotency.set(key, stored);
-      return stored;
-    },
-
-    async getBatch(id: string): Promise<SplitBatch> {
-      record("getBatch", [id]);
-      const batch = requireBatch(id);
-      if (batch.status === "generating") {
-        return settleGeneration(batch);
-      }
-      return batch;
-    },
-
-    async updateTree(
-      id: string,
-      input: SplitUpdateTreeInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      record("updateTree", [id, input, options]);
-      const batch = requireBatch(id);
-      checkRev(batch, options.rev);
-      if (batch.status !== "review" && batch.status !== "failed" && batch.status !== "draft") {
-        throw new SplitError({
-          code: "INVALID_TREE",
-          message: "Batch is not editable",
-          retryable: false,
-          status: 409,
-        });
-      }
-      const nodes = hydrateNodes(input.nodes);
-      const steps: SplitStepConfig[] = input.steps.map((step) => ({
+    allowed: config.allowed ?? true,
+    blockers: config.blockers ?? [],
+    source_rev: config.sourceRev ?? 5,
+    baseline_id: config.baselineId === undefined ? SPLIT_FIXTURE_IDS.baseline : config.baselineId,
+    snapshot_hash: config.snapshotHash ?? SPLIT_FIXTURE_SNAPSHOT_HASH,
+    steps:
+      config.steps ??
+      SPLIT_FIXTURE_STEPS.map((step) => ({
         kind: step.kind,
-        agent_id: step.agent_id ?? null,
-      }));
-      return replace({
-        ...batch,
-        rev: batch.rev + 1,
-        nodes,
-        steps,
-        include_children: input.include_children,
-        tree_hash: treeHash(nodes),
-        violations: [],
-      });
-    },
-
-    async generate(
-      id: string,
-      input: SplitGenerateInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      record("generate", [id, input, options]);
-      const batch = requireBatch(id);
-      checkRev(batch, options.rev);
-      const attempts = [...batch.attempts];
-      const previous = Math.max(
-        attemptCountForStep({ attempts }, input.step),
-        input.retry_of ?? 0,
-      );
-      attempts.push({
-        step: input.step,
-        attempt: previous + 1,
-        status: "running",
-        run_id: null,
-      });
-      activeStep.set(id, input.step);
-      const updated = replace({
-        ...batch,
-        rev: batch.rev + 1,
-        status: "generating",
-        attempts,
-        violations: [],
-      });
-      if (generation.pendingPolls <= 0) {
-        return settleGeneration(updated);
-      }
-      pendingPolls.set(id, generation.pendingPolls);
-      return updated;
-    },
-
-    async cancel(
-      id: string,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      record("cancel", [id, options]);
-      const batch = requireBatch(id);
-      checkRev(batch, options.rev);
-      pendingPolls.delete(id);
-      return replace({ ...batch, rev: batch.rev + 1, status: "cancelled" });
-    },
-
-    async confirm(
-      id: string,
-      input: SplitConfirmInput,
-      options: SplitBatchWriteOptions = {},
-    ): Promise<SplitBatch> {
-      record("confirm", [id, input, options]);
-      const batch = requireBatch(id);
-      checkRev(batch, options.rev);
-      if (input.snapshot_hash !== batch.snapshot_hash) {
-        throw new SplitError({
-          code: "BASELINE_CHANGED",
-          message: "Baseline changed before confirmation",
-          retryable: false,
-          status: 409,
-        });
-      }
-      if (input.tree_hash !== treeHash(batch.nodes)) {
-        throw new SplitError({
-          code: "REV_CONFLICT",
-          message: "Tree changed before confirmation",
-          retryable: false,
-          status: 409,
-        });
-      }
-      const result: SplitResultItem[] = batch.nodes.map((node, index) => ({
-        local_id: node.local_id,
-        kind: node.kind,
-        id: `created-${node.kind}-${index + 1}`,
-        code: `MUL-${900 + index + 1}`,
-        parent_id: node.parent_local_id ? `created-${node.parent_local_id}` : batch.existing_primary_id ?? null,
-      }));
-      return replace({ ...batch, rev: batch.rev + 1, status: "committed", result });
-    },
-
-    async getTrace(params: SplitTraceParams): Promise<SplitTrace> {
-      record("getTrace", [params]);
-      const found = traces.get(`${params.kind}:${params.id}`);
-      return found ?? { nodes: [], edges: [], progress: null, next_cursor: null };
-    },
-
-    async getPolicy(templateId: string): Promise<SplitPolicyRecord> {
-      record("getPolicy", [templateId]);
-      return policies.get(templateId) ?? { rev: 1, config: defaultSplitPolicyConfig() };
-    },
-
-    async putPolicy(
-      templateId: string,
-      config: SplitPolicyConfig,
-      options: { rev?: number | null; idempotencyKey?: string } = {},
-    ): Promise<SplitPolicyRecord> {
-      record("putPolicy", [templateId, config, options]);
-      const current = policies.get(templateId) ?? { rev: 1, config: defaultSplitPolicyConfig() };
-      if (options.rev !== undefined && options.rev !== null && options.rev !== current.rev) {
-        throw new SplitError({
-          code: "REV_CONFLICT",
-          message: "Policy revision changed",
-          retryable: false,
-          status: 409,
-        });
-      }
-      const next: SplitPolicyRecord = { rev: current.rev + 1, config };
-      policies.set(templateId, next);
-      return next;
-    },
-
-    async retryEvent(
-      eventId: string,
-      options: { idempotencyKey?: string } = {},
-    ): Promise<SplitRetryEventResult> {
-      record("retryEvent", [eventId, options]);
-      return { event_id: eventId, status: "pending" };
-    },
+        default_agent_id: step.agent_id,
+        manual_allowed: true,
+      })),
+    prefill: { ...emptySplitNodeFields(), ...(config.prefill ?? SPLIT_FIXTURE_PREFILL) },
+    existing: config.existing ?? [
+      {
+        kind: "epic",
+        id: SPLIT_FIXTURE_IDS.existingEpic,
+        title: "Existing project filtering epic",
+        code: null,
+        status: null,
+        source: null,
+      },
+    ],
+    policy_rev: config.policyRev ?? 1,
   };
-
-  return client;
 }
 
-/** Build a manual draft node for tests that start from an empty tree. */
-export function mockManualNode(
-  sourceKind: "requirement" | "epic" | "story",
-  prefill: SplitPrefill | null,
-  append = false,
-): SplitNode {
-  return buildManualRootNode({
-    sourceKind,
-    includeChildren: false,
-    appendToExisting: append,
-    prefill,
+function parseWireFields(raw: unknown, trace: string, fieldPrefix: string): SplitNodeFields {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail(400, "INVALID_FIELD", "fields must be an object", trace, `${fieldPrefix}.fields`);
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!FIELD_KEYS.has(key)) {
+      fail(400, "INVALID_FIELD", `unknown field ${key}`, trace, `${fieldPrefix}.fields.${key}`);
+    }
+  }
+  const asString = (value: unknown, fallback: string, field: string): string => {
+    if (value === undefined || value === null) return fallback;
+    if (typeof value !== "string") {
+      fail(400, "INVALID_FIELD", `${field} must be a string`, trace, field);
+    }
+    return value;
+  };
+  const asNullableString = (value: unknown, field: string): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string") {
+      fail(400, "INVALID_FIELD", `${field} must be a string or null`, trace, field);
+    }
+    return value;
+  };
+  const asStringArray = (value: unknown, field: string): string[] => {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+      fail(400, "INVALID_FIELD", `${field} must be an array of strings`, trace, field);
+    }
+    return [...(value as string[])];
+  };
+
+  let owner: SplitActor | null = null;
+  if (obj.owner !== undefined && obj.owner !== null) {
+    if (typeof obj.owner !== "object" || Array.isArray(obj.owner)) {
+      fail(400, "INVALID_FIELD", "owner must be an object or null", trace, `${fieldPrefix}.owner`);
+    }
+    const rawOwner = obj.owner as Record<string, unknown>;
+    if (rawOwner.type !== "user" && rawOwner.type !== "agent") {
+      fail(400, "INVALID_FIELD", "owner.type must be user or agent", trace, `${fieldPrefix}.owner.type`);
+    }
+    if (typeof rawOwner.id !== "string") {
+      fail(400, "INVALID_FIELD", "owner.id must be a string", trace, `${fieldPrefix}.owner.id`);
+    }
+    owner = { type: rawOwner.type, id: rawOwner.id };
+  }
+
+  let custom: Record<string, unknown> = {};
+  if (obj.custom !== undefined && obj.custom !== null) {
+    if (typeof obj.custom !== "object" || Array.isArray(obj.custom)) {
+      fail(400, "INVALID_FIELD", "custom must be an object", trace, `${fieldPrefix}.custom`);
+    }
+    custom = { ...(obj.custom as Record<string, unknown>) };
+  }
+
+  return {
+    title: asString(obj.title, "", `${fieldPrefix}.title`),
+    description: asString(obj.description, "", `${fieldPrefix}.description`),
+    criteria: asStringArray(obj.criteria, `${fieldPrefix}.criteria`),
+    type: asNullableString(obj.type, `${fieldPrefix}.type`),
+    priority: asNullableString(obj.priority, `${fieldPrefix}.priority`),
+    owner,
+    followers: asStringArray(obj.followers, `${fieldPrefix}.followers`),
+    solution_refs: asStringArray(obj.solution_refs, `${fieldPrefix}.solution_refs`),
+    custom,
+    comment: asNullableString(obj.comment, `${fieldPrefix}.comment`),
+  };
+}
+
+function parseWireNode(raw: unknown, index: number, trace: string): SplitEditableNode {
+  const prefix = `nodes[${index}]`;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail(400, "INVALID_FIELD", "node must be an object", trace, prefix);
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!NODE_KEYS.has(key)) {
+      fail(400, "INVALID_FIELD", `unknown node field ${key}`, trace, `${prefix}.${key}`);
+    }
+  }
+  if (typeof obj.local_id !== "string" || obj.local_id.length === 0) {
+    fail(400, "INVALID_FIELD", "local_id is required", trace, `${prefix}.local_id`);
+  }
+  const parent = obj.parent_local_id;
+  if (parent !== null && parent !== undefined && typeof parent !== "string") {
+    fail(400, "INVALID_FIELD", "parent_local_id must be a string or null", trace, `${prefix}.parent_local_id`);
+  }
+  if (typeof obj.kind !== "string" || !(SPLIT_KINDS as readonly string[]).includes(obj.kind)) {
+    fail(400, "INVALID_FIELD", "kind is invalid", trace, `${prefix}.kind`);
+  }
+  const reason = obj.reason === undefined || obj.reason === null ? "" : obj.reason;
+  if (typeof reason !== "string") {
+    fail(400, "INVALID_FIELD", "reason must be a string", trace, `${prefix}.reason`);
+  }
+  return {
+    local_id: obj.local_id,
+    parent_local_id: parent === undefined ? null : (parent as string | null),
+    kind: obj.kind as SplitKind,
+    reason,
+    fields: parseWireFields(obj.fields, trace, prefix),
+  };
+}
+
+function parseWireNodes(raw: unknown, trace: string): SplitEditableNode[] {
+  if (!Array.isArray(raw)) fail(400, "INVALID_FIELD", "nodes must be an array", trace, "nodes");
+  if (raw.length > SPLIT_MAX_NODES) {
+    fail(422, "INVALID_TREE", "tree exceeds the node limit", trace, "nodes", {
+      violations: [{ local_id: "", field: "nodes", code: "MAX_NODES" }],
+    });
+  }
+  return raw.map((item, index) => parseWireNode(item, index, trace));
+}
+
+function parseWireSteps(raw: unknown, trace: string): SplitStep[] {
+  if (!Array.isArray(raw)) fail(400, "INVALID_FIELD", "steps must be an array", trace, "steps");
+  return raw.map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      fail(400, "INVALID_FIELD", "step must be an object", trace, `steps[${index}]`);
+    }
+    const obj = item as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (key !== "kind" && key !== "agent_id") {
+        fail(400, "INVALID_FIELD", `unknown step field ${key}`, trace, `steps[${index}].${key}`);
+      }
+    }
+    if (typeof obj.kind !== "string" || !(SPLIT_KINDS as readonly string[]).includes(obj.kind)) {
+      fail(400, "INVALID_FIELD", "step kind is invalid", trace, `steps[${index}].kind`);
+    }
+    const agentId = obj.agent_id;
+    if (agentId !== null && agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
+      fail(400, "INVALID_FIELD", "step agent_id must be a string or null", trace, `steps[${index}].agent_id`);
+    }
+    return { kind: obj.kind as SplitKind, agent_id: typeof agentId === "string" ? agentId : null };
   });
 }
 
-export { defaultStepsFromOptions };
+function validateStepChain(
+  steps: SplitStep[],
+  sourceKind: SplitSourceKind,
+  includeChildren: boolean,
+  existingPrimaryId: string | undefined,
+  trace: string,
+): void {
+  if (steps.length === 0) {
+    fail(400, "INVALID_FIELD", "steps must not be empty", trace, "steps");
+  }
+  if (sourceKind === "story" && steps.length === 1 && steps[0]?.kind === "sub_issue") {
+    if (!existingPrimaryId) {
+      fail(400, "INVALID_FIELD", "existing_primary_id is required for a sub_issue step", trace, "existing_primary_id");
+    }
+    if (!includeChildren) {
+      fail(400, "INVALID_FIELD", "include_children must be true for sub_issue steps", trace, "include_children");
+    }
+    return;
+  }
+  let expected: SplitKind | null = rootKindForSource(sourceKind, existingPrimaryId);
+  for (const step of steps) {
+    if (expected === null || step.kind !== expected) {
+      fail(400, "INVALID_FIELD", "steps must follow contiguous layers from the source", trace, "steps");
+    }
+    expected = childKindOf(step.kind);
+  }
+  if (steps.some((step) => step.kind === "sub_issue") && !includeChildren) {
+    fail(400, "INVALID_FIELD", "include_children must be true for sub_issue steps", trace, "include_children");
+  }
+}
+
+function violationsOf(
+  nodes: SplitEditableNode[],
+  steps: SplitStep[],
+  includeChildren: boolean,
+  sourceKind: SplitSourceKind,
+  requireNonEmpty: boolean,
+  existingPrimaryId?: string | null,
+): SplitViolation[] {
+  return validateSplitTree({
+    nodes,
+    steps,
+    includeChildren,
+    sourceKind,
+    existingPrimaryId,
+    requireNonEmpty,
+  }).map((issue) => ({ local_id: issue.local_id, field: issue.field, code: issue.code }));
+}
+
+export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitServer {
+  const computeTreeHash =
+    config.treeHash ??
+    ((nodes: SplitEditableNode[], steps: SplitStep[], includeChildren: boolean) =>
+      `server-${hashSplitTree(nodes, steps, includeChildren)}`);
+  const batches = new Map<string, SplitBatch>();
+  const meta = new Map<string, { existingPrimaryId: string | null }>();
+  const receipts = new Map<string, { requestHash: string; response: unknown }>();
+  const committed = new Map<
+    string,
+    { tree_hash: string; snapshot_hash: string; response: SplitBatch }
+  >();
+  const created = new Map<string, MockSplitCreatedObject>();
+  const audit: MockSplitAuditEntry[] = [];
+  const requests: MockSplitRequest[] = [];
+  const confirmInFlight = new Map<string, Promise<unknown>>();
+
+  let options = buildDefaultOptions(config);
+  let offline = false;
+  let failLastLink = 0;
+  let confirmLatencyMs = config.confirmLatencyMs ?? 0;
+  let autoCompleteGenerate = config.autoCompleteGenerate ?? false;
+  let trace = config.trace ?? SPLIT_FIXTURE_TRACE;
+  const principalId = config.principalId ?? SPLIT_FIXTURE_IDS.user;
+
+  let traceCounter = 0;
+  let batchCounter = 0;
+  let generationCounter = 0;
+  let auditCounter = 0;
+  let resultCounter = 0;
+  const codeCounters: Record<SplitKind, number> = {
+    epic: 0,
+    story: 0,
+    issue: 0,
+    sub_issue: 0,
+  };
+
+  const nextTrace = () => `trace-split-${String((traceCounter += 1)).padStart(4, "0")}`;
+  const nextBatchId = () => {
+    batchCounter += 1;
+    if (batchCounter === 1 && !batches.has(SPLIT_FIXTURE_IDS.batch)) {
+      return SPLIT_FIXTURE_IDS.batch;
+    }
+    return `40000000-0000-4000-8000-${String(batchCounter).padStart(12, "0")}`;
+  };
+  const nextRunId = () => {
+    generationCounter += 1;
+    return `70000000-0000-4000-8000-${String(generationCounter).padStart(12, "0")}`;
+  };
+
+  function requireWriteKey(headers: HeadersInit | undefined, traceId: string): string {
+    const key = headerValue(headers, "Idempotency-Key");
+    if (!key) fail(400, "INVALID_FIELD", "Idempotency-Key is required", traceId, "Idempotency-Key");
+    if (!UUID_RE.test(key)) {
+      fail(400, "INVALID_FIELD", "Idempotency-Key must be a UUID", traceId, "Idempotency-Key");
+    }
+    return key;
+  }
+
+  function requireIfMatchRev(headers: HeadersInit | undefined, traceId: string): number {
+    const raw = headerValue(headers, "If-Match");
+    if (!raw) fail(400, "INVALID_FIELD", "If-Match is required", traceId, "If-Match");
+    const match = QUOTED_REV_RE.exec(raw.trim());
+    if (!match) {
+      fail(400, "INVALID_FIELD", "If-Match must be a quoted revision", traceId, "If-Match");
+    }
+    return Number(match[1]);
+  }
+
+  function checkReceipt(
+    operation: string,
+    key: string,
+    requestHash: string,
+    traceId: string,
+  ): unknown | null {
+    const existing = receipts.get(`${principalId}:${operation}:${key}`);
+    if (!existing) return null;
+    if (existing.requestHash !== requestHash) {
+      fail(409, "KEY_REUSED", "Idempotency-Key was already used with a different payload", traceId);
+    }
+    return cloneJson(existing.response);
+  }
+
+  function storeReceipt(operation: string, key: string, requestHash: string, response: unknown): void {
+    receipts.set(`${principalId}:${operation}:${key}`, {
+      requestHash,
+      response: cloneJson(response),
+    });
+  }
+
+  function addAudit(entry: Omit<MockSplitAuditEntry, "id" | "at" | "actor">): void {
+    auditCounter += 1;
+    audit.push({
+      id: `audit-${auditCounter}`,
+      at: new Date(Date.UTC(2026, 11, 31, 9, 0, auditCounter)).toISOString(),
+      actor: principalId,
+      ...entry,
+    });
+  }
+
+  function seedBatch(input: SeedSplitBatchInput = {}): SplitBatch {
+    const id = input.id ?? nextBatchId();
+    const steps = input.steps ?? SPLIT_FIXTURE_MANUAL_STEPS;
+    const nodes = input.nodes ?? [];
+    const includeChildren = input.include_children ?? false;
+    const source: SplitSource = input.source ?? {
+      kind: "requirement",
+      id: SPLIT_FIXTURE_IDS.requirement,
+      rev: options.source_rev,
+    };
+    const base: SplitBatch = {
+      ...emptySplitBatch(id),
+      rev: input.rev ?? 1,
+      status: input.status ?? "review",
+      source,
+      snapshot_hash: input.snapshot_hash ?? options.snapshot_hash,
+      steps,
+      include_children: includeChildren,
+      nodes,
+      attempts: input.attempts ?? [],
+      violations:
+        input.violations ??
+          violationsOf(
+            nodes,
+            steps,
+            includeChildren,
+            source.kind,
+            false,
+            input.existing_primary_id ?? null,
+          ),
+      tree_hash: "",
+      result: input.result ?? null,
+    };
+    base.tree_hash = input.tree_hash ?? computeTreeHash(nodes, steps, includeChildren);
+    batches.set(id, cloneJson(base));
+    meta.set(id, { existingPrimaryId: input.existing_primary_id ?? null });
+    return cloneJson(base);
+  }
+
+  function getBatchInternal(id: string, traceId: string): SplitBatch {
+    const batch = batches.get(id);
+    if (!batch) fail(404, "NOT_FOUND", "Batch not found", traceId);
+    return batch;
+  }
+
+  function saveBatch(id: string, batch: SplitBatch): SplitBatch {
+    batches.set(id, cloneJson(batch));
+    return cloneJson(batch);
+  }
+
+  function handleCreate(body: unknown, headers: HeadersInit | undefined, traceId: string): SplitBatch {
+    const key = requireWriteKey(headers, traceId);
+    const requestHash = stableStringify({ body });
+    const replay = checkReceipt("create", key, requestHash, traceId);
+    if (replay !== null) return replay as SplitBatch;
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail(400, "INVALID_FIELD", "request body must be an object", traceId);
+    }
+    const obj = body as Record<string, unknown>;
+    for (const field of Object.keys(obj)) {
+      if (!CREATE_KEYS.has(field)) {
+        fail(400, "INVALID_FIELD", `unknown field ${field}`, traceId, field);
+      }
+    }
+    const rawSource = obj.source;
+    if (!rawSource || typeof rawSource !== "object" || Array.isArray(rawSource)) {
+      fail(400, "INVALID_FIELD", "source is required", traceId, "source");
+    }
+    const sourceObj = rawSource as Record<string, unknown>;
+    if (typeof sourceObj.kind !== "string" || !(SPLIT_SOURCE_KINDS as readonly string[]).includes(sourceObj.kind)) {
+      fail(400, "INVALID_FIELD", "source.kind is invalid", traceId, "source.kind");
+    }
+    if (typeof sourceObj.id !== "string" || !sourceObj.id.trim()) {
+      fail(400, "INVALID_FIELD", "source.id is required", traceId, "source.id");
+    }
+    if (typeof sourceObj.rev !== "number" || !Number.isInteger(sourceObj.rev) || sourceObj.rev < 0) {
+      fail(400, "INVALID_FIELD", "source.rev must be a non-negative integer", traceId, "source.rev");
+    }
+    const source: SplitSource = {
+      kind: sourceObj.kind as SplitSourceKind,
+      id: sourceObj.id,
+      rev: sourceObj.rev,
+    };
+    if (typeof obj.snapshot_hash !== "string" || !obj.snapshot_hash) {
+      fail(400, "INVALID_FIELD", "snapshot_hash is required", traceId, "snapshot_hash");
+    }
+    if (options.snapshot_hash && obj.snapshot_hash !== options.snapshot_hash) {
+      fail(409, "BASELINE_CHANGED", "Baseline snapshot changed", traceId, "snapshot_hash");
+    }
+    if (typeof obj.include_children !== "boolean") {
+      fail(400, "INVALID_FIELD", "include_children must be a boolean", traceId, "include_children");
+    }
+    const steps = parseWireSteps(obj.steps, traceId);
+    const existingPrimaryId =
+      typeof obj.existing_primary_id === "string" && obj.existing_primary_id.length > 0
+        ? obj.existing_primary_id
+        : undefined;
+    if (obj.existing_primary_id !== undefined && typeof obj.existing_primary_id !== "string") {
+      fail(400, "INVALID_FIELD", "existing_primary_id must be a string", traceId, "existing_primary_id");
+    }
+    validateStepChain(steps, source.kind, obj.include_children, existingPrimaryId, traceId);
+
+    const id = nextBatchId();
+    const firstAgentStep = steps.find((step) => step.agent_id !== null);
+    const status: SplitBatchStatus = firstAgentStep ? "generating" : "review";
+    const attempts = firstAgentStep
+      ? [
+          {
+            step: firstAgentStep.kind,
+            attempt: 1,
+            run_id: nextRunId(),
+            status: "running",
+            error_code: "",
+          },
+        ]
+      : [];
+    const batch: SplitBatch = {
+      ...emptySplitBatch(id),
+      rev: 1,
+      status,
+      source,
+      snapshot_hash: obj.snapshot_hash,
+      steps,
+      include_children: obj.include_children,
+      nodes: [],
+      attempts,
+      violations: violationsOf([], steps, obj.include_children, source.kind, false),
+      tree_hash: computeTreeHash([], steps, obj.include_children),
+      result: null,
+    };
+    batches.set(id, cloneJson(batch));
+    meta.set(id, { existingPrimaryId: existingPrimaryId ?? null });
+    storeReceipt("create", key, requestHash, batch);
+    return cloneJson(batch);
+  }
+
+  function handlePutTree(
+    batchId: string,
+    body: unknown,
+    headers: HeadersInit | undefined,
+    traceId: string,
+  ): SplitBatch {
+    const key = requireWriteKey(headers, traceId);
+    const requestHash = stableStringify({ batchId, body });
+    const replay = checkReceipt(`put_tree:${batchId}`, key, requestHash, traceId);
+    if (replay !== null) return replay as SplitBatch;
+
+    const rev = requireIfMatchRev(headers, traceId);
+    const batch = getBatchInternal(batchId, traceId);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail(400, "INVALID_FIELD", "request body must be an object", traceId);
+    }
+    const obj = body as Record<string, unknown>;
+    for (const field of Object.keys(obj)) {
+      if (!TREE_KEYS.has(field)) {
+        fail(400, "INVALID_FIELD", `unknown field ${field}`, traceId, field);
+      }
+    }
+    if (rev !== batch.rev) {
+      fail(409, "REV_CONFLICT", "Batch revision conflict", traceId, "If-Match");
+    }
+    if (batch.status !== "review" && batch.status !== "failed") {
+      fail(409, "REV_CONFLICT", "Batch is not editable in its current status", traceId, "status");
+    }
+    if (typeof obj.include_children !== "boolean") {
+      fail(400, "INVALID_FIELD", "include_children must be a boolean", traceId, "include_children");
+    }
+    const steps = parseWireSteps(obj.steps, traceId);
+    const nodes = parseWireNodes(obj.nodes, traceId);
+    const violations = violationsOf(
+      nodes,
+      steps,
+      obj.include_children,
+      batch.source.kind,
+      false,
+      meta.get(batchId)?.existingPrimaryId ?? null,
+    );
+    const updated: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      nodes: nodes.map((node) => ({ ...node })),
+      steps,
+      include_children: obj.include_children,
+      violations,
+      tree_hash: computeTreeHash(nodes, steps, obj.include_children),
+    };
+    if (violations.length === 0 && updated.status === "failed") updated.status = "review";
+    const saved = saveBatch(batchId, updated);
+    storeReceipt(`put_tree:${batchId}`, key, requestHash, saved);
+    return saved;
+  }
+
+  function handleGenerate(
+    batchId: string,
+    body: unknown,
+    headers: HeadersInit | undefined,
+    traceId: string,
+  ): SplitBatch {
+    const key = requireWriteKey(headers, traceId);
+    const requestHash = stableStringify({ batchId, body });
+    const replay = checkReceipt(`generate:${batchId}`, key, requestHash, traceId);
+    if (replay !== null) return replay as SplitBatch;
+    const batch = getBatchInternal(batchId, traceId);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail(400, "INVALID_FIELD", "request body must be an object", traceId);
+    }
+    const obj = body as Record<string, unknown>;
+    for (const field of Object.keys(obj)) {
+      if (field !== "step" && field !== "retry_of") {
+        fail(400, "INVALID_FIELD", `unknown field ${field}`, traceId, field);
+      }
+    }
+    if (typeof obj.step !== "string" || !(SPLIT_KINDS as readonly string[]).includes(obj.step)) {
+      fail(400, "INVALID_FIELD", "step is invalid", traceId, "step");
+    }
+    if (batch.status === "committed") {
+      fail(409, "REV_CONFLICT", "Batch is already committed", traceId, "status");
+    }
+    if (batch.status === "generating") {
+      fail(409, "REV_CONFLICT", "Generation is already in progress", traceId, "status");
+    }
+    const step = obj.step as SplitKind;
+    const sameStepAttempts = batch.attempts.filter((attempt) => attempt.step === step);
+    const nextAttemptNo =
+      obj.retry_of !== undefined && typeof obj.retry_of === "number"
+        ? obj.retry_of + 1
+        : Math.max(0, ...sameStepAttempts.map((attempt) => attempt.attempt)) + 1;
+    const attempt = {
+      step,
+      attempt: nextAttemptNo,
+      run_id: nextRunId(),
+      status: "running",
+      error_code: "",
+    };
+    const updated: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      status: "generating",
+      attempts: [...batch.attempts, attempt],
+    };
+    if (autoCompleteGenerate) {
+      updated.attempts = updated.attempts.map((item) =>
+        item === attempt || (item.run_id === attempt.run_id && item.step === attempt.step)
+          ? { ...item, status: "succeeded" }
+          : { ...item, status: item.status === "running" ? "succeeded" : item.status },
+      );
+      updated.status = "review";
+    }
+    const saved = saveBatch(batchId, updated);
+    storeReceipt(`generate:${batchId}`, key, requestHash, saved);
+    return saved;
+  }
+
+  function handleCancel(
+    batchId: string,
+    body: unknown,
+    headers: HeadersInit | undefined,
+    traceId: string,
+  ): SplitBatch {
+    const key = requireWriteKey(headers, traceId);
+    const requestHash = stableStringify({ batchId, body });
+    const replay = checkReceipt(`cancel:${batchId}`, key, requestHash, traceId);
+    if (replay !== null) return replay as SplitBatch;
+    if (body === undefined || body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0) {
+      fail(400, "INVALID_FIELD", "cancel body must be an empty object", traceId);
+    }
+    const batch = getBatchInternal(batchId, traceId);
+    const updated: SplitBatch = {
+      ...batch,
+      status: batch.status === "generating" ? "review" : batch.status,
+      rev: batch.status === "generating" ? batch.rev + 1 : batch.rev,
+      attempts: batch.attempts.map((attempt) =>
+        attempt.status === "running"
+          ? { ...attempt, status: "failed", error_code: "CANCELLED" }
+          : attempt,
+      ),
+    };
+    const saved = saveBatch(batchId, updated);
+    storeReceipt(`cancel:${batchId}`, key, requestHash, saved);
+    return saved;
+  }
+
+  function handleConfirm(
+    batchId: string,
+    body: unknown,
+    headers: HeadersInit | undefined,
+    traceId: string,
+  ): SplitBatch {
+    const key = requireWriteKey(headers, traceId);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      fail(400, "INVALID_FIELD", "request body must be an object", traceId);
+    }
+    const obj = body as Record<string, unknown>;
+    for (const field of Object.keys(obj)) {
+      if (!CONFIRM_KEYS.has(field)) {
+        fail(400, "INVALID_FIELD", `confirm does not accept ${field}`, traceId, field);
+      }
+    }
+    if (typeof obj.tree_hash !== "string" || !obj.tree_hash) {
+      fail(400, "INVALID_FIELD", "tree_hash is required", traceId, "tree_hash");
+    }
+    if (typeof obj.snapshot_hash !== "string" || !obj.snapshot_hash) {
+      fail(400, "INVALID_FIELD", "snapshot_hash is required", traceId, "snapshot_hash");
+    }
+    const treeHash = obj.tree_hash;
+    const snapshotHash = obj.snapshot_hash;
+    const requestHash = stableStringify({ batchId, tree_hash: treeHash, snapshot_hash: snapshotHash });
+
+    const replay = checkReceipt(`confirm:${batchId}`, key, requestHash, traceId);
+    if (replay !== null) return replay as SplitBatch;
+
+    const frozen = committed.get(batchId);
+    if (frozen) {
+      if (frozen.tree_hash === treeHash && frozen.snapshot_hash === snapshotHash) {
+        storeReceipt(`confirm:${batchId}`, key, requestHash, frozen.response);
+        return cloneJson(frozen.response);
+      }
+      fail(409, "REV_CONFLICT", "Batch was committed with a different tree", traceId);
+    }
+
+    const batch = getBatchInternal(batchId, traceId);
+    if (snapshotHash !== batch.snapshot_hash) {
+      fail(409, "BASELINE_CHANGED", "Baseline snapshot changed", traceId, "snapshot_hash");
+    }
+    if (treeHash !== batch.tree_hash) {
+      fail(409, "REV_CONFLICT", "Tree changed since it was saved", traceId, "tree_hash");
+    }
+    if (batch.status !== "review") {
+      fail(409, "REV_CONFLICT", "Batch is not in review status", traceId, "status");
+    }
+    const nodes = batch.nodes as SplitEditableNode[];
+    const violations = violationsOf(
+      nodes,
+      batch.steps,
+      batch.include_children,
+      batch.source.kind,
+      true,
+      meta.get(batchId)?.existingPrimaryId ?? null,
+    );
+    if (violations.length > 0) {
+      fail(422, "INVALID_TREE", "Tree failed validation", traceId, undefined, { violations });
+    }
+
+    const runIds = batch.attempts
+      .map((attempt) => attempt.run_id)
+      .filter((runId): runId is string => typeof runId === "string" && runId.length > 0);
+
+    if (failLastLink > 0) {
+      failLastLink -= 1;
+      addAudit({
+        action: "confirm",
+        outcome: "rolled_back",
+        batch_id: batchId,
+        idempotency_key: key,
+        tree_hash: treeHash,
+        snapshot_hash: snapshotHash,
+        run_ids: runIds,
+        result_ids: [],
+      });
+      fail(503, "PORT_UNAVAILABLE", "Last link failed; the whole batch was rolled back", traceId);
+    }
+
+    const idByLocal = new Map<string, string>();
+    const nextCodes: Record<SplitKind, number> = { ...codeCounters };
+    let nextResultCounter = resultCounter;
+    const result = nodes.map((node) => {
+      nextResultCounter += 1;
+      const id = `80000000-0000-4000-8000-${String(nextResultCounter).padStart(12, "0")}`;
+      idByLocal.set(node.local_id, id);
+      nextCodes[node.kind] += 1;
+      return {
+        local_id: node.local_id,
+        kind: node.kind,
+        id,
+        code: `${CODE_PREFIX[node.kind]}-${nextCodes[node.kind]}`,
+        parent_id: null as string | null,
+      };
+    });
+    const existingPrimaryId = meta.get(batchId)?.existingPrimaryId ?? null;
+    const withParents = result.map((item) => {
+      const node = nodes.find((candidate) => candidate.local_id === item.local_id);
+      const parentId = node?.parent_local_id
+        ? (idByLocal.get(node.parent_local_id) ?? null)
+        : node?.kind === "sub_issue"
+          ? existingPrimaryId
+          : null;
+      return { ...item, parent_id: parentId };
+    });
+
+    resultCounter = nextResultCounter;
+    for (const kind of SPLIT_KINDS) codeCounters[kind] = nextCodes[kind];
+
+    for (const item of withParents) {
+      const node = nodes.find((candidate) => candidate.local_id === item.local_id);
+      created.set(item.id, {
+        id: item.id,
+        kind: item.kind,
+        code: item.code,
+        title: node?.fields.title ?? "",
+        parent_id: item.parent_id,
+        batch_id: batchId,
+      });
+    }
+
+    const committedBatch: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      status: "committed",
+      violations: [],
+      result: withParents,
+    };
+    const saved = saveBatch(batchId, committedBatch);
+    committed.set(batchId, {
+      tree_hash: treeHash,
+      snapshot_hash: snapshotHash,
+      response: cloneJson(saved),
+    });
+    addAudit({
+      action: "confirm",
+      outcome: "committed",
+      batch_id: batchId,
+      idempotency_key: key,
+      tree_hash: treeHash,
+      snapshot_hash: snapshotHash,
+      run_ids: runIds,
+      result_ids: withParents.map((item) => item.id),
+    });
+    storeReceipt(`confirm:${batchId}`, key, requestHash, saved);
+    return saved;
+  }
+
+  async function dispatch(
+    method: string,
+    url: URL,
+    body: unknown,
+    headers: HeadersInit | undefined,
+    traceId: string,
+  ): Promise<unknown> {
+    const subPath = url.pathname.slice("/api/collab/v1/split".length);
+    if (method === "GET" && subPath === "/options") {
+      const kind = url.searchParams.get("kind");
+      const id = url.searchParams.get("id");
+      if (!kind || !(SPLIT_SOURCE_KINDS as readonly string[]).includes(kind)) {
+        fail(400, "INVALID_FIELD", "kind is invalid", traceId, "kind");
+      }
+      if (!id) fail(400, "INVALID_FIELD", "id is required", traceId, "id");
+      return cloneJson(options);
+    }
+    if (method === "GET" && subPath === "/trace") {
+      const kind = url.searchParams.get("kind");
+      const id = url.searchParams.get("id");
+      if (!kind || !(SPLIT_SOURCE_KINDS as readonly string[]).includes(kind)) {
+        fail(400, "INVALID_FIELD", "kind is invalid", traceId, "kind");
+      }
+      if (!id) fail(400, "INVALID_FIELD", "id is required", traceId, "id");
+      return cloneJson(trace);
+    }
+    if (method === "POST" && subPath === "/batches") {
+      return handleCreate(body, headers, traceId);
+    }
+    const batchMatch = /^\/batches\/([^/]+)(\/[a-z]+)?$/.exec(subPath);
+    if (batchMatch) {
+      const batchId = decodeURIComponent(batchMatch[1] ?? "");
+      const action = batchMatch[2] ?? "";
+      if (method === "GET" && action === "") {
+        return cloneJson(getBatchInternal(batchId, traceId));
+      }
+      if (method === "PUT" && action === "/tree") {
+        return handlePutTree(batchId, body, headers, traceId);
+      }
+      if (method === "POST" && action === "/generate") {
+        return handleGenerate(batchId, body, headers, traceId);
+      }
+      if (method === "POST" && action === "/cancel") {
+        return handleCancel(batchId, body, headers, traceId);
+      }
+      if (method === "POST" && action === "/confirm") {
+        return handleConfirm(batchId, body, headers, traceId);
+      }
+    }
+    fail(404, "NOT_FOUND", "Route not found", traceId);
+  }
+
+  async function request(path: string, init?: RequestInit): Promise<unknown> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const url = new URL(path, "http://split.mock");
+    const headers = init?.headers;
+    const traceId = nextTrace();
+    let body: unknown;
+    const entry: MockSplitRequest = {
+      method,
+      path,
+      idempotencyKey: headerValue(headers, "Idempotency-Key"),
+      ifMatch: headerValue(headers, "If-Match"),
+      status: 0,
+    };
+    if (typeof init?.body === "string" && init.body.length > 0) {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        entry.status = 400;
+        entry.code = "INVALID_FIELD";
+        requests.push(entry);
+        fail(400, "INVALID_FIELD", "Malformed JSON body", traceId);
+      }
+    }
+    entry.body = body;
+    requests.push(entry);
+    try {
+      if (offline) {
+        fail(0, "NETWORK", "Network unavailable", traceId);
+      }
+      const subPath = url.pathname.slice("/api/collab/v1/split".length);
+      const confirmMatch = /^\/batches\/([^/]+)\/confirm$/.exec(subPath);
+      let result: unknown;
+      if (method === "POST" && confirmMatch) {
+        const key = entry.idempotencyKey;
+        if (key && UUID_RE.test(key)) {
+          const pending = confirmInFlight.get(key);
+          if (pending) {
+            result = await pending;
+          } else {
+            const batchId = decodeURIComponent(confirmMatch[1] ?? "");
+            const promise = (async () => {
+              if (confirmLatencyMs > 0) await sleep(confirmLatencyMs);
+              return handleConfirm(batchId, body, headers, traceId);
+            })();
+            confirmInFlight.set(key, promise);
+            try {
+              result = await promise;
+            } finally {
+              confirmInFlight.delete(key);
+            }
+          }
+        } else {
+          result = await dispatch(method, url, body, headers, traceId);
+        }
+      } else {
+        result = await dispatch(method, url, body, headers, traceId);
+      }
+      entry.status = 200;
+      return cloneJson(result);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        entry.status = error.status;
+        entry.code = splitErrorCode(error);
+      }
+      throw error;
+    }
+  }
+
+  function completeGeneration(batchId: string, nodes?: SplitNode[]): SplitBatch {
+    const batch = batches.get(batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    const nextNodes = nodes ?? batch.nodes;
+    const editable = nextNodes as SplitEditableNode[];
+    const updated: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      status: "review",
+      nodes: nextNodes,
+      attempts: batch.attempts.map((attempt) => ({
+        ...attempt,
+        status: attempt.status === "running" ? "succeeded" : attempt.status,
+      })),
+      violations: violationsOf(
+        editable,
+        batch.steps,
+        batch.include_children,
+        batch.source.kind,
+        false,
+        meta.get(batchId)?.existingPrimaryId ?? null,
+      ),
+      tree_hash: computeTreeHash(editable, batch.steps, batch.include_children),
+    };
+    return saveBatch(batchId, updated);
+  }
+
+  function failGeneration(batchId: string, errorCode = "PORT_UNAVAILABLE"): SplitBatch {
+    const batch = batches.get(batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    const updated: SplitBatch = {
+      ...batch,
+      rev: batch.rev + 1,
+      status: "failed",
+      attempts: batch.attempts.map((attempt) => ({
+        ...attempt,
+        status: attempt.status === "running" ? "failed" : attempt.status,
+        error_code: attempt.status === "running" ? errorCode : attempt.error_code,
+      })),
+    };
+    return saveBatch(batchId, updated);
+  }
+
+  return {
+    client: { request },
+    requests,
+    audit,
+    getOptions: () => cloneJson(options),
+    setOptions(patch: Partial<SplitOptions>) {
+      options = { ...options, ...patch };
+    },
+    getBatch: (id: string) => {
+      const batch = batches.get(id);
+      return batch ? cloneJson(batch) : null;
+    },
+    seedBatch,
+    createdObjects: () => [...created.values()].map((item) => ({ ...item })),
+    completeGeneration,
+    failGeneration,
+    setOffline(value: boolean) {
+      offline = value;
+    },
+    setFailNextConfirmLastLink(count = 1) {
+      failLastLink = count;
+    },
+    setConfirmLatency(ms: number) {
+      confirmLatencyMs = ms;
+    },
+    setAutoCompleteGenerate(value: boolean) {
+      autoCompleteGenerate = value;
+    },
+    setTrace(next: SplitTrace) {
+      trace = next;
+    },
+  };
+}
+
+export const SPLIT_FIXTURE_MAX_DEPTH = SPLIT_MAX_DEPTH;

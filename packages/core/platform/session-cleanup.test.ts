@@ -112,7 +112,7 @@ describe("clearClientSessionData", () => {
     const ctxB = { tenantId: "t2", workspaceId: "ws-2", projectId: "p2", userId: "u2", version: 1 };
     queryClient.setQueryData(splitKeys.options(ctxA, "requirement", "req-1"), { allowed: true });
     queryClient.setQueryData(splitKeys.batch(ctxA, "batch-1"), { id: "batch-1", nodes: [] });
-    queryClient.setQueryData(splitKeys.trace(ctxB, "issue", "issue-1"), { nodes: [] });
+    queryClient.setQueryData(splitKeys.trace(ctxB, "story", "story-1"), { nodes: [] });
     queryClient.setQueryData(splitKeys.policy(ctxB, "tpl-1"), { rev: 1 });
     const removeSpy = vi.spyOn(queryClient, "removeQueries");
 
