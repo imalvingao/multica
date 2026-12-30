@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { SettingsSearchIndexEntry } from "../settings/components/use-settings-search-index";
+import {
+  SETUP_ROOT_SEARCH_TAB,
+  type SettingsSearchIndexEntry,
+} from "../settings/components/use-settings-search-index";
 import type { VisibleSettingsTab } from "../settings/components/use-settings-tabs";
 import {
   MAX_SETTINGS_RESULTS,
@@ -8,6 +11,7 @@ import {
   SETTINGS_TITLE_GROUP_SCORE,
   rankSettingsForPalette,
   settingRowValue,
+  type PaletteSettingTab,
   settingsGroupScore,
 } from "./use-settings-search";
 
@@ -130,6 +134,29 @@ describe("rankSettingsForPalette", () => {
     expect(
       rankSettingsForPalette(withExample, tabs, "pull requests").map((h) => h.item.entry.anchor),
     ).toContain("auto-link");
+  });
+
+  it("surfaces the Setup landing entry once its synthetic tab metadata is registered", () => {
+    const setupTabs = new Map<string, PaletteSettingTab>(tabs);
+    setupTabs.set(SETUP_ROOT_SEARCH_TAB, {
+      label: "Setup",
+      icon: DummyIcon,
+      scopeLabel: "Setup",
+      scopeNavLabel: "Setup",
+    });
+    const setupEntry: SettingsSearchIndexEntry = {
+      tab: SETUP_ROOT_SEARCH_TAB,
+      title: "Setup",
+      keywords: ["init", "initialize", "initialization", "初始化设置", "初始化配置"],
+    };
+    const withSetup = [setupEntry, ...entries];
+
+    for (const query of ["Init", "Setup"]) {
+      const hits = rankSettingsForPalette(withSetup, setupTabs, query);
+      expect(hits[0]?.item.entry.tab).toBe(SETUP_ROOT_SEARCH_TAB);
+      expect(hits[0]?.item.tab.label).toBe("Setup");
+    }
+    expect(rankSettingsForPalette(withSetup, tabs, "Init")).toEqual([]);
   });
 
   it("drops entries whose tab is not in tabByValue and enforces the result cap", () => {

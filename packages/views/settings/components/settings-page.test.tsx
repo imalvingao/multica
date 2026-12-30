@@ -605,6 +605,42 @@ describe("SettingsPage search", () => {
     expect(screen.getByText("No matching settings")).toBeInTheDocument();
   });
 
+  it.each(["Init", "Setup"])("finds the Setup entry for %s and opens /init", (query) => {
+    renderWithI18n(<SettingsPage />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), {
+      target: { value: query },
+    });
+    const results = screen.getByRole("listbox", { name: "Search settings" });
+    const option = within(results).getAllByRole("option")[0]!;
+    expect(option).toHaveTextContent("Setup");
+    fireEvent.click(option);
+    expect(push).toHaveBeenCalledWith("/acme/init");
+  });
+
+  it.each(["初始化", "初始化设置", "Init", "Setup"])(
+    "finds the Setup entry in zh-Hans for %s and opens /init",
+    (query) => {
+      renderWithI18n(<SettingsPage />, { locale: "zh-Hans" });
+      const input = screen.getByRole("searchbox", { name: "搜索设置" });
+      fireEvent.change(input, { target: { value: query } });
+      const results = screen.getByRole("listbox", { name: "搜索设置" });
+      const option = within(results).getAllByRole("option")[0]!;
+      expect(option).toHaveTextContent("初始化");
+      fireEvent.click(option);
+      expect(push).toHaveBeenCalledWith("/acme/init");
+    },
+  );
+
+  it("keeps opening migrated Setup tabs from Chinese search", () => {
+    renderWithI18n(<SettingsPage />, { locale: "zh-Hans" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), {
+      target: { value: "代码托管" },
+    });
+    const results = screen.getByRole("listbox", { name: "搜索设置" });
+    fireEvent.click(within(results).getAllByRole("option")[0]!);
+    expect(push).toHaveBeenCalledWith("/acme/init?tab=code");
+  });
+
   it("hides owner-only and manager-only anchors from plain members", () => {
     shell.role = "member";
     renderWithI18n(<SettingsPage />);

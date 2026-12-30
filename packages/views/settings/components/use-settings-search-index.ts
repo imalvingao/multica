@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useConfigStore } from "@multica/core/config";
+import { isInitSettingsTab } from "@multica/core/navigation";
 import { dingtalkInstallationsOptions } from "@multica/core/dingtalk";
 import { larkInstallationsOptions } from "@multica/core/lark";
 import { useCurrentWorkspace } from "@multica/core/paths";
@@ -109,6 +110,13 @@ export interface SettingsSearchPage {
   value: string;
   label: string;
 }
+
+/**
+ * Synthetic search destination for the Setup ("初始化") landing page. Setup is
+ * a top-level space rather than a settings/init tab, so consumers route this
+ * entry to the Setup path directly instead of building `?tab=` URLs.
+ */
+export const SETUP_ROOT_SEARCH_TAB = "setup-root";
 
 export type SettingsSearchIndexEntry = SettingsSearchEntry;
 
@@ -663,10 +671,27 @@ export function useSettingsSearchIndex(
         ...(keywords ? { keywords } : {}),
       };
     });
-    return [
-      ...pageEntries,
-      ...rows.filter((row) => row.anchor || row.integration),
-    ].filter((entry) => visible.has(entry.tab));
+    const entries = [...pageEntries, ...rows.filter((row) => row.anchor || row.integration)]
+      .filter((entry) => visible.has(entry.tab));
+    // Setup is reachable whenever the caller exposes any Setup tab; its
+    // landing page needs its own entry because it is not a `?tab=` target.
+    if (pages.some((page) => isInitSettingsTab(page.value))) {
+      const setupTitle = t(($) => $.page.init.title);
+      const keywords = mergeKeywords(setupTitle, [
+        enSettings.page.init.title,
+        "init",
+        "initialize",
+        "initialization",
+        "初始化设置",
+        "初始化配置",
+      ]);
+      entries.unshift({
+        tab: SETUP_ROOT_SEARCH_TAB,
+        title: setupTitle,
+        ...(keywords ? { keywords } : {}),
+      });
+    }
+    return entries;
   }, [
     canManageWorkspace,
     commentsOn,

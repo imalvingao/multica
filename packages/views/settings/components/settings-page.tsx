@@ -23,10 +23,15 @@ import {
 } from "./settings-layout";
 import { searchSettings } from "./settings-search";
 import { HighlightText } from "../../search/highlight-text";
-import { useSettingsSearchIndex } from "./use-settings-search-index";
 import {
+  SETUP_ROOT_SEARCH_TAB,
+  useSettingsSearchIndex,
+} from "./use-settings-search-index";
+import {
+  setupSearchTabMeta,
   useVisibleSettingsTabs,
   type SettingsTabMeta,
+  type SetupSearchTabMeta,
 } from "./use-settings-tabs";
 import { wakeupsHref } from "../../autopilots/components/wakeups-tab";
 import { CollapsedNavTrigger, PageHeader } from "../../layout/page-header";
@@ -147,16 +152,21 @@ export function SettingsPage({
   const [activeResult, setActiveResult] = useState(0);
   const searchTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
   const searchTabByValue = useMemo(() => {
-    const map = new Map(tabByValue);
+    const map = new Map<string, SetupSearchTabMeta>(tabByValue);
     for (const [value, tab] of initTabByValue) map.set(value, tab);
+    map.set(SETUP_ROOT_SEARCH_TAB, setupSearchTabMeta(t(($) => $.page.init.title)));
     return map;
-  }, [tabByValue, initTabByValue]);
+  }, [tabByValue, initTabByValue, t]);
   const index = useSettingsSearchIndex(searchTabs, { role });
   const results = useMemo(() => searchSettings(index, query), [index, query]);
   const openResult = (position: number) => {
     const result = results[position];
     if (!result) return;
     setActiveResult(position);
+    if (result.tab === SETUP_ROOT_SEARCH_TAB) {
+      navigation.push(paths.init());
+      return;
+    }
     const basePath = isInitSettingsTab(result.tab)
       ? paths.init()
       : navigation.pathname;

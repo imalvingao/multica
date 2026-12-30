@@ -6,13 +6,16 @@ import { useCurrentMember } from "@multica/core/permissions";
 import { parseSearchQueryNumber } from "@multica/core/search/cancelled-rank";
 import { descriptionSnippet } from "../settings/components/settings-search";
 import {
+  SETUP_ROOT_SEARCH_TAB,
   useSettingsSearchIndex,
   type SettingsSearchIndexEntry,
 } from "../settings/components/use-settings-search-index";
 import {
+  setupSearchTabMeta,
   useVisibleSettingsTabs,
   type VisibleSettingsTab,
 } from "../settings/components/use-settings-tabs";
+import { useT } from "../i18n";
 import { scoreText } from "./matching";
 import type { Scored } from "./use-object-search";
 
@@ -44,9 +47,15 @@ export function settingsGroupScore(topHitScore: number): number {
     : SETTINGS_DESCRIPTION_GROUP_SCORE;
 }
 
+/** Result-row metadata the palette needs from the destination tab. */
+export type PaletteSettingTab = Pick<
+  VisibleSettingsTab,
+  "label" | "icon" | "scopeLabel" | "scopeNavLabel"
+>;
+
 export interface PaletteSettingHit {
   entry: SettingsSearchIndexEntry;
-  tab: VisibleSettingsTab;
+  tab: PaletteSettingTab;
   /** Shown only when the match came from the description rather than the title. */
   snippet?: string;
 }
@@ -66,7 +75,7 @@ export function settingRowValue(
  */
 export function rankSettingsForPalette(
   entries: readonly SettingsSearchIndexEntry[],
-  tabByValue: ReadonlyMap<string, VisibleSettingsTab>,
+  tabByValue: ReadonlyMap<string, PaletteSettingTab>,
   query: string,
   limit = MAX_SETTINGS_RESULTS,
 ): Scored<PaletteSettingHit>[] {
@@ -82,7 +91,7 @@ export function rankSettingsForPalette(
     string,
     {
       entry: SettingsSearchIndexEntry;
-      tab: VisibleSettingsTab;
+      tab: PaletteSettingTab;
       score: number;
       snippet?: string;
       isPage: boolean;
@@ -161,15 +170,18 @@ export function useSettingsSearch(
 ): Scored<PaletteSettingHit>[] {
   const wsId = useWorkspaceId();
   const { role } = useCurrentMember(wsId);
+  const { t } = useT("settings");
+  const setupLabel = t(($) => $.page.init.title);
   const { tabs, tabByValue, initTabs, initTabByValue } = useVisibleSettingsTabs({
     isGuest: role === "guest",
   });
   const allTabs = useMemo(() => [...tabs, ...initTabs], [tabs, initTabs]);
   const allTabByValue = useMemo(() => {
-    const map = new Map(tabByValue);
+    const map = new Map<string, PaletteSettingTab>(tabByValue);
     for (const [value, tab] of initTabByValue) map.set(value, tab);
+    map.set(SETUP_ROOT_SEARCH_TAB, setupSearchTabMeta(setupLabel));
     return map;
-  }, [tabByValue, initTabByValue]);
+  }, [tabByValue, initTabByValue, setupLabel]);
   const index = useSettingsSearchIndex(allTabs, { role });
 
   return useMemo(() => {
