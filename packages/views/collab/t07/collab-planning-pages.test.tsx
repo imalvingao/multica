@@ -728,6 +728,10 @@ describe("iteration detail page", () => {
     expect(await screen.findByRole("heading", { name: "Sprint 12" })).toBeInTheDocument();
     expect(screen.getByTestId("iteration-goal-value")).toHaveTextContent("Deliver the planning increment");
     expect(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).findByText("Requirement One"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId(`iteration-requirement-${IDS.REQ}`)).not.toHaveTextContent(IDS.REQ);
     expect(screen.getByText("21 days")).toBeInTheDocument();
     expect(screen.getByTestId("permission-hint")).toBeInTheDocument();
     expect(screen.queryByTestId("new-iteration-button")).not.toBeInTheDocument();
@@ -1388,6 +1392,12 @@ describe("release detail page", () => {
     expect(await screen.findByRole("heading", { name: "1.2.0" })).toBeInTheDocument();
     expect(screen.getByText("Payments patch")).toBeInTheDocument();
     expect(screen.getByTestId(`release-content-baseline-${IDS.CONTENT}`)).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId(`release-content-baseline-${IDS.CONTENT}`)).findByText("Baseline One"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId(`release-content-baseline-${IDS.CONTENT}`)).not.toHaveTextContent(
+      IDS.CONTENT,
+    );
     expect(screen.getByText("Scope is locked after sync and can no longer be changed.")).toBeInTheDocument();
     expect(screen.getByTestId("scope-kind-select")).toBeDisabled();
     expect(screen.queryByTestId("new-release-button")).not.toBeInTheDocument();

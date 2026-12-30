@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n } from "../../test/i18n";
 import { TEST_IDS, installCollabServer } from "../../test/collab-harness";
 import { EntityPicker, type EntityPickerValue } from "./EntityPicker";
+import { EntityRefLabel } from "./EntityRef";
 import { OpenCombobox } from "./OpenCombobox";
 import { ScopePicker, type ScopePickerValue } from "./ScopePicker";
 import {
@@ -53,6 +54,29 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+
+describe("EntityRefLabel", () => {
+  it("resolves saved ids to labels and keeps missing values visible as unavailable", async () => {
+    server = installCollabServer((request) => {
+      if (request.url.pathname === "/api/collab/v1/requirements") {
+        const q = request.url.searchParams.get("q") ?? "";
+        return {
+          body: requirementPage(q === "req-1" ? ["req-1"] : [], null, q),
+        };
+      }
+      return undefined;
+    });
+    renderWithQuery(
+      <>
+        <EntityRefLabel kind="requirement" id="req-1" scope={pickerScope} />
+        <EntityRefLabel kind="requirement" id="req-missing" scope={pickerScope} />
+      </>,
+    );
+    expect(await screen.findByText("req-1 0")).toBeInTheDocument();
+    expect(await screen.findByText(/Unavailable · req-miss/)).toBeInTheDocument();
+  });
 });
 
 describe("EntityPicker", () => {

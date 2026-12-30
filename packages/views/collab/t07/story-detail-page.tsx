@@ -58,6 +58,7 @@ import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
 import {
   EntityPicker,
+  EntityRefLabel,
   OpenCombobox,
   multiValue,
   pickedId,
@@ -65,6 +66,7 @@ import {
   pickerScopeFromCollab,
   singleValue,
 } from "../pickers";
+import { exactPickerId } from "@multica/core/collab/pickers";
 
 function isExternalUrl(value: string | null | undefined): boolean {
   return !!value && /^https?:\/\//i.test(value.trim());
@@ -510,7 +512,21 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.epic)}</dt>
-                  <dd className="truncate font-mono text-caption">{story.epic || story.epic_id || "—"}</dd>
+                  <dd className="truncate text-caption">
+                    {(() => {
+                      const epicId =
+                        exactPickerId(story.epic_id) ?? exactPickerId(story.epic);
+                      if (!epicId) return story.epic || story.epic_id || "—";
+                      return (
+                        <EntityRefLabel
+                          kind="epic"
+                          id={epicId}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
+                  </dd>
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.state)}</dt>
@@ -540,8 +556,22 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                 </div>
                 <div className="flex flex-col gap-0.5">
                   <dt className="text-caption text-muted-foreground">{t(($) => $.reference.baseline)}</dt>
-                  <dd className="truncate font-mono text-caption">
-                    {trace?.baseline_id || story.baseline_id || "—"}
+                  <dd className="truncate text-caption">
+                    {(() => {
+                      const baselineId =
+                        trace?.baseline_id || story.baseline_id || "";
+                      if (!baselineId) return "—";
+                      const resolved = exactPickerId(baselineId);
+                      if (!resolved) return baselineId;
+                      return (
+                        <EntityRefLabel
+                          kind="baseline"
+                          id={resolved}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
                   </dd>
                 </div>
                 {story.stale && story.stale_reason ? (
@@ -570,7 +600,14 @@ export function StoryDetailPage({ storyId }: { storyId: string }) {
                       key={`${ref}-${index}`}
                       className="flex flex-wrap items-center gap-2 rounded-card border border-border p-2"
                     >
-                      <span className="break-all font-mono text-caption">{ref}</span>
+                      <EntityRefLabel
+                        kind="solution"
+                        id={ref}
+                        scope={pickerScope}
+                        workspaceId={wsId}
+                        filters={story.epic_id ? { epicId: story.epic_id } : undefined}
+                        className="break-all text-caption"
+                      />
                       {story.stale ? (
                         <Badge variant="warning">{t(($) => $.reference.stale)}</Badge>
                       ) : null}

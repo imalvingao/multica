@@ -163,9 +163,25 @@ export function CollabNotice({ message }: { message: string }) {
   );
 }
 
-export function EpicSummaryLine({ epic }: { epic: Epic }) {
+export function EpicSummaryLine({
+  epic,
+  baselineNo,
+  baselineLoading = false,
+}: {
+  epic: Epic;
+  baselineNo?: string | null;
+  baselineLoading?: boolean;
+}) {
   const { t } = useT("collab_t08");
+  const { t: tCollab } = useT("collab");
   const req = epic.requirementTitle ?? epic.requirementId;
+  const baselineText = baselineNo ?? (
+    baselineLoading
+      ? epic.baselineId?.slice(0, 8)
+      : epic.baselineId
+        ? `${tCollab(($) => $.pickers.unavailable)} · ${epic.baselineId.slice(0, 8)}`
+        : null
+  );
   return (
     <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground")}>
       <p className="truncate">
@@ -179,7 +195,7 @@ export function EpicSummaryLine({ epic }: { epic: Epic }) {
       </p>
       {epic.baselineId ? (
         <p className="truncate">
-          {t(($) => $.epic.baseline)}: {epic.baselineId}
+          {t(($) => $.epic.baseline)}: {baselineText}
         </p>
       ) : null}
     </div>

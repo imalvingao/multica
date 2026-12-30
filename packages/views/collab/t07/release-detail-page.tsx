@@ -60,7 +60,7 @@ import {
   resolveReleaseParentOption,
 } from "./components/release-parent";
 import { ScopeSelector } from "./components/scope-selector";
-import { EntityPicker, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
+import { EntityPicker, EntityRefLabel, pickedId, pickerScopeFromCollab, singleValue } from "../pickers";
 import { TransitionPanel } from "./components/transition-panel";
 
 function releaseTargetLabel(t: ReturnType<typeof useT<"collab_t07">>["t"], to: ReleaseStatus): string {
@@ -159,6 +159,7 @@ export function ReleaseDetailPage({
 
   const release = query.data?.data;
   if (!release) return null;
+  const releasePickerScope = pickerScopeFromCollab(release.scope);
   // The server returns allowed_actions on every detail envelope; hide edit and
   // transition surfaces the caller cannot use.
   const allowedActions = query.data?.allowed_actions ?? [];
@@ -276,12 +277,33 @@ export function ReleaseDetailPage({
             <p className="text-body text-muted-foreground">{t(($) => $.releases.content_empty)}</p>
           ) : (
             <ul className="flex flex-col gap-2">
-              {release.content.map((ref) => (
-                <li key={`${ref.kind}:${ref.id}`} className="flex flex-wrap items-center gap-2" data-testid={`release-content-${ref.kind}-${ref.id}`}>
-                  <Badge variant="outline">{contentKindLabel(t, ref.kind)}</Badge>
-                  <span className="font-mono text-caption break-all">{ref.id}</span>
-                </li>
-              ))}
+              {release.content.map((ref) => {
+                const pickerKind =
+                  ref.kind === "fix" ? null : ref.kind;
+                return (
+                  <li key={`${ref.kind}:${ref.id}`} className="flex flex-wrap items-center gap-2" data-testid={`release-content-${ref.kind}-${ref.id}`}>
+                    <Badge variant="outline">{contentKindLabel(t, ref.kind)}</Badge>
+                    {pickerKind ? (
+                      <EntityRefLabel
+                        kind={pickerKind}
+                        id={ref.id}
+                        scope={releasePickerScope}
+                        workspaceId={release.scope.workspace_id ?? undefined}
+                        className="break-all text-caption"
+                      />
+                    ) : (
+                      <>
+                        <span className="font-mono text-caption" title={ref.id}>
+                          {ref.id.slice(0, 8)}
+                        </span>
+                        <span className="text-caption text-muted-foreground">
+                          {t(($) => $.releases.content_fix_unavailable)}
+                        </span>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           <p

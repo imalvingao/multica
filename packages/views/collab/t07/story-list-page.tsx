@@ -38,7 +38,8 @@ import {
 } from "./shared";
 import { StoryFormDialog, type StoryFormPayload } from "./story-form";
 import { ActorPicker } from "./actor-picker";
-import { OpenCombobox } from "../pickers";
+import { EntityRefLabel, OpenCombobox, pickerScopeFromCollab } from "../pickers";
+import { exactPickerId } from "@multica/core/collab/pickers";
 
 const PAGE_SIZE = 20;
 
@@ -119,6 +120,10 @@ export function StoryListPage() {
       project_id: null,
     };
   }, [baseCtx.tenantId, wsId]);
+  const pickerScope = React.useMemo(
+    () => pickerScopeFromCollab(createScope),
+    [createScope],
+  );
   const canCreate = stories.isSuccess && !!baseCtx.tenantId && !!wsId;
   const nextCursor = stories.data?.next_cursor ?? null;
   const filtersActive = typeFilter !== "all" || ownerFilter.length > 0 || stateFilter.length > 0;
@@ -347,8 +352,20 @@ export function StoryListPage() {
                   <TableCell className="max-w-48 overflow-hidden">
                     <OwnerLabel owner={storyOwner(story)} />
                   </TableCell>
-                  <TableCell className="max-w-48 truncate font-mono text-caption">
-                    {story.epic || story.epic_id || "—"}
+                  <TableCell className="max-w-48 truncate text-caption">
+                    {(() => {
+                      const epicId =
+                        exactPickerId(story.epic_id) ?? exactPickerId(story.epic);
+                      if (!epicId) return story.epic || story.epic_id || "—";
+                      return (
+                        <EntityRefLabel
+                          kind="epic"
+                          id={epicId}
+                          scope={pickerScope}
+                          workspaceId={wsId}
+                        />
+                      );
+                    })()}
                   </TableCell>
                   <TableCell className="text-caption">{story.progress}%</TableCell>
                   <TableCell className="text-caption text-muted-foreground">

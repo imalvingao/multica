@@ -509,6 +509,7 @@ export function EntityPicker(props: EntityPickerProps) {
   return (
     <Popover open={open && !disabled} onOpenChange={handleOpenChange}>
       <PopoverTrigger
+        nativeButton={false}
         render={
           <div
             id={id}

@@ -244,6 +244,9 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
           }),
         ]),
       );
+      const baselineNo =
+        baselines.items.find((item) => item.id === config.baseline_id)?.no ??
+        config.baseline_id.slice(0, 8);
 
       // 1. Create an epic from the baseline through the list page UI.
       const title = `E2E 史诗 ${Date.now()}`;
@@ -273,9 +276,7 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       expect(await within(list).findByText(title)).toBeInTheDocument();
       const createdItem = screen.getByText(title).closest("li")!;
       expect(within(createdItem).getByText(/史诗与方案版本管理需求/)).toBeInTheDocument();
-      expect(
-        within(createdItem).getByText(new RegExp(`Baseline: ${config.baseline_id}`)),
-      ).toBeInTheDocument();
+      expect(await within(createdItem).findByText(`Baseline: ${baselineNo}`)).toBeInTheDocument();
       listView.unmount();
 
       const epicList = await client.listEpics({
@@ -291,7 +292,7 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
       expect(screen.getByText("史诗与方案版本管理需求")).toBeInTheDocument();
       expect(screen.getByText("Baseline")).toBeInTheDocument();
-      expect(screen.getByText(config.baseline_id)).toBeInTheDocument();
+      expect(await screen.findByText(baselineNo)).toBeInTheDocument();
       await user.click(screen.getByRole("tab", { name: "Solution versions" }));
       expect(await screen.findByText("No solution versions yet")).toBeInTheDocument();
 
@@ -562,10 +563,17 @@ describe.skipIf(!E2E_URL)("Collab real backend integration (T-08b)", () => {
       expect(archived.state).toBe("draft");
       const snapshotBefore = await fetchSnapshot();
 
+      const baselines = await client.listBaselines({
+        scope_kind: "workspace",
+        workspace_id: config.workspace_id,
+      });
+      const baselineNo =
+        baselines.items.find((item) => item.id === config.baseline_id)?.no ??
+        config.baseline_id.slice(0, 8);
       const view = renderPage(<EpicDetailPage epicId={created.id} />, client);
       expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
       expect(screen.getByText("Archived")).toBeInTheDocument();
-      expect(screen.getByText(config.baseline_id)).toBeInTheDocument();
+      expect(await screen.findByText(baselineNo)).toBeInTheDocument();
       await user.click(screen.getByRole("tab", { name: "Solution versions" }));
       const upload = await screen.findByRole("button", { name: "Upload version" });
       expect(upload).toBeDisabled();

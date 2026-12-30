@@ -92,6 +92,11 @@ const pickerFixtures = vi.hoisted(() => ({
     { kind: "epic", id: "33333333-3333-4333-8333-333333333333", label: "Epic One" },
     { kind: "epic", id: "33333333-3333-4333-8333-333333333334", label: "Epic Two" },
     {
+      kind: "baseline",
+      id: "44444444-4444-4444-8444-444444444442",
+      label: "BL-001",
+    },
+    {
       kind: "solution",
       id: "55555555-5555-4555-8555-555555555551",
       label: "Solution v1",
@@ -242,7 +247,7 @@ describe("StoryListPage against the collab contract mock", () => {
     expect(screen.getByText(IDS.user1)).toBeInTheDocument();
     expect(screen.getByText(IDS.agent2)).toBeInTheDocument();
     expect(screen.getByText(IDS.user2)).toBeInTheDocument();
-    expect(screen.getAllByText(IDS.epic1)).toHaveLength(2);
+    expect(await screen.findAllByText("Epic One")).toHaveLength(2);
     expect(screen.getByText("In progress")).toBeInTheDocument();
     expect(screen.getByText("Draft")).toBeInTheDocument();
     expect(screen.getByText("Done")).toBeInTheDocument();
@@ -315,11 +320,19 @@ describe("StoryListPage against the collab contract mock", () => {
     const ownerPicker = screen.getByLabelText("Owner");
     await user.click(ownerPicker);
     await user.type(screen.getByLabelText("Search options"), "grace");
-    expect(await screen.findByRole("option", { name: /Grace Hopper/ })).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.queryByRole("option", { name: /Ada Lovelace/ })).not.toBeInTheDocument(),
+    const ownerList = await screen.findByRole("listbox", { name: "Owner" });
+    await waitFor(
+      () => {
+        expect(
+          within(ownerList).getByRole("option", { name: /Grace Hopper/ }),
+        ).toBeInTheDocument();
+        expect(
+          within(ownerList).queryByRole("option", { name: /Ada Lovelace/ }),
+        ).not.toBeInTheDocument();
+      },
+      { timeout: 5000 },
     );
-    await user.click(screen.getByRole("option", { name: /Grace Hopper/ }));
+    await user.click(within(ownerList).getByRole("option", { name: /Grace Hopper/ }));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
       expect(screen.queryByText("Export tenant audit log as CSV")).not.toBeInTheDocument(),
@@ -454,11 +467,11 @@ describe("StoryDetailPage against the collab contract mock", () => {
     expect(screen.getByText("65%")).toBeInTheDocument();
     expect(screen.getByText("in_progress → active, done → done")).toBeInTheDocument();
     expect(screen.getByText("Synthetic baseline requirement")).toBeInTheDocument();
-    expect(screen.getAllByText(IDS.baseline1).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(IDS.epic1).length).toBeGreaterThan(0);
+    expect(await screen.findByText("BL-001")).toBeInTheDocument();
+    expect(await screen.findByText("Epic One")).toBeInTheDocument();
 
-    expect(screen.getByText(IDS.solution1)).toBeInTheDocument();
-    expect(screen.getByText(IDS.solution0)).toBeInTheDocument();
+    expect(await screen.findByText("Solution v1")).toBeInTheDocument();
+    expect(await screen.findByText("Solution v0")).toBeInTheDocument();
     expect(screen.getByText("CSV includes every filtered row")).toBeInTheDocument();
     expect(screen.getByText("priority")).toBeInTheDocument();
     expect(screen.getByText("high")).toBeInTheDocument();

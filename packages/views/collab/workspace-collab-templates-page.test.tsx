@@ -135,7 +135,12 @@ function setMock(options?: Parameters<typeof createMockCollabTemplateApi>[0]) {
 }
 
 async function selectProject(user: ReturnType<typeof userEvent.setup>, title: string) {
-  await user.click(screen.getByRole("combobox", { name: "Project context" }));
+  const trigger = screen.getByRole("combobox", { name: "Project context" });
+  if (title === "Workspace only") {
+    await user.click(within(trigger).getByRole("button", { name: "Clear" }));
+    return;
+  }
+  await user.click(trigger);
   await user.click(await screen.findByRole("option", { name: title }));
 }
 

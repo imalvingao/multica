@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
@@ -228,14 +228,20 @@ async function pickOption(
     return;
   }
   await user.click(trigger);
-  const options = await screen.findAllByRole("option");
-  const option = options.find((item) => item.textContent?.includes(optionName));
-  if (!option) {
-    throw new Error(
-      `Expected option ${optionName}; got ${options.map((item) => item.textContent).join(" | ")}`,
-    );
-  }
-  await user.click(option);
+  let option: HTMLElement | undefined;
+  await waitFor(
+    () => {
+      const options = screen.queryAllByRole("option");
+      option = options.find((item) => item.textContent?.includes(optionName));
+      if (!option) {
+        throw new Error(
+          `Expected option ${optionName}; got ${options.map((item) => item.textContent).join(" | ")}`,
+        );
+      }
+    },
+    { timeout: 5000 },
+  );
+  await user.click(option!);
 }
 
 async function pickEntity(
