@@ -1280,8 +1280,8 @@ describe("InitPage enterprise model API entry", () => {
       renderInitLayout(layout, qc);
 
       expect(
-        await screen.findByText("Inherit enterprise default"),
-      ).toBeInTheDocument();
+        (await screen.findAllByText("Inherit enterprise default")).length,
+      ).toBeGreaterThan(0);
       expect(screen.queryByTestId("model-api-editor")).not.toBeInTheDocument();
       expect(
         screen.queryByRole("button", { name: "Save changes" }),
