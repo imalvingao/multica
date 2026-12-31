@@ -124,7 +124,7 @@
       "cancelled": "已取消"
     },
     "goal_hint": "可选，最多 2000 个字符。",
-    "requirements_hint": "按顺序填写需求 ID。保存时整组替换关联需求，移除全部行即清空关联。",
+    "requirements_hint": "按顺序搜索并选择需求。保存时整组替换，移除所有已选需求即清空关联。",
     "requirements_filter_hint": "仅显示你可读取的需求；如存在不可见关联，替换关联列表将被服务端拒绝。",
     "requirements_empty": "暂无可见的关联需求。",
     "requirements_add": "添加需求",
@@ -142,7 +142,7 @@
     "parent_hidden": "父版本引用不可见或不可用。",
     "parent_unresolved": "当前作用域未列出该父版本。",
     "must_merge_hint": "补丁版本和临时版本默认必须合并；主版本默认不强制合并。",
-    "content_hint": "每条内容包括类型与 ID 两项，不允许重复。",
+    "content_hint": "每条内容选择一种类型并检索关联对象，不允许重复。",
     "content_empty": "暂无可见的内容引用。",
     "content_add": "添加引用",
     "content_remove": "移除引用",
@@ -378,12 +378,12 @@
     "invalid_time": "请输入有效的日期时间。",
     "not_after_start": "结束时间必须晚于开始时间。",
     "invalid_kind": "请选择有效的类型。",
-    "invalid_uuid": "请输入有效的 ID。",
+    "invalid_uuid": "请选择有效项。",
     "parent_required": "请选择父版本。",
     "duplicate_content": "请移除重复的内容引用。",
     "no_changes": "请至少修改一个字段后再保存。",
     "parent_cannot_clear": "已关联的父版本不能移除。",
-    "duplicate_requirement": "请移除重复的需求 ID。"
+    "duplicate_requirement": "请移除重复的需求。"
   },
   "storyType": {
     "user_story": "用户故事",

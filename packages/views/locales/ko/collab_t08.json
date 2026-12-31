@@ -40,7 +40,7 @@
     "baseline_placeholder": "기준선 선택",
     "baseline_required_field": "요구사항 기준선을 선택하세요",
     "baseline_load_error": "Could not load baselines. Try again.",
-    "baseline_manual_hint": "기존 기준선 ID 입력",
+    "baseline_manual_hint": "기존 기준선을 검색하여 선택",
     "baseline_required": "에픽에는 요구사항 기준선이 필요합니다",
     "owner_label": "담당자",
     "owner_none": "미지정",

@@ -124,7 +124,7 @@
       "cancelled": "Cancelled"
     },
     "goal_hint": "Optional. Up to 2,000 characters.",
-    "requirements_hint": "Enter requirement IDs in order. Saving replaces the whole list, and removing every row clears it.",
+    "requirements_hint": "按順序搜尋並選擇需求。儲存時整組替換，移除所有已選需求即清空關聯。",
     "requirements_filter_hint": "Only requirements you can read are displayed. Replacing the list is rejected when hidden associations exist.",
     "requirements_empty": "No readable related requirements.",
     "requirements_add": "Add requirement",
@@ -142,7 +142,7 @@
     "parent_hidden": "Parent reference is hidden or unavailable.",
     "parent_unresolved": "Parent reference is not listed in this scope.",
     "must_merge_hint": "Patch and temporary versions must merge by default; major versions do not.",
-    "content_hint": "Each content item is a kind and ID pair. Duplicate pairs are not allowed.",
+    "content_hint": "每條內容選擇一種類型並檢索關聯對象，不允許重複。",
     "content_empty": "No readable content references.",
     "content_add": "Add reference",
     "content_remove": "Remove reference",
@@ -378,12 +378,12 @@
     "invalid_time": "Enter a valid date and time.",
     "not_after_start": "The end must be after the start.",
     "invalid_kind": "Select a valid kind.",
-    "invalid_uuid": "Enter a valid ID.",
+    "invalid_uuid": "請選擇有效項目。",
     "parent_required": "Select a parent version.",
     "duplicate_content": "Remove duplicate content references.",
     "no_changes": "Change at least one field before saving.",
     "parent_cannot_clear": "An existing parent version cannot be removed.",
-    "duplicate_requirement": "Remove duplicate requirement IDs."
+    "duplicate_requirement": "請移除重複的需求。"
   },
   "storyType": {
     "user_story": "使用者故事",
