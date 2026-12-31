@@ -153,9 +153,13 @@ type SplitNodeRecord struct {
 // attempts carry a unique CallID and a server-resolved profile binding
 // snapshot; local attempts keep all binding snapshot fields empty.
 type SplitAttemptRecord struct {
-	ID             string
-	Step           string
-	Attempt        int
+	ID      string
+	Step    string
+	Attempt int
+	// Rev is the optimistic revision of the persisted attempt row. New rows
+	// start at 1; every persisted update bumps it. External calls use it to
+	// fence both the pending->running claim and the terminal write-back.
+	Rev            int64
 	AgentID        string
 	TaskID         string
 	RunID          string

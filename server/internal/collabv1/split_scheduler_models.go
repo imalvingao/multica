@@ -112,6 +112,7 @@ type SplitLayerJob struct {
 	Step           string          `json:"step"`
 	Attempt        int             `json:"attempt"`
 	AttemptID      string          `json:"attempt_id"`
+	AttemptRev     int64           `json:"attempt_rev,omitempty"`
 	AgentID        string          `json:"agent_id"`
 	Executor       string          `json:"executor,omitempty"`
 	ProfileID      string          `json:"profile_id,omitempty"`
@@ -148,7 +149,7 @@ func ValidateSplitLayerJobBinding(job SplitLayerJob) *Error {
 	case SplitExecutorExternal:
 		if strings.TrimSpace(job.ProfileID) == "" || job.Generation < 1 ||
 			strings.TrimSpace(job.Model) == "" || strings.TrimSpace(job.TemplateDigest) == "" ||
-			job.PolicyRev < 1 || !ValidUUID(job.CallID) {
+			job.PolicyRev < 1 || !ValidUUID(job.CallID) || job.AttemptRev < 0 {
 			return ErrInternal()
 		}
 	default:
@@ -222,19 +223,110 @@ type SplitLayerQueue interface {
 
 // SplitAttemptRef identifies one active candidate attempt for timeout sweeps.
 type SplitAttemptRef struct {
-	TenantID  string
-	BatchID   string
-	Step      string
-	Attempt   int
-	AttemptID string
-	TaskID    string
-	RunID     string
-	Deadline  time.Time
+	TenantID   string
+	BatchID    string
+	Step       string
+	Attempt    int
+	AttemptID  string
+	TaskID     string
+	RunID      string
+	CallID     string
+	ProfileID  string
+	Generation int64
+	Deadline   time.Time
 }
 
 // SplitExpiredAttemptSource lists active attempts whose deadline has passed.
 type SplitExpiredAttemptSource interface {
 	ListExpiredSplitAttempts(ctx context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error)
+}
+
+// SplitExpiredExternalAttemptSource lists active external attempts whose
+// per-layer deadline has passed. External attempts carry no task/run link and
+// are expired by the external branch instead of the local daemon sweep.
+type SplitExpiredExternalAttemptSource interface {
+	ListExpiredExternalSplitAttempts(ctx context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error)
+}
+
+// SplitExternalLayerResultInput is the outcome delivered by the external
+// worker for one persisted attempt. The write-back is matched by tenant,
+// batch, step, attempt id, call id, optimistic revision, generation, policy
+// revision, optional in-transaction permission verification and an unexpired
+// running attempt condition. A zero match records only a drop audit.
+type SplitExternalLayerResultInput struct {
+	TenantID      string
+	BatchID       string
+	Step          string
+	Attempt       int
+	AttemptID     string
+	CallID        string
+	AttemptRev    int64
+	Generation    int64
+	PolicyRev     int64
+	Status        string
+	Output        []byte
+	ErrorCode     string
+	InvalidOutput bool
+	// At is advisory caller input. The scheduler samples its own clock after
+	// taking the batch lock, again after VerifyWriteBack, and before the
+	// conditional update to enforce the attempt deadline.
+	At              time.Time
+	VerifyWriteBack func(ctx context.Context) *Error
+}
+
+// SplitExternalLayerQueue is the dedicated external outbox queue. The legacy
+// local SplitLayerQueue and the external queue never claim each other's rows.
+type SplitExternalLayerQueue interface {
+	ClaimSplitExternalLayers(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error)
+	CompleteSplitExternalLayer(ctx context.Context, jobID string, leaseVersion int) *Error
+	FailSplitExternalLayer(ctx context.Context, jobID, code string, retryAt time.Time, leaseVersion int) *Error
+	GetSplitExternalLayerJob(ctx context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error)
+}
+
+// splitAttemptRev normalizes an attempt optimistic revision. Rows without an
+// explicit revision (legacy or freshly constructed records) start at 1.
+func splitAttemptRev(rev int64) int64 {
+	if rev < 1 {
+		return 1
+	}
+	return rev
+}
+
+// SplitExternalAttemptInvalidation asks the scheduler to invalidate an active
+// external attempt before any result can be adopted: permission revocation or
+// write-back denial terminates it as failed, and a deadline error terminates
+// it as AGENT_TIMEOUT. Matching is by tenant, batch, step, attempt id, call id
+// and binding snapshot; already terminal/inactive attempts are left untouched.
+type SplitExternalAttemptInvalidation struct {
+	TenantID   string
+	BatchID    string
+	Step       string
+	Attempt    int
+	AttemptID  string
+	CallID     string
+	Generation int64
+	PolicyRev  int64
+	Timeout    bool
+	Code       string
+}
+
+// ConditionalExternalAttemptUpdate is the conditional single-write terminal
+// transition for one external attempt. All predicates are matched atomically.
+type ConditionalExternalAttemptUpdate struct {
+	TenantID    string
+	BatchID     string
+	Step        string
+	Attempt     int
+	AttemptID   string
+	CallID      string
+	ExpectedRev int64
+	Generation  int64
+	At          time.Time
+	Status      string
+	OutputHash  string
+	ErrorCode   string
+	UpdatedBy   string
+	UpdatedAt   time.Time
 }
 
 // SplitLayerAudit carries one layer scheduling audit record.

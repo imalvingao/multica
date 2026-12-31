@@ -102,7 +102,9 @@ func (t *pgSplitTx) EnqueueSplitLayer(ctx context.Context, job SplitLayerJob) *E
 }
 
 // PGSplitLayerQueue delivers split layer jobs through collab.outbox using
-// lease-based claiming with fencing through the outbox revision.
+// lease-based claiming with fencing through the outbox attempt counter. One
+// queue instance owns exactly one destination so local daemon jobs and
+// external worker jobs never claim each other's rows.
 type PGSplitLayerQueue struct {
 	db PGExecutor
 }
@@ -111,10 +113,20 @@ func NewPGSplitLayerQueue(db PGExecutor) *PGSplitLayerQueue {
 	return &PGSplitLayerQueue{db: bindTxDB(db)}
 }
 
+// NewPGSplitExternalLayerQueue returns the dedicated external outbox consumer
+// queue bound to the split.external.generate destination.
+func NewPGSplitExternalLayerQueue(db PGExecutor) *PGSplitLayerQueue {
+	return &PGSplitLayerQueue{db: bindTxDB(db)}
+}
+
 // ClaimSplitLayers leases due split.generate outbox rows and returns their
 // event payloads. Rows are leased with SKIP LOCKED so parallel consumers do
 // not process one job twice.
 func (q *PGSplitLayerQueue) ClaimSplitLayers(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+	return q.claimForDestination(ctx, SplitGenerateOutboxDestination, now, lease, limit)
+}
+
+func (q *PGSplitLayerQueue) claimForDestination(ctx context.Context, destination string, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
 	if q == nil || q.db == nil {
 		return nil, ErrInternal()
 	}
@@ -140,7 +152,7 @@ func (q *PGSplitLayerQueue) ClaimSplitLayers(ctx context.Context, now time.Time,
 		FROM next, collab.event e
 		WHERE o.id = next.id AND e.id = o.event_id
 		RETURNING o.id::text, o.attempt, e.payload
-	`, SplitGenerateOutboxDestination, now.UTC(), limit, now.Add(lease).UTC())
+	`, destination, now.UTC(), limit, now.Add(lease).UTC())
 	if err != nil {
 		return nil, ErrInternal()
 	}
@@ -175,13 +187,17 @@ func (q *PGSplitLayerQueue) ClaimSplitLayers(ctx context.Context, now time.Time,
 // leased by the same claim, so a stalled consumer cannot overwrite a newer
 // lease.
 func (q *PGSplitLayerQueue) CompleteSplitLayer(ctx context.Context, jobID string, leaseVersion int) *Error {
+	return q.completeForDestination(ctx, SplitGenerateOutboxDestination, jobID, leaseVersion)
+}
+
+func (q *PGSplitLayerQueue) completeForDestination(ctx context.Context, destination, jobID string, leaseVersion int) *Error {
 	if q == nil || q.db == nil || !ValidUUID(jobID) {
 		return ErrNotFound()
 	}
 	tag, err := q.db.Exec(ctx, `UPDATE collab.outbox
 		SET status = 'sent', lease = NULL, updated_at = now(), rev = rev + 1
 		WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
-		jobID, SplitGenerateOutboxDestination, leaseVersion)
+		jobID, destination, leaseVersion)
 	if err != nil {
 		return ErrInternal()
 	}
@@ -195,6 +211,10 @@ func (q *PGSplitLayerQueue) CompleteSplitLayer(ctx context.Context, jobID string
 // dead when retryAt is zero. The update is fenced by the outbox attempt
 // counter so only the current lease holder can change the row.
 func (q *PGSplitLayerQueue) FailSplitLayer(ctx context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
+	return q.failForDestination(ctx, SplitGenerateOutboxDestination, jobID, retryAt, leaseVersion)
+}
+
+func (q *PGSplitLayerQueue) failForDestination(ctx context.Context, destination, jobID string, retryAt time.Time, leaseVersion int) *Error {
 	if q == nil || q.db == nil || !ValidUUID(jobID) {
 		return ErrNotFound()
 	}
@@ -204,12 +224,12 @@ func (q *PGSplitLayerQueue) FailSplitLayer(ctx context.Context, jobID, _ string,
 		tag, err = q.db.Exec(ctx, `UPDATE collab.outbox
 			SET status = 'dead', lease = NULL, updated_at = now(), rev = rev + 1
 			WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
-			jobID, SplitGenerateOutboxDestination, leaseVersion)
+			jobID, destination, leaseVersion)
 	} else {
 		tag, err = q.db.Exec(ctx, `UPDATE collab.outbox
 			SET status = 'pending', lease = NULL, next_at = $4, updated_at = now(), rev = rev + 1
 			WHERE id = $1::uuid AND destination = $2 AND status = 'leased' AND attempt = $3`,
-			jobID, SplitGenerateOutboxDestination, leaseVersion, retryAt.UTC())
+			jobID, destination, leaseVersion, retryAt.UTC())
 	}
 	if err != nil {
 		return ErrInternal()
@@ -223,6 +243,10 @@ func (q *PGSplitLayerQueue) FailSplitLayer(ctx context.Context, jobID, _ string,
 // GetSplitLayerJob returns the latest durable job written for one layer
 // attempt so transient failures can retry with the same restricted input.
 func (q *PGSplitLayerQueue) GetSplitLayerJob(ctx context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+	return q.getForExecutor(ctx, SplitExecutorLocal, tenantID, batchID, step, attempt)
+}
+
+func (q *PGSplitLayerQueue) getForExecutor(ctx context.Context, executor, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
 	if q == nil || q.db == nil || !ValidUUID(tenantID) || !ValidUUID(batchID) {
 		return SplitLayerJob{}, false, ErrInternal()
 	}
@@ -231,9 +255,9 @@ func (q *PGSplitLayerQueue) GetSplitLayerJob(ctx context.Context, tenantID, batc
 		SELECT payload FROM collab.event
 		WHERE tenant_id = $1::uuid AND source = $2 AND stream = $3 AND type = $4
 		  AND payload->>'step' = $5 AND (payload->>'attempt')::int = $6
-		  AND COALESCE(payload->>'executor', 'local') = 'local'
+		  AND COALESCE(payload->>'executor', 'local') = $7
 		ORDER BY seq DESC LIMIT 1
-	`, tenantID, SplitLayerEventSource, SplitLayerStreamPrefix+batchID, SplitLayerEventRequested, step, attempt).Scan(&payloadRaw)
+	`, tenantID, SplitLayerEventSource, SplitLayerStreamPrefix+batchID, SplitLayerEventRequested, step, attempt, executor).Scan(&payloadRaw)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SplitLayerJob{}, false, nil
@@ -247,9 +271,40 @@ func (q *PGSplitLayerQueue) GetSplitLayerJob(ctx context.Context, tenantID, batc
 	return job, true, nil
 }
 
-// ListExpiredSplitAttempts lists active attempts of generating batches whose
-// deadline has passed.
+// ClaimSplitExternalLayers leases due split.external.generate outbox rows.
+func (q *PGSplitLayerQueue) ClaimSplitExternalLayers(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]SplitLayerJob, *Error) {
+	return q.claimForDestination(ctx, SplitExternalGenerateOutboxDestination, now, lease, limit)
+}
+
+// CompleteSplitExternalLayer marks a claimed external job delivered.
+func (q *PGSplitLayerQueue) CompleteSplitExternalLayer(ctx context.Context, jobID string, leaseVersion int) *Error {
+	return q.completeForDestination(ctx, SplitExternalGenerateOutboxDestination, jobID, leaseVersion)
+}
+
+// FailSplitExternalLayer marks an external job failed or schedules a retry.
+func (q *PGSplitLayerQueue) FailSplitExternalLayer(ctx context.Context, jobID, _ string, retryAt time.Time, leaseVersion int) *Error {
+	return q.failForDestination(ctx, SplitExternalGenerateOutboxDestination, jobID, retryAt, leaseVersion)
+}
+
+// GetSplitExternalLayerJob returns the latest durable external job written for
+// one layer attempt.
+func (q *PGSplitLayerQueue) GetSplitExternalLayerJob(ctx context.Context, tenantID, batchID, step string, attempt int) (SplitLayerJob, bool, *Error) {
+	return q.getForExecutor(ctx, SplitExecutorExternal, tenantID, batchID, step, attempt)
+}
+
+// ListExpiredSplitAttempts lists active local attempts of generating batches
+// whose deadline has passed.
 func (s *PGSplitBatchStore) ListExpiredSplitAttempts(ctx context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+	return s.listExpiredSplitAttemptsForExecutor(ctx, SplitExecutorLocal, now, limit)
+}
+
+// ListExpiredExternalSplitAttempts lists active external attempts of
+// generating batches whose deadline has passed.
+func (s *PGSplitBatchStore) ListExpiredExternalSplitAttempts(ctx context.Context, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
+	return s.listExpiredSplitAttemptsForExecutor(ctx, SplitExecutorExternal, now, limit)
+}
+
+func (s *PGSplitBatchStore) listExpiredSplitAttemptsForExecutor(ctx context.Context, executor string, now time.Time, limit int) ([]SplitAttemptRef, *Error) {
 	if s == nil || s.db == nil {
 		return nil, ErrInternal()
 	}
@@ -258,16 +313,17 @@ func (s *PGSplitBatchStore) ListExpiredSplitAttempts(ctx context.Context, now ti
 	}
 	rows, err := s.db.Query(ctx, `
 		SELECT b.tenant_id::text, b.id::text, a.step, a.attempt, a.id::text,
-		       COALESCE(a.task_id::text, ''), COALESCE(a.run_id::text, ''), a.deadline
+		       COALESCE(a.task_id::text, ''), COALESCE(a.run_id::text, ''),
+		       COALESCE(a.call_id::text, ''), COALESCE(a.profile_id, ''), a.generation, a.deadline
 		FROM collab.split_attempt a
 		JOIN collab.split_batch b ON b.tenant_id = a.tenant_id AND b.id = a.batch_id
 		WHERE b.status = 'generating'
-		  AND a.executor = 'local'
+		  AND a.executor = $3::text
 		  AND a.status IN ('pending', 'running')
 		  AND a.deadline <= $1
 		ORDER BY a.deadline ASC, b.id ASC, a.step ASC, a.attempt ASC
 		LIMIT $2
-	`, now.UTC(), limit)
+	`, now.UTC(), limit, executor)
 	if err != nil {
 		return nil, ErrInternal()
 	}
@@ -275,7 +331,8 @@ func (s *PGSplitBatchStore) ListExpiredSplitAttempts(ctx context.Context, now ti
 	out := make([]SplitAttemptRef, 0)
 	for rows.Next() {
 		var ref SplitAttemptRef
-		if serr := rows.Scan(&ref.TenantID, &ref.BatchID, &ref.Step, &ref.Attempt, &ref.AttemptID, &ref.TaskID, &ref.RunID, &ref.Deadline); serr != nil {
+		if serr := rows.Scan(&ref.TenantID, &ref.BatchID, &ref.Step, &ref.Attempt, &ref.AttemptID, &ref.TaskID, &ref.RunID,
+			&ref.CallID, &ref.ProfileID, &ref.Generation, &ref.Deadline); serr != nil {
 			return nil, ErrInternal()
 		}
 		out = append(out, ref)
@@ -287,6 +344,8 @@ func (s *PGSplitBatchStore) ListExpiredSplitAttempts(ctx context.Context, now ti
 }
 
 var (
-	_ SplitLayerQueue           = (*PGSplitLayerQueue)(nil)
-	_ SplitExpiredAttemptSource = (*PGSplitBatchStore)(nil)
+	_ SplitLayerQueue                   = (*PGSplitLayerQueue)(nil)
+	_ SplitExternalLayerQueue           = (*PGSplitLayerQueue)(nil)
+	_ SplitExpiredAttemptSource         = (*PGSplitBatchStore)(nil)
+	_ SplitExpiredExternalAttemptSource = (*PGSplitBatchStore)(nil)
 )

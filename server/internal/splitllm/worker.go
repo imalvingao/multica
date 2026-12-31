@@ -34,6 +34,13 @@ var (
 	ErrSendDenied = errors.New("splitllm: external send denied")
 	// ErrWriteBackDenied reports the pre-write-back guard rejected the result.
 	ErrWriteBackDenied = errors.New("splitllm: external write-back denied")
+	// ErrCallAlreadyClaimed reports that the persisted attempt was already
+	// moved to running (or is otherwise no longer sendable) so a redelivered
+	// outbox job must not invoke the provider a second time.
+	ErrCallAlreadyClaimed = errors.New("splitllm: external call is already claimed")
+	// ErrCallNotActive reports that the attempt is cancelled, superseded,
+	// already terminal or no longer part of a generating batch. No send occurs.
+	ErrCallNotActive = errors.New("splitllm: external call is not active")
 )
 
 // Job is the outbox payload handed to the in-process worker. It carries only
@@ -63,6 +70,14 @@ type Job struct {
 	TemplateDigest string
 	ActorID        string
 	Deadline       time.Time
+	// AttemptRev is the optimistic revision of the attempt row the worker is
+	// allowed to send (checked under the scope lock before pending->running)
+	// and later to write back (checked by the conditional update). BeginCall
+	// advances it to the running revision.
+	AttemptRev int64
+	// QueueTries is the outbox lease counter captured at claim time and used
+	// by Ack to fence completion/failure against the current lease.
+	QueueTries int
 	// Input is the restricted split layer input JSON (collabv1.SplitLayerInput:
 	// schema, step, source, parents, constraints and remaining quota, plus the
 	// server-owned batch id and optional existing primary id). The worker
@@ -138,6 +153,21 @@ type Writer interface {
 	WriteBack(ctx context.Context, job Job, result Result) error
 }
 
+// CallLocker atomically claims one persisted attempt under its scope lock
+// before the provider call: it verifies attempt id, optimistic revision and
+// deadline, moves pending to running persisting the call id, then releases the
+// lock before returning. An error prevents the invocation (duplicate delivery,
+// stale revision, cancelled or expired attempt).
+type CallLocker interface {
+	BeginCall(ctx context.Context, job *Job) error
+}
+
+// Acker finalizes the claimed outbox row after Process returns. Returning an
+// error is ignored so lease expiry remains the recovery path.
+type Acker interface {
+	Ack(ctx context.Context, job Job, processErr error) error
+}
+
 // Guard revalidates identity, permissions, tenant/project, policy revision,
 // binding and snapshot before send and before write-back.
 type Guard struct {
@@ -154,6 +184,8 @@ type WorkerOptions struct {
 	Invoker      Invoker
 	Writer       Writer
 	Source       JobSource
+	Locker       CallLocker
+	Acker        Acker
 	Now          func() time.Time
 	PollInterval time.Duration
 	Clock        func() time.Time
@@ -175,6 +207,8 @@ type Worker struct {
 	invoker      Invoker
 	writer       Writer
 	source       JobSource
+	locker       CallLocker
+	acker        Acker
 	now          func() time.Time
 	pollInterval time.Duration
 
@@ -211,6 +245,8 @@ func NewWorker(opts WorkerOptions) *Worker {
 		invoker:      opts.Invoker,
 		writer:       opts.Writer,
 		source:       opts.Source,
+		locker:       opts.Locker,
+		acker:        opts.Acker,
 		now:          now,
 		pollInterval: interval,
 		active:       map[string]*activeCall{},
@@ -477,10 +513,22 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	return inv, call, revokedCh, cfg, nil
 }
 
-// Process executes one claimed job: pre-send revalidation, in-flight
-// revocation/generation tracking, and pre-write-back revalidation. Any denial
-// or revocation returns an error with zero invoker calls or zero write-backs.
+// Process executes one claimed job and finalizes its outbox row through the
+// optional Acker. A failed acknowledgement leaves the row leased so expiry and
+// redelivery remain the recovery path.
 func (w *Worker) Process(ctx context.Context, job Job) error {
+	err := w.process(ctx, job)
+	if w != nil && w.acker != nil {
+		_ = w.acker.Ack(ctx, job, err)
+	}
+	return err
+}
+
+// process executes one claimed job: pre-send revalidation, atomic attempt
+// claim (pending->running), in-flight revocation/generation tracking, and
+// pre-write-back revalidation. Any denial or revocation returns an error with
+// zero invoker calls or zero write-backs.
+func (w *Worker) process(ctx context.Context, job Job) error {
 	if w == nil || w.invoker == nil {
 		return ErrWorkerIncomplete
 	}
@@ -516,6 +564,22 @@ func (w *Worker) Process(ctx context.Context, job Job) error {
 		w.mu.Unlock()
 	}
 	defer cleanup()
+
+	// Claim the persisted attempt under its scope lock before any egress. The
+	// store moves pending->running, persists the call id and releases the lock
+	// before returning. A redelivered job finds the attempt already running or
+	// terminal and is refused without calling the provider.
+	if w.locker != nil {
+		if err := w.locker.BeginCall(ctx, &job); err != nil {
+			return err
+		}
+		// The claim may advance the optimistic attempt revision and capture
+		// the authoritative attempt identity persisted under the scope lock.
+		inv.Job = job
+	}
+	if w.isRevoked() {
+		return ErrRevoked
+	}
 
 	var timer *time.Timer
 	var timeoutCh <-chan time.Time

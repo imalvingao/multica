@@ -171,12 +171,14 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	templateService.Policies = splitPolicyStore
 	splitBatches := collabv1.NewPGSplitBatchStoreWithTx(h.DB, h.TxStarter)
 	splitQueue := collabv1.NewPGSplitLayerQueue(h.DB)
+	splitExternalQueue := collabv1.NewPGSplitExternalLayerQueue(h.DB)
 	splitGuard := collabv1.NewPGSplitClaimGuard(h.DB, h.TxStarter, h.splitClaimAuthorizer())
 	splitScheduler := collabv1.NewSplitScheduler(collabv1.SplitSchedulerDeps{
-		Batches: splitBatches,
-		Queue:   splitQueue,
-		Tasks:   splitCandidateTaskDispatcher{tasks: h.TaskService},
-		Audit:   auditSink,
+		Batches:       splitBatches,
+		Queue:         splitQueue,
+		ExternalQueue: splitExternalQueue,
+		Tasks:         splitCandidateTaskDispatcher{tasks: h.TaskService},
+		Audit:         auditSink,
 		AuthorizeDispatch: func(ctx context.Context, job collabv1.SplitLayerJob) *collabv1.Error {
 			return splitGuard.AuthorizeClaim(ctx, collabv1.SplitClaimInput{
 				TenantID:    job.TenantID,
@@ -270,11 +272,19 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 	splitDeps.ExternalOptions = splitExternalAdapter
 	splitDeps.ExternalBindings = splitExternalAdapter
 	splitLLMGuard := splitLLMGuarder{adapter: splitExternalAdapter}
+	splitExternalBridge := collabv1.NewSplitExternalWorkerBridge(splitScheduler, splitBatches, splitExternalQueue)
+	splitExternalBridge.RevalidateWriteBack = func(ctx context.Context, facts collabv1.SplitExternalCallFacts) *collabv1.Error {
+		return splitExternalAdapter.RevalidateSplitExternalCall(ctx, facts, "writeback")
+	}
 	h.CollabSplitLLMWorker = splitllm.NewWorker(splitllm.WorkerOptions{
 		LocalConfig: splitLLMLocalConfig,
 		State:       splitLLMState,
 		Secrets:     splitllm.NewEnvSecretResolver(),
 		Invoker:     splitllm.NewAdapter(splitllm.AdapterOptions{}),
+		Source:      splitExternalBridge,
+		Locker:      splitExternalBridge,
+		Writer:      splitExternalBridge,
+		Acker:       splitExternalBridge,
 		Guard: splitllm.Guard{
 			AuthorizeSend: func(ctx context.Context, job splitllm.Job) error {
 				return splitLLMGuard.authorize(ctx, job, "send")
