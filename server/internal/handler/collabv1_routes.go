@@ -251,16 +251,20 @@ func (h *Handler) RegisterCollabV1Routes(r chi.Router) {
 		Config:        splitWorkspaceConfig,
 		IssueProjects: splitDeps.IssueProjects,
 	}
+	splitProtectedTargets, splitProtectedTargetsErr := collabv1.LoadSplitProtectedTargetsFromEnv()
 	splitExternalAdapter := collabv1.NewSplitExternalConfigAdapter(collabv1.SplitExternalConfigAdapter{
-		LocalConfig:    splitLLMLocalConfig,
-		State:          splitLLMState,
-		Authz:          h.CollabV1.Authorizer(),
-		Resolver:       splitExternalResolver,
-		Guard:          splitExternalGuard,
-		Config:         splitWorkspaceConfig,
-		Directory:      splitAgents,
-		IssueSupported: splitIssueSupported,
-		Batches:        splitBatches,
+		LocalConfig:         splitLLMLocalConfig,
+		State:               splitLLMState,
+		Authz:               h.CollabV1.Authorizer(),
+		Resolver:            splitExternalResolver,
+		Guard:               splitExternalGuard,
+		Config:              splitWorkspaceConfig,
+		Directory:           splitAgents,
+		IssueSupported:      splitIssueSupported,
+		BannedAgents:        splitProtectedTargets.AgentIDs,
+		BannedGroups:        splitProtectedTargets.GroupIDs,
+		ProtectedTargetsErr: splitProtectedTargetsErr,
+		Batches:             splitBatches,
 	})
 	splitDeps.ExternalConfig = splitExternalAdapter
 	splitDeps.ExternalOptions = splitExternalAdapter

@@ -120,6 +120,9 @@ func newSplitExternalRealEnv(t *testing.T, opts ...splitExternalRealOptions) *sp
 		env.agents.AddAgent(env.agent2Pos)
 		env.agents.AddAgent(env.agent3Pos)
 	}
+	for _, agentID := range []string{env.agent1, env.agent2, env.agent3} {
+		env.grantAgentStepPermissions(agentID)
+	}
 	wsCfg := splitExternalDefaultWorkspaceConfig(env.agent1, env.agent2, env.agent3)
 	if opt.mutateWS != nil {
 		opt.mutateWS(&wsCfg)
@@ -151,6 +154,8 @@ func newSplitExternalRealEnv(t *testing.T, opts ...splitExternalRealOptions) *sp
 		Config:         wsConfig,
 		Directory:      env.agents,
 		IssueSupported: func() bool { return true },
+		BannedAgents:   []string{testUUID(t, 47001), testUUID(t, 47002)},
+		BannedGroups:   []string{testUUID(t, 47003)},
 		Batches:        env.store,
 		Now:            func() time.Time { return env.now },
 	})
@@ -158,6 +163,28 @@ func newSplitExternalRealEnv(t *testing.T, opts ...splitExternalRealOptions) *sp
 	env.svc.ExternalOptions = env.adapter
 	env.svc.ExternalBindings = env.adapter
 	return env
+}
+
+func (e *splitExternalRealEnv) grantAgentStepPermissions(agentID string) {
+	e.dir.AddAgent(AgentRecord{
+		ID: agentID, TenantID: e.tenantA, WorkspaceID: e.wsA1,
+		ScopeType: "workspace", ScopeID: e.wsA1, ManagerUserID: e.memberA,
+	})
+	for _, action := range []Permission{PermEpicCreate, PermStoryCreate, PermStoryDispatch} {
+		e.policies.Add(Policy{
+			ID: uuid.NewString(), TenantID: e.tenantA, Scope: e.projAScope(),
+			Action: action, SubjectKind: SubjectAgent, SubjectID: agentID, Effect: EffectAllow,
+		})
+	}
+}
+
+func (e *splitExternalRealEnv) addAuthorizedExternalAgent(agentID, name string, groups []string) {
+	e.agents.AddAgent(SplitAgentCandidate{
+		ID: agentID, Name: name, TenantID: e.tenantA, WorkspaceID: e.wsA1,
+		ScopeType: "workspace", ScopeID: e.wsA1, LifecycleStatus: "active", Visibility: "workspace",
+		RestrictedCapable: true, GroupIDs: groups,
+	})
+	e.grantAgentStepPermissions(agentID)
 }
 
 func (e *splitExternalRealEnv) createExternalRec(req RequirementRecord, snapshot string, steps []map[string]any, p *middleware.Principal) *httptest.ResponseRecorder {
@@ -1203,5 +1230,317 @@ func TestSplitExternalBindingPrecedenceAndSharedAgent(t *testing.T) {
 	}, humanP(env.memberA))
 	if createRec.Code != http.StatusAccepted {
 		t.Fatalf("shared agent create status = %d body=%s", createRec.Code, createRec.Body.String())
+	}
+}
+
+func TestSplitExternalStrictWorkspaceAndAgentStepPermissions(t *testing.T) {
+	t.Run("same tenant other workspace tenant agent excluded and rejected", func(t *testing.T) {
+		otherWorkspaceAgent := testUUID(t, 48001)
+		env := newSplitExternalRealEnv(t, splitExternalRealOptions{
+			mutateWS: func(ws *SplitWorkspaceConfig) {
+				ws.Bindings[SplitKindEpic]["p1"] = otherWorkspaceAgent
+			},
+		})
+		// The Agent is tenant-scoped in another workspace of the same tenant and
+		// has delegate permission, so only the strict workspace filter excludes it.
+		env.agents.AddAgent(SplitAgentCandidate{
+			ID: otherWorkspaceAgent, Name: "Other Workspace Agent", TenantID: env.tenantA, WorkspaceID: env.wsA2,
+			ScopeType: "tenant", ScopeID: env.tenantA, LifecycleStatus: "active", Visibility: "workspace",
+			RestrictedCapable: true,
+		})
+		env.dir.AddAgent(AgentRecord{
+			ID: otherWorkspaceAgent, TenantID: env.tenantA, WorkspaceID: env.wsA2,
+			ScopeType: "tenant", ScopeID: env.tenantA, ManagerUserID: env.memberA,
+		})
+		for _, action := range []Permission{PermEpicCreate, PermStoryCreate, PermStoryDispatch} {
+			env.policies.Add(Policy{
+				ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
+				Action: action, SubjectKind: SubjectAgent, SubjectID: otherWorkspaceAgent, Effect: EffectAllow,
+			})
+		}
+		req, _ := env.eligibleRequirement("strict workspace tenant agent", nil)
+		member := humanP(env.memberA)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, member)
+		epic := options.Steps[0]
+		if len(epic.Profiles) != 2 {
+			t.Fatalf("epic profiles = %+v, want p2 and p3", epic.Profiles)
+		}
+		for _, profile := range epic.Profiles {
+			if profile.ID == "p1" || profile.AgentID == otherWorkspaceAgent {
+				t.Fatalf("cross-workspace tenant agent listed in options: %+v", profile)
+			}
+		}
+		genBefore := len(env.gen.Calls())
+		batchBefore := env.batchCount()
+		rec := env.createExternalRec(req, options.SnapshotHash, []map[string]any{
+			splitExternalStepJSON(SplitKindEpic, "p1", otherWorkspaceAgent),
+		}, member)
+		assertError(t, rec, http.StatusForbidden, CodeRoleForbidden)
+		if len(env.gen.Calls()) != genBefore || env.batchCount() != batchBefore {
+			t.Fatalf("cross-workspace tenant agent caused egress: gen=%d batches=%d", len(env.gen.Calls())-genBefore, env.batchCount()-batchBefore)
+		}
+	})
+
+	t.Run("caller permitted but bound agent lacks step permission", func(t *testing.T) {
+		noEpicAgent := testUUID(t, 48002)
+		env := newSplitExternalRealEnv(t, splitExternalRealOptions{
+			mutateWS: func(ws *SplitWorkspaceConfig) {
+				ws.Bindings[SplitKindEpic]["p1"] = noEpicAgent
+			},
+		})
+		env.agents.AddAgent(SplitAgentCandidate{
+			ID: noEpicAgent, Name: "Story Only Agent", TenantID: env.tenantA, WorkspaceID: env.wsA1,
+			ScopeType: "workspace", ScopeID: env.wsA1, LifecycleStatus: "active", Visibility: "workspace",
+			RestrictedCapable: true,
+		})
+		env.dir.AddAgent(AgentRecord{
+			ID: noEpicAgent, TenantID: env.tenantA, WorkspaceID: env.wsA1,
+			ScopeType: "workspace", ScopeID: env.wsA1, ManagerUserID: env.memberA,
+		})
+		// The Agent may create stories/issues but has no epic.create grant.
+		for _, action := range []Permission{PermStoryCreate, PermStoryDispatch} {
+			env.policies.Add(Policy{
+				ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
+				Action: action, SubjectKind: SubjectAgent, SubjectID: noEpicAgent, Effect: EffectAllow,
+			})
+		}
+		req, _ := env.eligibleRequirement("agent lacks step permission", nil)
+		member := humanP(env.memberA)
+		if caller, perr := env.rt.Authorizer().EffectiveScopePermission(env.ctx, env.human(env.memberA), PermEpicCreate, env.projAScope()); perr != nil || !caller {
+			t.Fatalf("caller epic permission = %v, %+v", caller, perr)
+		}
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, member)
+		epic := options.Steps[0]
+		if len(epic.Profiles) != 2 || epic.DefaultProfileID != nil {
+			t.Fatalf("epic options = %+v, want p1 excluded and no default", epic)
+		}
+		for _, profile := range epic.Profiles {
+			if profile.ID == "p1" || profile.AgentID == noEpicAgent {
+				t.Fatalf("unpermitted agent profile listed: %+v", profile)
+			}
+		}
+		genBefore := len(env.gen.Calls())
+		batchBefore := env.batchCount()
+		rec := env.createExternalRec(req, options.SnapshotHash, []map[string]any{
+			splitExternalStepJSON(SplitKindEpic, "p1", noEpicAgent),
+		}, member)
+		assertError(t, rec, http.StatusForbidden, CodeRoleForbidden)
+		if len(env.gen.Calls()) != genBefore || env.batchCount() != batchBefore {
+			t.Fatalf("unpermitted agent caused egress: gen=%d batches=%d", len(env.gen.Calls())-genBefore, env.batchCount()-batchBefore)
+		}
+	})
+
+	t.Run("queued agent permission revocation no send", func(t *testing.T) {
+		env := newSplitExternalRealEnv(t)
+		req, _ := env.eligibleRequirement("queued agent permission revocation", nil)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+		batch := env.createExternalGenerating(t, req, options.SnapshotHash)
+		job := env.jobFromBatch(t, batch.ID)
+		env.policies.Add(Policy{
+			ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
+			Action: PermEpicCreate, SubjectKind: SubjectAgent, SubjectID: env.agent1, Effect: EffectDeny,
+		})
+		invoker, writer := &splitExtFakeInvoker{}, &splitExtFakeWriter{}
+		worker := env.newExternalWorker(invoker, writer)
+		if err := worker.Process(env.ctx, job); !errors.Is(err, splitllm.ErrSendDenied) {
+			t.Fatalf("Process = %v, want ErrSendDenied after agent permission revocation", err)
+		}
+		if invoker.count() != 0 || writer.count() != 0 {
+			t.Fatalf("revoked queued agent permission egress invoker=%d writer=%d", invoker.count(), writer.count())
+		}
+	})
+
+	t.Run("agent permission revoked before writeback not adopted", func(t *testing.T) {
+		env := newSplitExternalRealEnv(t)
+		req, _ := env.eligibleRequirement("writeback agent permission revocation", nil)
+		options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, humanP(env.memberA))
+		batch := env.createExternalGenerating(t, req, options.SnapshotHash)
+		job := env.jobFromBatch(t, batch.ID)
+		invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
+			env.policies.Add(Policy{
+				ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
+				Action: PermEpicCreate, SubjectKind: SubjectAgent, SubjectID: env.agent1, Effect: EffectDeny,
+			})
+			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+		}}
+		writer := &splitExtFakeWriter{}
+		worker := env.newExternalWorker(invoker, writer)
+		if err := worker.Process(env.ctx, job); !errors.Is(err, splitllm.ErrWriteBackDenied) {
+			t.Fatalf("Process = %v, want ErrWriteBackDenied", err)
+		}
+		if invoker.count() != 1 || writer.count() != 0 {
+			t.Fatalf("permission-revoked writeback invoker=%d writer=%d, want 1/0", invoker.count(), writer.count())
+		}
+	})
+}
+
+func TestSplitExternalProtectedTargetsStableIDsRenameAndMembership(t *testing.T) {
+	protectedA := testUUID(t, 47001)
+	protectedB := testUUID(t, 47002)
+	protectedSquad := testUUID(t, 47003)
+	dynamicSquad := testUUID(t, 47004)
+	squadMate := testUUID(t, 47005)
+	protectedSquadMate := testUUID(t, 47006)
+
+	env := newSplitExternalRealEnv(t, splitExternalRealOptions{
+		mutateWS: func(ws *SplitWorkspaceConfig) {
+			ws.BannedAgents = []string{}
+			ws.BannedGroups = []string{}
+			ws.Bindings[SplitKindEpic] = map[string]string{"p1": protectedA, "p2": squadMate, "p3": testUUID(t, 41003)}
+			ws.Bindings[SplitKindStory] = map[string]string{"p1": protectedB, "p2": protectedSquadMate, "p3": testUUID(t, 41003)}
+		},
+	})
+	// Rename both protected Agents to innocuous names and give every candidate
+	// full step permission so exclusion is proven by the fixed controlled ids
+	// and current group recomputation, not by display names or lack of grants.
+	env.addAuthorizedExternalAgent(protectedA, "Renamed Helper One", []string{dynamicSquad})
+	env.addAuthorizedExternalAgent(protectedB, "Renamed Helper Two", []string{protectedSquad})
+	env.addAuthorizedExternalAgent(squadMate, "Squad Mate", []string{dynamicSquad})
+	env.addAuthorizedExternalAgent(protectedSquadMate, "Protected Squad Mate", []string{protectedSquad})
+
+	req, _ := env.eligibleRequirement("stable protected targets", nil)
+	member := humanP(env.memberA)
+	options := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, member)
+	epic := options.Steps[0]
+	if len(epic.Profiles) != 1 || epic.Profiles[0].ID != "p3" || epic.Profiles[0].AgentID != testUUID(t, 41003) {
+		t.Fatalf("epic profiles = %+v, want only p3 (renamed protected agent and derived squad excluded)", epic.Profiles)
+	}
+	story := options.Steps[1]
+	if len(story.Profiles) != 1 || story.Profiles[0].ID != "p3" || story.Profiles[0].AgentID != testUUID(t, 41003) {
+		t.Fatalf("story profiles = %+v, want only p3 (stable protected squad excluded)", story.Profiles)
+	}
+
+	// Explicitly clear any optional workspace exclusions; protected targets must
+	// remain banned.
+	emptyWS := splitExternalDefaultWorkspaceConfig(env.agent1, env.agent2, env.agent3)
+	emptyWS.BannedAgents = []string{}
+	emptyWS.BannedGroups = []string{}
+	emptyWS.Bindings[SplitKindEpic] = map[string]string{"p1": protectedA, "p2": squadMate, "p3": testUUID(t, 41003)}
+	emptyWS.Bindings[SplitKindStory] = map[string]string{"p1": protectedB, "p2": protectedSquadMate, "p3": testUUID(t, 41003)}
+	env.wsConfig.SetConfig(env.tenantA, env.wsA1, emptyWS)
+
+	baseAgent := testUUID(t, 41003)
+	baseStep := func(kind string) map[string]any {
+		return splitExternalStepJSON(kind, "p3", baseAgent)
+	}
+	genBefore := len(env.gen.Calls())
+	for _, steps := range [][]map[string]any{
+		{splitExternalStepJSON(SplitKindEpic, "p1", protectedA), baseStep(SplitKindStory), baseStep(SplitKindIssue)},
+		{splitExternalStepJSON(SplitKindEpic, "p2", squadMate), baseStep(SplitKindStory), baseStep(SplitKindIssue)},
+		{baseStep(SplitKindEpic), splitExternalStepJSON(SplitKindStory, "p1", protectedB), baseStep(SplitKindIssue)},
+		{baseStep(SplitKindEpic), splitExternalStepJSON(SplitKindStory, "p2", protectedSquadMate), baseStep(SplitKindIssue)},
+	} {
+		rec := env.createExternalRec(req, options.SnapshotHash, steps, member)
+		assertError(t, rec, http.StatusForbidden, CodeRoleForbidden)
+	}
+	if len(env.gen.Calls()) != genBefore || env.batchCount() != 0 {
+		t.Fatalf("protected targets caused egress: gen=%d batches=%d", len(env.gen.Calls())-genBefore, env.batchCount())
+	}
+
+	// Membership change: the protected Agent leaves the derived squad. The
+	// squad no longer contains a banned member, so squadMate becomes eligible
+	// again while the protected Agents remain banned by stable id.
+	env.agents.AddAgent(SplitAgentCandidate{
+		ID: protectedA, Name: "Renamed Helper One", TenantID: env.tenantA, WorkspaceID: env.wsA1,
+		ScopeType: "workspace", ScopeID: env.wsA1, LifecycleStatus: "active", Visibility: "workspace",
+		RestrictedCapable: true,
+	})
+	afterMemberChange := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, member)
+	epicAfter := afterMemberChange.Steps[0]
+	if len(epicAfter.Profiles) != 2 || epicAfter.Profiles[0].ID != "p2" || epicAfter.Profiles[1].ID != "p3" {
+		t.Fatalf("epic profiles after membership change = %+v, want p2 and p3", epicAfter.Profiles)
+	}
+	// The protected Agent itself is still rejected even though its name is harmless.
+	rec := env.createExternalRec(req, afterMemberChange.SnapshotHash, []map[string]any{
+		splitExternalStepJSON(SplitKindEpic, "p1", protectedA), baseStep(SplitKindStory), baseStep(SplitKindIssue),
+	}, member)
+	assertError(t, rec, http.StatusForbidden, CodeRoleForbidden)
+	// The now-clean derived squad resolves normally.
+	accepted := env.createExternalRec(req, afterMemberChange.SnapshotHash, []map[string]any{
+		splitExternalStepJSON(SplitKindEpic, "p2", squadMate), baseStep(SplitKindStory), baseStep(SplitKindIssue),
+	}, member)
+	if accepted.Code != http.StatusAccepted {
+		t.Fatalf("clean squad member create status = %d body=%s, want 202", accepted.Code, accepted.Body.String())
+	}
+	// Protected squad remains banned even after the protected member exits it.
+	env.agents.AddAgent(SplitAgentCandidate{
+		ID: protectedB, Name: "Renamed Helper Two", TenantID: env.tenantA, WorkspaceID: env.wsA1,
+		ScopeType: "workspace", ScopeID: env.wsA1, LifecycleStatus: "active", Visibility: "workspace",
+		RestrictedCapable: true, Archived: true,
+	})
+	stillStory := env.optionsSnapshot(t, SplitSourceRequirement, req.ID, member).Steps[1]
+	if len(stillStory.Profiles) != 1 || stillStory.Profiles[0].ID != "p3" {
+		t.Fatalf("story profiles after protected member exit = %+v, want only p3", stillStory.Profiles)
+	}
+}
+
+func TestSplitProtectedTargetsControlledSourceAndFailClosed(t *testing.T) {
+	agentA, agentB, squad := testUUID(t, 47001), testUUID(t, 47002), testUUID(t, 47003)
+	parsed, err := ParseSplitProtectedTargets(
+		strings.ToUpper(agentB)+", "+agentA+","+agentA,
+		squad,
+	)
+	if err != nil {
+		t.Fatalf("parse protected targets: %v", err)
+	}
+	if len(parsed.AgentIDs) != 2 || parsed.AgentIDs[0] != agentA || parsed.AgentIDs[1] != agentB ||
+		len(parsed.GroupIDs) != 1 || parsed.GroupIDs[0] != squad {
+		t.Fatalf("parsed protected targets = %+v", parsed)
+	}
+	for _, tc := range []struct{ agents, groups string }{
+		{"", squad},
+		{agentA, squad},
+		{agentA + "," + agentB, ""},
+		{"not-a-uuid," + agentB, squad},
+		{agentA + "," + agentB, "not-a-uuid"},
+	} {
+		if _, perr := ParseSplitProtectedTargets(tc.agents, tc.groups); perr == nil {
+			t.Fatalf("invalid protected targets accepted: %+v", tc)
+		}
+	}
+	t.Setenv(EnvSplitProtectedAgentIDs, agentA+","+agentB)
+	t.Setenv(EnvSplitProtectedGroupIDs, squad)
+	fromEnv, err := LoadSplitProtectedTargetsFromEnv()
+	if err != nil || len(fromEnv.AgentIDs) != 2 || len(fromEnv.GroupIDs) != 1 {
+		t.Fatalf("protected targets from env = %+v, %v", fromEnv, err)
+	}
+	t.Setenv(EnvSplitProtectedAgentIDs, "")
+	t.Setenv(EnvSplitProtectedGroupIDs, "")
+	if _, err := LoadSplitProtectedTargetsFromEnv(); err == nil {
+		t.Fatalf("missing protected target env must fail closed")
+	}
+
+	// An adapter without controlled protected targets fails closed before
+	// exposing external options or accepting a batch.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*splitExternalRealEnv)
+	}{
+		{"missing controlled ids", func(e *splitExternalRealEnv) { e.adapter.BannedAgents = nil; e.adapter.BannedGroups = nil }},
+		{"loader error", func(e *splitExternalRealEnv) {
+			e.adapter.ProtectedTargetsErr = errors.New("protected targets unavailable")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSplitExternalRealEnv(t)
+			req, _ := env.eligibleRequirement("protected config fail closed", nil)
+			tc.mutate(env)
+			member := humanP(env.memberA)
+			optionsRec := env.do(http.MethodGet, splitOptionsPath(SplitSourceRequirement, req.ID, nil), member, "", nil)
+			if optionsRec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("options status = %d body=%s, want 503", optionsRec.Code, optionsRec.Body.String())
+			}
+			genBefore, batchBefore := len(env.gen.Calls()), env.batchCount()
+			createRec := env.createExternalRec(req, "snapshot-hash", []map[string]any{
+				splitExternalStepJSON(SplitKindEpic, "p1", env.agent1),
+			}, member)
+			errBody := assertError(t, createRec, http.StatusServiceUnavailable, SplitCodeLLMUnavailable)
+			if errBody.Code != SplitCodeLLMUnavailable {
+				t.Fatalf("create error = %+v", errBody)
+			}
+			if len(env.gen.Calls()) != genBefore || env.batchCount() != batchBefore {
+				t.Fatalf("unprotected adapter caused egress: gen=%d batches=%d", len(env.gen.Calls())-genBefore, env.batchCount()-batchBefore)
+			}
+		})
 	}
 }

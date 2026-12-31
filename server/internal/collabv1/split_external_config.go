@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/multica-ai/multica/server/internal/authz"
 	"github.com/multica-ai/multica/server/internal/splitllm"
 )
 
@@ -46,10 +47,18 @@ type SplitExternalConfigAdapter struct {
 	Config         SplitWorkspaceConfigReader
 	Directory      SplitAgentDirectory
 	IssueSupported func() bool
-	BannedAgents   []string
-	BannedGroups   []string
-	Batches        SplitBatchStore
-	Now            func() time.Time
+	// BannedAgents and BannedGroups are the deployment-controlled fixed
+	// protected target ids (the two protected dispatch-prohibited Agents and
+	// their Squad).
+	// They come from a controlled source, never from mutable workspace settings,
+	// and are merged with workspace exclusions on every recomputation.
+	BannedAgents []string
+	BannedGroups []string
+	// ProtectedTargetsErr fails closed when the fixed protected ids could not
+	// be loaded from their controlled source.
+	ProtectedTargetsErr error
+	Batches             SplitBatchStore
+	Now                 func() time.Time
 }
 
 // NewSplitExternalConfigAdapter builds the production external adapter.
@@ -97,6 +106,9 @@ func (a *SplitExternalConfigAdapter) ready(ctx context.Context) (splitllm.Config
 		if !cfg.Enabled || state.Generation < 1 || state.Generation != cfg.Generation || state.Digest != cfg.Digest() {
 			return splitllm.Config{}, splitllm.SharedState{}, splitErrLLMUnavailable("config")
 		}
+		if a.ProtectedTargetsErr != nil || !splitProtectedTargetsReady(a.BannedAgents, a.BannedGroups) {
+			return splitllm.Config{}, splitllm.SharedState{}, splitErrLLMUnavailable("protected_targets")
+		}
 	}
 	return cfg, state, nil
 }
@@ -123,11 +135,10 @@ func splitExternalBindingDenied() *Error {
 	return newError(403, CodeRoleForbidden, "profile binding is not allowed", "binding")
 }
 
-// splitProhibitedAgentName reports whether an Agent name identifies a
-// protected dispatch-prohibited target. Provider/group identifiers are not
-// exposed in the public directory contract, so the normalized name rule plus
-// group propagation from every prohibited candidate (its squads) enforces the
-// exclusion without hard-coding identifiers.
+// splitProhibitedAgentName reports whether an Agent display name matches a
+// protected dispatch-prohibited target. Stable ids from the controlled
+// protected-target source are the primary enforcement; the normalized name
+// check remains defense in depth for unconfigured test harnesses.
 func splitProhibitedAgentName(name string) bool {
 	var b strings.Builder
 	for _, r := range strings.ToLower(name) {
@@ -172,12 +183,13 @@ func (a *SplitExternalConfigAdapter) eligibleExternalAgents(ctx context.Context,
 		projectID = src.Scope.ProjectID
 	}
 	return FilterSplitAgents(ctx, candidates, SplitDirectoryFilter{
-		TenantID:       src.Scope.TenantID,
-		WorkspaceID:    src.Scope.WorkspaceID,
-		ViewerID:       effectiveUser(ident),
-		ProjectID:      projectID,
-		BannedAgentIDs: bannedAgents,
-		BannedGroupIDs: bannedGroups,
+		TenantID:        src.Scope.TenantID,
+		WorkspaceID:     src.Scope.WorkspaceID,
+		ViewerID:        effectiveUser(ident),
+		ProjectID:       projectID,
+		StrictWorkspace: true,
+		BannedAgentIDs:  bannedAgents,
+		BannedGroupIDs:  bannedGroups,
 	}, splitExternalAllowAllCapability{})
 }
 
@@ -224,6 +236,34 @@ func (a *SplitExternalConfigAdapter) stepPermitted(ctx context.Context, ident Id
 		return false, nil
 	}
 	allowed, err := a.Authz.EffectiveScopePermission(ctx, ident, splitTargetPermission(step), src.Scope)
+	if err != nil {
+		return false, err
+	}
+	return allowed, nil
+}
+
+// bindingAgentStepPermitted re-checks the bound Agent principal's own step
+// permission in addition to the human caller's permission. External execution
+// never starts the Agent runtime, but the bound Agent must still be an active,
+// workspace-scoped principal explicitly granted the target step action.
+func (a *SplitExternalConfigAdapter) bindingAgentStepPermitted(ctx context.Context, ident Identity, src *SplitResolvedSource, step, agentID string) (bool, *Error) {
+	if a == nil || a.Authz == nil || src == nil || !ValidUUID(agentID) {
+		return false, nil
+	}
+	caller := effectiveUser(ident)
+	if caller == "" {
+		return false, nil
+	}
+	agentIdent := Identity{
+		TenantID:        src.Scope.TenantID,
+		UserID:          caller,
+		EffectiveUserID: caller,
+		AgentID:         agentID,
+		ActorType:       authz.ActorAgent,
+		Source:          authz.SourceTaskToken,
+		CredentialType:  "task_token",
+	}
+	allowed, err := a.Authz.EffectiveScopePermission(ctx, agentIdent, splitTargetPermission(step), src.Scope)
 	if err != nil {
 		return false, err
 	}
@@ -317,6 +357,13 @@ func (a *SplitExternalConfigAdapter) ResolveSplitExternalOptions(ctx context.Con
 			if _, ok := FindSplitAgent(eligible, agentID); !ok {
 				continue
 			}
+			agentAllowed, aperr := a.bindingAgentStepPermitted(ctx, ident, src, step.Kind, agentID)
+			if aperr != nil {
+				return SplitExternalOptions{}, aperr
+			}
+			if !agentAllowed {
+				continue
+			}
 			step.Profiles = append(step.Profiles, SplitProfileOption{
 				ID:              profile.ID,
 				Label:           profile.Label,
@@ -405,6 +452,13 @@ func (a *SplitExternalConfigAdapter) ResolveSplitBinding(ctx context.Context, id
 		return SplitExternalBindingResolution{}, err
 	}
 	if _, ok := FindSplitAgent(eligible, boundAgent); !ok {
+		return SplitExternalBindingResolution{}, splitExternalBindingDenied()
+	}
+	agentAllowed, aperr := a.bindingAgentStepPermitted(ctx, ident, src, req.Step, boundAgent)
+	if aperr != nil {
+		return SplitExternalBindingResolution{}, aperr
+	}
+	if !agentAllowed {
 		return SplitExternalBindingResolution{}, splitExternalBindingDenied()
 	}
 	return SplitExternalBindingResolution{

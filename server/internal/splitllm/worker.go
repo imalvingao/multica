@@ -2,8 +2,10 @@ package splitllm
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -168,11 +170,16 @@ type Worker struct {
 	now          func() time.Time
 	pollInterval time.Duration
 
+	refreshMu sync.Mutex
 	mu        sync.Mutex
 	active    map[string]*activeCall
 	revokedCh chan struct{}
 	revoked   bool
 	sendTimes []time.Time
+
+	pinnedSecretGeneration  int64
+	pinnedSecretRef         string
+	pinnedSecretFingerprint string
 }
 
 // NewWorker builds the worker from the given options.
@@ -216,6 +223,8 @@ func (w *Worker) BroadcastRevocation() {
 	if w == nil {
 		return
 	}
+	w.refreshMu.Lock()
+	defer w.refreshMu.Unlock()
 	w.mu.Lock()
 	w.revokeLocked()
 	w.mu.Unlock()
@@ -250,28 +259,41 @@ func (w *Worker) RefreshState(ctx context.Context) error {
 		}
 		return ErrRevoked
 	}
+	w.refreshMu.Lock()
+	defer w.refreshMu.Unlock()
 	cfg, err := w.loadActiveConfig()
 	if err != nil {
-		w.BroadcastRevocation()
+		w.revokeCurrent()
+		return err
+	}
+	if _, err := w.resolveVerifiedSecret(ctx, cfg); err != nil {
+		w.revokeCurrent()
 		return err
 	}
 	state, err := w.state.Load(ctx)
 	if err != nil {
-		w.BroadcastRevocation()
+		w.revokeCurrent()
 		return ErrRevoked
 	}
 	if err := state.validate(); err != nil {
-		w.BroadcastRevocation()
+		w.revokeCurrent()
 		return ErrRevoked
 	}
 	if !state.Enabled || state.Generation != cfg.Generation || state.Generation < 1 || state.Digest != cfg.Digest() {
-		w.BroadcastRevocation()
+		w.revokeCurrent()
 		return ErrRevoked
 	}
 	w.mu.Lock()
 	w.revoked = false
 	w.mu.Unlock()
 	return nil
+}
+
+// revokeCurrent marks the worker revoked while the caller holds refreshMu.
+func (w *Worker) revokeCurrent() {
+	w.mu.Lock()
+	w.revokeLocked()
+	w.mu.Unlock()
 }
 
 func (w *Worker) loadActiveConfig() (Config, error) {
@@ -282,6 +304,7 @@ func (w *Worker) loadActiveConfig() (Config, error) {
 	if err != nil {
 		return Config{}, ErrRevoked
 	}
+	cfg = cfg.clone()
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil || !cfg.Enabled {
 		return Config{}, ErrRevoked
@@ -315,6 +338,39 @@ func (w *Worker) isRevoked() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.revoked
+}
+
+// resolveVerifiedSecret resolves the credential server-side and verifies that
+// it matches the credential version bound to this generation. A same-reference
+// credential rotation without a generation bump, or a mismatch between
+// instances sharing one generation, is rejected without exposing the value.
+func (w *Worker) resolveVerifiedSecret(ctx context.Context, cfg Config) (string, error) {
+	if w == nil || w.secrets == nil {
+		return "", ErrSecretUnavailable
+	}
+	secret, err := w.secrets.ResolveSecret(ctx, cfg.SecretRef)
+	if err != nil || strings.TrimSpace(secret) == "" {
+		return "", ErrSecretUnavailable
+	}
+	fingerprint := SecretFingerprint(secret)
+	if bound := cfg.SecretFingerprint(); bound != "" {
+		if subtle.ConstantTimeCompare([]byte(bound), []byte(fingerprint)) != 1 {
+			return "", ErrStale
+		}
+		return secret, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pinnedSecretFingerprint == "" || w.pinnedSecretGeneration != cfg.Generation || w.pinnedSecretRef != cfg.SecretRef {
+		w.pinnedSecretGeneration = cfg.Generation
+		w.pinnedSecretRef = cfg.SecretRef
+		w.pinnedSecretFingerprint = fingerprint
+		return secret, nil
+	}
+	if subtle.ConstantTimeCompare([]byte(w.pinnedSecretFingerprint), []byte(fingerprint)) != 1 {
+		return "", ErrStale
+	}
+	return secret, nil
 }
 
 // resolveInvocation validates the job against the active configuration and
@@ -353,9 +409,9 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	if w.secrets == nil {
 		return Invocation{}, nil, nil, Config{}, ErrSecretUnavailable
 	}
-	secret, err := w.secrets.ResolveSecret(ctx, cfg.SecretRef)
+	secret, err := w.resolveVerifiedSecret(ctx, cfg)
 	if err != nil {
-		return Invocation{}, nil, nil, Config{}, ErrSecretUnavailable
+		return Invocation{}, nil, nil, Config{}, err
 	}
 	// Re-check revocation and state after resolving the credential, before an
 	// in-flight slot is registered.
@@ -557,16 +613,33 @@ func (w *Worker) DispatchOnce(ctx context.Context) (bool, error) {
 }
 
 // Run polls the shared state and processes queued jobs until ctx is cancelled.
-// With no source/invoker/writer wired it still polls revocation state so a
-// disable or generation switch cancels any in-flight call immediately.
+// State watching runs independently from the job-processing loop, so a disable
+// or generation switch published by another instance cancels an in-flight call
+// even while DispatchOnce is blocked waiting for the invoker. With no
+// source/invoker/writer wired it still polls revocation state.
 func (w *Worker) Run(ctx context.Context) {
 	if w == nil {
 		return
 	}
-	ticker := time.NewTicker(w.pollInterval)
-	defer ticker.Stop()
-	for {
-		_ = w.RefreshState(ctx)
+	monitorTicker := time.NewTicker(w.pollInterval)
+	defer monitorTicker.Stop()
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-monitorTicker.C:
+				_ = w.RefreshState(ctx)
+			}
+		}
+	}()
+	defer func() { <-monitorDone }()
+	dispatchTicker := time.NewTicker(w.pollInterval)
+	defer dispatchTicker.Stop()
+	_ = w.RefreshState(ctx)
+	for ctx.Err() == nil {
 		if w.Complete() {
 			for ctx.Err() == nil {
 				dispatched, err := w.DispatchOnce(ctx)
@@ -578,7 +651,7 @@ func (w *Worker) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-dispatchTicker.C:
 		}
 	}
 }

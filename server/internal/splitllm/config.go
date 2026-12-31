@@ -84,6 +84,12 @@ type Config struct {
 	Limits                 Limits     `json:"limits"`
 	Templates              []Template `json:"templates"`
 	Profiles               []Profile  `json:"profiles"`
+
+	// secretFingerprint is the non-secret fingerprint of the credential resolved
+	// for this generation when the configuration was loaded. It binds the
+	// generation digest to one immutable credential version without retaining
+	// or serializing the credential itself.
+	secretFingerprint string
 }
 
 // TemplateBodyDigest computes the canonical digest of a template body.
@@ -128,6 +134,14 @@ func LoadFrom(getenv func(string) string, readFile func(string) ([]byte, error))
 	if err != nil {
 		return Config{}, err
 	}
+	if cfg.Enabled {
+		resolver := &EnvSecretResolver{Getenv: getenv, ReadFile: readFile}
+		secret, resolveErr := resolver.ResolveSecret(context.Background(), cfg.SecretRef)
+		if resolveErr != nil {
+			return Config{}, resolveErr
+		}
+		cfg = cfg.BindSecretFingerprint(SecretFingerprint(secret))
+	}
 	return cfg, nil
 }
 
@@ -147,6 +161,31 @@ func DecodeConfig(raw []byte) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// clone deep-copies slice fields so Normalize or Digest never mutates a
+// configuration shared with another goroutine.
+func (c Config) clone() Config {
+	out := c
+	if c.TenantWhitelist != nil {
+		out.TenantWhitelist = append([]string(nil), c.TenantWhitelist...)
+	}
+	if c.WorkspaceWhitelist != nil {
+		out.WorkspaceWhitelist = append([]string(nil), c.WorkspaceWhitelist...)
+	}
+	if c.Templates != nil {
+		out.Templates = append([]Template(nil), c.Templates...)
+	}
+	if c.Profiles != nil {
+		out.Profiles = make([]Profile, len(c.Profiles))
+		for i, profile := range c.Profiles {
+			if profile.Steps != nil {
+				profile.Steps = append([]string(nil), profile.Steps...)
+			}
+			out.Profiles[i] = profile
+		}
+	}
+	return out
 }
 
 // Normalize produces deterministic ordering for whitelists, templates and
@@ -433,11 +472,33 @@ func containsString(list []string, value string) bool {
 	return false
 }
 
+// SecretFingerprint returns the non-secret fingerprint of a resolved
+// credential. Including it in Config.Digest binds the shared generation digest
+// to one immutable credential version without ever exposing the credential.
+func SecretFingerprint(secret string) string {
+	sum := sha256.Sum256([]byte("splitllm-secret-v1\x00" + secret))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// SecretFingerprint returns the non-secret credential fingerprint bound to
+// this configuration generation, if the configuration was loaded with its
+// credential resolved.
+func (c Config) SecretFingerprint() string { return c.secretFingerprint }
+
+// BindSecretFingerprint returns a copy of the configuration bound to the given
+// non-secret credential fingerprint.
+func (c Config) BindSecretFingerprint(fingerprint string) Config {
+	c.secretFingerprint = fingerprint
+	return c
+}
+
 // Digest returns the non-secret canonical configuration digest stored in the
-// shared state row. It covers the secret reference (not its resolved value),
-// templates (including computed body digests), model profiles, limits and the
-// generation so secret, template or model rotation changes the digest.
+// shared state row. It covers the secret reference and the non-secret
+// fingerprint of the resolved credential version (never the credential
+// itself), templates (including computed body digests), model profiles, limits
+// and the generation so secret, template or model rotation changes the digest.
 func (c Config) Digest() string {
+	normalized := c.clone()
 	type canonical struct {
 		Enabled                bool       `json:"enabled"`
 		Environment            string     `json:"environment"`
@@ -446,12 +507,12 @@ func (c Config) Digest() string {
 		WorkspaceWhitelist     []string   `json:"workspace_whitelist"`
 		BaseURL                string     `json:"base_url"`
 		SecretRef              string     `json:"secret_ref"`
+		SecretFingerprint      string     `json:"secret_fingerprint,omitempty"`
 		Generation             int64      `json:"generation"`
 		Limits                 Limits     `json:"limits"`
 		Templates              []Template `json:"templates"`
 		Profiles               []Profile  `json:"profiles"`
 	}
-	normalized := c
 	normalized.Normalize()
 	payload, _ := json.Marshal(canonical{
 		Enabled:                normalized.Enabled,
@@ -461,6 +522,7 @@ func (c Config) Digest() string {
 		WorkspaceWhitelist:     normalized.WorkspaceWhitelist,
 		BaseURL:                normalized.BaseURL,
 		SecretRef:              normalized.SecretRef,
+		SecretFingerprint:      normalized.secretFingerprint,
 		Generation:             normalized.Generation,
 		Limits:                 normalized.Limits,
 		Templates:              normalized.Templates,

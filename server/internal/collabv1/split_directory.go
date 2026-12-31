@@ -49,12 +49,13 @@ type SplitAgentCapabilityChecker interface {
 
 // SplitDirectoryFilter describes one server-side directory query.
 type SplitDirectoryFilter struct {
-	TenantID       string
-	WorkspaceID    string
-	ViewerID       string
-	ProjectID      string // source project scope, empty for workspace/tenant sources
-	BannedAgentIDs []string
-	BannedGroupIDs []string
+	TenantID        string
+	WorkspaceID     string
+	ViewerID        string
+	ProjectID       string // source project scope, empty for workspace/tenant sources
+	StrictWorkspace bool   // require candidate.WorkspaceID to equal WorkspaceID (no tenant cross-workspace listing)
+	BannedAgentIDs  []string
+	BannedGroupIDs  []string
 }
 
 // FilterSplitAgents applies the split.v1 directory rules:
@@ -104,8 +105,10 @@ func FilterSplitAgents(ctx context.Context, candidates []SplitAgentCandidate, fi
 			continue
 		}
 		scopeType := strings.TrimSpace(candidate.ScopeType)
-		if candidate.WorkspaceID != filter.WorkspaceID && scopeType != "tenant" {
-			continue
+		if candidate.WorkspaceID != filter.WorkspaceID {
+			if filter.StrictWorkspace || scopeType != "tenant" {
+				continue
+			}
 		}
 		if candidate.Archived || candidate.LifecycleStatus != "active" {
 			continue

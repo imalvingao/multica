@@ -2,6 +2,7 @@ package splitllm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -287,4 +288,62 @@ func TestSecretResolverEnvAndFileAndNoLeak(t *testing.T) {
 		t.Fatalf("default resolver failed: %v", err)
 	}
 	var _ = errors.New
+}
+
+func TestConfigSecretVersionBindingAndDigestRotation(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "provider-key")
+	if err := os.WriteFile(secretPath, []byte("secret-version-one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := validConfig()
+	cfg.SecretRef = "file:" + secretPath
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func() (Config, error) {
+		return LoadFrom(func(key string) string {
+			if key == EnvConfigJSON {
+				return string(raw)
+			}
+			return ""
+		}, os.ReadFile)
+	}
+	first, err := load()
+	if err != nil {
+		t.Fatalf("load first secret version: %v", err)
+	}
+	if first.SecretFingerprint() != SecretFingerprint("secret-version-one") {
+		t.Fatalf("secret fingerprint not bound: %q", first.SecretFingerprint())
+	}
+	if strings.Contains(first.Digest(), "secret-version-one") || strings.Contains(first.SecretFingerprint(), "secret-version-one") {
+		t.Fatalf("digest or fingerprint leaked the raw secret")
+	}
+	if first.Digest() == cfg.Digest() {
+		t.Fatalf("secret-bound digest must differ from fingerprint-less digest")
+	}
+	if err := os.WriteFile(secretPath, []byte("secret-version-two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := load()
+	if err != nil {
+		t.Fatalf("load rotated secret version: %v", err)
+	}
+	if second.Generation != first.Generation || second.SecretFingerprint() == first.SecretFingerprint() {
+		t.Fatalf("same-generation secret rotation did not change the bound fingerprint")
+	}
+	if second.Digest() == first.Digest() {
+		t.Fatalf("same-reference secret rotation must change the digest")
+	}
+	if err := os.Remove(secretPath); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := load()
+	if err == nil {
+		t.Fatalf("missing secret must fail closed during config load: %+v", missing)
+	}
+	if strings.Contains(err.Error(), "secret-version-one") || strings.Contains(err.Error(), "secret-version-two") {
+		t.Fatalf("missing-secret error leaked a credential value: %v", err)
+	}
 }

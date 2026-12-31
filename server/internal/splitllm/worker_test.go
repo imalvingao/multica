@@ -646,3 +646,228 @@ func TestWorkerIncompleteHasZeroEgress(t *testing.T) {
 		t.Fatalf("Process = %v, want ErrWorkerIncomplete", err)
 	}
 }
+
+func TestWorkerPinnedSecretVersionRejectsSameReferenceRotation(t *testing.T) {
+	h := newWorkerHarness(t, func(c *Config) {
+		*c = c.BindSecretFingerprint(SecretFingerprint("super-secret-key"))
+	})
+	if err := h.worker.Process(context.Background(), h.job()); err != nil {
+		t.Fatalf("initial Process: %v", err)
+	}
+	if h.invoker.count() != 1 || h.writer.count() != 1 {
+		t.Fatalf("initial egress invoker=%d writer=%d", h.invoker.count(), h.writer.count())
+	}
+	loaded, err := h.state.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	for _, value := range []string{"super-secret-key", "rotated-secret-key"} {
+		if strings.Contains(loaded.Digest, value) || strings.Contains(h.cfg.Digest(), value) || strings.Contains(h.cfg.SecretFingerprint(), value) {
+			t.Fatalf("digest/state leaked raw secret %q", value)
+		}
+	}
+	// Same secret_ref resolves a new credential value under the same generation.
+	h.secrets.value = "rotated-secret-key"
+	err = h.worker.Process(context.Background(), h.job())
+	if !errors.Is(err, ErrStale) && !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("rotated secret Process = %v, want ErrStale or ErrSecretUnavailable", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "rotated-secret-key") {
+		t.Fatalf("rotation error leaked secret: %v", err)
+	}
+	if h.invoker.count() != 1 || h.writer.count() != 1 {
+		t.Fatalf("rotated secret caused egress invoker=%d writer=%d", h.invoker.count(), h.writer.count())
+	}
+	if rerr := h.worker.RefreshState(context.Background()); !errors.Is(rerr, ErrStale) {
+		t.Fatalf("RefreshState after same-generation rotation = %v, want ErrStale", rerr)
+	}
+	if h.invoker.count() != 1 || h.writer.count() != 1 {
+		t.Fatalf("revoked worker sent after rotation invoker=%d writer=%d", h.invoker.count(), h.writer.count())
+	}
+}
+
+func TestWorkerCrossInstanceSecretMismatchAndRotation(t *testing.T) {
+	cfgA := validConfig().BindSecretFingerprint(SecretFingerprint("secret-value-a"))
+	cfgB := validConfig().BindSecretFingerprint(SecretFingerprint("secret-value-b"))
+	cfgA.Normalize()
+	cfgB.Normalize()
+	if cfgA.Digest() == cfgB.Digest() {
+		t.Fatalf("different secret versions at the same generation must have different digests")
+	}
+	recorder := &MemoryChangeRecorder{}
+	state := NewMemoryStateStore(SharedState{Enabled: true, Generation: 3, Digest: cfgA.Digest(), Rev: 4}, recorder)
+	secrets := &fakeSecrets{value: "secret-value-b"}
+	invoker := &fakeInvoker{}
+	writer := &fakeWriter{}
+	worker := NewWorker(WorkerOptions{
+		LocalConfig: func() (Config, error) { return cfgB, nil },
+		State:       state,
+		Secrets:     secrets,
+		Invoker:     invoker,
+		Writer:      writer,
+		Now:         func() time.Time { return time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC) },
+	})
+	job := Job{
+		ID: uuid.NewString(), TenantID: testTenant, WorkspaceID: testWorkspace,
+		BatchID: uuid.NewString(), AttemptID: uuid.NewString(), CallID: uuid.NewString(),
+		SourceKind: "requirement", SourceID: uuid.NewString(), SourceRev: 2,
+		BaselineID: uuid.NewString(), SnapshotHash: "sha256:snapshot", Step: "epic",
+		Attempt: 1, Executor: "external", ProfileID: "p1", AgentID: uuid.NewString(),
+		Generation: 3, PolicyRev: 4, Model: "model-a",
+		TemplateDigest: TemplateBodyDigest("epic prompt v2"), ActorID: uuid.NewString(),
+		Deadline: time.Date(2026, 12, 31, 12, 1, 0, 0, time.UTC),
+	}
+	if err := worker.RefreshState(context.Background()); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("cross-instance secret mismatch RefreshState = %v, want ErrRevoked", err)
+	}
+	if err := worker.Process(context.Background(), job); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("cross-instance secret mismatch Process = %v, want ErrRevoked", err)
+	}
+	if invoker.count() != 0 || writer.count() != 0 {
+		t.Fatalf("cross-instance secret mismatch egress invoker=%d writer=%d", invoker.count(), writer.count())
+	}
+
+	// Rotating the credential requires a generation bump and records the
+	// operator and change summary. The digest remains non-secret.
+	if _, err := state.Publish(context.Background(), PublishRequest{
+		Operator: "ops-peer", ChangeSummary: "rotate secret without generation bump",
+		Enabled: true, Generation: 3, Digest: cfgB.Digest(),
+	}); !errors.Is(err, ErrGenerationNotMonotonic) {
+		t.Fatalf("same-generation secret rotation publish = %v, want ErrGenerationNotMonotonic", err)
+	}
+	if len(recorder.Records()) != 0 {
+		t.Fatalf("rejected rotation recorded changes: %+v", recorder.Records())
+	}
+	rotatedCfg := cfgB
+	rotatedCfg.Generation = 4
+	rotatedCfg.Normalize()
+	rotated, err := state.Publish(context.Background(), PublishRequest{
+		Operator: "ops-peer", ChangeSummary: "rotate credential generation 4",
+		Enabled: true, Generation: 4, Digest: rotatedCfg.Digest(),
+	})
+	if err != nil {
+		t.Fatalf("generation 4 publish: %v", err)
+	}
+	if rotated.Generation != 4 || rotated.Rev != 5 {
+		t.Fatalf("rotated shared state = %+v", rotated)
+	}
+	records := recorder.Records()
+	if len(records) != 1 || records[0].Operator != "ops-peer" || !strings.Contains(records[0].ChangeSummary, "rotate credential") {
+		t.Fatalf("rotation change record = %+v", records)
+	}
+	for _, value := range []string{"secret-value-a", "secret-value-b"} {
+		if strings.Contains(records[0].After.Digest, value) || strings.Contains(records[0].ChangeSummary, value) {
+			t.Fatalf("rotation record leaked secret %q: %+v", value, records[0])
+		}
+	}
+	worker.localConfig = func() (Config, error) { return rotatedCfg, nil }
+	if err := worker.RefreshState(context.Background()); err != nil {
+		t.Fatalf("RefreshState after generation rotation: %v", err)
+	}
+	job.Generation = 4
+	job.PolicyRev = rotated.Rev
+	if err := worker.Process(context.Background(), job); err != nil {
+		t.Fatalf("Process after generation rotation: %v", err)
+	}
+	if invoker.count() != 1 || writer.count() != 1 {
+		t.Fatalf("rotated worker egress invoker=%d writer=%d, want 1/1", invoker.count(), writer.count())
+	}
+	if invoker.last().Secret != "secret-value-b" {
+		t.Fatalf("rotated invocation used the wrong credential version")
+	}
+}
+
+func TestWorkerRunCancelsInFlightWhenPeerDisablesOrSwitchesGeneration(t *testing.T) {
+	for _, mode := range []string{"disable", "generation-switch"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := validConfig().BindSecretFingerprint(SecretFingerprint("super-secret-key"))
+			cfg.Normalize()
+			recorder := &MemoryChangeRecorder{}
+			state := NewMemoryStateStore(SharedState{Enabled: true, Generation: 3, Digest: cfg.Digest(), Rev: 4}, recorder)
+			started := make(chan struct{})
+			canceled := make(chan struct{})
+			invoker := &fakeInvoker{invoke: func(ctx context.Context, _ Invocation) (Result, error) {
+				close(started)
+				<-ctx.Done()
+				close(canceled)
+				return Result{}, ctx.Err()
+			}}
+			writer := &fakeWriter{}
+			source := &fakeSource{}
+			job := Job{
+				ID: uuid.NewString(), TenantID: testTenant, WorkspaceID: testWorkspace,
+				BatchID: uuid.NewString(), AttemptID: uuid.NewString(), CallID: uuid.NewString(),
+				SourceKind: "requirement", SourceID: uuid.NewString(), SourceRev: 2,
+				BaselineID: uuid.NewString(), SnapshotHash: "sha256:snapshot", Step: "epic",
+				Attempt: 1, Executor: "external", ProfileID: "p1", AgentID: uuid.NewString(),
+				Generation: 3, PolicyRev: 4, Model: "model-a",
+				TemplateDigest: TemplateBodyDigest("epic prompt v2"), ActorID: uuid.NewString(),
+				Deadline: time.Date(2026, 12, 31, 12, 5, 0, 0, time.UTC),
+			}
+			source.jobs = append(source.jobs, job)
+			worker := NewWorker(WorkerOptions{
+				LocalConfig:  func() (Config, error) { return cfg, nil },
+				State:        state,
+				Secrets:      &fakeSecrets{value: "super-secret-key"},
+				Invoker:      invoker,
+				Writer:       writer,
+				Source:       source,
+				Now:          func() time.Time { return time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC) },
+				PollInterval: 5 * time.Millisecond,
+			})
+			runCtx, cancelRun := context.WithCancel(context.Background())
+			runDone := make(chan struct{})
+			go func() {
+				worker.Run(runCtx)
+				close(runDone)
+			}()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				cancelRun()
+				t.Fatal("worker Run did not start the in-flight invocation")
+			}
+			// A peer instance/operator publishes the shared switch change. The
+			// worker under test is not asked to refresh or broadcast manually.
+			req := PublishRequest{
+				Operator: "ops-peer", ChangeSummary: "peer disables in-flight call",
+				Enabled: false, Generation: 3, Digest: cfg.Digest(),
+			}
+			if mode == "generation-switch" {
+				cfg4 := validConfig().BindSecretFingerprint(SecretFingerprint("super-secret-key"))
+				cfg4.Generation = 4
+				cfg4.Normalize()
+				req.Enabled = true
+				req.Generation = 4
+				req.Digest = cfg4.Digest()
+				req.ChangeSummary = "peer switches generation during in-flight call"
+			}
+			if _, err := state.Publish(context.Background(), req); err != nil {
+				cancelRun()
+				t.Fatalf("peer publish: %v", err)
+			}
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				cancelRun()
+				t.Fatal("in-flight invocation was not cancelled by Run's shared-state monitor")
+			}
+			select {
+			case <-time.After(25 * time.Millisecond):
+			}
+			if writer.count() != 0 {
+				cancelRun()
+				t.Fatalf("revoked in-flight result was adopted: writes=%d", writer.count())
+			}
+			cancelRun()
+			select {
+			case <-runDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("worker Run did not stop after context cancellation")
+			}
+			if invoker.count() != 1 || writer.count() != 0 {
+				t.Fatalf("Run revocation egress invoker=%d writer=%d, want 1/0", invoker.count(), writer.count())
+			}
+		})
+	}
+}
