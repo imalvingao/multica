@@ -691,11 +691,15 @@ func (t *memorySplitTx) EnqueueSplitLayer(_ context.Context, job SplitLayerJob) 
 	}
 	job.Executor = splitExecutorOrDefault(job.Executor)
 	job.QueueStatus = "pending"
+	nextAt := job.CreatedAt.UTC()
+	if job.NotBefore.After(nextAt) {
+		nextAt = job.NotBefore.UTC()
+	}
 	t.state.jobs[job.ID] = &splitMemoryQueueJob{
 		job:         job,
 		destination: SplitLayerJobDestination(job.Executor),
 		status:      "pending",
-		nextAt:      job.CreatedAt,
+		nextAt:      nextAt,
 	}
 	return nil
 }

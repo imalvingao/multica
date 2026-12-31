@@ -268,19 +268,19 @@ func TestPGSplitExternalBridgeLayeredSuccessAndDuplicateDrop(t *testing.T) {
 			return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 				splitCandidateItem(SplitOrphanSource, "PG External Epic One"),
 				splitCandidateItem(SplitOrphanSource, "PG External Epic Two"),
-			}))}, nil
+			})), UsageKnown: true, CostMicros: 1}, nil
 		case SplitKindStory:
 			return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindStory, []map[string]any{
 				splitCandidateItem("e1", "PG External Story One"),
 				splitCandidateItem("e1", "PG External Story Two"),
 				splitCandidateItem("e2", "PG External Story Three"),
-			}))}, nil
+			})), UsageKnown: true, CostMicros: 1}, nil
 		default:
 			return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindIssue, []map[string]any{
 				splitCandidateItem("s1", "PG External Issue One"),
 				splitCandidateItem("s2", "PG External Issue Two"),
 				splitCandidateItem("s3", "PG External Issue Three"),
-			}))}, nil
+			})), UsageKnown: true, CostMicros: 1}, nil
 		}
 	}}
 	worker := env.newBridgeWorker(invoker)
@@ -431,7 +431,7 @@ func TestPGSplitExternalBridgeConcurrentBeginCallCrashTimeoutRetry(t *testing.T)
 	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 			splitCandidateItem(SplitOrphanSource, "PG Redelivery Should Not Send"),
-		}))}, nil
+		})), UsageKnown: true, CostMicros: 1}, nil
 	}}
 	worker := env.newBridgeWorker(invoker)
 	if err := worker.Process(env.ctx, *job2); !errors.Is(err, splitllm.ErrCallAlreadyClaimed) {
@@ -523,7 +523,7 @@ func TestPGSplitExternalBridgeConcurrentBeginCallCrashTimeoutRetry(t *testing.T)
 	retryInvoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 			splitCandidateItem(SplitOrphanSource, "PG Retried Epic"),
-		}))}, nil
+		})), UsageKnown: true, CostMicros: 1}, nil
 	}}
 	retryWorker := env.newBridgeWorker(retryInvoker)
 	if err := retryWorker.Process(env.ctx, *job3); err != nil {
@@ -562,7 +562,7 @@ func TestPGSplitExternalBridgeCancelInFlightAndOrphanRedelivery(t *testing.T) {
 	out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 		splitCandidateItem(SplitOrphanSource, "PG Cancelled In-flight Epic"),
 	})
-	if err := env.bridge.WriteBack(env.ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+	if err := env.bridge.WriteBack(env.ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 		t.Fatalf("PG cancelled late write-back: %v", err)
 	}
 	if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedCancelled, "ATTEMPT_CANCELLED"); got != 1 {
@@ -586,7 +586,7 @@ func TestPGSplitExternalBridgeCancelInFlightAndOrphanRedelivery(t *testing.T) {
 		retryAttempt.CallID == "" || retryAttempt.CallID == firstCall || retryAttempt.Executor != SplitExecutorExternal {
 		t.Fatalf("PG retry after cancel attempt = %+v batch=%s", retryAttempt, retried.Status)
 	}
-	if err := env.bridge.WriteBack(env.ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+	if err := env.bridge.WriteBack(env.ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 		t.Fatalf("PG old response after retry: %v", err)
 	}
 	if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedCancelled, "ATTEMPT_CANCELLED"); got != 2 {
@@ -605,7 +605,7 @@ func TestPGSplitExternalBridgeCancelInFlightAndOrphanRedelivery(t *testing.T) {
 	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 			splitCandidateItem(SplitOrphanSource, "PG Retried After Cancel Epic"),
-		}))}, nil
+		})), UsageKnown: true, CostMicros: 1}, nil
 	}}
 	worker := env.newBridgeWorker(invoker)
 	if err := worker.Process(env.ctx, *job2); err != nil {
@@ -726,7 +726,7 @@ func TestPGSplitExternalBridgeConditionalUpdatePermissionAndDeadline(t *testing.
 		env.bridge.RevalidateWriteBack = func(context.Context, SplitExternalCallFacts) *Error {
 			return newError(http.StatusServiceUnavailable, "SPLIT_LLM_UNAVAILABLE", "write-back temporarily unavailable", "executor")
 		}
-		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput)}); err != nil {
+		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput), UsageKnown: true, CostMicros: 1}); err != nil {
 			t.Fatalf("transient denied PG write-back: %v", err)
 		}
 		if got := splitExtAuditDrops(env.audit.Records(), batch.ID, SplitLayerDispositionDroppedMismatch, "SPLIT_LLM_UNAVAILABLE"); got != 1 {
@@ -738,7 +738,7 @@ func TestPGSplitExternalBridgeConditionalUpdatePermissionAndDeadline(t *testing.
 			t.Fatalf("PG permission denial mutated batch/attempt: %+v", afterDenied)
 		}
 		env.bridge.RevalidateWriteBack = nil
-		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput)}); err != nil {
+		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput), UsageKnown: true, CostMicros: 1}); err != nil {
 			t.Fatalf("valid PG write-back: %v", err)
 		}
 		applied := env.getBatch(t, batch.ID)
@@ -746,7 +746,7 @@ func TestPGSplitExternalBridgeConditionalUpdatePermissionAndDeadline(t *testing.
 			splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID) != 1 {
 			t.Fatalf("PG applied state = status:%s nodes:%d", applied.Status, len(applied.Nodes))
 		}
-		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput)}); err != nil {
+		if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(validOutput), UsageKnown: true, CostMicros: 1}); err != nil {
 			t.Fatalf("duplicate PG write-back: %v", err)
 		}
 		afterDup := env.getBatch(t, batch.ID)
@@ -818,7 +818,7 @@ func TestPGSplitExternalBridgeRevocationInvalidatesAttempt(t *testing.T) {
 	out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 		splitCandidateItem(SplitOrphanSource, "PG Revoked Late Epic"),
 	})
-	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 		t.Fatalf("revoked late write-back: %v", err)
 	}
 	if got := splitPGCount(t, pool, ctx, `SELECT count(*) FROM collab.split_node WHERE batch_id=$1::uuid`, batch.ID); got != 0 {
@@ -848,7 +848,7 @@ func TestPGSplitExternalBridgeDefinitiveRevocationCannotReuseOldResult(t *testin
 	out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 		splitCandidateItem(SplitOrphanSource, "PG Revoked Old Result Epic"),
 	})
-	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 		t.Fatalf("definitive revoked PG write-back: %v", err)
 	}
 	revoked := env.getBatch(t, batch.ID)
@@ -867,7 +867,7 @@ func TestPGSplitExternalBridgeDefinitiveRevocationCannotReuseOldResult(t *testin
 	// Restoring the permission must not revive the invalidated attempt or let
 	// the old provider result apply.
 	env.policies.Replace(savedPolicies)
-	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+	if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 		t.Fatalf("old result after permission restore: %v", err)
 	}
 	afterRestore := env.getBatch(t, batch.ID)
@@ -898,7 +898,7 @@ func TestPGSplitExternalBridgeDefinitiveRevocationCannotReuseOldResult(t *testin
 	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 		return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 			splitCandidateItem(SplitOrphanSource, "PG Manual Retry After Revocation Epic"),
-		}))}, nil
+		})), UsageKnown: true, CostMicros: 1}, nil
 	}}
 	worker := env.newBridgeWorker(invoker)
 	if err := worker.Process(ctx, *job2); err != nil {
@@ -943,7 +943,7 @@ func TestPGSplitExternalBridgeWriteBackDeadlineBoundary(t *testing.T) {
 			out := splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 				splitCandidateItem(SplitOrphanSource, "PG Crossed Deadline Epic"),
 			})
-			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 				t.Fatalf("cross-deadline PG write-back: %v", err)
 			}
 			env.bridge.RevalidateWriteBack = nil
@@ -963,7 +963,7 @@ func TestPGSplitExternalBridgeWriteBackDeadlineBoundary(t *testing.T) {
 				t.Fatal("cross-deadline timeout audit missing")
 			}
 			beforeStale := rec.Rev
-			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 				t.Fatalf("stale cross-deadline replay: %v", err)
 			}
 			afterStale := env.getBatch(t, batch.ID)
@@ -983,7 +983,7 @@ func TestPGSplitExternalBridgeWriteBackDeadlineBoundary(t *testing.T) {
 			if total, pending := splitPGOutboxCounts(t, pool, ctx, env.tenantA, batch.ID); total != 2 || pending != 1 {
 				t.Fatalf("manual retry outbox = total:%d pending:%d, want new retry row", total, pending)
 			}
-			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 				t.Fatalf("stale replay after manual retry: %v", err)
 			}
 			afterRetryStale := env.getBatch(t, batch.ID)
@@ -999,7 +999,7 @@ func TestPGSplitExternalBridgeWriteBackDeadlineBoundary(t *testing.T) {
 			invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 				return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 					splitCandidateItem(SplitOrphanSource, "PG Manual Retry Epic"),
-				}))}, nil
+				})), UsageKnown: true, CostMicros: 1}, nil
 			}}
 			worker := env.newBridgeWorker(invoker)
 			if err := worker.Process(ctx, *job2); err != nil {
@@ -1129,7 +1129,7 @@ func TestPGSplitExternalBridgeLockWaitDeadlineBoundary(t *testing.T) {
 				t.Fatal("lock-wait write-back timeout audit missing")
 			}
 			beforeStale := rec.Rev
-			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out)}); err != nil {
+			if err := env.bridge.WriteBack(ctx, *job, splitllm.Result{ProviderStatus: 200, Output: []byte(out), UsageKnown: true, CostMicros: 1}); err != nil {
 				t.Fatalf("stale lock-wait replay: %v", err)
 			}
 			afterStale := env.getBatch(t, batch.ID)
@@ -1150,7 +1150,7 @@ func TestPGSplitExternalBridgeLockWaitDeadlineBoundary(t *testing.T) {
 			invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 				return splitllm.Result{ProviderStatus: 200, Output: []byte(splitCandidateJSON(t, SplitKindEpic, []map[string]any{
 					splitCandidateItem(SplitOrphanSource, "PG Lock Wait Retry Epic"),
-				}))}, nil
+				})), UsageKnown: true, CostMicros: 1}, nil
 			}}
 			worker := env.newBridgeWorker(invoker)
 			if err := worker.Process(ctx, *job2); err != nil {

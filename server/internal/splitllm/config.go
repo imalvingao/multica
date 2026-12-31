@@ -40,6 +40,14 @@ type Limits struct {
 	MaxConcurrency       int   `json:"max_concurrency"`
 	MaxRequestsPerMinute int   `json:"max_requests_per_minute"`
 	MaxCostPerCallMicros int64 `json:"max_cost_per_call_micros"`
+	// Per-tenant ceilings isolate tenants from one another: one tenant cannot
+	// exhaust the deployment concurrency, request rate or spend budget.
+	MaxConcurrencyPerTenant       int   `json:"max_concurrency_per_tenant"`
+	MaxRequestsPerMinutePerTenant int   `json:"max_requests_per_minute_per_tenant"`
+	MaxCostPerTenantMicros        int64 `json:"max_cost_per_tenant_micros"`
+	// CostWindowMinutes bounds the rolling window for per-tenant spend. A
+	// window elapses measured from the first settled call in that window.
+	CostWindowMinutes int `json:"cost_window_minutes"`
 }
 
 // Template is a read-only versioned prompt template. The body stays on the
@@ -66,6 +74,12 @@ type Profile struct {
 	MaxInputBytes        int64    `json:"max_input_bytes"`
 	MaxOutputTokens      int      `json:"max_output_tokens"`
 	MaxCostPerCallMicros int64    `json:"max_cost_per_call_micros,omitempty"`
+	// Pricing is the explicit, deployment-admin supplied price basis for the
+	// profile's model in micro-units of currency per million tokens. Missing
+	// or non-positive pricing rejects the profile: an unknown cost is never
+	// treated as zero.
+	InputMicrosPerMillionTokens  int64 `json:"input_micros_per_million_tokens"`
+	OutputMicrosPerMillionTokens int64 `json:"output_micros_per_million_tokens"`
 }
 
 // ProviderControls attests provider-side controls that must be enforced for
@@ -344,6 +358,13 @@ func (c Config) Validate() error {
 	if c.Limits.MaxConcurrency <= 0 || c.Limits.MaxRequestsPerMinute <= 0 || c.Limits.MaxCostPerCallMicros <= 0 {
 		return errors.New("splitllm: concurrency, request rate and cost limits must be positive")
 	}
+	if c.Limits.MaxConcurrencyPerTenant <= 0 || c.Limits.MaxRequestsPerMinutePerTenant <= 0 ||
+		c.Limits.MaxCostPerTenantMicros <= 0 || c.Limits.CostWindowMinutes <= 0 {
+		return errors.New("splitllm: per-tenant concurrency, request rate and cost limits must be positive")
+	}
+	if c.Limits.MaxConcurrencyPerTenant > c.Limits.MaxConcurrency || c.Limits.MaxRequestsPerMinutePerTenant > c.Limits.MaxRequestsPerMinute {
+		return errors.New("splitllm: per-tenant concurrency and request rate limits must not exceed the global limits")
+	}
 	if len(c.Templates) == 0 {
 		return errors.New("splitllm: at least one read-only template is required")
 	}
@@ -412,6 +433,9 @@ func (c Config) Validate() error {
 		}
 		if p.MaxCostPerCallMicros < 0 || (p.MaxCostPerCallMicros > 0 && p.MaxCostPerCallMicros > c.Limits.MaxCostPerCallMicros) {
 			return errors.New("splitllm: profile cost limit must be between 0 and limits.max_cost_per_call_micros")
+		}
+		if p.InputMicrosPerMillionTokens <= 0 || p.OutputMicrosPerMillionTokens <= 0 {
+			return errors.New("splitllm: profile token pricing must be positive")
 		}
 	}
 	return nil

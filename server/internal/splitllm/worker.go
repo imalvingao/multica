@@ -41,6 +41,15 @@ var (
 	// ErrCallNotActive reports that the attempt is cancelled, superseded,
 	// already terminal or no longer part of a generating batch. No send occurs.
 	ErrCallNotActive = errors.New("splitllm: external call is not active")
+	// ErrPricingUnavailable reports that the selected profile has no positive
+	// token pricing. No send occurs: unknown cost is never treated as zero.
+	ErrPricingUnavailable = errors.New("splitllm: external pricing is unavailable")
+	// ErrBudgetExceeded reports that the pre-call worst-case cost would exceed
+	// the per-call cap or the per-tenant budget window. No send occurs.
+	ErrBudgetExceeded = errors.New("splitllm: external budget exceeded")
+	// ErrCostUnknown reports that a provider response did not carry usable
+	// usage for a billable call. The result is not adopted.
+	ErrCostUnknown = errors.New("splitllm: external cost is unknown")
 )
 
 // Job is the outbox payload handed to the in-process worker. It carries only
@@ -70,6 +79,9 @@ type Job struct {
 	TemplateDigest string
 	ActorID        string
 	Deadline       time.Time
+	// QueuedAt is when the job was enqueued. The worker uses it to measure
+	// queue wait latency; it is not part of the binding snapshot.
+	QueuedAt time.Time
 	// AttemptRev is the optimistic revision of the attempt row the worker is
 	// allowed to send (checked under the scope lock before pending->running)
 	// and later to write back (checked by the conditional update). BeginCall
@@ -111,28 +123,47 @@ func (j Job) Validate() error {
 // provider invoker. Secret is resolved from SecretRef immediately before use
 // and must never be serialized, logged or stored in queue/daemon payloads.
 type Invocation struct {
-	Job                  Job
-	BaseURL              string
-	Secret               string
-	Model                string
-	TemplateID           string
-	TemplateVersion      int64
-	TemplateBody         string
-	TemplateDigest       string
-	MaxInputBytes        int64
-	MaxOutputTokens      int
-	MaxCostPerCallMicros int64
+	Job                          Job
+	BaseURL                      string
+	Secret                       string
+	Model                        string
+	TemplateID                   string
+	TemplateVersion              int64
+	TemplateBody                 string
+	TemplateDigest               string
+	MaxInputBytes                int64
+	MaxOutputTokens              int
+	MaxCostPerCallMicros         int64
+	InputMicrosPerMillionTokens  int64
+	OutputMicrosPerMillionTokens int64
 }
 
-// Result is the invoker's provider outcome. Strict parsing and trusted merge
-// belong to the adapter/scheduler slices; the skeleton only adheres to the
-// binding snapshot and write-back checks.
+// Result is the invoker's provider outcome. It carries only metadata and the
+// validated output; raw provider bodies, messages, headers and exceptions are
+// never included.
 type Result struct {
 	ProviderStatus int
 	Output         []byte
 	ErrorCode      string
 	Retryable      bool
 	CostMicros     int64
+	// RetryAfter is the provider-requested minimum delay before a retry.
+	RetryAfter time.Duration
+	// StatusClass is the coarse provider status class (2xx, 429, 4xx, 5xx or
+	// none for pre-response failures). It carries no body or header content.
+	StatusClass string
+	// DurationMS is the provider call duration in milliseconds.
+	DurationMS int64
+	// InputTokens and OutputTokens are the provider-reported token usage.
+	InputTokens  int64
+	OutputTokens int64
+	// UsageKnown reports whether the provider returned usable usage. A
+	// billable success without known usage is never adopted.
+	UsageKnown bool
+	// InputDigest is a tenant-keyed digest of the desensitized prompt payload.
+	InputDigest string
+	// ResultDigest is a tenant-keyed digest of the canonical validated output.
+	ResultDigest string
 }
 
 // Invoker performs exactly one external inference call. Nil invoker keeps the
@@ -193,6 +224,7 @@ type WorkerOptions struct {
 
 type activeCall struct {
 	cancel context.CancelFunc
+	tenant string
 }
 
 // Worker is the in-process skeleton that claims external split jobs, checks
@@ -218,6 +250,14 @@ type Worker struct {
 	revokedCh chan struct{}
 	revoked   bool
 	sendTimes []time.Time
+	// Per-tenant isolation state. A tenant cannot consume more than its own
+	// concurrency, request-rate or spend budget even when the deployment has
+	// spare capacity.
+	activeByTenant    map[string]int
+	sendTimesByTenant map[string][]time.Time
+	tenantSpend       map[string][]costEntry
+	costWindow        time.Duration
+	metrics           workerMetrics
 
 	pinnedSecretGeneration  int64
 	pinnedSecretRef         string
@@ -238,19 +278,22 @@ func NewWorker(opts WorkerOptions) *Worker {
 		interval = time.Second
 	}
 	return &Worker{
-		localConfig:  opts.LocalConfig,
-		state:        opts.State,
-		secrets:      opts.Secrets,
-		guard:        opts.Guard,
-		invoker:      opts.Invoker,
-		writer:       opts.Writer,
-		source:       opts.Source,
-		locker:       opts.Locker,
-		acker:        opts.Acker,
-		now:          now,
-		pollInterval: interval,
-		active:       map[string]*activeCall{},
-		revokedCh:    make(chan struct{}),
+		localConfig:       opts.LocalConfig,
+		state:             opts.State,
+		secrets:           opts.Secrets,
+		guard:             opts.Guard,
+		invoker:           opts.Invoker,
+		writer:            opts.Writer,
+		source:            opts.Source,
+		locker:            opts.Locker,
+		acker:             opts.Acker,
+		now:               now,
+		pollInterval:      interval,
+		active:            map[string]*activeCall{},
+		revokedCh:         make(chan struct{}),
+		activeByTenant:    map[string]int{},
+		sendTimesByTenant: map[string][]time.Time{},
+		tenantSpend:       map[string][]costEntry{},
 	}
 }
 
@@ -459,16 +502,51 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	}
 	// Re-check revocation and state after resolving the credential, before an
 	// in-flight slot is registered.
+	maxCostPerCall := cfg.Limits.MaxCostPerCallMicros
+	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros < maxCostPerCall {
+		maxCostPerCall = profile.MaxCostPerCallMicros
+	}
+	if profile.InputMicrosPerMillionTokens <= 0 || profile.OutputMicrosPerMillionTokens <= 0 {
+		return Invocation{}, nil, nil, Config{}, ErrPricingUnavailable
+	}
+	worstCaseCost, costErr := WorstCaseCallCostMicros(
+		worstCaseRequestBytes(tpl.Body, job.Input),
+		profile.MaxOutputTokens,
+		profile.InputMicrosPerMillionTokens,
+		profile.OutputMicrosPerMillionTokens,
+	)
+	if costErr != nil {
+		return Invocation{}, nil, nil, Config{}, ErrPricingUnavailable
+	}
+	tenant := tenantKey(job.TenantID)
+	window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
 	w.mu.Lock()
 	if w.revoked {
 		w.mu.Unlock()
 		return Invocation{}, nil, nil, Config{}, ErrRevoked
 	}
+	now := w.now()
+	if maxCostPerCall > 0 && worstCaseCost > maxCostPerCall {
+		w.metrics.budgetRejections++
+		w.metricTenantLocked(tenant).BudgetDenied++
+		w.mu.Unlock()
+		return Invocation{}, nil, nil, Config{}, ErrBudgetExceeded
+	}
+	spent := w.tenantSpendWithinWindowLocked(tenant, now, window)
+	if worstCaseCost > cfg.Limits.MaxCostPerTenantMicros-spent {
+		w.metrics.budgetRejections++
+		w.metricTenantLocked(tenant).BudgetDenied++
+		w.mu.Unlock()
+		return Invocation{}, nil, nil, Config{}, ErrBudgetExceeded
+	}
 	if len(w.active) >= cfg.Limits.MaxConcurrency {
 		w.mu.Unlock()
 		return Invocation{}, nil, nil, Config{}, ErrCapacity
 	}
-	now := w.now()
+	if w.activeByTenant[tenant] >= cfg.Limits.MaxConcurrencyPerTenant {
+		w.mu.Unlock()
+		return Invocation{}, nil, nil, Config{}, ErrCapacity
+	}
 	cutoff := now.Add(-time.Minute)
 	kept := w.sendTimes[:0]
 	for _, t := range w.sendTimes {
@@ -481,9 +559,24 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 		w.mu.Unlock()
 		return Invocation{}, nil, nil, Config{}, ErrRateLimit
 	}
+	tenantSent := w.sendTimesByTenant[tenant]
+	tenantKept := tenantSent[:0]
+	for _, t := range tenantSent {
+		if t.After(cutoff) {
+			tenantKept = append(tenantKept, t)
+		}
+	}
+	if len(tenantKept) >= cfg.Limits.MaxRequestsPerMinutePerTenant {
+		w.sendTimesByTenant[tenant] = tenantKept
+		w.metricTenantLocked(tenant).RateLimited++
+		w.mu.Unlock()
+		return Invocation{}, nil, nil, Config{}, ErrRateLimit
+	}
 	w.sendTimes = append(w.sendTimes, now)
+	w.sendTimesByTenant[tenant] = append(tenantKept, now)
+	w.costWindow = window
 	callCancel := func() {}
-	call := &activeCall{cancel: callCancel}
+	call := &activeCall{cancel: callCancel, tenant: tenant}
 	revokedCh := w.revokedCh
 	key := job.CallID
 	if key == "" {
@@ -492,23 +585,23 @@ func (w *Worker) resolveInvocation(ctx context.Context, job Job) (Invocation, *a
 	// Set a cancellable context owned by the worker; the caller context still
 	// cancels it through the derived context created in Process.
 	w.active[key] = call
+	w.activeByTenant[tenant]++
 	w.mu.Unlock()
 	_ = callCancel
 	inv := Invocation{
-		Job:                  job,
-		BaseURL:              cfg.BaseURL,
-		Secret:               secret,
-		Model:                profile.Model,
-		TemplateID:           tpl.ID,
-		TemplateVersion:      tpl.Version,
-		TemplateBody:         tpl.Body,
-		TemplateDigest:       tpl.Digest,
-		MaxInputBytes:        profile.MaxInputBytes,
-		MaxOutputTokens:      profile.MaxOutputTokens,
-		MaxCostPerCallMicros: cfg.Limits.MaxCostPerCallMicros,
-	}
-	if profile.MaxCostPerCallMicros > 0 && profile.MaxCostPerCallMicros < inv.MaxCostPerCallMicros {
-		inv.MaxCostPerCallMicros = profile.MaxCostPerCallMicros
+		Job:                          job,
+		BaseURL:                      cfg.BaseURL,
+		Secret:                       secret,
+		Model:                        profile.Model,
+		TemplateID:                   tpl.ID,
+		TemplateVersion:              tpl.Version,
+		TemplateBody:                 tpl.Body,
+		TemplateDigest:               tpl.Digest,
+		MaxInputBytes:                profile.MaxInputBytes,
+		MaxOutputTokens:              profile.MaxOutputTokens,
+		MaxCostPerCallMicros:         maxCostPerCall,
+		InputMicrosPerMillionTokens:  profile.InputMicrosPerMillionTokens,
+		OutputMicrosPerMillionTokens: profile.OutputMicrosPerMillionTokens,
 	}
 	return inv, call, revokedCh, cfg, nil
 }
@@ -532,6 +625,15 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if w == nil || w.invoker == nil {
 		return ErrWorkerIncomplete
 	}
+	tenant := tenantKey(job.TenantID)
+	w.recordQueueWait(job, w.now())
+	w.recordDispatched(tenant)
+	settled := false
+	defer func() {
+		if !settled {
+			w.recordFailed(tenant)
+		}
+	}()
 	if w.isRevoked() {
 		return ErrRevoked
 	}
@@ -548,6 +650,14 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if key == "" {
 		key = job.AttemptID
 	}
+	cleanup := func() {
+		w.mu.Lock()
+		if w.active[key] == reg {
+			w.removeActiveLocked(key, reg)
+		}
+		w.mu.Unlock()
+	}
+	defer cleanup()
 	w.mu.Lock()
 	if w.active[key] != reg {
 		// Revoked and re-registered between resolve and attach.
@@ -556,14 +666,6 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	}
 	reg.cancel = cancel
 	w.mu.Unlock()
-	cleanup := func() {
-		w.mu.Lock()
-		if w.active[key] == reg {
-			delete(w.active, key)
-		}
-		w.mu.Unlock()
-	}
-	defer cleanup()
 
 	// Claim the persisted attempt under its scope lock before any egress. The
 	// store moves pending->running, persists the call id and releases the lock
@@ -597,6 +699,7 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 		err    error
 	}
 	resultCh := make(chan outcome, 1)
+	callStarted := w.now()
 	go func() {
 		res, ierr := w.invoker.Invoke(callCtx, inv)
 		resultCh <- outcome{result: res, err: ierr}
@@ -625,8 +728,23 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if w.isRevoked() {
 		return ErrRevoked
 	}
+	durationMS := w.now().Sub(callStarted).Milliseconds()
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	w.recordProviderResult(tenant, result, durationMS)
+	if result.UsageKnown && result.CostMicros > 0 {
+		window := time.Duration(cfg.Limits.CostWindowMinutes) * time.Minute
+		w.recordTenantSpend(tenant, result.CostMicros, w.now(), window)
+	}
 	if result.CostMicros < 0 || (inv.MaxCostPerCallMicros > 0 && result.CostMicros > inv.MaxCostPerCallMicros) {
+		w.recordCostLimitRejection()
 		return ErrCostLimit
+	}
+	if result.ErrorCode == "" && !result.UsageKnown {
+		// A billable success without provider usage cannot be costed; fail
+		// closed instead of treating unknown cost as zero.
+		return ErrCostUnknown
 	}
 	// Write-back rechecks the current generation/revocation, binding snapshot
 	// and the pre-write-back guard. A stale in-flight result is dropped.
@@ -654,14 +772,36 @@ func (w *Worker) process(ctx context.Context, job Job) error {
 	if err := w.writer.WriteBack(ctx, job, result); err != nil {
 		return fmt.Errorf("splitllm: external write-back failed: %w", err)
 	}
+	settled = true
+	if result.ErrorCode == "" {
+		w.recordSucceeded(tenant)
+	} else {
+		w.recordFailed(tenant)
+	}
 	return nil
+}
+
+// removeActiveLocked frees an in-flight slot and its per-tenant concurrency
+// accounting. The caller must hold w.mu.
+func (w *Worker) removeActiveLocked(key string, reg *activeCall) {
+	if call, ok := w.active[key]; !ok || call != reg {
+		return
+	}
+	delete(w.active, key)
+	if reg.tenant != "" {
+		if remaining := w.activeByTenant[reg.tenant] - 1; remaining > 0 {
+			w.activeByTenant[reg.tenant] = remaining
+		} else {
+			delete(w.activeByTenant, reg.tenant)
+		}
+	}
 }
 
 func (w *Worker) cancelUnderlying(key string, reg *activeCall) {
 	w.mu.Lock()
 	if call, ok := w.active[key]; ok && call == reg {
 		call.cancel()
-		delete(w.active, key)
+		w.removeActiveLocked(key, reg)
 	}
 	w.mu.Unlock()
 }
