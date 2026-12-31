@@ -8,6 +8,8 @@ import { withSplitRetry, type SplitRetryOptions } from "./retry";
 import type {
   SplitBatch,
   SplitBatchCreateInput,
+  SplitBindingInput,
+  SplitExecutor,
   SplitKind,
   SplitStep,
 } from "./schema";
@@ -51,6 +53,7 @@ export interface SaveSplitTreeVars {
   nodes: SplitEditableNode[];
   steps: SplitStep[];
   includeChildren: boolean;
+  executor?: SplitExecutor;
   treeHash?: string;
   idempotencyKey?: string;
 }
@@ -80,6 +83,7 @@ export function useSaveSplitTree(
                 nodes: wireNodes,
                 steps: vars.steps,
                 include_children: vars.includeChildren,
+                executor: vars.executor,
               },
               { rev: vars.rev, tenantId: ctx.tenantId, idempotencyKey },
             ),
@@ -111,6 +115,7 @@ export interface GenerateSplitVars {
   rev: number;
   step: SplitKind;
   retry_of?: number;
+  binding?: SplitBindingInput;
   idempotencyKey?: string;
 }
 
@@ -127,7 +132,11 @@ export function useGenerateSplit(
         () =>
           collabSplitApi.generate(
             batchId,
-            { step: vars.step, retry_of: vars.retry_of },
+            {
+              step: vars.step,
+              ...(vars.retry_of !== undefined ? { retry_of: vars.retry_of } : {}),
+              ...(vars.binding ? { binding: vars.binding } : {}),
+            },
             { tenantId: ctx.tenantId, idempotencyKey, ifMatch: vars.rev },
           ),
         retry,

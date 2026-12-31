@@ -76,15 +76,15 @@ func NewSplitScheduler(deps SplitSchedulerDeps) *SplitScheduler {
 
 func (s *SplitScheduler) nowTime() time.Time { return splitNow(s.Now).UTC() }
 
-// SplitFailureIsTransient reports whether a daemon task failure reason is
-// eligible for the single automatic layer retry.
+// SplitFailureIsTransient reports whether a failure reason is one of the
+// explicitly retryable provider outcomes eligible for the single automatic
+// layer retry. Hard quota exhaustion, credential, isolation, policy, unknown
+// result, invalid output and timeout failures are never transient.
 func SplitFailureIsTransient(reason string) bool {
 	switch reason {
 	case "agent_error.provider_network",
 		"agent_error.provider_server_error",
-		"agent_error.provider_capacity_or_rate_limit",
-		"agent_error.provider_quota_limit",
-		"agent_error.process_failure":
+		"agent_error.provider_capacity_or_rate_limit":
 		return true
 	default:
 		return false
@@ -286,6 +286,7 @@ func (s *SplitScheduler) dispatchJob(ctx context.Context, job SplitLayerJob) boo
 		return false
 	}
 	attempt := batch.Attempts[idx]
+	splitEnrichAuditFromBatch(&audit, batch, attempt)
 	if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
 		audit.Event = SplitAuditLayerDropped
 		audit.Disposition = SplitLayerDispositionDroppedMismatch
@@ -757,16 +758,21 @@ func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResu
 			return err
 		}
 		audit := SplitLayerAudit{
-			At:        at,
-			Scope:     batch.Scope,
-			BatchID:   batch.ID,
-			Step:      in.Step,
-			Attempt:   in.Attempt,
-			AttemptID: in.AttemptID,
-			RunID:     in.RunID,
-			TaskID:    in.TaskID,
-			Actor:     batch.Actor,
+			At:          at,
+			Scope:       batch.Scope,
+			BatchID:     batch.ID,
+			Step:        in.Step,
+			Attempt:     in.Attempt,
+			AttemptID:   in.AttemptID,
+			RunID:       in.RunID,
+			TaskID:      in.TaskID,
+			Actor:       batch.Actor,
+			SourceKind:  batch.Source.Kind,
+			SourceID:    batch.Source.ID,
+			SourceRev:   batch.Source.Rev,
+			InputDigest: in.InputDigest,
 		}
+		splitApplyLocalResultMetaToAudit(&audit, in)
 		idx := splitFindAttemptIndex(batch.Attempts, in.Step, in.Attempt)
 		if idx < 0 {
 			result.Disposition = SplitLayerDispositionDroppedMismatch
@@ -777,6 +783,7 @@ func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResu
 			return nil
 		}
 		attempt := batch.Attempts[idx]
+		splitEnrichAuditFromBatch(&audit, batch, attempt)
 		audit.AttemptID = attempt.ID
 		audit.AgentID = attempt.AgentID
 		if attempt.TaskID != "" {
@@ -877,6 +884,132 @@ func (s *SplitScheduler) ApplyLayerResult(ctx context.Context, in SplitLayerResu
 	return result, nil
 }
 
+// splitEnrichAuditFromBatch copies the immutable source version and attempt
+// binding snapshot onto a split layer audit record. It only carries ids,
+// digests and counters; provider bodies and raw errors never enter audits.
+func splitEnrichAuditFromBatch(audit *SplitLayerAudit, batch SplitBatchRecord, attempt SplitAttemptRecord) {
+	if audit == nil {
+		return
+	}
+	audit.SourceKind = batch.Source.Kind
+	audit.SourceID = batch.Source.ID
+	audit.SourceRev = batch.Source.Rev
+	if attempt.ID == "" {
+		return
+	}
+	audit.AttemptID = attempt.ID
+	if attempt.AgentID != "" {
+		audit.AgentID = attempt.AgentID
+	}
+	if attempt.ProfileID != "" {
+		audit.ProfileID = attempt.ProfileID
+	}
+	if attempt.Generation > 0 {
+		audit.Generation = attempt.Generation
+	}
+	if attempt.CallID != "" {
+		audit.CallID = attempt.CallID
+	}
+	if attempt.Model != "" {
+		audit.Model = attempt.Model
+	}
+	if attempt.TemplateDigest != "" {
+		audit.TemplateDigest = attempt.TemplateDigest
+	}
+	if attempt.PolicyRev > 0 {
+		audit.PolicyRev = attempt.PolicyRev
+	}
+	if attempt.RunID != "" {
+		audit.RunID = attempt.RunID
+	}
+	if attempt.TaskID != "" {
+		audit.TaskID = attempt.TaskID
+	}
+}
+
+func splitEnrichAuditFromJob(audit *SplitLayerAudit, job SplitLayerJob) {
+	if audit == nil {
+		return
+	}
+	if job.AgentID != "" {
+		audit.AgentID = job.AgentID
+	}
+	if job.ProfileID != "" {
+		audit.ProfileID = job.ProfileID
+	}
+	if job.Generation > 0 {
+		audit.Generation = job.Generation
+	}
+	if job.CallID != "" {
+		audit.CallID = job.CallID
+	}
+	if job.Model != "" {
+		audit.Model = job.Model
+	}
+	if job.TemplateDigest != "" {
+		audit.TemplateDigest = job.TemplateDigest
+	}
+	if job.PolicyRev > 0 {
+		audit.PolicyRev = job.PolicyRev
+	}
+}
+
+func splitApplyResultMetaToAudit(audit *SplitLayerAudit, statusClass string, providerStatus int, durationMS, inputTokens, outputTokens, costMicros int64, usageKnown bool, inputDigest, resultDigest string) {
+	if audit == nil {
+		return
+	}
+	if statusClass != "" {
+		audit.StatusClass = statusClass
+	}
+	if providerStatus != 0 {
+		audit.ProviderStatus = providerStatus
+	}
+	if durationMS > 0 {
+		audit.DurationMS = durationMS
+	}
+	if inputTokens > 0 {
+		audit.InputTokens = inputTokens
+	}
+	if outputTokens > 0 {
+		audit.OutputTokens = outputTokens
+	}
+	if costMicros != 0 {
+		audit.CostMicros = costMicros
+	}
+	if usageKnown {
+		audit.UsageKnown = true
+	}
+	if inputDigest != "" {
+		audit.InputDigest = inputDigest
+	}
+	if resultDigest != "" {
+		audit.ResultDigest = resultDigest
+	}
+}
+
+func splitApplyLocalResultMetaToAudit(audit *SplitLayerAudit, in SplitLayerResultInput) {
+	splitApplyResultMetaToAudit(audit, in.StatusClass, in.ProviderStatus, in.DurationMS, in.InputTokens, in.OutputTokens, in.CostMicros, in.UsageKnown, in.InputDigest, in.ResultDigest)
+}
+
+func splitApplyExternalResultMetaToAudit(audit *SplitLayerAudit, in SplitExternalLayerResultInput) {
+	splitApplyResultMetaToAudit(audit, in.StatusClass, in.ProviderStatus, in.DurationMS, in.InputTokens, in.OutputTokens, in.CostMicros, in.UsageKnown, in.InputDigest, in.ResultDigest)
+}
+
+func splitAuditBindingMetadata(a SplitLayerAudit) map[string]any {
+	return map[string]any{
+		"agent_id":        a.AgentID,
+		"profile_id":      a.ProfileID,
+		"generation":      a.Generation,
+		"model":           a.Model,
+		"template_digest": a.TemplateDigest,
+		"policy_rev":      a.PolicyRev,
+		"call_id":         a.CallID,
+		"step":            a.Step,
+		"attempt":         a.Attempt,
+		"attempt_id":      a.AttemptID,
+	}
+}
+
 func (s *SplitScheduler) auditOutcome(audit SplitLayerAudit, event, disposition, code, nextStep string, nodes int, notify string) SplitLayerAudit {
 	audit.Event = event
 	audit.Disposition = disposition
@@ -889,6 +1022,7 @@ func (s *SplitScheduler) auditOutcome(audit SplitLayerAudit, event, disposition,
 
 func (s *SplitScheduler) applyTimeoutTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, at time.Time, audit SplitLayerAudit) *Error {
 	attempt := batch.Attempts[idx]
+	splitEnrichAuditFromBatch(&audit, *batch, attempt)
 	batch.Attempts[idx].Status = SplitAttemptStatusFailed
 	batch.Attempts[idx].ErrorCode = SplitAttemptErrorTimeout
 	// Any other active attempt for the batch is cancelled so a late result
@@ -917,6 +1051,8 @@ func (s *SplitScheduler) applyTimeoutTx(ctx context.Context, tx SplitTx, batch *
 
 func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, in SplitLayerResultInput, at time.Time, audit SplitLayerAudit, result *SplitLayerApplyResult, invalidOutput bool, code string, job SplitLayerJob, jobFound bool) *Error {
 	attempt := batch.Attempts[idx]
+	splitEnrichAuditFromBatch(&audit, *batch, attempt)
+	splitApplyLocalResultMetaToAudit(&audit, in)
 	if invalidOutput {
 		code = SplitAttemptErrorInvalidOutput
 	} else if in.Status == "timeout" || in.ErrorCode == SplitAttemptErrorTimeout {
@@ -924,64 +1060,78 @@ func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, 
 	} else {
 		code = SplitAttemptErrorFailed
 	}
-	// Transient transport/provider errors retry automatically once with the
-	// same restricted input and agent. Invalid output and a second failure are
-	// terminal. Existing reviewed nodes are always preserved.
-	if !invalidOutput && in.Transient && jobFound && attempt.Attempt == 1 && code == SplitAttemptErrorFailed {
-		nextNo := splitNextAttemptNumber(batch.Attempts, attempt.Step)
+	// Transient transport/provider errors retry automatically at most once
+	// with the same restricted input and agent, honoring Retry-After and the
+	// original per-layer deadline. Invalid output, timeout, terminal provider
+	// errors and a second failure are terminal. Existing reviewed nodes are
+	// preserved because the batch tree is never reset here.
+	if !invalidOutput && in.Transient && jobFound && attempt.Attempt == 1 &&
+		code == SplitAttemptErrorFailed && SplitFailureIsTransient(in.ErrorCode) {
 		nextDeadline := attempt.Deadline
 		if nextDeadline.IsZero() {
 			nextDeadline = at.Add(SplitLayerTimeout)
 		}
-		next := SplitAttemptRecord{
-			ID:        uuid.NewString(),
-			Step:      attempt.Step,
-			Attempt:   nextNo,
-			AgentID:   attempt.AgentID,
-			InputHash: job.InputHash,
-			Status:    SplitAttemptStatusPending,
-			Deadline:  nextDeadline,
+		retryAt := at
+		if in.RetryAfter > 0 {
+			retryAt = at.Add(in.RetryAfter)
 		}
-		if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
-			next.Executor = SplitExecutorExternal
-			next.ProfileID = attempt.ProfileID
-			next.Generation = attempt.Generation
-			next.Model = attempt.Model
-			next.TemplateDigest = attempt.TemplateDigest
-			next.PolicyRev = attempt.PolicyRev
-			next.CallID = uuid.NewString()
-		}
-		batch.Attempts[idx].Status = SplitAttemptStatusFailed
-		batch.Attempts[idx].ErrorCode = SplitAttemptErrorFailed
-		job.ID = uuid.NewString()
-		job.Attempt = nextNo
-		job.AttemptID = next.ID
-		job.CreatedAt = at
-		job.QueueStatus = ""
-		job.QueueTries = 0
-		job = splitJobBindingForAttempt(job, next)
-		if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
-			// Without a new job the layer cannot continue; fail terminally.
-			result.Disposition = SplitLayerDispositionFailed
-			result.Code = enqErr.Code
-			_ = enqErr
-		} else {
-			batch.Attempts = append(batch.Attempts, next)
-			batch.Rev++
-			batch.UpdatedAt = at
-			batch.UpdatedBy = batch.Actor
-			if uerr := tx.UpdateBatch(ctx, *batch); uerr != nil {
-				return uerr
+		// Retry only when the retry budget (one automatic retry) and the
+		// remaining layer deadline allow the delayed attempt to start.
+		if retryAt.Before(nextDeadline) {
+			nextNo := splitNextAttemptNumber(batch.Attempts, attempt.Step)
+			next := SplitAttemptRecord{
+				ID:        uuid.NewString(),
+				Step:      attempt.Step,
+				Attempt:   nextNo,
+				AgentID:   attempt.AgentID,
+				InputHash: job.InputHash,
+				Status:    SplitAttemptStatusPending,
+				Deadline:  nextDeadline,
 			}
-			result.Disposition = SplitLayerDispositionRetried
-			result.Code = SplitAttemptErrorFailed
-			result.Attempt = next
-			result.NextStep = attempt.Step
-			audit = s.auditOutcome(audit, SplitAuditLayerRetried, SplitLayerDispositionRetried, SplitAttemptErrorFailed, attempt.Step, 0, "")
-			s.recordAudit(ctx, audit)
-			batchCopy := cloneSplitBatchRecord(*batch)
-			result.Batch = &batchCopy
-			return nil
+			if splitExecutorOrDefault(attempt.Executor) == SplitExecutorExternal {
+				next.Executor = SplitExecutorExternal
+				next.ProfileID = attempt.ProfileID
+				next.Generation = attempt.Generation
+				next.Model = attempt.Model
+				next.TemplateDigest = attempt.TemplateDigest
+				next.PolicyRev = attempt.PolicyRev
+				next.CallID = uuid.NewString()
+			}
+			batch.Attempts[idx].Status = SplitAttemptStatusFailed
+			batch.Attempts[idx].ErrorCode = in.ErrorCode
+			job.ID = uuid.NewString()
+			job.Attempt = nextNo
+			job.AttemptID = next.ID
+			job.CreatedAt = at
+			job.NotBefore = retryAt
+			job.QueueStatus = ""
+			job.QueueTries = 0
+			job = splitJobBindingForAttempt(job, next)
+			if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
+				// Without a new job the layer cannot continue; fail terminally.
+				result.Disposition = SplitLayerDispositionFailed
+				result.Code = enqErr.Code
+				_ = enqErr
+			} else {
+				batch.Attempts = append(batch.Attempts, next)
+				batch.Rev++
+				batch.UpdatedAt = at
+				batch.UpdatedBy = batch.Actor
+				if uerr := tx.UpdateBatch(ctx, *batch); uerr != nil {
+					return uerr
+				}
+				result.Disposition = SplitLayerDispositionRetried
+				result.Code = in.ErrorCode
+				result.Attempt = next
+				result.NextStep = attempt.Step
+				audit = s.auditOutcome(audit, SplitAuditLayerRetried, SplitLayerDispositionRetried, in.ErrorCode, attempt.Step, 0, "")
+				audit.RetryAfterMS = in.RetryAfter.Milliseconds()
+				audit.RetryAt = retryAt
+				s.recordAudit(ctx, audit)
+				batchCopy := cloneSplitBatchRecord(*batch)
+				result.Batch = &batchCopy
+				return nil
+			}
 		}
 	}
 	batch.Attempts[idx].Status = SplitAttemptStatusFailed
@@ -1001,7 +1151,11 @@ func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, 
 	result.Disposition = SplitLayerDispositionFailed
 	result.Code = code
 	result.Attempt = batch.Attempts[idx]
-	audit = s.auditOutcome(audit, SplitAuditLayerFailed, SplitLayerDispositionFailed, code, "", 0, batch.Actor)
+	event := SplitAuditLayerFailed
+	if code == SplitAttemptErrorTimeout {
+		event = SplitAuditLayerTimeout
+	}
+	audit = s.auditOutcome(audit, event, SplitLayerDispositionFailed, code, "", 0, batch.Actor)
 	s.recordAudit(ctx, audit)
 	batchCopy := cloneSplitBatchRecord(*batch)
 	result.Batch = &batchCopy
@@ -1010,6 +1164,8 @@ func (s *SplitScheduler) applyAttemptFailureTx(ctx context.Context, tx SplitTx, 
 
 func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, batch *SplitBatchRecord, idx int, in SplitLayerResultInput, at time.Time, audit SplitLayerAudit, result *SplitLayerApplyResult, job SplitLayerJob, jobFound bool) *Error {
 	attempt := batch.Attempts[idx]
+	splitEnrichAuditFromBatch(&audit, *batch, attempt)
+	splitApplyLocalResultMetaToAudit(&audit, in)
 	original := cloneSplitBatchRecord(*batch)
 	failInvalid := func(code string) *Error {
 		audit = s.auditOutcome(audit, SplitAuditLayerFailed, SplitLayerDispositionFailed, code, "", 0, batch.Actor)
@@ -1071,64 +1227,78 @@ func (s *SplitScheduler) applyAttemptSuccessTx(ctx context.Context, tx SplitTx, 
 			source.Kind = batch.Source.Kind
 		}
 		if nextInput, _, ierr := BuildSplitLayerInput(*batch, nextStep, source); ierr == nil {
-			nextNo := splitNextAttemptNumber(batch.Attempts, nextStep)
-			nextAttempt := SplitAttemptRecord{
-				ID:        uuid.NewString(),
-				Step:      nextStep,
-				Attempt:   nextNo,
-				AgentID:   *nextAgent,
-				InputHash: SplitLayerInputHash(nextInput),
-				Status:    SplitAttemptStatusPending,
-				Deadline:  at.Add(SplitLayerTimeout),
-			}
-			if splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal {
-				nextBinding, ok := splitFindStep(batch.Steps, nextStep)
+			txExternal := splitExecutorOrDefault(batch.Executor) == SplitExecutorExternal
+			var nextBinding SplitStep
+			pauseForReconfirmation := false
+			if txExternal {
+				var ok bool
+				nextBinding, ok = splitFindStep(batch.Steps, nextStep)
 				if !ok || nextBinding.ProfileID == nil || nextBinding.Generation < 1 ||
 					nextBinding.Model == "" || nextBinding.TemplateDigest == "" || nextBinding.PolicyRev < 1 {
 					return failTerminal()
 				}
-				nextAttempt.Executor = SplitExecutorExternal
-				nextAttempt.ProfileID = *nextBinding.ProfileID
-				nextAttempt.Generation = nextBinding.Generation
-				nextAttempt.Model = nextBinding.Model
-				nextAttempt.TemplateDigest = nextBinding.TemplateDigest
-				nextAttempt.PolicyRev = nextBinding.PolicyRev
-				nextAttempt.CallID = uuid.NewString()
-				nextAttempt.InputHash = splitReceiptRequestHash(map[string]any{
-					"input_hash":      SplitLayerInputHash(nextInput),
-					"executor":        SplitExecutorExternal,
-					"profile_id":      nextAttempt.ProfileID,
-					"generation":      nextAttempt.Generation,
-					"model":           nextAttempt.Model,
-					"template_digest": nextAttempt.TemplateDigest,
-					"policy_rev":      nextAttempt.PolicyRev,
-				})
+				// A binding switch advanced the batch generation. Unrun layers
+				// still carry their old snapshot and must be reconfirmed one by
+				// one instead of auto-advancing.
+				pauseForReconfirmation = nextBinding.Generation != batch.Generation
 			}
-			job := SplitLayerJob{
-				ID:          uuid.NewString(),
-				TenantID:    batch.Scope.TenantID,
-				WorkspaceID: batch.Scope.WorkspaceID,
-				ProjectID:   batch.Scope.ProjectID,
-				ScopeKind:   string(batch.Scope.Kind),
-				ScopeKey:    batch.Scope.ScopeKey(),
-				BatchID:     batch.ID,
-				Step:        nextStep,
-				Attempt:     nextNo,
-				AttemptID:   nextAttempt.ID,
-				AgentID:     *nextAgent,
-				Actor:       batch.Actor,
-				InputHash:   nextAttempt.InputHash,
-				Input:       nextInput,
-				Trusted:     trusted,
-				CreatedAt:   at,
+			if pauseForReconfirmation {
+				batch.Status = SplitBatchStatusReview
+			} else {
+				nextNo := splitNextAttemptNumber(batch.Attempts, nextStep)
+				nextAttempt := SplitAttemptRecord{
+					ID:        uuid.NewString(),
+					Step:      nextStep,
+					Attempt:   nextNo,
+					AgentID:   *nextAgent,
+					InputHash: SplitLayerInputHash(nextInput),
+					Status:    SplitAttemptStatusPending,
+					Deadline:  at.Add(SplitLayerTimeout),
+				}
+				if txExternal {
+					nextAttempt.Executor = SplitExecutorExternal
+					nextAttempt.ProfileID = *nextBinding.ProfileID
+					nextAttempt.Generation = nextBinding.Generation
+					nextAttempt.Model = nextBinding.Model
+					nextAttempt.TemplateDigest = nextBinding.TemplateDigest
+					nextAttempt.PolicyRev = nextBinding.PolicyRev
+					nextAttempt.CallID = uuid.NewString()
+					nextAttempt.InputHash = splitReceiptRequestHash(map[string]any{
+						"input_hash":      SplitLayerInputHash(nextInput),
+						"executor":        SplitExecutorExternal,
+						"profile_id":      nextAttempt.ProfileID,
+						"generation":      nextAttempt.Generation,
+						"model":           nextAttempt.Model,
+						"template_digest": nextAttempt.TemplateDigest,
+						"policy_rev":      nextAttempt.PolicyRev,
+					})
+				}
+				job := SplitLayerJob{
+					ID:          uuid.NewString(),
+					TenantID:    batch.Scope.TenantID,
+					WorkspaceID: batch.Scope.WorkspaceID,
+					ProjectID:   batch.Scope.ProjectID,
+					ScopeKind:   string(batch.Scope.Kind),
+					ScopeKey:    batch.Scope.ScopeKey(),
+					BatchID:     batch.ID,
+					Step:        nextStep,
+					Attempt:     nextNo,
+					AttemptID:   nextAttempt.ID,
+					AgentID:     *nextAgent,
+					Actor:       batch.Actor,
+					InputHash:   nextAttempt.InputHash,
+					Input:       nextInput,
+					Trusted:     trusted,
+					CreatedAt:   at,
+				}
+				job = splitJobBindingForAttempt(job, nextAttempt)
+				if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
+					return failTerminal()
+				}
+				batch.Attempts = append(batch.Attempts, nextAttempt)
+				batch.Status = SplitBatchStatusGenerating
+				nextTriggered = nextStep
 			}
-			job = splitJobBindingForAttempt(job, nextAttempt)
-			if enqErr := tx.EnqueueSplitLayer(ctx, job); enqErr != nil {
-				return failTerminal()
-			}
-			batch.Attempts = append(batch.Attempts, nextAttempt)
-			batch.Status = SplitBatchStatusGenerating
-			nextTriggered = nextStep
 		} else {
 			batch.Status = SplitBatchStatusReview
 		}
@@ -1290,6 +1460,7 @@ func (s *SplitScheduler) InvalidateExternalAttempt(ctx context.Context, in Split
 			CallID:     attempt.CallID,
 			Actor:      batch.Actor,
 		}
+		splitEnrichAuditFromBatch(&audit, batch, attempt)
 		if in.Timeout {
 			return s.applyTimeoutTx(txCtx, tx, &batch, idx, now, audit)
 		}
@@ -1352,16 +1523,24 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 		// timestamps must never extend the per-layer deadline.
 		lockAt := s.nowTime().UTC()
 		audit := SplitLayerAudit{
-			At:         lockAt,
-			Scope:      batch.Scope,
-			BatchID:    batch.ID,
-			Step:       in.Step,
-			Attempt:    in.Attempt,
-			AttemptID:  in.AttemptID,
-			Generation: in.Generation,
-			CallID:     in.CallID,
-			Actor:      batch.Actor,
+			At:          lockAt,
+			Scope:       batch.Scope,
+			BatchID:     batch.ID,
+			Step:        in.Step,
+			Attempt:     in.Attempt,
+			AttemptID:   in.AttemptID,
+			Generation:  in.Generation,
+			CallID:      in.CallID,
+			Actor:       batch.Actor,
+			SourceKind:  batch.Source.Kind,
+			SourceID:    batch.Source.ID,
+			SourceRev:   batch.Source.Rev,
+			InputDigest: in.InputDigest,
 		}
+		if jobFound {
+			splitEnrichAuditFromJob(&audit, job)
+		}
+		splitApplyExternalResultMetaToAudit(&audit, in)
 		drop := func(disposition, code string) *Error {
 			result.Disposition = disposition
 			result.Code = code
@@ -1376,6 +1555,7 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 			return drop(SplitLayerDispositionDroppedMismatch, "ATTEMPT_NOT_FOUND")
 		}
 		attempt := batch.Attempts[idx]
+		splitEnrichAuditFromBatch(&audit, batch, attempt)
 		audit.AttemptID = attempt.ID
 		audit.AgentID = attempt.AgentID
 		audit.ProfileID = attempt.ProfileID
@@ -1525,16 +1705,27 @@ func (s *SplitScheduler) ApplyExternalLayerResult(ctx context.Context, in SplitE
 			return drop(SplitLayerDispositionDroppedMismatch, "CONDITIONAL_UPDATE_MISMATCH")
 		}
 		localIn := SplitLayerResultInput{
-			TenantID:      in.TenantID,
-			BatchID:       in.BatchID,
-			Step:          in.Step,
-			Attempt:       in.Attempt,
-			AttemptID:     in.AttemptID,
-			Status:        in.Status,
-			Output:        in.Output,
-			ErrorCode:     in.ErrorCode,
-			InvalidOutput: in.InvalidOutput,
-			At:            commitAt,
+			TenantID:       in.TenantID,
+			BatchID:        in.BatchID,
+			Step:           in.Step,
+			Attempt:        in.Attempt,
+			AttemptID:      in.AttemptID,
+			Status:         in.Status,
+			Output:         in.Output,
+			ErrorCode:      in.ErrorCode,
+			Transient:      in.Retryable && SplitFailureIsTransient(in.ErrorCode),
+			InvalidOutput:  in.InvalidOutput,
+			RetryAfter:     in.RetryAfter,
+			StatusClass:    in.StatusClass,
+			ProviderStatus: in.ProviderStatus,
+			DurationMS:     in.DurationMS,
+			InputTokens:    in.InputTokens,
+			OutputTokens:   in.OutputTokens,
+			CostMicros:     in.CostMicros,
+			UsageKnown:     in.UsageKnown,
+			InputDigest:    in.InputDigest,
+			ResultDigest:   in.ResultDigest,
+			At:             commitAt,
 		}
 		if in.Status == "succeeded" {
 			return s.applyAttemptSuccessTx(txCtx, tx, &batch, idx, localIn, commitAt, audit, result, job, jobFound)
@@ -1600,23 +1791,46 @@ func (s *SplitScheduler) recordAudit(ctx context.Context, a SplitLayerAudit) {
 		actorType = "system"
 	}
 	meta := map[string]any{
-		"operation":      "split_layer",
-		"event":          a.Event,
-		"batch_id":       a.BatchID,
-		"step":           a.Step,
-		"attempt":        a.Attempt,
-		"attempt_id":     a.AttemptID,
-		"agent_id":       a.AgentID,
-		"profile_id":     a.ProfileID,
-		"generation":     a.Generation,
-		"call_id":        a.CallID,
-		"run_id":         a.RunID,
-		"task_id":        a.TaskID,
-		"disposition":    a.Disposition,
-		"code":           a.Code,
-		"next_step":      a.NextStep,
-		"node_count":     a.NodeCount,
-		"notify_user_id": a.NotifyUser,
+		"operation":        "split_layer",
+		"event":            a.Event,
+		"scope_kind":       string(a.Scope.Kind),
+		"scope_key":        a.Scope.ScopeKey(),
+		"source_kind":      a.SourceKind,
+		"source_id":        a.SourceID,
+		"source_rev":       a.SourceRev,
+		"batch_id":         a.BatchID,
+		"step":             a.Step,
+		"attempt":          a.Attempt,
+		"attempt_id":       a.AttemptID,
+		"agent_id":         a.AgentID,
+		"profile_id":       a.ProfileID,
+		"generation":       a.Generation,
+		"call_id":          a.CallID,
+		"model":            a.Model,
+		"template_digest":  a.TemplateDigest,
+		"policy_rev":       a.PolicyRev,
+		"binding":          splitAuditBindingMetadata(a),
+		"run_id":           a.RunID,
+		"task_id":          a.TaskID,
+		"disposition":      a.Disposition,
+		"code":             a.Code,
+		"next_step":        a.NextStep,
+		"node_count":       a.NodeCount,
+		"notify_user_id":   a.NotifyUser,
+		"status_class":     a.StatusClass,
+		"provider_status":  a.ProviderStatus,
+		"duration_ms":      a.DurationMS,
+		"input_tokens":     a.InputTokens,
+		"output_tokens":    a.OutputTokens,
+		"cost_micros":      a.CostMicros,
+		"usage_known":      a.UsageKnown,
+		"input_digest":     a.InputDigest,
+		"result_digest":    a.ResultDigest,
+		"confirm_event_id": a.ConfirmEventID,
+		"retry_after_ms":   a.RetryAfterMS,
+	}
+	if !a.RetryAt.IsZero() {
+		meta["retry_at"] = a.RetryAt.UTC().Format(time.RFC3339Nano)
 	}
 	s.Audit.Record(ctx, AuditRecord{
 		OccurredAt:  a.At.UTC(),

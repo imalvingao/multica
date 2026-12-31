@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -103,9 +105,22 @@ func (a *Adapter) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 	prepared, err := prepareInvocation(inv, a.now())
 	if err != nil {
 		if errors.Is(err, ErrInvocationDeadline) {
-			return Result{ErrorCode: ErrorCodeTimeout}, nil
+			return Result{ErrorCode: ErrorCodeTimeout, Retryable: false, StatusClass: statusClass(0)}, nil
 		}
 		return Result{}, err
+	}
+	start := a.now()
+	inputDigest := TenantKeyedDigest(inv.Secret, inv.Job.TenantID, "input", prepared.prompt.Payload)
+	finish := func(r Result) Result {
+		r.InputDigest = inputDigest
+		r.DurationMS = a.now().Sub(start).Milliseconds()
+		if r.DurationMS < 0 {
+			r.DurationMS = 0
+		}
+		if r.StatusClass == "" {
+			r.StatusClass = statusClass(r.ProviderStatus)
+		}
+		return r
 	}
 	httpClient, err := NewEgressHTTPClient(prepared.policy, a.egress)
 	if err != nil {
@@ -132,7 +147,7 @@ func (a *Adapter) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 		remaining := inv.Job.Deadline.Sub(a.now())
 		if remaining <= 0 {
 			cancel()
-			return Result{ErrorCode: ErrorCodeTimeout}, nil
+			return finish(Result{ErrorCode: ErrorCodeTimeout, Retryable: false}), nil
 		}
 		if remaining < timeout {
 			cancel()
@@ -156,13 +171,32 @@ func (a *Adapter) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 		if errors.Is(err, context.Canceled) || errors.Is(callCtx.Err(), context.Canceled) {
 			return Result{}, context.Canceled
 		}
-		return classifyProviderError(callCtx, err), nil
+		return finish(classifyProviderError(callCtx, err, a.now())), nil
 	}
 	output, verr := validateCompletion(completion, prepared.prompt)
+	inputTokens, outputTokens, costMicros, usageKnown := completionUsageCost(completion, inv)
 	if verr != nil {
-		return Result{ProviderStatus: 200, ErrorCode: ErrorCodeInvalidOutput, Retryable: false}, nil
+		return finish(Result{
+			ProviderStatus: 200,
+			ErrorCode:      ErrorCodeInvalidOutput,
+			Retryable:      false,
+			CostMicros:     costMicros,
+			InputTokens:    inputTokens,
+			OutputTokens:   outputTokens,
+			UsageKnown:     usageKnown,
+		}), nil
 	}
-	return Result{ProviderStatus: 200, Output: output, Retryable: false, CostMicros: 0}, nil
+	result := Result{
+		ProviderStatus: 200,
+		Output:         output,
+		Retryable:      false,
+		CostMicros:     costMicros,
+		InputTokens:    inputTokens,
+		OutputTokens:   outputTokens,
+		UsageKnown:     usageKnown,
+		ResultDigest:   TenantKeyedDigest(inv.Secret, inv.Job.TenantID, "result", output),
+	}
+	return finish(result), nil
 }
 
 var ErrInvocationDeadline = errors.New("splitllm: invocation deadline already passed")
@@ -203,6 +237,11 @@ func prepareInvocation(inv Invocation, now time.Time) (preparedInvocation, error
 	if inv.MaxInputBytes <= 0 || inv.MaxOutputTokens <= 0 || inv.MaxCostPerCallMicros < 0 {
 		return preparedInvocation{}, fmt.Errorf("%w: profile limits are invalid", ErrInvocationRejected)
 	}
+	if inv.InputMicrosPerMillionTokens <= 0 || inv.OutputMicrosPerMillionTokens <= 0 {
+		// Unknown pricing fails closed before any egress; cost is never
+		// assumed to be zero.
+		return preparedInvocation{}, fmt.Errorf("%w: profile pricing is unavailable", ErrInvocationRejected)
+	}
 	if len(inv.Job.Input) == 0 {
 		return preparedInvocation{}, fmt.Errorf("%w: layer input is missing", ErrInvocationRejected)
 	}
@@ -235,7 +274,7 @@ func validateHeaderSafeValue(field, value string, maxBytes int) error {
 	return nil
 }
 
-func classifyProviderError(ctx context.Context, err error) Result {
+func classifyProviderError(ctx context.Context, err error, now time.Time) Result {
 	if errors.Is(err, ErrResponseTooLarge) {
 		return Result{ErrorCode: ErrorCodeInvalidOutput, Retryable: false}
 	}
@@ -248,13 +287,34 @@ func classifyProviderError(ctx context.Context, err error) Result {
 	var apiErr *openai.Error
 	if errors.As(err, &apiErr) {
 		status := apiErr.StatusCode
+		// Hard quota exhaustion and credential failures are terminal: they map
+		// to AGENT_FAILED and never trigger an automatic rerun, even when the
+		// provider returns them with a retryable-looking status.
+		if isHardQuotaError(apiErr) || isCredentialError(apiErr) {
+			return Result{ProviderStatus: status, ErrorCode: ErrorCodeFailed, Retryable: false}
+		}
 		switch {
 		case status == 429:
-			return Result{ProviderStatus: status, ErrorCode: ErrorCodeProviderCapacity, Retryable: true}
+			return Result{
+				ProviderStatus: status,
+				ErrorCode:      ErrorCodeProviderCapacity,
+				Retryable:      true,
+				RetryAfter:     retryAfterFromError(apiErr, now),
+			}
 		case status >= 500 && status <= 599:
-			return Result{ProviderStatus: status, ErrorCode: ErrorCodeProviderServer, Retryable: true}
+			return Result{
+				ProviderStatus: status,
+				ErrorCode:      ErrorCodeProviderServer,
+				Retryable:      true,
+				RetryAfter:     retryAfterFromError(apiErr, now),
+			}
 		case status == 408:
-			return Result{ProviderStatus: status, ErrorCode: ErrorCodeProviderNetwork, Retryable: true}
+			return Result{
+				ProviderStatus: status,
+				ErrorCode:      ErrorCodeProviderNetwork,
+				Retryable:      true,
+				RetryAfter:     retryAfterFromError(apiErr, now),
+			}
 		default:
 			return Result{ProviderStatus: status, ErrorCode: ErrorCodeFailed, Retryable: false}
 		}
@@ -294,6 +354,115 @@ func isTLSVerificationError(err error) bool {
 	var recordErr tls.RecordHeaderError
 	return errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &unknownErr) ||
 		errors.As(err, &sysErr) || errors.As(err, &recordErr)
+}
+
+// isHardQuotaError reports whether the provider rejected the call because the
+// account quota or billing is exhausted. Such errors are terminal and must not
+// be retried automatically.
+func isHardQuotaError(apiErr *openai.Error) bool {
+	if apiErr == nil {
+		return false
+	}
+	if apiErr.StatusCode == 402 {
+		return true
+	}
+	for _, value := range []string{apiErr.Code, apiErr.Type} {
+		lower := strings.ToLower(strings.TrimSpace(value))
+		if lower == "" {
+			continue
+		}
+		for _, marker := range []string{"insufficient_quota", "billing", "quota", "hard_limit"} {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isCredentialError reports whether the provider rejected the configured
+// credential. Credential failures are terminal and never rerun automatically.
+func isCredentialError(apiErr *openai.Error) bool {
+	if apiErr == nil {
+		return false
+	}
+	if apiErr.StatusCode == 401 || apiErr.StatusCode == 403 {
+		return true
+	}
+	for _, value := range []string{apiErr.Code, apiErr.Type} {
+		lower := strings.ToLower(strings.TrimSpace(value))
+		if lower == "" {
+			continue
+		}
+		for _, marker := range []string{"invalid_api_key", "authentication", "unauthorized", "invalid_auth", "credential", "access_denied", "permission_denied"} {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// retryAfterFromError reads the provider's Retry-After header (delta seconds
+// or HTTP date) without surfacing any other header or body content.
+func retryAfterFromError(apiErr *openai.Error, now time.Time) time.Duration {
+	if apiErr == nil || apiErr.Response == nil {
+		return 0
+	}
+	return parseRetryAfter(apiErr.Response.Header.Get("Retry-After"), now)
+}
+
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		const maxRetryAfter = 24 * time.Hour
+		if seconds > int64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		delay := at.Sub(now)
+		if delay > 0 {
+			if delay > 24*time.Hour {
+				return 24 * time.Hour
+			}
+			return delay
+		}
+	}
+	return 0
+}
+
+// completionUsageCost reads provider-reported token usage and converts it to
+// cost using the profile pricing. Missing or invalid usage yields
+// usageKnown=false and cost 0, which callers must treat as unknown cost.
+func completionUsageCost(completion *openai.ChatCompletion, inv Invocation) (inputTokens, outputTokens, costMicros int64, usageKnown bool) {
+	if completion == nil {
+		return 0, 0, 0, false
+	}
+	usage := completion.Usage
+	if !usage.JSON.PromptTokens.Valid() || !usage.JSON.CompletionTokens.Valid() {
+		return 0, 0, 0, false
+	}
+	if usage.PromptTokens <= 0 || usage.CompletionTokens <= 0 {
+		return 0, 0, 0, false
+	}
+	cost, err := ComputeCostMicros(
+		usage.PromptTokens,
+		usage.CompletionTokens,
+		inv.InputMicrosPerMillionTokens,
+		inv.OutputMicrosPerMillionTokens,
+	)
+	if err != nil {
+		return usage.PromptTokens, usage.CompletionTokens, 0, false
+	}
+	return usage.PromptTokens, usage.CompletionTokens, cost, true
 }
 
 func validateCompletion(completion *openai.ChatCompletion, prompt PreparedPrompt) ([]byte, error) {

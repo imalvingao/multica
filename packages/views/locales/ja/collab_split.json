@@ -31,7 +31,8 @@
     "notRdAllowedState": "このソースはレビューが完了していないため、まだ R&D に進めません。",
     "notRdAllowedTemplate": "このテンプレートは R&D に開放されていません。先にテンプレートで R&D を有効にしてください。",
     "roleUnmapped": "必須ロールに担当者がいません。分割する前にロールを割り当ててください。",
-    "solutionRequired": "分割する前にソリューションを選択してください。"
+    "solutionRequired": "分割する前にソリューションを選択してください。",
+    "NO_ELIGIBLE_PROFILE": "このレイヤーに利用可能なモデルプロファイルはありません。"
   },
   "title": "分割と作成",
   "title_epic": "エピックを作成/分割",
@@ -221,13 +222,88 @@
     "run_link": "実行を表示",
     "switching_manual": "手動に切り替え中...",
     "paused_notice": "{{step}} レイヤーで生成が一時停止しました。残りのレイヤーは手動で入力してください。",
+    "paused_generation_notice": "設定変更により、{{step}} レイヤーで生成が一時停止しました。残りのレイヤーを1つずつ再確認して続行してください。",
+    "reconfirm_title": "残りのレイヤーを再確認",
+    "reconfirm_hint": "一時停止した各レイヤーのモデルプロファイルを選んでから生成を続行してください。確認済みのレイヤーはロックされたままです。",
+    "reconfirm": "再確認して続行",
     "error": {
       "AGENT_INVALID_OUTPUT": "エージェントの出力が不正です。このレイヤーを再試行するか、手動で続行してください。",
       "AGENT_TIMEOUT": "エージェントがタイムアウトしました。このレイヤーを再試行するか、手動で続行してください。",
       "AGENT_FAILED": "エージェントの実行に失敗しました。このレイヤーを再試行するか、手動で続行してください。",
       "CANCELLED": "生成はキャンセルされました。",
-      "GENERIC": "生成に失敗しました（{{code}}）。このレイヤーを再試行するか、手動で続行してください。"
-    }
+      "GENERIC": "生成に失敗しました（{{code}}）。このレイヤーを再試行するか、手動で続行してください。",
+      "PROVIDER_NETWORK": "外部プロバイダーへのネットワーク要求に失敗しました。再試行するか手動で続行してください。",
+      "PROVIDER_SERVER_ERROR": "外部プロバイダーがサーバーエラーを返しました。再試行するか手動で続行してください。",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "外部プロバイダーの容量不足またはレート制限です。後で再試行するか手動で続行してください。"
+    },
+    "attempt_pending": "待機中",
+    "attempt_label": "試行",
+    "call_title": "呼び出しの詳細",
+    "call_link": "呼び出しの詳細を表示",
+    "call_id": "呼び出し ID",
+    "call_status": "状態",
+    "call_error": "失敗理由",
+    "call_profile": "モデルプロファイル",
+    "call_model": "モデル",
+    "call_template": "テンプレートバージョン",
+    "call_agent": "バインド先",
+    "call_generation": "設定世代",
+    "reselect_staged": "選択したプロファイルはこのレイヤーの次回の再試行または生成で使用されます。",
+    "attempt_cancelled": "キャンセル済み",
+    "attempt_superseded": "置き換え済み",
+    "call_refreshing": "更新中...",
+    "call_rejection": "拒否理由",
+    "call_discard": "破棄理由",
+    "call_template_digest": "テンプレートダイジェスト",
+    "call_policy_rev": "ポリシーバージョン",
+    "call_deadline": "期限",
+    "call_usage": "トークン使用量",
+    "call_usage_value": "入力 {{input}} / 出力 {{output}} トークン",
+    "call_duration": "所要時間",
+    "call_duration_value": "{{ms}} ミリ秒",
+    "call_events": "呼び出しイベント",
+    "call_events_empty": "呼び出しイベントはまだ記録されていません。",
+    "call_load_error": "呼び出しの詳細を読み込めませんでした。",
+    "reselect_hint": "上のレイヤー一覧で別のモデルプロファイルを選び、このレイヤーを再試行してください。",
+    "manual_entry_title": "手動フォールバック",
+    "manual_entry_hint": "このレイヤーを手動入力に切り替えます。モデルプロバイダーには何も送信されません。",
+    "event_nodes": "{{count}} 件のノード",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "試行はすでに終了しているため、遅延した結果は拒否されました。",
+      "ATTEMPT_TIMED_OUT": "試行がタイムアウトしたため、遅延した結果は拒否されました。",
+      "ATTEMPT_CANCELLED": "試行はキャンセルされました。",
+      "ATTEMPT_SUPERSEDED": "試行は新しい試行に置き換えられました。",
+      "IDENTITY_MISMATCH": "結果が試行の識別情報と一致しないため拒否されました。",
+      "ATTEMPT_MISMATCH": "ジョブが試行と一致しないため拒否されました。",
+      "SCOPE_MISMATCH": "ジョブのスコープがバッチと一致しないため拒否されました。",
+      "BATCH_MISSING": "バッチはすでに存在しません。",
+      "ATTEMPT_NOT_FOUND": "試行が見つかりません。",
+      "EXTERNAL_JOB": "ローカルワーカーが外部ジョブを拒否しました。何も送信されていません。",
+      "EXTERNAL_ATTEMPT": "ローカルワーカーが外部試行を拒否しました。何も送信されていません。",
+      "SPLIT_LLM_UNAVAILABLE": "外部モデル生成は利用できません。ワークスペース設定を確認して再試行してください。"
+    },
+    "discard": {
+      "dropped_duplicate": "重複した結果を破棄",
+      "dropped_late": "遅延した結果を破棄",
+      "dropped_cancelled": "キャンセル後の結果を破棄",
+      "dropped_superseded": "置き換えられた試行の結果を破棄",
+      "dropped_mismatch": "スコープまたは識別情報が一致しない結果を破棄",
+      "dropped_stale": "古い結果を破棄"
+    },
+    "event": {
+      "layer_dispatched": "送信済み",
+      "layer_saved": "保存済み",
+      "layer_retried": "再試行済み",
+      "layer_failed": "失敗",
+      "layer_timeout": "タイムアウト",
+      "layer_result_dropped": "結果を破棄"
+    },
+    "result": {
+      "success": "成功",
+      "failed": "失敗",
+      "denied": "拒否"
+    },
+    "call_refresh": "呼び出し詳細を更新"
   },
   "offline": {
     "title": "オフラインです",
@@ -260,7 +336,8 @@
     "RATE_LIMITED": "リクエストが多すぎます。しばらくしてから再試行してください。",
     "PORT_UNAVAILABLE": "サービスが一時的に利用できません。安全に再試行できます。",
     "NETWORK": "ネットワークが利用できません。変更は復旧用に保持されました。",
-    "GENERIC": "問題が発生しました。再試行してください。"
+    "GENERIC": "問題が発生しました。再試行してください。",
+    "SPLIT_LLM_UNAVAILABLE": "外部モデル生成は利用できません。ワークスペース設定を確認して再試行してください。"
   },
   "epics_section_title": "関連エピック",
   "epics_empty": "この要件にはまだエピックが関連付けられていません。",
@@ -357,7 +434,16 @@
     "saved": "分割ポリシーを保存しました。",
     "saveError": "分割ポリシーを保存できませんでした",
     "conflict": "分割ポリシーは別の場所で変更されました。最新版を再読み込みしてから保存してください。",
-    "reload": "再読み込み"
+    "reload": "再読み込み",
+    "legacyAgents": "従来のエージェント設定",
+    "legacyAgentsHint": "テンプレートポリシーに保存された epic、story、issue のエージェント設定です。保存しても変更・削除されません。",
+    "profileMapping": "外部モデルプロファイルマッピング（読み取り専用）",
+    "profileMappingHint": "ワークスペース設定で管理されます。テンプレートエディターは参照のみで、保存してもマッピングは変更・削除されません。",
+    "profileMappingEmpty": "ワークスペースのプロファイルマッピングは未設定です。",
+    "profileMappingEnabled": "ワークスペースの外部実行は有効です。",
+    "profileMappingDisabled": "ワークスペースの外部実行は無効または未設定です。",
+    "profileMappingBans": "禁止エージェント: {{agents}}、禁止グループ: {{groups}}。",
+    "notSet": "未設定"
   },
   "summary": {
     "title": "開発ステータス",
@@ -393,5 +479,19 @@
   },
   "list": {
     "failureEntry": "同期に失敗 · 開いて再試行"
-  }
+  },
+  "step_switch_external": "各レイヤーでモデルプロファイルを選択するか、手動入力に切り替えて生成を一時停止します。",
+  "step_egress_hint": "エージェントレイヤーはワークスペースで設定された外部モデルプロバイダーを使用します。接続情報やテンプレート本文はここに表示されません。",
+  "step_choose_profile": "{{kind}} レイヤーのモデルプロファイルを選択",
+  "step_profile_option": "{{label}} · {{model}} · テンプレート v{{version}}",
+  "step_profile_model": "モデル: {{model}}",
+  "step_profile_template": "テンプレートバージョン: {{version}}",
+  "step_profile_bound_agent": "バインド先: {{agent}}",
+  "step_profile_manual": "手動入力（プロファイルは送信されません）",
+  "step_profile_unavailable": "このステップのプロファイルは現在利用できません。オプションを更新して再選択するか、手動で続行してください。",
+  "start_external_unavailable": "外部生成は最新設定のオプションが読み込まれるまで利用できません。手動で続行するか更新してください。",
+  "step_profile_generation_changed": "設定が変更されました（世代 {{current}} から {{latest}}）。現在の世代を使うにはプロファイルを選び直して再試行してください。",
+  "step_profile_locked": "プロファイルを変更できるのは、未実行のレイヤーまたは直近の試行が失敗したレイヤーのみです。",
+  "server_update_notice": "編集中にバッチが別の場所で更新されました。編集内容は保持されています。保存前に比較してください。",
+  "server_update_compare": "比較して更新"
 }

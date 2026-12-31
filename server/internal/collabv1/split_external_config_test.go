@@ -44,9 +44,13 @@ func splitExternalTestConfig(t *testing.T, tenantID, workspaceID string) splitll
 		SecretRef:          splitExtSecretRef,
 		Generation:         3,
 		Limits: splitllm.Limits{
-			MaxConcurrency:       2,
-			MaxRequestsPerMinute: 30,
-			MaxCostPerCallMicros: 5000,
+			MaxConcurrency:                2,
+			MaxRequestsPerMinute:          30,
+			MaxCostPerCallMicros:          5000,
+			MaxConcurrencyPerTenant:       2,
+			MaxRequestsPerMinutePerTenant: 30,
+			MaxCostPerTenantMicros:        1_000_000,
+			CostWindowMinutes:             1,
 		},
 		Templates: []splitllm.Template{
 			{ID: "tpl-one", Version: 1, Body: splitExtTemplateOne},
@@ -54,9 +58,9 @@ func splitExternalTestConfig(t *testing.T, tenantID, workspaceID string) splitll
 			{ID: "tpl-three", Version: 3, Body: splitExtTemplateThree},
 		},
 		Profiles: []splitllm.Profile{
-			{ID: "p1", Label: "Profile one", Steps: []string{"epic", "story", "issue"}, Model: "model-one", TemplateID: "tpl-one", TemplateVersion: 1, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateOne), Enabled: true, MaxInputBytes: 4096, MaxOutputTokens: 1024},
-			{ID: "p2", Label: "Profile two", Steps: []string{"epic", "story", "issue"}, Model: "model-two", TemplateID: "tpl-two", TemplateVersion: 2, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateTwo), Enabled: true, MaxInputBytes: 8192, MaxOutputTokens: 2048},
-			{ID: "p3", Label: "Profile three", Steps: []string{"epic", "story", "issue"}, Model: "model-three", TemplateID: "tpl-three", TemplateVersion: 3, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateThree), Enabled: true, MaxInputBytes: 3072, MaxOutputTokens: 768},
+			{ID: "p1", Label: "Profile one", Steps: []string{"epic", "story", "issue"}, Model: "model-one", TemplateID: "tpl-one", TemplateVersion: 1, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateOne), Enabled: true, MaxInputBytes: 4096, MaxOutputTokens: 1024, InputMicrosPerMillionTokens: 1000, OutputMicrosPerMillionTokens: 1000},
+			{ID: "p2", Label: "Profile two", Steps: []string{"epic", "story", "issue"}, Model: "model-two", TemplateID: "tpl-two", TemplateVersion: 2, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateTwo), Enabled: true, MaxInputBytes: 8192, MaxOutputTokens: 2048, InputMicrosPerMillionTokens: 1000, OutputMicrosPerMillionTokens: 1000},
+			{ID: "p3", Label: "Profile three", Steps: []string{"epic", "story", "issue"}, Model: "model-three", TemplateID: "tpl-three", TemplateVersion: 3, TemplateDigest: splitllm.TemplateBodyDigest(splitExtTemplateThree), Enabled: true, MaxInputBytes: 3072, MaxOutputTokens: 768, InputMicrosPerMillionTokens: 1000, OutputMicrosPerMillionTokens: 1000},
 		},
 	}
 	cfg.Normalize()
@@ -798,7 +802,7 @@ func (f *splitExtFakeInvoker) Invoke(ctx context.Context, inv splitllm.Invocatio
 	if fn != nil {
 		return fn(ctx, inv)
 	}
-	return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+	return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}, nil
 }
 
 func (f *splitExtFakeInvoker) count() int {
@@ -973,7 +977,7 @@ func TestSplitExternalRealGuardInFlightRevocationNoAdoption(t *testing.T) {
 			close(canceled)
 			return splitllm.Result{}, ctx.Err()
 		case <-release:
-			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`)}, nil
+			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`), UsageKnown: true, CostMicros: 1}, nil
 		}
 	}}
 	writer := &splitExtFakeWriter{}
@@ -1027,7 +1031,7 @@ func TestSplitExternalRealGuardGenerationSwitchNotAdopted(t *testing.T) {
 	invoker := &splitExtFakeInvoker{invoke: func(context.Context, splitllm.Invocation) (splitllm.Result, error) {
 		close(started)
 		<-release
-		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`)}, nil
+		return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"stale":true}`), UsageKnown: true, CostMicros: 1}, nil
 	}}
 	writer := &splitExtFakeWriter{}
 	worker := env.newExternalWorker(invoker, writer)
@@ -1368,7 +1372,7 @@ func TestSplitExternalStrictWorkspaceAndAgentStepPermissions(t *testing.T) {
 				ID: uuid.NewString(), TenantID: env.tenantA, Scope: env.projAScope(),
 				Action: PermEpicCreate, SubjectKind: SubjectAgent, SubjectID: env.agent1, Effect: EffectDeny,
 			})
-			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`)}, nil
+			return splitllm.Result{ProviderStatus: 200, Output: []byte(`{"items":[]}`), UsageKnown: true, CostMicros: 1}, nil
 		}}
 		writer := &splitExtFakeWriter{}
 		worker := env.newExternalWorker(invoker, writer)

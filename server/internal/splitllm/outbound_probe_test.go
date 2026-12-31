@@ -312,7 +312,7 @@ func TestK3OutboundInjectionProbeEpicStoryIssue(t *testing.T) {
 						t.Fatalf("result output has forbidden field %q", forbidden)
 					}
 				}
-				if len(result.Output) == 0 || result.CostMicros != 0 {
+				if len(result.Output) == 0 || result.CostMicros <= 0 || !result.UsageKnown {
 					t.Fatalf("result = %+v", result)
 				}
 				sourceObj, _ := payload["source"].(map[string]any)

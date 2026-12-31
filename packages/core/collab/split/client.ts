@@ -9,11 +9,18 @@ import { COLLAB_API_BASE, collabQuery, createIdempotencyKey } from "../t08/api";
 import { SplitError, toSplitError } from "./errors";
 import {
   parseSplitBatch,
+  parseSplitCallDetail,
+  parseSplitCallList,
   parseSplitOptions,
   parseSplitPolicy,
   parseSplitRetryEvent,
   parseSplitTrace,
+  wireSplitStepsForExecutor,
   type SplitBatch,
+  type SplitBindingInput,
+  type SplitCallDetail,
+  type SplitCallList,
+  type SplitExecutor,
   type SplitNode,
   type SplitOptions,
   type SplitPolicyConfig,
@@ -21,6 +28,7 @@ import {
   type SplitRetryEventResult,
   type SplitScopeQuery,
   type SplitSourceKind,
+  type SplitStep,
   type SplitTrace,
 } from "./schema";
 
@@ -36,9 +44,11 @@ export interface SplitOptionsParams {
 export interface SplitCreateBatchInput {
   source: { kind: SplitSourceKind; id: string; rev: number };
   snapshot_hash: string;
-  steps: Array<{ kind: SplitNode["kind"]; agent_id: string | null }>;
+  steps: SplitStep[];
   include_children: boolean;
   existing_primary_id?: string;
+  executor?: SplitExecutor;
+  generation?: number;
 }
 
 export interface SplitCreateBatchOptions {
@@ -54,13 +64,15 @@ export interface SplitBatchWriteOptions {
 
 export interface SplitUpdateTreeInput {
   nodes: SplitNode[];
-  steps: Array<{ kind: SplitNode["kind"]; agent_id: string | null }>;
+  steps: SplitStep[];
   include_children: boolean;
+  executor?: SplitExecutor;
 }
 
 export interface SplitGenerateInput {
   step: SplitNode["kind"];
   retry_of?: number;
+  binding?: SplitBindingInput;
 }
 
 export interface SplitConfirmInput {
@@ -85,6 +97,15 @@ export interface SplitClient {
   cancel(id: string, options?: SplitBatchWriteOptions): Promise<SplitBatch>;
   confirm(id: string, input: SplitConfirmInput, options?: SplitBatchWriteOptions): Promise<SplitBatch>;
   getTrace(params: SplitTraceParams): Promise<SplitTrace>;
+  listBatchCalls(
+    batchId: string,
+    options?: { scope?: SplitScopeQuery | null },
+  ): Promise<SplitCallList>;
+  getBatchCall(
+    batchId: string,
+    callRef: string,
+    options?: { scope?: SplitScopeQuery | null },
+  ): Promise<SplitCallDetail>;
   getPolicy(templateId: string): Promise<SplitPolicyRecord>;
   putPolicy(
     templateId: string,
@@ -130,6 +151,34 @@ function withQuery(path: string, params?: Record<string, string | number | undef
   return `${path}${search}`;
 }
 
+function wireCreateBatchBody(input: SplitCreateBatchInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    source: input.source,
+    snapshot_hash: input.snapshot_hash,
+    steps: wireSplitStepsForExecutor(input.steps, input.executor),
+    include_children: input.include_children,
+  };
+  if (input.existing_primary_id) body.existing_primary_id = input.existing_primary_id;
+  if (input.executor === "external") {
+    body.executor = "external";
+    if (input.generation !== undefined) body.generation = input.generation;
+  }
+  return body;
+}
+
+function wireGenerateBody(input: SplitGenerateInput): Record<string, unknown> {
+  const body: Record<string, unknown> = { step: input.step };
+  if (input.retry_of !== undefined) body.retry_of = input.retry_of;
+  if (input.binding) {
+    body.binding = {
+      profile_id: input.binding.profile_id,
+      agent_id: input.binding.agent_id,
+      generation: input.binding.generation,
+    };
+  }
+  return body;
+}
+
 function normalizeError(err: unknown): never {
   if (err instanceof SplitError) throw err;
   throw new SplitError(toSplitError(err));
@@ -172,7 +221,11 @@ export function createSplitClient(http: SplitHttpClient): SplitClient {
       const query = withQuery(`${base}/batches`, scopeQuery(options.scope));
       return requestJson(
         query,
-        jsonInit("POST", input, writeHeaders({ idempotencyKey: options.idempotencyKey })),
+        jsonInit(
+          "POST",
+          wireCreateBatchBody(input),
+          writeHeaders({ idempotencyKey: options.idempotencyKey }),
+        ),
         parseSplitBatch,
         "POST /split/batches",
       );
@@ -197,7 +250,15 @@ export function createSplitClient(http: SplitHttpClient): SplitClient {
       );
       return requestJson(
         query,
-        jsonInit("PUT", input, writeHeaders(options)),
+        jsonInit(
+          "PUT",
+          {
+            nodes: input.nodes,
+            steps: wireSplitStepsForExecutor(input.steps, input.executor),
+            include_children: input.include_children,
+          },
+          writeHeaders(options),
+        ),
         parseSplitBatch,
         "PUT /split/batches/{id}/tree",
       );
@@ -214,7 +275,7 @@ export function createSplitClient(http: SplitHttpClient): SplitClient {
       );
       return requestJson(
         query,
-        jsonInit("POST", input, writeHeaders(options)),
+        jsonInit("POST", wireGenerateBody(input), writeHeaders(options)),
         parseSplitBatch,
         "POST /split/batches/{id}/generate",
       );
@@ -262,6 +323,34 @@ export function createSplitClient(http: SplitHttpClient): SplitClient {
         limit: params.limit ?? undefined,
       });
       return requestJson(query, undefined, parseSplitTrace, "GET /split/trace");
+    },
+
+    async listBatchCalls(
+      batchId: string,
+      options: { scope?: SplitScopeQuery | null } = {},
+    ): Promise<SplitCallList> {
+      const query = withQuery(
+        `${base}/batches/${encodeURIComponent(batchId)}/calls`,
+        scopeQuery(options.scope),
+      );
+      return requestJson(query, undefined, parseSplitCallList, "GET /split/batches/{id}/calls");
+    },
+
+    async getBatchCall(
+      batchId: string,
+      callRef: string,
+      options: { scope?: SplitScopeQuery | null } = {},
+    ): Promise<SplitCallDetail> {
+      const query = withQuery(
+        `${base}/batches/${encodeURIComponent(batchId)}/calls/${encodeURIComponent(callRef)}`,
+        scopeQuery(options.scope),
+      );
+      return requestJson(
+        query,
+        undefined,
+        parseSplitCallDetail,
+        "GET /split/batches/{id}/calls/{callRef}",
+      );
     },
 
     async getPolicy(templateId: string): Promise<SplitPolicyRecord> {

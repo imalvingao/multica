@@ -31,7 +31,8 @@
     "notRdAllowedState": "This source has not completed review and cannot enter R&D yet.",
     "notRdAllowedTemplate": "This template is not open for R&D. Enable R&D on the template first.",
     "roleUnmapped": "A required role has no assignee. Assign the roles before splitting.",
-    "solutionRequired": "Select a solution before splitting."
+    "solutionRequired": "Select a solution before splitting.",
+    "NO_ELIGIBLE_PROFILE": "No eligible model profile is configured for this layer."
   },
   "title": "Split and create",
   "title_epic": "Create or split epics",
@@ -221,13 +222,88 @@
     "run_link": "View run",
     "switching_manual": "Switching to manual...",
     "paused_notice": "Generation is paused at the {{step}} layer; fill in the remaining layers manually.",
+    "paused_generation_notice": "Generation is paused at the {{step}} layer after a configuration change. Reconfirm each remaining layer to continue.",
+    "reconfirm_title": "Reconfirm remaining layers",
+    "reconfirm_hint": "Choose a model profile for each paused layer, then continue generation. Reviewed layers stay locked.",
+    "reconfirm": "Reconfirm and continue",
     "error": {
       "AGENT_INVALID_OUTPUT": "The agent returned invalid output. Retry this layer or continue manually.",
       "AGENT_TIMEOUT": "The agent timed out. Retry this layer or continue manually.",
       "AGENT_FAILED": "The agent failed to run. Retry this layer or continue manually.",
       "CANCELLED": "Generation was cancelled.",
-      "GENERIC": "Generation failed ({{code}}). Retry this layer or continue manually."
-    }
+      "GENERIC": "Generation failed ({{code}}). Retry this layer or continue manually.",
+      "PROVIDER_NETWORK": "The external provider network request failed. Retry this layer or continue manually.",
+      "PROVIDER_SERVER_ERROR": "The external provider returned a server error. Retry this layer or continue manually.",
+      "PROVIDER_CAPACITY_OR_RATE_LIMIT": "The external provider is temporarily out of capacity or rate limited. Retry later or continue manually."
+    },
+    "attempt_pending": "Pending",
+    "attempt_label": "Attempt",
+    "call_title": "Call details",
+    "call_link": "View call details",
+    "call_id": "Call ID",
+    "call_status": "Status",
+    "call_error": "Failure reason",
+    "call_profile": "Model profile",
+    "call_model": "Model",
+    "call_template": "Template version",
+    "call_agent": "Bound agent",
+    "call_generation": "Configuration generation",
+    "reselect_staged": "The selected profile is used on the next retry or generation for this layer.",
+    "attempt_cancelled": "Cancelled",
+    "attempt_superseded": "Superseded",
+    "call_refreshing": "Refreshing...",
+    "call_rejection": "Rejection reason",
+    "call_discard": "Discard reason",
+    "call_template_digest": "Template digest",
+    "call_policy_rev": "Policy version",
+    "call_deadline": "Deadline",
+    "call_usage": "Token usage",
+    "call_usage_value": "{{input}} in / {{output}} out tokens",
+    "call_duration": "Duration",
+    "call_duration_value": "{{ms}} ms",
+    "call_events": "Call events",
+    "call_events_empty": "No call events recorded yet.",
+    "call_load_error": "Could not load call details.",
+    "reselect_hint": "Choose another model profile in the layer list above, then retry this layer.",
+    "manual_entry_title": "Manual fallback",
+    "manual_entry_hint": "Switch this layer to manual prefill. Nothing is sent to the model provider.",
+    "event_nodes": "{{count}} nodes",
+    "reason": {
+      "ATTEMPT_ALREADY_TERMINAL": "The attempt had already finished, so the late result was rejected.",
+      "ATTEMPT_TIMED_OUT": "The attempt timed out, so the late result was rejected.",
+      "ATTEMPT_CANCELLED": "The attempt was cancelled.",
+      "ATTEMPT_SUPERSEDED": "The attempt was superseded by a newer attempt.",
+      "IDENTITY_MISMATCH": "The result did not match the attempt identity and was rejected.",
+      "ATTEMPT_MISMATCH": "The job did not match the attempt and was rejected.",
+      "SCOPE_MISMATCH": "The job scope did not match the batch and was rejected.",
+      "BATCH_MISSING": "The batch no longer exists.",
+      "ATTEMPT_NOT_FOUND": "The attempt was not found.",
+      "EXTERNAL_JOB": "A local worker refused an external job; nothing was sent.",
+      "EXTERNAL_ATTEMPT": "A local worker refused an external attempt; nothing was sent.",
+      "SPLIT_LLM_UNAVAILABLE": "External model generation is unavailable. Check the workspace configuration and try again."
+    },
+    "discard": {
+      "dropped_duplicate": "Dropped duplicate result",
+      "dropped_late": "Dropped late result",
+      "dropped_cancelled": "Dropped result after cancel",
+      "dropped_superseded": "Dropped result from a superseded attempt",
+      "dropped_mismatch": "Dropped result with mismatched scope or identity",
+      "dropped_stale": "Dropped stale result"
+    },
+    "event": {
+      "layer_dispatched": "Dispatched",
+      "layer_saved": "Saved",
+      "layer_retried": "Retried",
+      "layer_failed": "Failed",
+      "layer_timeout": "Timed out",
+      "layer_result_dropped": "Result dropped"
+    },
+    "result": {
+      "success": "Success",
+      "failed": "Failed",
+      "denied": "Denied"
+    },
+    "call_refresh": "Refresh call detail"
   },
   "offline": {
     "title": "You are offline",
@@ -260,7 +336,8 @@
     "RATE_LIMITED": "Too many requests. Retry in a moment.",
     "PORT_UNAVAILABLE": "The service is temporarily unavailable. Retry; the request is safe to replay.",
     "NETWORK": "Network unavailable. Changes were kept for recovery.",
-    "GENERIC": "Something went wrong. Try again."
+    "GENERIC": "Something went wrong. Try again.",
+    "SPLIT_LLM_UNAVAILABLE": "External model generation is unavailable. Check the workspace configuration and try again."
   },
   "epics_section_title": "Linked epics",
   "epics_empty": "No epics are linked to this requirement yet.",
@@ -357,7 +434,16 @@
     "saved": "Split policy saved.",
     "saveError": "Could not save the split policy",
     "conflict": "The split policy changed elsewhere. Reload the latest version before saving again.",
-    "reload": "Reload"
+    "reload": "Reload",
+    "legacyAgents": "Legacy agent assignments",
+    "legacyAgentsHint": "Stored on this template policy as agents epic, story and issue. Saving keeps them unchanged and never clears them.",
+    "profileMapping": "External model profile mapping (read only)",
+    "profileMappingHint": "Managed in workspace settings. This template editor only reads it; saving the template policy never changes or clears profile mappings.",
+    "profileMappingEmpty": "No workspace profile mapping is configured.",
+    "profileMappingEnabled": "Workspace external execution is enabled.",
+    "profileMappingDisabled": "Workspace external execution is disabled or not configured.",
+    "profileMappingBans": "Banned agents: {{agents}}; banned groups: {{groups}}.",
+    "notSet": "Not set"
   },
   "summary": {
     "title": "Development status",
@@ -393,5 +479,19 @@
   },
   "list": {
     "failureEntry": "Sync failed · open to retry"
-  }
+  },
+  "step_switch_external": "Pick a model profile for each layer, or switch a layer to manual prefill to pause generation there.",
+  "step_egress_hint": "Agent layers use the configured external model provider. Connection details and template contents are never shown here.",
+  "step_choose_profile": "Choose a model profile for the {{kind}} layer",
+  "step_profile_option": "{{label}} · {{model}} · template v{{version}}",
+  "step_profile_model": "Model: {{model}}",
+  "step_profile_template": "Template version: {{version}}",
+  "step_profile_bound_agent": "Bound agent: {{agent}}",
+  "step_profile_manual": "Manual prefill (no profile is sent)",
+  "step_profile_unavailable": "This step's profile is no longer eligible. Refresh options and choose a profile or continue manually.",
+  "start_external_unavailable": "External generation is unavailable until options load with a current configuration. Continue manually or refresh.",
+  "step_profile_generation_changed": "Configuration changed (generation {{current}} to {{latest}}). Choose a profile and retry to use the current generation.",
+  "step_profile_locked": "The profile can only be changed for a layer that has not run yet or whose latest attempt failed.",
+  "server_update_notice": "The batch changed elsewhere while you were editing. Your edits were kept; compare before saving.",
+  "server_update_compare": "Compare and refresh"
 }

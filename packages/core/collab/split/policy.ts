@@ -187,6 +187,70 @@ export function splitPolicyConfigsEqual(
   );
 }
 
+/**
+ * Read-only view of the workspace-level external model profile mapping
+ * (`settings.split_config`, D7). Template split-policy editing never writes
+ * this block, so the editor shows it read-only next to the legacy `agents`.
+ */
+export interface SplitWorkspaceProfileMapping {
+  enabled: boolean;
+  defaultProfiles: { epic: string | null; story: string | null; issue: string | null };
+  defaultAgents: { epic: string | null; story: string | null; issue: string | null };
+  bindings: Array<{ step: string; profileId: string; agentId: string }>;
+  bannedAgents: string[];
+  bannedGroups: string[];
+}
+
+function readStringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function readStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+function readLayerRecord(value: unknown): { epic: string | null; story: string | null; issue: string | null } {
+  const record =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  return {
+    epic: readStringOrNull(record.epic),
+    story: readStringOrNull(record.story),
+    issue: readStringOrNull(record.issue),
+  };
+}
+
+export function splitWorkspaceProfileMapping(
+  settings: Record<string, unknown> | null | undefined,
+): SplitWorkspaceProfileMapping | null {
+  const raw = settings && typeof settings === "object" ? settings.split_config : undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const bindingsRaw =
+    obj.bindings && typeof obj.bindings === "object" && !Array.isArray(obj.bindings)
+      ? (obj.bindings as Record<string, unknown>)
+      : {};
+  const bindings: SplitWorkspaceProfileMapping["bindings"] = [];
+  for (const step of Object.keys(bindingsRaw).sort()) {
+    const byProfile = bindingsRaw[step];
+    if (!byProfile || typeof byProfile !== "object" || Array.isArray(byProfile)) continue;
+    for (const profileId of Object.keys(byProfile as Record<string, unknown>).sort()) {
+      const agentId = readStringOrNull((byProfile as Record<string, unknown>)[profileId]);
+      if (agentId) bindings.push({ step, profileId, agentId });
+    }
+  }
+  return {
+    enabled: obj.enabled === true,
+    defaultProfiles: readLayerRecord(obj.default_profiles),
+    defaultAgents: readLayerRecord(obj.default_agents),
+    bindings,
+    bannedAgents: readStringList(obj.banned_agents),
+    bannedGroups: readStringList(obj.banned_groups),
+  };
+}
+
 /** Read custom story state slugs declared by a template's `story_state_linkage`. */
 export function splitTemplateStoryStateSlugs(template: unknown): string[] {
   if (!template || typeof template !== "object") return [];

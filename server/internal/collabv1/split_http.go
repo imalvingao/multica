@@ -22,6 +22,8 @@ func RegisterSplitRoutes(rt *Router, deps SplitDeps) *SplitService {
 	rt.HandleRaw(http.MethodGet, "/split/options", svc.handleOptions)
 	rt.HandleRaw(http.MethodPost, "/split/batches", svc.handleCreateBatch)
 	rt.HandleRaw(http.MethodGet, "/split/batches/{batchID}", svc.handleGetBatch)
+	rt.HandleRaw(http.MethodGet, "/split/batches/{batchID}/calls", svc.handleListBatchCalls)
+	rt.HandleRaw(http.MethodGet, "/split/batches/{batchID}/calls/{callID}", svc.handleGetBatchCall)
 	rt.HandleRaw(http.MethodPut, "/split/batches/{batchID}/tree", svc.handleReplaceTree)
 	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/generate", svc.handleGenerateBatch)
 	rt.HandleRaw(http.MethodPost, "/split/batches/{batchID}/cancel", svc.handleCancelBatch)
