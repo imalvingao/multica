@@ -741,6 +741,34 @@ func workspaceQuietHours(settings []byte) service.CheckinQuietHours {
 	return hours
 }
 
+// validateSplitWorkspaceConfigWrite enforces exact top-level keys for
+// workspace.settings split_config writes. Go's JSON struct decoding matches
+// field tags case-insensitively, so the historical read decoder also accepts
+// variants such as Default_Profiles or DEFAULT_AGENTS. New writes must only use
+// the documented keys verbatim, and the retired default_profiles override is
+// rejected regardless of key casing. Historical stored rows remain readable.
+func validateSplitWorkspaceConfigWrite(raw []byte) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return "invalid split_config"
+	}
+	for key := range obj {
+		if strings.EqualFold(key, "default_profiles") {
+			return "split_config.default_profiles is managed by the tenant model API"
+		}
+		switch key {
+		case "default_agents", "bindings", "banned_agents", "banned_groups":
+		default:
+			return "invalid split_config"
+		}
+	}
+	return ""
+}
+
 func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := workspaceIDFromURL(r, "id")
 	idUUID, ok := parseUUIDOrBadRequest(w, id, "workspace id")
@@ -800,12 +828,9 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusBadRequest, "invalid split_config")
 					return
 				}
-				var splitObj map[string]json.RawMessage
-				if err := json.Unmarshal(b, &splitObj); err == nil {
-					if _, legacy := splitObj["default_profiles"]; legacy {
-						writeError(w, http.StatusBadRequest, "split_config.default_profiles is managed by the tenant model API")
-						return
-					}
+				if msg := validateSplitWorkspaceConfigWrite(b); msg != "" {
+					writeError(w, http.StatusBadRequest, msg)
+					return
 				}
 				if _, err := collabv1.DecodeSplitWorkspaceConfig(b); err != nil {
 					writeError(w, http.StatusBadRequest, "invalid split_config")

@@ -152,6 +152,35 @@ func dsWorkspaceState(t *testing.T, tenantID, workspaceID string) (choiceRev int
 	return choiceRev, true, choices
 }
 
+// dsWorkspaceMutationSnapshot captures every row a workspace settings or
+// choices write could touch: the complete workspace.settings JSON, the choice
+// header and item rows, the tenant model config version/generation, and all
+// model change outbox rows for the tenant.
+func dsWorkspaceMutationSnapshot(t *testing.T, tenantID, workspaceID string) string {
+	t.Helper()
+	ctx := context.Background()
+	queries := []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{"settings", `SELECT COALESCE((SELECT settings::text FROM workspace WHERE id=$1::uuid), '')`, []any{workspaceID}},
+		{"choice_header", `SELECT COALESCE((SELECT choice_rev::text || '|' || updated_at::text || '|' || COALESCE(updated_by::text, '') FROM workspace_model_choice WHERE tenant_id=$1::uuid AND workspace_id=$2::uuid), '')`, []any{tenantID, workspaceID}},
+		{"choice_items", `SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(step, profile_id) ORDER BY step)::text FROM workspace_model_choice_item WHERE tenant_id=$1::uuid AND workspace_id=$2::uuid), '[]')`, []any{tenantID, workspaceID}},
+		{"tenant_config", `SELECT COALESCE((SELECT rev::text || '|' || generation::text FROM tenant_model_config WHERE tenant_id=$1::uuid), '')`, []any{tenantID}},
+		{"outbox", `SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(workspace_scope, rev, kind) ORDER BY workspace_scope, rev, kind)::text FROM model_change_outbox WHERE tenant_id=$1::uuid), '[]')`, []any{tenantID}},
+	}
+	parts := make([]string, 0, len(queries))
+	for _, q := range queries {
+		var value string
+		if err := testPool.QueryRow(ctx, q.sql, q.args...).Scan(&value); err != nil {
+			t.Fatalf("snapshot %s: %v", q.name, err)
+		}
+		parts = append(parts, q.name+"="+value)
+	}
+	return strings.Join(parts, "\n")
+}
+
 func TestModelAPIWorkspaceChoicesPermissionMatrix(t *testing.T) {
 	tenantID, adminID, wsID, owner := dsSetupConfiguredTenant(t, "ws-ds-matrix")
 	wsAdminUser := newModelAPIUserWithTenantRole(t, tenantID, "member", "active")
@@ -584,9 +613,32 @@ func TestModelAPIWorkspaceChoicesValidationRejectsDatabaseUnchanged(t *testing.T
 		})
 	}
 
+	// Seed a valid split_config with default_agents and bindings so rejection
+	// cases can prove an existing non-empty workspace.settings stays intact.
+	seedAgent := uuid.NewString()
+	seedBindings := map[string]any{"epic": map[string]any{"p1": seedAgent}}
+	seedDefaultAgents := map[string]any{"epic": seedAgent}
+	seed := withURLParam(newRequestAs(owner, http.MethodPatch, "/api/workspaces/"+wsID, map[string]any{
+		"settings": map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{
+				"default_agents": seedDefaultAgents,
+				"bindings":       seedBindings,
+			},
+		},
+	}), "id", wsID)
+	seedRec := httptest.NewRecorder()
+	testHandler.UpdateWorkspace(seedRec, seed)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed valid split_config status = %d body=%s, want 200", seedRec.Code, seedRec.Body.String())
+	}
+	baseline := dsWorkspaceMutationSnapshot(t, tenantID, wsID)
+
 	// Direct generic settings writes cannot inject model API state or the
-	// legacy default_profiles override.
-	for _, step := range []struct {
+	// legacy default_profiles override. Case variants must not slip past the
+	// write allowlist just because the historical read decoder folds JSON field
+	// case; every rejection leaves settings, choices, tenant version and
+	// outbox byte-for-byte unchanged.
+	settingsCases := []struct {
 		name     string
 		settings map[string]any
 	}{
@@ -597,13 +649,49 @@ func TestModelAPIWorkspaceChoicesValidationRejectsDatabaseUnchanged(t *testing.T
 		{name: "split_config_default_profiles", settings: map[string]any{
 			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"default_profiles": map[string]string{"epic": "p2"}},
 		}},
-	} {
+		{name: "split_config_default_profiles_title_case", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"Default_Profiles": map[string]string{"epic": "p2"}},
+		}},
+		{name: "split_config_default_profiles_upper_case", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"DEFAULT_PROFILES": map[string]string{"epic": "p2"}},
+		}},
+		{name: "split_config_default_profiles_mixed_case", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"default_Profiles": map[string]string{"epic": "p2"}},
+		}},
+		{name: "split_config_legacy_with_valid_default_agents", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{
+				"default_agents":   seedDefaultAgents,
+				"default_profiles": map[string]string{"epic": "p2"},
+			},
+		}},
+		{name: "split_config_legacy_case_variant_with_valid_bindings", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{
+				"bindings":         seedBindings,
+				"Default_Profiles": map[string]string{"epic": "p2"},
+			},
+		}},
+		{name: "split_config_case_variant_allowed_bindings", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"Bindings": seedBindings},
+		}},
+		{name: "split_config_case_variant_allowed_default_agents", settings: map[string]any{
+			collabv1.SplitWorkspaceConfigSettingKey: map[string]any{"Default_Agents": seedDefaultAgents},
+		}},
+	}
+	for _, step := range settingsCases {
 		t.Run("generic_settings_"+step.name, func(t *testing.T) {
+			before := dsWorkspaceMutationSnapshot(t, tenantID, wsID)
+			if before != baseline {
+				t.Fatalf("snapshot drifted before %s: %s\nwant %s", step.name, before, baseline)
+			}
 			req := withURLParam(newRequestAs(owner, http.MethodPatch, "/api/workspaces/"+wsID, map[string]any{"settings": step.settings}), "id", wsID)
 			w := httptest.NewRecorder()
 			testHandler.UpdateWorkspace(w, req)
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("generic settings %s status = %d body=%s, want 400", step.name, w.Code, w.Body.String())
+			}
+			after := dsWorkspaceMutationSnapshot(t, tenantID, wsID)
+			if after != before {
+				t.Fatalf("generic settings %s changed persisted state\nbefore: %s\nafter:  %s", step.name, before, after)
 			}
 			if rev, exists, choices := dsWorkspaceState(t, tenantID, wsID); !exists || rev != 1 || !reflect.DeepEqual(choices, map[string]string{"epic": "p1"}) {
 				t.Fatalf("generic settings %s changed choices: rev=%d exists=%v choices=%v", step.name, rev, exists, choices)
