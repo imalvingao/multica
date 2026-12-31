@@ -155,7 +155,7 @@ func (g *SplitGuard) EligibleAgents(ctx context.Context, ident Identity, src *Sp
 }
 
 func (g *SplitGuard) workspaceConfig(ctx context.Context, src *SplitResolvedSource) (SplitWorkspaceConfig, *Error) {
-	empty := SplitWorkspaceConfig{DefaultAgents: map[string]string{}}
+	empty := emptySplitWorkspaceConfig()
 	if g == nil || g.Config == nil || src == nil {
 		return empty, nil
 	}

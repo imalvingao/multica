@@ -325,6 +325,9 @@ type Handler struct {
 	// CollabSplitReplayWorker consumes split.confirm outbox rows with event-ID
 	// dedupe, lease takeover and manual retry support.
 	CollabSplitReplayWorker *collabv1.SplitReplayWorker
+	// CollabSplitLLMWorker polls the shared external split configuration state
+	// and drives the fail-closed in-process external execution skeleton.
+	CollabSplitLLMWorker interface{ Run(context.Context) }
 	// ThemeStore serves the community theme registry. Nil only when
 	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
 	// /api/config omits it.

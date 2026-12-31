@@ -36,6 +36,7 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 	issueID := uuid.NewString()
 	agentID := uuid.NewString()
 	groupID := uuid.NewString()
+	profileAgentID := uuid.NewString()
 
 	patch := func(settings map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -66,6 +67,13 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 			"default_agents": map[string]any{
 				"epic": epicID, "story": storyID, "issue": issueID,
 			},
+			"default_profiles": map[string]any{
+				"epic": "p1", "story": "p2", "issue": "p3",
+			},
+			"bindings": map[string]any{
+				"epic":  map[string]any{"p1": profileAgentID},
+				"story": map[string]any{"p2": profileAgentID, "p3": profileAgentID},
+			},
 			"banned_agents": []string{agentID},
 			"banned_groups": []string{groupID},
 		},
@@ -83,6 +91,16 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		len(cfg.BannedGroups) != 1 || cfg.BannedGroups[0] != groupID {
 		t.Fatalf("stored bans = %+v / %+v", cfg.BannedAgents, cfg.BannedGroups)
 	}
+	if cfg.DefaultProfiles[collabv1.SplitKindEpic] != "p1" ||
+		cfg.DefaultProfiles[collabv1.SplitKindStory] != "p2" ||
+		cfg.DefaultProfiles[collabv1.SplitKindIssue] != "p3" {
+		t.Fatalf("stored default_profiles = %+v", cfg.DefaultProfiles)
+	}
+	if cfg.Bindings[collabv1.SplitKindEpic]["p1"] != profileAgentID ||
+		cfg.Bindings[collabv1.SplitKindStory]["p2"] != profileAgentID ||
+		cfg.Bindings[collabv1.SplitKindStory]["p3"] != profileAgentID {
+		t.Fatalf("stored bindings = %+v", cfg.Bindings)
+	}
 
 	invalid := []map[string]any{
 		{"banned_agents": []string{"not-a-uuid"}},
@@ -90,6 +108,11 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		{"banned_groups": "not-an-array"},
 		{"default_agents": map[string]any{"sub_issue": epicID}},
 		{"default_agents": map[string]any{"epic": "not-a-uuid"}},
+		{"default_profiles": map[string]any{"sub_issue": "p1"}},
+		{"default_profiles": map[string]any{"epic": " "}},
+		{"bindings": map[string]any{"epic": map[string]any{"p1": "not-a-uuid"}}},
+		{"bindings": map[string]any{"epic": map[string]any{"": profileAgentID}}},
+		{"bindings": map[string]any{"sub_issue": map[string]any{"p1": profileAgentID}}},
 		{"unknown": true},
 	}
 	for _, bad := range invalid {
@@ -99,6 +122,8 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		}
 		cfg = storedConfig()
 		if cfg.DefaultAgents[collabv1.SplitKindEpic] != epicID ||
+			cfg.DefaultProfiles[collabv1.SplitKindEpic] != "p1" ||
+			cfg.Bindings[collabv1.SplitKindEpic]["p1"] != profileAgentID ||
 			len(cfg.BannedAgents) != 1 || len(cfg.BannedGroups) != 1 {
 			t.Fatalf("invalid split_config %+v changed stored config: %+v", bad, cfg)
 		}
@@ -110,7 +135,8 @@ func TestUpdateWorkspaceSplitConfigValidation(t *testing.T) {
 		t.Fatalf("save empty split_config status = %d body=%s", w.Code, w.Body.String())
 	}
 	cfg = storedConfig()
-	if len(cfg.DefaultAgents) != 0 || len(cfg.BannedAgents) != 0 || len(cfg.BannedGroups) != 0 {
+	if len(cfg.DefaultAgents) != 0 || len(cfg.DefaultProfiles) != 0 || len(cfg.Bindings) != 0 ||
+		len(cfg.BannedAgents) != 0 || len(cfg.BannedGroups) != 0 {
 		t.Fatalf("empty split_config = %+v", cfg)
 	}
 }
