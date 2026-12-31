@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "用 AI 追加子 issue",
+    "createEpic": "用 AI 建立史詩",
+    "createMainIssue": "用 AI 建立主 issue",
+    "createStory": "用 AI 建立故事"
+  },
+  "fix": {
+    "baseline": "前往基線",
+    "handover": "前往交接",
+    "review": "前往評審",
+    "template": "前往範本"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "請先確認基線。",
+    "BASELINE_CHANGED": "基線已變更，請重新整理後重新審閱。",
+    "HANDOVER_PENDING": "交接尚未接受。",
+    "ROLE_UNMAPPED": "所需角色暫無可用成員。",
+    "SOLUTION_REQUIRED": "請先選擇方案版本。",
+    "FORBIDDEN": "你沒有拆分該來源的權限。",
+    "NOT_FOUND": "該來源已不存在。",
+    "REVIEW_PENDING": "來源尚未通過評審。",
+    "GENERIC": "該來源暫不支援拆分。",
+    "alreadyLinked": "此來源已關聯到其他物件。",
+    "archived": "來源已封存，無法拆分。",
+    "baselineChanged": "基線已變更，請查看最新基線後重試。",
+    "baselineRequired": "請先選擇並確認基線，再進行拆分。",
+    "generic": "此來源目前不符合拆分條件。",
+    "handoverPending": "仍有交接未完成，請先完成或接受交接。",
+    "notRdAllowedState": "此來源尚未完成評審，暫不能進入研發。",
+    "notRdAllowedTemplate": "此範本未開放研發，請先在範本中開啟研發。",
+    "roleUnmapped": "必要角色尚未指派人員，請先分配角色後再拆分。",
+    "solutionRequired": "請先選擇方案，再進行拆分。"
+  },
   "title": "拆分與建立",
   "title_epic": "建立/拆分史詩",
   "title_story": "建立/拆分故事",
@@ -19,17 +52,6 @@
   "retry": "重試",
   "refresh": "重新整理",
   "blockers_title": "目前來源暫不能拆分",
-  "blocker": {
-    "BASELINE_REQUIRED": "請先確認基線。",
-    "BASELINE_CHANGED": "基線已變更，請重新整理後重新審閱。",
-    "HANDOVER_PENDING": "交接尚未接受。",
-    "ROLE_UNMAPPED": "所需角色暫無可用成員。",
-    "SOLUTION_REQUIRED": "請先選擇方案版本。",
-    "FORBIDDEN": "你沒有拆分該來源的權限。",
-    "NOT_FOUND": "該來源已不存在。",
-    "REVIEW_PENDING": "來源尚未通過評審。",
-    "GENERIC": "該來源暫不支援拆分。"
-  },
   "blocker_action_review": "開啟評審",
   "blocker_action_handover": "開啟交接",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "服務暫時不可用，可安全重試同一請求。",
     "NETWORK": "網路不可用，變更已保留以便復原。",
     "GENERIC": "操作失敗，請重試。"
+  },
+  "epics_section_title": "已關聯史詩",
+  "epics_empty": "該需求尚未關聯史詩。",
+  "epics_open": "開啟",
+  "epics_source_split": "拆分建立",
+  "epics_source_manual": "手動關聯",
+  "breadcrumb_requirements": "需求",
+  "epic_status": {
+    "draft": "草稿",
+    "active": "進行中",
+    "blocked": "已阻塞",
+    "done": "已完成",
+    "new": "未啟動"
   }
 }

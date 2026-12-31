@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "Add sub-issues with AI",
+    "createEpic": "Create epics with AI",
+    "createMainIssue": "Create main issue with AI",
+    "createStory": "Create stories with AI"
+  },
+  "fix": {
+    "baseline": "Go to baselines",
+    "handover": "Go to handovers",
+    "review": "Go to reviews",
+    "template": "Go to templates"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "A confirmed baseline is required first.",
+    "BASELINE_CHANGED": "The baseline changed. Refresh and review again.",
+    "HANDOVER_PENDING": "Handover acceptance is still pending.",
+    "ROLE_UNMAPPED": "A required role has no eligible member.",
+    "SOLUTION_REQUIRED": "Choose a solution version first.",
+    "FORBIDDEN": "You do not have permission to split this source.",
+    "NOT_FOUND": "This source is no longer available.",
+    "REVIEW_PENDING": "The source has not passed review yet.",
+    "GENERIC": "Splitting is not available for this source.",
+    "alreadyLinked": "This source is already linked to another item.",
+    "archived": "This source is archived and cannot be split.",
+    "baselineChanged": "The baseline changed. Review the latest baseline and try again.",
+    "baselineRequired": "Select and confirm a baseline before splitting.",
+    "generic": "This source is not eligible for splitting right now.",
+    "handoverPending": "A handover is still pending. Complete or accept it first.",
+    "notRdAllowedState": "This source has not completed review and cannot enter R&D yet.",
+    "notRdAllowedTemplate": "This template is not open for R&D. Enable R&D on the template first.",
+    "roleUnmapped": "A required role has no assignee. Assign the roles before splitting.",
+    "solutionRequired": "Select a solution before splitting."
+  },
   "title": "Split and create",
   "title_epic": "Create or split epics",
   "title_story": "Create or split stories",
@@ -19,17 +52,6 @@
   "retry": "Retry",
   "refresh": "Refresh",
   "blockers_title": "This source cannot be split yet",
-  "blocker": {
-    "BASELINE_REQUIRED": "A confirmed baseline is required first.",
-    "BASELINE_CHANGED": "The baseline changed. Refresh and review again.",
-    "HANDOVER_PENDING": "Handover acceptance is still pending.",
-    "ROLE_UNMAPPED": "A required role has no eligible member.",
-    "SOLUTION_REQUIRED": "Choose a solution version first.",
-    "FORBIDDEN": "You do not have permission to split this source.",
-    "NOT_FOUND": "This source is no longer available.",
-    "REVIEW_PENDING": "The source has not passed review yet.",
-    "GENERIC": "Splitting is not available for this source."
-  },
   "blocker_action_review": "Open review",
   "blocker_action_handover": "Open handover",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "The service is temporarily unavailable. Retry; the request is safe to replay.",
     "NETWORK": "Network unavailable. Changes were kept for recovery.",
     "GENERIC": "Something went wrong. Try again."
+  },
+  "epics_section_title": "Linked epics",
+  "epics_empty": "No epics are linked to this requirement yet.",
+  "epics_open": "Open",
+  "epics_source_split": "Split",
+  "epics_source_manual": "Linked",
+  "breadcrumb_requirements": "Requirements",
+  "epic_status": {
+    "draft": "Draft",
+    "active": "Active",
+    "blocked": "Blocked",
+    "done": "Done",
+    "new": "Not started"
   }
 }

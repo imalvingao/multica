@@ -364,7 +364,7 @@ describe("split tree diff and hashing", () => {
       node("s2", "story", "e1", { title: "Story renamed" }),
     ];
     const diff = buildSplitDiff(original, current, [
-      { kind: "story", id: "seed-1", title: "Story renamed" },
+      { kind: "story", id: "seed-1", title: "Story renamed", code: null, status: null, source: null },
     ]);
     expect(diff.counts).toEqual({ epic: 1, story: 2, issue: 1, sub_issue: 0 });
     expect(diff.total).toBe(4);

@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "AI로 하위 이슈 추가",
+    "createEpic": "AI로 에픽 만들기",
+    "createMainIssue": "AI로 메인 이슈 만들기",
+    "createStory": "AI로 스토리 만들기"
+  },
+  "fix": {
+    "baseline": "베이스라인으로",
+    "handover": "인계로",
+    "review": "검토로",
+    "template": "템플릿으로"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "먼저 베이스라인을 확정해야 합니다.",
+    "BASELINE_CHANGED": "베이스라인이 변경되었습니다. 새로고침 후 다시 검토하세요.",
+    "HANDOVER_PENDING": "인수인계 수락이 아직 대기 중입니다.",
+    "ROLE_UNMAPPED": "필요한 역할에 사용 가능한 멤버가 없습니다.",
+    "SOLUTION_REQUIRED": "먼저 솔루션 버전을 선택하세요.",
+    "FORBIDDEN": "이 원본을 분할할 권한이 없습니다.",
+    "NOT_FOUND": "이 원본은 더 이상 사용할 수 없습니다.",
+    "REVIEW_PENDING": "원본이 아직 검토를 통과하지 않았습니다.",
+    "GENERIC": "이 원본은 분할할 수 없습니다.",
+    "alreadyLinked": "이 소스는 이미 다른 항목에 연결되어 있습니다.",
+    "archived": "이 소스는 보관되어 있어 분할할 수 없습니다.",
+    "baselineChanged": "베이스라인이 변경되었습니다. 최신 베이스라인을 확인한 뒤 다시 시도하세요.",
+    "baselineRequired": "분할하기 전에 베이스라인을 선택하고 확인하세요.",
+    "generic": "이 소스는 현재 분할 조건을 충족하지 않습니다.",
+    "handoverPending": "아직 처리 중인 인계가 있습니다. 먼저 완료하거나 수락하세요.",
+    "notRdAllowedState": "이 소스는 검토를 완료하지 않아 아직 R&D로 넘어갈 수 없습니다.",
+    "notRdAllowedTemplate": "이 템플릿은 R&D에 열려 있지 않습니다. 먼저 템플릿에서 R&D를 활성화하세요.",
+    "roleUnmapped": "필수 역할에 담당자가 없습니다. 분할하기 전에 역할을 지정하세요.",
+    "solutionRequired": "분할하기 전에 솔루션을 선택하세요."
+  },
   "title": "분할 및 생성",
   "title_epic": "에픽 생성/분할",
   "title_story": "스토리 생성/분할",
@@ -19,17 +52,6 @@
   "retry": "다시 시도",
   "refresh": "새로고침",
   "blockers_title": "이 원본은 아직 분할할 수 없습니다",
-  "blocker": {
-    "BASELINE_REQUIRED": "먼저 베이스라인을 확정해야 합니다.",
-    "BASELINE_CHANGED": "베이스라인이 변경되었습니다. 새로고침 후 다시 검토하세요.",
-    "HANDOVER_PENDING": "인수인계 수락이 아직 대기 중입니다.",
-    "ROLE_UNMAPPED": "필요한 역할에 사용 가능한 멤버가 없습니다.",
-    "SOLUTION_REQUIRED": "먼저 솔루션 버전을 선택하세요.",
-    "FORBIDDEN": "이 원본을 분할할 권한이 없습니다.",
-    "NOT_FOUND": "이 원본은 더 이상 사용할 수 없습니다.",
-    "REVIEW_PENDING": "원본이 아직 검토를 통과하지 않았습니다.",
-    "GENERIC": "이 원본은 분할할 수 없습니다."
-  },
   "blocker_action_review": "검토 열기",
   "blocker_action_handover": "인수인계 열기",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "서비스를 일시적으로 사용할 수 없습니다. 안전하게 다시 시도할 수 있습니다.",
     "NETWORK": "네트워크를 사용할 수 없습니다. 변경 사항이 복구용으로 보관되었습니다.",
     "GENERIC": "문제가 발생했습니다. 다시 시도하세요."
+  },
+  "epics_section_title": "연결된 에픽",
+  "epics_empty": "이 요구사항에 아직 연결된 에픽이 없습니다.",
+  "epics_open": "열기",
+  "epics_source_split": "분할 생성",
+  "epics_source_manual": "수동 연결",
+  "breadcrumb_requirements": "요구사항",
+  "epic_status": {
+    "draft": "초안",
+    "active": "진행 중",
+    "blocked": "차단됨",
+    "done": "완료됨",
+    "new": "시작 전"
   }
 }

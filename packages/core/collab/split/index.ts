@@ -1,5 +1,6 @@
 export * from "./schema";
 export * from "./errors";
+export * from "./eligibility";
 export * from "./tree";
 export * from "./api";
 export * from "./context";

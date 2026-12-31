@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "用 AI 追加子 issue",
+    "createEpic": "用 AI 创建史诗",
+    "createMainIssue": "用 AI 创建主 issue",
+    "createStory": "用 AI 创建故事"
+  },
+  "fix": {
+    "baseline": "前往基线",
+    "handover": "前往交接",
+    "review": "前往评审",
+    "template": "前往模板"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "请先确认基线。",
+    "BASELINE_CHANGED": "基线已变化，请刷新后重新审阅。",
+    "HANDOVER_PENDING": "交接尚未接受。",
+    "ROLE_UNMAPPED": "所需角色暂无可用成员。",
+    "SOLUTION_REQUIRED": "请先选择方案版本。",
+    "FORBIDDEN": "你没有拆分该来源的权限。",
+    "NOT_FOUND": "该来源已不存在。",
+    "REVIEW_PENDING": "来源尚未通过评审。",
+    "GENERIC": "该来源暂不支持拆分。",
+    "alreadyLinked": "该来源已关联到其他对象。",
+    "archived": "来源已归档，无法拆分。",
+    "baselineChanged": "基线已变更，请查看最新基线后重试。",
+    "baselineRequired": "请先选择并确认基线，再进行拆分。",
+    "generic": "该来源当前不满足拆分条件。",
+    "handoverPending": "仍有交接未完成，请先完成或接受交接。",
+    "notRdAllowedState": "该来源尚未完成评审，暂不能进入研发。",
+    "notRdAllowedTemplate": "该模板未开放研发，请先在模板中开启研发。",
+    "roleUnmapped": "必需角色尚未指定人员，请先分配角色后再拆分。",
+    "solutionRequired": "请先选择方案，再进行拆分。"
+  },
   "title": "拆分与创建",
   "title_epic": "创建/拆分史诗",
   "title_story": "创建/拆分故事",
@@ -19,17 +52,6 @@
   "retry": "重试",
   "refresh": "刷新",
   "blockers_title": "当前来源暂不能拆分",
-  "blocker": {
-    "BASELINE_REQUIRED": "请先确认基线。",
-    "BASELINE_CHANGED": "基线已变化，请刷新后重新审阅。",
-    "HANDOVER_PENDING": "交接尚未接受。",
-    "ROLE_UNMAPPED": "所需角色暂无可用成员。",
-    "SOLUTION_REQUIRED": "请先选择方案版本。",
-    "FORBIDDEN": "你没有拆分该来源的权限。",
-    "NOT_FOUND": "该来源已不存在。",
-    "REVIEW_PENDING": "来源尚未通过评审。",
-    "GENERIC": "该来源暂不支持拆分。"
-  },
   "blocker_action_review": "打开评审",
   "blocker_action_handover": "打开交接",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "服务暂时不可用，可安全重试同一请求。",
     "NETWORK": "网络不可用，改动已保留以便恢复。",
     "GENERIC": "操作失败，请重试。"
+  },
+  "epics_section_title": "已关联史诗",
+  "epics_empty": "该需求尚未关联史诗。",
+  "epics_open": "打开",
+  "epics_source_split": "拆分创建",
+  "epics_source_manual": "手工关联",
+  "breadcrumb_requirements": "需求",
+  "epic_status": {
+    "draft": "草稿",
+    "active": "进行中",
+    "blocked": "已阻塞",
+    "done": "已完成",
+    "new": "未启动"
   }
 }

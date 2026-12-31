@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "Añadir subissues con IA",
+    "createEpic": "Crear épicas con IA",
+    "createMainIssue": "Crear issue principal con IA",
+    "createStory": "Crear historias con IA"
+  },
+  "fix": {
+    "baseline": "Ir a líneas base",
+    "handover": "Ir a traspasos",
+    "review": "Ir a revisiones",
+    "template": "Ir a plantillas"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "Primero confirma una línea base.",
+    "BASELINE_CHANGED": "La línea base cambió. Actualiza y revisa de nuevo.",
+    "HANDOVER_PENDING": "La aceptación del traspaso sigue pendiente.",
+    "ROLE_UNMAPPED": "Ningún miembro elegible para un rol requerido.",
+    "SOLUTION_REQUIRED": "Primero elige una versión de solución.",
+    "FORBIDDEN": "No tienes permiso para dividir este origen.",
+    "NOT_FOUND": "Este origen ya no está disponible.",
+    "REVIEW_PENDING": "El origen aún no ha pasado la revisión.",
+    "GENERIC": "La división no está disponible para este origen.",
+    "alreadyLinked": "Esta fuente ya está vinculada a otro elemento.",
+    "archived": "Esta fuente está archivada y no se puede dividir.",
+    "baselineChanged": "La línea base cambió. Revisa la línea base más reciente e inténtalo de nuevo.",
+    "baselineRequired": "Selecciona y confirma una línea base antes de dividir.",
+    "generic": "Esta fuente no cumple los requisitos para dividirse ahora mismo.",
+    "handoverPending": "Aún hay un traspaso pendiente. Complétalo o acéptalo primero.",
+    "notRdAllowedState": "Esta fuente no ha completado la revisión y aún no puede pasar a I+D.",
+    "notRdAllowedTemplate": "Esta plantilla no está abierta a I+D. Activa I+D en la plantilla primero.",
+    "roleUnmapped": "Un rol obligatorio no tiene responsable. Asigna los roles antes de dividir.",
+    "solutionRequired": "Selecciona una solución antes de dividir."
+  },
   "title": "Dividir y crear",
   "title_epic": "Crear o dividir épicas",
   "title_story": "Crear o dividir historias",
@@ -19,17 +52,6 @@
   "retry": "Reintentar",
   "refresh": "Actualizar",
   "blockers_title": "Este origen aún no se puede dividir",
-  "blocker": {
-    "BASELINE_REQUIRED": "Primero confirma una línea base.",
-    "BASELINE_CHANGED": "La línea base cambió. Actualiza y revisa de nuevo.",
-    "HANDOVER_PENDING": "La aceptación del traspaso sigue pendiente.",
-    "ROLE_UNMAPPED": "Ningún miembro elegible para un rol requerido.",
-    "SOLUTION_REQUIRED": "Primero elige una versión de solución.",
-    "FORBIDDEN": "No tienes permiso para dividir este origen.",
-    "NOT_FOUND": "Este origen ya no está disponible.",
-    "REVIEW_PENDING": "El origen aún no ha pasado la revisión.",
-    "GENERIC": "La división no está disponible para este origen."
-  },
   "blocker_action_review": "Abrir revisión",
   "blocker_action_handover": "Abrir traspaso",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "El servicio no está disponible temporalmente. Reintentar es seguro.",
     "NETWORK": "Red no disponible. Los cambios se conservaron para recuperación.",
     "GENERIC": "Algo salió mal. Inténtalo de nuevo."
+  },
+  "epics_section_title": "Épicas vinculadas",
+  "epics_empty": "Aún no hay épicas vinculadas a este requisito.",
+  "epics_open": "Abrir",
+  "epics_source_split": "División",
+  "epics_source_manual": "Vinculada",
+  "breadcrumb_requirements": "Requisitos",
+  "epic_status": {
+    "draft": "Borrador",
+    "active": "Activa",
+    "blocked": "Bloqueada",
+    "done": "Completada",
+    "new": "Sin iniciar"
   }
 }

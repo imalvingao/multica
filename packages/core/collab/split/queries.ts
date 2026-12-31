@@ -8,18 +8,24 @@ export { splitContextKey };
 export type { SplitQueryContext };
 
 export const splitKeys = {
-  all: () => ["collab-split"] as const,
+  /** Root for every split query; used to wipe all contexts on session exit. */
+  root: ["collab-split"] as const,
+  all: () => [...splitKeys.root] as const,
   context: (ctx: SplitQueryContext = {}) =>
-    ["collab-split", splitContextKey(ctx)] as const,
+    [...splitKeys.root, splitContextKey(ctx)] as const,
   options: (
     ctx: SplitQueryContext,
     kind: SplitSourceKind,
     id: string,
-  ) => [...splitKeys.context(ctx), "options", kind, id] as const,
+    existingPrimaryId?: string | null,
+  ) =>
+    [...splitKeys.context(ctx), "options", kind, id, existingPrimaryId ?? ""] as const,
   batch: (ctx: SplitQueryContext, batchId: string) =>
     [...splitKeys.context(ctx), "batch", batchId] as const,
   trace: (ctx: SplitQueryContext, kind: SplitSourceKind, id: string) =>
     [...splitKeys.context(ctx), "trace", kind, id] as const,
+  policy: (ctx: SplitQueryContext, templateId: string) =>
+    [...splitKeys.context(ctx), "policy", templateId] as const,
 };
 
 export const SPLIT_POLL_BASE_MS = 2_000;
@@ -45,10 +51,21 @@ export function splitOptionsQueryOptions(
   ctx: SplitQueryContext,
   kind: SplitSourceKind,
   id: string,
+  options: { existingPrimaryId?: string | null } = {},
 ) {
   return queryOptions({
-    queryKey: splitKeys.options(ctx, kind, id),
-    queryFn: () => collabSplitApi.getOptions(kind, id, { tenantId: ctx.tenantId }),
+    queryKey: splitKeys.options(ctx, kind, id, options.existingPrimaryId),
+    queryFn: () =>
+      collabSplitApi.getOptions(kind, id, {
+        tenantId: ctx.tenantId,
+        existingPrimaryId: options.existingPrimaryId ?? undefined,
+        scope: {
+          scope_kind: ctx.projectId ? "project" : ctx.workspaceId ? "workspace" : "tenant",
+          tenant_id: ctx.tenantId ?? undefined,
+          workspace_id: ctx.workspaceId ?? undefined,
+          project_id: ctx.projectId ?? undefined,
+        },
+      }),
     enabled: !!kind && !!id,
     retry: false,
   });
@@ -87,8 +104,12 @@ export function useSplitOptions(
   ctx: SplitQueryContext,
   kind: SplitSourceKind,
   id: string,
+  options: { existingPrimaryId?: string | null; enabled?: boolean } = {},
 ) {
-  return useQuery(splitOptionsQueryOptions(ctx, kind, id));
+  return useQuery({
+    ...splitOptionsQueryOptions(ctx, kind, id, options),
+    enabled: (options.enabled ?? true) && !!kind && !!id,
+  });
 }
 
 export function useSplitBatch(
@@ -97,6 +118,18 @@ export function useSplitBatch(
   options?: { enabled?: boolean },
 ) {
   return useQuery(splitBatchQueryOptions(ctx, batchId, options));
+}
+
+export function useSplitTrace(
+  ctx: SplitQueryContext,
+  kind: SplitSourceKind,
+  id: string,
+  options: { enabled?: boolean } = {},
+) {
+  return useQuery({
+    ...splitTraceQueryOptions(ctx, kind, id),
+    enabled: (options.enabled ?? true) && !!kind && !!id,
+  });
 }
 
 /**
@@ -138,6 +171,15 @@ export function clearSplitCache(queryClient: QueryClient, ctx?: SplitQueryContex
   queryClient.removeQueries({
     queryKey: ctx ? splitKeys.context(ctx) : splitKeys.all(),
   });
+}
+
+/**
+ * Session teardown wipes every split query (options, batches, traces and
+ * policies) across all tenants, workspaces, projects and users, so the next
+ * person on this device cannot read the previous user's candidate trees.
+ */
+export function clearAllSplitCaches(queryClient: QueryClient): void {
+  queryClient.removeQueries({ queryKey: splitKeys.root });
 }
 
 /**

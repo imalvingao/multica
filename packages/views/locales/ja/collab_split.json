@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "AI でサブ issue を追加",
+    "createEpic": "AI でエピックを作成",
+    "createMainIssue": "AI でメイン issue を作成",
+    "createStory": "AI でストーリーを作成"
+  },
+  "fix": {
+    "baseline": "ベースラインへ",
+    "handover": "引き継ぎへ",
+    "review": "レビューへ",
+    "template": "テンプレートへ"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "先にベースラインを確定してください。",
+    "BASELINE_CHANGED": "ベースラインが変わりました。更新して再確認してください。",
+    "HANDOVER_PENDING": "引き継ぎの承認がまだです。",
+    "ROLE_UNMAPPED": "必要なロールに利用可能なメンバーがいません。",
+    "SOLUTION_REQUIRED": "先にソリューションのバージョンを選択してください。",
+    "FORBIDDEN": "このソースを分割する権限がありません。",
+    "NOT_FOUND": "このソースは利用できません。",
+    "REVIEW_PENDING": "ソースがまだレビューに合格していません。",
+    "GENERIC": "このソースは分割できません。",
+    "alreadyLinked": "このソースはすでに別の項目にリンクされています。",
+    "archived": "このソースはアーカイブされているため分割できません。",
+    "baselineChanged": "ベースラインが変更されました。最新のベースラインを確認して再試行してください。",
+    "baselineRequired": "分割する前にベースラインを選択して確認してください。",
+    "generic": "このソースは現在分割の条件を満たしていません。",
+    "handoverPending": "引き継ぎがまだ保留中です。先に完了または承認してください。",
+    "notRdAllowedState": "このソースはレビューが完了していないため、まだ R&D に進めません。",
+    "notRdAllowedTemplate": "このテンプレートは R&D に開放されていません。先にテンプレートで R&D を有効にしてください。",
+    "roleUnmapped": "必須ロールに担当者がいません。分割する前にロールを割り当ててください。",
+    "solutionRequired": "分割する前にソリューションを選択してください。"
+  },
   "title": "分割と作成",
   "title_epic": "エピックを作成/分割",
   "title_story": "ストーリーを作成/分割",
@@ -19,17 +52,6 @@
   "retry": "再試行",
   "refresh": "更新",
   "blockers_title": "このソースはまだ分割できません",
-  "blocker": {
-    "BASELINE_REQUIRED": "先にベースラインを確定してください。",
-    "BASELINE_CHANGED": "ベースラインが変わりました。更新して再確認してください。",
-    "HANDOVER_PENDING": "引き継ぎの承認がまだです。",
-    "ROLE_UNMAPPED": "必要なロールに利用可能なメンバーがいません。",
-    "SOLUTION_REQUIRED": "先にソリューションのバージョンを選択してください。",
-    "FORBIDDEN": "このソースを分割する権限がありません。",
-    "NOT_FOUND": "このソースは利用できません。",
-    "REVIEW_PENDING": "ソースがまだレビューに合格していません。",
-    "GENERIC": "このソースは分割できません。"
-  },
   "blocker_action_review": "レビューを開く",
   "blocker_action_handover": "引き継ぎを開く",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "サービスが一時的に利用できません。安全に再試行できます。",
     "NETWORK": "ネットワークが利用できません。変更は復旧用に保持されました。",
     "GENERIC": "問題が発生しました。再試行してください。"
+  },
+  "epics_section_title": "関連エピック",
+  "epics_empty": "この要件にはまだエピックが関連付けられていません。",
+  "epics_open": "開く",
+  "epics_source_split": "分割作成",
+  "epics_source_manual": "手動関連付け",
+  "breadcrumb_requirements": "要件",
+  "epic_status": {
+    "draft": "下書き",
+    "active": "進行中",
+    "blocked": "ブロック",
+    "done": "完了",
+    "new": "未開始"
   }
 }

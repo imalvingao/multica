@@ -1,4 +1,37 @@
 {
+  "entry": {
+    "appendSubIssues": "Ajouter des sous-tickets avec l'IA",
+    "createEpic": "Créer des épopées avec l'IA",
+    "createMainIssue": "Créer le ticket principal avec l'IA",
+    "createStory": "Créer des histoires avec l'IA"
+  },
+  "fix": {
+    "baseline": "Aller aux références",
+    "handover": "Aller aux passations",
+    "review": "Aller aux revues",
+    "template": "Aller aux modèles"
+  },
+  "blocker": {
+    "BASELINE_REQUIRED": "Confirmez d'abord une référence.",
+    "BASELINE_CHANGED": "La référence a changé. Actualisez et vérifiez à nouveau.",
+    "HANDOVER_PENDING": "L'acceptation de la passation est encore en attente.",
+    "ROLE_UNMAPPED": "Aucun membre éligible pour un rôle requis.",
+    "SOLUTION_REQUIRED": "Choisissez d'abord une version de solution.",
+    "FORBIDDEN": "Vous n'avez pas la permission de découper cette source.",
+    "NOT_FOUND": "Cette source n'est plus disponible.",
+    "REVIEW_PENDING": "La source n'a pas encore passé la revue.",
+    "GENERIC": "Le découpage n'est pas disponible pour cette source.",
+    "alreadyLinked": "Cette source est déjà liée à un autre élément.",
+    "archived": "Cette source est archivée et ne peut pas être découpée.",
+    "baselineChanged": "La référence a changé. Consultez la dernière référence et réessayez.",
+    "baselineRequired": "Sélectionnez et confirmez une référence avant de découper.",
+    "generic": "Cette source ne remplit pas les conditions requises pour le découpage pour le moment.",
+    "handoverPending": "Une passation est encore en attente. Terminez-la ou acceptez-la d'abord.",
+    "notRdAllowedState": "Cette source n'a pas terminé la revue et ne peut pas encore entrer en R&D.",
+    "notRdAllowedTemplate": "Ce modèle n'est pas ouvert à la R&D. Activez la R&D sur le modèle d'abord.",
+    "roleUnmapped": "Un rôle requis n'a pas de titulaire. Attribuez les rôles avant de découper.",
+    "solutionRequired": "Sélectionnez une solution avant de découper."
+  },
   "title": "Découper et créer",
   "title_epic": "Créer ou découper des épopées",
   "title_story": "Créer ou découper des histoires",
@@ -19,17 +52,6 @@
   "retry": "Réessayer",
   "refresh": "Actualiser",
   "blockers_title": "Cette source ne peut pas encore être découpée",
-  "blocker": {
-    "BASELINE_REQUIRED": "Confirmez d'abord une référence.",
-    "BASELINE_CHANGED": "La référence a changé. Actualisez et vérifiez à nouveau.",
-    "HANDOVER_PENDING": "L'acceptation de la passation est encore en attente.",
-    "ROLE_UNMAPPED": "Aucun membre éligible pour un rôle requis.",
-    "SOLUTION_REQUIRED": "Choisissez d'abord une version de solution.",
-    "FORBIDDEN": "Vous n'avez pas la permission de découper cette source.",
-    "NOT_FOUND": "Cette source n'est plus disponible.",
-    "REVIEW_PENDING": "La source n'a pas encore passé la revue.",
-    "GENERIC": "Le découpage n'est pas disponible pour cette source."
-  },
   "blocker_action_review": "Ouvrir la revue",
   "blocker_action_handover": "Ouvrir la passation",
   "kind": {
@@ -220,5 +242,18 @@
     "PORT_UNAVAILABLE": "Le service est temporairement indisponible. La nouvelle tentative est sans risque.",
     "NETWORK": "Réseau indisponible. Les modifications ont été conservées pour récupération.",
     "GENERIC": "Une erreur est survenue. Réessayez."
+  },
+  "epics_section_title": "Épopées liées",
+  "epics_empty": "Aucune épopée n'est encore liée à cette exigence.",
+  "epics_open": "Ouvrir",
+  "epics_source_split": "Division",
+  "epics_source_manual": "Liée",
+  "breadcrumb_requirements": "Exigences",
+  "epic_status": {
+    "draft": "Brouillon",
+    "active": "Active",
+    "blocked": "Bloquée",
+    "done": "Terminée",
+    "new": "Non démarrée"
   }
 }

@@ -181,6 +181,9 @@ export const SplitExistingItemSchema = z.object({
   kind: SplitKindSchema,
   id: stringWithDefault(),
   title: stringWithDefault(),
+  code: nullableString,
+  status: nullableString,
+  source: nullableString,
 });
 
 export const SplitOptionsSchema = z.object({
@@ -270,6 +273,17 @@ export interface SplitTreeInput {
   nodes: SplitNode[];
   steps: SplitStep[];
   include_children: boolean;
+}
+
+/** Options passed when a split entry point opens the shared side panel. */
+export interface SplitPanelTarget {
+  kind: SplitSourceKind;
+  id: string;
+  title?: string | null;
+  code?: string | null;
+  projectId?: string | null;
+  baselineId?: string | null;
+  existingPrimary?: { id: string; title?: string | null; code?: string | null } | null;
 }
 
 export function emptySplitNodeFields(): SplitNodeFields {

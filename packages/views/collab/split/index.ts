@@ -3,3 +3,7 @@ export * from "./tree-editor";
 export * from "./diff-preview";
 export * from "./offline-recovery";
 export * from "./split-sidebar";
+export * from "./context";
+export * from "./messages";
+export * from "./split-entry-button";
+export * from "./requirement-split-section";

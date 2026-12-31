@@ -927,6 +927,69 @@ describe("CollabRequirementDetailPage", () => {
     expect(await screen.findByText("Access denied")).toBeVisible();
   });
 
+  it("mounts the split entry and linked epic list on the requirement page", async () => {
+    server = installDetailServer({
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === "/api/collab/v1/split/options") {
+          return {
+            body: {
+              allowed: true,
+              blockers: [],
+              source_rev: 3,
+              baseline_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              snapshot_hash: "snap-page",
+              steps: [{ kind: "epic", default_agent_id: null, manual_allowed: true }],
+              existing: [],
+              policy_rev: 0,
+            },
+          };
+        }
+        if (request.method === "GET" && request.url.pathname === "/api/collab/v1/split/trace") {
+          return {
+            body: {
+              nodes: [
+                {
+                  kind: "epic",
+                  id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  code: "EP-42",
+                  title: "Filtering epic",
+                  rev: 1,
+                  status: "active",
+                  url: "",
+                },
+              ],
+              edges: [
+                {
+                  from: TEST_IDS.requirement,
+                  to: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  type: "split",
+                  primary: true,
+                },
+              ],
+              progress: { value: "", updated_at: null, sync_status: "" },
+              next_cursor: "",
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    expect(await screen.findByTestId("requirement-split-section")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Create epics with AI" })).toBeEnabled();
+    const item = await screen.findByTestId("requirement-epic-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+    expect(within(item).getByTestId("epic-code").textContent).toBe("EP-42");
+    expect(within(item).getByTestId("epic-title").textContent).toBe("Filtering epic");
+    expect(within(item).getByTestId("epic-status").textContent).toBe("Active");
+    expect(within(item).getByTestId("epic-source").textContent).toBe("Split");
+    expect(within(item).getByTestId("epic-open")).toHaveAttribute(
+      "href",
+      "/acme/collab/epics/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+    );
+  });
+
   it("offers retry when loading the requirement fails", async () => {
     const user = userEvent.setup();
     server = installDetailServer({

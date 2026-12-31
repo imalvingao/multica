@@ -32,6 +32,17 @@ export interface SplitRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface SplitOptionsRequestOptions extends SplitRequestOptions {
+  existingPrimaryId?: string | null;
+  /** Explicit scope query carried on the options read (§3.3). */
+  scope?: {
+    scope_kind?: string;
+    tenant_id?: string;
+    workspace_id?: string;
+    project_id?: string;
+  } | null;
+}
+
 export interface SplitWriteOptions extends SplitRequestOptions {
   idempotencyKey?: string;
 }
@@ -151,10 +162,18 @@ export const collabSplitApi = {
   async getOptions(
     kind: SplitSourceKind,
     id: string,
-    options?: SplitRequestOptions,
+    options?: SplitOptionsRequestOptions,
   ): Promise<SplitOptions> {
     const raw = await api.request(
-      withQuery(`${COLLAB_SPLIT_API_PREFIX}/options`, { kind, id }),
+      withQuery(`${COLLAB_SPLIT_API_PREFIX}/options`, {
+        kind,
+        id,
+        existing_primary_id: options?.existingPrimaryId ?? undefined,
+        scope_kind: options?.scope?.scope_kind,
+        tenant_id: options?.scope?.tenant_id ?? options?.tenantId ?? undefined,
+        workspace_id: options?.scope?.workspace_id,
+        project_id: options?.scope?.project_id,
+      }),
       { signal: options?.signal, headers: readHeaders(options?.tenantId) },
     );
     return parseRead(
