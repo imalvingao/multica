@@ -26,7 +26,24 @@ type restrictedRuntimeState struct {
 type restrictedActiveExecution struct {
 	runtimeID string
 	cancel    context.CancelCauseFunc
+	// cancelled, cause and committed are guarded by Daemon.restrictedMu. The
+	// commit/cancel decision is made under that lock so a terminal callback can
+	// never race with revocation or server-side cancellation.
+	cancelled bool
+	cause     error
+	committed bool
 }
+
+type restrictedCommitDecision int
+
+const (
+	restrictedCommitAllowed restrictedCommitDecision = iota
+	restrictedCommitCancelled
+	restrictedCommitUnavailable
+	restrictedCommitTimeout
+)
+
+const defaultRestrictedRegistryWatchInterval = 250 * time.Millisecond
 
 func (d *Daemon) restrictedRegistryPath() string {
 	if d == nil {
@@ -76,7 +93,7 @@ func (d *Daemon) refreshRestrictedCapabilities() restrictedRegistrySnapshot {
 				Eligible:    eligible,
 				Confirmed:   false,
 			}
-			cancels = append(cancels, d.activeRestrictedCancelsForRuntimeLocked(id)...)
+			cancels = append(cancels, d.cancelActiveRestrictedForRuntimeLocked(id)...)
 		}
 	}
 	for id, st := range d.restrictedStates {
@@ -90,7 +107,7 @@ func (d *Daemon) refreshRestrictedCapabilities() restrictedRegistrySnapshot {
 				Eligible:    false,
 				Confirmed:   false,
 			}
-			cancels = append(cancels, d.activeRestrictedCancelsForRuntimeLocked(id)...)
+			cancels = append(cancels, d.cancelActiveRestrictedForRuntimeLocked(id)...)
 		}
 	}
 	d.restrictedMu.Unlock()
@@ -100,14 +117,66 @@ func (d *Daemon) refreshRestrictedCapabilities() restrictedRegistrySnapshot {
 	return snap
 }
 
-func (d *Daemon) activeRestrictedCancelsForRuntimeLocked(runtimeID string) []context.CancelCauseFunc {
+func markRestrictedActiveCancelledLocked(active *restrictedActiveExecution, cause error) (context.CancelCauseFunc, bool) {
+	if active == nil || active.cancelled || active.committed {
+		return nil, false
+	}
+	active.cancelled = true
+	active.cause = cause
+	return active.cancel, true
+}
+
+// cancelActiveRestrictedForRuntimeLocked marks every non-committed active
+// execution for the runtime as cancelled while restrictedMu is held. The
+// returned cancel functions must be invoked after unlocking.
+func (d *Daemon) cancelActiveRestrictedForRuntimeLocked(runtimeID string) []context.CancelCauseFunc {
 	var cancels []context.CancelCauseFunc
 	for _, active := range d.restrictedActive {
-		if active != nil && active.runtimeID == runtimeID {
-			cancels = append(cancels, active.cancel)
+		if active == nil || active.runtimeID != runtimeID {
+			continue
+		}
+		if cancel, ok := markRestrictedActiveCancelledLocked(active, errRestrictedCapabilityLost); ok {
+			cancels = append(cancels, cancel)
 		}
 	}
 	return cancels
+}
+
+func (d *Daemon) cancelRestrictedActive(taskID string, active *restrictedActiveExecution, cause error) {
+	d.restrictedMu.Lock()
+	var cancel context.CancelCauseFunc
+	if cur, ok := d.restrictedActive[taskID]; ok && cur == active {
+		cancel, _ = markRestrictedActiveCancelledLocked(active, cause)
+	}
+	d.restrictedMu.Unlock()
+	if cancel != nil {
+		cancel(cause)
+	}
+}
+
+// watchRestrictedRegistryChanges re-probes the registry while a restricted
+// execution is in flight. Revocation therefore does not depend on a later
+// registration, reconnect or claim: a removed/changed module or a generation
+// bump interrupts the active instance promptly even when every task slot is
+// busy and no further claim runs.
+func (d *Daemon) watchRestrictedRegistryChanges(ctx context.Context) {
+	if strings.TrimSpace(d.restrictedRegistryPath()) == "" {
+		return
+	}
+	interval := d.restrictedWatchInterval
+	if interval <= 0 {
+		interval = defaultRestrictedRegistryWatchInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			d.refreshRestrictedCapabilities()
+		}
+	}
 }
 
 func (d *Daemon) existingRuntimeIDForEntry(provider, profileID string) string {
@@ -185,7 +254,7 @@ func (d *Daemon) confirmRestrictedRegistration(snap restrictedRegistrySnapshot, 
 			Confirmed:   eligible,
 		}
 		if hadOld && old.Confirmed && (!next.Confirmed || old.Generation != next.Generation || old.Fingerprint != next.Fingerprint) {
-			cancels = append(cancels, d.activeRestrictedCancelsForRuntimeLocked(rt.ID)...)
+			cancels = append(cancels, d.cancelActiveRestrictedForRuntimeLocked(rt.ID)...)
 		}
 		d.restrictedStates[rt.ID] = next
 	}
@@ -248,7 +317,7 @@ func (d *Daemon) revokeRestrictedRuntime(runtimeID string, cause error) {
 	st.Eligible = false
 	st.Confirmed = false
 	d.restrictedStates[runtimeID] = st
-	cancels = append(cancels, d.activeRestrictedCancelsForRuntimeLocked(runtimeID)...)
+	cancels = append(cancels, d.cancelActiveRestrictedForRuntimeLocked(runtimeID)...)
 	d.restrictedMu.Unlock()
 	for _, cancel := range cancels {
 		cancel(cause)
@@ -303,9 +372,88 @@ func (d *Daemon) failRestrictedTask(ctx context.Context, task Task, rc *restrict
 		failureReason: failureReason,
 	}); err != nil {
 		d.restrictedLogger().Warn("restricted split failure callback failed",
-			"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", "callback_failed")
+			"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", restrictedReasonCallbackFailed)
 	}
 	d.logRestrictedAudit(reason, task, rc, generation, digest, started)
+}
+
+func classifyRestrictedCommitCause(cause error) restrictedCommitDecision {
+	switch {
+	case cause == nil:
+		return restrictedCommitAllowed
+	case errors.Is(cause, errRestrictedCapabilityLost):
+		return restrictedCommitUnavailable
+	case errors.Is(cause, errRestrictedTimeout), errors.Is(cause, context.DeadlineExceeded):
+		return restrictedCommitTimeout
+	default:
+		return restrictedCommitCancelled
+	}
+}
+
+// tryCommitRestrictedSuccess makes the terminal callback decision under
+// restrictedMu. A success is allowed only when the active execution has not
+// been cancelled by the server or by revocation, the runtime's capability is
+// still confirmed, and a fresh registry probe still matches the start-time
+// generation, configuration fingerprint, module binding and digest. Marking
+// the execution committed and revoking/cancelling are therefore mutually
+// exclusive.
+func (d *Daemon) tryCommitRestrictedSuccess(
+	task Task,
+	active *restrictedActiveExecution,
+	rt Runtime,
+	rc *restrictedContext,
+	mod restrictedVerifiedModule,
+	startGeneration string,
+	runCtx context.Context,
+	cancelledByPoll <-chan struct{},
+) restrictedCommitDecision {
+	select {
+	case <-cancelledByPoll:
+		// The watcher observed a server-side cancellation; apply it under the
+		// same lock below before deciding.
+	default:
+	}
+
+	d.restrictedMu.Lock()
+	defer d.restrictedMu.Unlock()
+
+	if cur, ok := d.restrictedActive[task.ID]; !ok || cur != active {
+		return restrictedCommitCancelled
+	}
+	if active.committed {
+		return restrictedCommitCancelled
+	}
+	if active.cancelled {
+		return classifyRestrictedCommitCause(active.cause)
+	}
+	select {
+	case <-cancelledByPoll:
+		_, _ = markRestrictedActiveCancelledLocked(active, errRestrictedTaskCancelled)
+		return restrictedCommitCancelled
+	default:
+	}
+	if decision := classifyRestrictedCommitCause(context.Cause(runCtx)); decision != restrictedCommitAllowed {
+		return decision
+	}
+
+	st, ok := d.restrictedStates[task.RuntimeID]
+	if !ok || !st.Eligible || !st.Confirmed || st.Generation != startGeneration {
+		return restrictedCommitUnavailable
+	}
+	fresh := loadRestrictedRegistrySnapshot(d.restrictedRegistryPath())
+	if !fresh.Usable || fresh.Generation == "" ||
+		fresh.Generation != startGeneration || fresh.Generation != st.Generation ||
+		fresh.Fingerprint != st.Fingerprint {
+		return restrictedCommitUnavailable
+	}
+	liveMod, ok := fresh.moduleFor(rt.Provider, rt.ProfileID, task.RuntimeID, task.AgentID, rc.EffectiveModel)
+	if !ok || liveMod.Digest != mod.Digest ||
+		!strings.EqualFold(liveMod.Spec.SHA256, mod.Spec.SHA256) ||
+		liveMod.Spec.Path != mod.Spec.Path {
+		return restrictedCommitUnavailable
+	}
+	active.committed = true
+	return restrictedCommitAllowed
 }
 
 // handleRestrictedTask executes one restricted split_candidate task without
@@ -360,6 +508,16 @@ func (d *Daemon) handleRestrictedTask(ctx context.Context, task Task, rt Runtime
 		d.failRestrictedTask(ctx, task, &rc, restrictedReasonContext, taskfailure.ReasonAgentUnknown.String(), snap.Generation, mod.Digest, started)
 		return
 	}
+	// Mark the claimed task running on the server before executing. The
+	// restricted path skips workdir/env/session preparation but still owns the
+	// ordinary dispatched -> running -> completed lifecycle, and the completion
+	// handler only transitions tasks that are running.
+	if _, err := d.client.StartTask(ctx, task); err != nil {
+		d.restrictedLogger().Warn("restricted split start failed",
+			"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", restrictedReasonUnavailable, "error", err)
+		d.failRestrictedTask(ctx, task, &rc, restrictedReasonUnavailable, taskfailure.ReasonAgentUnknown.String(), snap.Generation, mod.Digest, started)
+		return
+	}
 
 	pollInterval := d.cancelPollInterval
 	if pollInterval == 0 {
@@ -371,15 +529,19 @@ func (d *Daemon) handleRestrictedTask(ctx context.Context, task Task, rt Runtime
 	go func() {
 		select {
 		case <-cancelledByPoll:
-			cancel(errRestrictedTaskCancelled)
+			d.cancelRestrictedActive(task.ID, active, errRestrictedTaskCancelled)
 		case <-runCtx.Done():
 		}
 	}()
+	registryWatchCtx, stopRegistryWatch := context.WithCancel(runCtx)
+	defer stopRegistryWatch()
+	go d.watchRestrictedRegistryChanges(registryWatchCtx)
 
 	d.restrictedStarts.Add(1)
 	output, err := executeRestrictedModule(runCtx, mod, envelope)
-	stopWatch()
 	if err != nil {
+		stopWatch()
+		stopRegistryWatch()
 		cause := context.Cause(runCtx)
 		var sandboxErr *restrictedSandboxError
 		switch {
@@ -400,16 +562,39 @@ func (d *Daemon) handleRestrictedTask(ctx context.Context, task Task, rt Runtime
 		return
 	}
 	if err := validateRestrictedOutput(output, rc.Context.Step); err != nil {
+		stopWatch()
+		stopRegistryWatch()
 		d.failRestrictedTask(ctx, task, &rc, restrictedReasonInvalidOutput, taskfailure.ReasonAgentEmptyOrUnparseableOutput.String(), snap.Generation, mod.Digest, started)
 		return
 	}
-	if err := d.reportTerminalTask(ctx, terminalTaskReport{
-		kind:   terminalTaskReportComplete,
-		taskID: task.ID,
-		output: string(output),
-	}); err != nil {
-		d.restrictedLogger().Warn("restricted split complete callback failed",
-			"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", "callback_failed")
+	if d.restrictedBeforeCommitHook != nil {
+		d.restrictedBeforeCommitHook()
 	}
-	d.logRestrictedAudit("completed", task, &rc, snap.Generation, mod.Digest, started)
+	// Keep both watchers live through output validation and the pre-commit
+	// hook so a server cancellation or registry revocation arriving just
+	// before the commit decision still wins under restrictedMu.
+	decision := d.tryCommitRestrictedSuccess(task, active, rt, &rc, mod, snap.Generation, runCtx, cancelledByPoll)
+	stopWatch()
+	stopRegistryWatch()
+	switch decision {
+	case restrictedCommitAllowed:
+		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+			kind:   terminalTaskReportComplete,
+			taskID: task.ID,
+			output: string(output),
+		}); err != nil {
+			d.restrictedLogger().Warn("restricted split complete callback failed",
+				"task_id", task.ID, "runtime_id", task.RuntimeID, "reason", restrictedReasonCallbackFailed)
+			d.logRestrictedAudit(restrictedReasonCallbackFailed, task, &rc, snap.Generation, mod.Digest, started)
+			return
+		}
+		d.logRestrictedAudit("completed", task, &rc, snap.Generation, mod.Digest, started)
+	case restrictedCommitCancelled:
+		d.logRestrictedAudit(restrictedReasonCancelled, task, &rc, snap.Generation, mod.Digest, started)
+	case restrictedCommitTimeout:
+		d.failRestrictedTask(ctx, task, &rc, restrictedReasonTimeout, taskfailure.ReasonAgentTimeout.String(), snap.Generation, mod.Digest, started)
+	case restrictedCommitUnavailable:
+		d.revokeRestrictedRuntime(task.RuntimeID, errRestrictedCapabilityLost)
+		d.failRestrictedTask(ctx, task, &rc, restrictedReasonUnavailable, taskfailure.ReasonAgentUnknown.String(), snap.Generation, mod.Digest, started)
+	}
 }

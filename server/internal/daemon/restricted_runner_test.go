@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -551,6 +552,238 @@ func TestRestrictedRunnerCapabilityLossCancelsActiveExecution(t *testing.T) {
 	claims := srv.claimsCopy()
 	if strings.Contains(claims[len(claims)-1].Capabilities, protocol.DaemonCapabilitySplitRestrictedV1) {
 		t.Fatalf("claim after capability loss still advertised split: %#v", claims[len(claims)-1])
+	}
+}
+
+// The in-flight revocation path must not depend on a new claim, reconnect or
+// manual refresh. A single occupied slot whose registry generation changes or
+// whose module disappears must interrupt execution promptly, emit zero success
+// callbacks, withdraw the capability, and restore it only after the server
+// confirms a fresh registration.
+func TestRestrictedRunnerInFlightRevocationIndependentOfClaims(t *testing.T) {
+	cases := []string{"generation changed", "module file removed"}
+	for _, tc := range cases {
+		t.Run(tc, func(t *testing.T) {
+			mod := wasmTestModule{generateLoop: true, outputJSON: restrictedValidOutput("story")}
+			registryPath, spec := restrictedTestRegistryWithSpec(t, mod, 60000, 0)
+			originalBytes := mod.build()
+			srv := newRestrictedTestServer(t)
+			d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+			ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+			task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+			claimsBefore := len(srv.claimsCopy())
+			done := make(chan struct{})
+			go func() {
+				d.handleTask(context.Background(), task, nil)
+				close(done)
+			}()
+			waitForRestrictedCondition(t, 2*time.Second, func() bool { return d.restrictedStarts.Load() == 1 })
+			switch tc {
+			case "generation changed":
+				writeRestrictedRegistryFile(t, filepath.Dir(registryPath), "gen-2", spec)
+			case "module file removed":
+				if err := os.Remove(spec.Path); err != nil {
+					t.Fatalf("remove module file: %v", err)
+				}
+			}
+			// No d.refreshRestrictedCapabilities() and no subsequent claim:
+			// the in-flight watcher alone must observe the change.
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("in-flight revocation did not interrupt active execution promptly")
+			}
+			if d.restrictedStarts.Load() != 1 {
+				t.Fatalf("restricted starts = %d, want 1", d.restrictedStarts.Load())
+			}
+			if completes := srv.completesCopy(); len(completes) != 0 {
+				t.Fatalf("revoked in-flight execution produced completion callback: %#v", completes)
+			}
+			fails := srv.failsCopy()
+			if len(fails) != 1 || fails[0].FailureReason != taskfailure.ReasonAgentUnknown.String() ||
+				!strings.Contains(fails[0].Error, restrictedReasonUnavailable) {
+				t.Fatalf("in-flight revocation failure = %#v", fails)
+			}
+			if len(srv.claimsCopy()) != claimsBefore {
+				t.Fatalf("revocation triggered a claim refresh, claims before=%d after=%d", claimsBefore, len(srv.claimsCopy()))
+			}
+			if !strings.Contains(logs.String(), "reason="+restrictedReasonUnavailable) {
+				t.Fatalf("revocation audit log missing unavailable reason: %s", logs.String())
+			}
+			if strings.Contains(logs.String(), "reason=completed") {
+				t.Fatalf("revocation audit log reported completion: %s", logs.String())
+			}
+			if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+				t.Fatalf("capability was not withdrawn after revocation: %q", caps)
+			}
+			// Re-probing the restored registry alone must not restore the
+			// capability; only a server-confirmed registration does.
+			if tc == "module file removed" {
+				if err := os.WriteFile(spec.Path, originalBytes, 0o600); err != nil {
+					t.Fatalf("restore module file: %v", err)
+				}
+			}
+			d.refreshRestrictedCapabilities()
+			if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+				t.Fatalf("capability restored without registration confirmation: %q", caps)
+			}
+			registerRestrictedTestRuntimes(t, d, srv, "codex")
+			if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+				t.Fatalf("capability not restored after confirmed re-registration: %q", caps)
+			}
+			if _, err := d.claimTasksWSFirst(context.Background(), d.cfg.DaemonID, ids, 1); err != nil {
+				t.Fatalf("claim after re-registration: %v", err)
+			}
+			claims := srv.claimsCopy()
+			if !strings.Contains(claims[len(claims)-1].Capabilities, protocol.DaemonCapabilitySplitRestrictedV1) {
+				t.Fatalf("claim after confirmed re-registration omitted split: %#v", claims[len(claims)-1])
+			}
+		})
+	}
+}
+
+func TestRestrictedRunnerPreCommitRevocationAndCancellation(t *testing.T) {
+	t.Run("generation changed before commit", func(t *testing.T) {
+		mod := wasmTestModule{outputJSON: restrictedValidOutput("story")}
+		registryPath, spec := restrictedTestRegistry(t, mod, "codex", "model-a")
+		srv := newRestrictedTestServer(t)
+		d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+		ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+		d.restrictedBeforeCommitHook = func() {
+			writeRestrictedRegistryFile(t, filepath.Dir(registryPath), "gen-2", spec)
+		}
+		task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+		d.handleTask(context.Background(), task, nil)
+		if completes := srv.completesCopy(); len(completes) != 0 {
+			t.Fatalf("pre-commit generation change produced completion callback: %#v", completes)
+		}
+		fails := srv.failsCopy()
+		if len(fails) != 1 || fails[0].FailureReason != taskfailure.ReasonAgentUnknown.String() ||
+			!strings.Contains(fails[0].Error, restrictedReasonUnavailable) {
+			t.Fatalf("pre-commit generation change failure = %#v", fails)
+		}
+		if !strings.Contains(logs.String(), "reason="+restrictedReasonUnavailable) ||
+			strings.Contains(logs.String(), "reason=completed") {
+			t.Fatalf("pre-commit generation change audit log = %s", logs.String())
+		}
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability still advertised after pre-commit generation change: %q", caps)
+		}
+		d.refreshRestrictedCapabilities()
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability restored without registration confirmation: %q", caps)
+		}
+		registerRestrictedTestRuntimes(t, d, srv, "codex")
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability not restored after confirmed re-registration: %q", caps)
+		}
+	})
+
+	t.Run("runtime revoked before commit", func(t *testing.T) {
+		mod := wasmTestModule{outputJSON: restrictedValidOutput("story")}
+		registryPath, _ := restrictedTestRegistry(t, mod, "codex", "model-a")
+		srv := newRestrictedTestServer(t)
+		d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+		ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+		d.restrictedBeforeCommitHook = func() {
+			d.revokeRestrictedRuntime(ids[0], errRestrictedCapabilityLost)
+		}
+		task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+		d.handleTask(context.Background(), task, nil)
+		if completes := srv.completesCopy(); len(completes) != 0 {
+			t.Fatalf("pre-commit revocation produced completion callback: %#v", completes)
+		}
+		fails := srv.failsCopy()
+		if len(fails) != 1 || fails[0].FailureReason != taskfailure.ReasonAgentUnknown.String() ||
+			!strings.Contains(fails[0].Error, restrictedReasonUnavailable) {
+			t.Fatalf("pre-commit revocation failure = %#v", fails)
+		}
+		if !strings.Contains(logs.String(), "reason="+restrictedReasonUnavailable) ||
+			strings.Contains(logs.String(), "reason=completed") {
+			t.Fatalf("pre-commit revocation audit log = %s", logs.String())
+		}
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability still advertised after revocation: %q", caps)
+		}
+		d.refreshRestrictedCapabilities()
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability restored without registration confirmation: %q", caps)
+		}
+		registerRestrictedTestRuntimes(t, d, srv, "codex")
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("capability not restored after confirmed re-registration: %q", caps)
+		}
+	})
+
+	t.Run("server cancellation before commit", func(t *testing.T) {
+		mod := wasmTestModule{outputJSON: restrictedValidOutput("story")}
+		registryPath, _ := restrictedTestRegistry(t, mod, "codex", "model-a")
+		srv := newRestrictedTestServer(t)
+		var cancelTriggered atomic.Bool
+		srv.mu.Lock()
+		srv.statusFn = func(call int) string {
+			if cancelTriggered.Load() {
+				return "cancelled"
+			}
+			return "running"
+		}
+		srv.mu.Unlock()
+		d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+		ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+		task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+		taskID := task.ID
+		d.restrictedBeforeCommitHook = func() {
+			cancelTriggered.Store(true)
+			waitForRestrictedCondition(t, 2*time.Second, func() bool {
+				d.restrictedMu.Lock()
+				defer d.restrictedMu.Unlock()
+				active := d.restrictedActive[taskID]
+				return active != nil && active.cancelled
+			})
+		}
+		d.handleTask(context.Background(), task, nil)
+		if completes := srv.completesCopy(); len(completes) != 0 {
+			t.Fatalf("pre-commit cancellation produced completion callback: %#v", completes)
+		}
+		if fails := srv.failsCopy(); len(fails) != 0 {
+			t.Fatalf("pre-commit cancellation produced failure callback: %#v", fails)
+		}
+		if !strings.Contains(logs.String(), "reason="+restrictedReasonCancelled) ||
+			strings.Contains(logs.String(), "reason=completed") {
+			t.Fatalf("pre-commit cancellation audit log = %s", logs.String())
+		}
+		if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+			t.Fatalf("server cancellation wrongly revoked capability: %q", caps)
+		}
+	})
+}
+
+func TestRestrictedRunnerCallbackFailureAuditDistinct(t *testing.T) {
+	mod := wasmTestModule{outputJSON: restrictedValidOutput("story")}
+	registryPath, _ := restrictedTestRegistry(t, mod, "codex", "model-a")
+	srv := newRestrictedTestServer(t)
+	d, logs := newRestrictedTestDaemon(t, registryPath, srv)
+	ids := registerRestrictedTestRuntimes(t, d, srv, "codex")
+	d.terminalReportSend = func(ctx context.Context, report terminalTaskReport, schedule []time.Duration) error {
+		return errors.New("synthetic callback failure")
+	}
+	task := claimRestrictedTestTask(t, d, srv, ids[0], restrictedSplitTaskOptions{})
+	d.handleTask(context.Background(), task, nil)
+	if completes := srv.completesCopy(); len(completes) != 0 {
+		t.Fatalf("failed callback reached server: %#v", completes)
+	}
+	if fails := srv.failsCopy(); len(fails) != 0 {
+		t.Fatalf("failed completion callback produced failure callback: %#v", fails)
+	}
+	text := logs.String()
+	if !strings.Contains(text, "reason="+restrictedReasonCallbackFailed) {
+		t.Fatalf("callback failure audit missing distinct reason: %s", text)
+	}
+	if strings.Contains(text, "reason=completed") {
+		t.Fatalf("callback failure was logged as completed: %s", text)
+	}
+	if caps := strings.Join(d.restrictedClaimCapabilities(ids[0]), ","); !strings.Contains(caps, protocol.DaemonCapabilitySplitRestrictedV1) {
+		t.Fatalf("callback failure wrongly revoked capability: %q", caps)
 	}
 }
 

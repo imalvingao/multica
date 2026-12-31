@@ -12,12 +12,13 @@ import (
 )
 
 const (
-	restrictedReasonUnavailable   = "restricted_unavailable"
-	restrictedReasonContext       = "restricted_context"
-	restrictedReasonTrap          = "restricted_trap"
-	restrictedReasonInvalidOutput = collabv1.SplitAttemptErrorInvalidOutput
-	restrictedReasonTimeout       = collabv1.SplitAttemptErrorTimeout
-	restrictedReasonCancelled     = "restricted_cancelled"
+	restrictedReasonUnavailable    = "restricted_unavailable"
+	restrictedReasonContext        = "restricted_context"
+	restrictedReasonTrap           = "restricted_trap"
+	restrictedReasonInvalidOutput  = collabv1.SplitAttemptErrorInvalidOutput
+	restrictedReasonTimeout        = collabv1.SplitAttemptErrorTimeout
+	restrictedReasonCancelled      = "restricted_cancelled"
+	restrictedReasonCallbackFailed = "callback_failed"
 
 	restrictedMaxOutputBytes    = collabv1.SplitMaxPayloadBytes
 	restrictedMaxEnvelopeBytes  = collabv1.SplitMaxPayloadBytes + 1024

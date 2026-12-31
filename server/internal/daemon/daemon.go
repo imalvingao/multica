@@ -649,11 +649,13 @@ type Daemon struct {
 	// Restricted split execution (ARC-MUL-372 §3.4 D1) capability state and
 	// in-flight restricted attempts. Kept separate from ordinary workspaces so
 	// restricted tasks never enter the normal workdir/session/tool paths.
-	restrictedMu      sync.Mutex
-	restrictedStates  map[string]restrictedRuntimeState
-	restrictedActive  map[string]*restrictedActiveExecution
-	restrictedStarts  atomic.Int64
-	wsSplitAdvertised atomic.Bool
+	restrictedMu               sync.Mutex
+	restrictedStates           map[string]restrictedRuntimeState
+	restrictedActive           map[string]*restrictedActiveExecution
+	restrictedStarts           atomic.Int64
+	restrictedWatchInterval    time.Duration
+	restrictedBeforeCommitHook func()
+	wsSplitAdvertised          atomic.Bool
 	// profileLaunchSpecs maps a custom runtime profile_id -> the absolute
 	// executable path plus fixed launch args resolved for that profile
 	// (MUL-3284). Populated in registerRuntimesForWorkspace when a profile's

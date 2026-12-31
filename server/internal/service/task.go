@@ -9450,6 +9450,13 @@ func (s *TaskService) resolveTaskScopeWithQueries(ctx context.Context, q *db.Que
 		}
 		note(err)
 	}
+	// Restricted split candidate runs are issue-less and carry their workspace
+	// in the split_candidate context. The daemon still needs /start, /status,
+	// /complete and /fail authorized against that workspace so the ordinary
+	// task lifecycle and result handoff can run.
+	if sc, ok := ParseSplitCandidateContext(task); ok {
+		return TaskScope{WorkspaceID: sc.WorkspaceID}, nil
+	}
 	// Quick-create tasks have no issue / chat / autopilot link — workspace
 	// lives in the context JSONB. Returning "" here is what blocked
 	// requireDaemonTaskAccess (404 on /start, /progress, /complete, /fail

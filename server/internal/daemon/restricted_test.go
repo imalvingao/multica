@@ -352,6 +352,9 @@ func (s *restrictedTestServer) serveHTTP(w http.ResponseWriter, r *http.Request)
 		}
 		s.writeJSON(w, map[string]any{"task": json.RawMessage(task)})
 
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/daemon/tasks/") && strings.HasSuffix(path, "/start"):
+		s.writeJSON(w, map[string]any{})
+
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/daemon/tasks/") && strings.HasSuffix(path, "/complete"):
 		taskID := strings.TrimSuffix(strings.TrimPrefix(path, "/api/daemon/tasks/"), "/complete")
 		var body map[string]any
@@ -419,12 +422,13 @@ func newRestrictedTestDaemon(t *testing.T, registryPath string, srv *restrictedT
 			WorkspacesRoot:        t.TempDir(),
 			RestrictedModulesPath: registryPath,
 		},
-		client:             NewClient(srv.URL()),
-		logger:             slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		workspaces:         make(map[string]*workspaceState),
-		runtimeIndex:       make(map[string]Runtime),
-		wsRPC:              newWSRPCClient(2 * time.Second),
-		cancelPollInterval: 30 * time.Millisecond,
+		client:                  NewClient(srv.URL()),
+		logger:                  slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		workspaces:              make(map[string]*workspaceState),
+		runtimeIndex:            make(map[string]Runtime),
+		wsRPC:                   newWSRPCClient(2 * time.Second),
+		cancelPollInterval:      30 * time.Millisecond,
+		restrictedWatchInterval: 10 * time.Millisecond,
 	}
 	return d, logs
 }
