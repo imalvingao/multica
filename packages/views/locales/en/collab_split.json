@@ -3,7 +3,8 @@
     "appendSubIssues": "Add sub-issues with AI",
     "createEpic": "Create epics with AI",
     "createMainIssue": "Create main issue with AI",
-    "createStory": "Create stories with AI"
+    "createStory": "Create stories with AI",
+    "openPrimary": "Open main issue"
   },
   "fix": {
     "baseline": "Go to baselines",
@@ -58,7 +59,9 @@
     "epic": "Epic",
     "story": "Story",
     "issue": "Issue",
-    "sub_issue": "Sub-issue"
+    "sub_issue": "Sub-issue",
+    "solution": "Solution",
+    "run": "Run"
   },
   "status": {
     "draft": "Draft",
@@ -255,5 +258,12 @@
     "blocked": "Blocked",
     "done": "Done",
     "new": "Not started"
+  },
+  "sourceCard": {
+    "title": "Source trace",
+    "runReadOnly": "Read-only",
+    "relation": "Link",
+    "primary": "Primary link",
+    "version": "v{{rev}}"
   }
 }

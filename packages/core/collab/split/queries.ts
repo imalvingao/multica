@@ -1,7 +1,13 @@
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { collabSplitApi } from "./api";
 import { splitContextKey, type SplitQueryContext } from "./context";
-import { isSplitTerminalStatus, type SplitBatch, type SplitKind, type SplitSourceKind } from "./schema";
+import {
+  isSplitTerminalStatus,
+  type SplitBatch,
+  type SplitKind,
+  type SplitSourceKind,
+  type SplitTraceKind,
+} from "./schema";
 import { clearSplitOfflineDrafts } from "./offline";
 
 export { splitContextKey };
@@ -22,7 +28,7 @@ export const splitKeys = {
     [...splitKeys.context(ctx), "options", kind, id, existingPrimaryId ?? ""] as const,
   batch: (ctx: SplitQueryContext, batchId: string) =>
     [...splitKeys.context(ctx), "batch", batchId] as const,
-  trace: (ctx: SplitQueryContext, kind: SplitSourceKind, id: string) =>
+  trace: (ctx: SplitQueryContext, kind: SplitTraceKind, id: string) =>
     [...splitKeys.context(ctx), "trace", kind, id] as const,
   policy: (ctx: SplitQueryContext, templateId: string) =>
     [...splitKeys.context(ctx), "policy", templateId] as const,
@@ -88,7 +94,7 @@ export function splitBatchQueryOptions(
 
 export function splitTraceQueryOptions(
   ctx: SplitQueryContext,
-  kind: SplitSourceKind,
+  kind: SplitTraceKind,
   id: string,
   cursor?: string,
 ) {

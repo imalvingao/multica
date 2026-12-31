@@ -114,6 +114,8 @@ describe("clearClientSessionData", () => {
     queryClient.setQueryData(splitKeys.batch(ctxA, "batch-1"), { id: "batch-1", nodes: [] });
     queryClient.setQueryData(splitKeys.trace(ctxB, "story", "story-1"), { nodes: [] });
     queryClient.setQueryData(splitKeys.policy(ctxB, "tpl-1"), { rev: 1 });
+    queryClient.setQueryData(splitKeys.trace(ctxB, "issue", "issue-1"), { nodes: [] });
+    queryClient.setQueryData(splitKeys.options(ctxB, "story", "story-1", "issue-1"), { allowed: true });
     const removeSpy = vi.spyOn(queryClient, "removeQueries");
 
     clearClientSessionData(queryClient, storage);

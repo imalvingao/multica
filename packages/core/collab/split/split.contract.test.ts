@@ -91,6 +91,31 @@ describe("split.v1 API contract", () => {
     );
   });
 
+  it("returns story options for creating or appending a primary issue", async () => {
+    const fresh = await collabSplitApi.getOptions("story", SPLIT_FIXTURE_IDS.existingEpic);
+    expect(fresh.steps.map((step) => step.kind)).toEqual(["issue"]);
+    expect(fresh.existing).toEqual([]);
+    expect(server.requests[0]?.path).toBe(
+      `/api/collab/v1/split/options?kind=story&id=${SPLIT_FIXTURE_IDS.existingEpic}`,
+    );
+
+    const append = await collabSplitApi.getOptions("story", SPLIT_FIXTURE_IDS.existingEpic, {
+      existingPrimaryId: SPLIT_FIXTURE_IDS.traceIssue,
+    });
+    expect(append.steps.map((step) => step.kind)).toEqual(["sub_issue"]);
+    expect(append.existing).toEqual([
+      {
+        kind: "issue",
+        id: SPLIT_FIXTURE_IDS.traceIssue,
+        title: "Existing primary issue",
+      },
+    ]);
+    expect(server.requests[1]?.path).toBe(
+      `/api/collab/v1/split/options?kind=story&id=${SPLIT_FIXTURE_IDS.existingEpic}&existing_primary_id=${SPLIT_FIXTURE_IDS.traceIssue}`,
+    );
+    expect(server.requests.every((request) => request.method === "GET")).toBe(true);
+  });
+
   it("returns blockers and disabled eligibility untouched from the server", async () => {
     server.setOptions({
       allowed: false,
@@ -552,5 +577,17 @@ describe("split.v1 confirm contract (AC5)", () => {
     expect(trace.edges[0]?.primary).toBe(true);
     expect(trace.progress.value).toBe("in_progress");
     expect(trace.next_cursor).toBe("");
+  });
+
+  it("reads the reverse trace for an issue source", async () => {
+    const trace = await collabSplitApi.getTrace({
+      kind: "issue",
+      id: SPLIT_FIXTURE_IDS.traceIssue,
+    });
+    expect(trace.nodes.some((node) => node.kind === "requirement")).toBe(true);
+    expect(server.requests[0]?.path).toBe(
+      `/api/collab/v1/split/trace?kind=issue&id=${SPLIT_FIXTURE_IDS.traceIssue}`,
+    );
+    expect(server.requests.every((request) => request.method === "GET")).toBe(true);
   });
 });

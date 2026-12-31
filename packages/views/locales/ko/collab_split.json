@@ -3,7 +3,8 @@
     "appendSubIssues": "AI로 하위 이슈 추가",
     "createEpic": "AI로 에픽 만들기",
     "createMainIssue": "AI로 메인 이슈 만들기",
-    "createStory": "AI로 스토리 만들기"
+    "createStory": "AI로 스토리 만들기",
+    "openPrimary": "기본 issue 열기"
   },
   "fix": {
     "baseline": "베이스라인으로",
@@ -58,7 +59,9 @@
     "epic": "에픽",
     "story": "스토리",
     "issue": "주요 issue",
-    "sub_issue": "실행 하위 issue"
+    "sub_issue": "실행 하위 issue",
+    "solution": "솔루션",
+    "run": "실행"
   },
   "status": {
     "draft": "초안",
@@ -255,5 +258,12 @@
     "blocked": "차단됨",
     "done": "완료됨",
     "new": "시작 전"
+  },
+  "sourceCard": {
+    "title": "출처 추적",
+    "runReadOnly": "읽기 전용",
+    "relation": "연결",
+    "primary": "기본 연결",
+    "version": "v{{rev}}"
   }
 }

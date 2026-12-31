@@ -36,3 +36,10 @@ export function useSplitWorkspaceReady(): boolean {
   const workspace = useCurrentWorkspace();
   return !!slug && !!workspace?.id;
 }
+
+/**
+ * Alias kept for callers that name the cache-key context rather than the
+ * query context; both derive the same tenant/workspace/project/user/permission
+ * key so crossing contexts never reuses another context's candidate tree.
+ */
+export const useSplitCacheContext = useSplitQueryContext;

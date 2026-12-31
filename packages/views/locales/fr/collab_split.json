@@ -3,7 +3,8 @@
     "appendSubIssues": "Ajouter des sous-tickets avec l'IA",
     "createEpic": "Créer des épopées avec l'IA",
     "createMainIssue": "Créer le ticket principal avec l'IA",
-    "createStory": "Créer des histoires avec l'IA"
+    "createStory": "Créer des histoires avec l'IA",
+    "openPrimary": "Ouvrir l’issue principale"
   },
   "fix": {
     "baseline": "Aller aux références",
@@ -58,7 +59,9 @@
     "epic": "Épopée",
     "story": "Histoire",
     "issue": "Ticket principal",
-    "sub_issue": "Sous-ticket d'exécution"
+    "sub_issue": "Sous-ticket d'exécution",
+    "solution": "Solution",
+    "run": "Exécution"
   },
   "status": {
     "draft": "Brouillon",
@@ -255,5 +258,12 @@
     "blocked": "Bloquée",
     "done": "Terminée",
     "new": "Non démarrée"
+  },
+  "sourceCard": {
+    "title": "Traçabilité de la source",
+    "runReadOnly": "Lecture seule",
+    "relation": "Lien",
+    "primary": "Lien principal",
+    "version": "v{{rev}}"
   }
 }

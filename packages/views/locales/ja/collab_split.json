@@ -3,7 +3,8 @@
     "appendSubIssues": "AI でサブ issue を追加",
     "createEpic": "AI でエピックを作成",
     "createMainIssue": "AI でメイン issue を作成",
-    "createStory": "AI でストーリーを作成"
+    "createStory": "AI でストーリーを作成",
+    "openPrimary": "メイン issue を開く"
   },
   "fix": {
     "baseline": "ベースラインへ",
@@ -58,7 +59,9 @@
     "epic": "エピック",
     "story": "ストーリー",
     "issue": "主 issue",
-    "sub_issue": "実行サブ issue"
+    "sub_issue": "実行サブ issue",
+    "solution": "ソリューション",
+    "run": "実行"
   },
   "status": {
     "draft": "下書き",
@@ -255,5 +258,12 @@
     "blocked": "ブロック",
     "done": "完了",
     "new": "未開始"
+  },
+  "sourceCard": {
+    "title": "ソースの追跡",
+    "runReadOnly": "読み取り専用",
+    "relation": "リンク",
+    "primary": "主リンク",
+    "version": "v{{rev}}"
   }
 }

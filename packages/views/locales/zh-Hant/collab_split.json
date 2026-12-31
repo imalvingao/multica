@@ -3,7 +3,8 @@
     "appendSubIssues": "用 AI 追加子 issue",
     "createEpic": "用 AI 建立史詩",
     "createMainIssue": "用 AI 建立主 issue",
-    "createStory": "用 AI 建立故事"
+    "createStory": "用 AI 建立故事",
+    "openPrimary": "開啟主 issue"
   },
   "fix": {
     "baseline": "前往基線",
@@ -58,7 +59,9 @@
     "epic": "史詩",
     "story": "故事",
     "issue": "主 issue",
-    "sub_issue": "執行子單"
+    "sub_issue": "執行子單",
+    "solution": "方案",
+    "run": "執行"
   },
   "status": {
     "draft": "草稿",
@@ -255,5 +258,12 @@
     "blocked": "已阻塞",
     "done": "已完成",
     "new": "未啟動"
+  },
+  "sourceCard": {
+    "title": "來源追溯",
+    "runReadOnly": "唯讀",
+    "relation": "關聯",
+    "primary": "主關聯",
+    "version": "v{{rev}}"
   }
 }

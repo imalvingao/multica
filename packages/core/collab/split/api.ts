@@ -15,6 +15,7 @@ import {
   type SplitOptions,
   type SplitSourceKind,
   type SplitStep,
+  type SplitTraceKind,
   type SplitTrace,
   type SplitTreeInput,
 } from "./schema";
@@ -268,7 +269,7 @@ export const collabSplitApi = {
   },
 
   async getTrace(
-    params: { kind: SplitSourceKind; id: string; cursor?: string },
+    params: { kind: SplitTraceKind; id: string; cursor?: string },
     options?: SplitRequestOptions,
   ): Promise<SplitTrace> {
     const raw = await api.request(

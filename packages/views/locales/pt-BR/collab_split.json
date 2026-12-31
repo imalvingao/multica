@@ -3,7 +3,8 @@
     "appendSubIssues": "Adicionar subissues com IA",
     "createEpic": "Criar épicos com IA",
     "createMainIssue": "Criar issue principal com IA",
-    "createStory": "Criar histórias com IA"
+    "createStory": "Criar histórias com IA",
+    "openPrimary": "Abrir issue principal"
   },
   "fix": {
     "baseline": "Ir para linhas de base",
@@ -58,7 +59,9 @@
     "epic": "Épico",
     "story": "História",
     "issue": "Issue principal",
-    "sub_issue": "Sub-issue de execução"
+    "sub_issue": "Sub-issue de execução",
+    "solution": "Solução",
+    "run": "Execução"
   },
   "status": {
     "draft": "Rascunho",
@@ -255,5 +258,12 @@
     "blocked": "Bloqueado",
     "done": "Concluído",
     "new": "Não iniciado"
+  },
+  "sourceCard": {
+    "title": "Rastreabilidade da origem",
+    "runReadOnly": "Somente leitura",
+    "relation": "Vínculo",
+    "primary": "Vínculo principal",
+    "version": "v{{rev}}"
   }
 }

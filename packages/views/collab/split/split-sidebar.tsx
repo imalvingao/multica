@@ -207,7 +207,9 @@ export function SplitSidebarPanel({
     [],
   );
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
-  const [includeChildren, setIncludeChildren] = React.useState(includeChildrenProp ?? false);
+  const [includeChildren, setIncludeChildren] = React.useState(
+    includeChildrenProp ?? !!existingPrimaryId,
+  );
   const [draft, setDraft] = React.useState<SplitOfflineDraft | null>(null);
   const [restoredNotice, setRestoredNotice] = React.useState(false);
   const [discardedNotice, setDiscardedNotice] = React.useState(false);
@@ -230,7 +232,7 @@ export function SplitSidebarPanel({
     setConflictRefreshed(false);
   }, [batchIdProp]);
 
-  const optionsQuery = useSplitOptions(context, source.kind, source.id);
+  const optionsQuery = useSplitOptions(context, source.kind, source.id, existingPrimaryId);
   const options = optionsQuery.data;
   const batchQuery = useSplitBatch(context, batchId ?? "", { enabled: !!batchId });
   const batch = batchQuery.data ?? createdBatch;

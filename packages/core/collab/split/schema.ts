@@ -12,6 +12,10 @@ export type SplitKind = (typeof SPLIT_KINDS)[number];
 export const SPLIT_SOURCE_KINDS = ["requirement", "epic", "story"] as const;
 export type SplitSourceKind = (typeof SPLIT_SOURCE_KINDS)[number];
 
+/** Trace lookups also support an issue id for the issue detail source card. */
+export const SPLIT_TRACE_KINDS = ["requirement", "epic", "story", "issue"] as const;
+export type SplitTraceKind = (typeof SPLIT_TRACE_KINDS)[number];
+
 export const SPLIT_BATCH_STATUSES = [
   "draft",
   "generating",
@@ -261,6 +265,17 @@ export type SplitTraceEdge = z.infer<typeof SplitTraceEdgeSchema>;
 export type SplitTraceProgress = z.infer<typeof SplitTraceProgressSchema>;
 export type SplitTrace = z.infer<typeof SplitTraceSchema>;
 
+/** Options passed when a split entry point opens the shared side panel. */
+export interface SplitPanelTarget {
+  kind: SplitSourceKind;
+  id: string;
+  title?: string | null;
+  code?: string | null;
+  projectId?: string | null;
+  baselineId?: string | null;
+  existingPrimary?: { id: string; title?: string | null; code?: string | null } | null;
+}
+
 export interface SplitBatchCreateInput {
   source: SplitSource;
   snapshot_hash: string;
@@ -273,17 +288,6 @@ export interface SplitTreeInput {
   nodes: SplitNode[];
   steps: SplitStep[];
   include_children: boolean;
-}
-
-/** Options passed when a split entry point opens the shared side panel. */
-export interface SplitPanelTarget {
-  kind: SplitSourceKind;
-  id: string;
-  title?: string | null;
-  code?: string | null;
-  projectId?: string | null;
-  baselineId?: string | null;
-  existingPrimary?: { id: string; title?: string | null; code?: string | null } | null;
 }
 
 export function emptySplitNodeFields(): SplitNodeFields {

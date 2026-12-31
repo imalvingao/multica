@@ -3,6 +3,7 @@ import { splitErrorCode } from "./errors";
 import {
   SPLIT_KINDS,
   SPLIT_MAX_DEPTH,
+  SPLIT_TRACE_KINDS,
   SPLIT_MAX_NODES,
   SPLIT_SOURCE_KINDS,
   emptySplitBatch,
@@ -20,6 +21,7 @@ import {
   type SplitSourceKind,
   type SplitStep,
   type SplitTrace,
+  type SplitOptionsStep,
   type SplitViolation,
 } from "./schema";
 import {
@@ -568,6 +570,29 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
   const confirmInFlight = new Map<string, Promise<unknown>>();
 
   let options = buildDefaultOptions(config);
+  function optionsFor(
+    kind: string,
+    existingPrimaryId: string | null,
+  ): SplitOptions {
+    if (kind === "requirement") return options;
+    const append = kind === "story" && !!existingPrimaryId;
+    const fallbackSteps: SplitOptionsStep[] =
+      kind === "epic"
+        ? [
+            { kind: "story", default_agent_id: SPLIT_FIXTURE_IDS.agentStory, manual_allowed: true },
+            { kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true },
+          ]
+        : append
+          ? [{ kind: "sub_issue", default_agent_id: null, manual_allowed: true }]
+          : [{ kind: "issue", default_agent_id: SPLIT_FIXTURE_IDS.agentIssue, manual_allowed: true }];
+    return {
+      ...options,
+      steps: config.steps ?? fallbackSteps,
+      existing: append && existingPrimaryId
+        ? [{ kind: "issue", id: existingPrimaryId, title: "Existing primary issue" }]
+        : [],
+    };
+  }
   let offline = false;
   let failLastLink = 0;
   let confirmLatencyMs = config.confirmLatencyMs ?? 0;
@@ -1097,12 +1122,13 @@ export function createSplitMockServer(config: SplitMockOptions = {}): MockSplitS
         fail(400, "INVALID_FIELD", "kind is invalid", traceId, "kind");
       }
       if (!id) fail(400, "INVALID_FIELD", "id is required", traceId, "id");
-      return cloneJson(options);
+      const existingPrimaryId = url.searchParams.get("existing_primary_id");
+      return cloneJson(optionsFor(kind, existingPrimaryId));
     }
     if (method === "GET" && subPath === "/trace") {
       const kind = url.searchParams.get("kind");
       const id = url.searchParams.get("id");
-      if (!kind || !(SPLIT_SOURCE_KINDS as readonly string[]).includes(kind)) {
+      if (!kind || !(SPLIT_TRACE_KINDS as readonly string[]).includes(kind)) {
         fail(400, "INVALID_FIELD", "kind is invalid", traceId, "kind");
       }
       if (!id) fail(400, "INVALID_FIELD", "id is required", traceId, "id");
