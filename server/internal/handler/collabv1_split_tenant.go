@@ -51,6 +51,57 @@ func (h *Handler) modelAPIDeploymentPolicy() (modelapi.DeploymentPolicy, error) 
 	return modelapi.LoadDeploymentPolicyFromEnv()
 }
 
+// modelAPICompiledPolicyDigest returns the current deployment policy digest
+// used for controlled compilation on tenant config writes. An unavailable or
+// unready policy returns the empty string so the resolver keeps failing closed
+// until a valid policy is compiled.
+func (h *Handler) modelAPICompiledPolicyDigest() string {
+	policy, err := h.modelAPIDeploymentPolicy()
+	if err != nil || !policy.Ready() {
+		return ""
+	}
+	digest, err := modelapi.CompilePolicyDigest(policy)
+	if err != nil {
+		return ""
+	}
+	return digest
+}
+
+// legacySplitLLMLocalConfig returns the D7 legacy deployment config loader.
+// The legacy path reads only MULTICA_SPLIT_LLM_CONFIG_FILE and
+// MULTICA_SPLIT_LLM_CONFIG and is fenced on the authoritative deployment mode
+// marker: an unreadable or missing marker fails closed, and once tenant mode
+// commits (or scheduling is paused for a switch) the legacy config is never
+// read again even when tenant configuration is missing. Loading is lazy so a
+// closed deployment does not read legacy configuration at all.
+func (h *Handler) legacySplitLLMLocalConfig() func() (splitllm.Config, error) {
+	modeProvider := h.splitDeploymentModeProvider()
+	var loaded bool
+	var cfg splitllm.Config
+	var loadErr error
+	return func() (splitllm.Config, error) {
+		if modeProvider != nil {
+			state, modeErr := modeProvider.LoadDeploymentMode(context.Background())
+			if modeErr != nil || !state.LegacyReadable() {
+				return splitllm.Config{}, errors.New("splitllm: legacy deployment mode is closed")
+			}
+		}
+		if !loaded {
+			cfg, loadErr = splitllm.LoadFromEnv()
+			loaded = true
+		}
+		return cfg, loadErr
+	}
+}
+
+func (h *Handler) splitDeploymentModeProvider() modelapi.DeploymentModeProvider {
+	db := h.splitResolverDB()
+	if db == nil {
+		return nil
+	}
+	return modelapi.PGDeploymentModeProvider{DB: db}
+}
+
 // tenantSplitLLMWiring holds the tenant-mode resolver, listener and worker
 // dependencies. Missing or invalid deployment dependencies degrade to a
 // fail-closed resolver/gate; they never fall back to the legacy singleton.
@@ -88,6 +139,21 @@ func (h *Handler) buildTenantSplitLLMWiring(batches collabv1.SplitBatchStore) te
 		}
 	}
 	db := h.splitResolverDB()
+	modeProvider := h.splitDeploymentModeProvider()
+	if modeProvider != nil {
+		modeState, modeErr := modeProvider.LoadDeploymentMode(context.Background())
+		if modeErr != nil || !modeState.Found || modeState.Mode != modelapi.DeploymentModeTenant {
+			// A new instance in tenant mode must verify the committed primary
+			// database marker; a missing, unreadable or mismatched marker fails
+			// closed.
+			return tenantSplitLLMWiring{
+				resolver: collabv1.UnavailableSplitTenantResolver{Reason: string(modelapi.ReasonPolicyDenied)},
+				gate: &collabv1.ModelAPISplitTenantGate{
+					DB: h.splitResolverDB(), Batches: batches, DeploymentMode: modeProvider,
+				},
+			}
+		}
+	}
 	resolver := modelapi.NewResolver(modelapi.ResolverDeps{
 		DB:          db,
 		Policy:      policy,
@@ -96,15 +162,16 @@ func (h *Handler) buildTenantSplitLLMWiring(batches collabv1.SplitBatchStore) te
 		Now:         h.ModelAPINow,
 	})
 	return tenantSplitLLMWiring{
-		resolver: &collabv1.ModelAPITenantResolver{Resolver: resolver},
+		resolver: &collabv1.ModelAPITenantResolver{Resolver: resolver, DeploymentMode: modeProvider},
 		secrets:  catalog.SecretResolver(),
 		gate: &collabv1.ModelAPISplitTenantGate{
-			DB:          db,
-			Resolver:    resolver,
-			Secrets:     catalog,
-			LoadSecrets: h.modelAPISecretCatalog,
-			Batches:     batches,
-			Now:         h.ModelAPINow,
+			DB:             db,
+			Resolver:       resolver,
+			Secrets:        catalog,
+			LoadSecrets:    h.modelAPISecretCatalog,
+			Batches:        batches,
+			DeploymentMode: modeProvider,
+			Now:            h.ModelAPINow,
 		},
 		tenantModeLive: true,
 	}

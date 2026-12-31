@@ -1090,6 +1090,8 @@ func (s *esQueueSource) Claim(context.Context) (*splitllm.Job, error) {
 }
 
 func TestTenantSplitLLMWiringModeSelectionAndFailClosed(t *testing.T) {
+	gsProtectDeploymentState(t)
+	gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
 	now := time.Now().UTC().Truncate(time.Second)
 	env := esSetupGateEnv(t)
 	baseHandler := &Handler{DB: testPool, TxStarter: testPool}
@@ -1135,6 +1137,7 @@ func TestTenantSplitLLMWiringModeSelectionAndFailClosed(t *testing.T) {
 	})
 	t.Run("tenant mode with valid policy and catalog resolves", func(t *testing.T) {
 		t.Setenv(EnvSplitLLMMode, "tenant")
+		gsSetDeploymentMode(t, modelapi.DeploymentModeTenant, true, false)
 		policyRaw := esPolicyJSON(t, "production", true, esPolicyControlsAllDisabled(),
 			splitllm.Limits{MaxConcurrency: 4, MaxRequestsPerMinute: 60, MaxCostPerCallMicros: 15000},
 			[]string{env.tenantID}, []string{env.wsID},
@@ -1151,6 +1154,45 @@ func TestTenantSplitLLMWiringModeSelectionAndFailClosed(t *testing.T) {
 		if err != nil || !res.Policy.Available || !res.State.Enabled || !res.Config.Enabled || res.Config.BaseURL != env.baseURL {
 			t.Fatalf("tenant wiring resolution = %+v err=%v", res, err)
 		}
+	})
+	t.Run("tenant mode with legacy marker fails closed", func(t *testing.T) {
+		t.Setenv(EnvSplitLLMMode, "tenant")
+		gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
+		policyRaw := esPolicyJSON(t, "production", true, esPolicyControlsAllDisabled(),
+			splitllm.Limits{MaxConcurrency: 4, MaxRequestsPerMinute: 60, MaxCostPerCallMicros: 15000},
+			[]string{env.tenantID}, []string{env.wsID},
+			[]map[string]any{esTemplate("p1", "tpl-gate", 1, "gate template body")})
+		t.Setenv(modelapi.EnvModelAPIPolicyJSON, string(policyRaw))
+		t.Setenv(modelapi.EnvModelAPIPolicyFile, "")
+		t.Setenv(modelapi.EnvModelAPISecretRoot, env.fixture.root)
+		t.Setenv(modelapi.EnvModelAPISecretManifest, env.fixture.manifestPath)
+		wiring := baseHandler.buildTenantSplitLLMWiring(batches)
+		if wiring.tenantModeLive {
+			t.Fatal("legacy marker allowed tenant-mode wiring")
+		}
+		if _, err := wiring.gate.ResolveForJob(context.Background(), env.addBatch(t, 801, 1).job); err == nil {
+			t.Fatal("legacy marker tenant gate accepted a job")
+		}
+	})
+	t.Run("tenant mode with missing marker fails closed", func(t *testing.T) {
+		t.Setenv(EnvSplitLLMMode, "tenant")
+		gsDeleteDeploymentMode(t)
+		policyRaw := esPolicyJSON(t, "production", true, esPolicyControlsAllDisabled(),
+			splitllm.Limits{MaxConcurrency: 4, MaxRequestsPerMinute: 60, MaxCostPerCallMicros: 15000},
+			[]string{env.tenantID}, []string{env.wsID},
+			[]map[string]any{esTemplate("p1", "tpl-gate", 1, "gate template body")})
+		t.Setenv(modelapi.EnvModelAPIPolicyJSON, string(policyRaw))
+		t.Setenv(modelapi.EnvModelAPIPolicyFile, "")
+		t.Setenv(modelapi.EnvModelAPISecretRoot, env.fixture.root)
+		t.Setenv(modelapi.EnvModelAPISecretManifest, env.fixture.manifestPath)
+		wiring := baseHandler.buildTenantSplitLLMWiring(batches)
+		if wiring.tenantModeLive {
+			t.Fatal("missing marker allowed tenant-mode wiring")
+		}
+		if _, err := wiring.gate.ResolveForJob(context.Background(), env.addBatch(t, 801, 1).job); err == nil {
+			t.Fatal("missing marker tenant gate accepted a job")
+		}
+		gsSetDeploymentMode(t, modelapi.DeploymentModeLegacy, true, false)
 	})
 	t.Run("tenant mode missing catalog fails closed", func(t *testing.T) {
 		t.Setenv(EnvSplitLLMMode, "tenant")
