@@ -123,6 +123,37 @@ export const TenantModelApiViewSchema = z
 export type TenantModelApiView = z.infer<typeof TenantModelApiViewSchema>;
 
 /**
+ * Structural check for a full tenant projection returned by a write endpoint
+ * (`PUT T/secret` success returns the latest T, §3.2). Lenient parsing fills
+ * missing fields with safe defaults, so callers need this check before treating
+ * a 200 body as a confirmed latest projection and writing it to the cache.
+ */
+export function isTenantModelApiProjection(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const isCount = (item: unknown) =>
+    typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+  return (
+    typeof record.configured === "boolean" &&
+    isCount(record.rev) &&
+    isCount(record.generation) &&
+    typeof record.enabled === "boolean" &&
+    typeof record.base_url === "string" &&
+    typeof record.environment === "string" &&
+    typeof record.egress_permit === "boolean" &&
+    (record.limits === null ||
+      (typeof record.limits === "object" && !Array.isArray(record.limits))) &&
+    typeof record.default_profiles === "object" &&
+    record.default_profiles !== null &&
+    !Array.isArray(record.default_profiles) &&
+    Array.isArray(record.profiles) &&
+    typeof record.secret_configured === "boolean" &&
+    typeof record.available === "boolean" &&
+    (record.reason === null || typeof record.reason === "string")
+  );
+}
+
+/**
  * `GET /api/workspaces/{wid}/model-api` (workspace administrator projection):
  * the tenant projection minus secret availability and egress policy, only
  * enabled profiles, plus the workspace's per-step choices.
@@ -157,6 +188,87 @@ export const ModelApiErrorBodySchema = z
   })
   .loose();
 export type ModelApiErrorBody = z.infer<typeof ModelApiErrorBodySchema>;
+
+/** `PUT /api/tenants/{tid}/model-api` limits object (all positive). */
+export interface ModelApiLimitsInput {
+  max_concurrency: number;
+  max_requests_per_minute: number;
+  max_cost_per_call_micros: number;
+}
+
+/** One profile in the full-save payload (`P` in §3.2). */
+export interface ModelApiProfileInput {
+  id: string;
+  label: string;
+  model: string;
+  steps: string[];
+  enabled: boolean;
+  max_input_bytes: number;
+  max_output_tokens: number;
+  max_cost_per_call_micros: number;
+}
+
+/**
+ * `PUT /api/tenants/{tid}/model-api` full-save payload (§3.2):
+ * `{base_url, environment, egress_permit, limits, default_profiles, profiles}`.
+ * Profiles omitted from the list are soft-deleted by the server.
+ */
+export interface TenantModelApiSavePayload {
+  base_url: string;
+  environment: string;
+  egress_permit: boolean;
+  limits: ModelApiLimitsInput;
+  default_profiles: Record<string, string>;
+  profiles: ModelApiProfileInput[];
+}
+
+/** `PUT /api/tenants/{tid}/model-api/state` payload (§3.2). */
+export interface TenantModelApiStatePayload {
+  enabled: boolean;
+}
+
+/**
+ * `PUT /api/tenants/{tid}/model-api/secret` payload (§3.2/§3.3). The browser
+ * submits only the immutable version ID from the controlled credential
+ * handoff; provider secrets are never typed into or sent from the browser.
+ */
+export interface TenantModelApiSecretPayload {
+  version_id: string;
+}
+
+/** `POST /api/tenants/{tid}/model-api/test` payload (§3.2). */
+export interface TenantModelApiTestPayload {
+  profile_id: string;
+}
+
+/**
+ * Success body of `POST /api/tenants/{tid}/model-api/test` (§3.2):
+ * `{ok: true, latency_ms, request_id}`. Every field is required: missing or
+ * malformed fields fail parsing and fall back to a safe failure, so a damaged
+ * response never presents as a passing test (for example with 0 ms).
+ */
+export const ModelApiTestResultSchema = z
+  .object({
+    ok: z.preprocess(
+      (value) => (typeof value === "boolean" ? value : undefined),
+      z.boolean(),
+    ),
+    latency_ms: z.preprocess(
+      (value) =>
+        typeof value === "number" && Number.isFinite(value) ? value : undefined,
+      z.number().nonnegative(),
+    ),
+    request_id: z.preprocess(
+      (value) => (typeof value === "string" ? value : undefined),
+      z.string().min(1),
+    ),
+  })
+  .loose();
+export type ModelApiTestResult = z.infer<typeof ModelApiTestResultSchema>;
+
+export function emptyModelApiTestResult(): ModelApiTestResult {
+  return { ok: false, latency_ms: 0, request_id: "" };
+}
 
 export function emptyTenantModelApiView(): TenantModelApiView {
   return {
