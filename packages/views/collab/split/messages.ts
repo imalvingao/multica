@@ -1,10 +1,16 @@
 import type {
   SplitBlockerFixKind,
+  SplitErrorInfo,
   SplitViolation,
 } from "@multica/core/collab/split";
-import type { useT } from "../../i18n";
+import { toSplitError } from "@multica/core/collab/split";
+import type { SplitTranslate } from "./labels";
 
-export type SplitTranslate = ReturnType<typeof useT<"collab_split">>["t"];
+export type { SplitTranslate };
+
+export function splitErrorInfo(err: unknown): SplitErrorInfo {
+  return toSplitError(err);
+}
 
 /**
  * Localized reason shown when options reject the source. Unknown codes map to

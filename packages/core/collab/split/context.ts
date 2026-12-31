@@ -9,6 +9,8 @@ export interface SplitQueryContext {
   userId?: string | null;
   /** Bumped when permission projections change (e.g. revocation) to drop cached batches. */
   permissionVersion?: string | number | null;
+  /** Legacy per-context version marker; kept for compatibility, not part of the key. */
+  version?: string | number | null;
 }
 
 export function splitContextKey(ctx: SplitQueryContext = {}): string {

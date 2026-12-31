@@ -305,5 +305,78 @@
   "step_choose": "為{{kind}}層選擇智慧代理",
   "step_switch": "為每一層選擇智慧代理，或將某層切換為手動預填以在該層暫停生成。",
   "step_paused_hint": "生成會在首個手動預填層暫停；在選擇上方某層的智慧代理之前，後續層維持手動。",
-  "step_unavailable": "該智慧代理已不可用。請選擇其他智慧代理或改用手動繼續。"
+  "step_unavailable": "該智慧代理已不可用。請選擇其他智慧代理或改用手動繼續。",
+  "state": {
+    "draft": "草稿",
+    "todo": "待辦",
+    "in_progress": "進行中",
+    "pending": "待處理",
+    "active": "活躍",
+    "blocked": "受阻",
+    "done": "已完成"
+  },
+  "sync": {
+    "synced": "已同步",
+    "pending": "待同步",
+    "failed": "同步失敗",
+    "disabled": "同步已關閉",
+    "unknown": "未同步"
+  },
+  "node": {
+    "requirement": "需求",
+    "epic": "史詩",
+    "story": "故事",
+    "issue": "issue",
+    "sub_issue": "子 issue",
+    "run": "執行"
+  },
+  "policy": {
+    "title": "拆分策略",
+    "description": "控制故事與史詩狀態如何彙總為研發狀態。變更適用於新的拆分事件。",
+    "readOnly": "唯讀",
+    "enabled": "啟用拆分狀態同步",
+    "enabledHint": "關閉後，已關聯項目維持目前研發狀態，新事件不會生效。",
+    "storyToEpic": "故事到史詩對應",
+    "epicToRequirement": "史詩到需求對應",
+    "mappingStoryToEpic": "故事到史詩",
+    "mappingEpicToRequirement": "史詩到需求",
+    "selectTarget": "選擇狀態",
+    "invalidTitle": "請先修正對應再儲存",
+    "issueInvalidSlug": "{{source}} 沒有有效的對應識別碼。",
+    "issueInvalidTarget": "{{source}} 對應到不支援的目標：{{target}}。",
+    "issueMissing": "{{source}} 尚未選擇目標。",
+    "save": "儲存策略",
+    "saving": "儲存中...",
+    "saved": "拆分策略已儲存。",
+    "saveError": "無法儲存拆分策略",
+    "conflict": "拆分策略已在其他地方被修改。請重新載入最新版本後再儲存。",
+    "reload": "重新載入"
+  },
+  "summary": {
+    "title": "研發狀態",
+    "description": "流程狀態與對應後的研發狀態分列顯示，此檢視為唯讀。",
+    "readOnly": "唯讀",
+    "flowState": "流程狀態",
+    "devStatus": "研發狀態",
+    "updatedAt": "同步時間",
+    "syncStatus": "同步狀態",
+    "retry": "重試同步",
+    "retrying": "重試中...",
+    "retryQueued": "已排入重試佇列，狀態稍後會重新整理。",
+    "retryError": "無法重試同步，請稍後再試。",
+    "retryForbidden": "你沒有重試此同步的權限。",
+    "empty": "暫無研發狀態",
+    "emptyHint": "關聯的研發項目回報進度後，狀態會顯示在這裡。",
+    "disabledHint": "此範本已關閉拆分狀態同步，關聯項目不會更新研發狀態。",
+    "linkedTitle": "已關聯的研發項目",
+    "linkedEmpty": "暫無已關聯的史詩或故事。"
+  },
+  "run": {
+    "title": "執行摘要",
+    "description": "關聯 issue 與執行的唯讀狀態。",
+    "readOnly": "唯讀",
+    "empty": "暫無關聯的 issue 或執行。",
+    "issuesTitle": "Issue",
+    "runsTitle": "執行"
+  }
 }

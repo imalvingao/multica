@@ -1,5 +1,6 @@
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { collabSplitApi } from "./api";
+import type { SplitClient } from "./client";
 import { splitContextKey, type SplitQueryContext } from "./context";
 import {
   isSplitTerminalStatus,
@@ -190,6 +191,58 @@ export function clearSplitCache(queryClient: QueryClient, ctx?: SplitQueryContex
  * policies) across all tenants, workspaces, projects and users, so the next
  * person on this device cannot read the previous user's candidate trees.
  */
+/** F7-style trace query over an injected SplitClient (used by summary surfaces). */
+export function splitClientTraceQueryOptions(
+  client: Pick<SplitClient, "getTrace">,
+  ctx: SplitQueryContext,
+  input: {
+    kind: SplitSourceKind | SplitTraceKind;
+    id: string;
+    cursor?: string | null;
+    limit?: number | null;
+    scope?: import("./schema").SplitScopeQuery | null;
+    enabled?: boolean;
+    poll?: boolean;
+  },
+) {
+  return queryOptions({
+    queryKey: [...splitKeys.trace(ctx, input.kind as SplitTraceKind, input.id), input.cursor ?? ""] as const,
+    queryFn: () =>
+      client.getTrace({
+        kind: input.kind,
+        id: input.id,
+        cursor: input.cursor,
+        limit: input.limit,
+        scope: input.scope,
+      }),
+    enabled: (input.enabled ?? true) && !!input.kind && !!input.id,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: (query) => {
+      if (!input.poll) return false;
+      const progress = query.state.data?.progress;
+      if (!progress) return false;
+      return progress.sync_status === "pending" ? SPLIT_POLL_MAX_MS : false;
+    },
+  });
+}
+
+/** Template split-policy query (ARC-MUL-372 §3.6). */
+export function splitPolicyQueryOptions(
+  client: Pick<SplitClient, "getPolicy">,
+  ctx: SplitQueryContext,
+  templateId: string,
+  options: { enabled?: boolean } = {},
+) {
+  return queryOptions({
+    queryKey: splitKeys.policy(ctx, templateId),
+    queryFn: () => client.getPolicy(templateId),
+    enabled: (options.enabled ?? true) && !!templateId,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function clearAllSplitCaches(queryClient: QueryClient): void {
   queryClient.removeQueries({ queryKey: splitKeys.root });
 }

@@ -64,6 +64,7 @@ import {
 } from "@multica/core/collab";
 import { useCurrentMember } from "@multica/core/permissions";
 import { useCurrentWorkspace } from "@multica/core/paths";
+import { splitTemplateStoryStateSlugs } from "@multica/core/collab/split";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { useCurrentTenantId, tenantQueryKey } from "@multica/core/tenant/store";
 import { myTenantsOptions } from "@multica/core/tenant/queries";
@@ -92,6 +93,7 @@ import {
   type CollabEditorModel,
 } from "./helpers";
 import { TemplateEditor } from "./template-editor";
+import { SplitPolicyEditor } from "./split";
 
 export interface CollabTemplatesPageProps {
   tenantId: string;
@@ -1032,6 +1034,18 @@ export function CollabTemplatesPage({
             onOverride={startOverrideFromEditor}
             onNewVersion={startVersionFromEditor}
           />
+          {editor.id ? (
+            <SplitPolicyEditor
+              templateId={editor.id}
+              storyStateSlugs={splitTemplateStoryStateSlugs(editor.record)}
+              canUpdate={editor.mode === "own" && canUpdate}
+              projectId={
+                (editor.record?.scope ?? scope).kind === "project"
+                  ? (editor.record?.scope ?? scope).project_id
+                  : null
+              }
+            />
+          ) : null}
         </>
       ) : null}
 

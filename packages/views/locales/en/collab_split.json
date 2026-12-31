@@ -305,5 +305,78 @@
   "step_choose": "Choose an agent for the {{kind}} layer",
   "step_switch": "Pick an agent for each layer, or switch a layer to manual prefill to pause generation there.",
   "step_paused_hint": "Generation pauses at the first manual layer; later layers stay manual until you pick an agent above it.",
-  "step_unavailable": "This agent is no longer available. Pick another agent or continue manually."
+  "step_unavailable": "This agent is no longer available. Pick another agent or continue manually.",
+  "state": {
+    "draft": "Draft",
+    "todo": "To do",
+    "in_progress": "In progress",
+    "pending": "Pending",
+    "active": "Active",
+    "blocked": "Blocked",
+    "done": "Done"
+  },
+  "sync": {
+    "synced": "Synced",
+    "pending": "Pending sync",
+    "failed": "Sync failed",
+    "disabled": "Sync off",
+    "unknown": "Not synced"
+  },
+  "node": {
+    "requirement": "Requirement",
+    "epic": "Epic",
+    "story": "Story",
+    "issue": "Issue",
+    "sub_issue": "Sub-issue",
+    "run": "Run"
+  },
+  "policy": {
+    "title": "Split policy",
+    "description": "Control how story and epic states roll up into development status. Changes apply to new split events.",
+    "readOnly": "Read only",
+    "enabled": "Enable split status sync",
+    "enabledHint": "When off, linked items keep their current development status and new events are not applied.",
+    "storyToEpic": "Story to epic mapping",
+    "epicToRequirement": "Epic to requirement mapping",
+    "mappingStoryToEpic": "Story to epic",
+    "mappingEpicToRequirement": "Epic to requirement",
+    "selectTarget": "Select a state",
+    "invalidTitle": "Fix the mapping before saving",
+    "issueInvalidSlug": "{{source}} does not have a valid mapping slug.",
+    "issueInvalidTarget": "{{source}} maps to an unsupported target: {{target}}.",
+    "issueMissing": "{{source}} has no target selected.",
+    "save": "Save policy",
+    "saving": "Saving...",
+    "saved": "Split policy saved.",
+    "saveError": "Could not save the split policy",
+    "conflict": "The split policy changed elsewhere. Reload the latest version before saving again.",
+    "reload": "Reload"
+  },
+  "summary": {
+    "title": "Development status",
+    "description": "The workflow state and mapped development status are shown separately. This view is read-only.",
+    "readOnly": "Read only",
+    "flowState": "Workflow state",
+    "devStatus": "Development status",
+    "updatedAt": "Last synced",
+    "syncStatus": "Sync status",
+    "retry": "Retry sync",
+    "retrying": "Retrying...",
+    "retryQueued": "Retry queued. The status will refresh shortly.",
+    "retryError": "Could not retry the sync. Try again later.",
+    "retryForbidden": "You do not have permission to retry this sync.",
+    "empty": "No development status yet",
+    "emptyHint": "A status appears here after linked development items report progress.",
+    "disabledHint": "Split status sync is disabled for this template. Linked items will not update the development status.",
+    "linkedTitle": "Linked development items",
+    "linkedEmpty": "No linked epics or stories yet."
+  },
+  "run": {
+    "title": "Run summary",
+    "description": "Read-only status of linked issues and runs.",
+    "readOnly": "Read only",
+    "empty": "No linked issues or runs yet.",
+    "issuesTitle": "Issues",
+    "runsTitle": "Runs"
+  }
 }

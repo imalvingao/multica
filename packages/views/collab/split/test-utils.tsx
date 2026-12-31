@@ -10,8 +10,10 @@ import {
   createSplitMockServer,
   type SplitMockOptions,
   type MockSplitServer,
+  type SplitClient,
 } from "@multica/core/collab/split";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
+import { SplitClientProvider } from "./context";
 import { renderWithI18n } from "../../test/i18n";
 
 export const WORKSPACE_ID = SPLIT_FIXTURE_IDS.workspace;
@@ -120,6 +122,7 @@ export interface SplitHarnessOptions {
   slug?: string | null;
   pathname?: string;
   locale?: "en" | "zh-Hans";
+  client?: SplitClient;
 }
 
 export function renderWithSplit(
@@ -137,9 +140,11 @@ export function renderWithSplit(
   const slug = options.slug === undefined ? WORKSPACE_SLUG : options.slug;
   const result = renderWithI18n(
     <QueryClientProvider client={queryClient}>
-      <WorkspaceSlugProvider slug={slug}>
-        <NavigationProvider value={navigation}>{ui}</NavigationProvider>
-      </WorkspaceSlugProvider>
+      <SplitClientProvider client={options.client}>
+        <WorkspaceSlugProvider slug={slug}>
+          <NavigationProvider value={navigation}>{ui}</NavigationProvider>
+        </WorkspaceSlugProvider>
+      </SplitClientProvider>
     </QueryClientProvider>,
     { locale: options.locale ?? "en" },
   );

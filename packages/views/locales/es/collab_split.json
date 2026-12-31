@@ -305,5 +305,78 @@
   "step_choose": "Elige un agente para la capa de {{kind}}",
   "step_switch": "Elige un agente para cada capa o cambia una capa a relleno manual para pausar allí la generación.",
   "step_paused_hint": "La generación se pausa en la primera capa manual; las capas posteriores siguen siendo manuales hasta que elijas un agente más arriba.",
-  "step_unavailable": "Este agente ya no está disponible. Elige otro agente o continúa manualmente."
+  "step_unavailable": "Este agente ya no está disponible. Elige otro agente o continúa manualmente.",
+  "state": {
+    "draft": "Borrador",
+    "todo": "Por hacer",
+    "in_progress": "En curso",
+    "pending": "Pendiente",
+    "active": "Activa",
+    "blocked": "Bloqueado",
+    "done": "Hecho"
+  },
+  "sync": {
+    "synced": "Sincronizado",
+    "pending": "Sincronización pendiente",
+    "failed": "Error de sincronización",
+    "disabled": "Sincronización desactivada",
+    "unknown": "Sin sincronizar"
+  },
+  "node": {
+    "requirement": "Requisito",
+    "epic": "Épica",
+    "story": "Historia",
+    "issue": "Issue",
+    "sub_issue": "Subissue",
+    "run": "Ejecución"
+  },
+  "policy": {
+    "title": "Política de división",
+    "description": "Controla cómo se resumen los estados de historias y épicas en el estado de desarrollo. Los cambios se aplican a los nuevos eventos de división.",
+    "readOnly": "Solo lectura",
+    "enabled": "Activar sincronización de estado de división",
+    "enabledHint": "Si está desactivada, los elementos vinculados mantienen su estado de desarrollo actual y los nuevos eventos no se aplican.",
+    "storyToEpic": "Asignación de historia a épica",
+    "epicToRequirement": "Asignación de épica a requisito",
+    "mappingStoryToEpic": "Historia a épica",
+    "mappingEpicToRequirement": "Épica a requisito",
+    "selectTarget": "Selecciona un estado",
+    "invalidTitle": "Corrige la asignación antes de guardar",
+    "issueInvalidSlug": "{{source}} no tiene un identificador de asignación válido.",
+    "issueInvalidTarget": "{{source}} se asigna a un destino no admitido: {{target}}.",
+    "issueMissing": "{{source}} no tiene destino seleccionado.",
+    "save": "Guardar política",
+    "saving": "Guardando...",
+    "saved": "Política de división guardada.",
+    "saveError": "No se pudo guardar la política de división",
+    "conflict": "La política de división cambió en otro lugar. Recarga la versión más reciente antes de volver a guardar.",
+    "reload": "Recargar"
+  },
+  "summary": {
+    "title": "Estado de desarrollo",
+    "description": "El estado del flujo y el estado de desarrollo asignado se muestran por separado. Esta vista es de solo lectura.",
+    "readOnly": "Solo lectura",
+    "flowState": "Estado del flujo",
+    "devStatus": "Estado de desarrollo",
+    "updatedAt": "Última sincronización",
+    "syncStatus": "Estado de sincronización",
+    "retry": "Reintentar sincronización",
+    "retrying": "Reintentando...",
+    "retryQueued": "Reintento en cola. El estado se actualizará en breve.",
+    "retryError": "No se pudo reintentar la sincronización. Inténtalo más tarde.",
+    "retryForbidden": "No tienes permiso para reintentar esta sincronización.",
+    "empty": "Aún no hay estado de desarrollo",
+    "emptyHint": "El estado aparece aquí cuando los elementos de desarrollo vinculados informan progreso.",
+    "disabledHint": "La sincronización de estado de división está desactivada en esta plantilla. Los elementos vinculados no actualizarán el estado de desarrollo.",
+    "linkedTitle": "Elementos de desarrollo vinculados",
+    "linkedEmpty": "Aún no hay épicas ni historias vinculadas."
+  },
+  "run": {
+    "title": "Resumen de ejecución",
+    "description": "Estado de solo lectura de los issues y ejecuciones vinculados.",
+    "readOnly": "Solo lectura",
+    "empty": "Aún no hay issues ni ejecuciones vinculadas.",
+    "issuesTitle": "Issues",
+    "runsTitle": "Ejecuciones"
+  }
 }

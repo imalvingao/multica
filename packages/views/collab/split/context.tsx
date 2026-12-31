@@ -1,10 +1,78 @@
 "use client";
 
-import { useMemo } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { api as defaultApi } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentWorkspace, useWorkspaceSlug } from "@multica/core/paths";
 import { useTenantGeneration } from "@multica/core/tenant/store";
-import type { SplitQueryContext } from "@multica/core/collab/split";
+import {
+  createSplitClient,
+  type SplitClient,
+  type SplitQueryContext,
+  type SplitScopeQuery,
+} from "@multica/core/collab/split";
+
+const SplitClientContext = createContext<SplitClient | null>(null);
+
+let fallbackClient: SplitClient | null = null;
+
+function getFallbackSplitClient(): SplitClient {
+  if (!fallbackClient) {
+    fallbackClient = createSplitClient(defaultApi);
+  }
+  return fallbackClient;
+}
+
+/** Injects the split client; tests and previews pass an in-memory mock. */
+export function SplitClientProvider({
+  client,
+  children,
+}: {
+  client?: SplitClient;
+  children: ReactNode;
+}) {
+  const value = useMemo(() => client ?? getFallbackSplitClient(), [client]);
+  return (
+    <SplitClientContext.Provider value={value}>{children}</SplitClientContext.Provider>
+  );
+}
+
+export function useSplitClient(): SplitClient {
+  return useContext(SplitClientContext) ?? getFallbackSplitClient();
+}
+
+/** Workspace id without throwing when rendered outside a workspace route. */
+export function useSplitWorkspaceId(): string {
+  const workspace = useCurrentWorkspace();
+  return workspace?.id ?? "";
+}
+
+function useSplitTenantId(wsId: string): string | null {
+  const workspace = useCurrentWorkspace();
+  if (!workspace || workspace.id !== wsId) return null;
+  return workspace.tenant_id ?? null;
+}
+
+/** Request scope for the current workspace, optionally narrowed to a project. */
+export function useSplitScope(projectId?: string | null): SplitScopeQuery {
+  const wsId = useSplitWorkspaceId();
+  const tenantId = useSplitTenantId(wsId);
+  return useMemo(
+    () => ({
+      scope_kind: "workspace",
+      ...(tenantId ? { tenant_id: tenantId } : {}),
+      workspace_id: wsId,
+      ...(projectId ? { project_id: projectId } : {}),
+    }),
+    [wsId, tenantId, projectId],
+  );
+}
 
 /**
  * Split query context for the current workspace (ARC-MUL-372 §3.1): cache and

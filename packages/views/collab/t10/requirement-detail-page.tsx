@@ -75,6 +75,7 @@ import { CollabTransitionDialog } from "./transition-dialog";
 import { SubjectHandoverPanel } from "../../handovers/subject-handover-panel";
 import { useRequirementDraftGuard } from "../requirement-draft-guard";
 import { RequirementSplitSection } from "../split/requirement-split-section";
+import { SplitRequirementDevStatus, SplitRunSummary } from "../split";
 
 export interface CollabRequirementDetailPageProps {
   requirementId: string;
@@ -493,6 +494,26 @@ export function CollabRequirementDetailPage({
           kind: requirement.scope.kind,
           project_id: requirement.scope.project_id ?? null,
         }}
+      />
+
+      <SplitRequirementDevStatus
+        requirementId={requirement.id}
+        flowState={requirement.state}
+        projectId={
+          requirement.scope.kind === "project"
+            ? requirement.scope.project_id
+            : null
+        }
+      />
+
+      <SplitRunSummary
+        kind="requirement"
+        id={requirement.id}
+        projectId={
+          requirement.scope.kind === "project"
+            ? requirement.scope.project_id
+            : null
+        }
       />
 
       <CollabSection title={t(($) => $.detail.infoSection)}>

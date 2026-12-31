@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseWithFallback } from "../../api/schema";
 
 /**
  * split.v1 DTO schemas (ARC-MUL-372 §3.3). Server payloads are parsed through
@@ -234,17 +235,50 @@ export const SplitTraceProgressSchema = z.object({
   value: stringWithDefault(""),
   updated_at: nullableString,
   sync_status: stringWithDefault(""),
+  event_id: nullableString.optional(),
 });
 
 export const SplitTraceSchema = z.object({
   nodes: z.array(SplitTraceNodeSchema).default([]),
   edges: z.array(SplitTraceEdgeSchema).default([]),
-  progress: SplitTraceProgressSchema.default({
-    value: "",
-    updated_at: null,
-    sync_status: "",
-  }),
+  progress: SplitTraceProgressSchema.nullable().catch(null).default(null),
   next_cursor: stringWithDefault(""),
+});
+
+const mappingRecord = z.preprocess(
+  (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : {},
+  z.record(z.string(), z.string()),
+);
+
+export const SplitPolicyConfigSchema = z.object({
+  enabled: boolWithDefault(true),
+  agents: z
+    .object({
+      epic: nullableString,
+      story: nullableString,
+      issue: nullableString,
+    })
+    .default({ epic: null, story: null, issue: null }),
+  story_to_epic: mappingRecord.default({}),
+  epic_to_requirement: mappingRecord.default({}),
+});
+
+export const SplitPolicyRecordSchema = z.object({
+  rev: numberWithDefault(0),
+  config: SplitPolicyConfigSchema.default({
+    enabled: true,
+    agents: { epic: null, story: null, issue: null },
+    story_to_epic: {},
+    epic_to_requirement: {},
+  }),
+});
+
+export const SplitRetryEventSchema = z.object({
+  event_id: stringWithDefault(""),
+  status: stringWithDefault("queued"),
 });
 
 export type SplitSource = z.infer<typeof SplitSourceSchema>;
@@ -264,6 +298,30 @@ export type SplitTraceNode = z.infer<typeof SplitTraceNodeSchema>;
 export type SplitTraceEdge = z.infer<typeof SplitTraceEdgeSchema>;
 export type SplitTraceProgress = z.infer<typeof SplitTraceProgressSchema>;
 export type SplitTrace = z.infer<typeof SplitTraceSchema>;
+export type SplitPolicyConfig = z.infer<typeof SplitPolicyConfigSchema>;
+export type SplitPolicyRecord = z.infer<typeof SplitPolicyRecordSchema>;
+export type SplitRetryEventResult = z.infer<typeof SplitRetryEventSchema>;
+export type SplitProgress = SplitTraceProgress;
+
+/** Request scope carried on split reads (§3.3). */
+export interface SplitScopeQuery {
+  scope_kind?: string | null;
+  tenant_id?: string | null;
+  workspace_id?: string | null;
+  project_id?: string | null;
+  cursor?: string | null;
+  limit?: number | null;
+}
+
+export interface SplitErrorInfo {
+  code: string;
+  message: string;
+  field?: string;
+  traceId?: string;
+  retryable: boolean;
+  status: number;
+  existingId?: string;
+}
 
 /** Options passed when a split entry point opens the shared side panel. */
 export interface SplitPanelTarget {
@@ -340,9 +398,69 @@ export function emptySplitTrace(): SplitTrace {
   return {
     nodes: [],
     edges: [],
-    progress: { value: "", updated_at: null, sync_status: "" },
+    progress: null,
     next_cursor: "",
   };
+}
+
+export function defaultSplitPolicyConfig(): SplitPolicyConfig {
+  return {
+    enabled: true,
+    agents: { epic: null, story: null, issue: null },
+    story_to_epic: {
+      draft: "draft",
+      todo: "draft",
+      in_progress: "active",
+      active: "active",
+      blocked: "blocked",
+      done: "done",
+    },
+    epic_to_requirement: {
+      draft: "pending",
+      active: "in_progress",
+      blocked: "blocked",
+      done: "done",
+    },
+  };
+}
+
+export function parseSplitPolicy(
+  data: unknown,
+  endpoint = "GET /templates/{id}/split-policy",
+): SplitPolicyRecord {
+  return parseWithFallback(
+    data,
+    SplitPolicyRecordSchema,
+    { rev: 0, config: defaultSplitPolicyConfig() },
+    { endpoint },
+  );
+}
+
+export function parseSplitRetryEvent(
+  data: unknown,
+  endpoint = "POST /split/events/{id}/retry",
+): SplitRetryEventResult {
+  return parseWithFallback(
+    data,
+    SplitRetryEventSchema,
+    { event_id: "", status: "queued" },
+    { endpoint },
+  );
+}
+
+export function parseSplitBatch(data: unknown, endpoint = "split batch"): SplitBatch {
+  return parseWithFallback(data, SplitBatchSchema, emptySplitBatch(), { endpoint });
+}
+
+export function parseSplitOptions(
+  data: unknown,
+  endpoint = "GET /split/options",
+): SplitOptions {
+  return parseWithFallback(data, SplitOptionsSchema, emptySplitOptions(), { endpoint });
+}
+
+export function parseSplitTrace(data: unknown, endpoint = "GET /split/trace"): SplitTrace {
+  return parseWithFallback(data, SplitTraceSchema, emptySplitTrace(), { endpoint });
 }
 
 export function isSplitKind(value: string): value is SplitKind {

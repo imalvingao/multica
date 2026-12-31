@@ -1722,4 +1722,134 @@ describe("CollabTransitionDialog", () => {
     expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(1);
     expect(screen.getByRole("dialog")).toBeVisible();
   });
+
+  it("renders the read-only development status and run summary from split traces without writing the requirement", async () => {
+    const user = userEvent.setup();
+    const traceNodes = [
+      {
+        kind: "epic",
+        id: "epic-1",
+        code: "EP-1",
+        title: "Epic one",
+        rev: null,
+        status: "active",
+        url: "/acme/collab/epics/epic-1",
+      },
+      {
+        kind: "story",
+        id: "story-1",
+        code: "ST-1",
+        title: "Story one",
+        rev: null,
+        status: "in_progress",
+        url: "/acme/collab/stories/story-1",
+      },
+      {
+        kind: "issue",
+        id: "issue-1",
+        code: "ACM-21",
+        title: "Implement split policy",
+        rev: null,
+        status: "in_progress",
+        url: "/acme/issues/ACM-21",
+      },
+      {
+        kind: "run",
+        id: "run-1",
+        code: null,
+        title: "Run for ACM-21",
+        rev: null,
+        status: "active",
+        url: "/acme/runs/run-1",
+      },
+    ];
+    let progress: Record<string, unknown> = {
+      value: "done",
+      updated_at: "2026-12-31T09:00:00Z",
+      sync_status: "failed",
+      event_id: "evt-1",
+    };
+    server = installDetailServer({
+      requirement: { state: "in_development" },
+      onRequest: (request) => {
+        if (request.method === "GET" && request.url.pathname === "/api/collab/v1/split/trace") {
+          return {
+            body: {
+              nodes: traceNodes,
+              edges: [],
+              progress,
+              next_cursor: null,
+            },
+          };
+        }
+        if (
+          request.method === "POST" &&
+          request.url.pathname === "/api/collab/v1/split/events/evt-1/retry"
+        ) {
+          progress = {
+            value: "done",
+            updated_at: "2026-12-31T09:05:00Z",
+            sync_status: "pending",
+          };
+          return { status: 202, body: { event_id: "evt-1", status: "queued" } };
+        }
+        return undefined;
+      },
+    });
+    renderDetail();
+
+    await screen.findByText("Collaboration workbench");
+    const devStatus = await screen.findByTestId("split-dev-status");
+    expect(within(devStatus).getByTestId("split-flow-state")).toHaveTextContent(
+      "In development",
+    );
+    expect(within(devStatus).getByTestId("split-dev-status-value")).toHaveTextContent("Done");
+    expect(within(devStatus).getByTestId("split-sync-status")).toHaveTextContent("Sync failed");
+    expect(within(devStatus).getByTestId("split-run-node-epic")).toHaveTextContent("EP-1 · Epic one");
+    expect(within(devStatus).getByTestId("split-run-node-story")).toHaveTextContent(
+      "ST-1 · Story one",
+    );
+
+    const runSummary = await screen.findByTestId("split-run-summary");
+    expect(within(runSummary).getByTestId("split-run-node-issue")).toHaveTextContent(
+      "ACM-21 · Implement split policy",
+    );
+    expect(within(runSummary).getByTestId("split-run-node-run")).toHaveTextContent(
+      "Run for ACM-21",
+    );
+
+    await user.click(within(devStatus).getByTestId("split-sync-retry"));
+    expect(await screen.findByTestId("split-sync-retried")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId("split-sync-status")).toHaveTextContent("Pending sync");
+    });
+    const retryCalls = findCalls(
+      server.calls,
+      "POST",
+      "/api/collab/v1/split/events/evt-1/retry",
+    );
+    expect(retryCalls).toHaveLength(1);
+    expect(
+      Object.entries(retryCalls[0]!.headers).some(
+        ([key, value]) => key.toLowerCase() === "idempotency-key" && !!value,
+      ),
+    ).toBe(true);
+    expect(retryCalls[0]!.body).toEqual({});
+    // The flow state remained unchanged and no requirement mutation was issued.
+    expect(screen.getByTestId("split-flow-state")).toHaveTextContent("In development");
+    expect(findCalls(server.calls, "POST", TRANSITION_PATH)).toHaveLength(0);
+    expect(
+      server.calls.filter(
+        (call) =>
+          call.method !== "GET" &&
+          call.url.pathname !== NOTES_PATH &&
+          call.url.pathname !== REVIEWS_PATH &&
+          call.url.pathname !== ATTACHMENTS_PATH &&
+          call.url.pathname !== "/api/collab/v1/split/events/evt-1/retry",
+      ),
+    ).toHaveLength(0);
+    for (const call of findCalls(server.calls, "GET", DETAIL_PATH)) {
+      expect(call.url.pathname).toBe(DETAIL_PATH);
+    }
+  });
 });

@@ -305,5 +305,78 @@
   "step_choose": "为{{kind}}层选择智能体",
   "step_switch": "为每一层选择智能体，或将某层切换为手工预填以在该层暂停生成。",
   "step_paused_hint": "生成会在第一个手工预填层暂停；在选择上方某层的智能体之前，后续层保持手工。",
-  "step_unavailable": "该智能体已不可用。请选择其他智能体或改用手工继续。"
+  "step_unavailable": "该智能体已不可用。请选择其他智能体或改用手工继续。",
+  "state": {
+    "draft": "草稿",
+    "todo": "待办",
+    "in_progress": "进行中",
+    "pending": "待处理",
+    "active": "活跃",
+    "blocked": "受阻",
+    "done": "已完成"
+  },
+  "sync": {
+    "synced": "已同步",
+    "pending": "待同步",
+    "failed": "同步失败",
+    "disabled": "同步已关闭",
+    "unknown": "未同步"
+  },
+  "node": {
+    "requirement": "需求",
+    "epic": "史诗",
+    "story": "故事",
+    "issue": "issue",
+    "sub_issue": "子 issue",
+    "run": "运行"
+  },
+  "policy": {
+    "title": "拆分策略",
+    "description": "控制故事与史诗状态如何汇总为研发状态。更改适用于新的拆分事件。",
+    "readOnly": "只读",
+    "enabled": "启用拆分状态同步",
+    "enabledHint": "关闭后，已关联条目保持当前研发状态，新事件不会生效。",
+    "storyToEpic": "故事到史诗映射",
+    "epicToRequirement": "史诗到需求映射",
+    "mappingStoryToEpic": "故事到史诗",
+    "mappingEpicToRequirement": "史诗到需求",
+    "selectTarget": "选择状态",
+    "invalidTitle": "请先修正映射再保存",
+    "issueInvalidSlug": "{{source}} 没有有效的映射标识。",
+    "issueInvalidTarget": "{{source}} 映射到了不支持的目标：{{target}}。",
+    "issueMissing": "{{source}} 尚未选择目标。",
+    "save": "保存策略",
+    "saving": "保存中...",
+    "saved": "拆分策略已保存。",
+    "saveError": "无法保存拆分策略",
+    "conflict": "拆分策略已在别处被修改。请重新加载最新版本后再保存。",
+    "reload": "重新加载"
+  },
+  "summary": {
+    "title": "研发状态",
+    "description": "流程状态与映射后的研发状态分列展示，此视图为只读。",
+    "readOnly": "只读",
+    "flowState": "流程状态",
+    "devStatus": "研发状态",
+    "updatedAt": "同步时间",
+    "syncStatus": "同步状态",
+    "retry": "重试同步",
+    "retrying": "重试中...",
+    "retryQueued": "已排入重试队列，状态稍后会刷新。",
+    "retryError": "无法重试同步，请稍后再试。",
+    "retryForbidden": "你没有重试此同步的权限。",
+    "empty": "暂无研发状态",
+    "emptyHint": "关联的研发条目上报进度后，状态会显示在这里。",
+    "disabledHint": "此模板已关闭拆分状态同步，关联条目不会更新研发状态。",
+    "linkedTitle": "已关联的研发条目",
+    "linkedEmpty": "暂无已关联的史诗或故事。"
+  },
+  "run": {
+    "title": "运行摘要",
+    "description": "关联 issue 与运行的只读状态。",
+    "readOnly": "只读",
+    "empty": "暂无关联的 issue 或运行。",
+    "issuesTitle": "Issue",
+    "runsTitle": "运行"
+  }
 }

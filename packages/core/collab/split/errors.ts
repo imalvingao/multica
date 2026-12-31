@@ -108,3 +108,68 @@ export function splitRetryDelayMs(error: unknown, attempt = 0): number {
   if (retryAfter === undefined) return base;
   return Math.min(Math.max(retryAfter, 250), 10_000);
 }
+
+const SPLIT_RETRYABLE_CODES = new Set([
+  "AGENT_TIMEOUT",
+  "AGENT_FAILED",
+  "AGENT_INVALID_OUTPUT",
+  "RATE_LIMITED",
+  "PORT_UNAVAILABLE",
+]);
+
+/** Typed split error wrapping the contract error envelope. */
+export class SplitError extends Error {
+  readonly info: import("./schema").SplitErrorInfo;
+  constructor(info: import("./schema").SplitErrorInfo) {
+    super(info.message);
+    this.name = "SplitError";
+    this.info = info;
+  }
+}
+
+/** Map any thrown value onto the split.v1 error envelope shape. */
+export function toSplitError(err: unknown): import("./schema").SplitErrorInfo {
+  if (err instanceof SplitError) return err.info;
+  if (err instanceof ApiError) {
+    const body =
+      err.body && typeof err.body === "object"
+        ? (err.body as Record<string, unknown>)
+        : {};
+    const code =
+      typeof body.code === "string" && body.code
+        ? body.code
+        : `HTTP_${err.status}`;
+    const message =
+      typeof body.message === "string" && body.message
+        ? body.message
+        : err.message;
+    const field = typeof body.field === "string" && body.field ? body.field : undefined;
+    const traceId =
+      typeof body.trace_id === "string" && body.trace_id ? body.trace_id : undefined;
+    const existingId =
+      typeof body.existing_id === "string" && body.existing_id
+        ? body.existing_id
+        : typeof body.existing_issue_id === "string" && body.existing_issue_id
+          ? body.existing_issue_id
+          : typeof body.issue_id === "string" && body.issue_id
+            ? body.issue_id
+            : undefined;
+    const retryable =
+      typeof body.retryable === "boolean"
+        ? body.retryable
+        : SPLIT_RETRYABLE_CODES.has(code) || err.status >= 500 || err.status === 429;
+    return {
+      code,
+      message,
+      ...(field ? { field } : {}),
+      ...(traceId ? { traceId } : {}),
+      ...(existingId ? { existingId } : {}),
+      retryable,
+      status: err.status,
+    };
+  }
+  if (err instanceof Error) {
+    return { code: "NETWORK", message: err.message, retryable: true, status: 0 };
+  }
+  return { code: "NETWORK", message: String(err), retryable: true, status: 0 };
+}

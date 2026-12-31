@@ -11,3 +11,6 @@ export * from "./offline";
 export * from "./retry";
 export * from "./mutations";
 export * from "./mock";
+export * from "./client";
+export * from "./mock-client";
+export * from "./policy";
