@@ -2907,7 +2907,7 @@
     "section_enterprise_description": "Configuração da API de modelos no nível da empresa, gerenciada por um administrador da empresa.",
     "section_workspace_title": "Projeção do espaço de trabalho",
     "section_workspace_description": "A visão somente leitura efetiva para este espaço de trabalho.",
-    "workspace_read_only_notice": "Esta visão é somente leitura. Atualize a configuração da API de modelos no console da empresa.",
+    "workspace_read_only_notice": "A conexão, o segredo e os perfis da empresa são gerenciados por um administrador de locatário e são somente leitura aqui. Abaixo você pode escolher quais perfis habilitados este espaço de trabalho usa.",
     "meta": {
       "scope": "Escopo",
       "status": "Status",
@@ -2955,11 +2955,25 @@
     },
     "choices": {
       "title": "Escolhas por etapa",
-      "description": "Escolhas de perfil que substituem os padrões da empresa neste espaço de trabalho.",
+      "description": "Escolha quais perfis habilitados da empresa este espaço de trabalho usa em cada etapa ou herde os padrões da empresa.",
       "empty": "Nenhuma substituição definida para o espaço de trabalho.",
       "inherited": "Herdar padrão da empresa",
       "invalid_title": "Algumas etapas são inválidas",
-      "invalid_steps": "Etapas inválidas"
+      "invalid_steps": "Etapas inválidas",
+      "invalid_step_hint": "O perfil selecionado não está mais disponível. Escolha outro perfil ou restaure os padrões da empresa.",
+      "invalid_option": "{{profile}} (indisponível)",
+      "reselect_required": "Selecione novamente um perfil para as etapas inválidas antes de salvar ou restaure os padrões da empresa.",
+      "save": "Salvar escolhas",
+      "saving": "Salvando…",
+      "restore": "Restaurar padrões da empresa",
+      "saved": "Escolhas do espaço de trabalho salvas.",
+      "save_failed": "Não foi possível salvar as escolhas do espaço de trabalho. Tente novamente.",
+      "conflict_title": "A configuração mudou",
+      "conflict_description": "As escolhas do espaço de trabalho ou a configuração da empresa mudaram antes de salvar. Atualize para revisar os valores mais recentes e envie novamente.",
+      "conflict_refresh": "Atualizar",
+      "refreshing": "Atualizando…",
+      "invalid_request": "Os perfis selecionados foram rejeitados. Atualize para revisar as opções mais recentes e escolha novamente.",
+      "no_options": "Nenhum perfil habilitado se aplica a esta etapa."
     },
     "steps": {
       "epic": "Épico",

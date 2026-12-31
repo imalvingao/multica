@@ -1,6 +1,9 @@
 export {
+  createModelApiIdempotencyKey,
   modelApiApi,
+  workspaceChoicesIfMatch,
 } from "./api";
+export type { WorkspaceChoicesUpdate } from "./api";
 export {
   clearModelApiQuery,
   modelApiKeys,

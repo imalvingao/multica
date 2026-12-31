@@ -2883,7 +2883,7 @@
     "section_enterprise_description": "由租戶管理員維護的租戶層級模型 API 設定。",
     "section_workspace_title": "工作區投影",
     "section_workspace_description": "目前工作區生效的唯讀檢視。",
-    "workspace_read_only_notice": "此檢視為唯讀。請在企業控制台更新模型 API 設定。",
+    "workspace_read_only_notice": "企業連線、密鑰與模型檔案由企業管理員維護，此處僅唯讀顯示。你可以在下方為本工作區選擇使用的已啟用檔案。",
     "meta": {
       "scope": "範圍",
       "status": "狀態",
@@ -2931,11 +2931,25 @@
     },
     "choices": {
       "title": "步驟選擇",
-      "description": "覆寫目前工作區企業預設值的設定檔選擇。",
+      "description": "為本工作區各步驟選擇企業已啟用的模型檔案，或恢復繼承企業預設。",
       "empty": "尚未設定工作區覆寫。",
       "inherited": "繼承企業預設值",
       "invalid_title": "部分步驟無效",
-      "invalid_steps": "無效步驟"
+      "invalid_steps": "無效步驟",
+      "invalid_step_hint": "目前所選檔案已不可用。請重新選擇其他檔案或恢復企業預設。",
+      "invalid_option": "{{profile}}（不可用）",
+      "reselect_required": "儲存前請為失效步驟重新選擇檔案，或恢復企業預設。",
+      "save": "儲存選擇",
+      "saving": "儲存中...",
+      "restore": "恢復企業預設",
+      "saved": "工作區選擇已儲存。",
+      "save_failed": "無法儲存工作區選擇，請重試。",
+      "conflict_title": "設定已變更",
+      "conflict_description": "儲存前工作區選擇或企業設定已發生變化。請重新整理查看最新值後再提交。",
+      "conflict_refresh": "重新整理",
+      "refreshing": "重新整理中...",
+      "invalid_request": "所選檔案遭拒。請重新整理查看最新可選項後重新選擇。",
+      "no_options": "沒有適用於此步驟的已啟用檔案。"
     },
     "steps": {
       "epic": "史詩",

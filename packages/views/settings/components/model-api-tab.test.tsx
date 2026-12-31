@@ -252,26 +252,28 @@ describe("ModelApiTab workspace surface", () => {
       },
     });
 
-    expect(
-      await screen.findByText("Inherit enterprise default"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Fast")).toBeInTheDocument();
     expect(screen.getByText("Workspace projection")).toBeInTheDocument();
     expect(
-      screen.getByText(/This view is read-only/),
+      screen.getByText(/managed by a tenant administrator and are read-only/),
     ).toBeInTheDocument();
     expect(screen.getByText("Workspace")).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();
     expect(screen.getByText("4")).toBeInTheDocument();
     expect(screen.getAllByText("https://models.example.test").length).toBeGreaterThan(0);
-    expect(screen.getByText("Fast")).toBeInTheDocument();
-    expect(screen.getByText("Inherit enterprise default")).toBeInTheDocument();
+    expect(screen.getAllByRole("combobox")).toHaveLength(3);
+    expect(
+      screen.getAllByRole("option", { name: "Inherit enterprise default" }),
+    ).toHaveLength(3);
     expect(screen.getByText("Some steps are invalid")).toBeInTheDocument();
     expect(screen.getByText(/Invalid steps/)).toBeInTheDocument();
     expect(screen.queryByText("Enterprise configuration")).not.toBeInTheDocument();
     expect(screen.queryByText("Secret")).not.toBeInTheDocument();
     expect(screen.queryByText("Egress permitted")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save choices" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Restore enterprise defaults" })).toBeEnabled();
     expect(requests).toHaveLength(1);
     expect(requests[0]!.pathname).toBe("/api/workspaces/ws1/model-api");
   });

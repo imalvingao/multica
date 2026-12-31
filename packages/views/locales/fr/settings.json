@@ -2907,7 +2907,7 @@
     "section_enterprise_description": "Configuration de l’API de modèles au niveau de l’entreprise, gérée par un administrateur de l’entreprise.",
     "section_workspace_title": "Projection de l’espace de travail",
     "section_workspace_description": "La vue en lecture seule effective pour cet espace de travail.",
-    "workspace_read_only_notice": "Cette vue est en lecture seule. Mettez à jour la configuration de l’API de modèles dans la console de l’entreprise.",
+    "workspace_read_only_notice": "La connexion, le secret et les profils de l'entreprise sont gérés par un administrateur de locataire et sont en lecture seule ici. Vous pouvez choisir ci-dessous les profils activés utilisés par cet espace de travail.",
     "meta": {
       "scope": "Périmètre",
       "status": "Statut",
@@ -2955,11 +2955,25 @@
     },
     "choices": {
       "title": "Choix par étape",
-      "description": "Choix de profils qui remplacent les valeurs par défaut de l’entreprise pour cet espace de travail.",
+      "description": "Choisissez les profils d'entreprise activés que cet espace de travail utilise pour chaque étape, ou héritez des valeurs par défaut de l'entreprise.",
       "empty": "Aucun remplacement n’est défini pour l’espace de travail.",
       "inherited": "Hériter de la valeur d’entreprise",
       "invalid_title": "Certaines étapes ne sont pas valides",
-      "invalid_steps": "Étapes non valides"
+      "invalid_steps": "Étapes non valides",
+      "invalid_step_hint": "Le profil sélectionné n'est plus disponible. Choisissez un autre profil ou restaurez les valeurs par défaut de l'entreprise.",
+      "invalid_option": "{{profile}} (indisponible)",
+      "reselect_required": "Sélectionnez à nouveau un profil pour les étapes invalides avant d'enregistrer, ou restaurez les valeurs par défaut de l'entreprise.",
+      "save": "Enregistrer les choix",
+      "saving": "Enregistrement…",
+      "restore": "Restaurer les valeurs par défaut de l'entreprise",
+      "saved": "Choix de l'espace de travail enregistrés.",
+      "save_failed": "Impossible d'enregistrer les choix de l'espace de travail. Réessayez.",
+      "conflict_title": "La configuration a changé",
+      "conflict_description": "Les choix de l'espace de travail ou la configuration de l'entreprise ont changé avant l'enregistrement. Actualisez pour vérifier les dernières valeurs, puis soumettez à nouveau.",
+      "conflict_refresh": "Actualiser",
+      "refreshing": "Actualisation…",
+      "invalid_request": "Les profils sélectionnés ont été refusés. Actualisez pour vérifier les dernières options, puis choisissez à nouveau.",
+      "no_options": "Aucun profil activé ne s'applique à cette étape."
     },
     "steps": {
       "epic": "Épopée",

@@ -2907,7 +2907,7 @@
     "section_enterprise_description": "Configuración de la API de modelos de nivel empresa gestionada por un administrador de la empresa.",
     "section_workspace_title": "Proyección del espacio de trabajo",
     "section_workspace_description": "La vista de solo lectura efectiva para este espacio de trabajo.",
-    "workspace_read_only_notice": "Esta vista es de solo lectura. Actualiza la configuración de la API de modelos en la consola de la empresa.",
+    "workspace_read_only_notice": "La conexión, el secreto y los perfiles de la empresa los administra un administrador de inquilino y aquí son de solo lectura. A continuación puedes elegir qué perfiles habilitados usa este espacio de trabajo.",
     "meta": {
       "scope": "Ámbito",
       "status": "Estado",
@@ -2955,11 +2955,25 @@
     },
     "choices": {
       "title": "Selección de pasos",
-      "description": "Selecciones de perfil que sustituyen los valores predeterminados de la empresa para este espacio de trabajo.",
+      "description": "Elige qué perfiles de empresa habilitados usa este espacio de trabajo en cada paso o hereda los valores predeterminados de la empresa.",
       "empty": "No hay sustituciones definidas para el espacio de trabajo.",
       "inherited": "Heredar valor predeterminado de la empresa",
       "invalid_title": "Algunos pasos no son válidos",
-      "invalid_steps": "Pasos no válidos"
+      "invalid_steps": "Pasos no válidos",
+      "invalid_step_hint": "El perfil seleccionado ya no está disponible. Elige otro perfil o restaura los valores predeterminados de la empresa.",
+      "invalid_option": "{{profile}} (no disponible)",
+      "reselect_required": "Vuelve a elegir un perfil para los pasos no válidos antes de guardar o restaura los valores predeterminados de la empresa.",
+      "save": "Guardar selección",
+      "saving": "Guardando…",
+      "restore": "Restaurar valores predeterminados de la empresa",
+      "saved": "Se guardó la selección del espacio de trabajo.",
+      "save_failed": "No se pudo guardar la selección del espacio de trabajo. Inténtalo de nuevo.",
+      "conflict_title": "La configuración cambió",
+      "conflict_description": "La selección del espacio de trabajo o la configuración de la empresa cambió antes de guardar. Actualiza para revisar los últimos valores y vuelve a enviar.",
+      "conflict_refresh": "Actualizar",
+      "refreshing": "Actualizando…",
+      "invalid_request": "Se rechazaron los perfiles seleccionados. Actualiza para revisar las últimas opciones y vuelve a elegir.",
+      "no_options": "Ningún perfil habilitado se aplica a este paso."
     },
     "steps": {
       "epic": "Épica",
