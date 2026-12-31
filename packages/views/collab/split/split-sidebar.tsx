@@ -1,0 +1,991 @@
+"use client";
+
+import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Badge } from "@multica/ui/components/ui/badge";
+import { Button } from "@multica/ui/components/ui/button";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
+import { Skeleton } from "@multica/ui/components/ui/skeleton";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+} from "@multica/ui/components/ui/sheet";
+import {
+  clearSplitCache,
+  clearSplitOfflineDraft,
+  createSplitTreeState,
+  hashSplitTree,
+  isSplitConflictError,
+  isSplitOfflineError,
+  loadSplitOfflineDraft,
+  mergeSplitViolations,
+  newSplitIdempotencyKey,
+  splitContextKey,
+  splitKeys,
+  toEditableNodes,
+  useCancelSplit,
+  useConfirmSplit,
+  useCreateSplitBatch,
+  useGenerateSplit,
+  useSaveSplitTree,
+  useSplitBatch,
+  useSplitOptions,
+  validateSplitTree,
+  type SplitBatch,
+  type SplitBatchCreateInput,
+  type SplitEditableNode,
+  type SplitKind,
+  type SplitOfflineDraft,
+  type SplitQueryContext,
+  type SplitResultItem,
+  type SplitRetryOptions,
+  type SplitSourceKind,
+  type SplitStep,
+  type SplitTreeEditState,
+} from "@multica/core/collab/split";
+import { useCollabActorDirectory } from "../t07/actor-picker";
+import {
+  SplitConflictCompare,
+  SplitDiffPreview,
+  SplitResultList,
+} from "./diff-preview";
+import {
+  SplitOfflineBanner,
+  SplitOfflineDiscardedNotice,
+  SplitOfflineRestoredNotice,
+} from "./offline-recovery";
+import {
+  sourceLabel,
+  SplitErrorAlert,
+  SplitSection,
+  splitErrorMessage,
+  stepLabel,
+  useSplitT,
+  type SplitT,
+} from "./shared";
+import { SplitTreeEditor } from "./tree-editor";
+
+export type SplitScopeKind = "tenant" | "workspace" | "project";
+
+export interface SplitSidebarSource {
+  kind: SplitSourceKind;
+  id: string;
+  title?: string;
+  code?: string;
+}
+
+export interface SplitSidebarContext extends SplitQueryContext {
+  scopeKind?: SplitScopeKind;
+  scopeLabel?: string;
+}
+
+export interface SplitSidebarProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  source: SplitSidebarSource;
+  context: SplitSidebarContext;
+  /** Existing batch to resume; omit/null to start a new split. */
+  batchId?: string | null;
+  breadcrumb?: Array<{ label: string; href?: string }>;
+  baselineLabel?: string;
+  existingPrimaryId?: string;
+  sourceRev?: number;
+  snapshotHash?: string;
+  startSteps?: SplitStep[];
+  includeChildren?: boolean;
+  solutionOptions?: Array<{ id: string; name: string }>;
+  onOpenTarget?: (item: SplitResultItem) => void;
+  resolveTargetHref?: (item: SplitResultItem) => string | undefined;
+  onClose?: () => void;
+  onCommitted?: (batch: SplitBatch) => void;
+  onOpenReview?: () => void;
+  onOpenHandover?: () => void;
+  retry?: SplitRetryOptions;
+}
+
+function statusLabel(t: SplitT, status: SplitBatch["status"]): string {
+  switch (status) {
+    case "draft":
+      return t(($) => $.status.draft);
+    case "generating":
+      return t(($) => $.status.generating);
+    case "review":
+      return t(($) => $.status.review);
+    case "failed":
+      return t(($) => $.status.failed);
+    default:
+      return t(($) => $.status.committed);
+  }
+}
+
+function blockerLabel(t: SplitT, code: string): string {
+  switch (code) {
+    case "BASELINE_REQUIRED":
+      return t(($) => $.blocker.BASELINE_REQUIRED);
+    case "BASELINE_CHANGED":
+      return t(($) => $.blocker.BASELINE_CHANGED);
+    case "HANDOVER_PENDING":
+      return t(($) => $.blocker.HANDOVER_PENDING);
+    case "ROLE_UNMAPPED":
+      return t(($) => $.blocker.ROLE_UNMAPPED);
+    case "SOLUTION_REQUIRED":
+      return t(($) => $.blocker.SOLUTION_REQUIRED);
+    case "FORBIDDEN":
+      return t(($) => $.blocker.FORBIDDEN);
+    case "NOT_FOUND":
+      return t(($) => $.blocker.NOT_FOUND);
+    case "REVIEW_PENDING":
+      return t(($) => $.blocker.REVIEW_PENDING);
+    default:
+      return t(($) => $.blocker.GENERIC);
+  }
+}
+
+function scopeLabel(t: SplitT, context: SplitSidebarContext): string {
+  if (context.scopeLabel) return context.scopeLabel;
+  switch (context.scopeKind) {
+    case "tenant":
+      return t(($) => $.scope_tenant);
+    case "project":
+      return t(($) => $.scope_project);
+    default:
+      return t(($) => $.scope_workspace);
+  }
+}
+
+function sourceTitle(t: SplitT, kind: SplitSourceKind): string {
+  if (kind === "requirement") return t(($) => $.title);
+  if (kind === "epic") return t(($) => $.title_epic);
+  if (kind === "story") return t(($) => $.title_story);
+  return t(($) => $.title_issue);
+}
+
+interface SplitConflictLocalSnapshot {
+  nodes: SplitEditableNode[];
+  includeChildren: boolean;
+  selectedId: string | null;
+}
+
+/**
+ * Shared split sidebar content (split.v1 §3.1/§3.3): options/blockers, start
+ * panel, candidate tree editor with diff preview, generation progress,
+ * offline recovery and committed result list. All permission decisions come
+ * from the server `options.allowed`/`blockers`; no client-side adjudication.
+ */
+export function SplitSidebarPanel({
+  source,
+  context,
+  batchId: batchIdProp = null,
+  breadcrumb = [],
+  baselineLabel,
+  existingPrimaryId,
+  sourceRev,
+  snapshotHash,
+  startSteps,
+  includeChildren: includeChildrenProp,
+  solutionOptions = [],
+  onOpenTarget,
+  resolveTargetHref,
+  onCommitted,
+  onOpenReview,
+  onOpenHandover,
+  retry,
+}: SplitSidebarProps) {
+  const t = useSplitT();
+  const queryClient = useQueryClient();
+  const { agents } = useCollabActorDirectory();
+  const ctxKey = splitContextKey(context);
+
+  const [batchId, setBatchId] = React.useState<string | null>(batchIdProp);
+  const [createdBatch, setCreatedBatch] = React.useState<SplitBatch | null>(null);
+  const [treeState, setTreeState] = React.useState<SplitTreeEditState>(() =>
+    createSplitTreeState([]),
+  );
+  const [originalNodes, setOriginalNodes] = React.useState<ReturnType<typeof toEditableNodes>>(
+    [],
+  );
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [includeChildren, setIncludeChildren] = React.useState(includeChildrenProp ?? false);
+  const [draft, setDraft] = React.useState<SplitOfflineDraft | null>(null);
+  const [restoredNotice, setRestoredNotice] = React.useState(false);
+  const [discardedNotice, setDiscardedNotice] = React.useState(false);
+  const [actionError, setActionError] = React.useState<unknown>(null);
+  const [conflictError, setConflictError] = React.useState<unknown>(null);
+  const [conflictLocal, setConflictLocal] = React.useState<SplitConflictLocalSnapshot | null>(null);
+  const [conflictRefreshed, setConflictRefreshed] = React.useState(false);
+  const [savingForConfirm, setSavingForConfirm] = React.useState(false);
+  const [retryingDraft, setRetryingDraft] = React.useState(false);
+  const confirmKeyRef = React.useRef<{ signature: string; key: string } | null>(null);
+  const contextRef = React.useRef(context);
+  contextRef.current = context;
+
+  React.useEffect(() => {
+    setBatchId(batchIdProp);
+    setCreatedBatch(null);
+    setActionError(null);
+    setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+  }, [batchIdProp]);
+
+  const optionsQuery = useSplitOptions(context, source.kind, source.id);
+  const options = optionsQuery.data;
+  const batchQuery = useSplitBatch(context, batchId ?? "", { enabled: !!batchId });
+  const batch = batchQuery.data ?? createdBatch;
+
+  const createMutation = useCreateSplitBatch(context, retry);
+  const saveMutation = useSaveSplitTree(context, batch?.id ?? batchId ?? "", retry);
+  const generateMutation = useGenerateSplit(context, batch?.id ?? batchId ?? "", retry);
+  const cancelMutation = useCancelSplit(context, batch?.id ?? batchId ?? "", retry);
+  const confirmMutation = useConfirmSplit(context, batch?.id ?? batchId ?? "", retry);
+
+  // Drop cached split queries when this panel context goes away; offline
+  // drafts intentionally survive so a disconnected edit can be recovered.
+  React.useEffect(() => {
+    return () => {
+      clearSplitCache(queryClient, contextRef.current);
+    };
+  }, [queryClient, ctxKey]);
+
+  function refreshDraft() {
+    if (!batchId) {
+      setDraft(null);
+      return;
+    }
+    setDraft(loadSplitOfflineDraft(contextRef.current, batchId));
+  }
+
+  React.useEffect(() => {
+    if (!batchId) {
+      setDraft(null);
+      return;
+    }
+    setDraft(loadSplitOfflineDraft(contextRef.current, batchId));
+  }, [batchId]);
+
+  const steps = React.useMemo<SplitStep[]>(
+    () => batch?.steps ?? startSteps ?? [],
+    [batch?.steps, startSteps],
+  );
+  const resetKey = batch
+    ? `${batch.id}:${batch.rev}:${batch.status}:${batch.nodes.length}`
+    : "none";
+
+  // Sync the editable tree with each newly persisted server revision. Local
+  // edits keep the same reset key, so they are never wiped by polling.
+  React.useEffect(() => {
+    if (!batch) return;
+    const editable = toEditableNodes(batch.nodes);
+    setOriginalNodes(editable);
+    setTreeState(createSplitTreeState(editable));
+    setSelectedId((previous) =>
+      previous && editable.some((node) => node.local_id === previous)
+        ? previous
+        : editable[0]?.local_id ?? null,
+    );
+    setIncludeChildren(batch.include_children);
+    setDraft(loadSplitOfflineDraft(contextRef.current, batch.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
+
+  const editableStatus = batch?.status === "review" || batch?.status === "failed";
+  const localIssues = React.useMemo(
+    () =>
+      validateSplitTree({
+        nodes: treeState.nodes,
+        steps: batch?.steps ?? startSteps ?? [],
+        includeChildren,
+        sourceKind: source.kind,
+        existingPrimaryId,
+        requireNonEmpty: true,
+      }),
+    [treeState.nodes, batch?.steps, startSteps, includeChildren, source.kind, existingPrimaryId],
+  );
+  // Client-side digests only compare the editor against the last server-persisted
+  // nodes. The opaque server `tree_hash` is read from the batch response.
+  const currentHash = React.useMemo(
+    () => hashSplitTree(treeState.nodes, steps, includeChildren),
+    [treeState.nodes, steps, includeChildren],
+  );
+  const savedHash = React.useMemo(
+    () =>
+      batch
+        ? hashSplitTree(toEditableNodes(batch.nodes), batch.steps, batch.include_children)
+        : "",
+    [batch],
+  );
+  const dirty = !!batch && currentHash !== savedHash;
+  const issues = React.useMemo(
+    () =>
+      dirty
+        ? localIssues
+        : mergeSplitViolations(
+            localIssues,
+            (batch?.violations ?? []).map((violation) => ({
+              local_id: violation.local_id,
+              field: violation.field,
+              code: violation.code,
+            })),
+          ),
+    [dirty, localIssues, batch?.violations],
+  );
+
+  const conflictPending = !!(conflictLocal && conflictRefreshed && batch);
+
+  function captureConflict(
+    error: unknown,
+    snapshot?: SplitConflictLocalSnapshot,
+  ): void {
+    if (!isSplitConflictError(error)) return;
+    setConflictError(error);
+    setConflictRefreshed(false);
+    setConflictLocal((current) =>
+      current ?? snapshot ?? {
+        nodes: treeState.nodes,
+        includeChildren,
+        selectedId,
+      },
+    );
+  }
+
+  const agentSteps = React.useMemo<SplitStep[]>(
+    () =>
+      startSteps ??
+      (options?.steps ?? []).map((step) => ({
+        kind: step.kind,
+        agent_id: step.default_agent_id,
+      })),
+    [startSteps, options?.steps],
+  );
+  const manualSteps = React.useMemo<SplitStep[]>(
+    () => (startSteps ?? options?.steps.map((step) => ({ kind: step.kind, agent_id: null })) ?? []).map((step) => ({
+      kind: step.kind,
+      agent_id: null,
+    })),
+    [startSteps, options?.steps],
+  );
+  const optionsManualAllowed = startSteps
+    ? true
+    : (options?.steps ?? []).every((step) => step.manual_allowed);
+  const canStartAgent = agentSteps.length > 0 && agentSteps.every((step) => !!step.agent_id);
+  const agentName = (agentId: string | null) => {
+    if (!agentId) return t(($) => $.step_unknown);
+    return agents.find((agent) => agent.id === agentId)?.name ?? t(($) => $.step_unknown);
+  };
+
+  async function handleStart(useAgents: boolean) {
+    if (!options) return;
+    const startStepsInput = useAgents ? agentSteps : manualSteps;
+    const input: SplitBatchCreateInput = {
+      source: {
+        kind: source.kind,
+        id: source.id,
+        rev: sourceRev ?? options.source_rev,
+      },
+      snapshot_hash: snapshotHash ?? options.snapshot_hash,
+      steps: startStepsInput,
+      include_children: includeChildren,
+      ...(existingPrimaryId ? { existing_primary_id: existingPrimaryId } : {}),
+    };
+    setActionError(null);
+    setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    try {
+      const created = await createMutation.mutateAsync({ input });
+      setCreatedBatch(created);
+      setBatchId(created.id);
+    } catch (error) {
+      setActionError(error);
+      if (isSplitConflictError(error)) setConflictError(error);
+    }
+  }
+
+  async function handleSave() {
+    if (!batch) return;
+    setActionError(null);
+    setConflictError(null);
+    try {
+      await saveMutation.mutateAsync({
+        rev: batch.rev,
+        nodes: treeState.nodes,
+        steps: batch.steps,
+        includeChildren,
+        // Store the server baseline hash so an offline draft's staleness can be
+        // checked against server revisions without mixing hash algorithms.
+        treeHash: batch.tree_hash,
+      });
+      setConflictLocal(null);
+      setConflictRefreshed(false);
+      refreshDraft();
+      setRestoredNotice(false);
+    } catch (error) {
+      setActionError(error);
+      captureConflict(error);
+      refreshDraft();
+    }
+  }
+
+  async function handleConfirm() {
+    if (!batch) return;
+    setActionError(null);
+    setConflictError(null);
+    try {
+      let saved = batch;
+      if (dirty) {
+        setSavingForConfirm(true);
+        try {
+          saved = await saveMutation.mutateAsync({
+            rev: batch.rev,
+            nodes: treeState.nodes,
+            steps: batch.steps,
+            includeChildren,
+            treeHash: batch.tree_hash,
+          });
+        } finally {
+          setSavingForConfirm(false);
+        }
+      }
+      const treeHash = saved.tree_hash;
+      const snapshot = saved.snapshot_hash;
+      const signature = `${treeHash}|${snapshot}`;
+      const key =
+        confirmKeyRef.current?.signature === signature
+          ? confirmKeyRef.current.key
+          : newSplitIdempotencyKey();
+      confirmKeyRef.current = { signature, key };
+      const committed = await confirmMutation.mutateAsync({
+        tree_hash: treeHash,
+        snapshot_hash: snapshot,
+        idempotencyKey: key,
+      });
+      confirmKeyRef.current = null;
+      setDraft(null);
+      setRestoredNotice(false);
+      setConflictLocal(null);
+      setConflictRefreshed(false);
+      onCommitted?.(committed);
+    } catch (error) {
+      setActionError(error);
+      captureConflict(error);
+      refreshDraft();
+    }
+  }
+
+  async function handleGenerate(step: SplitStep, retryOf?: number) {
+    if (!batch) return;
+    setActionError(null);
+    setConflictError(null);
+    try {
+      await generateMutation.mutateAsync({
+        step: step.kind,
+        ...(retryOf !== undefined ? { retry_of: retryOf } : {}),
+      });
+    } catch (error) {
+      setActionError(error);
+      captureConflict(error);
+    }
+  }
+
+  async function handleCancel() {
+    if (!batch) return;
+    setActionError(null);
+    try {
+      await cancelMutation.mutateAsync({});
+    } catch (error) {
+      setActionError(error);
+    }
+  }
+
+  function handleRestoreDraft() {
+    if (!draft) return;
+    setTreeState(createSplitTreeState(draft.nodes));
+    setIncludeChildren(draft.includeChildren);
+    setSelectedId(draft.nodes[0]?.local_id ?? null);
+    setRestoredNotice(true);
+    setDiscardedNotice(false);
+    setActionError(null);
+    setConflictError(null);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+  }
+
+  async function handleRetryDraft() {
+    if (!draft || !batch) return;
+    setRetryingDraft(true);
+    setActionError(null);
+    setConflictError(null);
+    try {
+      await saveMutation.mutateAsync({
+        rev: draft.rev,
+        nodes: draft.nodes,
+        steps: draft.steps,
+        includeChildren: draft.includeChildren,
+        treeHash: draft.treeHash,
+        idempotencyKey: draft.idempotencyKey,
+      });
+      setDraft(null);
+      setRestoredNotice(false);
+      setConflictLocal(null);
+      setConflictRefreshed(false);
+    } catch (error) {
+      setActionError(error);
+      captureConflict(error, {
+        nodes: draft.nodes,
+        includeChildren: draft.includeChildren,
+        selectedId: draft.nodes[0]?.local_id ?? null,
+      });
+      refreshDraft();
+    } finally {
+      setRetryingDraft(false);
+    }
+  }
+
+  function handleDiscardDraft() {
+    if (!batchId) return;
+    clearSplitOfflineDraft(contextRef.current, batchId);
+    setDraft(null);
+    setRestoredNotice(false);
+    setDiscardedNotice(true);
+  }
+
+  async function handleRefreshConflict() {
+    setConflictError(null);
+    setActionError(null);
+    await Promise.all([
+      batchId ? queryClient.invalidateQueries({ queryKey: splitKeys.batch(contextRef.current, batchId) }) : Promise.resolve(),
+      optionsQuery.refetch(),
+    ]);
+    setConflictRefreshed(true);
+  }
+
+  function handleKeepLocalConflict() {
+    if (!conflictLocal) return;
+    setTreeState(createSplitTreeState(conflictLocal.nodes));
+    setIncludeChildren(conflictLocal.includeChildren);
+    setSelectedId(conflictLocal.selectedId);
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    setConflictError(null);
+    setActionError(null);
+    setRestoredNotice(false);
+    setDiscardedNotice(false);
+  }
+
+  function handleUseServerConflict() {
+    setConflictLocal(null);
+    setConflictRefreshed(false);
+    setConflictError(null);
+    setActionError(null);
+  }
+
+  const headerTitle = batch
+    ? sourceTitle(t, batch.source.kind)
+    : sourceTitle(t, source.kind);
+  const sourceCode = source.code;
+  const sourceTitleText = source.title;
+  const baselineText = baselineLabel ?? options?.baseline_id ?? t(($) => $.baseline_none);
+
+  const totalSteps = batch?.steps ?? [];
+  const failedAttemptByStep = new Map<SplitKind, number>();
+  for (const attempt of batch?.attempts ?? []) {
+    if (attempt.status === "failed") {
+      failedAttemptByStep.set(attempt.step, attempt.attempt);
+    }
+  }
+  const agentBatchSteps = totalSteps.filter((step) => !!step.agent_id);
+  const firstRegenerateStep = agentBatchSteps[0];
+  const lastAttemptForFirstStep = firstRegenerateStep
+    ? [...(batch?.attempts ?? [])]
+        .reverse()
+        .find((attempt) => attempt.step === firstRegenerateStep.kind)
+    : undefined;
+
+  const body = (
+    <div className="flex flex-col gap-4" data-testid="split-sidebar-panel">
+      <div className="flex flex-col gap-1">
+        {breadcrumb.length > 0 ? (
+          <nav className="flex flex-wrap items-center gap-1 text-caption text-muted-foreground">
+            {breadcrumb.map((item, index) => (
+              <React.Fragment key={`${item.label}-${index}`}>
+                {index > 0 ? <span>/</span> : null}
+                {item.href ? (
+                  <a href={item.href} className="underline">
+                    {item.label}
+                  </a>
+                ) : (
+                  <span>{item.label}</span>
+                )}
+              </React.Fragment>
+            ))}
+          </nav>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-title font-semibold">{headerTitle}</h2>
+          {batch ? (
+            <Badge variant="neutral" data-testid="split-status">
+              {statusLabel(t, batch.status)}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="text-caption text-muted-foreground">
+          {sourceLabel(t, source.kind)}
+          {sourceCode ? ` · ${sourceCode}` : ""}
+          {sourceTitleText ? ` · ${sourceTitleText}` : ""}
+        </p>
+        <div className="flex flex-wrap gap-3 text-caption text-muted-foreground">
+          <span data-testid="split-baseline">
+            {t(($) => $.baseline)}: {baselineText}
+          </span>
+          <span data-testid="split-scope">
+            {t(($) => $.scope)}: {scopeLabel(t, context)}
+          </span>
+        </div>
+      </div>
+
+      {actionError && !isSplitConflictError(actionError) ? (
+        <SplitErrorAlert error={actionError} />
+      ) : null}
+
+      {optionsQuery.isLoading && !batch ? (
+        <div className="flex flex-col gap-2" data-testid="split-loading">
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      ) : null}
+
+      {optionsQuery.error && !batch ? (
+        <SplitErrorAlert error={optionsQuery.error} onRetry={() => void optionsQuery.refetch()} />
+      ) : null}
+
+      {batchQuery.error && !batch ? (
+        <SplitErrorAlert error={batchQuery.error} onRetry={() => void batchQuery.refetch()} />
+      ) : null}
+
+      {!batch && options ? (
+        <div className="flex flex-col gap-4" data-testid="split-start-panel">
+          {!options.allowed ? (
+            <SplitSection title={t(($) => $.blockers_title)} data-testid="split-blockers">
+              {(options.blockers.length > 0
+                ? options.blockers
+                : [{ code: "GENERIC", field: "" }]
+              ).map((blocker) => (
+                <div
+                  key={`${blocker.code}:${blocker.field}`}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 px-2 py-1.5"
+                  data-testid={`split-blocker-${blocker.code}`}
+                >
+                  <span className="text-caption text-destructive">
+                    {blockerLabel(t, blocker.code)}
+                  </span>
+                  {blocker.code === "REVIEW_PENDING" && onOpenReview ? (
+                    <Button type="button" size="sm" variant="outline" onClick={onOpenReview}>
+                      {t(($) => $.blocker_action_review)}
+                    </Button>
+                  ) : null}
+                  {blocker.code === "HANDOVER_PENDING" && onOpenHandover ? (
+                    <Button type="button" size="sm" variant="outline" onClick={onOpenHandover}>
+                      {t(($) => $.blocker_action_handover)}
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </SplitSection>
+          ) : (
+            <>
+              <SplitSection title={t(($) => $.steps_title)}>
+                <ul className="flex flex-col gap-1">
+                  {(options.steps ?? []).map((step) => (
+                    <li key={step.kind} className="text-caption">
+                      {stepLabel(t, { kind: step.kind, agent_id: step.default_agent_id }, agentName(step.default_agent_id))}
+                    </li>
+                  ))}
+                </ul>
+              </SplitSection>
+
+              <SplitSection title={t(($) => $.existing_title)}>
+                {options.existing.length === 0 ? (
+                  <p className="text-caption text-muted-foreground">
+                    {t(($) => $.existing_empty)}
+                  </p>
+                ) : (
+                  <ul className="flex flex-col gap-1">
+                    {options.existing.map((item) => (
+                      <li key={`${item.kind}:${item.id}`} className="text-caption">
+                        {item.title}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </SplitSection>
+
+              <SplitSection title={t(($) => $.start_title)}>
+                <p className="text-caption text-muted-foreground">{t(($) => $.start_hint)}</p>
+                <label className="flex items-center gap-2 text-caption">
+                  <Checkbox
+                    checked={includeChildren}
+                    onCheckedChange={(checked) => setIncludeChildren(checked === true)}
+                    data-testid="split-start-include-children"
+                  />
+                  <span>{t(($) => $.tree.children_toggle)}</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    disabled={createMutation.isPending || !optionsManualAllowed || manualSteps.length === 0}
+                    onClick={() => void handleStart(false)}
+                    data-testid="split-start-manual"
+                  >
+                    {t(($) => $.start_manual)}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={createMutation.isPending || !canStartAgent}
+                    onClick={() => void handleStart(true)}
+                    data-testid="split-start-agent"
+                  >
+                    {t(($) => $.start_agent)}
+                  </Button>
+                </div>
+                {!canStartAgent ? (
+                  <p className="text-caption text-muted-foreground">
+                    {t(($) => $.start_agent_unavailable)}
+                  </p>
+                ) : null}
+              </SplitSection>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {batch ? (
+        <div className="flex flex-col gap-4">
+          {draft && (batch.status === "review" || batch.status === "failed") ? (
+            <SplitOfflineBanner
+              draft={draft}
+              batch={batch}
+              retrying={retryingDraft}
+              onRestore={handleRestoreDraft}
+              onRetry={() => void handleRetryDraft()}
+              onDiscard={handleDiscardDraft}
+            />
+          ) : null}
+          <SplitOfflineRestoredNotice visible={restoredNotice} />
+          <SplitOfflineDiscardedNotice visible={discardedNotice} />
+
+          {batch.status === "committed" ? (
+            <SplitResultList
+              items={batch.result ?? []}
+              onOpenTarget={onOpenTarget}
+              resolveTargetHref={resolveTargetHref}
+            />
+          ) : null}
+
+          {batch.status === "generating" ? (
+            <SplitSection title={t(($) => $.generate.title)}>
+              <p className="text-caption" data-testid="split-polling">
+                {t(($) => $.generate.polling)}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={cancelMutation.isPending}
+                  onClick={() => void handleCancel()}
+                  data-testid="split-cancel"
+                >
+                  {cancelMutation.isPending ? t(($) => $.generate.cancelling) : t(($) => $.generate.cancel)}
+                </Button>
+              </div>
+            </SplitSection>
+          ) : null}
+
+          {(batch.status === "draft" || batch.status === "failed") && agentBatchSteps.length > 0 ? (
+            <SplitSection title={t(($) => $.generate.title)}>
+              <p className="text-caption text-muted-foreground">{t(($) => $.generate.timeout_hint)}</p>
+              <div className="flex flex-wrap gap-2">
+                {agentBatchSteps.map((step) => {
+                  const failedAttempt = failedAttemptByStep.get(step.kind);
+                  return (
+                    <Button
+                      key={step.kind}
+                      type="button"
+                      size="sm"
+                      disabled={generateMutation.isPending}
+                      onClick={() => void handleGenerate(step, failedAttempt)}
+                      data-testid={`split-generate-${step.kind}`}
+                    >
+                      {failedAttempt !== undefined
+                        ? t(($) => $.generate.retry)
+                        : t(($) => $.generate.start)}
+                    </Button>
+                  );
+                })}
+              </div>
+            </SplitSection>
+          ) : null}
+
+          {(batch.attempts.length > 0) && batch.status !== "committed" ? (
+            <SplitSection title={t(($) => $.steps_title)}>
+              <ul className="flex flex-col gap-1" data-testid="split-attempts">
+                {batch.attempts.map((attempt) => (
+                  <li
+                    key={`${attempt.step}:${attempt.attempt}:${attempt.run_id ?? ""}`}
+                    className="flex flex-wrap items-center gap-2 text-caption"
+                  >
+                    <span>
+                      {t(($) => $.generate.attempt, {
+                        step: attempt.step,
+                        attempt: attempt.attempt,
+                      })}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {attempt.status === "running"
+                        ? t(($) => $.generate.attempt_running)
+                        : attempt.status === "succeeded"
+                          ? t(($) => $.generate.attempt_succeeded)
+                          : t(($) => $.generate.attempt_failed, {
+                              code: attempt.error_code || "-",
+                            })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </SplitSection>
+          ) : null}
+
+          {batch.status !== "committed" && batch.status !== "generating" ? (
+            <>
+              <SplitTreeEditor
+                sourceKind={source.kind}
+                existingPrimaryId={existingPrimaryId}
+                state={treeState}
+                onStateChange={(next) => {
+                  setTreeState(next);
+                  setRestoredNotice(false);
+                }}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                includeChildren={includeChildren}
+                onIncludeChildrenChange={(value) => setIncludeChildren(value)}
+                editable={
+                  editableStatus && !savingForConfirm && !confirmMutation.isPending && !conflictPending
+                }
+                issues={issues}
+                solutionOptions={solutionOptions}
+                steps={batch.steps}
+                onRegenerate={
+                  editableStatus && firstRegenerateStep
+                    ? () =>
+                        void handleGenerate(
+                          firstRegenerateStep,
+                          lastAttemptForFirstStep?.status === "failed"
+                            ? lastAttemptForFirstStep.attempt
+                            : undefined,
+                        )
+                    : undefined
+                }
+                regenerating={generateMutation.isPending}
+              />
+
+              {conflictPending && conflictLocal ? (
+                <SplitConflictCompare
+                  serverRev={batch.rev}
+                  serverNodes={toEditableNodes(batch.nodes)}
+                  localNodes={conflictLocal.nodes}
+                  existing={options?.existing ?? []}
+                  onKeepLocal={handleKeepLocalConflict}
+                  onUseServer={handleUseServerConflict}
+                />
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  disabled={
+                    !editableStatus ||
+                    !dirty ||
+                    saveMutation.isPending ||
+                    savingForConfirm ||
+                    conflictPending
+                  }
+                  onClick={() => void handleSave()}
+                  data-testid="split-save"
+                >
+                  {saveMutation.isPending && !savingForConfirm
+                    ? t(($) => $.tree.saving)
+                    : t(($) => $.tree.save)}
+                </Button>
+                <span className="text-caption text-muted-foreground" data-testid="split-save-state">
+                  {dirty ? t(($) => $.tree.unsaved) : t(($) => $.tree.saved)}
+                </span>
+              </div>
+
+              <SplitDiffPreview
+                sourceKind={source.kind}
+                originalNodes={originalNodes}
+                nodes={treeState.nodes}
+                existing={options?.existing ?? []}
+                issues={issues}
+                steps={batch.steps}
+                includeChildren={includeChildren}
+                canConfirm={editableStatus && !conflictPending}
+                confirming={confirmMutation.isPending || savingForConfirm}
+                conflictError={conflictError}
+                onRefreshConflict={() => void handleRefreshConflict()}
+                onConfirm={() => void handleConfirm()}
+              />
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  return body;
+}
+
+/**
+ * Shared split side sheet. Hosts wire this from requirement/epic/story/issue
+ * detail pages; it can also be opened with an existing `batchId`.
+ */
+export function SplitSidebar(props: SplitSidebarProps) {
+  const t = useSplitT();
+  const title = sourceTitle(t, props.source.kind);
+  return (
+    <Sheet
+      open={props.open}
+      onOpenChange={(next) => {
+        props.onOpenChange(next);
+        if (!next) props.onClose?.();
+      }}
+    >
+      <SheetContent
+        side="right"
+        className="w-full overflow-y-auto sm:max-w-3xl"
+        data-testid="split-sidebar"
+      >
+        <SheetHeader>
+          <SheetTitle>{title}</SheetTitle>
+        </SheetHeader>
+        <SplitSidebarPanel {...props} />
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** Helpers used by integration hosts to resolve the source snapshot hash. */
+export function splitSourceSignature(source: SplitSidebarSource, sourceRev?: number): string {
+  return `${source.kind}:${source.id}:${sourceRev ?? 0}`;
+}
+
+/** Offline errors are expected during disconnected saves; expose the guard. */
+export function isSplitOfflineSaveError(error: unknown): boolean {
+  return isSplitOfflineError(error);
+}
+
+export { splitErrorMessage };

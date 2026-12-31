@@ -1,0 +1,162 @@
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
+import { collabSplitApi } from "./api";
+import { splitContextKey, type SplitQueryContext } from "./context";
+import { isSplitTerminalStatus, type SplitBatch, type SplitKind, type SplitSourceKind } from "./schema";
+import { clearSplitOfflineDrafts } from "./offline";
+
+export { splitContextKey };
+export type { SplitQueryContext };
+
+export const splitKeys = {
+  all: () => ["collab-split"] as const,
+  context: (ctx: SplitQueryContext = {}) =>
+    ["collab-split", splitContextKey(ctx)] as const,
+  options: (
+    ctx: SplitQueryContext,
+    kind: SplitSourceKind,
+    id: string,
+  ) => [...splitKeys.context(ctx), "options", kind, id] as const,
+  batch: (ctx: SplitQueryContext, batchId: string) =>
+    [...splitKeys.context(ctx), "batch", batchId] as const,
+  trace: (ctx: SplitQueryContext, kind: SplitSourceKind, id: string) =>
+    [...splitKeys.context(ctx), "trace", kind, id] as const,
+};
+
+export const SPLIT_POLL_BASE_MS = 2_000;
+export const SPLIT_POLL_MAX_MS = 10_000;
+
+/**
+ * Poll a generating batch every 2s, backing off exponentially to 10s after
+ * consecutive failures; stop as soon as the batch reaches a terminal status
+ * (review, failed or committed).
+ */
+export function splitPollInterval(
+  batch: Pick<SplitBatch, "status"> | null | undefined,
+  failureCount = 0,
+): number | false {
+  if (!batch) return false;
+  if (isSplitTerminalStatus(batch.status)) return false;
+  if (batch.status !== "generating") return false;
+  const failures = Math.max(0, Math.min(3, failureCount));
+  return Math.min(SPLIT_POLL_BASE_MS * Math.pow(2, failures), SPLIT_POLL_MAX_MS);
+}
+
+export function splitOptionsQueryOptions(
+  ctx: SplitQueryContext,
+  kind: SplitSourceKind,
+  id: string,
+) {
+  return queryOptions({
+    queryKey: splitKeys.options(ctx, kind, id),
+    queryFn: () => collabSplitApi.getOptions(kind, id, { tenantId: ctx.tenantId }),
+    enabled: !!kind && !!id,
+    retry: false,
+  });
+}
+
+export function splitBatchQueryOptions(
+  ctx: SplitQueryContext,
+  batchId: string,
+  options: { enabled?: boolean } = {},
+) {
+  return queryOptions({
+    queryKey: splitKeys.batch(ctx, batchId),
+    queryFn: () => collabSplitApi.getBatch(batchId, { tenantId: ctx.tenantId }),
+    enabled: (options.enabled ?? true) && !!batchId,
+    retry: false,
+    refetchInterval: (query) =>
+      splitPollInterval(query.state.data, query.state.fetchFailureCount),
+  });
+}
+
+export function splitTraceQueryOptions(
+  ctx: SplitQueryContext,
+  kind: SplitSourceKind,
+  id: string,
+  cursor?: string,
+) {
+  return queryOptions({
+    queryKey: [...splitKeys.trace(ctx, kind, id), cursor ?? ""] as const,
+    queryFn: () => collabSplitApi.getTrace({ kind, id, cursor }, { tenantId: ctx.tenantId }),
+    enabled: !!kind && !!id,
+    retry: false,
+  });
+}
+
+export function useSplitOptions(
+  ctx: SplitQueryContext,
+  kind: SplitSourceKind,
+  id: string,
+) {
+  return useQuery(splitOptionsQueryOptions(ctx, kind, id));
+}
+
+export function useSplitBatch(
+  ctx: SplitQueryContext,
+  batchId: string,
+  options?: { enabled?: boolean },
+) {
+  return useQuery(splitBatchQueryOptions(ctx, batchId, options));
+}
+
+/**
+ * After a successful commit, refresh both sides of the split: the collaboration
+ * views (requirements, epics, stories, trace) and the issue side (lists and
+ * details). The split batch cache is refreshed too so result ids render from
+ * server state. Split keys live under `collab-split`, outside `collab`, so the
+ * collab invalidation never drops a generating batch being polled.
+ */
+export async function invalidateSplitSuccess(
+  queryClient: QueryClient,
+  ctx: SplitQueryContext,
+  options: { batchId?: string; sourceKind?: SplitSourceKind; sourceId?: string } = {},
+): Promise<void> {
+  const tasks: Array<Promise<unknown>> = [
+    queryClient.invalidateQueries({ queryKey: ["collab"] }),
+    queryClient.invalidateQueries({ queryKey: splitKeys.context(ctx) }),
+  ];
+  if (ctx.workspaceId) {
+    tasks.push(queryClient.invalidateQueries({ queryKey: ["issues", ctx.workspaceId] }));
+  }
+  if (options.batchId) {
+    tasks.push(
+      queryClient.invalidateQueries({ queryKey: splitKeys.batch(ctx, options.batchId) }),
+    );
+  }
+  if (options.sourceKind && options.sourceId) {
+    tasks.push(
+      queryClient.invalidateQueries({
+        queryKey: splitKeys.trace(ctx, options.sourceKind, options.sourceId),
+      }),
+    );
+  }
+  await Promise.all(tasks);
+}
+
+/** Drop cached split queries for one context (or all contexts when omitted). */
+export function clearSplitCache(queryClient: QueryClient, ctx?: SplitQueryContext): void {
+  queryClient.removeQueries({
+    queryKey: ctx ? splitKeys.context(ctx) : splitKeys.all(),
+  });
+}
+
+/**
+ * Full session exit: drop cached split queries and persistable offline drafts
+ * for the context. Closing a sidebar should call `clearSplitCache` instead so
+ * per-batch offline drafts survive for recovery.
+ */
+export function clearSplitSession(queryClient: QueryClient, ctx: SplitQueryContext): void {
+  clearSplitCache(queryClient, ctx);
+  clearSplitOfflineDrafts(ctx);
+}
+
+/** Refresh helper for retryable failures: revalidate the batch and its trace. */
+export async function refreshSplitBatch(
+  queryClient: QueryClient,
+  ctx: SplitQueryContext,
+  batchId: string,
+): Promise<void> {
+  await queryClient.invalidateQueries({ queryKey: splitKeys.batch(ctx, batchId) });
+}
+
+export type { SplitKind };
